@@ -9,6 +9,6 @@ mod xboxlive;
 
 pub use host::{Request, Waits, XboxLiveHost, set_host};
 pub use xboxlive::{
-    HOSTS, Title, handle, is_host, learn, my_xuid, own_xuid_in, peer_of, real, redirect,
-    service_of, shape, title, ui, wanted, winhttp, xuid_of,
+    HOSTS, Title, XboxLiveState, handle, is_host, learn, my_xuid, own_xuid_in, peer_of, real,
+    redirect, service_of, shape, state, title, ui, wanted, winhttp, xuid_of,
 };

@@ -55,7 +55,7 @@
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Filter, Lobby, Op, Query, Value};
@@ -528,16 +528,36 @@ pub fn guid(id: &AllocId) -> String {
 
 // ---- the socket ----
 
-struct Running {
+pub(crate) struct Running {
     port: u16,
     server: Mutex<Server>,
 }
 
-static RELAY_SERVER: OnceLock<Option<&'static Running>> = OnceLock::new();
+pub(crate) struct RelayState {
+    server: OnceLock<Option<&'static Running>>,
+    answers: (
+        Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>,
+        peerparty_core::sync::Condvar,
+    ),
+    allocs: Mutex<HashMap<String, Alloc>>,
+}
+
+impl RelayState {
+    pub(crate) fn new() -> Self {
+        Self {
+            server: OnceLock::new(),
+            answers: (
+                Mutex::new("ugs.relay.answers", HashMap::new()),
+                peerparty_core::sync::Condvar::new(),
+            ),
+            allocs: Mutex::new("ugs.relay.allocs", HashMap::new()),
+        }
+    }
+}
 
 /// This copy's relay (started on first use): its UDP port.
 fn relay() -> Option<&'static Running> {
-    *RELAY_SERVER.get_or_init(|| {
+    *super::state().relay.server.get_or_init(|| {
         let sock = match UdpSocket::bind((peerparty_core::bind_ip(), 0)) {
             Ok(s) => s,
             Err(e) => {
@@ -587,10 +607,12 @@ fn relay() -> Option<&'static Running> {
 
 /// Housekeeping from the event pump.
 pub fn tick() {
-    if let Some(Some(r)) = RELAY_SERVER.get() {
+    if let Some(Some(r)) = super::state().relay.server.get() {
         let gone = super::lock_sdk(&r.server, "ugs.relay.server").expire(Instant::now());
         for id in gone {
-            let Some(a) = super::lock_sdk(&ALLOCS, "ugs.relay.allocs").remove(&guid(&id)) else {
+            let Some(a) = super::lock_sdk(&super::state().relay.allocs, "ugs.relay.allocs")
+                .remove(&guid(&id))
+            else {
                 continue;
             };
             log!(
@@ -619,18 +641,6 @@ struct Alloc {
 /// This copy's requests to codes' hosts for an allocation: None while waiting, then the
 /// answer (None again inside: refused).
 type Answer = Option<Option<(AllocId, Vec<u8>)>>;
-static ANSWERS: LazyLock<(
-    Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>,
-    peerparty_core::sync::Condvar,
-)> = LazyLock::new(|| {
-    (
-        Mutex::new("ugs.relay.answers", HashMap::new()),
-        peerparty_core::sync::Condvar::new(),
-    )
-});
-
-static ALLOCS: LazyLock<Mutex<HashMap<String, Alloc>>> =
-    LazyLock::new(|| Mutex::new("ugs.relay.allocs", HashMap::new()));
 
 type Reply = (u16, String);
 
@@ -729,7 +739,7 @@ fn allocate(body: &Json) -> Reply {
         Instant::now(),
     );
     let region = body.get("region").as_str().unwrap_or("lan").to_string();
-    super::lock_sdk(&ALLOCS, "ugs.relay.allocs").insert(
+    super::lock_sdk(&super::state().relay.allocs, "ugs.relay.allocs").insert(
         guid(&id),
         Alloc {
             id,
@@ -764,7 +774,7 @@ fn join_code(body: &Json) -> Reply {
         .as_str()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let mut allocs = super::lock_sdk(&ALLOCS, "ugs.relay.allocs");
+    let mut allocs = super::lock_sdk(&super::state().relay.allocs, "ugs.relay.allocs");
     let Some(a) = allocs.get_mut(&key) else {
         return err(
             404,
@@ -922,7 +932,7 @@ fn join(body: &Json) -> Reply {
 
 /// A joiner's allocation on this copy's relay, for one of this copy's join codes.
 fn make_client(code: &str) -> Option<(AllocId, Vec<u8>)> {
-    if !super::lock_sdk(&ALLOCS, "ugs.relay.allocs")
+    if !super::lock_sdk(&super::state().relay.allocs, "ugs.relay.allocs")
         .values()
         .any(|a| a.code.as_deref() == Some(code))
     {
@@ -947,7 +957,7 @@ fn ask_host(
     let ask: u64 = u64::from_le_bytes(random_array());
     let mut m = ask.to_le_bytes().to_vec();
     m.extend_from_slice(code.as_bytes());
-    let (lock, cv) = &*ANSWERS;
+    let (lock, cv) = &super::state().relay.answers;
     crate::sys::lock(lock).insert(ask, (host, None));
     lan.send(host, SOCKET, CH_ASK, &m, true, true, true);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1004,7 +1014,7 @@ pub fn serve(lan: &peerparty_core::Lan) {
         } else {
             None
         };
-        let (lock, cv) = &*ANSWERS;
+        let (lock, cv) = &super::state().relay.answers;
         // Only an answer someone here is waiting for.
         if let Some((expected_host, slot @ None)) = crate::sys::lock(lock).get_mut(&ask)
             && p.peer == *expected_host

@@ -171,48 +171,159 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// This copy's sessions, by id.
-static MINE: Mutex<BTreeMap<[u8; 8], Session>> = Mutex::new("demonware.mm.mine", BTreeMap::new());
-
-/// The presence key prefix for a title's sessions.
-fn key_prefix() -> String {
-    format!("demonware:{}:session:", super::auth::title())
+/// Per-instance matchmaking session registry.
+pub(crate) struct MmState {
+    /// This copy's sessions, by id.
+    mine: Mutex<BTreeMap<[u8; 8], Session>>,
 }
 
-/// Shares this copy's sessions (once PeerParty's LAN is up; it always is by the time a
-/// game signs in to Demonware, and this never starts it).
-fn publish() {
-    if crate::net::lan_if_started().is_none() {
-        return;
-    }
-    let prefix = key_prefix();
-    let kv: Vec<(String, String)> = super::lock_sdk(&MINE, "demonware.mm.mine")
-        .values()
-        .map(|s| (format!("{prefix}{}", hex(&s.id)), s.encode()))
-        .collect();
-    crate::net::set_presence("demonware", kv);
-}
-
-/// Every session of this title on the LAN, this copy's first.
-fn all_sessions() -> Vec<Session> {
-    let mut out: Vec<Session> = super::lock_sdk(&MINE, "demonware.mm.mine")
-        .values()
-        .cloned()
-        .collect();
-    let Some(lan) = crate::net::lan_if_started() else {
-        return out;
-    };
-    let prefix = key_prefix();
-    for (peer, _) in lan.peers() {
-        for (k, v) in lan.presence(peer) {
-            if k.starts_with(&prefix)
-                && let Some(s) = Session::decode(&v).filter(|s| !out.iter().any(|o| o.id == s.id))
-            {
-                out.push(s);
-            }
+impl MmState {
+    pub(crate) fn new() -> Self {
+        Self {
+            mine: Mutex::new("demonware.mm.mine", BTreeMap::new()),
         }
     }
-    out
+
+    fn key_prefix(title: u32) -> String {
+        format!("demonware:{title}:session:")
+    }
+
+    /// Shares this copy's sessions (once PeerParty's LAN is up; it always is by the time a
+    /// game signs in to Demonware, and this never starts it).
+    fn publish(&self, title: u32) {
+        if crate::net::lan_if_started().is_none() {
+            return;
+        }
+        let prefix = Self::key_prefix(title);
+        let kv: Vec<(String, String)> = super::lock_sdk(&self.mine, "demonware.mm.mine")
+            .values()
+            .map(|s| (format!("{prefix}{}", hex(&s.id)), s.encode()))
+            .collect();
+        crate::net::set_presence("demonware", kv);
+    }
+
+    /// Every session of this title on the LAN, this copy's first.
+    fn all_sessions(&self, title: u32) -> Vec<Session> {
+        let mut out: Vec<Session> = super::lock_sdk(&self.mine, "demonware.mm.mine")
+            .values()
+            .cloned()
+            .collect();
+        let Some(lan) = crate::net::lan_if_started() else {
+            return out;
+        };
+        let prefix = Self::key_prefix(title);
+        for (peer, _) in lan.peers() {
+            for (k, v) in lan.presence(peer) {
+                if k.starts_with(&prefix)
+                    && let Some(s) =
+                        Session::decode(&v).filter(|s| !out.iter().any(|o| o.id == s.id))
+                {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn together(&self, active: bool, title: u32, a: u64, b: u64) -> bool {
+        if !active || a == 0 || b == 0 || a == b {
+            return false;
+        }
+        self.all_sessions(title).iter().any(|s| {
+            let ids = s.ids();
+            ids.contains(&a) && ids.contains(&b)
+        })
+    }
+
+    pub(crate) fn answer(&self, task: u8, args: &[u8], title: u32) -> Option<Vec<Vec<u8>>> {
+        let mut r = Reader::new(args);
+        match task {
+            // createSession(info) -> the session's id.
+            1 => {
+                let id = new_id();
+                let Some(s) = Session::from_info(id, args) else {
+                    log!(
+                        "demonware mm: a session this can't read: {}",
+                        hex(&args[..args.len().min(96)])
+                    );
+                    return Some(Vec::new());
+                };
+                log!(
+                    "demonware mm: session {} created (host address {}, players {:x?})",
+                    hex(&id),
+                    hex(&s.addr),
+                    s.ids()
+                );
+                super::lock_sdk(&self.mine, "demonware.mm.mine").insert(id, s);
+                self.publish(title);
+                let mut out = Vec::new();
+                blob(&mut out, &id);
+                Some(vec![out])
+            }
+            // updateSession(id, ...): the info after the id (and a u32 for task 12).
+            2 | 12 => {
+                let id: [u8; 8] = r.blob()?.try_into().ok()?;
+                if task == 12 {
+                    r.u32()?;
+                }
+                let mut mine = super::lock_sdk(&self.mine, "demonware.mm.mine");
+                if let std::collections::btree_map::Entry::Occupied(mut e) = mine.entry(id)
+                    && let Some(s) = Session::from_info(id, r.rest())
+                {
+                    e.insert(s);
+                    drop(mine);
+                    self.publish(title);
+                }
+                Some(Vec::new())
+            }
+            // deleteSession(id).
+            3 => {
+                let id: [u8; 8] = r.blob()?.try_into().ok()?;
+                if super::lock_sdk(&self.mine, "demonware.mm.mine")
+                    .remove(&id)
+                    .is_some()
+                {
+                    log!("demonware mm: session {} deleted", hex(&id));
+                    self.publish(title);
+                }
+                Some(Vec::new())
+            }
+            // findSessions(query): every session of this title.
+            5 => {
+                let found = self.all_sessions(title);
+                crate::log_throttled!(3, |n| log!(
+                    "demonware mm: find sessions: {} on the LAN n={n}",
+                    found.len()
+                ));
+                Some(found.iter().map(Session::result).collect())
+            }
+            // The sessions of some players (an array of u64 ids).
+            14 => {
+                let mut wanted = Vec::new();
+                while let Some(v) = r.u64() {
+                    wanted.push(v);
+                }
+                let all = self.all_sessions(title);
+                let theirs: Vec<&Session> = all
+                    .iter()
+                    .filter(|s| s.ids().iter().any(|i| wanted.contains(i)))
+                    .collect();
+                let found: Vec<&Session> = if theirs.is_empty() {
+                    all.iter().collect()
+                } else {
+                    theirs.clone()
+                };
+                log!(
+                    "demonware mm: sessions of players {wanted:x?}: {} of theirs, answering {} of {} on the LAN",
+                    theirs.len(),
+                    found.len(),
+                    all.len()
+                );
+                Some(found.iter().map(|s| s.result()).collect())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Whether players `a` and `b` (SteamIDs) are in one Demonware session on the LAN. A
@@ -220,13 +331,9 @@ fn all_sessions() -> Vec<Session> {
 /// them in different Steam lobbies (it makes a fresh one each time a player joins):
 /// this is how the overlay knows they're together all the same.
 pub fn together(a: u64, b: u64) -> bool {
-    if !super::active() || a == 0 || b == 0 || a == b {
-        return false;
-    }
-    all_sessions().iter().any(|s| {
-        let ids = s.ids();
-        ids.contains(&a) && ids.contains(&b)
-    })
+    super::state()
+        .mm
+        .together(super::active(), super::auth::title(), a, b)
 }
 
 /// A new session id.
@@ -240,93 +347,7 @@ fn new_id() -> [u8; 8] {
 
 /// Answers a bdMatchMaking task: Some(results) when it's handled here.
 pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let mut r = Reader::new(args);
-    match task {
-        // createSession(info) -> the session's id.
-        1 => {
-            let id = new_id();
-            let Some(s) = Session::from_info(id, args) else {
-                log!(
-                    "demonware mm: a session this can't read: {}",
-                    hex(&args[..args.len().min(96)])
-                );
-                return Some(Vec::new());
-            };
-            log!(
-                "demonware mm: session {} created (host address {}, players {:x?})",
-                hex(&id),
-                hex(&s.addr),
-                s.ids()
-            );
-            super::lock_sdk(&MINE, "demonware.mm.mine").insert(id, s);
-            publish();
-            let mut out = Vec::new();
-            blob(&mut out, &id);
-            Some(vec![out])
-        }
-        // updateSession(id, ...): the info after the id (and a u32 for task 12).
-        2 | 12 => {
-            let id: [u8; 8] = r.blob()?.try_into().ok()?;
-            if task == 12 {
-                r.u32()?;
-            }
-            let mut mine = super::lock_sdk(&MINE, "demonware.mm.mine");
-            if let std::collections::btree_map::Entry::Occupied(mut e) = mine.entry(id)
-                && let Some(s) = Session::from_info(id, r.rest())
-            {
-                e.insert(s);
-                drop(mine);
-                publish();
-            }
-            Some(Vec::new())
-        }
-        // deleteSession(id).
-        3 => {
-            let id: [u8; 8] = r.blob()?.try_into().ok()?;
-            if super::lock_sdk(&MINE, "demonware.mm.mine")
-                .remove(&id)
-                .is_some()
-            {
-                log!("demonware mm: session {} deleted", hex(&id));
-                publish();
-            }
-            Some(Vec::new())
-        }
-        // findSessions(query): every session of this title.
-        5 => {
-            let found = all_sessions();
-            crate::log_throttled!(3, |n| log!(
-                "demonware mm: find sessions: {} on the LAN n={n}",
-                found.len()
-            ));
-            Some(found.iter().map(Session::result).collect())
-        }
-        // The sessions of some players (an array of u64 ids).
-        14 => {
-            let mut wanted = Vec::new();
-            while let Some(v) = r.u64() {
-                wanted.push(v);
-            }
-            let all = all_sessions();
-            let theirs: Vec<&Session> = all
-                .iter()
-                .filter(|s| s.ids().iter().any(|i| wanted.contains(i)))
-                .collect();
-            let found: Vec<&Session> = if theirs.is_empty() {
-                all.iter().collect()
-            } else {
-                theirs.clone()
-            };
-            log!(
-                "demonware mm: sessions of players {wanted:x?}: {} of theirs, answering {} of {} on the LAN",
-                theirs.len(),
-                found.len(),
-                all.len()
-            );
-            Some(found.iter().map(|s| s.result()).collect())
-        }
-        _ => None,
-    }
+    super::state().mm.answer(task, args, super::auth::title())
 }
 
 #[cfg(test)]
@@ -370,7 +391,7 @@ mod tests {
 
     #[test]
     fn players_in_one_session_are_together() {
-        crate::demonware::set_active();
+        let mm = MmState::new();
         let mut i = Vec::new();
         blob(&mut i, &[1, 2, 3, 4, 5, 6]);
         typed::u32(&mut i, 0x0f);
@@ -379,25 +400,26 @@ mod tests {
         typed::u64(&mut i, 0x0110_0001_0000_0a02);
         typed::u64(&mut i, 0);
         let s = Session::from_info([0xa0; 8], &i).unwrap();
-        crate::demonware::lock_sdk(&MINE, "demonware.mm.mine").insert(s.id, s);
-        assert!(together(0x0110_0001_0000_0a01, 0x0110_0001_0000_0a02));
-        assert!(!together(0x0110_0001_0000_0a01, 0x0110_0001_0000_0a03));
-        assert!(!together(0x0110_0001_0000_0a01, 0x0110_0001_0000_0a01));
-        crate::demonware::lock_sdk(&MINE, "demonware.mm.mine").remove(&[0xa0; 8]);
+        crate::demonware::lock_sdk(&mm.mine, "demonware.mm.mine").insert(s.id, s);
+        assert!(mm.together(true, 0, 0x0110_0001_0000_0a01, 0x0110_0001_0000_0a02));
+        assert!(!mm.together(true, 0, 0x0110_0001_0000_0a01, 0x0110_0001_0000_0a03));
+        assert!(!mm.together(true, 0, 0x0110_0001_0000_0a01, 0x0110_0001_0000_0a01));
+        assert!(!mm.together(false, 0, 0x0110_0001_0000_0a01, 0x0110_0001_0000_0a02));
     }
 
     #[test]
     fn sessions_are_created_found_by_player_and_deleted() {
-        let created = answer(1, &info()).unwrap();
+        let mm = MmState::new();
+        let created = mm.answer(1, &info(), 0).unwrap();
         let mut r = Reader::new(&created[0]);
         let id: [u8; 8] = r.blob().unwrap().try_into().unwrap();
         let mut ask = Vec::new();
         typed::u64(&mut ask, 0x1234_5678_9abc_def0);
-        let found = answer(14, &ask).unwrap();
+        let found = mm.answer(14, &ask, 0).unwrap();
         assert!(found.iter().any(|f| f.windows(8).any(|w| w == id)));
         let mut del = Vec::new();
         blob(&mut del, &id);
-        answer(3, &del).unwrap();
-        assert!(!crate::demonware::lock_sdk(&MINE, "demonware.mm.mine").contains_key(&id));
+        mm.answer(3, &del, 0).unwrap();
+        assert!(!crate::demonware::lock_sdk(&mm.mine, "demonware.mm.mine").contains_key(&id));
     }
 }

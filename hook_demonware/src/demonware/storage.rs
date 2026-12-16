@@ -20,8 +20,7 @@ use peerparty_base::sync::traced;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::log;
@@ -685,10 +684,106 @@ fn handle_in(storage: &StorageDirs, task: u8, args: &[u8]) -> StorageReply {
 
 // --- Official-mode LPC harvester ------------------------------------------------------------
 
-/// Previously copied LPC files: lowercase filename -> (len, mtime secs).
-static HARVESTED: LazyLock<traced::Mutex<HashMap<String, (u64, u32)>>> =
-    LazyLock::new(|| traced::Mutex::new("demonware.storage.harvested", Default::default()));
-static SWEEP_PENDING: AtomicBool = AtomicBool::new(false);
+/// Per-instance LPC harvester state.
+pub(crate) struct StorageState {
+    /// Previously copied LPC files: lowercase filename -> (len, mtime secs).
+    harvested: traced::Mutex<HashMap<String, (u64, u32)>>,
+    sweep_pending: AtomicBool,
+    tmp_seq: AtomicU64,
+}
+
+impl StorageState {
+    pub(crate) fn new() -> Self {
+        Self {
+            harvested: traced::Mutex::new("demonware.storage.harvested", HashMap::new()),
+            sweep_pending: AtomicBool::new(false),
+            tmp_seq: AtomicU64::new(0),
+        }
+    }
+
+    fn copy_lpc_file_to(&self, lpc_dir: &Path, name: &str, dw: Option<&Path>) -> bool {
+        if is_ignored_cache_file(name) {
+            return false;
+        }
+        let Some(safe) = local_store::file_name(name) else {
+            return false;
+        };
+        let src = lpc_dir.join(&safe);
+        let Ok(meta) = fs::metadata(&src) else {
+            return false;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE_SIZE as u64 {
+            return false;
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as u32)
+            .unwrap_or(0);
+        let stamp = (meta.len(), mtime);
+        let key = safe.to_ascii_lowercase();
+        if super::lock_sdk(&self.harvested, "demonware.storage.harvested").get(&key) == Some(&stamp)
+        {
+            return false;
+        }
+        let Some(dst_dir) =
+            dw.and_then(|r| Some(r.join("publisher").join(local_store::game_name()?)))
+        else {
+            return false;
+        };
+        let Ok(bytes) = fs::read(&src) else {
+            return false;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_FILE_SIZE {
+            return false;
+        }
+        let _ = fs::create_dir_all(&dst_dir);
+        let dst = dst_dir.join(&safe);
+        let seq = self.tmp_seq.fetch_add(1, Ordering::Relaxed);
+        let tmp = dst_dir.join(format!(".tmp-{safe}-{}-{seq}", std::process::id()));
+        if fs::write(&tmp, &bytes).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return false;
+        }
+        if fs::rename(&tmp, &dst).is_err() {
+            let copied = fs::copy(&tmp, &dst).is_ok();
+            let _ = fs::remove_file(&tmp);
+            if !copied {
+                return false;
+            }
+        }
+        super::lock_sdk(&self.harvested, "demonware.storage.harvested").insert(key, stamp);
+        log!(
+            "demonware storage: cached publisher file {safe} ({} bytes) from official session into {}",
+            bytes.len(),
+            dst.display()
+        );
+        true
+    }
+
+    pub(crate) fn harvest_lpc_dir_to(&self, lpc_dir: &Path, dw: Option<&Path>) -> usize {
+        let Ok(rd) = fs::read_dir(lpc_dir) else {
+            return 0;
+        };
+        let mut n = 0;
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if self.copy_lpc_file_to(lpc_dir, &name, dw) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn claim_sweep(&self) -> bool {
+        !self.sweep_pending.swap(true, Ordering::AcqRel)
+    }
+
+    fn finish_sweep(&self) {
+        self.sweep_pending.store(false, Ordering::Release);
+    }
+}
 
 /// Whether the Demonware layer is running against official servers and should snapshot
 /// verified files the game writes into its `LPC\` folder into PeerParty's publisher cache.
@@ -729,86 +824,16 @@ fn lpc_file_in_game_dir(path: &str) -> Option<(PathBuf, String)> {
 
 /// Copies one finalized file from `lpc_dir\name` into `<root>\publisher\<game_name>\name`.
 fn copy_lpc_file(lpc_dir: &Path, name: &str) -> bool {
-    copy_lpc_file_to(lpc_dir, name, root().as_deref())
-}
-
-fn copy_lpc_file_to(lpc_dir: &Path, name: &str, dw: Option<&Path>) -> bool {
-    if is_ignored_cache_file(name) {
-        return false;
-    }
-    let Some(safe) = local_store::file_name(name) else {
-        return false;
-    };
-    let src = lpc_dir.join(&safe);
-    let Ok(meta) = fs::metadata(&src) else {
-        return false;
-    };
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE_SIZE as u64 {
-        return false;
-    }
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0);
-    let stamp = (meta.len(), mtime);
-    let key = safe.to_ascii_lowercase();
-    if super::lock_sdk(&HARVESTED, "demonware.storage.harvested").get(&key) == Some(&stamp) {
-        return false;
-    }
-    let Some(dst_dir) = dw.and_then(|r| Some(r.join("publisher").join(local_store::game_name()?)))
-    else {
-        return false;
-    };
-    let Ok(bytes) = fs::read(&src) else {
-        return false;
-    };
-    if bytes.is_empty() || bytes.len() > MAX_FILE_SIZE {
-        return false;
-    }
-    let _ = fs::create_dir_all(&dst_dir);
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dst = dst_dir.join(&safe);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dst_dir.join(format!(".tmp-{safe}-{}-{seq}", std::process::id()));
-    if fs::write(&tmp, &bytes).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    if fs::rename(&tmp, &dst).is_err() {
-        let copied = fs::copy(&tmp, &dst).is_ok();
-        let _ = fs::remove_file(&tmp);
-        if !copied {
-            return false;
-        }
-    }
-    super::lock_sdk(&HARVESTED, "demonware.storage.harvested").insert(key, stamp);
-    log!(
-        "demonware storage: cached publisher file {safe} ({} bytes) from official session into {}",
-        bytes.len(),
-        dst.display()
-    );
-    true
+    super::state()
+        .storage
+        .copy_lpc_file_to(lpc_dir, name, root().as_deref())
 }
 
 /// Scans an `LPC\` folder and caches any finalized publisher files not yet saved.
 pub fn harvest_lpc_dir(lpc_dir: &Path) -> usize {
-    harvest_lpc_dir_to(lpc_dir, root().as_deref())
-}
-
-fn harvest_lpc_dir_to(lpc_dir: &Path, dw: Option<&Path>) -> usize {
-    let Ok(rd) = fs::read_dir(lpc_dir) else {
-        return 0;
-    };
-    let mut n = 0;
-    for entry in rd.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if copy_lpc_file_to(lpc_dir, &name, dw) {
-            n += 1;
-        }
-    }
-    n
+    super::state()
+        .storage
+        .harvest_lpc_dir_to(lpc_dir, root().as_deref())
 }
 
 /// Called from the file hooks after a write or rename touches a path while Demonware is
@@ -825,12 +850,12 @@ pub fn note_lpc_write(path: &str, finalized: bool) {
         return;
     }
     // Direct writes (without rename) finish after CreateFile returns: sweep shortly after.
-    if !SWEEP_PENDING.swap(true, Ordering::AcqRel) {
+    if super::state().storage.claim_sweep() {
         let _ = std::thread::Builder::new()
             .name("peerparty-dw-harvest".into())
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(600));
-                SWEEP_PENDING.store(false, Ordering::Release);
+                super::state().storage.finish_sweep();
                 let _ = harvest_lpc_dir(&lpc_dir);
             });
     }
@@ -1040,16 +1065,22 @@ mod tests {
     #[test]
     fn lpc_harvester_copies_finalized_files_and_skips_temps() {
         let env = TempEnv::new("harvest");
-        crate::demonware::lock_sdk(&HARVESTED, "demonware.storage.harvested").clear();
+        let storage = StorageState::new();
         let lpc = env.dir.join("game").join("LPC");
         fs::create_dir_all(&lpc).unwrap();
         fs::write(lpc.join(".manifest"), b"\x03\x00\x00\x00\x00\x00\x00\x00").unwrap();
         fs::write(lpc.join(".tmp-playlists.gz-123"), b"partial").unwrap();
         fs::write(lpc.join("playlists_tu23.gz"), b"SIGNED-PLAYLIST").unwrap();
 
-        assert_eq!(harvest_lpc_dir_to(&lpc, env.storage.dw.as_deref()), 1);
+        assert_eq!(
+            storage.harvest_lpc_dir_to(&lpc, env.storage.dw.as_deref()),
+            1
+        );
         // Second pass skips unchanged files.
-        assert_eq!(harvest_lpc_dir_to(&lpc, env.storage.dw.as_deref()), 0);
+        assert_eq!(
+            storage.harvest_lpc_dir_to(&lpc, env.storage.dw.as_deref()),
+            0
+        );
         let game = local_store::game_name().unwrap();
         let cached = env
             .dir

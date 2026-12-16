@@ -7,6 +7,8 @@
 //! facade so SDK crates stay concise and conflict-free.
 
 mod facade;
+#[cfg(any(test, feature = "test-util"))]
+mod noop;
 mod traits;
 mod types;
 
@@ -14,11 +16,14 @@ mod types;
 mod tests;
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use facade::{
     child, curl, demonware, eos, gfwl, https, hub, invite, ipc, modes, net, overlay, playfab,
     saves, screen_prefs, steam, swap, ugs, watch, xboxlive,
 };
+#[cfg(any(test, feature = "test-util"))]
+pub use noop::NoopHost;
 pub use traits::{
     BridgeHost, ConfigHost, Host, HostServices, HttpsHost, HubHost, InviteHost, IpcHost, NetHost,
     NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
@@ -26,10 +31,13 @@ pub use traits::{
 pub use types::{InviteDecision, Request, Waits};
 
 static HOST: OnceLock<&'static dyn Host> = OnceLock::new();
+static FALLBACK_XUID: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(any(test, feature = "test-util"))]
 std::thread_local! {
     static TEST_HOST: std::cell::Cell<Option<Option<&'static dyn Host>>> =
+        const { std::cell::Cell::new(None) };
+    static TEST_FALLBACK_XUID: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -44,6 +52,7 @@ pub fn set_host(host: &'static dyn Host) {
 #[cfg(any(test, feature = "test-util"))]
 pub struct TestHostGuard {
     prev: Option<Option<&'static dyn Host>>,
+    prev_fallback_xuid: Option<u64>,
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
@@ -51,6 +60,7 @@ pub struct TestHostGuard {
 impl Drop for TestHostGuard {
     fn drop(&mut self) {
         let _ = TEST_HOST.try_with(|slot| slot.set(self.prev));
+        let _ = TEST_FALLBACK_XUID.try_with(|slot| slot.set(self.prev_fallback_xuid));
     }
 }
 
@@ -63,8 +73,13 @@ pub fn with_test_host(host: &'static dyn Host) -> TestHostGuard {
         .try_with(|slot| slot.replace(Some(Some(host))))
         .ok()
         .flatten();
+    let prev_fallback_xuid = TEST_FALLBACK_XUID
+        .try_with(|slot| slot.replace(Some(0)))
+        .ok()
+        .flatten();
     TestHostGuard {
         prev,
+        prev_fallback_xuid,
         _not_send: std::marker::PhantomData,
     }
 }
@@ -78,10 +93,51 @@ pub fn without_test_host() -> TestHostGuard {
         .try_with(|slot| slot.replace(Some(None)))
         .ok()
         .flatten();
+    let prev_fallback_xuid = TEST_FALLBACK_XUID
+        .try_with(|slot| slot.replace(Some(0)))
+        .ok()
+        .flatten();
     TestHostGuard {
         prev,
+        prev_fallback_xuid,
         _not_send: std::marker::PhantomData,
     }
+}
+
+#[inline]
+pub(crate) fn fallback_xuid_learn(xuid: u64) {
+    if xuid == 0 {
+        return;
+    }
+    #[cfg(any(test, feature = "test-util"))]
+    if TEST_FALLBACK_XUID
+        .try_with(|slot| {
+            if slot.get().is_some() {
+                slot.set(Some(xuid));
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false)
+    {
+        return;
+    }
+    FALLBACK_XUID.store(xuid, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn fallback_xuid_get() -> Option<u64> {
+    #[cfg(any(test, feature = "test-util"))]
+    if let Some(v) = TEST_FALLBACK_XUID
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+    {
+        return (v != 0).then_some(v);
+    }
+    let v = FALLBACK_XUID.load(Ordering::Relaxed);
+    (v != 0).then_some(v)
 }
 
 #[inline]

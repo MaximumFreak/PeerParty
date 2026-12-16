@@ -41,7 +41,76 @@ const WAITS: Waits = Waits {
 /// After a failure the LAN answers alone for this long.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
-static FAILED_AT: Mutex<Option<Instant>> = Mutex::new("xboxlive.real.failed_at", None);
+/// Per-instance real privacy service state.
+pub(crate) struct RealPrivacyState {
+    failed_at: Mutex<Option<Instant>>,
+    learned: Mutex<Option<Learned>>,
+    /// Goes up each time what's learned changes (party/xbl.rs tells the game).
+    generation: AtomicU64,
+}
+
+impl RealPrivacyState {
+    pub(crate) fn new() -> Self {
+        Self {
+            failed_at: Mutex::new("xboxlive.real.failed_at", None),
+            learned: Mutex::new("xboxlive.real.learned", None),
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn ask(&self, req: &Request) -> Option<(u16, String)> {
+        if !wanted()
+            || req
+                .header("Authorization")
+                .is_none_or(|a| a.trim().is_empty())
+        {
+            return None;
+        }
+        if super::lock_sdk(&self.failed_at, "xboxlive.real.failed_at")
+            .is_some_and(|t| t.elapsed() < RETRY_AFTER)
+        {
+            return None;
+        }
+        match pass_on(HOST, req, WAITS) {
+            Ok(a) => {
+                *super::lock_sdk(&self.failed_at, "xboxlive.real.failed_at") = None;
+                Some(a)
+            }
+            Err(why) => {
+                *super::lock_sdk(&self.failed_at, "xboxlive.real.failed_at") = Some(Instant::now());
+                crate::log_throttled!(1, |_| {
+                    log!(
+                        "xboxlive: the real privacy service didn't answer ({why}): the LAN's answers stand alone for now (real block lists and account limits unknown)"
+                    )
+                });
+                None
+            }
+        }
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn learn(&self, method: &str, path_and_query: &str, request: &Json, answer: &str) {
+        let Some(a) = Json::parse(answer) else { return };
+        let mut guard = super::lock_sdk(&self.learned, "xboxlive.real.learned");
+        let l = guard.get_or_insert_with(Learned::default);
+        let before = (l.blocked.clone(), l.muted.clone(), l.permissions.clone());
+        note(l, method, path_and_query, request, &a);
+        if (&l.blocked, &l.muted, &l.permissions) != (&before.0, &before.1, &before.2) {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn chat_permission(&self, target: u64) -> (u32, u32) {
+        let guard = super::lock_sdk(&self.learned, "xboxlive.real.learned");
+        let Some(l) = guard.as_ref() else {
+            return (ALL_CHAT, REASON_NONE);
+        };
+        chat_from(l, target)
+    }
+}
 
 fn wanted() -> bool {
     crate::config::HookConfig::global().sdk.xbl_real != Some(false)
@@ -50,33 +119,7 @@ fn wanted() -> bool {
 /// The real service's answer to the game's request: (status, body). None when it can't
 /// be asked (no token in the request, off, a recent failure) or doesn't answer.
 pub fn ask(req: &Request) -> Option<(u16, String)> {
-    if !wanted()
-        || req
-            .header("Authorization")
-            .is_none_or(|a| a.trim().is_empty())
-    {
-        return None;
-    }
-    if super::lock_sdk(&FAILED_AT, "xboxlive.real.failed_at")
-        .is_some_and(|t| t.elapsed() < RETRY_AFTER)
-    {
-        return None;
-    }
-    match pass_on(HOST, req, WAITS) {
-        Ok(a) => {
-            *super::lock_sdk(&FAILED_AT, "xboxlive.real.failed_at") = None;
-            Some(a)
-        }
-        Err(why) => {
-            *super::lock_sdk(&FAILED_AT, "xboxlive.real.failed_at") = Some(Instant::now());
-            crate::log_throttled!(1, |_| {
-                log!(
-                    "xboxlive: the real privacy service didn't answer ({why}): the LAN's answers stand alone for now (real block lists and account limits unknown)"
-                )
-            });
-            None
-        }
-    }
+    super::state().real.ask(req)
 }
 
 // ---- what the real service said, for Party chat ----
@@ -93,12 +136,8 @@ struct Learned {
     permissions: HashMap<(u64, String), Verdict>,
 }
 
-static LEARNED: Mutex<Option<Learned>> = Mutex::new("xboxlive.real.learned", None);
-/// Goes up each time what's learned changes (party/xbl.rs tells the game).
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
 pub fn generation() -> u64 {
-    GENERATION.load(Ordering::Relaxed)
+    super::state().real.generation()
 }
 
 fn xuid_of(v: &Json) -> Option<u64> {
@@ -118,14 +157,9 @@ fn first_reason(p: &Json) -> String {
 
 /// Keeps what a 200 answer of the real service says about who may do what.
 pub fn learn(method: &str, path_and_query: &str, request: &Json, answer: &str) {
-    let Some(a) = Json::parse(answer) else { return };
-    let mut guard = super::lock_sdk(&LEARNED, "xboxlive.real.learned");
-    let l = guard.get_or_insert_with(Learned::default);
-    let before = (l.blocked.clone(), l.muted.clone(), l.permissions.clone());
-    note(l, method, path_and_query, request, &a);
-    if (&l.blocked, &l.muted, &l.permissions) != (&before.0, &before.1, &before.2) {
-        GENERATION.fetch_add(1, Ordering::Relaxed);
-    }
+    super::state()
+        .real
+        .learn(method, path_and_query, request, answer);
 }
 
 fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: &Json) {
@@ -215,11 +249,7 @@ const REASON_PRIVACY: u32 = 3;
 /// The chat the real service allows with `target` (a XUID; a stand-in counts as a
 /// cross-network player): (PARTY_CHAT_PERMISSION_OPTIONS, mask reason).
 pub fn chat_permission(target: u64) -> (u32, u32) {
-    let guard = super::lock_sdk(&LEARNED, "xboxlive.real.learned");
-    let Some(l) = guard.as_ref() else {
-        return (ALL_CHAT, REASON_NONE);
-    };
-    chat_from(l, target)
+    super::state().real.chat_permission(target)
 }
 
 fn chat_from(l: &Learned, target: u64) -> (u32, u32) {

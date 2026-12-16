@@ -97,7 +97,7 @@ const SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT: u32 = 0x400;
 const SCH_CRED_IGNORE_NO_REVOCATION_CHECK: u32 = 0x800;
 const SCH_CRED_IGNORE_REVOCATION_OFFLINE: u32 = 0x1000;
 
-type Handle = (usize, usize);
+pub(crate) type Handle = (usize, usize);
 
 fn key(h: *const SecHandle) -> Option<Handle> {
     if h.is_null() {
@@ -107,11 +107,48 @@ fn key(h: *const SecHandle) -> Option<Handle> {
     (h.dwLower != 0 || h.dwUpper != 0).then_some((h.dwLower, h.dwUpper))
 }
 
-/// Credential -> its manual-validation twin.
-static TWINS: Mutex<Option<HashMap<Handle, SecHandle>>> =
-    Mutex::new("demonware.schannel.twins", None);
-/// Contexts started on a twin (their later calls use the twin too).
-static OURS: Mutex<Option<HashSet<Handle>>> = Mutex::new("demonware.schannel.ours", None);
+/// Per-instance SChannel credential-twin and context tracking state.
+pub(crate) struct SchannelState {
+    /// Credential -> its manual-validation twin.
+    twins: Mutex<HashMap<Handle, SecHandle>>,
+    /// Contexts started on a twin (their later calls use the twin too).
+    ours: Mutex<HashSet<Handle>>,
+}
+
+impl SchannelState {
+    pub(crate) fn new() -> Self {
+        Self {
+            twins: Mutex::new("demonware.schannel.twins", HashMap::new()),
+            ours: Mutex::new("demonware.schannel.ours", HashSet::new()),
+        }
+    }
+
+    pub(crate) fn remember_twin(&self, k: Handle, twin: SecHandle) -> Option<SecHandle> {
+        super::lock_sdk(&self.twins, "demonware.schannel.twins").insert(k, twin)
+    }
+
+    pub(crate) fn get_twin(&self, k: Handle) -> Option<SecHandle> {
+        super::lock_sdk(&self.twins, "demonware.schannel.twins")
+            .get(&k)
+            .copied()
+    }
+
+    pub(crate) fn take_twin(&self, k: Handle) -> Option<SecHandle> {
+        super::lock_sdk(&self.twins, "demonware.schannel.twins").remove(&k)
+    }
+
+    pub(crate) fn note_context(&self, c: Handle) {
+        super::lock_sdk(&self.ours, "demonware.schannel.ours").insert(c);
+    }
+
+    pub(crate) fn is_ours(&self, c: Handle) -> bool {
+        super::lock_sdk(&self.ours, "demonware.schannel.ours").contains(&c)
+    }
+
+    pub(crate) fn remove_context(&self, c: Handle) {
+        super::lock_sdk(&self.ours, "demonware.schannel.ours").remove(&c);
+    }
+}
 
 /// The flags of an automatic-validation credential's twin: manual validation, no
 /// revocation check.
@@ -159,9 +196,7 @@ fn twin_cred(use_: u32, auth: *const c_void) -> Option<SCHANNEL_CRED> {
 
 fn remember_twin(real: *const SecHandle, twin: SecHandle) {
     let displaced = if let Some(k) = key(real) {
-        super::lock_sdk(&TWINS, "demonware.schannel.twins")
-            .get_or_insert_with(HashMap::new)
-            .insert(k, twin)
+        super::state().schannel.remember_twin(k, twin)
     } else {
         Some(twin)
     };
@@ -290,17 +325,12 @@ crate::sys::ffi::ffi_fn! {
 /// credential's insert can move the map's entries while SSPI still reads it.
 fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Option<SecHandle> {
     let k = key(cred)?;
-    let started_here = key(ctx).is_some_and(|c| {
-        super::lock_sdk(&OURS, "demonware.schannel.ours")
-            .as_ref()
-            .is_some_and(|s| s.contains(&c))
-    });
+    let started_here = key(ctx).is_some_and(|c| super::state().schannel.is_ours(c));
     let first_to_ours = key(ctx).is_none() && is_target_host(target);
     if !(started_here || first_to_ours) {
         return None;
     }
-    let twins = super::lock_sdk(&TWINS, "demonware.schannel.twins");
-    match twins.as_ref().and_then(|t| t.get(&k)) {
+    match super::state().schannel.get_twin(k) {
         Some(t) => {
             if first_to_ours {
                 crate::log::throttled_key(("schannel tls", &target), 2, |n| {
@@ -309,7 +339,7 @@ fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Op
                     )
                 });
             }
-            Some(*t)
+            Some(t)
         }
         None => None,
     }
@@ -324,7 +354,7 @@ crate::sys::ffi::ffi_fn! {
         };
         {
             let _err = LastErrorGuard::new();
-            let twin = key(cred).and_then(|k| super::lock_sdk(&TWINS, "demonware.schannel.twins").as_mut().and_then(|t| t.remove(&k)));
+            let twin = key(cred).and_then(|k| super::state().schannel.take_twin(k));
             if let Some(mut twin) = twin {
                 unsafe { orig.call(&mut twin) };
             }
@@ -338,10 +368,8 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_ctx(ctx: *mut SecHandle) -> i32 {
         {
             let _err = LastErrorGuard::new();
-            if let Some(k) = key(ctx)
-                && let Some(s) = super::lock_sdk(&OURS, "demonware.schannel.ours").as_mut()
-            {
-                s.remove(&k);
+            if let Some(k) = key(ctx) {
+                super::state().schannel.remove_context(k);
             }
         }
         DELETE_CTX.call_or(-1, |orig| unsafe { orig.call(ctx) })
@@ -350,9 +378,7 @@ crate::sys::ffi::ffi_fn! {
 
 fn note_context(new_ctx: *mut SecHandle) {
     if let Some(c) = key(new_ctx) {
-        super::lock_sdk(&OURS, "demonware.schannel.ours")
-            .get_or_insert_with(HashSet::new)
-            .insert(c);
+        super::state().schannel.note_context(c);
     }
 }
 

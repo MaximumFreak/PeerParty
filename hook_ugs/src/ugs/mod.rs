@@ -38,10 +38,11 @@ pub mod data;
 pub mod dtls;
 pub mod lobby;
 pub mod relay;
+pub mod state;
 pub mod wire;
 
-use peerparty_core::sync::{Condvar, traced::Mutex};
-use std::sync::{LazyLock, OnceLock};
+pub use state::{UgsState, state};
+
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, JoinResult, Lobby, PeerId};
@@ -101,8 +102,7 @@ const MARKERS: &[&[u8]] = &[
 
 /// Whether the game ships Unity's Lobby, Relay or Multiplayer SDK (checked once).
 fn ships_multiplayer() -> bool {
-    static FOUND: OnceLock<bool> = OnceLock::new();
-    *FOUND.get_or_init(|| {
+    *state().found.get_or_init(|| {
         let Ok(exe) = std::env::current_exe() else { return false };
         let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else { return false };
         let data = dir.join(format!("{}_Data", stem.to_string_lossy()));
@@ -232,19 +232,15 @@ pub fn peer_of(player: &str) -> Option<PeerId> {
 
 /// Results of LAN searches and joins, handed from the pump to the waiting request.
 #[derive(Default)]
-struct Waits {
+pub(crate) struct Waits {
     searches: std::collections::HashMap<u64, Vec<Lobby>>,
     joins: std::collections::HashMap<String, JoinResult>,
 }
 
-static WAITS: LazyLock<(Mutex<Waits>, Condvar)> =
-    LazyLock::new(|| (Mutex::new("ugs.waits", Waits::default()), Condvar::new()));
-
 /// Starts (once) the thread that drains the LAN's events for UGS: search and join
 /// results go to the waiting requests, lobby changes to lobby.rs (Wire events).
 pub fn start_pump() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
+    state().pump_started.get_or_init(|| {
         net::subscribe(Front::Ugs);
         std::thread::spawn(|| {
             loop {
@@ -253,7 +249,7 @@ pub fn start_pump() {
                 for ev in events {
                     match ev {
                         Event::SearchDone { search, results } => {
-                            let (m, cv) = &*WAITS;
+                            let (m, cv) = &state().waits;
                             let mut w = m.lock();
                             if w.searches.len() >= 64 {
                                 w.searches.clear();
@@ -262,7 +258,7 @@ pub fn start_pump() {
                             cv.notify_all();
                         }
                         Event::JoinDone { lobby, result } => {
-                            let (m, cv) = &*WAITS;
+                            let (m, cv) = &state().waits;
                             let mut w = m.lock();
                             if w.joins.len() >= 64 {
                                 w.joins.clear();
@@ -316,7 +312,7 @@ pub fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
     };
     start_pump();
     let id = lan.search(query);
-    let (m, cv) = &*WAITS;
+    let (m, cv) = &state().waits;
     let deadline = Instant::now() + wait;
     let mut w = m.lock();
     loop {
@@ -334,7 +330,7 @@ pub fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
 
 /// Waits for a join the LAN engine is running to finish.
 pub fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
-    let (m, cv) = &*WAITS;
+    let (m, cv) = &state().waits;
     let deadline = Instant::now() + wait;
     let mut w = m.lock();
     loop {
@@ -351,7 +347,7 @@ pub fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
 
 /// Forgets a stale join result before a new join (a retried join must not see it).
 pub fn clear_join(lobby: &str) {
-    crate::sys::lock(&WAITS.0).joins.remove(lobby);
+    crate::sys::lock(&state().waits.0).joins.remove(lobby);
 }
 
 #[cfg(test)]

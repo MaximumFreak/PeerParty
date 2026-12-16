@@ -28,7 +28,6 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use peerparty_core::{
@@ -372,16 +371,30 @@ fn with_version(mut view: Json, version: i64, updated: &str) -> Json {
 
 // ---- versions and patches ----
 
-struct Tracked {
+pub(crate) struct Tracked {
     version: i64,
     view: Json,
     updated: String,
 }
 
-static TRACK: LazyLock<Mutex<HashMap<String, Tracked>>> =
-    LazyLock::new(|| Mutex::new("ugs.lobby.track", Default::default()));
-static KICKED: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new("ugs.lobby.kicked", Default::default()));
+pub(crate) struct LobbyState {
+    pub(super) track: Mutex<HashMap<String, Tracked>>,
+    pub(super) kicked: Mutex<HashSet<String>>,
+}
+
+impl LobbyState {
+    pub(crate) fn new() -> Self {
+        Self {
+            track: Mutex::new("ugs.lobby.track", Default::default()),
+            kicked: Mutex::new("ugs.lobby.kicked", Default::default()),
+        }
+    }
+
+    pub(crate) fn forget(&self, id: &str) {
+        super::lock_sdk(&self.track, "ugs.lobby.track").remove(id);
+        super::lock_sdk(&self.kicked, "ugs.lobby.kicked").remove(id);
+    }
+}
 
 pub fn channel(id: &str) -> String {
     format!("lobby:{id}")
@@ -389,7 +402,7 @@ pub fn channel(id: &str) -> String {
 
 /// Lobbies whose changes this copy follows.
 pub fn tracked() -> Vec<String> {
-    super::lock_sdk(&TRACK, "ugs.lobby.track")
+    super::lock_sdk(&super::state().lobby.track, "ugs.lobby.track")
         .keys()
         .cloned()
         .collect()
@@ -398,19 +411,18 @@ pub fn tracked() -> Vec<String> {
 /// A LAN member status change: we may have been kicked.
 pub fn member_status(id: &str, member: PeerId, status: MemberStatus) {
     let Some(lan) = net::lan() else { return };
-    if !super::lock_sdk(&TRACK, "ugs.lobby.track").contains_key(id) {
+    if !super::lock_sdk(&super::state().lobby.track, "ugs.lobby.track").contains_key(id) {
         return;
     }
     if member == lan.me() && status == MemberStatus::Kicked {
-        super::lock_sdk(&KICKED, "ugs.lobby.kicked").insert(id.to_string());
+        super::lock_sdk(&super::state().lobby.kicked, "ugs.lobby.kicked").insert(id.to_string());
     }
     log!("ugs lobby {id}: player {} {status:?}", player_id(member));
 }
 
 /// Stops following a lobby without telling the game it's gone (we left or deleted it).
 fn forget(id: &str) {
-    super::lock_sdk(&TRACK, "ugs.lobby.track").remove(id);
-    super::lock_sdk(&KICKED, "ugs.lobby.kicked").remove(id);
+    super::state().lobby.forget(id);
 }
 
 /// Our copy's current view of a lobby we're in, with its version; changes since the
@@ -421,7 +433,7 @@ pub fn refresh(id: &str) -> Option<Json> {
         Some(l) if l.namespace == NS => {
             let view = render(&l, lan.me());
             let now = now_iso();
-            let mut t = super::lock_sdk(&TRACK, "ugs.lobby.track");
+            let mut t = super::lock_sdk(&super::state().lobby.track, "ugs.lobby.track");
             let e = t.entry(id.to_string()).or_insert_with(|| Tracked {
                 version: 1,
                 view: view.clone(),
@@ -438,9 +450,9 @@ pub fn refresh(id: &str) -> Option<Json> {
         }
         Some(_) => None,
         None => {
-            let gone = super::lock_sdk(&TRACK, "ugs.lobby.track").remove(id);
+            let gone = super::lock_sdk(&super::state().lobby.track, "ugs.lobby.track").remove(id);
             if let Some(e) = gone {
-                if super::lock_sdk(&KICKED, "ugs.lobby.kicked").remove(id) {
+                if super::lock_sdk(&super::state().lobby.kicked, "ugs.lobby.kicked").remove(id) {
                     log!("ugs lobby {id}: we were removed");
                     wire::kick(&channel(id));
                 } else {
@@ -454,7 +466,7 @@ pub fn refresh(id: &str) -> Option<Json> {
 }
 
 fn version_of(id: &str) -> (i64, String) {
-    super::lock_sdk(&TRACK, "ugs.lobby.track")
+    super::lock_sdk(&super::state().lobby.track, "ugs.lobby.track")
         .get(id)
         .map(|t| (t.version, t.updated.clone()))
         .unwrap_or((1, now_iso()))

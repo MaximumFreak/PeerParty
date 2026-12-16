@@ -11,7 +11,6 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
-use std::sync::LazyLock;
 
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
@@ -51,8 +50,70 @@ struct Handles {
     requests: HashMap<usize, String>,
 }
 
-static H: LazyLock<Mutex<Handles>> =
-    LazyLock::new(|| Mutex::new("xboxlive.winhttp.h", Default::default()));
+/// Per-instance WinHTTP connection/request trace handle registry.
+pub(crate) struct WinHttpState {
+    handles: Mutex<Handles>,
+}
+
+impl WinHttpState {
+    pub(crate) fn new() -> Self {
+        Self {
+            handles: Mutex::new("xboxlive.winhttp.h", Handles::default()),
+        }
+    }
+
+    pub(crate) fn note_host(&self, conn: usize, host: Option<String>) {
+        let mut s = super::lock_sdk(&self.handles, "xboxlive.winhttp.h");
+        if let Some(host) = host {
+            if s.hosts.len() >= KEEP {
+                s.hosts.clear();
+            }
+            s.hosts.insert(conn, host);
+        } else {
+            s.hosts.remove(&conn);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_for(&self, conn: usize) -> Option<String> {
+        super::lock_sdk(&self.handles, "xboxlive.winhttp.h")
+            .hosts
+            .get(&conn)
+            .cloned()
+    }
+
+    fn host_or_clear_request(&self, conn: usize, req: usize) -> Option<String> {
+        let mut s = super::lock_sdk(&self.handles, "xboxlive.winhttp.h");
+        match s.hosts.get(&conn).cloned() {
+            Some(host) => Some(host),
+            None => {
+                s.requests.remove(&req);
+                None
+            }
+        }
+    }
+
+    fn remove_request(&self, req: usize) {
+        super::lock_sdk(&self.handles, "xboxlive.winhttp.h")
+            .requests
+            .remove(&req);
+    }
+
+    fn note_request(&self, req: usize, call: String) {
+        let mut s = super::lock_sdk(&self.handles, "xboxlive.winhttp.h");
+        if s.requests.len() >= KEEP {
+            s.requests.clear();
+        }
+        s.requests.insert(req, call);
+    }
+
+    fn request_call(&self, req: usize) -> Option<String> {
+        super::lock_sdk(&self.handles, "xboxlive.winhttp.h")
+            .requests
+            .get(&req)
+            .cloned()
+    }
+}
 
 fn wstr(p: *const u16) -> String {
     if p.is_null() {
@@ -116,17 +177,11 @@ crate::sys::ffi::ffi_fn! {
         if h != 0 {
             let _err = LastErrorGuard::new();
             let host = wstr(server).trim_end_matches('.').to_ascii_lowercase();
-            let mut s = super::lock_sdk(&H, "xboxlive.winhttp.h");
             let is_xbl = host.ends_with(".xboxlive.com");
             let is_service = crate::curl::trace() && crate::net::is_service_host(&host);
-            if is_xbl || is_service {
-                if s.hosts.len() >= KEEP {
-                    s.hosts.clear();
-                }
-                s.hosts.insert(h, host);
-            } else {
-                s.hosts.remove(&h);
-            }
+            super::state()
+                .winhttp
+                .note_host(h, (is_xbl || is_service).then_some(host));
         }
         h
     }
@@ -149,15 +204,8 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         }
         let _err = LastErrorGuard::new();
-        let host = {
-            let mut s = super::lock_sdk(&H, "xboxlive.winhttp.h");
-            match s.hosts.get(&connection).cloned() {
-                Some(host) => host,
-                None => {
-                    s.requests.remove(&h);
-                    return h;
-                }
-            }
+        let Some(host) = super::state().winhttp.host_or_clear_request(connection, h) else {
+            return h;
         };
         let verb = Some(wstr(verb)).filter(|v| !v.is_empty()).unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
         let path = Some(wstr(object)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
@@ -166,15 +214,13 @@ crate::sys::ffi::ffi_fn! {
             super::learn(x);
         }
         if is_xbl && crate::curl::xcurl_traced() {
-            super::lock_sdk(&H, "xboxlive.winhttp.h").requests.remove(&h);
+            super::state().winhttp.remove_request(h);
             return h;
         }
         if crate::curl::trace() {
-            let mut s = super::lock_sdk(&H, "xboxlive.winhttp.h");
-            if s.requests.len() >= KEEP {
-                s.requests.clear();
-            }
-            s.requests.insert(h, format!("{verb} https://{host}{path}"));
+            super::state()
+                .winhttp
+                .note_request(h, format!("{verb} https://{host}{path}"));
         } else {
             let shape = super::shape(&path);
             crate::log::throttled_key(("xbl-winhttp", &verb, &host, &shape), 2, |n| {
@@ -186,11 +232,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn trace_body(request: usize, data: *const u8, len: u32, what: &str) {
-    let Some(call) = super::lock_sdk(&H, "xboxlive.winhttp.h")
-        .requests
-        .get(&request)
-        .cloned()
-    else {
+    let Some(call) = super::state().winhttp.request_call(request) else {
         return;
     };
     let len = (len as usize).min(BODY_MAX);
