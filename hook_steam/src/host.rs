@@ -11,8 +11,8 @@ pub(crate) mod saves {
     use std::path::PathBuf;
 
     pub(crate) use peerparty_hook_rt::host::saves::{
-        adopt_steam, earlier_own_steam_ids, first_slot, learn, own_saves, vfs_note_steam_remote,
-        watching, write_whole,
+        adopt_legacy_steam, adopt_steam, earlier_own_steam_ids, first_slot, learn, own_saves,
+        vfs_note_steam_remote, watching, write_whole,
     };
 
     #[cfg(test)]

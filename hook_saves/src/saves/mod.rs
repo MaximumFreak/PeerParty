@@ -20,7 +20,7 @@
 //!   for this PC, if there is one (ids used to be random; the core lists them in
 //!   `slot-0.previous`), else from steam_api's SteamID. A PC that ran a build which
 //!   deleted `slot-0.id` without listing it has no list: there the save's neighbours
-//!   named after another PeerParty SteamID (account 2^31 and up) are candidates, except
+//!   named after another PeerParty SteamID (account 0x7800_0000 and up) are candidates, except
 //!   steam_api's and every slot's now and second copies' earlier ones; the one with the
 //!   newest file is taken, each candidate and the choice logged (`guess_earlier`). The original is only read,
 //!   never written, renamed or deleted, so a game that rejects the copy (a save that
@@ -260,7 +260,10 @@ pub fn adopt_steam(own: u64, game: u64, earlier: &[u64]) {
     // With no earlier SteamID listed (a PC whose slot-0.id was deleted before ids were
     // kept), one is looked for among the save's neighbours before steam_api's is taken.
     // A listed one is exact: then a game with no save under it never had one.
-    if earlier.is_empty() {
+    // The current peer's legacy 0x8000_0000+ ID is always tried explicitly first, so it
+    // does not count as a listed previous peer ID here.
+    let current_legacy = first_slot().map(crate::steam::ids::legacy_lan_steam_id);
+    if should_guess_earlier(earlier, current_legacy) {
         let mut never = vec![game];
         never.extend(other_slot_steam_ids());
         *crate::sys::lock(&STATE.guess) = Some((own, never));
@@ -270,6 +273,34 @@ pub fn adopt_steam(own: u64, game: u64, earlier: &[u64]) {
             "saves: saves under SteamID {own} (account {}) start from a copy of {game}'s (account {}) the first time; the originals are only read",
             own as u32,
             game as u32
+        );
+        arm_now();
+    }
+}
+
+/// Whether `adopt_steam` should arm neighbour guessing (`STATE.guess`): true when no
+/// earlier peer ID is listed (ignoring the current slot's legacy `0x8000_0000+` ID, which
+/// is always included for in-place migration).
+fn should_guess_earlier(earlier: &[u64], current_legacy: Option<u64>) -> bool {
+    earlier.iter().all(|id| Some(*id) == current_legacy)
+}
+
+/// Migrates a copy's own saves keyed by its legacy `0x8000_0000+` LAN SteamID to its new
+/// positive-`i32` LAN SteamID, once only. Skipped under `--copy-saves` so player 1's save
+/// replaces it instead.
+pub fn adopt_legacy_steam(own: u64, legacy: u64) {
+    if own == 0 || legacy == 0 || own == legacy || crate::config::HookConfig::global().copy_saves {
+        return;
+    }
+    let mut n = 0;
+    for (ours, from) in steam_names(own, legacy) {
+        n += usize::from(add(&ours, &from, true));
+    }
+    if n > 0 {
+        log!(
+            "saves: saves under SteamID {own} (account {}) start from a copy of legacy {legacy}'s (account {}) the first time",
+            own as u32,
+            legacy as u32
         );
         arm_now();
     }
@@ -438,7 +469,7 @@ fn newest_in(p: &Path) -> Option<std::time::SystemTime> {
 
 /// The saves beside `root` (the save under SteamID `own`, by its SteamID or account id)
 /// that may be an earlier PeerParty SteamID's: the same name with another PeerParty
-/// SteamID in it (account at 2^31 and up, where no real one is: steamids.rs), none of
+/// SteamID in it (account 0x7800_0000 and up, where no real one is: steamids.rs), none of
 /// `never`'s. Each with its newest file's time; None when it holds no file.
 fn earlier_candidates(
     root: &Path,
@@ -1846,6 +1877,16 @@ mod tests {
         // Only empty ones: none.
         assert_eq!(pick_newest(&[(base.join("x"), None)]), None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn current_legacy_id_does_not_disable_unlisted_earlier_guessing() {
+        let cur_legacy = crate::steam::ids::legacy_lan_steam_id(peerparty_core::PeerId([0xa1; 16]));
+        let prev = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x10; 16]));
+        assert!(should_guess_earlier(&[], Some(cur_legacy)));
+        assert!(should_guess_earlier(&[cur_legacy], Some(cur_legacy)));
+        assert!(!should_guess_earlier(&[cur_legacy, prev], Some(cur_legacy)));
+        assert!(!should_guess_earlier(&[prev], None));
     }
 
     #[test]

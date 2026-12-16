@@ -337,10 +337,13 @@ pub fn my_steam_id() -> u64 {
             b.dirty = true;
         }
         if !first && !lan.server() {
+            // Migrate this copy's own saves from its legacy 0x8000_0000+ LAN SteamID once
+            // (skipped under --copy-saves so player 1's save replaces it instead).
+            crate::saves::adopt_legacy_steam(id, crate::steam::ids::legacy_lan_steam_id(lan.me()));
             // --copy-saves: saves under this LAN SteamID start from the first copy's: under
             // its own SteamID for this PC when it has one, else (or when that has no
             // save yet) steam_api's.
-            let mut mains = vec![crate::steam::ids::legacy_lan_steam_id(lan.me())];
+            let mut mains = Vec::new();
             if own_id_on()
                 && let Some(slot0) = crate::saves::first_slot()
             {
@@ -352,6 +355,8 @@ pub fn my_steam_id() -> u64 {
                 crate::saves::learn(&id.to_string(), &main.to_string());
                 crate::saves::learn(&(id as u32).to_string(), &(main as u32).to_string());
             }
+        } else if first && no_real_needed && real.is_none() {
+            crate::saves::adopt_legacy_steam(id, crate::steam::ids::legacy_lan_steam_id(lan.me()));
         }
         log!(
             "steam-lan our SteamID is {id} ({})",

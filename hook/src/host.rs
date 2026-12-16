@@ -345,6 +345,10 @@ impl OverlayHost for HookHost {
 }
 
 impl SavesHost for HookHost {
+    fn adopt_legacy_steam(&self, own: u64, legacy: u64) {
+        saves::adopt_legacy_steam(own, legacy);
+    }
+
     fn adopt_on(&self) -> bool {
         saves::adopt_on()
     }
