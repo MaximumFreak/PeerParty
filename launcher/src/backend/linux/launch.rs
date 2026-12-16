@@ -425,6 +425,7 @@ mod run {
         audio_routing_any: bool,
         initial_audio_snap: Option<crate::backend::linux::audio_map::LiveAudioSnapshot>,
         vk_layer_dir: Option<PathBuf>,
+        host_dmabuf_caps: Option<peerparty_launcher_gfx::dmabuf::DmabufHostCaps>,
         cpu_cores: Option<u32>,
         shared_waiters: Arc<peerparty_core::sync::Mutex<Vec<(u32, Waiter)>>>,
         shared_pids: Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>>,
@@ -531,6 +532,9 @@ mod run {
                 );
                 return None;
             };
+            if let Some(caps) = &self.host_dmabuf_caps {
+                rx.set_host_caps(Some(caps.clone()));
+            }
             env.set(penv::DMABUF_SOCK, rx.sock_path());
             env.set(penv::VK_LAYER, "1");
             let existing = env
@@ -909,6 +913,11 @@ mod run {
             None
         };
 
+        let host_dmabuf_caps = vk_layer_dir
+            .is_some()
+            .then(peerparty_launcher_gfx::vkblit::probe_host_dmabuf_caps)
+            .flatten();
+
         let ctx = Arc::new(SlotSpawnContext {
             command,
             base_env,
@@ -923,6 +932,7 @@ mod run {
             audio_routing_any,
             initial_audio_snap,
             vk_layer_dir,
+            host_dmabuf_caps,
             cpu_cores,
             shared_waiters: shared_waiters.clone(),
             shared_pids: shared_pids.clone(),

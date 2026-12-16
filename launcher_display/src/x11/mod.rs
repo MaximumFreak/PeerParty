@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use peerparty_protocol::session::PaneRect;
 
-use peerparty_launcher_gfx::dmabuf::DmabufReceiver;
+use peerparty_launcher_gfx::dmabuf::{DmabufHostCaps, DmabufReceiver};
 use peerparty_launcher_gfx::gpu_egui::{EguiLayer, EguiTextureCache, TexturesDelta};
 use peerparty_launcher_gfx::ring::{PixelFrames, RingBlock};
 use peerparty_launcher_gfx::vkblit::OverlayPixels;
@@ -120,6 +120,7 @@ pub(super) struct Shared {
     pub(super) egui_overlay: Mutex<EguiOverlayState>,
     pub(super) egui_toast: Mutex<EguiOverlayState>,
     pub(super) supports_gpu_egui: AtomicBool,
+    pub(super) host_dmabuf_caps: Mutex<Option<DmabufHostCaps>>,
     pub(super) toast: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
     pub(super) stage: Mutex<StageState>,
     pub(super) bounds: Mutex<MonitorBounds>,
@@ -179,6 +180,7 @@ impl LinuxWindow {
                 egui_overlay: Mutex::new(EguiOverlayState::default()),
                 egui_toast: Mutex::new(EguiOverlayState::default()),
                 supports_gpu_egui: AtomicBool::new(false),
+                host_dmabuf_caps: Mutex::new(None),
                 toast: Mutex::new((0, None)),
                 stage: Mutex::new((0, None)),
                 bounds: Mutex::new(bounds),
@@ -588,6 +590,9 @@ impl LinuxWindow {
                 .filter(|(_, _, preview)| !preview)
                 .and_then(|(r, _, _)| r.clone());
             d.bind_ring(ring);
+            if let Some(caps) = lock(&self.shared.host_dmabuf_caps).clone() {
+                d.set_host_caps(Some(caps));
+            }
             let s = self.shared.clone();
             d.set_wake(Some(Arc::new(move || s.wake())));
         }

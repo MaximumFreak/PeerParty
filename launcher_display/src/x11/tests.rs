@@ -261,6 +261,7 @@ fn sync_swap_extent_updates_bounds_and_flags_resize_only_on_change() {
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
         egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(false),
+        host_dmabuf_caps: Mutex::new(None),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
         bounds: Mutex::new(MonitorBounds {
@@ -312,6 +313,7 @@ fn update_bounds_origin_updates_position_and_flags_resize_only_on_change() {
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
         egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(false),
+        host_dmabuf_caps: Mutex::new(None),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
         bounds: Mutex::new(MonitorBounds {
@@ -404,6 +406,7 @@ fn set_shared_toast_pixels_skips_redundant_clear_and_bumps_generation() {
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
         egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(false),
+        host_dmabuf_caps: Mutex::new(None),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
         bounds: Mutex::new(MonitorBounds {
@@ -457,6 +460,7 @@ fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay()
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
         egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(true),
+        host_dmabuf_caps: Mutex::new(None),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
         bounds: Mutex::new(MonitorBounds {
@@ -785,6 +789,7 @@ fn pending_bounds_skips_x11_move_on_dpi_only_and_defers_extent_until_configure()
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
         egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(false),
+        host_dmabuf_caps: Mutex::new(None),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
         bounds: Mutex::new(cur),
