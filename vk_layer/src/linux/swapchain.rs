@@ -7,11 +7,13 @@ use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use peerparty_vk_proto::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
+use peerparty_vk_proto::swapchain_lifecycle::{
+    AcquireAttempt, AcquireDriver, PresentBatchBackend, PresentBatchItem, PresentVirtualOutcome,
+    capped_poll_timeout_ms, drive_acquire, drive_present_batch, next_swapchain_generation,
+};
 use peerparty_vk_proto::vk_dispatch::FastQueueSlot;
 use peerparty_vk_proto::vk_swapchain::{
-    AcquireAttempt, AcquireDriver, PresentBatchBackend, PresentBatchItem, PresentVirtualOutcome,
-    drive_acquire, drive_present_batch, empty_signal_submit_info, next_virtual_swapchain_handle,
-    sanitize_old_swapchain_handle,
+    empty_signal_submit_info, next_virtual_swapchain_handle, sanitize_old_swapchain_handle,
 };
 
 use crate::capture::{
@@ -233,8 +235,7 @@ ffi_fn! {
                             socket_dead = true;
                             None
                         } else {
-                            let generation = *next_generation;
-                            *next_generation = next_generation.wrapping_add(1).max(1);
+                            let generation = next_swapchain_generation(next_generation);
                             let vsc = VirtualSwapchain::new(
                                 device,
                                 funcs,
@@ -557,12 +558,8 @@ impl AcquireDriver for LinuxAcquireDriver<'_> {
 
     fn wait_for_slot(&mut self, wait_ctx: Self::WaitCtx, deadline: Option<Instant>) -> bool {
         let (mut poll_fds, poll_fd_len) = wait_ctx;
-        let wait_ms = match deadline {
-            Some(d) => match d.checked_duration_since(Instant::now()) {
-                Some(rem) => (rem.as_millis().min(5) as i32).max(1),
-                None => return false,
-            },
-            None => 5,
+        let Some(wait_ms) = capped_poll_timeout_ms(deadline, Instant::now(), 5) else {
+            return false;
         };
         if poll_fd_len > 0 {
             unsafe {
@@ -888,11 +885,8 @@ unsafe fn finish_virtual_present(
     if had_client {
         match drain_device_messages(&mut inner, state.local_mods.as_ref(), sc) {
             DrainOutcome::Ok => {
-                if item_res >= 0
-                    && let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get(&sc)
-                    && vsc.is_suboptimal()
-                {
-                    item_res = vk::VK_SUBOPTIMAL_KHR;
+                if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get(&sc) {
+                    item_res = vsc.status().present_result(item_res >= 0);
                 }
             }
             DrainOutcome::OutOfDate { .. } | DrainOutcome::SocketDead => {
@@ -931,8 +925,7 @@ unsafe fn capture_real_swapchain_locked(
             (client.as_mut(), swapchains.get_mut(&sc))
         {
             if entry.capture.is_none() && !entry.capture_failed {
-                let generation = *next_generation;
-                *next_generation = next_generation.wrapping_add(1).max(1);
+                let generation = next_swapchain_generation(next_generation);
                 match unsafe {
                     SwapchainCapture::new(
                         state.device(),
