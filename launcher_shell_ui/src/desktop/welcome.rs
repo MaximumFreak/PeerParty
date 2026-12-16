@@ -172,6 +172,13 @@ impl Welcome {
         self.join.take().is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn preview_choices(&mut self, split: bool, friends: bool, public: bool) {
+        self.split = split;
+        self.friends = friends;
+        self.public = public;
+    }
+
     /// The answers, as settings. The room code it cleared, if it did (it may be nowhere
     /// else on this PC; Play together offers it back).
     pub fn apply(&self, p: &mut Prefs, backend: &dyn LauncherBackend) -> Option<String> {
