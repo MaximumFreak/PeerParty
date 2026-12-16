@@ -94,9 +94,10 @@ pub fn rewrite_lan_beacon_host_ip(
 
 enum StandardReply {
     Rewrite(usize, u16),
-    /// Valid standard layout whose embedded IP is already `shown` or non-rewritable;
-    /// stop rather than falling through to Pass 2 and risking trailing settings.
-    MatchedNoOp,
+    /// Valid standard layout whose embedded IP already matches `shown`.
+    AlreadyShown,
+    /// Valid standard layout whose embedded IP is non-rewritable (e.g. loopback/unspecified).
+    NonRewritableIp,
     NotStandard,
 }
 
@@ -104,9 +105,86 @@ fn find_host_ip_offset(payload: &[u8], shown: Ipv4Addr) -> Option<(usize, u16)> 
     let body_start = parse_beacon_body_offset(payload)?;
     match parse_standard_session_reply(payload, body_start, shown) {
         StandardReply::Rewrite(offset, port) => Some((offset, port)),
-        StandardReply::MatchedNoOp => None,
+        StandardReply::AlreadyShown | StandardReply::NonRewritableIp => None,
         StandardReply::NotStandard => scan_session_info_fallback(payload, body_start, shown),
     }
+}
+
+/// Produces a redacted, PII-free structural summary for an inbound UDP LAN beacon or
+/// broadcast reply that `rewrite_lan_beacon_host_ip` did not rewrite.
+///
+/// Returns `None` when the reply already carries `shown` (no rewrite needed). Never
+/// includes raw IPv4 addresses, hostnames, player names, or raw payload bytes.
+pub fn describe_unrewritten_lan_beacon(payload: &[u8], shown: Ipv4Addr) -> Option<String> {
+    let ver = payload.first().copied().unwrap_or(0);
+    let plat = payload.get(1).copied().unwrap_or(0);
+    let Some(body_start) = parse_beacon_body_offset(payload) else {
+        let sr_at = payload
+            .get(..payload.len().min(64))
+            .and_then(|head| head.windows(2).position(|w| w == b"SR"));
+        return Some(format!(
+            "len={} header=none ver={ver} plat={plat} sr_at={sr_at:?}",
+            payload.len()
+        ));
+    };
+
+    let subsys_tag = if body_start > HEADER_LEN {
+        let subsys_len = usize::from(payload[5]);
+        let raw = &payload[6..6 + subsys_len];
+        let trimmed = raw.strip_suffix(&[0]).unwrap_or(raw);
+        std::str::from_utf8(trimmed).unwrap_or("?")
+    } else {
+        "-"
+    };
+
+    match parse_standard_session_reply(payload, body_start, shown) {
+        StandardReply::AlreadyShown => return None,
+        StandardReply::NonRewritableIp => {
+            return Some(format!(
+                "len={} header={body_start} ver={ver} plat={plat} subsys={subsys_tag} reason=non_rewritable_ip",
+                payload.len()
+            ));
+        }
+        StandardReply::Rewrite(_, _) | StandardReply::NotStandard => {}
+    }
+
+    let mut cur = body_start;
+    let stage = match read_nbo_str(payload, &mut cur, MAX_NBO_STR_LEN) {
+        None => "owner_id".to_string(),
+        Some(owner_id) => match read_nbo_str(payload, &mut cur, MAX_NBO_STR_LEN) {
+            None => format!("owner_name owner_id_len={}", owner_id.len()),
+            Some(owner_name) => {
+                let open_priv = read_be_i32(payload, &mut cur);
+                let open_pub = read_be_i32(payload, &mut cur);
+                match (open_priv, open_pub) {
+                    (Some(priv_c), Some(pub_c))
+                        if (0..=MAX_OPEN_CONNECTIONS).contains(&priv_c)
+                            && (0..=MAX_OPEN_CONNECTIONS).contains(&pub_c) =>
+                    {
+                        let next_str_len = payload
+                            .get(cur..cur + 4)
+                            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                            .map(i32::from_be_bytes)
+                            .filter(|&n| (0..=MAX_NBO_STR_LEN as i32).contains(&n));
+                        format!(
+                            "addr_or_sid owner_id_len={} owner_name_len={} open=({priv_c},{pub_c}) next_str_len={next_str_len:?}",
+                            owner_id.len(),
+                            owner_name.len()
+                        )
+                    }
+                    _ => format!(
+                        "open_conns owner_id_len={} owner_name_len={}",
+                        owner_id.len(),
+                        owner_name.len()
+                    ),
+                }
+            }
+        },
+    };
+    Some(format!(
+        "len={} header={body_start} ver={ver} plat={plat} subsys={subsys_tag} stage={stage}",
+        payload.len()
+    ))
 }
 
 /// Pass 1: strict parse of `OnlineSubsystemNull`-style LAN beacon response layouts:
@@ -122,10 +200,12 @@ fn parse_standard_session_reply(
     let Some((ip_offset, ip, port)) = parse_standard_session_fields(payload, body_start) else {
         return StandardReply::NotStandard;
     };
-    if is_rewritable_ipv4(ip, shown) {
+    if ip == shown {
+        StandardReply::AlreadyShown
+    } else if is_rewritable_ipv4(ip, shown) {
         StandardReply::Rewrite(ip_offset, port)
     } else {
-        StandardReply::MatchedNoOp
+        StandardReply::NonRewritableIp
     }
 }
 
@@ -554,5 +634,46 @@ mod tests {
         assert_eq!(&out[ip_pos..ip_pos + 4], &shown.octets());
         assert_eq!(&out[..ip_pos], &pkt[..ip_pos]);
         assert_eq!(&out[ip_pos + 4..len], &pkt[ip_pos + 4..]);
+    }
+
+    #[test]
+    fn describes_unrewritten_beacons_without_leaking_pii() {
+        let shown = Ipv4Addr::new(198, 19, 197, 147);
+
+        // Already rewritten -> None (no diagnostic noise).
+        let already = build_standard_beacon(shown, 7777, "A1B2C3D4E5F60718293A4B5C6D7E8F90");
+        assert_eq!(describe_unrewritten_lan_beacon(&already, shown), None);
+
+        // Extended header with non-standard body -> reports stage and subsystem, never player name.
+        let mut pkt = Vec::new();
+        pkt.push(11);
+        pkt.push(1);
+        push_nbo_str(&mut pkt, "RELAY");
+        pkt.extend_from_slice(&0x1234_5678i32.to_be_bytes());
+        pkt.extend_from_slice(b"SR");
+        pkt.extend_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_be_bytes());
+        push_nbo_str(&mut pkt, "secret-owner-id");
+        push_nbo_str(&mut pkt, "SecretPlayerName");
+        pkt.extend_from_slice(&0i32.to_be_bytes());
+        pkt.extend_from_slice(&3i32.to_be_bytes());
+        pkt.extend_from_slice(&[192, 168, 1, 50, 0, 0, 0, 0]);
+        let diag = describe_unrewritten_lan_beacon(&pkt, shown).expect("diagnostic");
+        assert!(diag.contains("header=25"));
+        assert!(diag.contains("subsys=RELAY"));
+        assert!(diag.contains("stage=addr_or_sid"));
+        assert!(diag.contains("next_str_len=None"));
+        assert!(!diag.contains("SecretPlayerName"));
+        assert!(!diag.contains("secret-owner-id"));
+        assert!(!diag.contains("192"));
+
+        // Non-matching header with SR at offset 18 -> reports header=none and sr_at=Some(18).
+        let mut odd = vec![0u8; 32];
+        odd[0] = 11;
+        odd[1] = 1;
+        odd[18] = b'S';
+        odd[19] = b'R';
+        let diag = describe_unrewritten_lan_beacon(&odd, shown).expect("diagnostic");
+        assert!(diag.contains("header=none"));
+        assert!(diag.contains("sr_at=Some(18)"));
     }
 }

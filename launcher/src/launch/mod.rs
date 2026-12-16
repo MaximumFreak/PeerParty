@@ -41,6 +41,41 @@ pub use types::{
     ChildEnv, Exited, FpsCap, Launch, LaunchError, SlotInput, SplitScreen, StaggerMode, why_line,
 };
 
+/// Human-readable version string passed to the hook (`PEERPARTY_VERSION`) and
+/// launch-failure logs: prefers `git describe` (`PEERPARTY_DESCRIBE`), falling back
+/// to the embedded build SHA (`PEERPARTY_BUILD_SHA`) so shallow CI/nightly builds
+/// still identify their exact commit in logs and peer handshakes.
+pub(crate) fn version_label() -> String {
+    format_version_label(
+        env!("CARGO_PKG_VERSION"),
+        option_env!("PEERPARTY_DESCRIBE"),
+        option_env!("PEERPARTY_BUILD_CHANNEL").unwrap_or(""),
+        option_env!("PEERPARTY_BUILD_SHA").unwrap_or(""),
+    )
+}
+
+pub(crate) fn format_version_label(
+    pkg_ver: &str,
+    describe: Option<&str>,
+    channel: &str,
+    sha: &str,
+) -> String {
+    let detail = match describe.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => d.to_string(),
+        None if sha.len() >= 7 => {
+            let short = &sha[..7];
+            if channel == "nightly" {
+                format!("nightly {short}")
+            } else {
+                short.to_string()
+            }
+        }
+        None if channel == "nightly" => "nightly".to_string(),
+        None => "no git".to_string(),
+    };
+    format!("{pkg_ver} ({detail})")
+}
+
 /// Starts the game `l` names with PeerParty, hosts it, and returns how it ended.
 pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     let mut env = ChildEnv::default();
@@ -129,14 +164,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
     env.set(penv::LOG_DIR, &log_dir);
     // The hook tells its LAN peers which PeerParty it is, commit included (net.rs).
-    env.set_default(
-        penv::VERSION,
-        format!(
-            "{} ({})",
-            env!("CARGO_PKG_VERSION"),
-            option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git")
-        ),
-    );
+    env.set_default(penv::VERSION, version_label());
     // For the hook's child following, which needs us for a child of the other bitness.
     if let Ok(me) = env::current_exe() {
         env.set(penv::EXE, me);
@@ -224,11 +252,8 @@ fn log_failure(log_dir: &Path, exe: &Path, e: LaunchError) -> LaunchError {
         .map(|(r, v)| format!(" [{r}{}{v}]", if v.is_empty() { "" } else { ": " }))
         .unwrap_or_default();
     let text = format!(
-        "[launcher {hour:02}:{minute:02}:{second:02}] PeerParty {} ({})
-[launcher {hour:02}:{minute:02}:{second:02}] {} didn't start: {e}{why}
-",
-        env!("CARGO_PKG_VERSION"),
-        option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git"),
+        "[launcher {hour:02}:{minute:02}:{second:02}] PeerParty {}\n[launcher {hour:02}:{minute:02}:{second:02}] {} didn't start: {e}{why}\n",
+        version_label(),
         exe.display()
     );
     let text = peerparty_core::redact::log_line(&text);
