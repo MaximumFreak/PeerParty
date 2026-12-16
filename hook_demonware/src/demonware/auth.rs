@@ -12,24 +12,49 @@
 //! it as it is when it starts with the ticket's magic number, so it's sent in the clear.
 //! Its session key is PeerParty's: lobby.rs reads it back out of the server ticket.
 
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::https::server::Request;
 use crate::log;
 use crate::util::json::Json;
 
-static TITLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The SteamID the last sign-in was for: the account the umbrella service's tokens are.
-static SIGNED_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) struct AuthState {
+    title: AtomicU32,
+    /// The SteamID the last sign-in was for: the account the umbrella service's tokens are.
+    signed_in: AtomicU64,
+}
+
+impl AuthState {
+    pub(crate) fn new() -> Self {
+        Self {
+            title: AtomicU32::new(0),
+            signed_in: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn title(&self) -> u32 {
+        self.title.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn signed_in(&self) -> u64 {
+        self.signed_in.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record_sign_in(&self, title_id: u32, steam_id: u64) {
+        self.title.store(title_id, Ordering::Relaxed);
+        self.signed_in.store(steam_id, Ordering::Relaxed);
+    }
+}
 
 /// The title id the game signed in with (0 before it has).
 pub fn title() -> u32 {
-    TITLE.load(std::sync::atomic::Ordering::Relaxed)
+    super::state().auth.title()
 }
 
 /// The account id the game signed in as (0 before it has).
 pub fn signed_in() -> u64 {
-    SIGNED_IN.load(std::sync::atomic::Ordering::Relaxed)
+    super::state().auth.signed_in()
 }
 
 /// bdAuthTicket's magic number.
@@ -157,7 +182,7 @@ pub fn server_ticket(player: &Player, session_key: &[u8; 24]) -> [u8; 128] {
 fn umbrella_tokens(req: &Request) -> (u16, String) {
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
     let has_ticket = body.get("ticket").as_str().is_some_and(|t| !t.is_empty());
-    let account = SIGNED_IN.load(std::sync::atomic::Ordering::Relaxed);
+    let account = signed_in();
     let account = if account != 0 {
         account
     } else {
@@ -320,8 +345,9 @@ pub fn handle(req: &Request) -> (u16, String) {
         .and_then(crate::util::encoding::base64_decode)
         .unwrap_or_default();
     let player = read_app_ticket(&token);
-    TITLE.store(title_id, std::sync::atomic::Ordering::Relaxed);
-    SIGNED_IN.store(player.steam_id, std::sync::atomic::Ordering::Relaxed);
+    super::state()
+        .auth
+        .record_sign_in(title_id, player.steam_id);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as u32)

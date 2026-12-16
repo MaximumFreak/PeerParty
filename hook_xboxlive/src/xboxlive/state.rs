@@ -1,0 +1,110 @@
+//! Encapsulated per-instance runtime state for the Xbox Live layer.
+//!
+//! All process-wide Xbox Live runtime state lives in [`XboxLiveState`], with a
+//! single top-level [`state`] adapter at the FFI/service boundary so unit tests
+//! can construct isolated instances via [`XboxLiveState::new`] without colliding
+//! on process-global statics.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, OnceLock};
+
+use super::Title;
+use super::real::RealPrivacyState;
+use super::ui::UiState;
+use super::winhttp::WinHttpState;
+
+/// Consolidated state for one Xbox Live stand-in instance.
+pub struct XboxLiveState {
+    pub(crate) title: OnceLock<Option<Title>>,
+    pub(crate) me: AtomicU64,
+    pub(crate) real: RealPrivacyState,
+    pub(crate) ui: UiState,
+    pub(crate) winhttp: WinHttpState,
+}
+
+impl XboxLiveState {
+    /// Creates an isolated Xbox Live runtime state with all sub-states reset.
+    pub fn new() -> Self {
+        Self {
+            title: OnceLock::new(),
+            me: AtomicU64::new(0),
+            real: RealPrivacyState::new(),
+            ui: UiState::new(),
+            winhttp: WinHttpState::new(),
+        }
+    }
+
+    pub fn my_xuid(&self) -> Option<u64> {
+        Some(self.me.load(Ordering::Relaxed)).filter(|x| *x != 0)
+    }
+
+    /// Notes the first non-zero XUID seen for this instance; returns `true` if newly set.
+    pub(crate) fn learn_xuid(&self, xuid: u64) -> bool {
+        xuid != 0
+            && self
+                .me
+                .compare_exchange(0, xuid, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+    }
+}
+
+impl Default for XboxLiveState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+static STATE: LazyLock<XboxLiveState> = LazyLock::new(XboxLiveState::new);
+
+/// Process-global Xbox Live state adapter used by the FFI/service entry points.
+pub fn state() -> &'static XboxLiveState {
+    &STATE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::json::Json;
+
+    #[test]
+    fn isolated_states_do_not_collide_across_subsystems() {
+        let a = XboxLiveState::new();
+        let b = XboxLiveState::new();
+
+        // Learned XUIDs are isolated per instance and first-write wins.
+        assert!(a.learn_xuid(2533_2747_9039_5904));
+        assert!(!a.learn_xuid(9999));
+        assert!(b.learn_xuid(2533_2747_9039_5905));
+        assert_eq!(a.my_xuid(), Some(2533_2747_9039_5904));
+        assert_eq!(b.my_xuid(), Some(2533_2747_9039_5905));
+
+        // Real privacy state, generation, and chat permissions are isolated per instance.
+        a.real.learn(
+            "GET",
+            "/users/xuid(1)/people/avoid",
+            &Json::Null,
+            r#"{"users":[{"xuid":"777"}]}"#,
+        );
+        assert_eq!(a.real.generation(), 1);
+        assert_eq!(b.real.generation(), 0);
+        assert_eq!(a.real.chat_permission(777), (0, 3));
+        assert_eq!(
+            b.real.chat_permission(777),
+            (crate::xboxlive::real::ALL_CHAT, 0)
+        );
+
+        // UI async-block tracking is isolated per instance.
+        a.ui.mark_ours(0x1000);
+        assert!(!b.ui.take_ours(0x1000));
+        assert!(a.ui.take_ours(0x1000));
+        assert!(!a.ui.take_ours(0x1000));
+
+        // WinHTTP handle tracking is isolated per instance.
+        a.winhttp.note_host(10, Some("social.xboxlive.com".into()));
+        assert_eq!(
+            a.winhttp.host_for(10).as_deref(),
+            Some("social.xboxlive.com")
+        );
+        assert_eq!(b.winhttp.host_for(10), None);
+    }
+}

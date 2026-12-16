@@ -1,5 +1,11 @@
 //! Flat free-function facade over the active `Host` capability implementation.
 
+fn fallback_lan_steam_id(peer: peerparty_core::PeerId) -> u64 {
+    let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
+    let account = (u32::from_le_bytes(b) & 0x07FF_FFFF) | 0x7800_0000;
+    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
+}
+
 pub mod child {
     use crate::host::traits::ProcessHost;
 
@@ -178,11 +184,7 @@ pub mod hub {
 
         pub fn steam_id(peer: PeerId) -> u64 {
             crate::host::host().map_or_else(
-                || {
-                    let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
-                    let account = (u32::from_le_bytes(b) & 0x07FF_FFFF) | 0x7800_0000;
-                    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
-                },
+                || super::super::fallback_lan_steam_id(peer),
                 |h| HubHost::steam_id(h, peer),
             )
         }
@@ -616,11 +618,7 @@ pub mod steam {
 
         pub fn lan_steam_id(peer: PeerId) -> u64 {
             crate::host::host().map_or_else(
-                || {
-                    let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
-                    let account = (u32::from_le_bytes(b) & 0x07FF_FFFF) | 0x7800_0000;
-                    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
-                },
+                || super::super::fallback_lan_steam_id(peer),
                 |h| BridgeHost::steam_lan_steam_id(h, peer),
             )
         }
@@ -634,19 +632,15 @@ pub mod steam {
 }
 
 pub mod xboxlive {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use peerparty_core::PeerId;
 
     use crate::host::traits::BridgeHost;
 
-    static FALLBACK_XUID: AtomicU64 = AtomicU64::new(0);
-
     pub fn learn(xuid: u64) {
         if let Some(h) = crate::host::host() {
             BridgeHost::xboxlive_learn(h, xuid);
-        } else if xuid != 0 {
-            FALLBACK_XUID.store(xuid, Ordering::Relaxed);
+        } else {
+            crate::host::fallback_xuid_learn(xuid);
         }
     }
 
@@ -654,8 +648,7 @@ pub mod xboxlive {
         if let Some(h) = crate::host::host() {
             BridgeHost::xboxlive_my_xuid(h)
         } else {
-            let v = FALLBACK_XUID.load(Ordering::Relaxed);
-            (v != 0).then_some(v)
+            crate::host::fallback_xuid_get()
         }
     }
 

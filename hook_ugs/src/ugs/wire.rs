@@ -17,7 +17,6 @@
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::Duration;
@@ -31,103 +30,137 @@ use crate::util::ws::{
     OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
 };
 
-enum Out {
+pub(crate) enum Out {
     Text(String),
 }
 
-/// Who listens on each channel: (connection id, its outbox).
-static SUBS: LazyLock<Mutex<HashMap<String, Vec<(u64, Sender<Out>)>>>> =
-    LazyLock::new(|| Mutex::new("ugs.wire.subs", Default::default()));
-/// Each channel's publication offset.
-static OFFSETS: LazyLock<Mutex<HashMap<String, u64>>> =
-    LazyLock::new(|| Mutex::new("ugs.wire.offsets", Default::default()));
-static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+pub(crate) struct WireState {
+    /// Who listens on each channel: (connection id, its outbox).
+    subs: Mutex<HashMap<String, Vec<(u64, Sender<Out>)>>>,
+    /// Each channel's publication offset.
+    offsets: Mutex<HashMap<String, u64>>,
+    next_conn: AtomicU64,
+}
+
+impl WireState {
+    pub(crate) fn new() -> Self {
+        Self {
+            subs: Mutex::new("ugs.wire.subs", Default::default()),
+            offsets: Mutex::new("ugs.wire.offsets", Default::default()),
+            next_conn: AtomicU64::new(1),
+        }
+    }
+
+    pub(crate) fn next_conn(&self) -> u64 {
+        self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn publish(&self, channel: &str, payload: &str) {
+        let offset = {
+            let mut o = super::lock_sdk(&self.offsets, "ugs.wire.offsets");
+            let n = o.entry(channel.to_string()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        let msg = Json::obj(vec![(
+            "push",
+            Json::obj(vec![
+                ("channel", Json::str(channel)),
+                (
+                    "pub",
+                    Json::obj(vec![
+                        (
+                            "data",
+                            Json::obj(vec![
+                                ("payload", Json::str(payload)),
+                                ("version", Json::str("1")),
+                            ]),
+                        ),
+                        ("offset", Json::Num(offset as f64)),
+                    ]),
+                ),
+            ]),
+        )])
+        .to_string();
+        let subs = super::lock_sdk(&self.subs, "ugs.wire.subs");
+        let n = subs.get(channel).map(|v| v.len()).unwrap_or(0);
+        for (_, tx) in subs.get(channel).into_iter().flatten() {
+            let _ = tx.send(Out::Text(msg.clone()));
+        }
+        crate::log::throttled_key(("ugs wire", &channel), 5, |c| {
+            log!("ugs wire: lobby event on {channel} to {n} subscriber(s) n={c}")
+        });
+    }
+
+    pub(crate) fn kick(&self, channel: &str) {
+        let msg = Json::obj(vec![(
+            "push",
+            Json::obj(vec![
+                ("channel", Json::str(channel)),
+                (
+                    "unsubscribe",
+                    Json::obj(vec![
+                        ("code", Json::Num(2000.0)),
+                        ("reason", Json::str("removed from the lobby")),
+                    ]),
+                ),
+            ]),
+        )])
+        .to_string();
+        if let Some(subs) = super::lock_sdk(&self.subs, "ugs.wire.subs").remove(channel) {
+            for (_, tx) in subs {
+                let _ = tx.send(Out::Text(msg.clone()));
+            }
+        }
+    }
+
+    pub(crate) fn subscribe(&self, channel: &str, conn: u64, tx: &Sender<Out>) {
+        let mut s = super::lock_sdk(&self.subs, "ugs.wire.subs");
+        let list = s.entry(channel.to_string()).or_default();
+        if !list.iter().any(|(c, _)| *c == conn) {
+            list.push((conn, tx.clone()));
+        }
+        log!("ugs wire: subscribed to {channel}");
+    }
+
+    pub(crate) fn unsubscribe(&self, channel: Option<&str>, conn: u64) {
+        let mut s = super::lock_sdk(&self.subs, "ugs.wire.subs");
+        for (ch, list) in s.iter_mut() {
+            if channel.is_none_or(|c| c == ch) {
+                list.retain(|(c, _)| *c != conn);
+            }
+        }
+        s.retain(|_, l| !l.is_empty());
+    }
+
+    pub(crate) fn offset_of(&self, channel: &str) -> u64 {
+        super::lock_sdk(&self.offsets, "ugs.wire.offsets")
+            .get(channel)
+            .copied()
+            .unwrap_or(0)
+    }
+}
 
 /// Sends a lobby event (a LobbyPatches JSON text) to the channel's subscribers.
 pub fn publish(channel: &str, payload: &str) {
-    let offset = {
-        let mut o = super::lock_sdk(&OFFSETS, "ugs.wire.offsets");
-        let n = o.entry(channel.to_string()).or_insert(0);
-        *n += 1;
-        *n
-    };
-    let msg = Json::obj(vec![(
-        "push",
-        Json::obj(vec![
-            ("channel", Json::str(channel)),
-            (
-                "pub",
-                Json::obj(vec![
-                    (
-                        "data",
-                        Json::obj(vec![
-                            ("payload", Json::str(payload)),
-                            ("version", Json::str("1")),
-                        ]),
-                    ),
-                    ("offset", Json::Num(offset as f64)),
-                ]),
-            ),
-        ]),
-    )])
-    .to_string();
-    let subs = super::lock_sdk(&SUBS, "ugs.wire.subs");
-    let n = subs.get(channel).map(|v| v.len()).unwrap_or(0);
-    for (_, tx) in subs.get(channel).into_iter().flatten() {
-        let _ = tx.send(Out::Text(msg.clone()));
-    }
-    crate::log::throttled_key(("ugs wire", &channel), 5, |c| {
-        log!("ugs wire: lobby event on {channel} to {n} subscriber(s) n={c}")
-    });
+    super::state().wire.publish(channel, payload);
 }
 
 /// Tells the channel's subscribers they were removed (the SDK's KickedFromLobby).
 pub fn kick(channel: &str) {
-    let msg = Json::obj(vec![(
-        "push",
-        Json::obj(vec![
-            ("channel", Json::str(channel)),
-            (
-                "unsubscribe",
-                Json::obj(vec![
-                    ("code", Json::Num(2000.0)),
-                    ("reason", Json::str("removed from the lobby")),
-                ]),
-            ),
-        ]),
-    )])
-    .to_string();
-    if let Some(subs) = super::lock_sdk(&SUBS, "ugs.wire.subs").remove(channel) {
-        for (_, tx) in subs {
-            let _ = tx.send(Out::Text(msg.clone()));
-        }
-    }
+    super::state().wire.kick(channel);
 }
 
 fn subscribe(channel: &str, conn: u64, tx: &Sender<Out>) {
-    let mut s = super::lock_sdk(&SUBS, "ugs.wire.subs");
-    let list = s.entry(channel.to_string()).or_default();
-    if !list.iter().any(|(c, _)| *c == conn) {
-        list.push((conn, tx.clone()));
-    }
-    log!("ugs wire: subscribed to {channel}");
+    super::state().wire.subscribe(channel, conn, tx);
 }
 
 fn unsubscribe(channel: Option<&str>, conn: u64) {
-    let mut s = super::lock_sdk(&SUBS, "ugs.wire.subs");
-    for (ch, list) in s.iter_mut() {
-        if channel.is_none_or(|c| c == ch) {
-            list.retain(|(c, _)| *c != conn);
-        }
-    }
-    s.retain(|_, l| !l.is_empty());
+    super::state().wire.unsubscribe(channel, conn);
 }
 
 fn offset_of(channel: &str) -> u64 {
-    super::lock_sdk(&OFFSETS, "ugs.wire.offsets")
-        .get(channel)
-        .copied()
-        .unwrap_or(0)
+    super::state().wire.offset_of(channel)
 }
 
 // ---- Centrifuge ----
@@ -254,7 +287,7 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
     if tls.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+    let conn = super::state().wire.next_conn();
     log!("ugs wire: socket {conn} open");
     let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
     let mut message: Vec<u8> = Vec::new();

@@ -32,12 +32,13 @@ pub mod crypto;
 pub mod lobby;
 pub mod mm;
 pub mod schannel;
+pub mod state;
 pub mod storage;
 pub mod stun;
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+
+pub use state::{DemonwareState, state};
 
 use crate::log;
 
@@ -72,17 +73,15 @@ pub fn wanted() -> bool {
         && !crate::host::modes::official("demonware")
 }
 
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-
 /// Whether the game has reached for Demonware and been sent here: then its Steam
 /// encrypted app ticket is PeerParty's too (steamlan.rs), for auth.rs to read.
 pub fn active() -> bool {
-    ACTIVE.load(Ordering::Relaxed)
+    state().active()
 }
 
 #[cfg(any(test, feature = "test-util"))]
 pub fn set_active() {
-    ACTIVE.store(true, Ordering::Relaxed);
+    state().set_active();
 }
 
 /// The address a lookup of `host` resolves to instead, or None to leave it alone.
@@ -93,7 +92,7 @@ pub fn redirect(host: &str) -> Option<String> {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     let ip = crate::https::server()?;
     start(ip);
-    ACTIVE.store(true, Ordering::Relaxed);
+    state().set_active();
     crate::log::throttled_key(("demonware redirect", &h), 2, |n| {
         log!("demonware {h} -> {ip} (PeerParty's Demonware service) n={n}")
     });
@@ -102,8 +101,7 @@ pub fn redirect(host: &str) -> Option<String> {
 
 /// Starts the lobby (TCP) and STUN (UDP) servers on `ip` (once).
 fn start(ip: Ipv4Addr) {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
+    state().started.get_or_init(|| {
         match TcpListener::bind(SocketAddrV4::new(ip, PORT)) {
             Ok(listener) => {
                 peerparty_base::own::tcp(PORT).forever();
@@ -135,8 +133,7 @@ fn start(ip: Ipv4Addr) {
 
 /// This PC's address on the LAN (the one its route out uses), for STUN's answers.
 pub fn lan_address() -> Ipv4Addr {
-    static ADDR: OnceLock<Ipv4Addr> = OnceLock::new();
-    *ADDR.get_or_init(|| {
+    *state().lan_addr.get_or_init(|| {
         // Connecting a UDP socket sends nothing; it only picks the route and source.
         let found = UdpSocket::bind("0.0.0.0:0")
             .and_then(|s| s.connect("192.0.2.1:9").map(|_| s))

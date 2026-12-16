@@ -36,13 +36,13 @@
 
 pub mod api;
 pub mod real;
+pub mod state;
 pub mod ui;
 pub mod winhttp;
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use peerparty_core::PeerId;
+
+pub use state::{XboxLiveState, state};
 
 use crate::https::server::Request;
 use crate::log;
@@ -114,8 +114,8 @@ pub struct Title {
 /// This game's title (checked once): the MicrosoftGame.config in the exe's folder or one
 /// of its parents (a packaged game's root).
 pub fn title() -> Option<&'static Title> {
-    static TITLE: OnceLock<Option<Title>> = OnceLock::new();
-    TITLE
+    state()
+        .title
         .get_or_init(|| {
             let exe = std::env::current_exe().ok()?;
             let config = exe
@@ -160,20 +160,14 @@ fn parse_config(xml: &str) -> Option<Title> {
 const XUID_KEY: &str = "peerparty:xuid";
 const STAND_IN_HIGH: u64 = 0x0009_FFFF_0000_0000;
 
-static ME: AtomicU64 = AtomicU64::new(0);
-
 /// This copy's player's XUID, once a request has shown it.
 pub fn my_xuid() -> Option<u64> {
-    Some(ME.load(Ordering::Relaxed)).filter(|x| *x != 0)
+    state().my_xuid()
 }
 
 /// Notes the player's XUID (the first one seen sticks) and publishes it on the LAN.
 pub fn learn(xuid: u64) {
-    if xuid == 0
-        || ME
-            .compare_exchange(0, xuid, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-    {
+    if !state().learn_xuid(xuid) {
         return;
     }
     log!("xboxlive: this copy's Xbox user is xuid {xuid}; it goes out in LAN presence");

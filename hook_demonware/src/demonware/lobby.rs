@@ -33,12 +33,62 @@ use super::auth::SERVER_TICKET_MARK;
 use super::crypto::{self, Keys};
 use super::hex;
 
-/// The session key of the latest sign-in, for a client auth whose server ticket isn't
-/// PeerParty's (it should always be).
-static LAST_KEY: Mutex<Option<[u8; 24]>> = Mutex::new("demonware.lobby.last_key", None);
+/// Per-instance lobby session-key and transaction-id state.
+pub(crate) struct LobbyState {
+    /// The session key of the latest sign-in, for a client auth whose server ticket isn't
+    /// PeerParty's (it should always be).
+    last_key: Mutex<Option<[u8; 24]>>,
+    transaction: AtomicU64,
+}
+
+impl LobbyState {
+    pub(crate) fn new() -> Self {
+        Self {
+            last_key: Mutex::new("demonware.lobby.last_key", None),
+            transaction: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn remember_session_key(&self, key: [u8; 24]) {
+        *super::lock_sdk(&self.last_key, "demonware.lobby.last_key") = Some(key);
+    }
+
+    pub(crate) fn last_session_key(&self) -> Option<[u8; 24]> {
+        *super::lock_sdk(&self.last_key, "demonware.lobby.last_key")
+    }
+
+    pub(crate) fn next_transaction(&self) -> u64 {
+        self.transaction.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn task_reply(&self, task: u8, results: &[Vec<u8>]) -> Vec<u8> {
+        let mut b = Vec::new();
+        typed::u64(&mut b, self.next_transaction());
+        typed::u32(&mut b, 0);
+        typed::u8(&mut b, task);
+        typed::u32(&mut b, results.len() as u32);
+        if !results.is_empty() {
+            typed::u32(&mut b, results.len() as u32);
+            for r in results {
+                b.extend_from_slice(r);
+            }
+        }
+        b
+    }
+
+    pub(crate) fn task_error(&self, task: u8, error: u32) -> Vec<u8> {
+        let id = self.next_transaction();
+        let mut b = Vec::new();
+        typed::u64(&mut b, id);
+        typed::u32(&mut b, error);
+        typed::u8(&mut b, task);
+        typed::u64(&mut b, id);
+        b
+    }
+}
 
 pub fn remember_session_key(key: [u8; 24]) {
-    *super::lock_sdk(&LAST_KEY, "demonware.lobby.last_key") = Some(key);
+    super::state().lobby.remember_session_key(key);
 }
 
 /// The session key in a client auth message: the 24 bytes before PeerParty's mark in
@@ -48,7 +98,7 @@ pub fn session_key_in(auth: &[u8]) -> Option<[u8; 24]> {
     if let Some(i) = at.filter(|i| *i >= 24) {
         return auth[i - 24..i].try_into().ok();
     }
-    *super::lock_sdk(&LAST_KEY, "demonware.lobby.last_key")
+    super::state().lobby.last_session_key()
 }
 
 const CLIENT_HEADER: u32 = 0xC8;
@@ -149,35 +199,16 @@ struct Conn {
     sent: u32,
 }
 
-static TRANSACTION: AtomicU64 = AtomicU64::new(0);
-
 /// A task reply's body (before encryption): success, with `results` (each already in
 /// the typed encoding) or none.
 pub fn task_reply(task: u8, results: &[Vec<u8>]) -> Vec<u8> {
-    let mut b = Vec::new();
-    typed::u64(&mut b, TRANSACTION.fetch_add(1, Ordering::Relaxed) + 1);
-    typed::u32(&mut b, 0);
-    typed::u8(&mut b, task);
-    typed::u32(&mut b, results.len() as u32);
-    if !results.is_empty() {
-        typed::u32(&mut b, results.len() as u32);
-        for r in results {
-            b.extend_from_slice(r);
-        }
-    }
-    b
+    super::state().lobby.task_reply(task, results)
 }
 
 /// A task reply's body for an error: the error code, then the transaction id again in
 /// place of the results.
 pub fn task_error(task: u8, error: u32) -> Vec<u8> {
-    let id = TRANSACTION.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut b = Vec::new();
-    typed::u64(&mut b, id);
-    typed::u32(&mut b, error);
-    typed::u8(&mut b, task);
-    typed::u64(&mut b, id);
-    b
+    super::state().lobby.task_error(task, error)
 }
 
 /// How one lobby call was answered, with an optional throttle suffix (`detail`, such as a

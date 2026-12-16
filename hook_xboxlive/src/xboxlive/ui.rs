@@ -126,10 +126,39 @@ static SEND_RESULT: DetourSlot<InviteResult> = DetourSlot::new();
 static ACTIVITY: DetourSlot<ActivityInvite> = DetourSlot::new();
 static ACTIVITY_RESULT: DetourSlot<InviteResult> = DetourSlot::new();
 static VERIFY: DetourSlot<VerifyCert> = DetourSlot::new();
-/// xgameruntime.dll's base: every vtable entry hooked must point inside it.
-static MODULE: OnceLock<usize> = OnceLock::new();
-/// The async blocks PeerParty finished, until the game asks for their result.
-static OURS: Mutex<Option<HashSet<usize>>> = Mutex::new("xboxlive.ui.ours", None);
+
+/// Per-instance GDK UI module base and async-block tracking state.
+pub(crate) struct UiState {
+    /// xgameruntime.dll's base: every vtable entry hooked must point inside it.
+    module: OnceLock<usize>,
+    /// The async blocks PeerParty finished, until the game asks for their result.
+    ours: Mutex<HashSet<usize>>,
+}
+
+impl UiState {
+    pub(crate) fn new() -> Self {
+        Self {
+            module: OnceLock::new(),
+            ours: Mutex::new("xboxlive.ui.ours", HashSet::new()),
+        }
+    }
+
+    pub(crate) fn set_module(&self, base: usize) {
+        let _ = self.module.set(base);
+    }
+
+    pub(crate) fn module(&self) -> Option<usize> {
+        self.module.get().copied()
+    }
+
+    pub(crate) fn mark_ours(&self, async_block: usize) {
+        super::lock_sdk(&self.ours, "xboxlive.ui.ours").insert(async_block);
+    }
+
+    pub(crate) fn take_ours(&self, async_block: usize) -> bool {
+        super::lock_sdk(&self.ours, "xboxlive.ui.ours").remove(&async_block)
+    }
+}
 
 /// xgameruntime.dll loaded (watch.rs).
 pub fn attach(exports: &[Export]) -> usize {
@@ -137,7 +166,7 @@ pub fn attach(exports: &[Export]) -> usize {
         log!("xgameui QueryApiImpl not exported");
         return 0;
     };
-    let _ = MODULE.set(module_of(e.addr as usize));
+    super::state().ui.set_module(module_of(e.addr as usize));
     let target: QueryApi = unsafe { std::mem::transmute(e.addr) };
     usize::from(arm(&QUERY, target, query as QueryApi, "QueryApiImpl"))
 }
@@ -159,7 +188,12 @@ unsafe fn slot(obj: usize, i: usize) -> usize {
 /// The method at `i`, if it's xgameruntime's (a sanity check on the slot numbers).
 unsafe fn method(obj: usize, i: usize) -> Option<usize> {
     let f = unsafe { slot(obj, i) };
-    (f != 0 && MODULE.get().is_some_and(|m| *m != 0 && module_of(f) == *m)).then_some(f)
+    (f != 0
+        && super::state()
+            .ui
+            .module()
+            .is_some_and(|m| m != 0 && module_of(f) == m))
+    .then_some(f)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -330,9 +364,7 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
         return None;
     }
     // Marked before it starts: the game may ask for the result as soon as it's done.
-    super::lock_sdk(&OURS, "xboxlive.ui.ours")
-        .get_or_insert_with(HashSet::new)
-        .insert(async_block);
+    super::state().ui.mark_ours(async_block);
     let hr = unsafe {
         threading(|t| {
             let Some(run_addr) = method(t, SLOT_RUN) else {
@@ -345,9 +377,7 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
     }
     .unwrap_or(E_FAIL);
     if hr < 0 {
-        super::lock_sdk(&OURS, "xboxlive.ui.ours")
-            .as_mut()
-            .map(|s| s.remove(&async_block));
+        super::state().ui.take_ours(async_block);
     }
     log!("xgameui: {what}: PeerParty's invite page instead ({hr:#x})");
     Some(hr)
@@ -355,10 +385,7 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
 
 /// The result of a request PeerParty finished, or None for one Xbox's screen took.
 fn result(async_block: usize) -> Option<i32> {
-    if !super::lock_sdk(&OURS, "xboxlive.ui.ours")
-        .as_mut()
-        .is_some_and(|s| s.remove(&async_block))
-    {
+    if !super::state().ui.take_ours(async_block) {
         return None;
     }
     unsafe {

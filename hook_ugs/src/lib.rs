@@ -8,7 +8,7 @@ pub(crate) use host::{https, ipc, net, saves};
 mod ugs;
 
 pub use host::{Request, UgsHost, set_host};
-pub use ugs::{handle, is_host, redirect, wanted};
+pub use ugs::{UgsState, handle, is_host, redirect, state, wanted};
 
 pub mod lobby {
     pub use crate::ugs::lobby::NS;

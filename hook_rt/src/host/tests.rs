@@ -721,3 +721,48 @@ fn game_caller_guard_leaves_the_same_host_it_entered() {
         assert_eq!(STUB_GAME_CALLER_DEPTH.with(std::cell::Cell::get), 0);
     }
 }
+
+#[test]
+fn noop_host_dispatches_safely_through_scoped_guard() {
+    let _guard = with_test_host(&NoopHost);
+    assert!(!modes::official("steam"));
+    assert_eq!(https::server(), None);
+    assert_eq!(hub::accounts::my_steam_id(), 0);
+    assert_eq!(
+        hub::accounts::xbox_chat_permission(42),
+        (hub::accounts::XBOX_ALL_CHAT, 0)
+    );
+    assert!(!net::enabled());
+    assert!(net::fronts().is_empty());
+    assert!(!ipc::connected());
+}
+
+#[test]
+fn without_test_host_isolates_xboxlive_fallback_xuid() {
+    let _outer = without_test_host();
+    assert_eq!(xboxlive::my_xuid(), None);
+    xboxlive::learn(1001);
+    assert_eq!(xboxlive::my_xuid(), Some(1001));
+
+    // Isolated from other threads.
+    let other_thread = std::thread::spawn(|| {
+        let _g = without_test_host();
+        assert_eq!(xboxlive::my_xuid(), None);
+        xboxlive::learn(2002);
+        xboxlive::my_xuid()
+    })
+    .join()
+    .expect("spawned thread should not panic");
+    assert_eq!(other_thread, Some(2002));
+    assert_eq!(xboxlive::my_xuid(), Some(1001));
+
+    {
+        let _inner = without_test_host();
+        assert_eq!(xboxlive::my_xuid(), None);
+        xboxlive::learn(3003);
+        assert_eq!(xboxlive::my_xuid(), Some(3003));
+    }
+
+    // Outer guard's fallback XUID is restored after inner guard drops.
+    assert_eq!(xboxlive::my_xuid(), Some(1001));
+}
