@@ -350,18 +350,14 @@ impl Inbox {
             .map(|(_, p)| p.data.len())
     }
 
-    /// The oldest packet on a socket `want` accepts (and `channel`, if given).
-    pub(super) fn take(
-        &mut self,
-        channel: Option<u8>,
-        want: impl Fn(&str) -> bool,
-    ) -> Option<Packet> {
+    /// The oldest packet on a `(channel, socket)` pair `want` accepts.
+    pub(super) fn take_where(&mut self, want: impl Fn(u8, &str) -> bool) -> Option<Packet> {
         if self.len == 0 {
             return None;
         }
         if self.queues.len() == 1 {
             let ((ch, socket), q) = self.queues.iter_mut().next()?;
-            if q.is_empty() || channel.is_some_and(|c| c != *ch) || !want(socket) {
+            if q.is_empty() || !want(*ch, socket) {
                 return None;
             }
             let (_, p) = q.pop_front()?;
@@ -372,9 +368,7 @@ impl Inbox {
         let (k, q) = self
             .queues
             .iter_mut()
-            .filter(|((ch, socket), q)| {
-                !q.is_empty() && channel.is_none_or(|c| c == *ch) && want(socket)
-            })
+            .filter(|((ch, socket), q)| !q.is_empty() && want(*ch, socket))
             .min_by_key(|(_, q)| q.front().map(|(n, _)| *n))?;
         let (_, p) = q.pop_front()?;
         if q.is_empty() && many {
@@ -385,13 +379,21 @@ impl Inbox {
         Some(p)
     }
 
-    /// Drains up to `limit` packets on sockets `want` accepts into `out` in arrival order.
-    /// Fast-paths the common case where only one matching queue is non-empty.
-    pub(super) fn take_batch(
+    /// The oldest packet on a socket `want` accepts (and `channel`, if given).
+    pub(super) fn take(
         &mut self,
         channel: Option<u8>,
-        limit: usize,
         want: impl Fn(&str) -> bool,
+    ) -> Option<Packet> {
+        self.take_where(|ch, socket| channel.is_none_or(|c| c == ch) && want(socket))
+    }
+
+    /// Drains up to `limit` packets on `(channel, socket)` pairs `want` accepts into `out`
+    /// in arrival order. Fast-paths the common case where only one matching queue is non-empty.
+    pub(super) fn take_batch_where(
+        &mut self,
+        limit: usize,
+        want: impl Fn(u8, &str) -> bool,
         out: &mut Vec<Packet>,
     ) -> usize {
         if self.len == 0 || limit == 0 {
@@ -401,7 +403,7 @@ impl Inbox {
         let mut sole: Option<(u8, Arc<str>)> = None;
         let mut matches = 0usize;
         for ((ch, socket), q) in &self.queues {
-            if !q.is_empty() && channel.is_none_or(|c| c == *ch) && want(socket) {
+            if !q.is_empty() && want(*ch, socket) {
                 matches += 1;
                 if matches == 1 {
                     sole = Some((*ch, Arc::clone(socket)));
@@ -438,7 +440,7 @@ impl Inbox {
             }
             _ => {
                 for _ in 0..limit {
-                    let Some(p) = self.take(channel, &want) else {
+                    let Some(p) = self.take_where(&want) else {
                         break;
                     };
                     out.push(p);
@@ -446,6 +448,22 @@ impl Inbox {
                 out.len() - start
             }
         }
+    }
+
+    /// Drains up to `limit` packets on sockets `want` accepts into `out` in arrival order.
+    #[cfg(test)]
+    pub(super) fn take_batch(
+        &mut self,
+        channel: Option<u8>,
+        limit: usize,
+        want: impl Fn(&str) -> bool,
+        out: &mut Vec<Packet>,
+    ) -> usize {
+        self.take_batch_where(
+            limit,
+            |ch, socket| channel.is_none_or(|c| c == ch) && want(socket),
+            out,
+        )
     }
 
     /// Takes a packet that left the inbox off the counts.
@@ -812,13 +830,12 @@ impl Lan {
         Some(p)
     }
 
-    /// Drains up to `limit` packets on sockets `want` accepts under a single lock,
-    /// appending them into `out` in arrival order. Returns how many were drained.
-    pub fn receive_batch_where(
+    /// Drains up to `limit` packets on `(channel, socket)` pairs `want` accepts under a
+    /// single lock, appending them into `out` in arrival order. Returns how many were drained.
+    pub fn receive_batch_where_channel(
         &self,
-        channel: Option<u8>,
         limit: usize,
-        want: impl Fn(&str) -> bool,
+        want: impl Fn(u8, &str) -> bool,
         out: &mut Vec<Packet>,
     ) -> usize {
         if limit == 0 {
@@ -826,7 +843,7 @@ impl Lan {
         }
         let mut s = self.inner.state.lock();
         let start = out.len();
-        let drained = s.inbox.take_batch(channel, limit, want, out);
+        let drained = s.inbox.take_batch_where(limit, want, out);
         if drained == 0 {
             return 0;
         }
@@ -850,6 +867,22 @@ impl Lan {
             c.traffic.note_read_at(run_count, now);
         }
         drained
+    }
+
+    /// Drains up to `limit` packets on sockets `want` accepts under a single lock,
+    /// appending them into `out` in arrival order. Returns how many were drained.
+    pub fn receive_batch_where(
+        &self,
+        channel: Option<u8>,
+        limit: usize,
+        want: impl Fn(&str) -> bool,
+        out: &mut Vec<Packet>,
+    ) -> usize {
+        self.receive_batch_where_channel(
+            limit,
+            |ch, sock| channel.is_none_or(|c| c == ch) && want(sock),
+            out,
+        )
     }
 
     /// `peer`, its connection's state, what went over our channels with it since the

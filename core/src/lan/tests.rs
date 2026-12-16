@@ -1499,6 +1499,27 @@ fn inbox_take_batch_single_queue_fast_path_and_multi_queue_order() {
         vec![10, 11, 12, 13]
     );
     assert_eq!(inbox.len, 0);
+
+    // take_batch_where drains across multiple channels in arrival order while skipping excluded ones.
+    inbox.push_quiet(mk("gns", 0, 20));
+    inbox.push_quiet(mk("gns", 255, 99));
+    inbox.push_quiet(mk("gns", 2, 21));
+    inbox.push_quiet(mk("gns", 1, 22));
+    out.clear();
+    assert_eq!(
+        inbox.take_batch_where(10, |ch, s| ch != 255 && s == "gns", &mut out),
+        3
+    );
+    assert_eq!(
+        out.iter()
+            .map(|p| (p.channel, p.data[0]))
+            .collect::<Vec<_>>(),
+        vec![(0, 20), (2, 21), (1, 22)]
+    );
+    assert_eq!(inbox.len, 1);
+    let ctrl = inbox.take(Some(255), |s| s == "gns").unwrap();
+    assert_eq!(ctrl.data, vec![99]);
+    assert_eq!(inbox.len, 0);
 }
 
 #[test]
