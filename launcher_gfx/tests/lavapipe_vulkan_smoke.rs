@@ -522,3 +522,144 @@ fn lavapipe_vulkan_egui_renders_scissored_mesh_and_texture_update() {
     b.destroy_buffer_and_mem(buf, buf_mem);
     b.destroy_image_and_mem(target, target_mem);
 }
+
+#[test]
+fn lavapipe_resize_target_and_multi_frame_ring_sequence() {
+    let Some(mut b) = open_headless_blitter() else {
+        return;
+    };
+    assert!(b.has_gpu_compositor());
+    let dir = TempDir::new("resize-multiframe");
+
+    // Populate all 3 PixelFrames ring slots with distinct BGRA8 colors (R, G, B).
+    let (sw1, sh1) = (8u32, 8u32);
+    let stride1 = sw1 * 4;
+    let total1 = pixels_size(stride1, sh1).expect("pixels_size");
+    let slot_sz1 = slot_bytes(stride1, sh1).expect("slot_bytes");
+    let slot_colors: [[u8; 4]; 3] = [[0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255]];
+    let mut ring_bytes = vec![0u8; total1];
+    for (slot_i, color) in slot_colors.iter().enumerate() {
+        let start = slot_sz1 * slot_i;
+        for px in ring_bytes[start..start + slot_sz1].as_chunks_mut::<4>().0 {
+            *px = *color;
+        }
+    }
+    let path1 = dir.path().join("pane-ring-v1");
+    std::fs::write(&path1, &ring_bytes).expect("write v1 ring");
+    let frames_v1 = Arc::new(
+        PixelFrames::open(&SurfaceMsg {
+            pid: 1,
+            generation: 1,
+            textures: Vec::new(),
+            content: 0,
+            release: 0,
+            width: sw1,
+            height: sh1,
+            format: 87,
+            api: "vulkan".into(),
+            color_space: 0,
+            pixels: Some(path1.to_string_lossy().into_owned()),
+            stride: stride1,
+        })
+        .expect("open v1 PixelFrames"),
+    );
+
+    // Phase 1: 32x32 target, cycle 4 frames across all 3 ring slots (wrapping command slots).
+    let (w1, h1) = (32u32, 32u32);
+    let (target1, target1_mem) = b.image(w1, h1, 0x1 | 0x2).expect("target1 image");
+    let (buf1, buf1_mem, ptr1) = b
+        .buffer((w1 * h1 * 4) as usize, 0x2)
+        .expect("readback1 buffer");
+
+    for frame_seq in 1u32..=4 {
+        let slot = ((frame_seq - 1) % 3) as usize;
+        let panes = [BlitPane {
+            dest: PaneRect {
+                x: 0,
+                y: 0,
+                width: w1,
+                height: h1,
+            },
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 0,
+            rotation: 0,
+            sharpen: false,
+            frames: Some(frames_v1.clone()),
+            take: Some((slot, frame_seq)),
+            dmabuf: None,
+        }];
+        let init_layout = if frame_seq == 1 {
+            UNDEFINED
+        } else {
+            TRANSFER_SRC
+        };
+        assert!(b.wait_slot());
+        assert_eq!(
+            b.record(target1, (w1, h1), init_layout, TRANSFER_SRC, &panes),
+            vec![0]
+        );
+        assert!(b.submit(0, 0));
+        b.wait();
+        b.read_back(target1, w1, h1, buf1);
+        assert_eq!(
+            read_pixel(ptr1, w1, 16, 16),
+            slot_colors[slot],
+            "frame {frame_seq} slot {slot} color"
+        );
+    }
+
+    // Phase 2: Resize both the render target (32x32 -> 64x48) and the pane's source ring
+    // (8x8 -> 16x12, generation 2, cyan) after clearing cached targets and forgetting pane 0.
+    b.clear_targets();
+    b.destroy_buffer_and_mem(buf1, buf1_mem);
+    b.destroy_image_and_mem(target1, target1_mem);
+    b.forget(0);
+
+    let (w2, h2) = (64u32, 48u32);
+    let (target2, target2_mem) = b.image(w2, h2, 0x1 | 0x2).expect("target2 image");
+    let (buf2, buf2_mem, ptr2) = b
+        .buffer((w2 * h2 * 4) as usize, 0x2)
+        .expect("readback2 buffer");
+    let cyan = [255, 255, 0, 255];
+    let frames_v2 = make_solid_frames(dir.path(), "pane-ring-v2", 16, 12, 0, cyan, 87, 0);
+    let panes_v2 = [BlitPane {
+        dest: PaneRect {
+            x: 8,
+            y: 8,
+            width: 48,
+            height: 32,
+        },
+        uv: [0.0, 0.0, 1.0, 1.0],
+        z: 0,
+        rotation: 0,
+        sharpen: true,
+        frames: Some(frames_v2),
+        take: Some((0, 1)),
+        dmabuf: None,
+    }];
+
+    assert!(b.wait_slot());
+    assert_eq!(
+        b.record(target2, (w2, h2), UNDEFINED, TRANSFER_SRC, &panes_v2),
+        vec![0]
+    );
+    assert!(b.submit(0, 0));
+    b.wait();
+    b.read_back(target2, w2, h2, buf2);
+
+    assert_eq!(
+        read_pixel(ptr2, w2, 32, 24),
+        cyan,
+        "resized pane center cyan"
+    );
+    assert_eq!(
+        read_pixel(ptr2, w2, 2, 2),
+        [0, 0, 0, 255],
+        "resized target border black"
+    );
+
+    b.clear_targets();
+    b.destroy_buffer_and_mem(buf2, buf2_mem);
+    b.destroy_image_and_mem(target2, target2_mem);
+    b.forget(0);
+}

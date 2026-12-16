@@ -754,3 +754,198 @@ fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
     assert!(WAIT_IDLE_BEFORE_DESTROY.load(Ordering::SeqCst));
     assert_eq!(DESTROYED_COUNT.load(Ordering::SeqCst), 2);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn glx_sync_relay_creation_errors_clean_up_partial_semaphores_and_fds() {
+    use std::ffi::{c_int, c_void};
+    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+
+    use crate::vk;
+
+    static NEXT_SEM: AtomicU64 = AtomicU64::new(300);
+    static FAIL_ON_CREATE_CALL: AtomicU32 = AtomicU32::new(0);
+    static CREATE_CALLS: AtomicU32 = AtomicU32::new(0);
+    static DESTROYED_SEMS: AtomicU32 = AtomicU32::new(0);
+    static OPAQUE_FD_RC: AtomicI32 = AtomicI32::new(vk::VK_SUCCESS);
+    static RETURN_NEG_FD: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" fn mock_create_sem(
+        _: vk::VkDevice,
+        _: *const vk::VkSemaphoreCreateInfo,
+        _: *const c_void,
+        out: *mut vk::VkSemaphore,
+    ) -> vk::VkResult {
+        let call = CREATE_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
+        if call == FAIL_ON_CREATE_CALL.load(Ordering::SeqCst) {
+            unsafe { *out = 0 };
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        }
+        unsafe { *out = NEXT_SEM.fetch_add(1, Ordering::SeqCst) };
+        vk::VK_SUCCESS
+    }
+
+    unsafe extern "C" fn mock_destroy_sem(_: vk::VkDevice, _: vk::VkSemaphore, _: *const c_void) {
+        DESTROYED_SEMS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn mock_get_sem_fd(
+        _: vk::VkDevice,
+        _: *const vk::VkSemaphoreGetFdInfoKHR,
+        out_fd: *mut c_int,
+    ) -> vk::VkResult {
+        let rc = OPAQUE_FD_RC.load(Ordering::SeqCst);
+        if rc != vk::VK_SUCCESS {
+            return rc;
+        }
+        if RETURN_NEG_FD.load(Ordering::SeqCst) != 0 {
+            unsafe { *out_fd = -1 };
+            return vk::VK_SUCCESS;
+        }
+        let mut fds = [-1 as c_int; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        }
+        unsafe {
+            libc::close(fds[1]);
+            *out_fd = fds[0];
+        }
+        vk::VK_SUCCESS
+    }
+
+    unsafe extern "C" fn mock_queue_submit(
+        _: vk::VkQueue,
+        _: u32,
+        _: *const vk::VkSubmitInfo,
+        _: vk::VkFence,
+    ) -> vk::VkResult {
+        vk::VK_SUCCESS
+    }
+    unsafe extern "C" fn mock_wait_idle(_: vk::VkDevice) -> vk::VkResult {
+        vk::VK_SUCCESS
+    }
+    unsafe extern "C" fn noop_destroy_inst(_: vk::VkInstance, _: *const c_void) {}
+    unsafe extern "C" fn noop_destroy_dev(_: vk::VkDevice, _: *const c_void) {}
+    unsafe extern "C" fn noop_create_img(
+        _: vk::VkDevice,
+        _: *const vk::VkImageCreateInfo,
+        _: *const c_void,
+        _: *mut vk::VkImage,
+    ) -> vk::VkResult {
+        vk::VK_ERROR_INITIALIZATION_FAILED
+    }
+    unsafe extern "C" fn noop_destroy_img(_: vk::VkDevice, _: vk::VkImage, _: *const c_void) {}
+    unsafe extern "C" fn noop_get_reqs(
+        _: vk::VkDevice,
+        _: vk::VkImage,
+        _: *mut vk::VkMemoryRequirements,
+    ) {
+    }
+    unsafe extern "C" fn noop_get_layout(
+        _: vk::VkDevice,
+        _: vk::VkImage,
+        _: *const vk::VkImageSubresource,
+        _: *mut vk::VkSubresourceLayout,
+    ) {
+    }
+    unsafe extern "C" fn noop_alloc_mem(
+        _: vk::VkDevice,
+        _: *const vk::VkMemoryAllocateInfo,
+        _: *const c_void,
+        _: *mut vk::VkDeviceMemory,
+    ) -> vk::VkResult {
+        vk::VK_ERROR_INITIALIZATION_FAILED
+    }
+    unsafe extern "C" fn noop_free_mem(_: vk::VkDevice, _: vk::VkDeviceMemory, _: *const c_void) {}
+    unsafe extern "C" fn noop_bind_mem(
+        _: vk::VkDevice,
+        _: vk::VkImage,
+        _: vk::VkDeviceMemory,
+        _: vk::VkDeviceSize,
+    ) -> vk::VkResult {
+        vk::VK_ERROR_INITIALIZATION_FAILED
+    }
+    unsafe extern "C" fn noop_get_mem_fd(
+        _: vk::VkDevice,
+        _: *const vk::VkMemoryGetFdInfoKHR,
+        _: *mut c_int,
+    ) -> vk::VkResult {
+        vk::VK_ERROR_INITIALIZATION_FAILED
+    }
+
+    let alloc = imp::GlxVkAllocator::new_for_test(
+        mock_queue_submit,
+        mock_create_sem,
+        mock_destroy_sem,
+        mock_get_sem_fd,
+        mock_wait_idle,
+        noop_destroy_inst,
+        noop_destroy_dev,
+        noop_create_img,
+        noop_destroy_img,
+        noop_get_reqs,
+        noop_get_layout,
+        noop_alloc_mem,
+        noop_free_mem,
+        noop_bind_mem,
+        noop_get_mem_fd,
+    );
+
+    // 1. Failure on first vkCreateSemaphore returns None without destroying anything.
+    CREATE_CALLS.store(0, Ordering::SeqCst);
+    DESTROYED_SEMS.store(0, Ordering::SeqCst);
+    FAIL_ON_CREATE_CALL.store(1, Ordering::SeqCst);
+    assert!(unsafe { alloc.create_sync_relay() }.is_none());
+    assert_eq!(DESTROYED_SEMS.load(Ordering::SeqCst), 0);
+
+    // 2. Failure exporting OPAQUE_FD destroys the first semaphore cleanly.
+    CREATE_CALLS.store(0, Ordering::SeqCst);
+    DESTROYED_SEMS.store(0, Ordering::SeqCst);
+    FAIL_ON_CREATE_CALL.store(0, Ordering::SeqCst);
+    OPAQUE_FD_RC.store(vk::VK_ERROR_INITIALIZATION_FAILED, Ordering::SeqCst);
+    assert!(unsafe { alloc.create_sync_relay() }.is_none());
+    assert_eq!(DESTROYED_SEMS.load(Ordering::SeqCst), 1);
+
+    // 3. Negative opaque_fd with VK_SUCCESS also cleans up the first semaphore.
+    CREATE_CALLS.store(0, Ordering::SeqCst);
+    DESTROYED_SEMS.store(0, Ordering::SeqCst);
+    OPAQUE_FD_RC.store(vk::VK_SUCCESS, Ordering::SeqCst);
+    RETURN_NEG_FD.store(1, Ordering::SeqCst);
+    assert!(unsafe { alloc.create_sync_relay() }.is_none());
+    assert_eq!(DESTROYED_SEMS.load(Ordering::SeqCst), 1);
+
+    // 4. Failure on second vkCreateSemaphore closes the exported pipe fd and destroys sem 1.
+    CREATE_CALLS.store(0, Ordering::SeqCst);
+    DESTROYED_SEMS.store(0, Ordering::SeqCst);
+    RETURN_NEG_FD.store(0, Ordering::SeqCst);
+    FAIL_ON_CREATE_CALL.store(2, Ordering::SeqCst);
+    assert!(unsafe { alloc.create_sync_relay() }.is_none());
+    assert_eq!(DESTROYED_SEMS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn validate_exported_planes_rejects_short_slices_and_secondary_plane_errors() {
+    let tiled = 0x0200_0000_0000_0001u64;
+    // Truncated offset or stride slices shorter than num_planes must fail safely.
+    assert_eq!(
+        validate_exported_planes(2, tiled, &[0], &[5120, 256], true),
+        None
+    );
+    assert_eq!(
+        validate_exported_planes(2, tiled, &[0, 4096], &[5120], true),
+        None
+    );
+    // Negative offset or non-positive stride on a secondary plane must be rejected.
+    assert_eq!(
+        validate_exported_planes(2, tiled, &[0, -4], &[5120, 256], true),
+        None
+    );
+    assert_eq!(
+        validate_exported_planes(2, tiled, &[0, 4096], &[5120, 0], true),
+        None
+    );
+    assert_eq!(
+        validate_exported_planes(2, tiled, &[0, 4096], &[5120, -16], true),
+        None
+    );
+}
