@@ -647,18 +647,19 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn ghbn_lookup_host(name: *const i8, host: &str) -> &str {
+    // WinSock gethostbyname(NULL) resolves the local host, identical to gethostbyname("").
+    if name.is_null() { "" } else { host }
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_ghbn(name: *const i8) -> *mut u8 {
         let Some(hook) = HOOKS.ghbn.get() else {
             return std::ptr::null_mut();
         };
         let host = host_a(name);
-        // gethostbyname takes a dotted address too.
-        let name = if name.is_null() {
-            name
-        } else {
-            redirect_a(&host).unwrap_or(name)
-        };
+        // gethostbyname takes a dotted address too; NULL and "" both resolve the local host.
+        let name = redirect_a(ghbn_lookup_host(name, &host)).unwrap_or(name);
         let r = unsafe { hook.call(name) };
         let _err = LastErrorGuard::new();
         log::throttled_key(("dns gethostbyname", &host), 4, |n| {
@@ -809,5 +810,13 @@ mod tests {
         };
         assert_eq!(rc, 0);
         assert!(saw_null);
+
+        // WinSock `gethostbyname(NULL)` resolves the local host (same as `""`), so map NULL to `""`.
+        assert_eq!(ghbn_lookup_host(std::ptr::null(), "-"), "");
+        assert_eq!(ghbn_lookup_host(c"".as_ptr(), ""), "");
+        assert_eq!(
+            ghbn_lookup_host(c"example.com".as_ptr(), "example.com"),
+            "example.com"
+        );
     }
 }

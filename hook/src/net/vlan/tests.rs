@@ -566,6 +566,14 @@ fn adapters_info_truncates_secondary_adapters_and_extra_ip_lists() {
         Ipv4Addr::new(10, 8, 0, 5),
     );
 
+    let mut trailing_lo: IP_ADAPTER_INFO = unsafe { std::mem::zeroed() };
+    trailing_lo.Type = IF_TYPE_SOFTWARE_LOOPBACK;
+    write_ip_str(
+        &mut trailing_lo.IpAddressList.IpAddress.String,
+        Ipv4Addr::LOCALHOST,
+    );
+    wifi.Next = &mut trailing_lo;
+
     let mut eth: IP_ADAPTER_INFO = unsafe { std::mem::zeroed() };
     eth.Type = 6;
     write_ip_str(
@@ -601,7 +609,12 @@ fn adapters_info_truncates_secondary_adapters_and_extra_ip_lists() {
     assert!(eth.GatewayList.Next.is_null());
     assert_eq!(&eth.Address[..6], &vmac);
     assert_eq!(eth.AddressLength, 6);
-    assert!(eth.Next.is_null());
+    assert_eq!(eth.Next, &mut trailing_lo as *mut IP_ADAPTER_INFO);
+    assert_eq!(
+        cstr_of(&trailing_lo.IpAddressList.IpAddress.String),
+        "127.0.0.1"
+    );
+    assert!(trailing_lo.Next.is_null());
 }
 
 #[test]
