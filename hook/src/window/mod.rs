@@ -46,8 +46,8 @@ pub(crate) use display::{modes_for_caller, monitor_device_name, pane_monitor, sc
 pub(crate) use focus::is_wrapped_for_test;
 #[cfg(test)]
 pub use focus::{
-    clean_forwarded_key_lparam, should_suppress_focus_loss, spoof_focus_hwnd,
-    spoof_foreground_call, spoof_raw_input_wparam, upgrade_raw_input_device,
+    clean_forwarded_key_lparam, should_suppress_capture_changed, should_suppress_focus_loss,
+    spoof_focus_hwnd, spoof_foreground_call, spoof_raw_input_wparam, upgrade_raw_input_device,
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use messages::{forwarded_key, log_mouse, post_forwarded_input, track_mouse_flags};
@@ -283,6 +283,7 @@ pub(super) struct WindowState {
     pub(super) raw_sinks_upgraded: AtomicBool,
     install: Once,
     dpi_done: Once,
+    ghosting_done: Once,
     pub(super) viewport_active: AtomicBool,
     pub(super) focus_spoof: AtomicBool,
     pub(super) primary_hwnd: AtomicUsize,
@@ -316,6 +317,7 @@ impl WindowState {
             raw_sinks_upgraded: AtomicBool::new(false),
             install: Once::new(),
             dpi_done: Once::new(),
+            ghosting_done: Once::new(),
             viewport_active: AtomicBool::new(false),
             focus_spoof: AtomicBool::new(false),
             primary_hwnd: AtomicUsize::new(0),
@@ -389,6 +391,7 @@ pub const WM_ACTIVATE: u32 = 0x0006;
 pub const WM_KILLFOCUS: u32 = 0x0008;
 pub const WM_ACTIVATEAPP: u32 = 0x001C;
 pub const WM_NCACTIVATE: u32 = 0x0086;
+pub const WM_CAPTURECHANGED: u32 = 0x0215;
 
 /// Loads `PEERPARTY_INSTANCE` (if set) at start-up.
 pub fn init_from_env() {
@@ -613,12 +616,27 @@ fn enable_dpi_awareness() {
     });
 }
 
+fn disable_window_ghosting() {
+    STATE.ghosting_done.call_once(|| {
+        type DisableGhosting = unsafe extern "system" fn();
+        let Some(u32_mod) = module("user32.dll") else {
+            return;
+        };
+        if let Some(a) = proc_addr(u32_mod, c"DisableProcessWindowsGhosting") {
+            let f: DisableGhosting = unsafe { std::mem::transmute(a) };
+            unsafe { f() };
+            log!("window: disabled DWM window ghosting for this split-screen copy");
+        }
+    });
+}
+
 /// Hooks `user32.dll` exports during module watch if an `InstanceSpec` asked for them.
 pub fn attach_user32(exports: &[Export]) -> usize {
     if !wants_hooks() {
         return 0;
     }
     enable_dpi_awareness();
+    disable_window_ghosting();
     let mut n = 0;
     STATE.install.call_once(|| {
         n = hook_exports(exports);
@@ -628,6 +646,7 @@ pub fn attach_user32(exports: &[Export]) -> usize {
 
 fn install_loaded_user32() {
     enable_dpi_awareness();
+    disable_window_ghosting();
     STATE.install.call_once(|| {
         let Some(u32_mod) = module("user32.dll") else {
             return;
