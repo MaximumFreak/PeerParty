@@ -1391,6 +1391,7 @@ mod imp {
             let _ = ready.send(false);
             return;
         };
+        *lock(&shared.host_dmabuf_caps) = vk.b.host_dmabuf_caps();
         shared.supports_gpu_egui.store(
             vk.b.has_gpu_egui() && vk.swap.as_ref().is_some_and(|s| s.can_render_target),
             Ordering::Release,

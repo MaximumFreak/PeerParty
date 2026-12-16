@@ -1533,6 +1533,7 @@ mod tests {
             egui_overlay: Mutex::new(crate::x11::EguiOverlayState::default()),
             egui_toast: Mutex::new(crate::x11::EguiOverlayState::default()),
             supports_gpu_egui: AtomicBool::new(true),
+            host_dmabuf_caps: Mutex::new(None),
             toast: Mutex::new((0, None)),
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(MonitorBounds {

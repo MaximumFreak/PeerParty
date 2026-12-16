@@ -22,9 +22,9 @@ mod imp {
     use peerparty_protocol::frame_ring::FLAG_DMABUF_ACTIVE;
     #[cfg(test)]
     use peerparty_protocol::frame_ring::SLOTS;
+    pub use peerparty_vk_proto::dmabuf::DmabufHostCaps;
     use peerparty_vk_proto::dmabuf::{
-        DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufRelease, DmabufSurface, DmabufSurfaceReject,
-        MAX_MSG_BYTES,
+        DmabufFrame, DmabufMsg, DmabufRelease, DmabufSurface, DmabufSurfaceReject, MAX_MSG_BYTES,
     };
 
     use crate::ring::RingBlock;
@@ -535,8 +535,21 @@ mod imp {
         );
     }
 
-    fn send_host_caps_on(inner: &ReceiverInner, peer: &UnixStream, caps: &DmabufHostCaps) {
-        inner.send_msg_on_peer(peer, &DmabufMsg::HostCaps(caps.clone()), &[]);
+    fn send_latest_host_caps_on(inner: &ReceiverInner, peer: &UnixStream) {
+        // Hold `send_buf` across the `host_caps` snapshot and wire write so a concurrent
+        // `Hello` and `set_host_caps` can never serialize older capabilities after newer ones.
+        let mut buf = inner.send_buf.lock();
+        let Some(caps) = inner.host_caps.lock().clone() else {
+            return;
+        };
+        buf.clear();
+        DmabufMsg::HostCaps(caps).encode_into(&mut buf);
+        let _ = send_msg_with_fds_flags(
+            peer.as_raw_fd(),
+            &buf,
+            &[],
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        );
     }
 
     fn send_surface_reject_on(
@@ -708,12 +721,11 @@ mod imp {
             if *guard == caps {
                 return;
             }
-            *guard = caps.clone();
+            let has_caps = caps.is_some();
+            *guard = caps;
             drop(guard);
-            if let Some(c) = caps
-                && let Some(peer) = self.inner.peer.lock().clone()
-            {
-                send_host_caps_on(&self.inner, &peer, &c);
+            if has_caps && let Some(peer) = self.inner.peer.lock().clone() {
+                send_latest_host_caps_on(&self.inner, &peer);
             }
         }
 
@@ -819,9 +831,7 @@ mod imp {
                                     inner.slot, h.pid, h.slot
                                 );
                             }
-                            if let Some(caps) = inner.host_caps.lock().clone() {
-                                send_host_caps_on(&inner, &peer, &caps);
-                            }
+                            send_latest_host_caps_on(&inner, &peer);
                             send_latest_pace_ring_on(&inner, &peer);
                         }
                         DmabufMsg::Surface(s) => {
@@ -1364,6 +1374,119 @@ mod imp {
                 .recv_next(b.as_raw_fd())
                 .expect_err("excess fd must fail closed");
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+
+        #[test]
+        fn early_connect_receives_prepopulated_and_updated_host_caps() {
+            let dir = std::env::temp_dir().join(format!(
+                "peerparty-dmabuf-early-caps-test-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            let rx = DmabufReceiver::create(&dir, 781, 0).expect("receiver");
+            let initial_caps = DmabufHostCaps {
+                device_uuid: [0x11; 16],
+                driver_uuid: [0x22; 16],
+                supports_modifiers: true,
+                formats: vec![peerparty_vk_proto::dmabuf::DmabufFormatModifiers {
+                    vk_format: 44,
+                    modifiers: vec![0x0100_0000_0000_0004, DRM_FORMAT_MOD_LINEAR],
+                }],
+            };
+            // Pre-populate host caps before any client connects (simulating pre-spawn probe).
+            rx.set_host_caps(Some(initial_caps.clone()));
+
+            let client = UnixStream::connect(rx.sock_path()).expect("connect");
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("read timeout");
+            let hello = DmabufMsg::Hello(DmabufHello { pid: 781, slot: 0 });
+            send_msg_with_fds(client.as_raw_fd(), &hello.encode(), &[]).expect("send hello");
+
+            let (caps_bytes, caps_fds) = recv_msg_with_fds(client.as_raw_fd(), 4)
+                .expect("recv initial host caps")
+                .expect("initial host caps msg");
+            assert!(caps_fds.is_empty());
+            assert_eq!(
+                DmabufMsg::decode(&caps_bytes),
+                Some(DmabufMsg::HostCaps(initial_caps.clone()))
+            );
+
+            // Setting identical caps again must be a no-op (no duplicate sent).
+            rx.set_host_caps(Some(initial_caps));
+
+            // Updating to authoritative compositor caps pushes immediately to the connected peer.
+            let updated_caps = DmabufHostCaps {
+                device_uuid: [0x33; 16],
+                driver_uuid: [0x44; 16],
+                supports_modifiers: true,
+                formats: vec![peerparty_vk_proto::dmabuf::DmabufFormatModifiers {
+                    vk_format: 44,
+                    modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
+                }],
+            };
+            rx.set_host_caps(Some(updated_caps.clone()));
+            let (upd_bytes, upd_fds) = recv_msg_with_fds(client.as_raw_fd(), 4)
+                .expect("recv updated host caps")
+                .expect("updated host caps msg");
+            assert!(upd_fds.is_empty());
+            assert_eq!(
+                DmabufMsg::decode(&upd_bytes),
+                Some(DmabufMsg::HostCaps(updated_caps))
+            );
+
+            drop(client);
+            drop(rx);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn early_connect_before_host_caps_receives_push_when_caps_arrive() {
+            let dir = std::env::temp_dir().join(format!(
+                "peerparty-dmabuf-late-caps-test-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            let rx = DmabufReceiver::create(&dir, 782, 1).expect("receiver");
+
+            // Client connects and sends Hello before host caps are available.
+            let client = UnixStream::connect(rx.sock_path()).expect("connect");
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("read timeout");
+            let hello = DmabufMsg::Hello(DmabufHello { pid: 782, slot: 1 });
+            send_msg_with_fds(client.as_raw_fd(), &hello.encode(), &[]).expect("send hello");
+
+            // Wait until listener has accepted the peer before setting host caps.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while rx.inner.peer.lock().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(rx.inner.peer.lock().is_some(), "peer should be accepted");
+
+            let caps = DmabufHostCaps {
+                device_uuid: [0x55; 16],
+                driver_uuid: [0x66; 16],
+                supports_modifiers: true,
+                formats: vec![peerparty_vk_proto::dmabuf::DmabufFormatModifiers {
+                    vk_format: 44,
+                    modifiers: vec![0x0100_0000_0000_0004, DRM_FORMAT_MOD_LINEAR],
+                }],
+            };
+            rx.set_host_caps(Some(caps.clone()));
+
+            let (caps_bytes, caps_fds) = recv_msg_with_fds(client.as_raw_fd(), 4)
+                .expect("recv late host caps")
+                .expect("late host caps msg");
+            assert!(caps_fds.is_empty());
+            assert_eq!(
+                DmabufMsg::decode(&caps_bytes),
+                Some(DmabufMsg::HostCaps(caps))
+            );
+
+            drop(client);
+            drop(rx);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

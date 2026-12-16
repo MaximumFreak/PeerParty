@@ -905,6 +905,7 @@ pub(super) fn run(
         let _ = ready.send(false);
         return;
     };
+    *lock(&shared.host_dmabuf_caps) = b.host_dmabuf_caps();
     let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
     let mut cur_upscale = shared.upscale.load(Ordering::Acquire);
     let mut swap = make_swap(&mut b, &f, surface, (w, h), cur_sync, None);

@@ -161,6 +161,178 @@ pub struct Blitter {
 
 unsafe impl Send for Blitter {}
 
+#[cfg(unix)]
+struct ProbedDmabufExts {
+    ext_flags: DmabufExt,
+    extra_exts: Vec<&'static CStr>,
+    has_ext_sem_fd: bool,
+}
+
+#[cfg(unix)]
+fn probe_dmabuf_device_exts(vk: &Vk, instance: usize, phys: usize) -> ProbedDmabufExts {
+    use peerparty_vk_proto::vk_ffi::{VK_MAX_EXTENSION_NAME_SIZE, VkExtensionProperties};
+    type EnumDevExts = unsafe extern "system" fn(
+        usize,
+        *const c_char,
+        *mut u32,
+        *mut VkExtensionProperties,
+    ) -> i32;
+    let mut ext_flags = DmabufExt::default();
+    let mut extra_exts = Vec::new();
+    let mut has_ext_sem_fd = false;
+    if let Some(enum_exts) = vkfn!(
+        vk.instance_fn(instance, c"vkEnumerateDeviceExtensionProperties"),
+        EnumDevExts
+    ) {
+        let mut ec = 0u32;
+        if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, std::ptr::null_mut()) } == 0
+            && ec > 0
+        {
+            let mut props = vec![
+                VkExtensionProperties {
+                    extension_name: [0; VK_MAX_EXTENSION_NAME_SIZE],
+                    spec_version: 0
+                };
+                ec as usize
+            ];
+            if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, props.as_mut_ptr()) } == 0 {
+                let has = |target: &CStr| {
+                    props
+                        .iter()
+                        .take(ec as usize)
+                        .any(|p| unsafe { CStr::from_ptr(p.extension_name.as_ptr()) == target })
+                };
+                let has_ext_mem = has(c"VK_KHR_external_memory");
+                let has_ext_mem_fd = has(c"VK_KHR_external_memory_fd");
+                let has_dma_buf = has(c"VK_EXT_external_memory_dma_buf");
+                let has_fmt_list = has(c"VK_KHR_image_format_list");
+                let has_drm_mod = has(c"VK_EXT_image_drm_format_modifier");
+                has_ext_sem_fd = has(c"VK_KHR_external_semaphore_fd");
+
+                if has_ext_mem {
+                    extra_exts.push(c"VK_KHR_external_memory");
+                }
+                if has_ext_mem_fd {
+                    extra_exts.push(c"VK_KHR_external_memory_fd");
+                    ext_flags.external_memory_fd = true;
+                }
+                if has_dma_buf {
+                    extra_exts.push(c"VK_EXT_external_memory_dma_buf");
+                    ext_flags.external_memory_dma_buf = true;
+                }
+                if has_dma_buf && has_drm_mod && has_fmt_list {
+                    extra_exts.push(c"VK_KHR_image_format_list");
+                    extra_exts.push(c"VK_EXT_image_drm_format_modifier");
+                    ext_flags.image_drm_format_modifier = true;
+                }
+                if has_ext_sem_fd {
+                    extra_exts.push(c"VK_KHR_external_semaphore_fd");
+                }
+            }
+        }
+    }
+    ProbedDmabufExts {
+        ext_flags,
+        extra_exts,
+        has_ext_sem_fd,
+    }
+}
+
+/// Probes the default Linux graphics physical device's DMA-BUF import capabilities
+/// without opening a window surface, so `DmabufReceiver` sockets can advertise
+/// `DmabufMsg::HostCaps` immediately to early-connecting game processes before the
+/// compositor window finishes opening.
+#[cfg(unix)]
+pub fn probe_host_dmabuf_caps() -> Option<peerparty_vk_proto::dmabuf::DmabufHostCaps> {
+    let vk = Vk::load()?;
+    type CreateInstance = unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
+    let create_instance = vkfn!(vk.instance_fn(0, c"vkCreateInstance"), CreateInstance)?;
+    let mut instance = 0usize;
+    let apis = [(1u32 << 22) | (1u32 << 12), 1u32 << 22];
+    for api in apis {
+        let app = AppInfo {
+            s_type: 0,
+            next: 0,
+            name: c"PeerParty".as_ptr(),
+            version: 1,
+            engine: std::ptr::null(),
+            engine_version: 0,
+            api,
+        };
+        let ii = InstanceInfo {
+            s_type: 1,
+            next: 0,
+            flags: 0,
+            app: &app,
+            layer_count: 0,
+            layers: 0,
+            ext_count: 0,
+            exts: std::ptr::null(),
+        };
+        if unsafe { create_instance(&ii, 0, &mut instance) } == 0 && instance != 0 {
+            break;
+        }
+        instance = 0;
+    }
+    if instance == 0 {
+        return None;
+    }
+    let destroy_instance = vkfn!(
+        vk.instance_fn(instance, c"vkDestroyInstance"),
+        unsafe extern "system" fn(usize, usize)
+    )?;
+    struct InstanceGuard {
+        instance: usize,
+        destroy: unsafe extern "system" fn(usize, usize),
+    }
+    impl Drop for InstanceGuard {
+        fn drop(&mut self) {
+            unsafe { (self.destroy)(self.instance, 0) };
+        }
+    }
+    let _guard = InstanceGuard {
+        instance,
+        destroy: destroy_instance,
+    };
+
+    type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
+    type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
+    let enumerate = vkfn!(
+        vk.instance_fn(instance, c"vkEnumeratePhysicalDevices"),
+        Enumerate
+    )?;
+    let families = vkfn!(
+        vk.instance_fn(instance, c"vkGetPhysicalDeviceQueueFamilyProperties"),
+        Families
+    )?;
+    let mut n = 0u32;
+    unsafe { enumerate(instance, &mut n, std::ptr::null_mut()) };
+    if n == 0 {
+        return None;
+    }
+    let mut physs = vec![0usize; n as usize];
+    unsafe { enumerate(instance, &mut n, physs.as_mut_ptr()) };
+    let phys = physs.iter().take(n as usize).copied().find(|&p| {
+        let mut fc = 0u32;
+        unsafe { families(p, &mut fc, std::ptr::null_mut()) };
+        if fc == 0 {
+            return false;
+        }
+        let mut props = vec![[0u32; 6]; fc as usize];
+        unsafe { families(p, &mut fc, props.as_mut_ptr()) };
+        (0..fc).any(|f| props[f as usize][0] & 1 != 0)
+    })?;
+
+    let probed = probe_dmabuf_device_exts(&vk, instance, phys);
+    query_host_dmabuf_caps(
+        &vk,
+        instance,
+        phys,
+        probed.ext_flags.external_memory_fd && probed.ext_flags.external_memory_dma_buf,
+        probed.ext_flags.image_drm_format_modifier,
+    )
+}
+
 impl Blitter {
     /// An instance with `instance_exts`, then `surface(instance)` (a window's surface,
     /// 0 for none), and a device on the first physical device with a queue that can
@@ -272,74 +444,14 @@ impl Blitter {
         let base_exts: Vec<*const c_char> = device_exts.iter().map(|e| e.as_ptr()).collect();
         #[cfg(unix)]
         let (mut dmabuf_ext, mut exts, mut want_ext_sem_fd) = {
-            use peerparty_vk_proto::vk_ffi::{VK_MAX_EXTENSION_NAME_SIZE, VkExtensionProperties};
-            type EnumDevExts = unsafe extern "system" fn(
-                usize,
-                *const c_char,
-                *mut u32,
-                *mut VkExtensionProperties,
-            ) -> i32;
-            let mut ext_flags = DmabufExt::default();
+            let probed = probe_dmabuf_device_exts(&vk, instance, phys);
             let mut all_exts = base_exts.clone();
-            let mut has_ext_sem_fd = false;
-            if let Some(enum_exts) = vkfn!(
-                vk.instance_fn(instance, c"vkEnumerateDeviceExtensionProperties"),
-                EnumDevExts
-            ) {
-                let mut ec = 0u32;
-                if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, std::ptr::null_mut()) } == 0
-                    && ec > 0
-                {
-                    let mut props = vec![
-                        VkExtensionProperties {
-                            extension_name: [0; VK_MAX_EXTENSION_NAME_SIZE],
-                            spec_version: 0
-                        };
-                        ec as usize
-                    ];
-                    if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, props.as_mut_ptr()) }
-                        == 0
-                    {
-                        let has = |target: &CStr| {
-                            props.iter().take(ec as usize).any(|p| unsafe {
-                                CStr::from_ptr(p.extension_name.as_ptr()) == target
-                            })
-                        };
-                        let mut push_ext = |target: &'static CStr| {
-                            if !device_exts.contains(&target) {
-                                all_exts.push(target.as_ptr());
-                            }
-                        };
-                        let has_ext_mem = has(c"VK_KHR_external_memory");
-                        let has_ext_mem_fd = has(c"VK_KHR_external_memory_fd");
-                        let has_dma_buf = has(c"VK_EXT_external_memory_dma_buf");
-                        let has_fmt_list = has(c"VK_KHR_image_format_list");
-                        let has_drm_mod = has(c"VK_EXT_image_drm_format_modifier");
-                        has_ext_sem_fd = has(c"VK_KHR_external_semaphore_fd");
-
-                        if has_ext_mem {
-                            push_ext(c"VK_KHR_external_memory");
-                        }
-                        if has_ext_mem_fd {
-                            push_ext(c"VK_KHR_external_memory_fd");
-                            ext_flags.external_memory_fd = true;
-                        }
-                        if has_dma_buf {
-                            push_ext(c"VK_EXT_external_memory_dma_buf");
-                            ext_flags.external_memory_dma_buf = true;
-                        }
-                        if has_dma_buf && has_drm_mod && has_fmt_list {
-                            push_ext(c"VK_KHR_image_format_list");
-                            push_ext(c"VK_EXT_image_drm_format_modifier");
-                            ext_flags.image_drm_format_modifier = true;
-                        }
-                        if has_ext_sem_fd {
-                            push_ext(c"VK_KHR_external_semaphore_fd");
-                        }
-                    }
+            for ext in probed.extra_exts {
+                if !device_exts.contains(&ext) {
+                    all_exts.push(ext.as_ptr());
                 }
             }
-            (ext_flags, all_exts, has_ext_sem_fd)
+            (probed.ext_flags, all_exts, probed.has_ext_sem_fd)
         };
         #[cfg(not(unix))]
         let exts = base_exts;

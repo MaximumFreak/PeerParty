@@ -123,8 +123,11 @@ fn lavapipe_initializes_gpu_compositor_and_egui() {
         b.has_gpu_egui(),
         "Lavapipe must initialize native VulkanEgui pipeline"
     );
-    // Querying host DMA-BUF capabilities must never panic on software ICDs.
-    let _caps = b.host_dmabuf_caps();
+    // Querying host DMA-BUF capabilities must never panic on software ICDs, and the
+    // pre-spawn headless probe must match the capabilities reported by Blitter::new.
+    let caps = b.host_dmabuf_caps();
+    let probed = peerparty_launcher_gfx::vkblit::probe_host_dmabuf_caps();
+    assert_eq!(probed, caps);
 }
 
 #[test]
