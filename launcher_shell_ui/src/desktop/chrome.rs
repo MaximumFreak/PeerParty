@@ -181,6 +181,7 @@ impl IdleShellUi {
             }
             d.grid_pad(ctx);
         }
+        self.sync_desktop_tab_anim();
         enter
     }
 

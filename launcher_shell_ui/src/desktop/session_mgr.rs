@@ -117,7 +117,7 @@ impl SessionManager {
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             self.live_children.clone()
         };
-        let pid = backend.spawn_session(
+        let pid = match backend.spawn_session(
             args,
             Box::new(move |code, buf| {
                 if !buf.is_empty() {
@@ -136,7 +136,15 @@ impl SessionManager {
                 }
                 ctx.request_repaint();
             }),
-        )?;
+        ) {
+            Ok(pid) => pid,
+            Err(e) => {
+                #[cfg(unix)]
+                self.live_children
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                return Err(e);
+            }
+        };
         self.next_session += 1;
         self.sessions.push(Session {
             id,

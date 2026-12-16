@@ -9,7 +9,7 @@ use std::time::Instant;
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, pos2, vec2};
 
 use super::{App, first_focus, fx};
-use crate::backend::LauncherBackend as _;
+use crate::backend::LauncherBackend;
 use peerparty_launcher_rt::store::Prefs;
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::icons::Icon;
@@ -98,17 +98,15 @@ pub struct Welcome {
 
 impl Welcome {
     /// The first run: the recommended answers.
-    pub fn new(p: &Prefs) -> Welcome {
+    pub fn new(p: &Prefs, backend: &dyn LauncherBackend) -> Welcome {
         Welcome {
             step: WelcomeStep::Hello,
             name: p.name.clone(),
             language: p.language.clone(),
             split: !p.other_name.trim().is_empty(),
             player2: p.other_name.clone(),
-            friends: crate::backend::NoopLauncherBackend
-                .parse_room_code(p.room.trim())
-                .is_some(),
-            new_room: crate::backend::NoopLauncherBackend.generate_room_code(),
+            friends: backend.parse_room_code(p.room.trim()).is_some(),
+            new_room: backend.generate_room_code(),
             join: None,
             joined: false,
             public: p.public,
@@ -130,12 +128,12 @@ impl Welcome {
     /// Settings > Run setup: every answer is the current setting, so Start with nothing
     /// changed changes nothing (it used to turn auto-accept and the internet back on,
     /// and voice with strangers off).
-    pub fn again(p: &Prefs) -> Welcome {
+    pub fn again(p: &Prefs, backend: &dyn LauncherBackend) -> Welcome {
         Welcome {
             public_voice: p.public_voice,
             auto_accept: p.auto_accept,
             again: true,
-            ..Welcome::new(p)
+            ..Welcome::new(p, backend)
         }
     }
 
@@ -176,10 +174,8 @@ impl Welcome {
 
     /// The answers, as settings. The room code it cleared, if it did (it may be nowhere
     /// else on this PC; Play together offers it back).
-    pub fn apply(&self, p: &mut Prefs) -> Option<String> {
-        let had_room = crate::backend::NoopLauncherBackend
-            .parse_room_code(p.room.trim())
-            .is_some();
+    pub fn apply(&self, p: &mut Prefs, backend: &dyn LauncherBackend) -> Option<String> {
+        let had_room = backend.parse_room_code(p.room.trim()).is_some();
         // Internet play newly chosen turns the internet on; run again with the same
         // answers, a pause the player chose stays.
         let newly_online =
@@ -221,13 +217,10 @@ impl Welcome {
 
     /// The room code the last step shows: the one joined here, else the one there is,
     /// else the one Start makes.
-    fn room_code(&self, p: &Prefs) -> String {
+    fn room_code(&self, p: &Prefs, backend: &dyn LauncherBackend) -> String {
         if self.joined {
             self.new_room.clone()
-        } else if crate::backend::NoopLauncherBackend
-            .parse_room_code(p.room.trim())
-            .is_some()
-        {
+        } else if backend.parse_room_code(p.room.trim()).is_some() {
             p.room.trim().to_string()
         } else {
             self.new_room.clone()
@@ -458,7 +451,7 @@ impl App {
         };
         if let Some(apply) = done {
             if apply {
-                if let Some(room) = w.apply(&mut self.settings.prefs) {
+                if let Some(room) = w.apply(&mut self.settings.prefs, &*self.backend) {
                     self.together.left_room(room);
                 }
                 peerparty_launcher_rt::i18n::set(&self.settings.prefs.language);
@@ -717,7 +710,7 @@ impl App {
                 self.modals.welcome = Some(w);
             } else {
                 if apply {
-                    if let Some(room) = w.apply(&mut self.settings.prefs) {
+                    if let Some(room) = w.apply(&mut self.settings.prefs, &*self.backend) {
                         self.together.left_room(room);
                     }
                     peerparty_launcher_rt::i18n::set(&self.settings.prefs.language);
@@ -945,7 +938,7 @@ impl App {
         widgets::note(ui, Icon::Home, GOOD, t!("welcome.sum_home"));
         ui.add_space(4.0);
         if w.friends {
-            let code = w.room_code(&self.settings.prefs);
+            let code = w.room_code(&self.settings.prefs, &*self.backend);
             let room = self
                 .backend
                 .parse_room_code(&code)
@@ -1117,7 +1110,7 @@ mod tests {
             false,
             std::sync::Arc::new(crate::backend::NoopLauncherBackend),
         );
-        let mut w = Welcome::new(&app.desktop().settings.prefs);
+        let mut w = Welcome::new(&app.desktop().settings.prefs, &*app.desktop().backend);
         // Step 1 at its longest: split screen asks for Player 2's name, strangers add
         // their warning and voice switch; the last step has the room's code too.
         (w.split, w.friends, w.public) = (true, true, true);
@@ -1176,7 +1169,7 @@ mod tests {
             false,
             std::sync::Arc::new(crate::backend::NoopLauncherBackend),
         );
-        let mut w = Welcome::new(&app.desktop().settings.prefs);
+        let mut w = Welcome::new(&app.desktop().settings.prefs, &*app.desktop().backend);
         (w.split, w.friends, w.public) = (true, true, true);
         app.desktop_mut().modals.welcome = Some(w);
         let mut frame = eframe::Frame::_new_kittest();
@@ -1221,60 +1214,57 @@ mod tests {
     /// (keeping one there is), none clears it, strangers get their own voice answer.
     #[test]
     fn answers_become_settings() {
+        let backend = crate::backend::NoopLauncherBackend;
         let mut p = Prefs::default();
-        let mut w = Welcome::new(&p);
+        let mut w = Welcome::new(&p, &backend);
         assert!(!w.split && !w.friends && !w.public && w.auto_accept && !w.public_voice);
         w.name = " Kim ".into();
         w.friends = true;
         w.public = true;
         w.voice = false;
         // The code the last step showed is the one Start saves.
-        let shown = w.room_code(&p);
-        w.apply(&mut p);
+        let shown = w.room_code(&p, &backend);
+        w.apply(&mut p, &backend);
         assert_eq!(p.name, "Kim");
         let code = p.room.clone();
-        assert!(
-            crate::backend::NoopLauncherBackend
-                .parse_room_code(&code)
-                .is_some()
-        );
+        assert!(backend.parse_room_code(&code).is_some());
         assert_eq!(code, shown);
         assert!(p.public && !p.public_voice && !p.voice);
-        w.apply(&mut p);
+        w.apply(&mut p, &backend);
         assert_eq!(p.room, code, "an existing room is kept");
-        let friend = crate::backend::NoopLauncherBackend.generate_room_code();
+        let friend = backend.generate_room_code();
         w.new_room = friend.clone();
         w.joined = true;
         assert_eq!(
-            w.room_code(&p),
+            w.room_code(&p, &backend),
             friend,
             "a joined code is shown before Start"
         );
         assert_eq!(
-            w.apply(&mut p).as_deref(),
+            w.apply(&mut p, &backend).as_deref(),
             Some(code.as_str()),
             "joining a friend's room hands back the replaced room"
         );
         assert_eq!(p.room, friend);
         w.friends = false;
         assert_eq!(
-            w.apply(&mut p).as_deref(),
+            w.apply(&mut p, &backend).as_deref(),
             Some(friend.as_str()),
             "the room cleared is handed back"
         );
         assert!(p.room.is_empty());
-        assert_eq!(w.apply(&mut p), None);
+        assert_eq!(w.apply(&mut p, &backend), None);
         // Split screen: Player 2's name; left out, the name stays as it was.
         p.other_name = "Sam".into();
         w.player2 = " Alex ".into();
-        w.apply(&mut p);
+        w.apply(&mut p, &backend);
         assert_eq!(p.other_name, "Sam");
         w.split = true;
         assert!(!w.split_only());
-        w.apply(&mut p);
+        w.apply(&mut p, &backend);
         assert_eq!(p.other_name, "Alex");
         assert!(
-            Welcome::again(&p).split,
+            Welcome::again(&p, &backend).split,
             "a Player 2 name means split screen was chosen"
         );
     }
@@ -1283,6 +1273,7 @@ mod tests {
     /// only internet play newly chosen turns a paused internet back on.
     #[test]
     fn running_the_setup_again_keeps_the_settings() {
+        let backend = crate::backend::NoopLauncherBackend;
         let mut p = Prefs {
             auto_accept: false,
             public: true,
@@ -1291,10 +1282,10 @@ mod tests {
             voice: true,
             ..Prefs::default()
         };
-        p.room = crate::backend::NoopLauncherBackend.generate_room_code();
+        p.room = backend.generate_room_code();
         let before = serde_json::to_value(&p).unwrap();
-        let w = Welcome::again(&p);
-        assert_eq!(w.apply(&mut p), None);
+        let w = Welcome::again(&p, &backend);
+        assert_eq!(w.apply(&mut p, &backend), None);
         assert_eq!(
             serde_json::to_value(&p).unwrap(),
             before,
@@ -1306,26 +1297,21 @@ mod tests {
             internet: false,
             ..Prefs::default()
         };
-        let mut w = Welcome::again(&p);
+        let mut w = Welcome::again(&p, &backend);
         assert!(!w.auto_accept);
-        w.apply(&mut p);
+        w.apply(&mut p, &backend);
         assert!(!p.auto_accept && !p.internet);
         // Friends newly chosen: a room, and the internet on to reach it.
         w.friends = true;
-        w.apply(&mut p);
-        assert!(
-            crate::backend::NoopLauncherBackend
-                .parse_room_code(&p.room)
-                .is_some()
-                && p.internet
-        );
+        w.apply(&mut p, &backend);
+        assert!(backend.parse_room_code(&p.room).is_some() && p.internet);
         // The first run still recommends: auto-accept at home, and the internet on.
         let mut p = Prefs {
             auto_accept: false,
             internet: false,
             ..Prefs::default()
         };
-        Welcome::new(&p).apply(&mut p);
+        Welcome::new(&p, &backend).apply(&mut p, &backend);
         assert!(p.auto_accept && p.internet);
     }
 }

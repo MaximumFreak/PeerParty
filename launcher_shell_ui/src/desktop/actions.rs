@@ -677,6 +677,7 @@ impl App {
     ) {
         let Some(g) = self.lib.game(&key) else { return };
         let o = self.settings.options(&key);
+        let official_servers = o.official_servers;
         let exe = o.exe.unwrap_or_else(|| g.exe.clone());
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
@@ -688,6 +689,7 @@ impl App {
                 run_duration,
                 exit_code,
                 &stderr,
+                official_servers,
                 user_closed,
             );
             let _ = tx.send(diag);
@@ -1135,12 +1137,11 @@ pub(crate) fn icon_worker(
     let (res_tx, res_rx) = channel();
     std::thread::spawn(move || {
         for job in req_rx {
-            let icon =
-                backend.load_icon_rgba(&job.exe, job.png.as_deref(), job.picture.as_deref(), 128);
+            let icon = backend.load_icon_rgba(&job.exe, job.png.as_deref(), 128);
             let glow = job
                 .picture
                 .as_deref()
-                .and_then(|p| backend.load_icon_rgba(&job.exe, None, Some(p), 24))
+                .and_then(|p| backend.load_image_thumbnail(p, 24))
                 .or_else(|| icon.clone())
                 .and_then(|img| theme::glow_of(&img.rgba));
             if res_tx

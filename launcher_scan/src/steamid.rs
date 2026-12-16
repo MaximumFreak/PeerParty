@@ -24,7 +24,7 @@ pub struct Game {
     pub uses_steam: bool,
     /// The folders that hold a program, the started program's first: where a
     /// `steam_appid.txt` goes.
-    programs: Vec<PathBuf>,
+    pub programs: Vec<PathBuf>,
 }
 
 /// How many folders' programs a look keeps, and how many entries it reads at most, so a

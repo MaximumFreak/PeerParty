@@ -622,7 +622,10 @@ impl App {
             self.backend.reveal(&dir);
         }
         if setup {
-            self.modals.welcome = Some(super::welcome::Welcome::again(&self.settings.prefs));
+            self.modals.welcome = Some(super::welcome::Welcome::again(
+                &self.settings.prefs,
+                &*self.backend,
+            ));
         }
         if reset {
             self.settings_sync.reset_undo = Some(self.settings.prefs.clone());

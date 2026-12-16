@@ -176,6 +176,7 @@ impl crate::IdleShellUi {
     }
 
     pub fn put_desktop(&mut self, d: Box<DesktopState>) {
+        self.ctx = d.ctx.clone();
         self.desktop = DesktopSlot::Owned(d);
     }
 }
