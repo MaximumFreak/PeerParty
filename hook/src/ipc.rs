@@ -616,7 +616,7 @@ fn foreign_overlays() -> Vec<&'static str> {
         let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();
         !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null()
     };
-    let steam_env = std::env::var_os("SteamOverlayGameId").is_some_and(|v| !v.is_empty());
+    let steam_env = steam_overlay_env_active(std::env::var_os("SteamOverlayGameId").as_deref());
     detect_foreign_overlays(
         crate::window::focus_spoofed(),
         steam_env,
@@ -624,6 +624,10 @@ fn foreign_overlays() -> Vec<&'static str> {
         loaded("EOSOVH-Win64-Shipping.dll") || loaded("EOSOVH-Win32-Shipping.dll"),
         loaded("igo64.dll") || loaded("igo32.dll"),
     )
+}
+
+fn steam_overlay_env_active(val: Option<&std::ffi::OsStr>) -> bool {
+    val.is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 fn detect_foreign_overlays(
@@ -1124,5 +1128,9 @@ mod tests {
             detect_foreign_overlays(true, true, true, true, true),
             Vec::<&str>::new()
         );
+        assert!(!steam_overlay_env_active(None));
+        assert!(!steam_overlay_env_active(Some(std::ffi::OsStr::new(""))));
+        assert!(!steam_overlay_env_active(Some(std::ffi::OsStr::new("0"))));
+        assert!(steam_overlay_env_active(Some(std::ffi::OsStr::new("48000"))));
     }
 }

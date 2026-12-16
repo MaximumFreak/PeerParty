@@ -186,6 +186,8 @@ pub fn wayland_axis_to_wheel(value: f64) -> (f32, i32) {
 
 /// Matches a compositor output list `(connector_name, log_x, log_y, phys_w, phys_h)` to
 /// the target monitor by connector name -> logical origin -> physical dimensions -> index.
+/// Skips phantom `Unknown-*` / `None-*` outputs during fallback matching whenever at least
+/// one real output exists.
 pub fn select_target_output_index(
     outputs: &[(String, i32, i32, u32, u32)],
     target_name: Option<&str>,
@@ -202,19 +204,29 @@ pub fn select_target_output_index(
     {
         return Some(idx);
     }
+    let has_real = outputs
+        .iter()
+        .any(|(n, _, _, _, _)| !peerparty_launcher_rt::linux_display::is_phantom_output(n));
+    let eligible =
+        |n: &str| !has_real || !peerparty_launcher_rt::linux_display::is_phantom_output(n);
     if let Some(idx) = outputs
         .iter()
-        .position(|(_, x, y, _, _)| *x == target_bounds.x && *y == target_bounds.y)
+        .position(|(n, x, y, _, _)| eligible(n) && *x == target_bounds.x && *y == target_bounds.y)
     {
         return Some(idx);
     }
-    if let Some(idx) = outputs
-        .iter()
-        .position(|(_, _, _, w, h)| *w == target_bounds.width && *h == target_bounds.height)
-    {
+    if let Some(idx) = outputs.iter().position(|(n, _, _, w, h)| {
+        eligible(n) && *w == target_bounds.width && *h == target_bounds.height
+    }) {
         return Some(idx);
     }
-    Some(fallback_idx.min(outputs.len() - 1))
+    let real_indices: Vec<usize> = outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, (n, _, _, _, _))| eligible(n))
+        .map(|(i, _)| i)
+        .collect();
+    Some(real_indices[fallback_idx.min(real_indices.len() - 1)])
 }
 
 #[cfg(unix)]

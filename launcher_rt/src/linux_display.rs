@@ -67,14 +67,17 @@ pub fn is_phantom_output(name: &str) -> bool {
 
 /// Drops phantom `Unknown-*` / `None-*` outputs whenever at least one real output
 /// remains, keeping them only when all outputs are phantom (e.g. headless/VM setups).
-/// Ensures `primary` stays valid if a phantom output was marked primary.
+/// Reassigns `primary` deterministically to the top-leftmost remaining monitor if a
+/// phantom output was marked primary.
 pub fn filter_phantom_monitors(mut monitors: Vec<MonitorInfo>) -> Vec<MonitorInfo> {
     if monitors.iter().any(|m| !is_phantom_output(&m.name)) {
         monitors.retain(|m| !is_phantom_output(&m.name));
         if !monitors.iter().any(|m| m.primary)
-            && let Some(first) = monitors.first_mut()
+            && let Some(top_left) = monitors
+                .iter_mut()
+                .min_by_key(|m| (m.bounds.x, m.bounds.y, m.name.clone()))
         {
-            first.primary = true;
+            top_left.primary = true;
         }
     }
     monitors
