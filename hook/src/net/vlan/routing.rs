@@ -945,7 +945,11 @@ pub unsafe fn rewrite_local_addr(s: usize, sa: *mut u8, salen: *mut i32) {
 /// Answers local-hostname lookups (`""` or this PC's hostname / synthetic hostname) with
 /// this slot's virtual LAN IP. Called from `dns.rs` (and directly when `dns` is skipped).
 pub fn local_dns_ip(host: &str) -> Option<String> {
-    let st = state()?;
+    local_dns_ip_in(state()?, host)
+}
+
+pub(super) fn local_dns_ip_in(st: &State, host: &str) -> Option<String> {
+    let matches_empty = host.is_empty();
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     let matches_real = !st.hostname_lower.is_empty()
         && (h == st.hostname_lower
@@ -954,8 +958,8 @@ pub fn local_dns_ip(host: &str) -> Option<String> {
     let matches_synth = st
         .synthetic_hostname
         .as_deref()
-        .is_some_and(|s| h.eq_ignore_ascii_case(s));
-    if matches_real || matches_synth {
+        .is_some_and(|s| !s.is_empty() && h.eq_ignore_ascii_case(s));
+    if matches_empty || matches_real || matches_synth {
         Some(st.virtual_ip.to_string())
     } else {
         None

@@ -294,13 +294,13 @@ fn redirect(host: &str) -> Option<String> {
     if BYPASS.with(|b| b.get()) {
         return None;
     }
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    if let Some(ip) = crate::net::vlan::local_dns_ip(&h) {
+    if let Some(ip) = crate::net::vlan::local_dns_ip(host) {
         return Some(ip);
     }
     if crate::net::skip("dns") {
         return None;
     }
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
     crate::hub::DNS
         .iter()
         .filter(|s| (s.is_host)(&h))
@@ -467,7 +467,11 @@ unsafe fn gai_impl<C: DnsChar>(
 ) -> i32 {
     let host = C::read_host(node);
     let service_name = C::read_host(service);
-    let node = C::redirect_ptr(&host).unwrap_or(node);
+    let node = if node.is_null() {
+        node
+    } else {
+        C::redirect_ptr(&host).unwrap_or(node)
+    };
     let rc = call(node);
     let _err = LastErrorGuard::new();
     let addrs = if rc == 0 && !result.is_null() {
@@ -492,7 +496,11 @@ unsafe fn gaiex_impl<C: DnsChar>(
 ) -> i32 {
     let host = C::read_host(name);
     let service_name = C::read_host(service);
-    let name = C::redirect_ptr(&host).unwrap_or(name);
+    let name = if name.is_null() {
+        name
+    } else {
+        C::redirect_ptr(&host).unwrap_or(name)
+    };
     let rc = call(name);
     let _err = LastErrorGuard::new();
     // Overlapped lookups complete later; the addresses aren't filled in yet.
@@ -516,7 +524,8 @@ unsafe fn dns_query_impl<C: DnsChar>(
     call: impl FnOnce() -> i32,
 ) -> i32 {
     let host = C::read_host(name);
-    if !results.is_null()
+    if !name.is_null()
+        && !results.is_null()
         && let Some(answer) = dns_answer(&host, ty, name.cast(), C::CHARSET)
     {
         log!("{label} host={host} type={ty} -> answered here");
@@ -645,7 +654,11 @@ crate::sys::ffi::ffi_fn! {
         };
         let host = host_a(name);
         // gethostbyname takes a dotted address too.
-        let name = redirect_a(&host).unwrap_or(name);
+        let name = if name.is_null() {
+            name
+        } else {
+            redirect_a(&host).unwrap_or(name)
+        };
         let r = unsafe { hook.call(name) };
         let _err = LastErrorGuard::new();
         log::throttled_key(("dns gethostbyname", &host), 4, |n| {
@@ -661,7 +674,9 @@ crate::sys::ffi::ffi_fn! {
         if !req.is_null() && !res.is_null() {
             let (name, ty) = unsafe { ((*req).name, (*req).ty) };
             let host = host_w(name);
-            if let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_UNICODE) {
+            if !name.is_null()
+                && let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_UNICODE)
+            {
                 // Answered at once: a request with a callback may complete synchronously.
                 log!("dns DnsQueryEx host={host} type={ty} -> answered here");
                 let (status, records) = match answer {
@@ -768,5 +783,31 @@ mod tests {
             extract_dns_record_v4s(&r3),
             vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]
         );
+    }
+
+    #[test]
+    fn host_readers_distinguish_null_from_empty_string_and_preserve_null_in_gai() {
+        assert_eq!(host_a(std::ptr::null()), "-");
+        assert_eq!(host_a(c"".as_ptr()), "");
+        assert_eq!(host_w(std::ptr::null()), "-");
+        let empty_w: [u16; 1] = [0];
+        assert_eq!(host_w(empty_w.as_ptr()), "");
+
+        // `getaddrinfo(NULL, ...)` (e.g. AI_PASSIVE wildcard bind) must always forward NULL.
+        let mut saw_null = false;
+        let rc = unsafe {
+            gai_impl(
+                "test gai",
+                std::ptr::null::<i8>(),
+                c"8080".as_ptr(),
+                std::ptr::null_mut(),
+                |n| {
+                    saw_null = n.is_null();
+                    0
+                },
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(saw_null);
     }
 }
