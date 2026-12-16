@@ -99,9 +99,11 @@ def is_out_handle(param):
 
 
 def classify(name, ret, params, callbacks, structs):
-    if name.startswith(PASS_PREFIXES):
-        return "pass"
     types = [ptype(p) for p in params]
+    if name.startswith(PASS_PREFIXES) and not any(
+        bare(t) in ("EOS_EpicAccountId", "EOS_ProductUserId") for t in types
+    ):
+        return "pass"
     callback_params = [t for t in types if bare(t) in callbacks]
     if ret == "void" and len(params) == 4 and len(callback_params) == 1 and bare(types[3]) in callbacks:
         info_arg = callbacks[bare(types[3])]
@@ -128,6 +130,8 @@ def classify(name, ret, params, callbacks, structs):
         return "result"
     if ret == "void":
         return "void"
+    if bare(ret) == "char" and "*" in ret:
+        sys.exit("%s: returns C string (%s); add to PASS_PREFIXES or implement" % (name, ret))
     return "zero"
 
 
