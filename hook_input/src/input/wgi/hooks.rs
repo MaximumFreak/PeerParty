@@ -19,6 +19,147 @@ use super::raw_controller::raw_reading;
 use super::state::{ARCADE_BIT, FLIGHT_BIT, GAMEPAD_BIT, NAV_BIT, RAW_BIT, STATE, WHEEL_BIT, both};
 use crate::log;
 
+/// Maximum background polling iterations (~20 s) while WGI statics are not yet armed.
+pub(super) const MAX_RETRY_ATTEMPTS: usize = 40;
+/// Probes performed once both `IGamepadStatics` and `IRawGameControllerStatics` are armed
+/// (~1.3 s total: 0 ms, +300 ms, +500 ms, +500 ms) so already-connected controllers whose
+/// WGI enumeration finishes slightly after DLL load are still hooked without polling for 20 s.
+pub(super) const STATICS_SETTLE_ATTEMPTS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RetryAction {
+    /// Sleep for this many milliseconds and probe again.
+    RetryAfterMs(u64),
+    /// Both controller instance hooks are active (`both() == true`); stop permanently.
+    DoneBothHooked,
+    /// Statics hooks are armed and the startup settle window completed with no pads yet;
+    /// stop polling until `devices_changed()` signals a hot-plug.
+    DoneStaticsSettled,
+    /// Retry budget exhausted before statics/controllers appeared; stop this pass
+    /// (a later `install()` / 30 s summary can try again).
+    DoneExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RetryMachine {
+    attempts: usize,
+    statics_seen_attempts: usize,
+}
+
+impl RetryMachine {
+    pub(super) const fn new() -> Self {
+        Self {
+            attempts: 0,
+            statics_seen_attempts: 0,
+        }
+    }
+
+    /// Resets the settle counter after a concurrent `devices_changed()` so a newly arrived
+    /// controller gets a fresh settle window while keeping total attempts bounded.
+    pub(super) fn reset_settle(&mut self) {
+        self.statics_seen_attempts = 0;
+    }
+
+    /// Records the outcome of one probe iteration and returns whether to sleep and retry
+    /// or stop the background thread.
+    pub(super) fn step(&mut self, both_hooked: bool, statics_hooked: bool) -> RetryAction {
+        self.attempts += 1;
+        if both_hooked {
+            return RetryAction::DoneBothHooked;
+        }
+        if statics_hooked {
+            self.statics_seen_attempts += 1;
+            if self.statics_seen_attempts >= STATICS_SETTLE_ATTEMPTS {
+                return RetryAction::DoneStaticsSettled;
+            }
+        }
+        if self.attempts >= MAX_RETRY_ATTEMPTS {
+            return RetryAction::DoneExhausted;
+        }
+        let delay_ms = if self.attempts == 1 { 300 } else { 500 };
+        RetryAction::RetryAfterMs(delay_ms)
+    }
+}
+
+pub(super) fn should_spawn_install(
+    module_loaded: bool,
+    both_hooked: bool,
+    statics_hooked: bool,
+    settled: bool,
+) -> bool {
+    module_loaded && !both_hooked && !(statics_hooked && settled)
+}
+
+fn arm_if_unarmed<T>(
+    detour_slot: &DetourSlot<T>,
+    addr: impl FnOnce() -> usize,
+    detour: T,
+    label: &str,
+) -> usize
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    if detour_slot.is_armed() {
+        return 0;
+    }
+    arm(detour_slot, addr(), detour, label)
+}
+
+fn hook_statics(bit: u32, statics_obj: usize) {
+    match bit {
+        GAMEPAD_BIT => {
+            arm_if_unarmed(
+                &STATE.detours.get_gamepads,
+                || slot(statics_obj, 10),
+                get_gamepads as GetVectorView,
+                "IGamepadStatics::get_Gamepads",
+            );
+            arm_if_unarmed(
+                &STATE.detours.add_gamepad_added,
+                || slot(statics_obj, 6),
+                add_gamepad_added as AddEventHandler,
+                "IGamepadStatics::add_GamepadAdded",
+            );
+        }
+        RAW_BIT => {
+            arm_if_unarmed(
+                &STATE.detours.get_raws,
+                || slot(statics_obj, 10),
+                get_raws as GetVectorView,
+                "IRawGameControllerStatics::get_RawGameControllers",
+            );
+            arm_if_unarmed(
+                &STATE.detours.add_raw_added,
+                || slot(statics_obj, 6),
+                add_raw_added as AddEventHandler,
+                "IRawGameControllerStatics::add_RawGameControllerAdded",
+            );
+        }
+        NAV_BIT => {
+            arm_if_unarmed(
+                &STATE.detours.get_navs,
+                || slot(statics_obj, 10),
+                get_navs as GetVectorView,
+                "IUINavigationControllerStatics::get_UINavigationControllers",
+            );
+            arm_if_unarmed(
+                &STATE.detours.add_nav_added,
+                || slot(statics_obj, 6),
+                add_nav_added as AddEventHandler,
+                "IUINavigationControllerStatics::add_UINavigationControllerAdded",
+            );
+        }
+        _ => {}
+    }
+}
+
+fn statics_hooked() -> bool {
+    STATE.detours.get_gamepads.is_armed()
+        && STATE.detours.add_gamepad_added.is_armed()
+        && STATE.detours.get_raws.is_armed()
+        && STATE.detours.add_raw_added.is_armed()
+}
+
 /// Hooks `combase.dll`'s `RoGetActivationFactory` export so `Windows.Gaming.Input`
 /// statics are intercepted synchronously when the game first requests them (no polling
 /// race). Safe under the loader lock: detours an already-loaded export and calls nothing.
@@ -56,18 +197,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let got = unsafe { *iid };
         if got == IID_GAMEPAD_STATICS {
-            arm(
-                &STATE.detours.get_gamepads,
-                slot(obj, 10),
-                get_gamepads as GetVectorView,
-                "IGamepadStatics::get_Gamepads",
-            );
-            arm(
-                &STATE.detours.add_gamepad_added,
-                slot(obj, 6),
-                add_gamepad_added as AddEventHandler,
-                "IGamepadStatics::add_GamepadAdded",
-            );
+            hook_statics(GAMEPAD_BIT, obj);
             if STATE.counters.enabled.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
@@ -75,18 +205,7 @@ crate::sys::ffi::ffi_fn! {
                 release(c);
             }
         } else if got == IID_RAW_STATICS {
-            arm(
-                &STATE.detours.get_raws,
-                slot(obj, 10),
-                get_raws as GetVectorView,
-                "IRawGameControllerStatics::get_RawGameControllers",
-            );
-            arm(
-                &STATE.detours.add_raw_added,
-                slot(obj, 6),
-                add_raw_added as AddEventHandler,
-                "IRawGameControllerStatics::add_RawGameControllerAdded",
-            );
+            hook_statics(RAW_BIT, obj);
             if STATE.counters.enabled.load(Ordering::Relaxed) & RAW_BIT == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
@@ -94,18 +213,7 @@ crate::sys::ffi::ffi_fn! {
                 release(c);
             }
         } else if got == IID_NAV_STATICS {
-            arm(
-                &STATE.detours.get_navs,
-                slot(obj, 10),
-                get_navs as GetVectorView,
-                "IUINavigationControllerStatics::get_UINavigationControllers",
-            );
-            arm(
-                &STATE.detours.add_nav_added,
-                slot(obj, 6),
-                add_nav_added as AddEventHandler,
-                "IUINavigationControllerStatics::add_UINavigationControllerAdded",
-            );
+            hook_statics(NAV_BIT, obj);
             if STATE.counters.enabled.load(Ordering::Relaxed) & NAV_BIT == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
@@ -116,9 +224,9 @@ crate::sys::ffi::ffi_fn! {
             && STATE.counters.enabled.load(Ordering::Relaxed) & ARCADE_BIT == 0
         {
             if let Some(c) = unsafe { first_of(obj, 10) } {
-                if arm(
+                if arm_if_unarmed(
                     &STATE.detours.arcade,
-                    slot(c, 7),
+                    || slot(c, 7),
                     arcade_reading as GamepadReading,
                     "ArcadeStick.GetCurrentReading",
                 ) > 0
@@ -131,9 +239,9 @@ crate::sys::ffi::ffi_fn! {
             && STATE.counters.enabled.load(Ordering::Relaxed) & FLIGHT_BIT == 0
         {
             if let Some(c) = unsafe { first_of(obj, 10) } {
-                if arm(
+                if arm_if_unarmed(
                     &STATE.detours.flight,
-                    slot(c, 8),
+                    || slot(c, 8),
                     flight_reading as GamepadReading,
                     "FlightStick.GetCurrentReading",
                 ) > 0
@@ -146,9 +254,9 @@ crate::sys::ffi::ffi_fn! {
             && STATE.counters.enabled.load(Ordering::Relaxed) & WHEEL_BIT == 0
             && let Some(c) = unsafe { first_of(obj, 10) }
         {
-            if arm(
+            if arm_if_unarmed(
                 &STATE.detours.wheel,
-                slot(c, 13),
+                || slot(c, 13),
                 wheel_reading as GamepadReading,
                 "RacingWheel.GetCurrentReading",
             ) > 0
@@ -162,14 +270,14 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn hook_gamepad_item(pad: usize) -> usize {
-    let k = arm(
+    let k = arm_if_unarmed(
         &STATE.detours.gamepad,
-        slot(pad, 8),
+        || slot(pad, 8),
         gamepad_reading as GamepadReading,
         "Gamepad.GetCurrentReading",
-    ) + arm(
+    ) + arm_if_unarmed(
         &STATE.detours.vibration,
-        slot(pad, 7),
+        || slot(pad, 7),
         put_vibration as PutVibration,
         "Gamepad.Vibration (put)",
     );
@@ -184,9 +292,9 @@ fn hook_gamepad_item(pad: usize) -> usize {
 }
 
 fn hook_raw_item(c: usize) -> usize {
-    let k = arm(
+    let k = arm_if_unarmed(
         &STATE.detours.raw,
-        slot(c, 13),
+        || slot(c, 13),
         raw_reading as RawReading,
         "RawGameController.GetCurrentReading",
     );
@@ -198,9 +306,9 @@ fn hook_raw_item(c: usize) -> usize {
 }
 
 fn hook_nav_item(c: usize) -> usize {
-    let k = arm(
+    let k = arm_if_unarmed(
         &STATE.detours.nav,
-        slot(c, 6),
+        || slot(c, 6),
         nav_reading as GamepadReading,
         "UINavigationController.GetCurrentReading",
     );
@@ -342,38 +450,53 @@ crate::sys::ffi::ffi_fn! {
 
 pub fn install() -> usize {
     hook_factory();
-    if module("windows.gaming.input.dll").is_none() || both() {
+    if !should_spawn_install(
+        module("windows.gaming.input.dll").is_some(),
+        both(),
+        statics_hooked(),
+        STATE.counters.settled.load(Ordering::Acquire),
+    ) {
         return 0;
     }
-    if STATE.counters.busy.swap(true, Ordering::Relaxed) {
+    if STATE.counters.busy.swap(true, Ordering::AcqRel) {
         return 0;
     }
     let spawned = std::thread::Builder::new()
         .name("peerparty-wgi".into())
         .spawn(|| {
             // Its controller lists fill in a moment after it starts (and stay empty until a
-            // controller is plugged in): tried for 20 s, then again at the next call.
+            // controller is plugged in): retry up to 20 s while statics aren't armed yet,
+            // or stop after a short startup settle window once statics hooks are in place.
             let mut n = 0;
-            for i in 0..40 {
-                if i > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(if i == 1 {
-                        300
-                    } else {
-                        500
-                    }));
-                }
+            let mut epoch = STATE.counters.device_epoch.load(Ordering::Acquire);
+            let mut retry = RetryMachine::new();
+            loop {
                 n += unsafe { install_on_own_thread() };
-                if both() {
-                    break;
+                let cur_epoch = STATE.counters.device_epoch.load(Ordering::Acquire);
+                if cur_epoch != epoch {
+                    epoch = cur_epoch;
+                    retry.reset_settle();
+                }
+                match retry.step(both(), statics_hooked()) {
+                    RetryAction::RetryAfterMs(ms) => {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                    }
+                    RetryAction::DoneStaticsSettled => {
+                        if STATE.counters.device_epoch.load(Ordering::Acquire) == epoch {
+                            STATE.counters.settled.store(true, Ordering::Release);
+                        }
+                        break;
+                    }
+                    RetryAction::DoneBothHooked | RetryAction::DoneExhausted => break,
                 }
             }
             if n > 0 {
                 log!("input: Windows.Gaming.Input: {n} hooked");
             }
-            STATE.counters.busy.store(false, Ordering::Relaxed);
+            STATE.counters.busy.store(false, Ordering::Release);
         });
     if spawned.is_err() {
-        STATE.counters.busy.store(false, Ordering::Relaxed);
+        STATE.counters.busy.store(false, Ordering::Release);
     }
     0
 }
@@ -432,46 +555,7 @@ unsafe fn hook_classes(
         }
         let s = statics(class, iid);
         if s != 0 {
-            if bit == GAMEPAD_BIT {
-                arm(
-                    &STATE.detours.get_gamepads,
-                    slot(s, 10),
-                    get_gamepads as GetVectorView,
-                    "IGamepadStatics::get_Gamepads",
-                );
-                arm(
-                    &STATE.detours.add_gamepad_added,
-                    slot(s, 6),
-                    add_gamepad_added as AddEventHandler,
-                    "IGamepadStatics::add_GamepadAdded",
-                );
-            } else if bit == RAW_BIT {
-                arm(
-                    &STATE.detours.get_raws,
-                    slot(s, 10),
-                    get_raws as GetVectorView,
-                    "IRawGameControllerStatics::get_RawGameControllers",
-                );
-                arm(
-                    &STATE.detours.add_raw_added,
-                    slot(s, 6),
-                    add_raw_added as AddEventHandler,
-                    "IRawGameControllerStatics::add_RawGameControllerAdded",
-                );
-            } else if bit == NAV_BIT {
-                arm(
-                    &STATE.detours.get_navs,
-                    slot(s, 10),
-                    get_navs as GetVectorView,
-                    "IUINavigationControllerStatics::get_UINavigationControllers",
-                );
-                arm(
-                    &STATE.detours.add_nav_added,
-                    slot(s, 6),
-                    add_nav_added as AddEventHandler,
-                    "IUINavigationControllerStatics::add_UINavigationControllerAdded",
-                );
-            }
+            hook_statics(bit, s);
         }
         if let Some(c) = unsafe { first_of(s, 10) } {
             let k = hook(c);
@@ -492,15 +576,15 @@ unsafe fn hook_classes(
         &IID_GAMEPAD_STATICS,
         GAMEPAD_BIT,
         &mut |pad| {
-            let k = arm(
+            let k = arm_if_unarmed(
                 &STATE.detours.gamepad,
-                slot(pad, 8),
+                || slot(pad, 8),
                 gamepad_reading as GamepadReading,
                 "Gamepad.GetCurrentReading",
             );
-            k + arm(
+            k + arm_if_unarmed(
                 &STATE.detours.vibration,
-                slot(pad, 7),
+                || slot(pad, 7),
                 put_vibration as PutVibration,
                 "Gamepad.Vibration (put)",
             )
@@ -511,9 +595,9 @@ unsafe fn hook_classes(
         &IID_RAW_STATICS,
         RAW_BIT,
         &mut |c| {
-            arm(
+            arm_if_unarmed(
                 &STATE.detours.raw,
-                slot(c, 13),
+                || slot(c, 13),
                 raw_reading as RawReading,
                 "RawGameController.GetCurrentReading",
             )
@@ -524,9 +608,9 @@ unsafe fn hook_classes(
         &IID_NAV_STATICS,
         NAV_BIT,
         &mut |c| {
-            arm(
+            arm_if_unarmed(
                 &STATE.detours.nav,
-                slot(c, 6),
+                || slot(c, 6),
                 nav_reading as GamepadReading,
                 "UINavigationController.GetCurrentReading",
             )
@@ -537,9 +621,9 @@ unsafe fn hook_classes(
         &IID_ARCADE_STATICS,
         ARCADE_BIT,
         &mut |c| {
-            arm(
+            arm_if_unarmed(
                 &STATE.detours.arcade,
-                slot(c, 7),
+                || slot(c, 7),
                 arcade_reading as GamepadReading,
                 "ArcadeStick.GetCurrentReading",
             )
@@ -550,9 +634,9 @@ unsafe fn hook_classes(
         &IID_FLIGHT_STATICS,
         FLIGHT_BIT,
         &mut |c| {
-            arm(
+            arm_if_unarmed(
                 &STATE.detours.flight,
-                slot(c, 8),
+                || slot(c, 8),
                 flight_reading as GamepadReading,
                 "FlightStick.GetCurrentReading",
             )
@@ -563,9 +647,9 @@ unsafe fn hook_classes(
         &IID_WHEEL_STATICS,
         WHEEL_BIT,
         &mut |c| {
-            arm(
+            arm_if_unarmed(
                 &STATE.detours.wheel,
-                slot(c, 13),
+                || slot(c, 13),
                 wheel_reading as GamepadReading,
                 "RacingWheel.GetCurrentReading",
             )

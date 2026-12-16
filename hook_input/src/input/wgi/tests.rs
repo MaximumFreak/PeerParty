@@ -8,7 +8,10 @@ use super::abi::{
     PutVibration, Vibration, first_of,
 };
 use super::gamepad::{nav_buttons, pack_wgi_gamepad};
-use super::hooks::install;
+use super::hooks::{
+    MAX_RETRY_ATTEMPTS, RetryAction, RetryMachine, STATICS_SETTLE_ATTEMPTS, install,
+    should_spawn_install,
+};
 use super::raw_controller::hid_key_from_non_roamable;
 use super::state::{
     LEARNER_DISAGREES, Learner, RawMeta, RawMetaCache, Rest, STATE, WgiState, both, held_axis,
@@ -447,6 +450,8 @@ fn state_reset_clears_runtime_state() {
     s.rest.lock().push((0x30, vec![Rest::default()]));
     s.counters.tried.store(7, Ordering::Relaxed);
     s.counters.reads.store(12, Ordering::Relaxed);
+    s.counters.settled.store(true, Ordering::Relaxed);
+    s.counters.device_epoch.store(5, Ordering::Relaxed);
 
     s.reset();
 
@@ -462,4 +467,93 @@ fn state_reset_clears_runtime_state() {
     assert!(s.rest.lock().is_empty());
     assert_eq!(s.counters.tried.load(Ordering::Relaxed), 0);
     assert_eq!(s.counters.reads.load(Ordering::Relaxed), 0);
+    assert!(!s.counters.settled.load(Ordering::Relaxed));
+    assert_eq!(s.counters.device_epoch.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn wgi_retry_stops_immediately_when_both_hooked() {
+    let mut retry = RetryMachine::new();
+    assert_eq!(retry.step(true, true), RetryAction::DoneBothHooked);
+}
+
+#[test]
+fn wgi_retry_settles_after_statics_armed_without_gamepads() {
+    let mut retry = RetryMachine::new();
+    assert_eq!(retry.step(false, true), RetryAction::RetryAfterMs(300));
+    assert_eq!(retry.step(false, true), RetryAction::RetryAfterMs(500));
+    assert_eq!(retry.step(false, true), RetryAction::RetryAfterMs(500));
+    assert_eq!(retry.step(false, true), RetryAction::DoneStaticsSettled);
+}
+
+#[test]
+fn wgi_retry_waits_for_late_loaded_statics_and_bounds_retries() {
+    // Statics never appear -> retries up to MAX_RETRY_ATTEMPTS and stops with DoneExhausted.
+    let mut never = RetryMachine::new();
+    for i in 1..MAX_RETRY_ATTEMPTS {
+        let expected_delay = if i == 1 { 300 } else { 500 };
+        assert_eq!(
+            never.step(false, false),
+            RetryAction::RetryAfterMs(expected_delay)
+        );
+    }
+    assert_eq!(never.step(false, false), RetryAction::DoneExhausted);
+
+    // Statics appear late on attempt 10 -> gets full settle window, then stops cleanly.
+    let mut late = RetryMachine::new();
+    for _ in 0..9 {
+        assert!(matches!(
+            late.step(false, false),
+            RetryAction::RetryAfterMs(_)
+        ));
+    }
+    for _ in 1..STATICS_SETTLE_ATTEMPTS {
+        assert_eq!(late.step(false, true), RetryAction::RetryAfterMs(500));
+    }
+    assert_eq!(late.step(false, true), RetryAction::DoneStaticsSettled);
+}
+
+#[test]
+fn wgi_retry_reset_settle_honors_hotplug_without_infinite_loop() {
+    let mut retry = RetryMachine::new();
+    // Almost settled (3 of 4), then a hot-plug resets the settle window.
+    for _ in 1..STATICS_SETTLE_ATTEMPTS {
+        assert!(matches!(
+            retry.step(false, true),
+            RetryAction::RetryAfterMs(_)
+        ));
+    }
+    retry.reset_settle();
+    // Gets another full settle window and stops early if controllers arrive.
+    assert_eq!(retry.step(false, true), RetryAction::RetryAfterMs(500));
+    assert_eq!(retry.step(true, true), RetryAction::DoneBothHooked);
+
+    // Repeated hot-plug resets still cannot exceed MAX_RETRY_ATTEMPTS.
+    let mut bounded = RetryMachine::new();
+    for _ in 1..MAX_RETRY_ATTEMPTS {
+        assert!(matches!(
+            bounded.step(false, true),
+            RetryAction::RetryAfterMs(_)
+        ));
+        bounded.reset_settle();
+    }
+    assert_eq!(bounded.step(false, true), RetryAction::DoneExhausted);
+}
+
+#[test]
+fn wgi_should_spawn_install_gates_settled_re_polls() {
+    // Module not loaded or both controller hooks active -> never spawn.
+    assert!(!should_spawn_install(false, false, false, false));
+    assert!(!should_spawn_install(true, true, true, false));
+    assert!(!should_spawn_install(true, true, false, false));
+
+    // Statics armed and settled (no pads connected) -> skip periodic 30 s re-poll.
+    assert!(!should_spawn_install(true, false, true, true));
+
+    // Initial startup or after devices_changed() clears settled -> spawn probe pass.
+    assert!(should_spawn_install(true, false, true, false));
+
+    // Statics not yet armed -> keep allowing retries when late-loaded WGI initializes.
+    assert!(should_spawn_install(true, false, false, false));
+    assert!(should_spawn_install(true, false, false, true));
 }
