@@ -58,6 +58,28 @@ pub fn clean_drm_connector(dir_name: &str) -> String {
     dir_name.to_string()
 }
 
+/// Returns `true` for phantom kernel/compositor display outputs such as `simpledrm`'s
+/// `Unknown-1` or XRandR's `None-1` that have no physical monitor attached.
+pub fn is_phantom_output(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "unknown" || lower.starts_with("unknown-") || lower.starts_with("none-")
+}
+
+/// Drops phantom `Unknown-*` / `None-*` outputs whenever at least one real output
+/// remains, keeping them only when all outputs are phantom (e.g. headless/VM setups).
+/// Ensures `primary` stays valid if a phantom output was marked primary.
+pub fn filter_phantom_monitors(mut monitors: Vec<MonitorInfo>) -> Vec<MonitorInfo> {
+    if monitors.iter().any(|m| !is_phantom_output(&m.name)) {
+        monitors.retain(|m| !is_phantom_output(&m.name));
+        if !monitors.iter().any(|m| m.primary)
+            && let Some(first) = monitors.first_mut()
+        {
+            first.primary = true;
+        }
+    }
+    monitors
+}
+
 /// Computes a display's refresh rate in Hz from an XRandR `XRRModeInfo` dotClock and
 /// total raster size `(hTotal, vTotal)`.
 pub fn xrr_mode_hz(dot_clock: u64, h_total: u32, v_total: u32) -> u32 {
@@ -529,6 +551,9 @@ pub fn read_drm_displays_with_edid(drm_root: &Path) -> Vec<DrmDisplayInfo> {
             is_internal,
         });
     }
+    if found.iter().any(|d| !is_phantom_output(&d.connector)) {
+        found.retain(|d| !is_phantom_output(&d.connector));
+    }
     // Internal display (e.g. handheld/laptop screen) first so Player 1 stays on the
     // built-in screen and Player 2 gets the external TV/monitor; deterministic by name.
     found.sort_by(|a, b| {
@@ -689,19 +714,34 @@ pub fn in_gamescope() -> bool {
     })
 }
 
+/// Counts physically connected DRM displays in `drm_root`, ignoring phantom
+/// `Unknown-*` / `None-*` (`simpledrm`) connectors whenever at least one real
+/// connected connector exists.
+pub fn connected_drm_count_in(drm_root: &Path) -> usize {
+    let mut real = 0usize;
+    let mut phantom = 0usize;
+    for entry in std::fs::read_dir(drm_root).into_iter().flatten().flatten() {
+        let connected = std::fs::read_to_string(entry.path().join("status"))
+            .is_ok_and(|s| s.trim() == "connected");
+        if !connected {
+            continue;
+        }
+        let raw_name = entry.file_name().to_string_lossy().into_owned();
+        let connector = clean_drm_connector(&raw_name);
+        if is_phantom_output(&connector) {
+            phantom += 1;
+        } else {
+            real += 1;
+        }
+    }
+    if real > 0 { real } else { phantom }
+}
+
 /// Counts physically connected DRM displays (even if Gamescope hides secondary ones).
 pub fn connected_drm_count() -> usize {
     #[cfg(unix)]
     {
-        std::fs::read_dir("/sys/class/drm")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| {
-                std::fs::read_to_string(e.path().join("status"))
-                    .is_ok_and(|s| s.trim() == "connected")
-            })
-            .count()
+        connected_drm_count_in(Path::new("/sys/class/drm"))
     }
     #[cfg(not(unix))]
     {
@@ -815,8 +855,8 @@ pub mod wayland_outputs {
     use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
     use super::{
-        MonitorBounds, MonitorInfo, dedupe_mirrored_monitors, record_output_dpi_source,
-        scale_to_dpi, wayland_fractional_scale,
+        MonitorBounds, MonitorInfo, dedupe_mirrored_monitors, filter_phantom_monitors,
+        record_output_dpi_source, scale_to_dpi, wayland_fractional_scale,
     };
 
     #[derive(Clone, Debug)]
@@ -1153,6 +1193,7 @@ pub mod wayland_outputs {
                 primary,
             });
         }
+        let out_list = filter_phantom_monitors(out_list);
         let mut out_list = dedupe_mirrored_monitors(out_list);
         if out_list.is_empty() {
             return None;
@@ -1680,6 +1721,7 @@ mod xrandr {
                 unsafe { (xrr.free_out)(oi_ptr) };
             }
             unsafe { (xrr.free_res)(res) };
+            let out_list = super::filter_phantom_monitors(out_list);
             let mut out_list = super::dedupe_mirrored_monitors(out_list);
             if out_list.is_empty() {
                 return None;
@@ -1987,5 +2029,99 @@ mod tests {
             |p| p == rt.join("gamescope-0")
         ));
         assert!(!is_gamescope_env(None, None, Some(rt), |_| true));
+    }
+
+    #[test]
+    fn filters_phantom_simpledrm_outputs() {
+        assert!(is_phantom_output("Unknown-1"));
+        assert!(is_phantom_output("UNKNOWN-2"));
+        assert!(is_phantom_output("Unknown"));
+        assert!(is_phantom_output("unknown"));
+        assert!(is_phantom_output("None-1"));
+        assert!(is_phantom_output("none-0"));
+        assert!(!is_phantom_output("HDMI-A-1"));
+        assert!(!is_phantom_output("DP-1"));
+        assert!(!is_phantom_output("eDP-1"));
+        assert!(!is_phantom_output("Output 1"));
+        assert!(!is_phantom_output(""));
+
+        let mk = |name: &str, x: i32, primary: bool| MonitorInfo {
+            bounds: MonitorBounds {
+                x,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                dpi: 96,
+            },
+            name: name.into(),
+            refresh_hz: 60,
+            primary,
+        };
+
+        // Real + phantom outputs coexist, with phantom marked primary -> phantom dropped and
+        // primary reassigned to a remaining real monitor.
+        let mixed = vec![
+            mk("Unknown-1", 0, true),
+            mk("HDMI-A-1", 1024, false),
+            mk("None-1", 2944, false),
+        ];
+        let filtered = filter_phantom_monitors(mixed);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "HDMI-A-1");
+        assert!(filtered[0].primary);
+
+        // Existing primary on a real output is preserved when phantom is dropped.
+        let mixed_real_primary = vec![
+            mk("eDP-1", 0, false),
+            mk("Unknown-1", 1280, false),
+            mk("HDMI-A-1", 2304, true),
+        ];
+        let filtered = filter_phantom_monitors(mixed_real_primary);
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].name, "eDP-1");
+        assert!(!filtered[0].primary);
+        assert_eq!(filtered[1].name, "HDMI-A-1");
+        assert!(filtered[1].primary);
+
+        // Phantom-only setup (headless/VM) preserves the phantom output.
+        let only_phantom = vec![mk("Unknown-1", 0, true)];
+        let kept = filter_phantom_monitors(only_phantom);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name, "Unknown-1");
+        assert!(kept[0].primary);
+
+        // DRM sysfs: real + phantom ignores phantom in both display list and count.
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("peerparty-drm-phantom-test-{pid}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("card0-HDMI-A-1")).unwrap();
+        std::fs::write(dir.join("card0-HDMI-A-1/status"), "connected\n").unwrap();
+        std::fs::write(dir.join("card0-HDMI-A-1/enabled"), "enabled\n").unwrap();
+        std::fs::write(dir.join("card0-HDMI-A-1/modes"), "1920x1080\n").unwrap();
+
+        std::fs::create_dir_all(dir.join("card1-Unknown-1")).unwrap();
+        std::fs::write(dir.join("card1-Unknown-1/status"), "connected\n").unwrap();
+        std::fs::write(dir.join("card1-Unknown-1/enabled"), "enabled\n").unwrap();
+        std::fs::write(dir.join("card1-Unknown-1/modes"), "1024x768\n").unwrap();
+
+        let displays = read_drm_displays_with_edid(&dir);
+        assert_eq!(displays.len(), 1);
+        assert_eq!(displays[0].connector, "HDMI-A-1");
+        assert_eq!(connected_drm_count_in(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // DRM sysfs: phantom-only keeps the phantom output in both display list and count.
+        let dir_only = std::env::temp_dir().join(format!("peerparty-drm-phantom-only-test-{pid}"));
+        let _ = std::fs::remove_dir_all(&dir_only);
+        std::fs::create_dir_all(dir_only.join("card0-Unknown-1")).unwrap();
+        std::fs::write(dir_only.join("card0-Unknown-1/status"), "connected\n").unwrap();
+        std::fs::write(dir_only.join("card0-Unknown-1/enabled"), "enabled\n").unwrap();
+        std::fs::write(dir_only.join("card0-Unknown-1/modes"), "1024x768\n").unwrap();
+
+        let displays = read_drm_displays_with_edid(&dir_only);
+        assert_eq!(displays.len(), 1);
+        assert_eq!(displays[0].connector, "Unknown-1");
+        assert_eq!(connected_drm_count_in(&dir_only), 1);
+        let _ = std::fs::remove_dir_all(&dir_only);
     }
 }
