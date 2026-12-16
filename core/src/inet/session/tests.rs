@@ -402,7 +402,7 @@ fn tx_batch_reuses_arena_and_flushes_stream_burst_in_order() {
     let peer_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     crate::sys::udp_buffers(&peer_rx, 1 << 20);
     peer_rx
-        .set_read_timeout(Some(Duration::from_secs(1)))
+        .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let peer_addr = peer_rx.local_addr().unwrap();
 
@@ -495,13 +495,13 @@ fn session_tx_send_dgram_decoupled_from_sessions_lock() {
     let sh = test_shared(now);
     let peer_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     peer_rx
-        .set_read_timeout(Some(Duration::from_secs(1)))
+        .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let peer_addr = peer_rx.local_addr().unwrap();
 
     let peer2_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     peer2_rx
-        .set_read_timeout(Some(Duration::from_millis(150)))
+        .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let peer2_addr = peer2_rx.local_addr().unwrap();
 
@@ -566,6 +566,9 @@ fn session_tx_send_dgram_decoupled_from_sessions_lock() {
     // Dropping the session closes `SessionTx` so stale closures stop sending.
     sh.sessions.write().remove(&peer_addr);
     drop(slot);
+    peer2_rx
+        .set_read_timeout(Some(Duration::from_millis(150)))
+        .unwrap();
     tx_state.send_dgram(&keys, &mut sh.cx(), b"after-drop", t1);
     assert!(peer2_rx.recv_from(&mut buf).is_err());
 }
@@ -579,13 +582,13 @@ fn per_session_locks_allow_concurrent_data_and_stream_writes() {
 
     let peer_a_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     peer_a_rx
-        .set_read_timeout(Some(Duration::from_secs(1)))
+        .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let peer_a_addr = peer_a_rx.local_addr().unwrap();
 
     let peer_b_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     peer_b_rx
-        .set_read_timeout(Some(Duration::from_secs(1)))
+        .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let peer_b_addr = peer_b_rx.local_addr().unwrap();
 

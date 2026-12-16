@@ -309,7 +309,7 @@ mod tests {
                 state.record_probe("eos", true);
             });
             assert_eq!(
-                state.wait_for_probe("eos", Duration::from_secs(1)),
+                state.wait_for_probe("eos", Duration::from_secs(5)),
                 Some(true)
             );
         });

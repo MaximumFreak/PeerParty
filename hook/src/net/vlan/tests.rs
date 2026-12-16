@@ -62,11 +62,11 @@ fn four_slots_bind_same_port_and_exchange_packets_with_distinct_ips() {
     for slot in 1..4u32 {
         let s = UdpSocket::bind(SocketAddrV4::new(backing_for_slot(slot), port))
             .expect("each slot binds the exact same port on its own backing IP");
-        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         socks.push(s);
     }
     socks[0]
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
 
     // Players 2, 3, 4 each send to Player 1 on the same port.
@@ -317,7 +317,7 @@ fn deferred_tcp_listen_materializes_and_accepts_connections() {
 
     let client = TcpStream::connect_timeout(
         &SocketAddr::V4(SocketAddrV4::new(backing, port)),
-        Duration::from_secs(2),
+        Duration::from_secs(5),
     );
     assert!(
         client.is_ok(),

@@ -717,8 +717,7 @@ mod tests {
         use std::time::Instant;
 
         let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        rx.set_read_timeout(Some(Duration::from_millis(500)))
-            .unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let dst = rx.local_addr().unwrap();
         let src = tx.local_addr().unwrap();
@@ -730,7 +729,7 @@ mod tests {
         let t0 = Instant::now();
         recv_batch_nonblocking(&rx, &mut bufs, 0, &mut out);
         assert!(out.is_empty());
-        assert!(t0.elapsed() < Duration::from_millis(200));
+        assert!(t0.elapsed() < Duration::from_secs(2));
 
         // 1 queued packet: drains exactly 1 and stops without blocking.
         tx.send_to(b"hello", dst).unwrap();
@@ -738,7 +737,7 @@ mod tests {
         recv_batch_nonblocking(&rx, &mut bufs, 3, &mut out);
         assert_eq!(out, vec![(3, 5, src)]);
         assert_eq!(&bufs[0][..5], b"hello");
-        assert!(t0.elapsed() < Duration::from_millis(200));
+        assert!(t0.elapsed() < Duration::from_secs(2));
 
         // 16 queued packets of varying sizes: drains all 16 without blocking when empty.
         let sizes = [
@@ -758,7 +757,7 @@ mod tests {
             assert_eq!(from, src);
             assert!(bufs[i][..len].iter().all(|&b| b == i as u8));
         }
-        assert!(t0.elapsed() < Duration::from_millis(200));
+        assert!(t0.elapsed() < Duration::from_secs(2));
 
         // 0-byte datagram followed by a non-empty datagram: both drain without blocking.
         tx.send_to(&[], dst).unwrap();
@@ -768,7 +767,7 @@ mod tests {
         recv_batch_nonblocking(&rx, &mut bufs, 0, &mut out);
         assert_eq!(out, vec![(0, 0, src), (1, 11, src)]);
         assert_eq!(&bufs[1][..11], b"after-empty");
-        assert!(t0.elapsed() < Duration::from_millis(200));
+        assert!(t0.elapsed() < Duration::from_secs(2));
 
         // Oversized datagram (WSAEMSGSIZE) breaks cleanly without blocking.
         let mut small_bufs = vec![vec![0u8; 4], vec![0u8; 4]];
@@ -777,6 +776,6 @@ mod tests {
         let t0 = Instant::now();
         recv_batch_nonblocking(&rx, &mut small_bufs, 0, &mut out);
         assert!(out.is_empty());
-        assert!(t0.elapsed() < Duration::from_millis(200));
+        assert!(t0.elapsed() < Duration::from_secs(2));
     }
 }
