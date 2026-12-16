@@ -611,19 +611,33 @@ fn set_internet(value: &str) {
 /// its overlay. Split-screen copies sit behind PeerParty's compositor window, where no
 /// store overlay opens on its hotkey either.
 fn foreign_overlays() -> Vec<&'static str> {
+    // Split-screen copies never yield hotkeys to store overlays; return before any
+    // `GetModuleHandleW` probe so the IPC writer thread never blocks on the PEB loader
+    // lock while the game is inside a slow `LoadLibrary` during startup.
+    if crate::window::focus_spoofed() {
+        return Vec::new();
+    }
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    let loaded = |n: &str| {
+    let steam_env = steam_overlay_env_active(std::env::var_os("SteamOverlayGameId").as_deref());
+    probe_foreign_overlays(false, steam_env, |n| {
         let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();
         !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null()
-    };
-    let steam_env = steam_overlay_env_active(std::env::var_os("SteamOverlayGameId").as_deref());
-    detect_foreign_overlays(
-        crate::window::focus_spoofed(),
-        steam_env,
-        loaded("GameOverlayRenderer64.dll") || loaded("GameOverlayRenderer.dll"),
-        loaded("EOSOVH-Win64-Shipping.dll") || loaded("EOSOVH-Win32-Shipping.dll"),
-        loaded("igo64.dll") || loaded("igo32.dll"),
-    )
+    })
+}
+
+fn probe_foreign_overlays(
+    split_screen: bool,
+    steam_overlay_env: bool,
+    mut is_loaded: impl FnMut(&str) -> bool,
+) -> Vec<&'static str> {
+    if split_screen {
+        return Vec::new();
+    }
+    let steam = steam_overlay_env
+        && (is_loaded("GameOverlayRenderer64.dll") || is_loaded("GameOverlayRenderer.dll"));
+    let epic = is_loaded("EOSOVH-Win64-Shipping.dll") || is_loaded("EOSOVH-Win32-Shipping.dll");
+    let ea = is_loaded("igo64.dll") || is_loaded("igo32.dll");
+    detect_foreign_overlays(false, steam_overlay_env, steam, epic, ea)
 }
 
 fn steam_overlay_env_active(val: Option<&std::ffi::OsStr>) -> bool {
@@ -1139,5 +1153,46 @@ mod tests {
         assert!(steam_overlay_env_active(Some(std::ffi::OsStr::new(
             "48000"
         ))));
+    }
+
+    /// Split-screen skips all overlay DLL probes (avoiding the PEB loader lock), and
+    /// Steam's overlay DLLs are only probed when `SteamOverlayGameId` is active.
+    #[test]
+    fn foreign_overlay_probes_short_circuit() {
+        let mut probed = Vec::new();
+        assert_eq!(
+            probe_foreign_overlays(true, true, |dll| {
+                probed.push(dll.to_string());
+                true
+            }),
+            Vec::<&str>::new()
+        );
+        assert!(probed.is_empty());
+
+        probed.clear();
+        assert_eq!(
+            probe_foreign_overlays(false, false, |dll| {
+                probed.push(dll.to_string());
+                false
+            }),
+            Vec::<&str>::new()
+        );
+        assert!(
+            !probed
+                .iter()
+                .any(|dll| dll.starts_with("GameOverlayRenderer"))
+        );
+        assert_eq!(probed.len(), 4);
+
+        probed.clear();
+        assert_eq!(
+            probe_foreign_overlays(false, true, |dll| {
+                probed.push(dll.to_string());
+                dll == "GameOverlayRenderer64.dll"
+            }),
+            vec!["steam"]
+        );
+        assert!(probed.iter().any(|dll| dll == "GameOverlayRenderer64.dll"));
+        assert!(!probed.iter().any(|dll| dll == "GameOverlayRenderer.dll"));
     }
 }
