@@ -1606,12 +1606,35 @@ global_callback!(cb_session_request, 204);
 global_callback!(cb_session_failed, 205);
 global_callback!(cb_fake_ip, 207);
 
+crate::sys::ffi::ffi_fn! {
+    /// `ISteamNetworkingUtils::InitRelayNetworkAccess()` is an inline helper that calls
+    /// `GetRelayNetworkStatus(nullptr)`. Route its flat export through the stand-in so
+    /// flat-API callers queue the relay-ready callback too.
+    unsafe extern "C" fn init_relay_network_access(this: usize) {
+        if let Some(f) = unsafe { member(this, "GetRelayNetworkStatus") } {
+            let _ = call_vmethod!(f, this, fn(*mut u8) -> i32, std::ptr::null_mut());
+            return;
+        }
+        if let Some(real) = STATE.flat.real.get().and_then(|r| {
+            r.get("SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess")
+                .copied()
+        }) {
+            let f: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(real) };
+            unsafe { f(unwrap(this)) };
+        }
+    }
+}
+
 fn adapters() -> Vec<(&'static str, usize)> {
     if STATE.flat.real.get().is_none() {
         return Vec::new();
     }
     let id = |new: usize, old: usize| if flat_returns_class() { old } else { new };
     vec![
+        (
+            "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess",
+            init_relay_network_access as *const () as usize,
+        ),
         (
             "SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32",
             cfg_global_i32 as *const () as usize,

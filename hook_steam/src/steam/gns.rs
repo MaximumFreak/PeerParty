@@ -1587,6 +1587,20 @@ fn relay_bytes() -> Vec<u8> {
     b
 }
 
+fn pending_relay_bits(server: bool, server_used: bool) -> u8 {
+    let mut bits = if server {
+        PENDING_RELAY_SERVER
+    } else {
+        PENDING_RELAY_CLIENT
+    };
+    // `ISteamNetworkingUtils` is a process-global singleton (`server == false`), so when a
+    // game server is active also queue its relay callback.
+    if server_used {
+        bits |= PENDING_RELAY_SERVER;
+    }
+    bits
+}
+
 vtable_group! {
     pub fn utils() {
         "GetRelayNetworkStatus" fn relay_status(this: usize, out: *mut u8) -> i32 {
@@ -1596,12 +1610,11 @@ vtable_group! {
             } else {
                 // `InitRelayNetworkAccess()` is an inline helper that calls
                 // `GetRelayNetworkStatus(nullptr)`: queue a status callback on the next tick.
-                let bit = if server_side(this) {
-                    PENDING_RELAY_SERVER
-                } else {
-                    PENDING_RELAY_CLIENT
-                };
-                STATE.pending_ready.fetch_or(bit, Ordering::Release);
+                let bits = pending_relay_bits(
+                    server_side(this),
+                    STATE.server_used.load(Ordering::Relaxed),
+                );
+                STATE.pending_ready.fetch_or(bits, Ordering::Release);
             }
             AVAILABLE
         }
@@ -1768,14 +1781,20 @@ pub fn tick() {
     if announced_server {
         pending &= !(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER);
     }
-    if pending & PENDING_RELAY_CLIENT != 0 {
+    let relay_client = pending & PENDING_RELAY_CLIENT != 0;
+    let relay_server = pending & PENDING_RELAY_SERVER != 0;
+    if relay_client && relay_server && global_cb(CB_RELAY) != 0 {
         post_to(false, CB_RELAY, RELAY_STATUS, relay_bytes());
+    } else {
+        if relay_client {
+            post_to(false, CB_RELAY, RELAY_STATUS, relay_bytes());
+        }
+        if relay_server {
+            post_to(true, CB_RELAY, RELAY_STATUS, relay_bytes());
+        }
     }
     if pending & PENDING_AUTH_CLIENT != 0 {
         post_to(false, CB_AUTH, AUTH_STATUS, auth_bytes());
-    }
-    if pending & PENDING_RELAY_SERVER != 0 {
-        post_to(true, CB_RELAY, RELAY_STATUS, relay_bytes());
     }
     if pending & PENDING_AUTH_SERVER != 0 {
         post_to(true, CB_AUTH, AUTH_STATUS, auth_bytes());
@@ -2337,5 +2356,11 @@ mod tests {
             "InitAuthentication queues a callback"
         );
         STATE.pending_ready.store(0, Ordering::Release);
+        assert_eq!(pending_relay_bits(false, false), PENDING_RELAY_CLIENT);
+        assert_eq!(
+            pending_relay_bits(false, true),
+            PENDING_RELAY_CLIENT | PENDING_RELAY_SERVER
+        );
+        assert_eq!(pending_relay_bits(true, false), PENDING_RELAY_SERVER);
     }
 }
