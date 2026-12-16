@@ -576,6 +576,7 @@ fn relay() -> Option<&'static Running> {
                 return None;
             }
         };
+        peerparty_core::own::udp(port).forever();
         let running: &'static Running = Box::leak(Box::new(Running {
             port,
             server: Mutex::new("ugs.relay.server", Server::default()),
@@ -827,15 +828,27 @@ fn join_code(body: &Json) -> Reply {
     (200, out.to_string())
 }
 
+/// Resolves the relay endpoint IP for a join code.
+///
+/// PeerParty's UGS Relay UDP socket is PeerParty-owned, so it bypasses virtual LAN `bind()`
+/// rewriting and binds `peerparty_core::bind_ip()` (`127.0.0.1` in loopback-only mode,
+/// `0.0.0.0` otherwise) rather than the host slot's `127.100.0.x` backing IP. Returning a
+/// `10.240.0.0/12` virtual LAN IP for a local split-screen host would cause `vlan` to rewrite
+/// client datagrams to `127.100.0.x`, where the relay is not bound. Use `127.0.0.1` for local
+/// split-screen hosts instead, and `lan.game_address(owner)` for remote peers.
 fn resolve_join_ip(
     is_me: bool,
-    vlan_ip: Option<Ipv4Addr>,
+    is_local_vlan_peer: bool,
     game_addr: Option<IpAddr>,
 ) -> Option<IpAddr> {
     if is_me {
         return Some(Ipv4Addr::LOCALHOST.into());
     }
-    vlan_ip.map(IpAddr::V4).or(game_addr)
+    let addr = game_addr?;
+    if is_local_vlan_peer {
+        return Some(Ipv4Addr::LOCALHOST.into());
+    }
+    Some(addr)
 }
 
 fn join(body: &Json) -> Reply {
@@ -873,17 +886,15 @@ fn join(body: &Json) -> Reply {
         );
     };
     let is_me = l.owner == lan.me();
-    let vlan_ip = if !is_me && crate::net::vlan::active() {
-        crate::net::vlan::vlan_ip_for_peer(l.owner)
-    } else {
-        None
-    };
+    let is_local_vlan_peer = !is_me
+        && crate::net::vlan::active()
+        && crate::net::vlan::vlan_ip_for_peer(l.owner).is_some();
     let game_addr = if is_me {
         None
     } else {
         lan.game_address(l.owner)
     };
-    let Some(ip) = resolve_join_ip(is_me, vlan_ip, game_addr) else {
+    let Some(ip) = resolve_join_ip(is_me, is_local_vlan_peer, game_addr) else {
         return err(404, 15009, "Join Code Not Found", "the code's host left");
     };
     let attr = |k: &str| l.attr(k).map(|a| a.value.text()).unwrap_or_default();
@@ -1575,19 +1586,32 @@ mod tests {
     }
 
     #[test]
-    fn join_ip_prefers_virtual_lan_ip_for_remote_peers() {
-        let vip = Ipv4Addr::new(10, 240, 0, 3);
+    fn join_ip_uses_loopback_for_local_hosts_and_game_addr_for_remote_peers() {
         let lan_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 30));
+        let stand_in = IpAddr::V4(Ipv4Addr::new(198, 18, 0, 5));
 
         assert_eq!(
-            resolve_join_ip(true, Some(vip), Some(lan_ip)),
+            resolve_join_ip(true, false, None),
             Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
         );
         assert_eq!(
-            resolve_join_ip(false, Some(vip), Some(lan_ip)),
-            Some(IpAddr::V4(vip))
+            resolve_join_ip(true, true, Some(lan_ip)),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
         );
-        assert_eq!(resolve_join_ip(false, None, Some(lan_ip)), Some(lan_ip));
-        assert_eq!(resolve_join_ip(false, None, None), None);
+        assert_eq!(
+            resolve_join_ip(false, true, Some(lan_ip)),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        );
+        assert_eq!(
+            resolve_join_ip(false, true, Some(IpAddr::V4(Ipv4Addr::LOCALHOST))),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        );
+        assert_eq!(resolve_join_ip(false, true, None), None);
+        assert_eq!(resolve_join_ip(false, false, Some(lan_ip)), Some(lan_ip));
+        assert_eq!(
+            resolve_join_ip(false, false, Some(stand_in)),
+            Some(stand_in)
+        );
+        assert_eq!(resolve_join_ip(false, false, None), None);
     }
 }
