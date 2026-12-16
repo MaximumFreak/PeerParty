@@ -1023,7 +1023,7 @@ mod tests {
     /// device into a slot of the ring, without a CPU copy.
     #[test]
     fn d3d9ex_frames_are_shared() {
-        let _turn = crate::sys::lock(&ct::SERIAL);
+        let _turn = ct::scoped_capture_test();
         let Some((_win, _d3d, dev)) = device(true, 0xff00_ff00) else {
             eprintln!("no Direct3D 9Ex device: skipped");
             return;
@@ -1069,7 +1069,7 @@ mod tests {
     /// texture; asked for pixels, it goes into the pixel file instead.
     #[test]
     fn plain_d3d9_frames_are_read_back() {
-        let _turn = crate::sys::lock(&ct::SERIAL);
+        let _turn = ct::scoped_capture_test();
         let Some((_win, _d3d, dev)) = device(false, 0xff00_00ff) else {
             eprintln!("no Direct3D 9 device: skipped");
             return;
@@ -1112,7 +1112,7 @@ mod tests {
     /// D3D12 texture on the very first present (zero CPU readback, zero-frame lag).
     #[test]
     fn d3d9on12_frames_are_shared_same_frame() {
-        let _turn = crate::sys::lock(&ct::SERIAL);
+        let _turn = ct::scoped_capture_test();
         let m = com::load("d3d9.dll");
         let Some(win) = com::HiddenWindow::new() else {
             return;

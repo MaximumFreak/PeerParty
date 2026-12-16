@@ -552,26 +552,124 @@ fn classify_sync_fd_export_distinguishes_live_fd_already_signaled_and_error() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
+mod glx_sync_relay_mock {
+    use std::cell::Cell;
     use std::ffi::{c_int, c_void};
-    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+    use std::marker::PhantomData;
 
+    use super::imp;
     use crate::vk;
 
-    static NEXT_SEM: AtomicU64 = AtomicU64::new(100);
-    static CREATED_HANDLE_TYPES: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-    static CREATED_COUNT: AtomicU32 = AtomicU32::new(0);
-    static DESTROYED_COUNT: AtomicU32 = AtomicU32::new(0);
-    static WAIT_IDLE_BEFORE_DESTROY: AtomicBool = AtomicBool::new(false);
-    static WAIT_IDLE_CALLED: AtomicBool = AtomicBool::new(false);
-    static LAST_WAIT_SEM: AtomicU64 = AtomicU64::new(0);
-    static LAST_SIGNAL_SEM: AtomicU64 = AtomicU64::new(0);
-    static LAST_WAIT_STAGE: AtomicU32 = AtomicU32::new(0);
-    static LAST_CMD_BUF_COUNT: AtomicU32 = AtomicU32::new(99);
-    static SUBMIT_RC: AtomicI32 = AtomicI32::new(vk::VK_SUCCESS);
-    static GET_FD_RC: AtomicI32 = AtomicI32::new(vk::VK_SUCCESS);
-    static EXPORT_SYNC_FD: AtomicI32 = AtomicI32::new(42);
+    #[derive(Clone, Copy)]
+    pub(super) enum OpaqueFdMode {
+        Fixed(c_int),
+        Pipe,
+        Negative,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct MockState {
+        pub next_sem: u64,
+        pub created_handle_types: [u32; 2],
+        pub created_count: u32,
+        pub destroyed_count: u32,
+        pub fail_on_create_call: u32,
+        pub wait_idle_before_destroy: bool,
+        pub wait_idle_called: bool,
+        pub last_wait_sem: u64,
+        pub last_signal_sem: u64,
+        pub last_wait_stage: u32,
+        pub last_cmd_buf_count: u32,
+        pub submit_rc: vk::VkResult,
+        pub opaque_fd_rc: vk::VkResult,
+        pub opaque_fd_mode: OpaqueFdMode,
+        pub sync_fd_rc: vk::VkResult,
+        pub export_sync_fd: c_int,
+    }
+
+    impl MockState {
+        const fn fresh(next_sem: u64, opaque_fd_mode: OpaqueFdMode) -> Self {
+            Self {
+                next_sem,
+                created_handle_types: [0, 0],
+                created_count: 0,
+                destroyed_count: 0,
+                fail_on_create_call: 0,
+                wait_idle_before_destroy: false,
+                wait_idle_called: false,
+                last_wait_sem: 0,
+                last_signal_sem: 0,
+                last_wait_stage: 0,
+                last_cmd_buf_count: 99,
+                submit_rc: vk::VK_SUCCESS,
+                opaque_fd_rc: vk::VK_SUCCESS,
+                opaque_fd_mode,
+                sync_fd_rc: vk::VK_SUCCESS,
+                export_sync_fd: 42,
+            }
+        }
+    }
+
+    thread_local! {
+        static STATE: Cell<MockState> =
+            const { Cell::new(MockState::fresh(100, OpaqueFdMode::Fixed(11))) };
+    }
+
+    /// RAII guard scoping fresh thread-local GLX sync-relay Vulkan mocks to the
+    /// current test and restoring prior state on drop (including across panics).
+    #[must_use = "dropping the guard immediately restores the previous thread-local mock state"]
+    pub(super) struct GlxSyncRelayMockGuard {
+        prev: MockState,
+        _not_send: PhantomData<*const ()>,
+    }
+
+    impl GlxSyncRelayMockGuard {
+        pub(super) fn new(next_sem: u64, opaque_fd_mode: OpaqueFdMode) -> Self {
+            let prev = STATE.with(|slot| slot.replace(MockState::fresh(next_sem, opaque_fd_mode)));
+            Self {
+                prev,
+                _not_send: PhantomData,
+            }
+        }
+
+        pub(super) fn state(&self) -> MockState {
+            STATE.with(Cell::get)
+        }
+
+        pub(super) fn update(&self, f: impl FnOnce(&mut MockState)) {
+            STATE.with(|slot| {
+                let mut st = slot.get();
+                f(&mut st);
+                slot.set(st);
+            });
+        }
+
+        pub(super) fn allocator(&self) -> imp::GlxVkAllocator {
+            imp::GlxVkAllocator::new_for_test(
+                mock_queue_submit,
+                mock_create_sem,
+                mock_destroy_sem,
+                mock_get_sem_fd,
+                mock_wait_idle,
+                noop_destroy_inst,
+                noop_destroy_dev,
+                noop_create_img,
+                noop_destroy_img,
+                noop_get_reqs,
+                noop_get_layout,
+                noop_alloc_mem,
+                noop_free_mem,
+                noop_bind_mem,
+                noop_get_mem_fd,
+            )
+        }
+    }
+
+    impl Drop for GlxSyncRelayMockGuard {
+        fn drop(&mut self) {
+            let _ = STATE.try_with(|slot| slot.set(self.prev));
+        }
+    }
 
     unsafe extern "C" fn mock_create_sem(
         _: vk::VkDevice,
@@ -579,20 +677,41 @@ fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
         _: *const c_void,
         out: *mut vk::VkSemaphore,
     ) -> vk::VkResult {
-        let idx = CREATED_COUNT.fetch_add(1, Ordering::SeqCst) as usize;
-        let p_next = unsafe { (*info).p_next }.cast::<vk::VkExportSemaphoreCreateInfo>();
-        if !p_next.is_null() && idx < CREATED_HANDLE_TYPES.len() {
-            CREATED_HANDLE_TYPES[idx].store(unsafe { (*p_next).handle_types }, Ordering::SeqCst);
+        let mut sem = 0u64;
+        let mut failed = false;
+        STATE.with(|slot| {
+            let mut st = slot.get();
+            let idx = st.created_count as usize;
+            st.created_count += 1;
+            if st.created_count == st.fail_on_create_call {
+                failed = true;
+            } else {
+                let p_next = unsafe { (*info).p_next }.cast::<vk::VkExportSemaphoreCreateInfo>();
+                if !p_next.is_null() && idx < st.created_handle_types.len() {
+                    st.created_handle_types[idx] = unsafe { (*p_next).handle_types };
+                }
+                sem = st.next_sem;
+                st.next_sem += 1;
+            }
+            slot.set(st);
+        });
+        unsafe { *out = sem };
+        if failed {
+            vk::VK_ERROR_INITIALIZATION_FAILED
+        } else {
+            vk::VK_SUCCESS
         }
-        unsafe { *out = NEXT_SEM.fetch_add(1, Ordering::SeqCst) };
-        vk::VK_SUCCESS
     }
 
     unsafe extern "C" fn mock_destroy_sem(_: vk::VkDevice, _: vk::VkSemaphore, _: *const c_void) {
-        if WAIT_IDLE_CALLED.load(Ordering::SeqCst) {
-            WAIT_IDLE_BEFORE_DESTROY.store(true, Ordering::SeqCst);
-        }
-        DESTROYED_COUNT.fetch_add(1, Ordering::SeqCst);
+        STATE.with(|slot| {
+            let mut st = slot.get();
+            if st.wait_idle_called {
+                st.wait_idle_before_destroy = true;
+            }
+            st.destroyed_count += 1;
+            slot.set(st);
+        });
     }
 
     unsafe extern "C" fn mock_get_sem_fd(
@@ -600,16 +719,38 @@ fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
         info: *const vk::VkSemaphoreGetFdInfoKHR,
         out_fd: *mut c_int,
     ) -> vk::VkResult {
+        let st = STATE.with(Cell::get);
         let handle_type = unsafe { (*info).handle_type };
         if handle_type == vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT {
-            unsafe { *out_fd = 11 };
-            vk::VK_SUCCESS
-        } else {
-            let rc = GET_FD_RC.load(Ordering::SeqCst);
-            if rc == vk::VK_SUCCESS {
-                unsafe { *out_fd = EXPORT_SYNC_FD.load(Ordering::SeqCst) };
+            if st.opaque_fd_rc != vk::VK_SUCCESS {
+                return st.opaque_fd_rc;
             }
-            rc
+            match st.opaque_fd_mode {
+                OpaqueFdMode::Fixed(fd) => {
+                    unsafe { *out_fd = fd };
+                    vk::VK_SUCCESS
+                }
+                OpaqueFdMode::Negative => {
+                    unsafe { *out_fd = -1 };
+                    vk::VK_SUCCESS
+                }
+                OpaqueFdMode::Pipe => {
+                    let mut fds = [-1 as c_int; 2];
+                    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                        return vk::VK_ERROR_INITIALIZATION_FAILED;
+                    }
+                    unsafe {
+                        libc::close(fds[1]);
+                        *out_fd = fds[0];
+                    }
+                    vk::VK_SUCCESS
+                }
+            }
+        } else {
+            if st.sync_fd_rc == vk::VK_SUCCESS {
+                unsafe { *out_fd = st.export_sync_fd };
+            }
+            st.sync_fd_rc
         }
     }
 
@@ -621,15 +762,23 @@ fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
     ) -> vk::VkResult {
         assert_eq!(count, 1);
         let s = unsafe { &*submits };
-        LAST_CMD_BUF_COUNT.store(s.command_buffer_count, Ordering::SeqCst);
-        LAST_WAIT_SEM.store(unsafe { *s.p_wait_semaphores }, Ordering::SeqCst);
-        LAST_WAIT_STAGE.store(unsafe { *s.p_wait_dst_stage_mask }, Ordering::SeqCst);
-        LAST_SIGNAL_SEM.store(unsafe { *s.p_signal_semaphores }, Ordering::SeqCst);
-        SUBMIT_RC.load(Ordering::SeqCst)
+        STATE.with(|slot| {
+            let mut st = slot.get();
+            st.last_cmd_buf_count = s.command_buffer_count;
+            st.last_wait_sem = unsafe { *s.p_wait_semaphores };
+            st.last_wait_stage = unsafe { *s.p_wait_dst_stage_mask };
+            st.last_signal_sem = unsafe { *s.p_signal_semaphores };
+            slot.set(st);
+            st.submit_rc
+        })
     }
 
     unsafe extern "C" fn mock_wait_idle(_: vk::VkDevice) -> vk::VkResult {
-        WAIT_IDLE_CALLED.store(true, Ordering::SeqCst);
+        STATE.with(|slot| {
+            let mut st = slot.get();
+            st.wait_idle_called = true;
+            slot.set(st);
+        });
         vk::VK_SUCCESS
     }
 
@@ -681,36 +830,29 @@ fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
     ) -> vk::VkResult {
         vk::VK_ERROR_INITIALIZATION_FAILED
     }
+}
 
-    let alloc = imp::GlxVkAllocator::new_for_test(
-        mock_queue_submit,
-        mock_create_sem,
-        mock_destroy_sem,
-        mock_get_sem_fd,
-        mock_wait_idle,
-        noop_destroy_inst,
-        noop_destroy_dev,
-        noop_create_img,
-        noop_destroy_img,
-        noop_get_reqs,
-        noop_get_layout,
-        noop_alloc_mem,
-        noop_free_mem,
-        noop_bind_mem,
-        noop_get_mem_fd,
-    );
+#[cfg(target_os = "linux")]
+#[test]
+fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
+    use crate::vk;
+    use glx_sync_relay_mock::{GlxSyncRelayMockGuard, OpaqueFdMode};
+
+    let mock = GlxSyncRelayMockGuard::new(100, OpaqueFdMode::Fixed(11));
+    let alloc = mock.allocator();
 
     assert!(alloc.supports_sync_relay());
     let (gl_to_vk, export_sem, opaque_fd) = unsafe { alloc.create_sync_relay() }.unwrap();
     assert_eq!(gl_to_vk, 100);
     assert_eq!(export_sem, 101);
     assert_eq!(opaque_fd, 11);
+    let st = mock.state();
     assert_eq!(
-        CREATED_HANDLE_TYPES[0].load(Ordering::SeqCst),
+        st.created_handle_types[0],
         vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT
     );
     assert_eq!(
-        CREATED_HANDLE_TYPES[1].load(Ordering::SeqCst),
+        st.created_handle_types[1],
         vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT
     );
 
@@ -719,31 +861,31 @@ fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
         unsafe { alloc.relay_sync_fd(gl_to_vk, export_sem) },
         SyncRelayOutcome::SyncFd(42)
     );
-    assert_eq!(LAST_CMD_BUF_COUNT.load(Ordering::SeqCst), 0);
-    assert_eq!(LAST_WAIT_SEM.load(Ordering::SeqCst), gl_to_vk);
-    assert_eq!(
-        LAST_WAIT_STAGE.load(Ordering::SeqCst),
-        vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
-    );
-    assert_eq!(LAST_SIGNAL_SEM.load(Ordering::SeqCst), export_sem);
+    let st = mock.state();
+    assert_eq!(st.last_cmd_buf_count, 0);
+    assert_eq!(st.last_wait_sem, gl_to_vk);
+    assert_eq!(st.last_wait_stage, vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    assert_eq!(st.last_signal_sem, export_sem);
 
     // Already-signaled (-1) sync_fd export.
-    EXPORT_SYNC_FD.store(-1, Ordering::SeqCst);
+    mock.update(|s| s.export_sync_fd = -1);
     assert_eq!(
         unsafe { alloc.relay_sync_fd(gl_to_vk, export_sem) },
         SyncRelayOutcome::AlreadySignaled
     );
 
     // Export error falls back cleanly.
-    GET_FD_RC.store(vk::VK_ERROR_INITIALIZATION_FAILED, Ordering::SeqCst);
+    mock.update(|s| s.sync_fd_rc = vk::VK_ERROR_INITIALIZATION_FAILED);
     assert_eq!(
         unsafe { alloc.relay_sync_fd(gl_to_vk, export_sem) },
         SyncRelayOutcome::Fallback
     );
 
     // Submit error falls back cleanly.
-    GET_FD_RC.store(vk::VK_SUCCESS, Ordering::SeqCst);
-    SUBMIT_RC.store(vk::VK_ERROR_INITIALIZATION_FAILED, Ordering::SeqCst);
+    mock.update(|s| {
+        s.sync_fd_rc = vk::VK_SUCCESS;
+        s.submit_rc = vk::VK_ERROR_INITIALIZATION_FAILED;
+    });
     assert_eq!(
         unsafe { alloc.relay_sync_fd(gl_to_vk, export_sem) },
         SyncRelayOutcome::Fallback
@@ -751,176 +893,58 @@ fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
 
     // Cleanup waits idle before destroying both semaphores.
     unsafe { alloc.free_sync_relay(gl_to_vk, export_sem) };
-    assert!(WAIT_IDLE_BEFORE_DESTROY.load(Ordering::SeqCst));
-    assert_eq!(DESTROYED_COUNT.load(Ordering::SeqCst), 2);
+    let st = mock.state();
+    assert!(st.wait_idle_before_destroy);
+    assert_eq!(st.destroyed_count, 2);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn glx_sync_relay_creation_errors_clean_up_partial_semaphores_and_fds() {
-    use std::ffi::{c_int, c_void};
-    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
-
     use crate::vk;
+    use glx_sync_relay_mock::{GlxSyncRelayMockGuard, OpaqueFdMode};
 
-    static NEXT_SEM: AtomicU64 = AtomicU64::new(300);
-    static FAIL_ON_CREATE_CALL: AtomicU32 = AtomicU32::new(0);
-    static CREATE_CALLS: AtomicU32 = AtomicU32::new(0);
-    static DESTROYED_SEMS: AtomicU32 = AtomicU32::new(0);
-    static OPAQUE_FD_RC: AtomicI32 = AtomicI32::new(vk::VK_SUCCESS);
-    static RETURN_NEG_FD: AtomicU32 = AtomicU32::new(0);
-
-    unsafe extern "C" fn mock_create_sem(
-        _: vk::VkDevice,
-        _: *const vk::VkSemaphoreCreateInfo,
-        _: *const c_void,
-        out: *mut vk::VkSemaphore,
-    ) -> vk::VkResult {
-        let call = CREATE_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
-        if call == FAIL_ON_CREATE_CALL.load(Ordering::SeqCst) {
-            unsafe { *out = 0 };
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        }
-        unsafe { *out = NEXT_SEM.fetch_add(1, Ordering::SeqCst) };
-        vk::VK_SUCCESS
-    }
-
-    unsafe extern "C" fn mock_destroy_sem(_: vk::VkDevice, _: vk::VkSemaphore, _: *const c_void) {
-        DESTROYED_SEMS.fetch_add(1, Ordering::SeqCst);
-    }
-
-    unsafe extern "C" fn mock_get_sem_fd(
-        _: vk::VkDevice,
-        _: *const vk::VkSemaphoreGetFdInfoKHR,
-        out_fd: *mut c_int,
-    ) -> vk::VkResult {
-        let rc = OPAQUE_FD_RC.load(Ordering::SeqCst);
-        if rc != vk::VK_SUCCESS {
-            return rc;
-        }
-        if RETURN_NEG_FD.load(Ordering::SeqCst) != 0 {
-            unsafe { *out_fd = -1 };
-            return vk::VK_SUCCESS;
-        }
-        let mut fds = [-1 as c_int; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        }
-        unsafe {
-            libc::close(fds[1]);
-            *out_fd = fds[0];
-        }
-        vk::VK_SUCCESS
-    }
-
-    unsafe extern "C" fn mock_queue_submit(
-        _: vk::VkQueue,
-        _: u32,
-        _: *const vk::VkSubmitInfo,
-        _: vk::VkFence,
-    ) -> vk::VkResult {
-        vk::VK_SUCCESS
-    }
-    unsafe extern "C" fn mock_wait_idle(_: vk::VkDevice) -> vk::VkResult {
-        vk::VK_SUCCESS
-    }
-    unsafe extern "C" fn noop_destroy_inst(_: vk::VkInstance, _: *const c_void) {}
-    unsafe extern "C" fn noop_destroy_dev(_: vk::VkDevice, _: *const c_void) {}
-    unsafe extern "C" fn noop_create_img(
-        _: vk::VkDevice,
-        _: *const vk::VkImageCreateInfo,
-        _: *const c_void,
-        _: *mut vk::VkImage,
-    ) -> vk::VkResult {
-        vk::VK_ERROR_INITIALIZATION_FAILED
-    }
-    unsafe extern "C" fn noop_destroy_img(_: vk::VkDevice, _: vk::VkImage, _: *const c_void) {}
-    unsafe extern "C" fn noop_get_reqs(
-        _: vk::VkDevice,
-        _: vk::VkImage,
-        _: *mut vk::VkMemoryRequirements,
-    ) {
-    }
-    unsafe extern "C" fn noop_get_layout(
-        _: vk::VkDevice,
-        _: vk::VkImage,
-        _: *const vk::VkImageSubresource,
-        _: *mut vk::VkSubresourceLayout,
-    ) {
-    }
-    unsafe extern "C" fn noop_alloc_mem(
-        _: vk::VkDevice,
-        _: *const vk::VkMemoryAllocateInfo,
-        _: *const c_void,
-        _: *mut vk::VkDeviceMemory,
-    ) -> vk::VkResult {
-        vk::VK_ERROR_INITIALIZATION_FAILED
-    }
-    unsafe extern "C" fn noop_free_mem(_: vk::VkDevice, _: vk::VkDeviceMemory, _: *const c_void) {}
-    unsafe extern "C" fn noop_bind_mem(
-        _: vk::VkDevice,
-        _: vk::VkImage,
-        _: vk::VkDeviceMemory,
-        _: vk::VkDeviceSize,
-    ) -> vk::VkResult {
-        vk::VK_ERROR_INITIALIZATION_FAILED
-    }
-    unsafe extern "C" fn noop_get_mem_fd(
-        _: vk::VkDevice,
-        _: *const vk::VkMemoryGetFdInfoKHR,
-        _: *mut c_int,
-    ) -> vk::VkResult {
-        vk::VK_ERROR_INITIALIZATION_FAILED
-    }
-
-    let alloc = imp::GlxVkAllocator::new_for_test(
-        mock_queue_submit,
-        mock_create_sem,
-        mock_destroy_sem,
-        mock_get_sem_fd,
-        mock_wait_idle,
-        noop_destroy_inst,
-        noop_destroy_dev,
-        noop_create_img,
-        noop_destroy_img,
-        noop_get_reqs,
-        noop_get_layout,
-        noop_alloc_mem,
-        noop_free_mem,
-        noop_bind_mem,
-        noop_get_mem_fd,
-    );
+    let mock = GlxSyncRelayMockGuard::new(300, OpaqueFdMode::Pipe);
+    let alloc = mock.allocator();
 
     // 1. Failure on first vkCreateSemaphore returns None without destroying anything.
-    CREATE_CALLS.store(0, Ordering::SeqCst);
-    DESTROYED_SEMS.store(0, Ordering::SeqCst);
-    FAIL_ON_CREATE_CALL.store(1, Ordering::SeqCst);
+    mock.update(|s| {
+        s.created_count = 0;
+        s.destroyed_count = 0;
+        s.fail_on_create_call = 1;
+    });
     assert!(unsafe { alloc.create_sync_relay() }.is_none());
-    assert_eq!(DESTROYED_SEMS.load(Ordering::SeqCst), 0);
+    assert_eq!(mock.state().destroyed_count, 0);
 
     // 2. Failure exporting OPAQUE_FD destroys the first semaphore cleanly.
-    CREATE_CALLS.store(0, Ordering::SeqCst);
-    DESTROYED_SEMS.store(0, Ordering::SeqCst);
-    FAIL_ON_CREATE_CALL.store(0, Ordering::SeqCst);
-    OPAQUE_FD_RC.store(vk::VK_ERROR_INITIALIZATION_FAILED, Ordering::SeqCst);
+    mock.update(|s| {
+        s.created_count = 0;
+        s.destroyed_count = 0;
+        s.fail_on_create_call = 0;
+        s.opaque_fd_rc = vk::VK_ERROR_INITIALIZATION_FAILED;
+    });
     assert!(unsafe { alloc.create_sync_relay() }.is_none());
-    assert_eq!(DESTROYED_SEMS.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.state().destroyed_count, 1);
 
     // 3. Negative opaque_fd with VK_SUCCESS also cleans up the first semaphore.
-    CREATE_CALLS.store(0, Ordering::SeqCst);
-    DESTROYED_SEMS.store(0, Ordering::SeqCst);
-    OPAQUE_FD_RC.store(vk::VK_SUCCESS, Ordering::SeqCst);
-    RETURN_NEG_FD.store(1, Ordering::SeqCst);
+    mock.update(|s| {
+        s.created_count = 0;
+        s.destroyed_count = 0;
+        s.opaque_fd_rc = vk::VK_SUCCESS;
+        s.opaque_fd_mode = OpaqueFdMode::Negative;
+    });
     assert!(unsafe { alloc.create_sync_relay() }.is_none());
-    assert_eq!(DESTROYED_SEMS.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.state().destroyed_count, 1);
 
     // 4. Failure on second vkCreateSemaphore closes the exported pipe fd and destroys sem 1.
-    CREATE_CALLS.store(0, Ordering::SeqCst);
-    DESTROYED_SEMS.store(0, Ordering::SeqCst);
-    RETURN_NEG_FD.store(0, Ordering::SeqCst);
-    FAIL_ON_CREATE_CALL.store(2, Ordering::SeqCst);
+    mock.update(|s| {
+        s.created_count = 0;
+        s.destroyed_count = 0;
+        s.opaque_fd_mode = OpaqueFdMode::Pipe;
+        s.fail_on_create_call = 2;
+    });
     assert!(unsafe { alloc.create_sync_relay() }.is_none());
-    assert_eq!(DESTROYED_SEMS.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.state().destroyed_count, 1);
 }
 
 #[test]

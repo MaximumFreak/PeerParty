@@ -12,6 +12,29 @@ use super::*;
 /// Serializes unit tests that mutate process-global `STATE`.
 static TEST_STATE_LOCK: Mutex<()> = Mutex::new(());
 
+/// RAII guard that serializes tests mutating process-global fullscreen `STATE`
+/// and resets `STATE` on entry and on drop (including across panics).
+#[must_use = "dropping the guard releases fullscreen test serialization and resets STATE"]
+struct FullscreenTestGuard {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl FullscreenTestGuard {
+    fn new() -> Self {
+        let guard = TEST_STATE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        STATE.reset();
+        Self { _guard: guard }
+    }
+}
+
+impl Drop for FullscreenTestGuard {
+    fn drop(&mut self) {
+        STATE.reset();
+    }
+}
+
 fn mode(w: u32, h: u32, num: u32, den: u32) -> ModeDesc {
     ModeDesc {
         width: w,
@@ -26,9 +49,7 @@ fn mode(w: u32, h: u32, num: u32, den: u32) -> ModeDesc {
 
 #[test]
 fn create_for_hwnd_keeps_fullscreen_wish_after_made_swap() {
-    let _guard = TEST_STATE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = FullscreenTestGuard::new();
     let swap = 0x5555_1230usize;
     // Creating a fullscreen swap chain must record it as wanted after clearing stale
     // state for that address (not wipe the wish immediately after setting it).
@@ -48,9 +69,7 @@ fn create_for_hwnd_keeps_fullscreen_wish_after_made_swap() {
 
 #[test]
 fn state_reset_clears_consolidated_fullscreen_state() {
-    let _guard = TEST_STATE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = FullscreenTestGuard::new();
     let swap = 0x5555_4560usize;
     finish_create(swap, 0, true, None);
     assert!(STATE.is_wanted(swap));

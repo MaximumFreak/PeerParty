@@ -1317,7 +1317,7 @@ mod tests {
     #[test]
     fn present_hook_draws_the_shared_frame() {
         use windows_sys::Win32::System::Memory::*;
-        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let _turn = capture::tests::scoped_capture_test();
         let (w, h) = (64u32, 64u32);
         let name = format!(r"Local\peerparty-frame-test-{}", std::process::id());
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
@@ -1437,7 +1437,7 @@ mod tests {
             IID_ID3D12DEVICE,
         };
         use peerparty_base::com::d3d11::IDXGIFactory1;
-        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let _turn = capture::tests::scoped_capture_test();
         let _ = com::load("d3d11.dll");
         let (_map, name) = capture::tests::session_ring();
         capture::configure(true, Some(&name), None);
@@ -1493,7 +1493,7 @@ mod tests {
             IID_ID3D12DEVICE,
         };
         use peerparty_base::com::d3d11::IDXGIFactory1;
-        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let _turn = capture::tests::scoped_capture_test();
         let _ = com::load("d3d11.dll");
         let (_map, name) = capture::tests::session_ring();
         capture::configure(true, Some(&name), None);
