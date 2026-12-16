@@ -112,6 +112,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         eprintln!("peerparty: Steam app id {id}");
         env.set("SteamAppId", id);
         env.set("SteamGameId", id);
+        env.set("SteamOverlayGameId", id);
     } else if !id_known && steam.uses_steam {
         eprintln!(
             "peerparty: this game uses Steam, but its Steam app id wasn't found (it isn't in a Steam library, and no steam_appid.txt is in its folder): Steam may refuse to start it, or it plays without Steam multiplayer. Put a steam_appid.txt holding the id (the number in the address of its Steam store page) next to {}",

@@ -200,9 +200,13 @@ pub fn find_proton(
     candidates.into_iter().next().map(|(_, p, n)| (p, n))
 }
 
-/// Finds Steam Linux Runtime (`sniper` preferred over `soldier`) `_v2-entry-point`.
+/// Finds Steam Linux Runtime (`sniper` > `soldier` > `SteamLinuxRuntime_4`) `_v2-entry-point`.
 pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
-    for dir_name in ["SteamLinuxRuntime_sniper", "SteamLinuxRuntime_soldier"] {
+    for dir_name in [
+        "SteamLinuxRuntime_sniper",
+        "SteamLinuxRuntime_soldier",
+        "SteamLinuxRuntime_4",
+    ] {
         for lib in libraries {
             let entry = lib
                 .join("steamapps")
@@ -283,12 +287,14 @@ pub fn resolve_for_exe(
             ];
             if app_id_str != "0" {
                 env.push(("SteamAppId".into(), app_id_str.clone()));
-                env.push(("SteamGameId".into(), app_id_str));
+                env.push(("SteamGameId".into(), app_id_str.clone()));
+                env.push(("SteamOverlayGameId".into(), app_id_str));
             } else {
-                // Prevent PeerParty's own Non-Steam shortcut SteamAppId/SteamGameId from
-                // leaking from Steam Gaming Mode into child Proton games.
+                // Prevent PeerParty's own Non-Steam shortcut SteamAppId/SteamGameId/
+                // SteamOverlayGameId from leaking from Steam Gaming Mode into child Proton games.
                 env.push(("SteamAppId".into(), "0".into()));
                 env.push(("SteamGameId".into(), "0".into()));
+                env.push(("SteamOverlayGameId".into(), "0".into()));
             }
             return Some(ResolvedRunner {
                 prefix_args,
@@ -747,9 +753,16 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "STEAM_COMPAT_APP_ID" && v == "48000")
         );
+        assert!(
+            resolved
+                .env
+                .iter()
+                .any(|(k, v)| k == "SteamOverlayGameId" && v == "48000")
+        );
 
         // Non-Steam Windows .exe falls back to global default Proton - Experimental + PeerParty prefix
-        // and explicitly zeroes SteamAppId/SteamGameId so Gaming Mode shortcut IDs never leak.
+        // and explicitly zeroes SteamAppId/SteamGameId/SteamOverlayGameId so Gaming Mode shortcut IDs
+        // never leak.
         let non_steam = root.join("OtherGames").join("Indie").join("Indie.exe");
         mkfile(&non_steam, "MZ");
         let resolved2 = resolve_for_exe(&non_steam, &root, &data_dir, std::slice::from_ref(&steam))
@@ -774,6 +787,40 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "SteamGameId" && v == "0")
         );
+        assert!(
+            resolved2
+                .env
+                .iter()
+                .any(|(k, v)| k == "SteamOverlayGameId" && v == "0")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_steam_linux_runtime_prefers_sniper_then_soldier_then_rt4() {
+        let root = std::env::temp_dir().join(format!("peerparty-slr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let common = root.join("steamapps").join("common");
+        let libs = std::slice::from_ref(&root);
+
+        assert_eq!(find_steam_linux_runtime(libs), None);
+
+        let rt4 = common.join("SteamLinuxRuntime_4").join("_v2-entry-point");
+        mkfile(&rt4, "#!/bin/sh\n");
+        assert_eq!(find_steam_linux_runtime(libs), Some(rt4));
+
+        let soldier = common
+            .join("SteamLinuxRuntime_soldier")
+            .join("_v2-entry-point");
+        mkfile(&soldier, "#!/bin/sh\n");
+        assert_eq!(find_steam_linux_runtime(libs), Some(soldier));
+
+        let sniper = common
+            .join("SteamLinuxRuntime_sniper")
+            .join("_v2-entry-point");
+        mkfile(&sniper, "#!/bin/sh\n");
+        assert_eq!(find_steam_linux_runtime(libs), Some(sniper));
 
         let _ = fs::remove_dir_all(&root);
     }

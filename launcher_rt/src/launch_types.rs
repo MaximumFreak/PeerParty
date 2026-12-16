@@ -240,7 +240,12 @@ impl ChildEnv {
                     v.to_string_lossy().into_owned(),
                 )
             })
-            .filter(|(k, _)| k.starts_with("PEERPARTY_") || k == "SteamAppId" || k == "SteamGameId")
+            .filter(|(k, _)| {
+                k.starts_with("PEERPARTY_")
+                    || k == "SteamAppId"
+                    || k == "SteamGameId"
+                    || k == "SteamOverlayGameId"
+            })
             .collect()
     }
 
