@@ -125,18 +125,27 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) extern "system" fn mp_uninitialize(_0: usize) -> i32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
-        if let Some(lan) = net::lan() {
-            for l in s.lobbies.values() {
-                if !matches!(l.phase, Phase::Gone) {
-                    let _ = lan.leave(&l.id);
+        let cancel_ids: Vec<String> = {
+            let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+            if let Some(lan) = net::lan() {
+                for l in s.lobbies.values() {
+                    if !matches!(l.phase, Phase::Gone) {
+                        let _ = lan.leave(&l.id);
+                    }
                 }
             }
+            let ids = s
+                .tickets
+                .values()
+                .filter(|t| !t.done)
+                .map(|t| t.id.clone())
+                .collect();
+            *s = State::default();
+            ids
+        };
+        for id in cancel_ids {
+            api::cancel_ticket(&id);
         }
-        for t in s.tickets.values().filter(|t| !t.done) {
-            api::cancel_ticket(&t.id);
-        }
-        *s = State::default();
         *crate::sys::lock(&JOINED) = None;
         log!("pfmp-lan PFMultiplayerUninitialize");
         S_OK
@@ -235,15 +244,21 @@ pf_getter! {
         S_OK
     };
     pub(super) mp_destroy_ticket(_0: usize, ticket: usize) -> i32 => {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
-        let Some(t) = s.tickets.get_mut(&ticket) else { return E_INVALIDARG };
-        if !t.done {
-            t.done = true;
-            api::cancel_ticket(&t.id);
-        }
-        // The game destroys tickets while handling their completion; they last the batch.
-        if !s.ticket_changes.forget_in_flight.contains(&ticket) {
-            s.ticket_changes.forget.push(ticket);
+        let cancel_id = {
+            let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+            let Some(t) = s.tickets.get_mut(&ticket) else { return E_INVALIDARG };
+            let id = (!t.done).then(|| {
+                t.done = true;
+                t.id.clone()
+            });
+            // The game destroys tickets while handling their completion; they last the batch.
+            if !s.ticket_changes.forget_in_flight.contains(&ticket) {
+                s.ticket_changes.forget.push(ticket);
+            }
+            id
+        };
+        if let Some(id) = cancel_id {
+            api::cancel_ticket(&id);
         }
         S_OK
     };
