@@ -437,16 +437,19 @@ crate::sys::ffi::ffi_fn! {
                 log!("window: rewrote WM_INPUT wParam from RIM_INPUTSINK to RIM_INPUT on window 0x{:x}", h as usize);
             });
         }
-        // Windows runs a game's own keyboard and mouse hooks (`WH_KEYBOARD`, `WH_MOUSE`) only
-        // for input it takes from the devices, never for what the session posts: they get the
-        // forwarded input here, as they would have played alone (msghook.rs). A mouse message
-        // while one of this process's windows is the real one in front may be the device's
-        // own, which Windows handed them already.
+        // Windows runs a game's own keyboard and mouse hooks (`WH_KEYBOARD`, `WH_MOUSE`,
+        // `WH_KEYBOARD_LL`, `WH_MOUSE_LL`) only for input it takes from the devices, never for
+        // what the session posts: they get the forwarded input here, as they would have played
+        // alone (msghook.rs). A mouse message while one of this process's windows is the real
+        // one in front may be the device's own, which Windows handed to thread-level hooks
+        // already, whereas intercepted low-level hooks are never registered with Windows.
         if spoof {
             let took = if marked_key {
-                crate::msghook::forwarded_key(w, l)
-            } else if crate::msghook::is_mouse_message(m) && crate::msghook::any() && !real_foreground_is_ours() {
-                crate::msghook::forwarded_mouse(h as isize, m, w, l)
+                crate::msghook::forwarded_key(m, w, l, true)
+            } else if crate::msghook::is_key_message(m) && crate::msghook::any_ll() {
+                crate::msghook::forwarded_key(m, w, l, false)
+            } else if crate::msghook::is_mouse_message(m) && crate::msghook::any() {
+                crate::msghook::forwarded_mouse(h as isize, m, w, l, !real_foreground_is_ours())
             } else {
                 false
             };
