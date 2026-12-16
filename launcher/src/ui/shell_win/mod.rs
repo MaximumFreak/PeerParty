@@ -9,9 +9,11 @@
 #![cfg(windows)]
 
 use peerparty_core::sync::Mutex;
+use peerparty_launcher_display::lifecycle::{AtomicShellLifecycle, LifecycleEvent};
+use peerparty_launcher_display::win_dwm;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
@@ -26,7 +28,6 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, ReleaseCapture, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
@@ -67,15 +68,6 @@ pub(crate) use crate::host::shell_bridge::{
 pub(super) enum ShellMode {
     Launcher = 0,
     Session = 1,
-}
-
-impl ShellMode {
-    fn from_u8(v: u8) -> ShellMode {
-        match v {
-            1 => ShellMode::Session,
-            _ => ShellMode::Launcher,
-        }
-    }
 }
 
 pub(super) const CF_UNICODETEXT: u32 = 13;
@@ -122,19 +114,13 @@ pub(super) struct ShellState {
     /// Win32 pointer coordinates match `egui`'s scaled coordinate space.
     pub(super) launching_ppp_bits: std::sync::atomic::AtomicU32,
     pub(super) surrogate: Mutex<Option<u16>>,
-    pub(super) mode: AtomicU8,
+    pub(super) lifecycle: AtomicShellLifecycle,
     pub(super) session_wdata: AtomicPtr<WindowData>,
     pub(super) gpu: Mutex<Option<Gpu>>,
     pub(super) saved_wp: Mutex<Option<WINDOWPLACEMENT>>,
     pub(super) saved_screen_rect: Mutex<Option<RECT>>,
-    pub(super) couch: AtomicBool,
-    /// Window currently has borderless fullscreen session geometry. Intentionally overlaps
-    /// with `restoring_placement` during deferred post-session geometry glides.
-    pub(super) fullscreen_morphed: AtomicBool,
     /// One-shot signal raised on session morph so the UI loop evicts cached cover textures.
     pub(super) underlay_evicted: AtomicSignal,
-    /// Suppresses `WM_WINDOWPOSCHANGED` placement saves while restoring desktop geometry.
-    pub(super) restoring_placement: AtomicBool,
     /// One-shot latch raised when a session restores to windowed launcher mode.
     pub(super) session_restored: AtomicSignal,
     pub(super) pointer_in_client: AtomicBool,
@@ -145,11 +131,11 @@ pub(super) struct ShellState {
 
 impl ShellState {
     pub(super) fn mode(&self) -> ShellMode {
-        ShellMode::from_u8(self.mode.load(Ordering::Acquire))
-    }
-
-    pub(super) fn set_mode(&self, mode: ShellMode) {
-        self.mode.store(mode as u8, Ordering::Release);
+        if self.lifecycle.snapshot().is_session_attached() {
+            ShellMode::Session
+        } else {
+            ShellMode::Launcher
+        }
     }
 }
 
@@ -165,15 +151,12 @@ impl Default for ShellState {
             dpi: std::sync::atomic::AtomicU32::new(96),
             launching_ppp_bits: std::sync::atomic::AtomicU32::new(0),
             surrogate: Mutex::new(None),
-            mode: AtomicU8::new(ShellMode::Launcher as u8),
+            lifecycle: AtomicShellLifecycle::new(false),
             session_wdata: AtomicPtr::new(std::ptr::null_mut()),
             gpu: Mutex::new(None),
             saved_wp: Mutex::new(None),
             saved_screen_rect: Mutex::new(None),
-            couch: AtomicBool::new(false),
-            fullscreen_morphed: AtomicBool::new(false),
             underlay_evicted: AtomicSignal::default(),
-            restoring_placement: AtomicBool::new(false),
             session_restored: AtomicSignal::default(),
             pointer_in_client: AtomicBool::new(false),
             drag_rect_px: Mutex::new(None),
@@ -280,7 +263,7 @@ fn create_shell_window(
         unsafe { RegisterClassW(&wc) };
     });
 
-    state.couch.store(couch, Ordering::Release);
+    state.lifecycle.set_couch(couch);
     *state.peerparty_icons.lock() = (icon_big as usize, icon_small as usize);
     let mon = crate::host::primary_monitor_bounds();
     let sys_dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() }.max(96);
@@ -342,7 +325,7 @@ fn create_shell_window(
         );
         windows_sys::Win32::Graphics::Gdi::UpdateWindow(hwnd);
     }
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let dpi = win_dwm::window_dpi(hwnd);
     state.dpi.store(dpi, Ordering::Release);
     let (cw0, ch0) = client_size(hwnd);
     crate::launch::shell_note(&format!(
@@ -502,8 +485,7 @@ fn paint_launcher_frame(
     shell.step_logic(ctx);
     let out = ctx.run_ui(raw, |ui| shell.draw_frame(ui));
     let popup_open = egui::Popup::is_any_open(ctx);
-    *env.state.drag_rect_px.lock() = if !env.couch
-        && !env.state.fullscreen_morphed.load(Ordering::Acquire)
+    *env.state.drag_rect_px.lock() = if env.state.lifecycle.snapshot().custom_chrome_active()
         && !popup_open
         && !shell.desktop().has_modal()
     {
@@ -618,7 +600,7 @@ fn shutdown_shell_window(
     icon_small: HICON,
 ) {
     crate::host::clear_persistent_shell();
-    if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) {
+    if !couch && !state.lifecycle.snapshot().is_fullscreen_morphed() {
         shell.desktop_mut().save_window_place(window_place(hwnd));
     }
     let shutdown_gpu = state.gpu.lock().take();

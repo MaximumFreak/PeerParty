@@ -149,14 +149,12 @@ pub(super) fn target_monitor_from_args(args: &[String]) -> crate::host::MonitorB
 /// Saves the windowed/maximized placement only on the first morph so split->split
 /// switches or early launch morphs never overwrite the user's normal desktop position.
 pub(super) fn save_window_placement_if_needed(hwnd: HWND, st: &ShellState) {
-    if st.couch.load(Ordering::Relaxed) {
+    if st.lifecycle.snapshot().is_couch() {
         return;
     }
     let mut wp_guard = st.saved_wp.lock();
     if wp_guard.is_none() {
-        let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
-        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-        if unsafe { GetWindowPlacement(hwnd, &mut wp) } != 0 {
+        if let Some(wp) = win_dwm::window_placement(hwnd) {
             *wp_guard = Some(wp);
         }
         if unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 } {
@@ -175,7 +173,8 @@ pub(super) fn already_at_fullscreen_bounds(
     st: &ShellState,
     b: crate::host::MonitorBounds,
 ) -> bool {
-    if !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) {
+    let snap = st.lifecycle.snapshot();
+    if !snap.is_couch() && !snap.is_fullscreen_morphed() {
         return false;
     }
     if unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 } {
@@ -278,9 +277,8 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
     }
 
     st.session_wdata.store(params.wdata, Ordering::Release);
-    st.set_mode(ShellMode::Session);
+    st.lifecycle.transition(LifecycleEvent::AttachSession);
     st.launching_ppp_bits.store(0, Ordering::Release);
-    st.fullscreen_morphed.store(true, Ordering::Release);
     st.underlay_evicted.raise();
     st.session_restored.clear();
     *st.drag_rect_px.lock() = None;
@@ -325,7 +323,7 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
     } else if unsafe { GetForegroundWindow() != hwnd } {
         unsafe { SetForegroundWindow(hwnd) };
     }
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let dpi = win_dwm::window_dpi(hwnd);
     st.dpi.store(dpi, Ordering::Release);
     crate::launch::shell_note(&format!(
         "persistent window morphed to session: t+{}ms hwnd={:#x} bounds={}x{} at ({},{}) dpi={dpi} already_fs={already_fullscreen} gpu_reused={}",
@@ -344,11 +342,12 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
 /// `DWMWA_TRANSITIONS_FORCEDISABLED` active until after the restored frame presents and
 /// `dwm_flush()` completes.
 pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
-    st.fullscreen_morphed.store(false, Ordering::Release);
+    st.lifecycle
+        .transition(LifecycleEvent::FinishGeometryRestore);
     *st.saved_screen_rect.lock() = None;
     set_window_corner_preference(hwnd, 0); // DWMWCP_DEFAULT
-    st.restoring_placement.store(true, Ordering::Release);
-    let couch = st.couch.load(Ordering::Relaxed);
+    st.lifecycle.set_restoring_placement(true);
+    let couch = st.lifecycle.snapshot().is_couch();
     if let Some(mut wp) = st.saved_wp.lock().take() {
         let want_max = wp.showCmd == SW_SHOWMAXIMIZED as u32
             || (wp.showCmd == SW_SHOWMINIMIZED as u32 && (wp.flags & WPF_RESTORETOMAXIMIZED) != 0);
@@ -401,16 +400,7 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
                 extend_frame_for_shadow(hwnd, 1);
             }
             if got_mi {
-                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                let pad = unsafe {
-                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
-                };
-                let fx = unsafe {
-                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
-                } + pad;
-                let fy = unsafe {
-                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
-                } + pad;
+                let (fx, fy) = win_dwm::maximized_frame_padding(hwnd);
                 let wr = mi.rcWork;
                 unsafe {
                     SetWindowPos(
@@ -485,8 +475,8 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             SetForegroundWindow(hwnd);
         }
     }
-    st.restoring_placement.store(false, Ordering::Release);
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    st.lifecycle.set_restoring_placement(false);
+    let dpi = win_dwm::window_dpi(hwnd);
     st.dpi.store(dpi, Ordering::Release);
     st.resized.store(true, Ordering::Release);
     st.repaint.store(true, Ordering::Release);
@@ -504,7 +494,10 @@ pub(super) unsafe fn restore_to_launcher(
 ) {
     st.session_wdata
         .store(std::ptr::null_mut(), Ordering::Release);
-    st.set_mode(ShellMode::Launcher);
+    st.lifecycle.transition(LifecycleEvent::DetachSession {
+        keep_fullscreen,
+        defer_geometry,
+    });
     st.session_restored.set(!keep_fullscreen);
     *st.drag_rect_px.lock() = None;
     if let Some(g) = returned_gpu {
@@ -539,16 +532,17 @@ pub(super) unsafe fn restore_to_launcher(
     }
     crate::host::compositor::win::drain_deferred_cursors();
 
-    if !keep_fullscreen && !defer_geometry && !st.couch.load(Ordering::Relaxed) {
+    let couch = st.lifecycle.snapshot().is_couch();
+    if !keep_fullscreen && !defer_geometry && !couch {
         set_dwm_transitions_disabled(hwnd, true);
         unsafe { finish_window_restore(hwnd, st) };
         set_dwm_transitions_disabled(hwnd, false);
-    } else if keep_fullscreen || st.couch.load(Ordering::Relaxed) {
+    } else if keep_fullscreen || couch {
         set_dwm_transitions_disabled(hwnd, false);
     }
 
     st.launching_ppp_bits.store(0, Ordering::Release);
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let dpi = win_dwm::window_dpi(hwnd);
     st.dpi.store(dpi, Ordering::Release);
     let fg = unsafe { GetForegroundWindow() == hwnd };
     st.focused.store(fg, Ordering::Release);
@@ -566,90 +560,12 @@ pub(super) unsafe fn restore_to_launcher(
     ));
 }
 
-/// Converts a `WINDOWPLACEMENT::rcNormalPosition` (workspace coordinates, offset by the
-/// primary monitor's work-area origin when a top/left taskbar is docked) to screen coordinates.
-pub(super) fn workspace_rect_to_screen(rc: RECT) -> RECT {
-    let hprim = unsafe {
-        windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(
-            POINT { x: 0, y: 0 },
-            windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY,
-        )
-    };
-    if hprim.is_null() {
-        return rc;
-    }
-    let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = unsafe { std::mem::zeroed() };
-    mi.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
-    if unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hprim, &mut mi) } == 0 {
-        return rc;
-    }
-    RECT {
-        left: rc.left.saturating_add(mi.rcWork.left),
-        top: rc.top.saturating_add(mi.rcWork.top),
-        right: rc.right.saturating_add(mi.rcWork.left),
-        bottom: rc.bottom.saturating_add(mi.rcWork.top),
-    }
-}
-
-/// Keeps a windowed restore-glide target on-screen when the launcher's original
-/// monitor was unplugged mid-session, while leaving windows still substantially
-/// visible on a surviving monitor untouched (preserving 7 px DWM shadow overhangs).
-pub(super) fn clamp_restore_glide_rect(dst: RECT, monitor: RECT, work: RECT) -> RECT {
-    if work.right <= work.left || work.bottom <= work.top {
-        return dst;
-    }
-    let w = dst.right.saturating_sub(dst.left).max(1);
-    let h = dst.bottom.saturating_sub(dst.top).max(1);
-    let inter_w = dst
-        .right
-        .min(monitor.right)
-        .saturating_sub(dst.left.max(monitor.left))
-        .max(0);
-    let inter_h = dst
-        .bottom
-        .min(monitor.bottom)
-        .saturating_sub(dst.top.max(monitor.top))
-        .max(0);
-    let min_w = (w / 4).clamp(1, 120);
-    let min_h = (h / 4).clamp(1, 80);
-    if inter_w >= min_w && inter_h >= min_h {
-        return dst;
-    }
-    let work_w = work.right.saturating_sub(work.left).max(1);
-    let work_h = work.bottom.saturating_sub(work.top).max(1);
-    let cw = w.min(work_w);
-    let ch = h.min(work_h);
-    let left = dst
-        .left
-        .clamp(work.left, work.right.saturating_sub(cw).max(work.left));
-    let top = dst
-        .top
-        .clamp(work.top, work.bottom.saturating_sub(ch).max(work.top));
-    RECT {
-        left,
-        top,
-        right: left.saturating_add(cw),
-        bottom: top.saturating_add(ch),
-    }
-}
-
-pub(super) fn clamp_glide_target_to_surviving_monitor(dst: RECT) -> RECT {
-    let hmon = unsafe {
-        windows_sys::Win32::Graphics::Gdi::MonitorFromRect(
-            &dst,
-            windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
-        )
-    };
-    if hmon.is_null() {
-        return dst;
-    }
-    let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = unsafe { std::mem::zeroed() };
-    mi.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
-    if unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi) } == 0 {
-        return dst;
-    }
-    clamp_restore_glide_rect(dst, mi.rcMonitor, mi.rcWork)
-}
+#[cfg(test)]
+pub(super) use win_dwm::clamp_rect_to_monitor_work as clamp_restore_glide_rect;
+pub(super) use win_dwm::{
+    clamp_rect_to_surviving_monitor as clamp_glide_target_to_surviving_monitor,
+    workspace_rect_to_screen,
+};
 
 /// `SetWindowPos` flags for the early fullscreen morph: match `finish_window_restore`
 /// when the window is already visible, only adding `SWP_SHOWWINDOW` if not yet visible.

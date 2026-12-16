@@ -26,14 +26,7 @@ pub(super) fn current_modifiers() -> Modifiers {
 }
 
 pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
-    let mut r: RECT = unsafe { std::mem::zeroed() };
-    if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
-        return (1280, 800);
-    }
-    (
-        (r.right - r.left).max(1) as u32,
-        (r.bottom - r.top).max(1) as u32,
-    )
+    win_dwm::client_size_or(hwnd, (1280, 800), 1)
 }
 
 pub(super) fn window_place(hwnd: HWND) -> Option<WindowPlace> {
@@ -41,14 +34,10 @@ pub(super) fn window_place(hwnd: HWND) -> Option<WindowPlace> {
         return None;
     }
     let maximized = unsafe { IsZoomed(hwnd) } != 0;
-    let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
-    wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-    if unsafe { GetWindowPlacement(hwnd, &mut wp) } == 0 {
-        return None;
-    }
+    let wp = win_dwm::window_placement(hwnd)?;
     let r = wp.rcNormalPosition;
-    let dpi_u32 = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    let scale = dpi_u32 as f32 / 96.0;
+    let dpi_u32 = win_dwm::window_dpi(hwnd);
+    let scale = win_dwm::dpi_scale(dpi_u32);
     // Clamp in logical points AFTER dividing by DPI scale so high-DPI monitors never
     // shrink saved dimensions below MIN_W x MIN_H logical points.
     let w = ((r.right - r.left) as f32 / scale).max(MIN_W as f32);
@@ -63,126 +52,10 @@ pub(super) fn window_place(hwnd: HWND) -> Option<WindowPlace> {
     })
 }
 
-pub(super) type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const i32, u32) -> i32;
-
-pub(super) fn dwm_set_window_attribute() -> Option<DwmSetAttrFn> {
-    static FN: std::sync::OnceLock<Option<DwmSetAttrFn>> = std::sync::OnceLock::new();
-    *FN.get_or_init(|| {
-        let dll = wide("dwmapi.dll");
-        let h = unsafe {
-            LoadLibraryExW(
-                dll.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if h.is_null() {
-            return None;
-        }
-        unsafe { GetProcAddress(h, c"DwmSetWindowAttribute".as_ptr().cast()) }
-            .map(|p| unsafe { std::mem::transmute(p) })
-    })
-}
-
-pub(super) fn set_dark_titlebar(hwnd: HWND) {
-    if let Some(f) = dwm_set_window_attribute() {
-        let dark = 1i32;
-        // DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win10 2004+/Win11, 19 on older Win10).
-        unsafe {
-            let _ = f(hwnd, 20, &dark, 4);
-            let _ = f(hwnd, 19, &dark, 4);
-        }
-    }
-}
-
-/// Extends the DWM frame by `top` pixels into the top of the client area (`1` so our
-/// custom-chrome borderless `WS_OVERLAPPEDWINDOW` keeps Windows' native drop shadow and
-/// crisp edges; `0` in fullscreen `WS_POPUP` session mode to preserve DirectFlip/MPO).
-pub(super) fn extend_frame_for_shadow(hwnd: HWND, top: i32) {
-    #[repr(C)]
-    struct DwmMargins {
-        left: i32,
-        right: i32,
-        top: i32,
-        bottom: i32,
-    }
-    type ExtendFn = unsafe extern "system" fn(HWND, *const DwmMargins) -> i32;
-    static FN: std::sync::OnceLock<Option<ExtendFn>> = std::sync::OnceLock::new();
-    let f = *FN.get_or_init(|| {
-        let dll = wide("dwmapi.dll");
-        let h = unsafe {
-            LoadLibraryExW(
-                dll.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if h.is_null() {
-            return None;
-        }
-        unsafe { GetProcAddress(h, c"DwmExtendFrameIntoClientArea".as_ptr().cast()) }
-            .map(|p| unsafe { std::mem::transmute(p) })
-    });
-    if let Some(f) = f {
-        let m = DwmMargins {
-            left: 0,
-            right: 0,
-            top,
-            bottom: 0,
-        };
-        unsafe {
-            let _ = f(hwnd, &m);
-        }
-    }
-}
-
-/// Sets Windows 11 `DWMWA_WINDOW_CORNER_PREFERENCE` (`1` = `DWMWCP_DONOTROUND` for
-/// borderless DirectFlip/MPO promotion, `0` = `DWMWCP_DEFAULT` when restored).
-pub(super) fn set_window_corner_preference(hwnd: HWND, pref: i32) {
-    if let Some(f) = dwm_set_window_attribute() {
-        unsafe {
-            let _ = f(hwnd, 33, &pref, 4);
-        }
-    }
-}
-
-/// Enables or disables DWM window transition animations (`DWMWA_TRANSITIONS_FORCEDISABLED`)
-/// so restoring desktop chrome does not play a jarring bounce animation.
-pub(super) fn set_dwm_transitions_disabled(hwnd: HWND, disabled: bool) {
-    if let Some(f) = dwm_set_window_attribute() {
-        let val = i32::from(disabled);
-        unsafe {
-            let _ = f(hwnd, 3, &val, 4);
-        }
-    }
-}
-
-/// Waits for DWM to complete the current composition pass so the newly presented frame is
-/// visible before re-enabling DWM transition animations.
-pub(super) fn dwm_flush() {
-    type FlushFn = unsafe extern "system" fn() -> i32;
-    static FN: std::sync::OnceLock<Option<FlushFn>> = std::sync::OnceLock::new();
-    let f = *FN.get_or_init(|| {
-        let dll = wide("dwmapi.dll");
-        let h = unsafe {
-            LoadLibraryExW(
-                dll.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if h.is_null() {
-            return None;
-        }
-        unsafe { GetProcAddress(h, c"DwmFlush".as_ptr().cast()) }
-            .map(|p| unsafe { std::mem::transmute(p) })
-    });
-    if let Some(f) = f {
-        unsafe {
-            let _ = f();
-        }
-    }
-}
+pub(super) use win_dwm::{
+    dwm_flush, extend_frame_into_client as extend_frame_for_shadow, set_dark_titlebar,
+    set_dwm_transitions_disabled, set_window_corner_preference,
+};
 
 pub(super) fn create_icon(size: usize) -> HICON {
     let rgba = crate::icon_art::icon_rgba(size);

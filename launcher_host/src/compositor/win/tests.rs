@@ -1,5 +1,7 @@
 use std::sync::atomic::AtomicU64;
 
+use windows_sys::Win32::Foundation::RECT;
+
 use super::dwm::ThumbnailProperties;
 use super::input::{pack, pressed, released, unpack};
 use super::*;

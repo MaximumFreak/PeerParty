@@ -611,6 +611,9 @@ impl HostWindow {
         FORCE_HIDE_POINTER.store(force_hide, Ordering::Relaxed);
         let d = self.data();
         let prev_overlay = d.overlay_owns_pointer.swap(overlay_owns, Ordering::Relaxed);
+        d.lifecycle.transition(
+            peerparty_launcher_display::lifecycle::LifecycleEvent::SetOverlayActive(overlay_owns),
+        );
         let prev_hide = HIDE_POINTER.swap(game_hide, Ordering::Relaxed);
         let want_idle = !force_hide && idle_hide && mouse_idle();
         let prev_idle = d.idle_hide_pointer.swap(want_idle, Ordering::Relaxed);
@@ -691,6 +694,9 @@ impl HostWindow {
     pub fn set_window_pointer_flags(&mut self, overlay_owns: bool, idle_hide: bool) {
         let d = self.data();
         let prev_overlay = d.overlay_owns_pointer.swap(overlay_owns, Ordering::Relaxed);
+        d.lifecycle.transition(
+            peerparty_launcher_display::lifecycle::LifecycleEvent::SetOverlayActive(overlay_owns),
+        );
         let want_idle = !overlay_owns && idle_hide && mouse_idle();
         let prev_idle = d.idle_hide_pointer.swap(want_idle, Ordering::Relaxed);
         if prev_overlay != overlay_owns || prev_idle != want_idle {

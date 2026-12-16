@@ -146,6 +146,11 @@ impl HostWindow {
         let minimized = unsafe { IsIconic(self.hwnd) } != 0 || self.parent_minimized;
         if minimized != self.hidden_for_minimize {
             self.hidden_for_minimize = minimized;
+            self.data().lifecycle.transition(if minimized {
+                peerparty_launcher_display::lifecycle::LifecycleEvent::Minimize
+            } else {
+                peerparty_launcher_display::lifecycle::LifecycleEvent::RestoreFromMinimize
+            });
             if self.is_secondary {
                 unsafe {
                     ShowWindowAsync(

@@ -64,7 +64,15 @@ fn effective_ppp(st: &ShellState) -> f32 {
 }
 
 fn custom_chrome_active(st: &ShellState) -> bool {
-    !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire)
+    st.lifecycle.snapshot().custom_chrome_active()
+}
+
+fn sync_minimize_from_wm_size(st: &ShellState, wp: WPARAM) {
+    if wp == SIZE_MINIMIZED as WPARAM {
+        st.lifecycle.transition(LifecycleEvent::Minimize);
+    } else if wp == SIZE_RESTORED as WPARAM || wp == SIZE_MAXIMIZED as WPARAM {
+        st.lifecycle.transition(LifecycleEvent::RestoreFromMinimize);
+    }
 }
 
 /// Handles shell-wide `WM_APP_*` control messages and `WM_DESTROY` regardless of mode.
@@ -125,6 +133,8 @@ unsafe fn update_session_cursor(hwnd: HWND, wp: WPARAM, st: &ShellState) {
     let wd = (!wd_ptr.is_null()).then(|| unsafe { &*wd_ptr });
     let overlay_owns =
         wp != 0 || wd.is_some_and(|d| d.overlay_owns_pointer.load(Ordering::Relaxed));
+    st.lifecycle
+        .transition(LifecycleEvent::SetOverlayActive(overlay_owns));
     let mut pt = POINT { x: 0, y: 0 };
     let mut rc = RECT {
         left: 0,
@@ -160,6 +170,9 @@ unsafe fn handle_session_mode_msg(
 ) -> LRESULT {
     let wd_ptr = st.session_wdata.load(Ordering::Acquire);
     let wd = (!wd_ptr.is_null()).then(|| unsafe { &*wd_ptr });
+    if msg == WM_SIZE {
+        sync_minimize_from_wm_size(st, wp);
+    }
     if msg == WM_DPICHANGED {
         let new_dpi = (wp & 0xffff) as u32;
         if new_dpi >= 96 {
@@ -208,16 +221,7 @@ unsafe fn handle_nonclient_msg(
             // bar, while keeping WS_OVERLAPPEDWINDOW's native Aero Snap, resize, and shadow.
             let params = unsafe { &mut *(lp as *mut NCCALCSIZE_PARAMS) };
             if unsafe { IsZoomed(hwnd) } != 0 {
-                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                let pad = unsafe {
-                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
-                };
-                let fx = unsafe {
-                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
-                } + pad;
-                let fy = unsafe {
-                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
-                } + pad;
+                let (fx, fy) = win_dwm::maximized_frame_padding(hwnd);
                 params.rgrc[0].left += fx;
                 params.rgrc[0].top += fy;
                 params.rgrc[0].right -= fx;
@@ -303,6 +307,7 @@ unsafe fn handle_window_msg(
             Some(0)
         }
         WM_SIZE => {
+            sync_minimize_from_wm_size(st, wp);
             st.resized.store(true, Ordering::Release);
             st.repaint.store(true, Ordering::Release);
             Some(0)
@@ -312,9 +317,7 @@ unsafe fn handle_window_msg(
             if new_dpi >= 96 {
                 st.dpi.store(new_dpi, Ordering::Release);
             }
-            if !st.restoring_placement.load(Ordering::Acquire)
-                && !st.fullscreen_morphed.load(Ordering::Acquire)
-            {
+            if st.lifecycle.snapshot().allows_dpi_resize() {
                 let r = unsafe { &*(lp as *const RECT) };
                 unsafe {
                     SetWindowPos(
