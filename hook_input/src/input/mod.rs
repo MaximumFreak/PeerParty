@@ -99,7 +99,9 @@ use windows_sys::Win32::Foundation::POINT;
 
 use crate::log;
 use crate::overlay::{self, pads_held_back};
+use crate::sys::detour::{Armed, DetourSlot};
 use crate::sys::hook::with_lock;
+use crate::sys::lock_order::{LockLevel, OrderedGuard, lock_ordered};
 
 use kbm::hook_kbm;
 use raw::{RawDevice, hook_raw_input};
@@ -224,16 +226,28 @@ type GetCursorPosFn = unsafe extern "system" fn(*mut POINT) -> i32;
 /// always goes on to the function it came from), kept for the life of the process.
 pub(super) struct Slots<T: retour::Function, const N: usize> {
     addrs: Mutex<[usize; N]>,
-    hooks: [OnceLock<GenericDetour<T>>; N],
+    hooks: [DetourSlot<T>; N],
 }
 
 impl<T: retour::Function, const N: usize> Slots<T, N> {
     pub(super) const fn new() -> Self {
         Slots {
             addrs: Mutex::new([0; N]),
-            hooks: [const { OnceLock::new() }; N],
+            hooks: [const { DetourSlot::new() }; N],
         }
     }
+}
+
+/// Acquires a top-level non-nested `hook_input` state mutex under [`LockLevel::VideoInput`],
+/// catching same-level reentrancy, lock-order inversions, and callouts under lock in debug
+/// and test builds with zero overhead in release builds.
+#[track_caller]
+#[inline]
+pub(super) fn lock_state<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> OrderedGuard<L::Guard<'a>> {
+    lock_ordered(m, LockLevel::VideoInput, name)
 }
 
 /// Updates the set of `Shift+<vk>` overlay hotkeys PeerParty is claiming for this game.
@@ -490,7 +504,7 @@ pub fn devices_changed() -> DeviceChange {
     sync_seat_from_shm(pads_held_back());
     let change = if shm::attached() {
         let mut now = [(false, 0u32, 0u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
-        if let Some((pads, count)) = *SEAT.pads.lock() {
+        if let Some((pads, count)) = *lock_state(&SEAT.pads, "input.seat.pads") {
             let n = (count as usize).min(now.len());
             for i in 0..n {
                 let p = pads[i];
@@ -508,7 +522,7 @@ pub fn devices_changed() -> DeviceChange {
             );
         }
         let prev = {
-            let mut last = STATE.last_notified_seat.lock();
+            let mut last = lock_state(&STATE.last_notified_seat, "input.last_notified_seat");
             std::mem::replace(&mut *last, now)
         };
         let mut arrived = false;
@@ -841,13 +855,18 @@ where
         let target: T = unsafe { T::from_ptr(addr as *const ()) };
         match unsafe { GenericDetour::new(target, detours[i]) } {
             Ok(h) => {
-                let _ = slots.hooks[i].set(h);
+                if slots.hooks[i].as_once_lock().set(h).is_err() {
+                    addrs[i] = usize::MAX;
+                    return None;
+                }
+                let Some(hook) = slots.hooks[i].get() else {
+                    addrs[i] = usize::MAX;
+                    return None;
+                };
                 before_enable(i);
-                if let Err(e) = crate::sys::hook::frozen(addr, || unsafe {
-                    slots.hooks[i].get().unwrap().enable()
-                }) {
+                if let Err(e) = crate::sys::hook::frozen(addr, || unsafe { hook.enable() }) {
                     log!("input {label}: {e}");
-                    // The slot keeps this detour (a OnceLock), so it can't be handed out again.
+                    // The slot keeps this detour (a DetourSlot), so it can't be handed out again.
                     addrs[i] = usize::MAX;
                     return None;
                 }
@@ -872,6 +891,13 @@ where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     usize::from(arm_slot(slots, addr, detours, label, |_| {}).is_some())
+}
+
+pub(super) fn arm_detour<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    usize::from(slot.try_arm_at(addr, detour, "input", label, true) == Armed::Hooked)
 }
 
 pub(super) fn arm_once<T>(

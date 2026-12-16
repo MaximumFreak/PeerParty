@@ -171,7 +171,7 @@ impl RawMetaCache {
         // run `Resolve`/`Release` outside the lock so no blocking or re-entrant COM call
         // executes while holding `entries`.
         let cached = {
-            let entries = self.entries.lock();
+            let entries = super::super::lock_state(&self.entries, "wgi::raw_meta");
             entries.iter().find(|e| e.raw == raw).map(|e| {
                 add_ref(e.weak_ref);
                 (e.weak_ref, e.meta)
@@ -185,7 +185,7 @@ impl RawMetaCache {
             // Keep `weak_ref` alive across removal so its address cannot be reused by a
             // concurrent insert before we match `e.weak_ref == weak_ref`.
             let stale = {
-                let mut entries = self.entries.lock();
+                let mut entries = super::super::lock_state(&self.entries, "wgi::raw_meta");
                 entries
                     .iter()
                     .position(|e| e.raw == raw && e.weak_ref == weak_ref)
@@ -201,7 +201,7 @@ impl RawMetaCache {
         let weak_ref = get_weak(raw);
         if weak_ref != 0 {
             let evicted = {
-                let mut entries = self.entries.lock();
+                let mut entries = super::super::lock_state(&self.entries, "wgi::raw_meta");
                 let ev = if let Some(idx) = entries.iter().position(|e| e.raw == raw) {
                     Some(entries.remove(idx).weak_ref)
                 } else if entries.len() >= 32 {
@@ -225,7 +225,7 @@ impl RawMetaCache {
 
     pub(super) fn clear(&self, release_weak: impl Fn(usize)) {
         let drained: Vec<usize> = {
-            let mut entries = self.entries.lock();
+            let mut entries = super::super::lock_state(&self.entries, "wgi::raw_meta");
             entries.drain(..).map(|e| e.weak_ref).collect()
         };
         for wr in drained {
@@ -268,7 +268,7 @@ impl Learner {
     /// Object `this` read `real` buttons while the copy's controller has `own` down.
     pub(super) fn learn(&self, this: usize, real: u32, own: u32) {
         let stamp = super::super::seat_stamp();
-        let mut l = self.learnt.lock();
+        let mut l = super::super::lock_state(&self.learnt, "wgi::learner");
         if let Some((s, d, ref mut disagrees)) = *l
             && s == stamp
         {
@@ -311,13 +311,13 @@ impl Learner {
         }) {
             return (d != 0 && s == super::super::seat_stamp()).then_some(d == this);
         }
-        let l = *self.learnt.lock();
+        let l = *super::super::lock_state(&self.learnt, "wgi::learner");
         l.filter(|(s, _, _)| *s == super::super::seat_stamp())
             .map(|(_, d, _)| d == this)
     }
 
     pub(super) fn forget(&self) {
-        let mut l = self.learnt.lock();
+        let mut l = super::super::lock_state(&self.learnt, "wgi::learner");
         *l = None;
         self.write_cache(0, 0);
     }
@@ -384,15 +384,15 @@ impl WgiState {
         self.gamepads.forget();
         self.navs.forget();
         self.raws.forget();
-        *self.one.lock() = None;
-        *self.nav_one.lock() = None;
+        *super::super::lock_state(&self.one, "wgi::one") = None;
+        *super::super::lock_state(&self.nav_one, "wgi::nav_one") = None;
         {
-            let mut g = self.multi_gamepads.lock();
+            let mut g = super::super::lock_state(&self.multi_gamepads, "wgi::multi_gamepads");
             g.0 = 0;
             g.1.clear();
         }
-        self.stamps.lock().clear();
-        self.axes.lock().clear();
+        super::super::lock_state(&self.stamps, "wgi::stamps").clear();
+        super::super::lock_state(&self.axes, "wgi::axes").clear();
         self.rest.lock().clear();
         self.raw_meta.clear(release);
         self.counters.tried.store(0, Ordering::Relaxed);
@@ -414,7 +414,7 @@ pub(super) fn both() -> bool {
 }
 
 pub fn hidden() {
-    STATE.axes.lock().clear();
+    super::super::lock_state(&STATE.axes, "wgi::axes").clear();
 }
 
 /// Controllers changed: the copy's own controllers are learnt again, and what has no
@@ -423,11 +423,13 @@ pub fn devices_changed() {
     for l in [&STATE.gamepads, &STATE.navs, &STATE.raws] {
         l.forget();
     }
-    *STATE.one.lock() = None;
-    *STATE.nav_one.lock() = None;
-    STATE.multi_gamepads.lock().1.clear();
-    STATE.stamps.lock().clear();
-    STATE.axes.lock().clear();
+    *super::super::lock_state(&STATE.one, "wgi::one") = None;
+    *super::super::lock_state(&STATE.nav_one, "wgi::nav_one") = None;
+    super::super::lock_state(&STATE.multi_gamepads, "wgi::multi_gamepads")
+        .1
+        .clear();
+    super::super::lock_state(&STATE.stamps, "wgi::stamps").clear();
+    super::super::lock_state(&STATE.axes, "wgi::axes").clear();
     STATE.rest.lock().clear();
     STATE.raw_meta.clear(release);
     STATE.counters.tried.store(0, Ordering::Relaxed);
@@ -452,7 +454,7 @@ pub(super) fn assign_multi_gamepad(
     now: std::time::Instant,
 ) -> Option<usize> {
     let stamp = super::super::seat_stamp();
-    let mut g = STATE.multi_gamepads.lock();
+    let mut g = super::super::lock_state(&STATE.multi_gamepads, "wgi::multi_gamepads");
     if g.0 != stamp {
         g.0 = stamp;
         g.1.clear();
@@ -475,7 +477,7 @@ pub(super) fn assign_multi_gamepad(
 /// copy's stick where it was until the pad underneath moved, which could be another
 /// player's.
 pub(super) fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
-    let mut stamps = STATE.stamps.lock();
+    let mut stamps = super::super::lock_state(&STATE.stamps, "wgi::stamps");
     let same = |a: &VirtualPad, b: &VirtualPad| {
         (
             a.connected,
@@ -524,7 +526,7 @@ fn stand_in(
     this: usize,
     now: std::time::Instant,
 ) -> bool {
-    let mut one = slot.lock();
+    let mut one = super::super::lock_state(slot, "wgi::stand_in");
     match *one {
         Some((p, _)) if p == this => {}
         Some((_, t)) if now.duration_since(t) < std::time::Duration::from_secs(2) => return false,

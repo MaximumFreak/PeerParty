@@ -45,7 +45,7 @@ pub(super) fn bound_port(
         return None;
     }
     let stamp = seat_stamp();
-    let mut guard = STATE.bound.lock();
+    let mut guard = super::super::lock_state(&STATE.bound, "dinput::bound");
     if guard.stamp != stamp {
         guard.stamp = stamp;
         guard.entries.clear();

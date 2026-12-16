@@ -345,7 +345,7 @@ fn publish_own(_own: &Own) {
     let Some(ch) = shm::cursor_channel() else {
         return;
     };
-    let mut last_gen = crate::sys::lock(&STATE.publish_lock);
+    let mut last_gen = super::lock_state(&STATE.publish_lock, "cursor::publish_lock");
     let own = *crate::sys::lock(&STATE.own);
     if own.shape_gen.wrapping_sub(*last_gen) > u32::MAX / 2 {
         return;
@@ -584,7 +584,7 @@ fn publish_bitmap_data(bmp: Option<(u32, u32, i32, i32, Vec<u8>)>, shape_gen: u3
     let Some(slot) = shm::cursor_bitmap() else {
         return;
     };
-    let mut last_gen = crate::sys::lock(&STATE.publish_lock);
+    let mut last_gen = super::lock_state(&STATE.publish_lock, "cursor::publish_lock");
     if shape_gen.wrapping_sub(*last_gen) > u32::MAX / 2 {
         return;
     }

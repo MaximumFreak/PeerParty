@@ -161,7 +161,7 @@ crate::sys::ffi::ffi_fn! {
         let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
         if snap.effective_pad_count() > 1 {
             let port = {
-                let g = STATE.multi_gamepads.lock();
+                let g = super::super::lock_state(&STATE.multi_gamepads, "wgi::multi_gamepads");
                 if g.0 == seat_stamp() {
                     g.1.iter().find(|(p, _, _)| *p == this).map(|(_, port, _)| *port)
                 } else {

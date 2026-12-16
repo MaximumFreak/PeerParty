@@ -32,36 +32,35 @@
 
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use retour::GenericDetour;
-
-use super::{Policy, arm_once as arm, device, module, policy, proc_addr};
+use super::{Policy, arm_detour as arm, device, lock_state, module, policy, proc_addr};
 use crate::log;
 use crate::overlapped::Overlapped;
+use crate::sys::detour::DetourSlot;
+use crate::sys::win::LastErrorGuard;
 
 type ReadFile = unsafe extern "system" fn(usize, *mut u8, u32, *mut u32, *mut Overlapped) -> i32;
 type CloseHandleFn = unsafe extern "system" fn(usize) -> i32;
 
 struct HidDetours {
-    read: OnceLock<GenericDetour<ReadFile>>,
-    write: OnceLock<GenericDetour<WriteFile>>,
-    ioctl: OnceLock<GenericDetour<DeviceIoControl>>,
-    read_ex: OnceLock<GenericDetour<ReadFileEx>>,
-    write_ex: OnceLock<GenericDetour<WriteFileEx>>,
-    close: OnceLock<GenericDetour<CloseHandleFn>>,
+    read: DetourSlot<ReadFile>,
+    write: DetourSlot<WriteFile>,
+    ioctl: DetourSlot<DeviceIoControl>,
+    read_ex: DetourSlot<ReadFileEx>,
+    write_ex: DetourSlot<WriteFileEx>,
+    close: DetourSlot<CloseHandleFn>,
 }
 
 impl HidDetours {
     const fn new() -> Self {
         Self {
-            read: OnceLock::new(),
-            write: OnceLock::new(),
-            ioctl: OnceLock::new(),
-            read_ex: OnceLock::new(),
-            write_ex: OnceLock::new(),
-            close: OnceLock::new(),
+            read: DetourSlot::new(),
+            write: DetourSlot::new(),
+            ioctl: DetourSlot::new(),
+            read_ex: DetourSlot::new(),
+            write_ex: DetourSlot::new(),
+            close: DetourSlot::new(),
         }
     }
 }
@@ -371,11 +370,11 @@ fn classify_handle(h: usize) -> HandleKind {
         return kind;
     }
     let epoch = STATE.handle_cache.epoch.load(Ordering::Acquire);
-    let err_before = last_error();
+    let _err = LastErrorGuard::new();
     set_last_error(0);
     let ft = unsafe { windows_sys::Win32::Storage::FileSystem::GetFileType(h as _) };
     let ft_err = if ft == 0 { last_error() } else { 0 };
-    set_last_error(err_before);
+    drop(_err);
     let kind = if ft != 0 {
         HandleKind::NonHid
     } else {
@@ -655,9 +654,7 @@ fn known_hid(h: usize) -> bool {
         return true;
     }
     if STATE.known_any.load(Ordering::Acquire)
-        && STATE
-            .known
-            .lock()
+        && lock_state(&STATE.known, "input.hid.known")
             .iter()
             .any(|(k, d)| *k == h && d.is_some())
     {
@@ -674,6 +671,7 @@ fn write_blocked(h: usize) -> Option<Read> {
     if !super::shm::attached() || !known_hid(h) {
         return None;
     }
+    let _err = LastErrorGuard::new();
     let r = judge(h);
     if matches!(r, Read::Unplugged | Read::Standby) {
         if STATE
@@ -721,7 +719,7 @@ crate::sys::ffi::ffi_fn! {
             }
             _ => {}
         }
-        unsafe { DETOURS.write.get().unwrap().call(h, buf, len, written, ol) }
+        DETOURS.write.call_or_default(|real| unsafe { real.call(h, buf, len, written, ol) })
     }
 }
 
@@ -738,7 +736,7 @@ crate::sys::ffi::ffi_fn! {
             }
             _ => {}
         }
-        unsafe { DETOURS.write_ex.get().unwrap().call(h, buf, len, ol, done) }
+        DETOURS.write_ex.call_or_default(|real| unsafe { real.call(h, buf, len, ol, done) })
     }
 }
 
@@ -747,7 +745,7 @@ fn is_gone(h: usize) -> bool {
     if !STATE.gone_any.load(Ordering::Acquire) {
         return false;
     }
-    let g = STATE.gone.lock();
+    let g = lock_state(&STATE.gone, "input.hid.gone");
     !g.is_empty() && g.contains(&h)
 }
 
@@ -775,8 +773,10 @@ crate::sys::ffi::ffi_fn! {
                 set_last_error(ERROR_NOT_SUPPORTED);
                 return 0;
             }
-            let ok = unsafe { DETOURS.ioctl.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) };
-            let err = last_error();
+            let ok = DETOURS.ioctl.call_or_default(|real| unsafe {
+                real.call(h, code, inb, inl, outb, outl, ret, ol)
+            });
+            let err_guard = LastErrorGuard::new();
             forget(ol);
             if ok != 0 {
                 let n = if !ret.is_null() {
@@ -785,8 +785,8 @@ crate::sys::ffi::ffi_fn! {
                     unsafe { (*ol).internal_high as u32 }
                 };
                 overwrite_standby_rest(h, outb, n);
-            } else if err == ERROR_IO_PENDING {
-                let mut p = STATE.pending.lock();
+            } else if err_guard.saved() == ERROR_IO_PENDING {
+                let mut p = lock_state(&STATE.pending, "input.hid.pending");
                 p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
                     p.remove(0);
@@ -794,7 +794,7 @@ crate::sys::ffi::ffi_fn! {
                 p.push((ol as usize, h, outb as usize, true));
                 STATE.pending_any.store(true, Ordering::Release);
             }
-            set_last_error(err);
+            drop(err_guard);
             return ok;
         }
         // IOCTL_HID_SET_FEATURE (0xB0191), IOCTL_HID_SET_OUTPUT_REPORT (0xB0195).
@@ -829,7 +829,9 @@ crate::sys::ffi::ffi_fn! {
                 _ => {}
             }
         }
-        unsafe { DETOURS.ioctl.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) }
+        DETOURS.ioctl.call_or_default(|real| unsafe {
+            real.call(h, code, inb, inl, outb, outl, ret, ol)
+        })
     }
 }
 
@@ -837,8 +839,8 @@ crate::sys::ffi::ffi_fn! {
 /// overlapped reads stay tracked so they still get resting bytes on completion.
 pub fn hidden() {
     STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
-    STATE.held.lock().clear();
-    let mut p = STATE.pending.lock();
+    lock_state(&STATE.held, "input.hid.held").clear();
+    let mut p = lock_state(&STATE.pending, "input.hid.pending");
     p.retain(|(_, _, _, standby)| *standby);
     STATE.pending_any.store(!p.is_empty(), Ordering::Release);
 }
@@ -848,11 +850,11 @@ pub fn hidden() {
 pub fn devices_changed() {
     handle_cache_clear();
     STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
-    STATE.known.lock().clear();
+    lock_state(&STATE.known, "input.hid.known").clear();
     STATE.known_any.store(false, Ordering::Release);
-    STATE.standby_rest.lock().clear();
+    lock_state(&STATE.standby_rest, "input.hid.standby_rest").clear();
     let n = {
-        let mut g = STATE.gone.lock();
+        let mut g = lock_state(&STATE.gone, "input.hid.gone");
         let n = g.len();
         g.clear();
         STATE.gone_any.store(false, Ordering::Release);
@@ -871,20 +873,20 @@ pub(super) fn reopened(h: usize) {
     let _ = handle_cache_remove(h);
     STATE.verdict_cache.epoch.fetch_add(1, Ordering::AcqRel);
     {
-        let mut g = STATE.gone.lock();
+        let mut g = lock_state(&STATE.gone, "input.hid.gone");
         g.retain(|k| *k != h);
         STATE.gone_any.store(!g.is_empty(), Ordering::Release);
     }
     {
-        let mut k = STATE.known.lock();
+        let mut k = lock_state(&STATE.known, "input.hid.known");
         k.retain(|(handle, _)| *handle != h);
         STATE.known_any.store(!k.is_empty(), Ordering::Release);
     }
-    STATE.last_read.lock().retain(|(k, _)| *k != h);
-    STATE.held.lock().retain(|(k, _)| *k != h);
-    STATE.standby_rest.lock().retain(|(k, _)| *k != h);
+    lock_state(&STATE.last_read, "input.hid.last_read").retain(|(k, _)| *k != h);
+    lock_state(&STATE.held, "input.hid.held").retain(|(k, _)| *k != h);
+    lock_state(&STATE.standby_rest, "input.hid.standby_rest").retain(|(k, _)| *k != h);
     if STATE.pending_any.load(Ordering::Acquire) {
-        let mut p = STATE.pending.lock();
+        let mut p = lock_state(&STATE.pending, "input.hid.pending");
         p.retain(|(_, k, _, _)| *k != h);
         STATE.pending_any.store(!p.is_empty(), Ordering::Release);
     }
@@ -894,7 +896,7 @@ pub(super) fn reopened(h: usize) {
 /// it), and what it is.
 fn device_of(h: usize) -> Option<device::Hid> {
     {
-        let mut known = STATE.known.lock();
+        let mut known = lock_state(&STATE.known, "input.hid.known");
         if let Some(i) = known.iter().position(|(k, _)| *k == h) {
             let hid = known[i].1;
             // Most recently used last: the one dropped when full is the longest unread.
@@ -921,7 +923,7 @@ fn device_of(h: usize) -> Option<device::Hid> {
         });
     let d = if is_hid { device::of_handle(h) } else { None };
     {
-        let mut known = STATE.known.lock();
+        let mut known = lock_state(&STATE.known, "input.hid.known");
         if known.len() >= KNOWN_MAX {
             known.remove(0);
         }
@@ -1012,7 +1014,7 @@ fn judge(h: usize) -> Read {
         // plugs it back in.
         let topo = super::topology();
         if matches!(topo, Policy::PassThrough) {
-            let mut g = STATE.gone.lock();
+            let mut g = lock_state(&STATE.gone, "input.hid.gone");
             g.retain(|k| *k != h);
             STATE.gone_any.store(!g.is_empty(), Ordering::Release);
         } else {
@@ -1033,7 +1035,7 @@ fn judge(h: usize) -> Read {
                 }
                 return Read::Unplugged;
             };
-            let mut g = STATE.gone.lock();
+            let mut g = lock_state(&STATE.gone, "input.hid.gone");
             g.retain(|k| *k != h);
             STATE.gone_any.store(!g.is_empty(), Ordering::Release);
             drop(g);
@@ -1054,7 +1056,7 @@ fn judge(h: usize) -> Read {
                 (Some(d), Some(seat))
                     if device::is_others(&d, &seat) && device::may_unplug_for(h, &d, &seat) =>
                 {
-                    let mut g = STATE.gone.lock();
+                    let mut g = lock_state(&STATE.gone, "input.hid.gone");
                     if !g.contains(&h) && g.len() < 64 {
                         g.push(h);
                     }
@@ -1091,7 +1093,7 @@ fn judge(h: usize) -> Read {
             } else if device::is_standby_handle(h, &d, &snap) {
                 (Read::Standby, "cloaked &IG_ standby anchor at rest")
             } else if device::may_unplug_for(h, &d, &snap) {
-                let mut g = STATE.gone.lock();
+                let mut g = lock_state(&STATE.gone, "input.hid.gone");
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
                 }
@@ -1129,7 +1131,7 @@ fn judge(h: usize) -> Read {
 
 /// Into the log when handle `h` (device `d`) starts reading as `r`, and why.
 fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
-    let mut last = STATE.last_read.lock();
+    let mut last = lock_state(&STATE.last_read, "input.hid.last_read");
     match last.iter_mut().find(|(k, _)| *k == h) {
         Some((_, was)) if *was == r => return,
         Some((_, was)) => *was = r,
@@ -1163,7 +1165,7 @@ fn hold(h: usize, buf: *mut u8, n: u32) {
         return;
     }
     let fresh = crate::overlay::hid_reports_fresh();
-    let mut held = STATE.held.lock();
+    let mut held = lock_state(&STATE.held, "input.hid.held");
     match held.iter_mut().find(|(k, _)| *k == h) {
         Some((_, r)) if fresh => {
             r.clear();
@@ -1199,7 +1201,7 @@ unsafe fn serve_held(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
     if buf.is_null() {
         return None;
     }
-    let held = STATE.held.lock();
+    let held = lock_state(&STATE.held, "input.hid.held");
     let (_, r) = held.iter().find(|(k, _)| *k == h)?;
     if r.is_empty() || r.len() > len as usize {
         return None;
@@ -1210,11 +1212,14 @@ unsafe fn serve_held(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
 
 /// Returns (and caches) a neutral resting HID input report for standby handle `h`.
 fn standby_rest_for(h: usize) -> Option<Vec<u8>> {
-    if let Some((_, r)) = STATE.standby_rest.lock().iter().find(|(k, _)| *k == h) {
+    if let Some((_, r)) = lock_state(&STATE.standby_rest, "input.hid.standby_rest")
+        .iter()
+        .find(|(k, _)| *k == h)
+    {
         return Some(r.clone());
     }
     let built = device::build_rest_report(h)?;
-    let mut cache = STATE.standby_rest.lock();
+    let mut cache = lock_state(&STATE.standby_rest, "input.hid.standby_rest");
     if let Some((_, r)) = cache.iter().find(|(k, _)| *k == h) {
         return Some(r.clone());
     }
@@ -1272,7 +1277,9 @@ const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut u32, ol: *mut Overlapped) -> i32 {
-        let real = DETOURS.read.get().unwrap();
+        let Some(real) = DETOURS.read.get() else {
+            return 0;
+        };
         // Most reads are of files: the policy is only asked when an input block or the
         // overlay could change anything.
         let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
@@ -1315,10 +1322,9 @@ crate::sys::ffi::ffi_fn! {
             return 1;
         }
         let ok = unsafe { real.call(h, buf, len, read, ol) };
-        let err = last_error();
+        let err_guard = LastErrorGuard::new();
         if !ol.is_null() && STATE.pending_any.load(Ordering::Acquire) {
             forget(ol);
-            set_last_error(err);
         }
         if matches!(read_now, Read::Held | Read::Standby) {
             if ok != 0 {
@@ -1334,8 +1340,8 @@ crate::sys::ffi::ffi_fn! {
                 } else {
                     hold(h, buf, n);
                 }
-            } else if err == ERROR_IO_PENDING && !ol.is_null() {
-                let mut p = STATE.pending.lock();
+            } else if err_guard.saved() == ERROR_IO_PENDING && !ol.is_null() {
+                let mut p = lock_state(&STATE.pending, "input.hid.pending");
                 p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
                     p.remove(0);
@@ -1344,7 +1350,7 @@ crate::sys::ffi::ffi_fn! {
                 STATE.pending_any.store(true, Ordering::Release);
             }
         }
-        set_last_error(err);
+        drop(err_guard);
         ok
     }
 }
@@ -1353,7 +1359,7 @@ fn forget(ol: *mut Overlapped) {
     if !STATE.pending_any.load(Ordering::Acquire) {
         return;
     }
-    let mut p = STATE.pending.lock();
+    let mut p = lock_state(&STATE.pending, "input.hid.pending");
     if !p.is_empty() {
         p.retain(|(o, _, _, _)| *o != ol as usize);
         STATE.pending_any.store(!p.is_empty(), Ordering::Release);
@@ -1361,20 +1367,20 @@ fn forget(ol: *mut Overlapped) {
 }
 
 fn ex_track(ol: *mut Overlapped, h: usize, buf: *mut u8, f: Completion) {
-    let mut p = STATE.ex_pending.lock();
+    let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     p.retain(|(o, _, _, _)| *o != ol as usize);
     p.push((ol as usize, h, buf as usize, f as usize));
 }
 
 fn ex_forget(ol: *mut Overlapped) {
-    let mut p = STATE.ex_pending.lock();
+    let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     if !p.is_empty() {
         p.retain(|(o, _, _, _)| *o != ol as usize);
     }
 }
 
 fn ex_take(ol: *mut Overlapped) -> Option<(usize, usize, usize, usize)> {
-    let mut p = STATE.ex_pending.lock();
+    let mut p = lock_state(&STATE.ex_pending, "input.hid.ex_pending");
     p.iter()
         .position(|(o, _, _, _)| *o == ol as usize)
         .map(|i| p.swap_remove(i))
@@ -1386,7 +1392,9 @@ crate::sys::ffi::ffi_fn! {
     /// is read as it is, its report swapped for the held/resting one before the game's
     /// routine sees it (`held_done`).
     unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mut Overlapped, done: Option<Completion>) -> i32 {
-        let real = DETOURS.read_ex.get().unwrap();
+        let Some(real) = DETOURS.read_ex.get() else {
+            return 0;
+        };
         let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
         match (read_now, done) {
             (Read::Unplugged, _) => {
@@ -1397,9 +1405,8 @@ crate::sys::ffi::ffi_fn! {
                 ex_track(ol, h, buf, f);
                 let ok = unsafe { real.call(h, buf, len, ol, Some(held_done)) };
                 if ok == 0 {
-                    let err = last_error();
+                    let _err = LastErrorGuard::new();
                     ex_forget(ol);
-                    set_last_error(err);
                 }
                 ok
             }
@@ -1437,7 +1444,7 @@ const WAIT_IO_COMPLETION_ERR: u32 = 192;
 
 fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
     let entry = {
-        let mut p = STATE.pending.lock();
+        let mut p = lock_state(&STATE.pending, "input.hid.pending");
         let i = p
             .iter()
             .position(|(o, k, _, _)| *o == ol as usize && *k == h);
@@ -1462,18 +1469,17 @@ pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, o
     if !STATE.pending_any.load(Ordering::Acquire) {
         return;
     }
-    if !ok && !ol.is_null() {
-        let err = last_error();
-        if !matches!(
-            err,
+    let err_guard = LastErrorGuard::new();
+    if !ok
+        && !ol.is_null()
+        && !matches!(
+            err_guard.saved(),
             ERROR_IO_INCOMPLETE | WAIT_TIMEOUT_ERR | WAIT_IO_COMPLETION_ERR
-        ) {
-            forget(ol);
-        }
-        set_last_error(err);
+        )
+    {
+        forget(ol);
     }
     if ok && STATE.pending_any.load(Ordering::Acquire) {
-        let err = last_error();
         match judge(h) {
             Read::Held => finished(h, ol, n, false),
             Read::Standby | Read::Unplugged => finished(h, ol, n, true),
@@ -1483,8 +1489,8 @@ pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, o
                 forget(ol);
             }
         }
-        set_last_error(err);
     }
+    drop(err_guard);
 }
 
 #[cfg(test)]
