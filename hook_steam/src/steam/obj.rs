@@ -201,9 +201,9 @@ struct FlatApiState {
     id_abi: AtomicU8,
     /// Set by the decoy object's methods during `probe_flat_id`.
     decoy_called: AtomicU8,
-    /// Serializes `probe_flat_id` so concurrent callers wait for the probed ABI instead of
-    /// falling back to the unverified export-name guess.
-    trying: Mutex<()>,
+    /// Serializes `probe_flat_id` without holding a lock across external `steam_api` calls,
+    /// so concurrent callers wait for the probed ABI instead of falling back to the guess.
+    trying: AtomicBool,
     /// Cached decoy vtables keyed by `arg_bytes`.
     decoy_tables: LazyLock<Mutex<HashMap<usize, usize>>>,
 }
@@ -221,7 +221,7 @@ impl FlatApiState {
             public_ip_struct: AtomicBool::new(false),
             id_abi: AtomicU8::new(ID_UNKNOWN),
             decoy_called: AtomicU8::new(0),
-            trying: Mutex::new("steam.obj.trying", ()),
+            trying: AtomicBool::new(false),
             decoy_tables: LazyLock::new(init_decoy_tables),
         }
     }
@@ -235,8 +235,8 @@ impl FlatApiState {
 ///    both under `proxies` so each `(real, server)` pair maps to a single stand-in.
 /// 2. `seen` (`"steam.obj.seen"`): acquired independently after releasing `proxies`/`reals`
 ///    in `wrap_as_if`, and released before acquiring `proxies` in `seen()`.
-/// 3. `flat.trying` (`"steam.obj.trying"`) -> `flat.decoy_tables` (`"steam.obj.tables"`):
-///    `probe_flat_id` holds `trying` while calling `decoy_vtable`.
+/// 3. `flat.decoy_tables` (`"steam.obj.tables"`): leaf lock acquired inside `decoy_vtable`
+///    and released before calling into `steam_api`.
 /// 4. `reals` (read lock), `slots` (RwLock), and `seen_passes` (`"steam.obj.seen_passes"`):
 ///    leaf locks on hot paths; never nested with other locks (`passed_on` drops `reals`
 ///    before locking `seen_passes`).
@@ -1009,20 +1009,44 @@ impl Drop for ProbingFlatIdGuard {
     }
 }
 
+struct ProbeSlotGuard;
+impl Drop for ProbeSlotGuard {
+    fn drop(&mut self) {
+        STATE.flat.trying.store(false, Ordering::Release);
+    }
+}
+
 /// Calls `class` with a decoy object for the hidden pointer and records which form the
 /// flat function has. Concurrent callers on other threads wait on `STATE.flat.trying`
-/// so they never fall back to an unverified export-name guess while probing is in
-/// flight; same-thread re-entrancy or missing executable memory returns `None`.
+/// without holding a lock across external `steam_api` calls so they never fall back to an
+/// unverified export-name guess while probing is in flight; same-thread re-entrancy or
+/// missing executable memory returns `None`.
 fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Probe> {
     use Ordering::{Acquire, Relaxed, Release};
     if PROBING_FLAT_ID.with(|f| f.replace(true)) {
         return None;
     }
     let _reentry_guard = ProbingFlatIdGuard;
-    let trying = crate::steam::lock_sdk(&STATE.flat.trying, "steam.obj.trying");
+    while STATE
+        .flat
+        .trying
+        .compare_exchange(false, true, Acquire, Relaxed)
+        .is_err()
+    {
+        match STATE.flat.id_abi.load(Acquire) {
+            ID_CLASS => {
+                let mut id = 0u64;
+                let _ = class(&mut id);
+                return Some(Probe::Class(id));
+            }
+            ID_REGISTER => return Some(Probe::Register),
+            _ => std::thread::yield_now(),
+        }
+    }
+    let _slot_guard = ProbeSlotGuard;
     match STATE.flat.id_abi.load(Acquire) {
         ID_CLASS => {
-            drop(trying);
+            drop(_slot_guard);
             let mut id = 0u64;
             let _ = class(&mut id);
             return Some(Probe::Class(id));
@@ -1254,35 +1278,47 @@ fn stand_in_slot(version: &'static str, name: &str) -> Option<usize> {
     i
 }
 
-/// Where flat method `i` goes for `self`: the stand-in's own method, as Valve's flat
-/// functions call it; else steam_api's own flat function, with the real object written
-/// back over the `self` the trampoline saved.
-#[cfg(not(target_arch = "x86"))]
-extern "C" fn flat_target(this: usize, i: usize, saved_this: *mut usize) -> usize {
-    let Some((methods, _)) = STATE.flat.methods.get() else {
-        return 0;
-    };
-    let (_, real, method) = &methods[i];
-    if let Some(f) = unsafe { member(this, method) } {
-        return f;
+crate::sys::ffi::ffi_fn! {
+    /// Where flat method `i` goes for `self`: the stand-in's own method, as Valve's flat
+    /// functions call it; else steam_api's own flat function, with the real object written
+    /// back over the `self` the trampoline saved.
+    #[cfg(not(target_arch = "x86"))]
+    extern "C" fn flat_target(this: usize, i: usize, saved_this: *mut usize) -> usize {
+        let Some((methods, _)) = STATE.flat.methods.get() else {
+            return 0;
+        };
+        let Some((_, real, method)) = methods.get(i) else {
+            return 0;
+        };
+        if let Some(f) = unsafe { member(this, method) } {
+            return f;
+        }
+        if !saved_this.is_null() {
+            unsafe { *saved_this = unwrap(this) };
+        }
+        *real
     }
-    unsafe { *saved_this = unwrap(this) };
-    *real
 }
 
-/// x86: as `flat_target`, with whether the target is the stand-in's (thiscall) method
-/// in the high half, else steam_api's own (cdecl) flat function.
-#[cfg(target_arch = "x86")]
-extern "C" fn flat_target32(this: usize, i: usize, saved_this: *mut usize) -> u64 {
-    let Some((methods, _)) = STATE.flat.methods.get() else {
-        return 0;
-    };
-    let (_, real, method) = &methods[i];
-    if let Some(f) = unsafe { member(this, method) } {
-        return 1 << 32 | f as u64;
+crate::sys::ffi::ffi_fn! {
+    /// x86: as `flat_target`, with whether the target is the stand-in's (thiscall) method
+    /// in the high half, else steam_api's own (cdecl) flat function.
+    #[cfg(target_arch = "x86")]
+    extern "C" fn flat_target32(this: usize, i: usize, saved_this: *mut usize) -> u64 {
+        let Some((methods, _)) = STATE.flat.methods.get() else {
+            return 0;
+        };
+        let Some((_, real, method)) = methods.get(i) else {
+            return 0;
+        };
+        if let Some(f) = unsafe { member(this, method) } {
+            return 1 << 32 | f as u64;
+        }
+        if !saved_this.is_null() {
+            unsafe { *saved_this = unwrap(this) };
+        }
+        *real as u64
     }
-    unsafe { *saved_this = unwrap(this) };
-    *real as u64
 }
 
 /// x86: a flat function is cdecl (`self` and the arguments on the stack, the caller pops)
@@ -1375,22 +1411,26 @@ unsafe fn make_flat_thunks(n: usize) -> usize {
 /// callers pass a hidden return pointer before `self`.
 macro_rules! flat_returns_id {
     ($fn:ident, $old:ident, $flat:literal, $method:literal $(, $a:ident: $t:ty)*) => {
-        unsafe extern "C" fn $old(out: *mut u64, this: usize $(, $a: $t)*) -> *mut u64 {
-            let id = unsafe { $fn(this $(, $a)*) };
-            if !out.is_null() {
-                unsafe { *out = id };
+        crate::sys::ffi::ffi_fn! {
+            unsafe extern "C" fn $old(out: *mut u64, this: usize $(, $a: $t)*) -> *mut u64 {
+                let id = unsafe { $fn(this $(, $a)*) };
+                if !out.is_null() {
+                    unsafe { *out = id };
+                }
+                out
             }
-            out
         }
 
-        unsafe extern "C" fn $fn(this: usize $(, $a: $t)*) -> u64 {
-            if let Some(f) = unsafe { member(this, $method) } {
-                let mut id = 0u64;
-                call_vmethod!(f, this, fn(*mut u64 $(, $t)*) -> *mut u64, &mut id $(, $a)*);
-                return id;
+        crate::sys::ffi::ffi_fn! {
+            unsafe extern "C" fn $fn(this: usize $(, $a: $t)*) -> u64 {
+                if let Some(f) = unsafe { member(this, $method) } {
+                    let mut id = 0u64;
+                    call_vmethod!(f, this, fn(*mut u64 $(, $t)*) -> *mut u64, &mut id $(, $a)*);
+                    return id;
+                }
+                let Some(real) = STATE.flat.real.get().and_then(|r| r.get($flat).copied()) else { return 0 };
+                call_flat_id!(real, unwrap(this) $(, $a => $t)*)
             }
-            let Some(real) = STATE.flat.real.get().and_then(|r| r.get($flat).copied()) else { return 0 };
-            call_flat_id!(real, unwrap(this) $(, $a => $t)*)
         }
     };
 }
@@ -1436,51 +1476,55 @@ flat_returns_id!(
     lobby: u64
 );
 
-/// SDK 1.47+ flat API: hidden sret pointer precedes `self` on both x64 and x86 (cdecl).
-unsafe extern "C" fn flat_server_public_ip_struct(
-    out: *mut crate::steam::gs::SteamIpAddress,
-    this: usize,
-) -> *mut crate::steam::gs::SteamIpAddress {
-    if is_stand_in(this) {
-        let ip = crate::steam::gs::SteamIpAddress::ipv4(crate::steam::gs::public_ip_v4());
-        if !out.is_null() {
-            unsafe { out.write_unaligned(ip) };
+crate::sys::ffi::ffi_fn! {
+    /// SDK 1.47+ flat API: hidden sret pointer precedes `self` on both x64 and x86 (cdecl).
+    unsafe extern "C" fn flat_server_public_ip_struct(
+        out: *mut crate::steam::gs::SteamIpAddress,
+        this: usize,
+    ) -> *mut crate::steam::gs::SteamIpAddress {
+        if is_stand_in(this) {
+            let ip = crate::steam::gs::SteamIpAddress::ipv4(crate::steam::gs::public_ip_v4());
+            if !out.is_null() {
+                unsafe { out.write_unaligned(ip) };
+            }
+            return out;
         }
-        return out;
+        if let Some(real) = STATE
+            .flat
+            .real
+            .get()
+            .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
+        {
+            let f: unsafe extern "C" fn(
+                *mut crate::steam::gs::SteamIpAddress,
+                usize,
+            ) -> *mut crate::steam::gs::SteamIpAddress = unsafe { std::mem::transmute(real) };
+            return unsafe { f(out, unwrap(this)) };
+        }
+        if !out.is_null() {
+            unsafe { out.write_unaligned(crate::steam::gs::SteamIpAddress::ipv4(0)) };
+        }
+        out
     }
-    if let Some(real) = STATE
-        .flat
-        .real
-        .get()
-        .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
-    {
-        let f: unsafe extern "C" fn(
-            *mut crate::steam::gs::SteamIpAddress,
-            usize,
-        ) -> *mut crate::steam::gs::SteamIpAddress = unsafe { std::mem::transmute(real) };
-        return unsafe { f(out, unwrap(this)) };
-    }
-    if !out.is_null() {
-        unsafe { out.write_unaligned(crate::steam::gs::SteamIpAddress::ipv4(0)) };
-    }
-    out
 }
 
-/// Pre-1.47 flat API: returns host-order IPv4 u32 in a register.
-unsafe extern "C" fn flat_server_public_ip_u32(this: usize) -> u32 {
-    if is_stand_in(this) {
-        return crate::steam::gs::public_ip_v4();
+crate::sys::ffi::ffi_fn! {
+    /// Pre-1.47 flat API: returns host-order IPv4 u32 in a register.
+    unsafe extern "C" fn flat_server_public_ip_u32(this: usize) -> u32 {
+        if is_stand_in(this) {
+            return crate::steam::gs::public_ip_v4();
+        }
+        if let Some(real) = STATE
+            .flat
+            .real
+            .get()
+            .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
+        {
+            let f: unsafe extern "C" fn(usize) -> u32 = unsafe { std::mem::transmute(real) };
+            return unsafe { f(unwrap(this)) };
+        }
+        0
     }
-    if let Some(real) = STATE
-        .flat
-        .real
-        .get()
-        .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
-    {
-        let f: unsafe extern "C" fn(usize) -> u32 = unsafe { std::mem::transmute(real) };
-        return unsafe { f(unwrap(this)) };
-    }
-    0
 }
 
 // ---- ISteamNetworkingUtils's inline helpers ----
@@ -1535,15 +1579,19 @@ fn utils_set_config(
 macro_rules! cfg_setters {
     (global; $( $fn:ident($v:ident: $ty:ty) => ($kind:expr, $arg:expr); )*) => {
         $(
-            unsafe extern "C" fn $fn(this: usize, value: i32, $v: $ty) -> bool {
-                utils_set_config(this, value, CFG_GLOBAL, 0, $kind, $arg)
+            crate::sys::ffi::ffi_fn! {
+                unsafe extern "C" fn $fn(this: usize, value: i32, $v: $ty) -> bool {
+                    utils_set_config(this, value, CFG_GLOBAL, 0, $kind, $arg)
+                }
             }
         )*
     };
     (conn; $( $fn:ident($v:ident: $ty:ty) => ($kind:expr, $arg:expr); )*) => {
         $(
-            unsafe extern "C" fn $fn(this: usize, conn: u32, value: i32, $v: $ty) -> bool {
-                utils_set_config(this, value, CFG_CONNECTION, conn as isize, $kind, $arg)
+            crate::sys::ffi::ffi_fn! {
+                unsafe extern "C" fn $fn(this: usize, conn: u32, value: i32, $v: $ty) -> bool {
+                    utils_set_config(this, value, CFG_CONNECTION, conn as isize, $kind, $arg)
+                }
             }
         )*
     };
@@ -1574,28 +1622,32 @@ struct ConfigValue {
     val: u64,
 }
 
-unsafe extern "C" fn cfg_struct(
-    this: usize,
-    opt: *const ConfigValue,
-    scope: i32,
-    obj: isize,
-) -> bool {
-    if opt.is_null() {
-        return false;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn cfg_struct(
+        this: usize,
+        opt: *const ConfigValue,
+        scope: i32,
+        obj: isize,
+    ) -> bool {
+        if opt.is_null() {
+            return false;
+        }
+        let o = unsafe { &*opt };
+        let arg = if o.kind == CFG_STRING {
+            o.val as usize as *const u8
+        } else {
+            &o.val as *const u64 as *const u8
+        };
+        utils_set_config(this, o.value, scope, obj, o.kind, arg)
     }
-    let o = unsafe { &*opt };
-    let arg = if o.kind == CFG_STRING {
-        o.val as usize as *const u8
-    } else {
-        &o.val as *const u64 as *const u8
-    };
-    utils_set_config(this, o.value, scope, obj, o.kind, arg)
 }
 
 macro_rules! global_callback {
     ($fn:ident, $value:expr) => {
-        unsafe extern "C" fn $fn(this: usize, f: usize) -> bool {
-            unsafe { cfg_global_ptr(this, $value, f) }
+        crate::sys::ffi::ffi_fn! {
+            unsafe extern "C" fn $fn(this: usize, f: usize) -> bool {
+                unsafe { cfg_global_ptr(this, $value, f) }
+            }
         }
     };
 }
@@ -1777,14 +1829,16 @@ fn accessor_swap(name: &str) -> Option<usize> {
     Some(base + i * ACCESSOR_STUB)
 }
 
-/// Where accessor stub `i` goes: the real accessor, its object wrapped.
-extern "C" fn flat_call(i: usize) -> usize {
-    let Some((_, real, version, server)) = STATE.flat.accessors.get().and_then(|(f, _)| f.get(i))
-    else {
-        return 0;
-    };
-    let f: LegacyFn = unsafe { std::mem::transmute(*real) };
-    wrap_as(unsafe { f() }, version, *server)
+crate::sys::ffi::ffi_fn! {
+    /// Where accessor stub `i` goes: the real accessor, its object wrapped.
+    extern "C" fn flat_call(i: usize) -> usize {
+        let Some((_, real, version, server)) = STATE.flat.accessors.get().and_then(|(f, _)| f.get(i))
+        else {
+            return 0;
+        };
+        let f: LegacyFn = unsafe { std::mem::transmute(*real) };
+        wrap_as(unsafe { f() }, version, *server)
+    }
 }
 
 /// One stub per flat accessor: `mov rcx, i; mov rax, flat_call; jmp rax` (x64), or
@@ -2702,6 +2756,8 @@ mod tests {
         let got_main = flat_id(
             size_of::<u64>() + size_of::<i32>(),
             &|out| {
+                // Probing must never hold an internal lock across the external `steam_api` callout.
+                crate::sys::lock_order::assert_no_locks_held("probe_flat_id.callout");
                 probe_entered.store(true, Ordering::Release);
                 while !waiter_ready.load(Ordering::Acquire) {
                     std::thread::yield_now();

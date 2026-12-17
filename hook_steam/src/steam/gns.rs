@@ -759,10 +759,6 @@ fn retry_waiting() {
 }
 
 /// Our IP listen ports, in our LAN presence for ConnectByIPAddress.
-fn announce_ports(s: &State) {
-    net::set_presence("gns", ports_presence(s.listens.values()));
-}
-
 fn ports_presence<'a>(listens: impl Iterator<Item = &'a Listen>) -> Vec<(String, String)> {
     let (mut all, mut gs) = (Vec::new(), Vec::new());
     for l in listens {
@@ -1063,13 +1059,17 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
     n
 }
 
+/// Caps per-connection loopback messages queued by `CreateSocketPair` so an unread pair
+/// cannot grow without bound.
+const MAX_LOCAL_QUEUE: usize = 4096;
+
 /// Sends one message on a connection: (result, message number).
 fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
     if data.len() as u32 > MAX_MESSAGE || lane >= MAX_LANES {
         return (INVALID_PARAM, 0);
     }
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-    let Some(c) = s.conns.get_mut(&h) else {
+    let Some(c) = s.conns.get(&h) else {
         return (INVALID_PARAM, 0);
     };
     if lane >= c.lanes {
@@ -1078,15 +1078,30 @@ fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
     if c.state != CONNECTED && c.state != CONNECTING {
         return (NO_CONNECTION, 0);
     }
-    c.sent += 1;
-    let number = c.sent;
-    if let Some(other) = c.pair {
+    let pair = c.pair;
+    if let Some(other) = pair {
+        if let Some(o) = s.conns.get(&other)
+            && o.local.len() >= MAX_LOCAL_QUEUE
+        {
+            return (LIMIT_EXCEEDED, 0);
+        }
+        let number = if let Some(c) = s.conns.get_mut(&h) {
+            c.sent += 1;
+            c.sent
+        } else {
+            return (INVALID_PARAM, 0);
+        };
         if let Some(o) = s.conns.get_mut(&other) {
             o.local
                 .push_back((data.to_vec(), lane, flags & SEND_RELIABLE));
         }
         return (OK, number);
     }
+    let Some(c) = s.conns.get_mut(&h) else {
+        return (INVALID_PARAM, 0);
+    };
+    c.sent += 1;
+    let number = c.sent;
     let (peer, socket) = (c.peer, c.socket.clone());
     drop(s);
     match (peer, lan()) {
@@ -1118,20 +1133,24 @@ pub fn sockets(version: &str) -> Vec<(&'static str, usize)> {
 }
 
 fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, opts: CreateOpts, server: bool) -> u32 {
-    let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-    let h = new_handle(&mut s);
-    s.listens.insert(
-        h,
-        Listen {
-            p2p_port,
-            ip_port,
-            status_cb: opts.status_cb,
-            user_data: opts.user_data,
-            server,
-        },
-    );
-    if ip_port.is_some() {
-        announce_ports(&s);
+    let (h, kv) = {
+        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        let h = new_handle(&mut s);
+        s.listens.insert(
+            h,
+            Listen {
+                p2p_port,
+                ip_port,
+                status_cb: opts.status_cb,
+                user_data: opts.user_data,
+                server,
+            },
+        );
+        let kv = ip_port.map(|_| ports_presence(s.listens.values()));
+        (h, kv)
+    };
+    if let Some(kv) = kv {
+        net::set_presence("gns", kv);
     }
     log!(
         "steam-lan gns listen {h:#x} p2p={p2p_port:?} ip={ip_port:?}{}",
@@ -1358,16 +1377,19 @@ vtable_group! {
             closed
         }
         "CloseListenSocket" fn close_listen(_this: usize, h: u32) -> bool {
-            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-            if s.listens.remove(&h).is_none() {
-                return false;
-            }
-            // Its accepted connections close with it.
-            let mine: Vec<u32> = s.conns.iter().filter(|(_, c)| c.listen == h).map(|(k, _)| *k).collect();
-            for c in mine {
-                close_conn(&mut s, c, END_APP_GENERIC, "Listen socket closed");
-            }
-            announce_ports(&s);
+            let kv = {
+                let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+                if s.listens.remove(&h).is_none() {
+                    return false;
+                }
+                // Its accepted connections close with it.
+                let mine: Vec<u32> = s.conns.iter().filter(|(_, c)| c.listen == h).map(|(k, _)| *k).collect();
+                for c in mine {
+                    close_conn(&mut s, c, END_APP_GENERIC, "Listen socket closed");
+                }
+                ports_presence(s.listens.values())
+            };
+            net::set_presence("gns", kv);
             true
         }
         "SetConnectionUserData" fn set_user_data(_this: usize, h: u32, data: i64) -> bool {
@@ -1886,9 +1908,12 @@ pub fn on_server_shutdown() {
         !(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER),
         Ordering::AcqRel,
     );
-    let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-    if cleanup_server(&mut s) {
-        announce_ports(&s);
+    let kv = {
+        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        cleanup_server(&mut s).then(|| ports_presence(s.listens.values()))
+    };
+    if let Some(kv) = kv {
+        net::set_presence("gns", kv);
     }
 }
 
@@ -2000,18 +2025,25 @@ pub fn on_event(ev: &Event) {
         Event::ChanClosed {
             peer,
             socket,
-            reason: CloseReason::Lost,
+            reason,
         } if socket == MSG_SOCKET => {
             crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
                 .sessions
                 .remove(peer);
-            log!(
-                "steam-lan messages session with {} failed: PeerParty lost the player (SteamNetworkingMessagesSessionFailed_t to the game)",
-                steam_id(*peer)
-            );
-            let mut info = session_conn_info(*peer, PROBLEM);
-            info.end_reason = END_REMOTE_TIMEOUT;
-            post(CB_SESSION_FAILED, SESSION_FAILED, bytes(&info));
+            if matches!(reason, CloseReason::Lost) {
+                log!(
+                    "steam-lan messages session with {} failed: PeerParty lost the player (SteamNetworkingMessagesSessionFailed_t to the game)",
+                    steam_id(*peer)
+                );
+                let mut info = session_conn_info(*peer, PROBLEM);
+                info.end_reason = END_REMOTE_TIMEOUT;
+                post(CB_SESSION_FAILED, SESSION_FAILED, bytes(&info));
+            }
+        }
+        Event::PeerLeft(peer) => {
+            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
+                .sessions
+                .remove(peer);
         }
         _ => {}
     }
@@ -2905,5 +2937,42 @@ mod tests {
             own_vip,
             pub_ip
         ));
+    }
+
+    #[test]
+    fn loopback_socket_pair_enforces_local_queue_cap() {
+        let (mut a, mut b) = (0u32, 0u32);
+        assert!(
+            unsafe {
+                create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null())
+            } != 0
+        );
+        for _ in 0..MAX_LOCAL_QUEUE {
+            assert_eq!(send(a, b"x", SEND_RELIABLE, 0).0, OK);
+        }
+        assert_eq!(send(a, b"overflow", SEND_RELIABLE, 0), (LIMIT_EXCEEDED, 0));
+        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        close_conn(&mut s, a, END_APP_GENERIC, "test");
+        close_conn(&mut s, b, END_APP_GENERIC, "test");
+    }
+
+    #[test]
+    fn peer_left_and_clean_msg_close_clear_message_sessions() {
+        let p1 = PeerId([0x41; 16]);
+        let p2 = PeerId([0x42; 16]);
+        {
+            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            s.sessions.insert(p1);
+            s.sessions.insert(p2);
+        }
+        on_event(&Event::PeerLeft(p1));
+        on_event(&Event::ChanClosed {
+            peer: p2,
+            socket: MSG_SOCKET.to_string(),
+            reason: CloseReason::ByPeer,
+        });
+        let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        assert!(!s.sessions.contains(&p1));
+        assert!(!s.sessions.contains(&p2));
     }
 }

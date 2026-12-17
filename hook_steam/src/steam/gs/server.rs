@@ -205,7 +205,9 @@ vmethod! {
         if id == 0 {
             let _ = call_real!(this, "GetSteamID", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), &mut id);
         }
-        unsafe { *ret = id };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
@@ -347,7 +349,9 @@ vmethod! {
         with_server(|s| {
             s.players.insert(id, (String::new(), 0));
         });
-        unsafe { *ret = id };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }

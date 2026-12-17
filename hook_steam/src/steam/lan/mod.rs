@@ -252,7 +252,13 @@ fn resolve(name: &str) -> Option<usize> {
             controller_connected as *const () as usize
         }
         "SteamAPI_ISteamFriends_GetFriendCount" => get_friend_count as *const () as usize,
-        "SteamAPI_ISteamFriends_GetFriendByIndex" => get_friend_by_index as *const () as usize,
+        "SteamAPI_ISteamFriends_GetFriendByIndex" => {
+            if crate::steam::obj::flat_returns_class() {
+                get_friend_by_index_old as *const () as usize
+            } else {
+                get_friend_by_index as *const () as usize
+            }
+        }
         "SteamAPI_ISteamFriends_GetFriendPersonaName" => {
             get_friend_persona_name as *const () as usize
         }
@@ -324,14 +330,20 @@ fn resolve(name: &str) -> Option<usize> {
     Some(f)
 }
 
+/// Caps interned Steam LAN C-strings so dynamic remote presence values cannot grow unboundedly.
+const MAX_INTERNED_STRINGS: usize = 20_000;
+
 pub fn c_str(s: &str) -> *const c_char {
     let mut m = crate::steam::lock_sdk(&STATE.strings, "steam.lan.strings");
     // Most are asked for again and again: no new key then.
     if let Some(c) = m.get(s) {
         return c.as_ptr();
     }
+    if m.len() >= MAX_INTERNED_STRINGS {
+        return c"".as_ptr();
+    }
     m.entry(s.to_string())
-        .or_insert_with(|| CString::new(s.replace('\0', "")).unwrap())
+        .or_insert_with(|| CString::new(s.replace('\0', "")).unwrap_or_default())
         .as_ptr()
 }
 

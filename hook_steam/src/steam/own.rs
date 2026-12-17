@@ -98,12 +98,12 @@ pub fn set(own: u64, steam: u64) {
 }
 
 fn pair() -> Option<(u64, u64)> {
-    let mut own = STATE.own.load(Ordering::Relaxed);
+    let mut own = STATE.own.load(Ordering::Acquire);
     if own == 0 {
         crate::steam::lan::sync_own_id();
-        own = STATE.own.load(Ordering::Relaxed);
+        own = STATE.own.load(Ordering::Acquire);
     }
-    (own != 0).then(|| (own, STATE.steam.load(Ordering::Relaxed)))
+    (own != 0).then(|| (own, STATE.steam.load(Ordering::Acquire)))
 }
 
 /// A SteamID the game passes, as steam_api knows it.
@@ -246,6 +246,10 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
         }
         v.push(slot);
     }
+    // Need the 2 header entries plus all 3 CCallbackBase slots before rewriting slots 0 and 1.
+    if v.len() < 5 {
+        return None;
+    }
     // MSVC puts the two Run overloads in reverse declaration order: the call result's
     // first, then the callback's (steam.rs `deliver_registered`).
     v[2] = run_result as *const () as usize;
@@ -360,7 +364,13 @@ pub fn resolve(name: &str) -> Option<usize> {
         "SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry" => {
             get_downloaded_entry as *const () as usize
         }
-        "SteamAPI_ISteamApps_GetAppOwner" => get_app_owner as *const () as usize,
+        "SteamAPI_ISteamApps_GetAppOwner" => {
+            if crate::steam::obj::flat_returns_class() {
+                get_app_owner_old as *const () as usize
+            } else {
+                get_app_owner as *const () as usize
+            }
+        }
         "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest" => {
             create_query_user_ugc as *const () as usize
         }
@@ -475,8 +485,21 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn get_app_owner_old(out: *mut u64, this: usize) -> *mut u64 {
+        let id = unsafe { get_app_owner(this) };
+        if !out.is_null() {
+            unsafe { *out = id };
+        }
+        out
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn get_app_owner(this: usize) -> u64 {
-        let raw = flat!("SteamAPI_ISteamApps_GetAppOwner", fn(usize) -> u64, 0, this);
+        let raw = match real("SteamAPI_ISteamApps_GetAppOwner") {
+            Some(f) => crate::steam::obj::call_flat_id!(f, unwrap(this)),
+            None => 0,
+        };
         let id = to_game(raw);
         crate::log_throttled!(3, |_| log!("steamown: GetAppOwner is {raw} from steam_api, {id} to the game"));
         id
@@ -860,5 +883,14 @@ mod tests {
             crate::steam::obj::slot("STEAMAPPS_INTERFACE_VERSION009", "GetLaunchCommandLine")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn get_app_owner_old_writes_out_and_handles_null() {
+        let mut out = 99u64;
+        let p: *mut u64 = &mut out;
+        assert_eq!(unsafe { get_app_owner_old(p, 0) }, p);
+        assert_eq!(out, 0);
+        assert!(unsafe { get_app_owner_old(std::ptr::null_mut(), 0) }.is_null());
     }
 }
