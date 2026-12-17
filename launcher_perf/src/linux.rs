@@ -936,23 +936,40 @@ impl NvmlHandle {
             let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
             (!p.is_null()).then_some(p)
         };
-        let init_p = sym(c"nvmlInit_v2").or_else(|| sym(c"nvmlInit"))?;
+        let init_p = match sym(c"nvmlInit_v2").or_else(|| sym(c"nvmlInit")) {
+            Some(p) => p,
+            None => {
+                unsafe { libc::dlclose(lib) };
+                return None;
+            }
+        };
         let init: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(init_p) };
         if unsafe { init() } != 0 {
             unsafe { libc::dlclose(lib) };
             return None;
         }
-        let get_dev_p =
-            sym(c"nvmlDeviceGetHandleByIndex_v2").or_else(|| sym(c"nvmlDeviceGetHandleByIndex"))?;
-        let get_dev: unsafe extern "C" fn(u32, *mut *mut libc::c_void) -> i32 =
-            unsafe { std::mem::transmute(get_dev_p) };
-        let mut dev = std::ptr::null_mut();
-        if unsafe { get_dev(0, &mut dev) } != 0 || dev.is_null() {
-            if let Some(sh) = sym(c"nvmlShutdown") {
+        let shutdown_p = sym(c"nvmlShutdown");
+        let close_nvml = |lib: *mut libc::c_void, sh: Option<*mut libc::c_void>| {
+            if let Some(sh) = sh {
                 let f: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(sh) };
                 unsafe { f() };
             }
             unsafe { libc::dlclose(lib) };
+        };
+        let get_dev_p = match sym(c"nvmlDeviceGetHandleByIndex_v2")
+            .or_else(|| sym(c"nvmlDeviceGetHandleByIndex"))
+        {
+            Some(p) => p,
+            None => {
+                close_nvml(lib, shutdown_p);
+                return None;
+            }
+        };
+        let get_dev: unsafe extern "C" fn(u32, *mut *mut libc::c_void) -> i32 =
+            unsafe { std::mem::transmute(get_dev_p) };
+        let mut dev = std::ptr::null_mut();
+        if unsafe { get_dev(0, &mut dev) } != 0 || dev.is_null() {
+            close_nvml(lib, shutdown_p);
             return None;
         }
         Some(Self {
@@ -967,7 +984,7 @@ impl NvmlHandle {
             get_gfx_procs: sym(c"nvmlDeviceGetGraphicsRunningProcesses_v3")
                 .or_else(|| sym(c"nvmlDeviceGetGraphicsRunningProcesses_v2"))
                 .map(|p| unsafe { std::mem::transmute(p) }),
-            shutdown: sym(c"nvmlShutdown").map(|p| unsafe { std::mem::transmute(p) }),
+            shutdown: shutdown_p.map(|p| unsafe { std::mem::transmute(p) }),
         })
     }
 
@@ -1021,22 +1038,47 @@ impl NvmlHandle {
     }
 
     fn query_process_vram(&self) -> HashMap<u32, u64> {
-        let mut map = HashMap::new();
         let Some(f) = self.get_gfx_procs else {
-            return map;
+            return HashMap::new();
         };
-        let mut count = 64u32;
-        let mut infos = [NvmlProcessInfo::default(); 64];
-        let rc = unsafe { f(self.dev, &mut count, infos.as_mut_ptr()) };
-        if rc == 0 {
-            for info in &infos[..(count as usize).min(infos.len())] {
+        collect_nvml_process_vram(|count, ptr| unsafe { f(self.dev, count, ptr) })
+    }
+}
+
+#[cfg(unix)]
+const NVML_ERROR_INSUFFICIENT_SIZE: i32 = 7;
+#[cfg(unix)]
+const NVML_MAX_PROCESSES: usize = 512;
+
+#[cfg(unix)]
+fn collect_nvml_process_vram(
+    mut query: impl FnMut(&mut u32, *mut NvmlProcessInfo) -> i32,
+) -> HashMap<u32, u64> {
+    let mut map = HashMap::new();
+    let mut count = 64u32;
+    let mut stack_buf = [NvmlProcessInfo::default(); 64];
+    let rc = query(&mut count, stack_buf.as_mut_ptr());
+    if rc == 0 {
+        for info in &stack_buf[..(count as usize).min(stack_buf.len())] {
+            if info.pid != 0 && info.used_gpu_memory != u64::MAX {
+                map.insert(info.pid, info.used_gpu_memory);
+            }
+        }
+        return map;
+    }
+    if rc == NVML_ERROR_INSUFFICIENT_SIZE && count as usize > stack_buf.len() {
+        let cap = (count as usize).saturating_add(8).min(NVML_MAX_PROCESSES);
+        let mut heap_buf = vec![NvmlProcessInfo::default(); cap];
+        let mut retry_count = cap as u32;
+        if query(&mut retry_count, heap_buf.as_mut_ptr()) == 0 {
+            for info in &heap_buf[..(retry_count as usize).min(heap_buf.len())] {
                 if info.pid != 0 && info.used_gpu_memory != u64::MAX {
                     map.insert(info.pid, info.used_gpu_memory);
                 }
             }
         }
-        map
     }
+    map
 }
 
 #[cfg(unix)]
@@ -1154,5 +1196,38 @@ mod tests {
         assert_eq!(s4.gpu_power_w, Some(18.0));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_nvml_process_vram_retries_on_insufficient_size() {
+        let mut calls = 0usize;
+        let map = collect_nvml_process_vram(|count, ptr| {
+            calls += 1;
+            if calls == 1 {
+                assert_eq!(*count, 64);
+                *count = 80;
+                return NVML_ERROR_INSUFFICIENT_SIZE;
+            }
+            assert!(*count >= 80);
+            unsafe {
+                let slice = std::slice::from_raw_parts_mut(ptr, 80);
+                for (i, slot) in slice.iter_mut().enumerate() {
+                    slot.pid = (i as u32) + 1;
+                    slot.used_gpu_memory = ((i as u64) + 1) * 1024;
+                }
+                // Sentinel entries must be ignored.
+                slice[0].pid = 0;
+                slice[1].used_gpu_memory = u64::MAX;
+            }
+            *count = 80;
+            0
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(map.len(), 78);
+        assert!(!map.contains_key(&0));
+        assert!(!map.contains_key(&2));
+        assert_eq!(map.get(&3), Some(&3072));
+        assert_eq!(map.get(&80), Some(&(80 * 1024)));
     }
 }

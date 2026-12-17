@@ -552,6 +552,9 @@ impl PerfMonitor {
         };
 
         let mut copies = Vec::with_capacity(instances.len());
+        self.prev.retain(|&idx, _| idx < instances.len());
+        self.fps_history.retain(|&idx, _| idx < instances.len());
+        self.ft_history.retain(|&idx, _| idx < instances.len());
         for (i, inst) in instances.iter().enumerate() {
             let name = inst.name.clone();
             #[cfg(unix)]
@@ -1295,17 +1298,18 @@ pub fn diagnose_issues(
 /// recommends `auto_low_power_render_scale_for` directly; otherwise steps down through
 /// `[85, 75, 67, 50, 40, 33]`.
 fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8) -> Option<u8> {
-    let cur =
-        if current_scale == 0 || current_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
-            copies
-                .iter()
-                .filter(|c| !c.gone)
-                .map(|c| c.render_scale)
-                .max()
-                .unwrap_or(100)
-        } else {
-            current_scale
-        };
+    let cur = if current_scale == 0
+        || current_scale == peerparty_protocol::session::RENDER_SCALE_AUTO
+    {
+        copies
+            .iter()
+            .filter(|c| !c.gone && c.render_scale >= peerparty_protocol::session::MIN_RENDER_SCALE)
+            .map(|c| c.render_scale)
+            .max()
+            .unwrap_or(100)
+    } else {
+        current_scale
+    };
     if cur <= peerparty_protocol::session::MIN_RENDER_SCALE {
         return None;
     }
@@ -2506,5 +2510,48 @@ mod tests {
             drop_start.elapsed() < Duration::from_secs(2),
             "BackgroundPerfMonitor::drop should join promptly"
         );
+    }
+
+    #[test]
+    fn suggested_lower_scale_handles_unset_zero_and_monitor_prunes_shrunk_instances() {
+        let mut c0 = mk_copy(0, 30.0, 20.0, CaptureKind::GpuShared);
+        c0.render_scale = 0;
+        assert_eq!(suggested_lower_scale(&[c0], 0, 85), Some(85));
+
+        let mut mon = PerfMonitor::default();
+        let pid = std::process::id();
+        let mk_inst = |name: &str| PerfInstanceInput {
+            name: name.into(),
+            pid,
+            launch_pid: pid,
+            generation: 1,
+            seq: 10,
+            has_surface: true,
+            api: "Vulkan".into(),
+            viewport: (1280, 720),
+            gpu_live: true,
+            render_scale: 100,
+            ..Default::default()
+        };
+        let _ = mon.sample_unthrottled(
+            &[mk_inst("P1"), mk_inst("P2")],
+            60,
+            &[60],
+            DiagContext::default(),
+            SampleMode::SystemOnly,
+        );
+        assert!(mon.prev.contains_key(&0) && mon.prev.contains_key(&1));
+
+        let _ = mon.sample_unthrottled(
+            &[mk_inst("P1")],
+            60,
+            &[60],
+            DiagContext::default(),
+            SampleMode::SystemOnly,
+        );
+        assert!(mon.prev.contains_key(&0));
+        assert!(!mon.prev.contains_key(&1));
+        assert!(!mon.fps_history.contains_key(&1));
+        assert!(!mon.ft_history.contains_key(&1));
     }
 }
