@@ -233,22 +233,55 @@ pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Joins unique, non-empty paths outside `home` with `:` for `STEAM_COMPAT_MOUNTS` so
-/// Steam Linux Runtime's `pressure-vessel` bind-mounts external libraries (e.g. SD cards).
-fn compat_mounts_for_paths(home: &Path, paths: &[&Path]) -> Option<String> {
+/// Steam Linux Runtime's `pressure-vessel` bind-mounts external libraries (e.g. SD cards)
+/// and symlink targets outside `$HOME`.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn compat_mounts_for_paths(home: &Path, paths: &[&Path]) -> Option<String> {
+    let canon = |p: &Path| {
+        #[cfg(unix)]
+        {
+            fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+        }
+        #[cfg(not(unix))]
+        {
+            p.to_path_buf()
+        }
+    };
+    let home_canon = if home.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        canon(home)
+    };
     let mut mounts: Vec<String> = Vec::new();
     for p in paths {
         if p.as_os_str().is_empty() {
             continue;
         }
-        if !home.as_os_str().is_empty() && p.starts_with(home) {
+        let p_canon = canon(p);
+        if !home_canon.as_os_str().is_empty() && p_canon.starts_with(&home_canon) {
             continue;
         }
-        let s = p.to_string_lossy().into_owned();
+        let s = p_canon.to_string_lossy().into_owned();
         if !mounts.contains(&s) {
             mounts.push(s);
         }
     }
     (!mounts.is_empty()).then(|| mounts.join(":"))
+}
+
+/// Merges colon-separated `STEAM_COMPAT_MOUNTS` entries, preserving existing order and
+/// deduplicating paths so host-exported or user-configured mounts are never overwritten.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn merge_compat_mounts(existing: Option<&str>, extra: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for src in existing.into_iter().chain(std::iter::once(extra)) {
+        for part in src.split(':') {
+            if !part.is_empty() && !out.contains(&part) {
+                out.push(part);
+            }
+        }
+    }
+    out.join(":")
 }
 
 fn join_library_paths(libraries: &[PathBuf]) -> Option<String> {
@@ -366,7 +399,7 @@ pub fn resolve_for_exe(
     }
 
     // 2. Heroic GamesConfig JSON fallback (matches `winePrefix` + `wineVersion.bin`).
-    if let Some(r) = resolve_heroic(exe, home, steam_roots, &libraries) {
+    if let Some(r) = resolve_heroic(exe, home, data_dir, steam_roots, &libraries) {
         return Some(r);
     }
 
@@ -605,6 +638,7 @@ pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
 fn resolve_heroic(
     exe: &Path,
     home: &Path,
+    data_dir: &Path,
     steam_roots: &[PathBuf],
     libraries: &[PathBuf],
 ) -> Option<ResolvedRunner> {
@@ -631,7 +665,11 @@ fn resolve_heroic(
             };
             // Heroic stores `{ "<appname>": { "winePrefix": "...", "wineVersion": { "bin": "...", "type": "proton"|"wine" } } }`.
             for (_, val) in json.as_obj() {
-                let prefix = val.get("winePrefix").as_str().map(PathBuf::from);
+                let prefix = val
+                    .get("winePrefix")
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
                 let bin = val
                     .get("wineVersion")
                     .get("bin")
@@ -658,12 +696,16 @@ fn resolve_heroic(
                 }
                 let mut env = Vec::new();
                 let mut env_remove = Vec::new();
-                if is_proton {
+                let compat_data = if is_proton {
                     let client_install = steam_roots
                         .first()
                         .cloned()
                         .unwrap_or_else(|| home.join(".local/share/Steam"));
                     let install_path = exe.parent().unwrap_or(exe);
+                    let compat = prefix
+                        .clone()
+                        .unwrap_or_else(|| data_dir.join("prefixes").join(prefix_slug(exe)));
+                    let _ = fs::create_dir_all(&compat);
                     env.push((
                         "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
                         client_install.to_string_lossy().into_owned(),
@@ -676,32 +718,34 @@ fn resolve_heroic(
                     if let Some(lib_paths) = join_library_paths(libraries) {
                         env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
                     }
-                    let mut mount_paths: Vec<&Path> = vec![install_path];
-                    if let Some(p) = &prefix {
-                        mount_paths.push(p.as_path());
-                        env.push((
-                            "STEAM_COMPAT_DATA_PATH".into(),
-                            p.to_string_lossy().into_owned(),
-                        ));
-                        env.push((
-                            "WINEPREFIX".into(),
-                            p.join("pfx").to_string_lossy().into_owned(),
-                        ));
-                    }
-                    if let Some(mounts) = compat_mounts_for_paths(home, &mount_paths) {
+                    env.push((
+                        "STEAM_COMPAT_DATA_PATH".into(),
+                        compat.to_string_lossy().into_owned(),
+                    ));
+                    env.push((
+                        "WINEPREFIX".into(),
+                        compat.join("pfx").to_string_lossy().into_owned(),
+                    ));
+                    if let Some(mounts) =
+                        compat_mounts_for_paths(home, &[install_path, compat.as_path()])
+                    {
                         env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
                     }
                     env.push(("SteamAppId".into(), "0".into()));
                     env_remove.push("SteamGameId".into());
                     env.push(("SteamOverlayGameId".into(), String::new()));
-                } else if let Some(p) = &prefix {
-                    env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
-                }
+                    Some(compat)
+                } else {
+                    if let Some(p) = &prefix {
+                        env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
+                    }
+                    prefix
+                };
                 return Some(ResolvedRunner {
                     prefix_args,
                     env,
                     env_remove,
-                    compat_data: prefix,
+                    compat_data,
                     label: format!("Heroic ({kind})"),
                 });
             }
@@ -1072,7 +1116,56 @@ mod tests {
         }));
         assert!(resolved.env_remove.iter().any(|k| k == "SteamGameId"));
 
+        // Heroic Proton with Steam roots present wraps in Steam Linux Runtime, sets
+        // STEAM_COMPAT_LIBRARY_PATHS, and falls back to a PeerParty prefix when winePrefix is omitted.
+        let steam = PathBuf::from(slash(&root.join("Steam")));
+        let slr = steam
+            .join("steamapps")
+            .join("common")
+            .join("SteamLinuxRuntime_sniper")
+            .join("_v2-entry-point");
+        mkfile(&slr, "#!/bin/sh\n");
+        let game_no_pfx = PathBuf::from(slash(
+            &root.join("ExternalGames").join("NoPfx").join("NoPfx.exe"),
+        ));
+        mkfile(&game_no_pfx, "MZ");
+        mkfile(
+            &home
+                .join(".config/heroic/GamesConfig")
+                .join("nopfx-app.json"),
+            &format!(
+                r#"{{"nopfx-app": {{"wineVersion": {{"bin": "{}", "type": "proton"}}, "targetExe": "{}"}}}}"#,
+                slash(&proton_bin),
+                slash(&game_no_pfx),
+            ),
+        );
+        let resolved_slr =
+            resolve_for_exe(&game_no_pfx, &home, &data_dir, std::slice::from_ref(&steam))
+                .expect("heroic proton with slr");
+        assert_eq!(PathBuf::from(&resolved_slr.prefix_args[0]), slr);
+        assert!(
+            resolved_slr
+                .env
+                .iter()
+                .any(|(k, v)| { k == "STEAM_COMPAT_LIBRARY_PATHS" && v.contains(&slash(&steam)) })
+        );
+        assert!(resolved_slr.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_DATA_PATH" && Path::new(v).starts_with(data_dir.join("prefixes"))
+        }));
+
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge_compat_mounts_preserves_existing_and_deduplicates() {
+        assert_eq!(
+            merge_compat_mounts(Some("/mnt/a:/mnt/b:"), "/mnt/b:/mnt/c"),
+            "/mnt/a:/mnt/b:/mnt/c"
+        );
+        assert_eq!(
+            merge_compat_mounts(None, "/run/media/card"),
+            "/run/media/card"
+        );
     }
 
     #[test]

@@ -272,9 +272,22 @@ mod run {
                     ) {
                         eprintln!("peerparty: auto-resolved runner: {}", runner.label);
                         for (k, v) in runner.env {
-                            // Override inherited Steam Gaming Mode shortcut vars while
-                            // still respecting explicit `--set` overrides on `ChildEnv`.
-                            env.set_if_not_explicit(&k, v);
+                            if k == "STEAM_COMPAT_MOUNTS" {
+                                let existing = env
+                                    .get("STEAM_COMPAT_MOUNTS")
+                                    .map(|s| s.to_string_lossy().into_owned());
+                                let merged = crate::backend::linux::proton::merge_compat_mounts(
+                                    existing.as_deref(),
+                                    &v,
+                                );
+                                if !merged.is_empty() {
+                                    env.set("STEAM_COMPAT_MOUNTS", merged);
+                                }
+                            } else {
+                                // Override inherited Steam Gaming Mode shortcut vars while
+                                // still respecting explicit `--set` overrides on `ChildEnv`.
+                                env.set_if_not_explicit(&k, v);
+                            }
                         }
                         for k in runner.env_remove {
                             env.remove_if_not_explicit(&k);
@@ -566,6 +579,10 @@ mod run {
         }
 
         fn configure_slot_proton(&self, slot: u32, env: &mut ChildEnv) {
+            let home = env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let mut extra_mounts: Vec<PathBuf> = Vec::new();
             let has_compat = env
                 .get("STEAM_COMPAT_DATA_PATH")
                 .is_some_and(|v| !v.is_empty());
@@ -579,6 +596,7 @@ mod run {
                 )
             {
                 let _ = std::fs::create_dir_all(&slot_compat);
+                extra_mounts.push(slot_compat.clone());
                 env.set(
                     "STEAM_COMPAT_DATA_PATH",
                     slot_compat.to_string_lossy().into_owned(),
@@ -604,9 +622,6 @@ mod run {
                         .get("PROTON_LOG_DIR")
                         .filter(|v| !v.is_empty())
                         .map(PathBuf::from);
-                    let home = env::var_os("HOME")
-                        .filter(|v| !v.is_empty())
-                        .map(PathBuf::from);
                     let slot_log_dir = crate::backend::linux::proton::proton_log_dir_for_slot(
                         base.as_deref(),
                         home.as_deref(),
@@ -614,10 +629,12 @@ mod run {
                         slot,
                     );
                     if std::fs::create_dir_all(&slot_log_dir).is_ok() {
+                        extra_mounts.push(slot_log_dir.clone());
                         env.set("PROTON_LOG_DIR", slot_log_dir);
                     }
                 }
                 if !self.split.no_cpu_balance
+                    && !env.is_set("WINE_CPU_TOPOLOGY")
                     && let Some((cpus, _)) =
                         crate::host::perf::slot_cpu_partition(slot as usize, self.count as usize)
                     && let Some(topo) = crate::host::perf::format_proton_cpu_topology(&cpus)
@@ -637,7 +654,26 @@ mod run {
                                 slot,
                             );
                         }
+                        extra_mounts.push(dir.clone());
                         env.set_default(var, dir.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            if !extra_mounts.is_empty() {
+                let refs: Vec<&Path> = extra_mounts.iter().map(PathBuf::as_path).collect();
+                if let Some(mounts) = crate::backend::linux::proton::compat_mounts_for_paths(
+                    home.as_deref().unwrap_or_else(|| Path::new("")),
+                    &refs,
+                ) {
+                    let existing = env
+                        .get("STEAM_COMPAT_MOUNTS")
+                        .map(|s| s.to_string_lossy().into_owned());
+                    let merged = crate::backend::linux::proton::merge_compat_mounts(
+                        existing.as_deref(),
+                        &mounts,
+                    );
+                    if !merged.is_empty() {
+                        env.set("STEAM_COMPAT_MOUNTS", merged);
                     }
                 }
             }
