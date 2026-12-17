@@ -615,7 +615,8 @@ fn steam_linux_runtime_ranking_across_libraries_and_overlay_id_clearing() {
         Some(std::ffi::OsString::from("12345"))
     );
 
-    // Non-Steam executable zeroes SteamAppId/SteamGameId and clears SteamOverlayGameId.
+    // Non-Steam executable zeroes SteamAppId, unsets SteamGameId (so Proton's steam_helper
+    // does not connect to host Steam IPC), and clears SteamOverlayGameId.
     let standalone_exe = root.join("Standalone").join("App.exe");
     mkfile(&standalone_exe, "MZ");
     let resolved_standalone = resolve_for_exe(
@@ -632,10 +633,16 @@ fn steam_linux_runtime_ranking_across_libraries_and_overlay_id_clearing() {
             .any(|(k, v)| k == "SteamAppId" && v == "0")
     );
     assert!(
-        resolved_standalone
+        !resolved_standalone
             .env
             .iter()
-            .any(|(k, v)| k == "SteamGameId" && v == "0")
+            .any(|(k, _)| k == "SteamGameId")
+    );
+    assert!(
+        resolved_standalone
+            .env_remove
+            .iter()
+            .any(|k| k == "SteamGameId")
     );
     assert!(
         resolved_standalone

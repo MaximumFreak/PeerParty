@@ -276,6 +276,9 @@ mod run {
                             // still respecting explicit `--set` overrides on `ChildEnv`.
                             env.set_if_not_explicit(&k, v);
                         }
+                        for k in runner.env_remove {
+                            env.remove_if_not_explicit(&k);
+                        }
                         let mut out = runner.prefix_args;
                         out.push(pp.as_os_str().to_os_string());
                         out.push("--hosted".into());
@@ -583,7 +586,44 @@ mod run {
                 env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
             }
             if self.count >= 2 {
+                // Keep Steam's Vulkan overlay layer and host steamclient overlay callbacks
+                // from freezing Wine input across split-screen slots, and disable Proton's
+                // Xalia gamepad-to-UI shim so launchers don't react across slots.
+                env.set_default("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
+                env.set_if_not_explicit("SteamOverlayGameId", "");
+                env.set_default("PROTON_USE_XALIA", "0");
+
                 let data_dir = crate::platform::data_dir();
+                // Isolate PROTON_LOG output per slot so later slots don't unlink earlier
+                // slots' `steam-$SteamGameId.log` files.
+                if env
+                    .get("PROTON_LOG")
+                    .is_some_and(|v| !v.is_empty() && v != "0")
+                {
+                    let base = env
+                        .get("PROTON_LOG_DIR")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from);
+                    let home = env::var_os("HOME")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from);
+                    let slot_log_dir = crate::backend::linux::proton::proton_log_dir_for_slot(
+                        base.as_deref(),
+                        home.as_deref(),
+                        &data_dir,
+                        slot,
+                    );
+                    if std::fs::create_dir_all(&slot_log_dir).is_ok() {
+                        env.set("PROTON_LOG_DIR", slot_log_dir);
+                    }
+                }
+                if !self.split.no_cpu_balance
+                    && let Some((cpus, _)) =
+                        crate::host::perf::slot_cpu_partition(slot as usize, self.count as usize)
+                    && let Some(topo) = crate::host::perf::format_proton_cpu_topology(&cpus)
+                {
+                    env.set_default("PROTON_CPU_TOPOLOGY", topo);
+                }
                 for (var, dir) in crate::backend::linux::proton::shared_shader_cache_env(
                     &self.game_exe,
                     &data_dir,

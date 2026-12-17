@@ -739,10 +739,10 @@ fn cpu_set_from_list(cpus: &[usize]) -> libc::cpu_set_t {
     set
 }
 
-/// Applies topology-aware physical-core CPU affinity to `pid` for copy `slot` of `count`
-/// at launch time. Returns `(assigned_cpus, physical_core_count)` when applied.
+/// Computes the topology-aware physical-core CPU partition for copy `slot` of `count`.
+/// Returns `(assigned_cpus, physical_core_count)` when partitioning applies (`total_cpus >= 4`).
 #[cfg(unix)]
-pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Vec<usize>, usize)> {
+pub fn slot_cpu_partition(slot: usize, count: usize) -> Option<(Vec<usize>, usize)> {
     let total_cpus = std::thread::available_parallelism().map_or(0, |n| n.get());
     if total_cpus < 4 || count < 2 || slot >= count {
         return None;
@@ -753,6 +753,33 @@ pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Ve
     if cpus.is_empty() {
         return None;
     }
+    let phys_cores = groups
+        .iter()
+        .filter(|g| g.iter().any(|c| cpus.contains(c)))
+        .count();
+    Some((cpus, phys_cores))
+}
+
+/// Formats a logical CPU list as Proton's `PROTON_CPU_TOPOLOGY` / `WINE_CPU_TOPOLOGY`
+/// value (`"<count>:<c0>,<c1>,..."`).
+#[cfg(unix)]
+pub fn format_proton_cpu_topology(cpus: &[usize]) -> Option<String> {
+    if cpus.is_empty() {
+        return None;
+    }
+    let list = cpus
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(format!("{}:{list}", cpus.len()))
+}
+
+/// Applies topology-aware physical-core CPU affinity to `pid` for copy `slot` of `count`
+/// at launch time. Returns `(assigned_cpus, physical_core_count)` when applied.
+#[cfg(unix)]
+pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Vec<usize>, usize)> {
+    let (cpus, phys_cores) = slot_cpu_partition(slot, count)?;
     let set = cpu_set_from_list(&cpus);
     let rc = unsafe {
         libc::sched_setaffinity(
@@ -764,10 +791,6 @@ pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Ve
     if rc != 0 {
         return None;
     }
-    let phys_cores = groups
-        .iter()
-        .filter(|g| g.iter().any(|c| cpus.contains(c)))
-        .count();
     Some((cpus, phys_cores))
 }
 
