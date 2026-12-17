@@ -7,8 +7,15 @@ use crate::sys::detour::DetourSlot;
 use peerparty_vk_proto::vk_dispatch::{
     FAST_DEVICE_SLOTS, FAST_QUEUE_SLOTS, FastDispatchTable, FastHandleMap,
 };
-use peerparty_vk_proto::vk_ffi::{VkGetLatencyMarkerInfoNV, VkReleaseSwapchainImagesInfoEXT};
-use peerparty_vk_proto::vk_swapchain::{PresentPNextSlice, extract_present_fence};
+use peerparty_vk_proto::vk_ffi::{
+    VkCalibratedTimestampInfoKHR, VkGetLatencyMarkerInfoNV, VkHdrMetadataEXT, VkLatencySleepInfoNV,
+    VkPastPresentationTimingInfoEXT, VkPastPresentationTimingPropertiesEXT,
+    VkReleaseSwapchainImagesInfoEXT, VkSemaphoreSignalInfo, VkSwapchainTimeDomainPropertiesEXT,
+    VkSwapchainTimingPropertiesEXT,
+};
+use peerparty_vk_proto::vk_swapchain::{
+    PresentPNextSlice, calibrated_timestamp_swapchain, extract_present_fence,
+};
 
 use super::*;
 
@@ -35,12 +42,33 @@ pub(super) type WaitForPresent2 =
     unsafe extern "system" fn(usize, u64, *const std::ffi::c_void) -> i32;
 pub(super) type SetSwapchainPresentTimingQueueSize =
     unsafe extern "system" fn(usize, u64, u32) -> i32;
+pub(super) type GetSwapchainTimingProperties =
+    unsafe extern "system" fn(usize, u64, *mut VkSwapchainTimingPropertiesEXT, *mut u64) -> i32;
+pub(super) type GetSwapchainTimeDomainProperties =
+    unsafe extern "system" fn(usize, u64, *mut VkSwapchainTimeDomainPropertiesEXT, *mut u64) -> i32;
+pub(super) type GetPastPresentationTiming = unsafe extern "system" fn(
+    usize,
+    *const VkPastPresentationTimingInfoEXT,
+    *mut VkPastPresentationTimingPropertiesEXT,
+) -> i32;
+pub(super) type GetCalibratedTimestamps = unsafe extern "system" fn(
+    usize,
+    u32,
+    *const VkCalibratedTimestampInfoKHR,
+    *mut u64,
+    *mut u64,
+) -> i32;
+pub(super) type SetHdrMetadata =
+    unsafe extern "system" fn(usize, u32, *const u64, *const VkHdrMetadataEXT);
 pub(super) type SetLatencySleepMode =
     unsafe extern "system" fn(usize, u64, *const std::ffi::c_void) -> i32;
 pub(super) type SetLatencyMarker = unsafe extern "system" fn(usize, u64, *const std::ffi::c_void);
-pub(super) type LatencySleep = unsafe extern "system" fn(usize, u64, *mut std::ffi::c_void) -> i32;
+pub(super) type LatencySleep =
+    unsafe extern "system" fn(usize, u64, *mut VkLatencySleepInfoNV) -> i32;
 pub(super) type GetLatencyTimings =
     unsafe extern "system" fn(usize, u64, *mut VkGetLatencyMarkerInfoNV);
+pub(super) type SignalSemaphore =
+    unsafe extern "system" fn(usize, *const VkSemaphoreSignalInfo) -> i32;
 pub(super) type QueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
 pub(super) type QueueSubmit2 = unsafe extern "system" fn(usize, u32, usize, u64) -> i32;
 pub(super) type CreateSurface =
@@ -77,9 +105,15 @@ pub(super) enum DispatchFn {
     SetLatencyMarkerNv = 22,
     LatencySleepNv = 23,
     GetLatencyTimingsNv = 24,
+    GetSwapchainTimingPropertiesExt = 25,
+    GetSwapchainTimeDomainPropertiesExt = 26,
+    GetPastPresentationTimingExt = 27,
+    GetCalibratedTimestampsKhr = 28,
+    GetCalibratedTimestampsExt = 29,
+    SetHdrMetadataExt = 30,
 }
 
-const DISPATCH_FN_COUNT: usize = 25;
+const DISPATCH_FN_COUNT: usize = 31;
 
 pub(super) const MAX_SURFACES: usize = 32;
 
@@ -364,6 +398,30 @@ pub(super) fn ours(name: &str, real: Pfn, dev: Option<usize>) -> Option<Pfn> {
         "vkSetSwapchainPresentTimingQueueSizeEXT" => (
             DispatchFn::SetSwapchainPresentTimingQueueSizeExt,
             set_swapchain_present_timing_queue_size_ext as *const () as usize,
+        ),
+        "vkGetSwapchainTimingPropertiesEXT" => (
+            DispatchFn::GetSwapchainTimingPropertiesExt,
+            get_swapchain_timing_properties_ext as *const () as usize,
+        ),
+        "vkGetSwapchainTimeDomainPropertiesEXT" => (
+            DispatchFn::GetSwapchainTimeDomainPropertiesExt,
+            get_swapchain_time_domain_properties_ext as *const () as usize,
+        ),
+        "vkGetPastPresentationTimingEXT" => (
+            DispatchFn::GetPastPresentationTimingExt,
+            get_past_presentation_timing_ext as *const () as usize,
+        ),
+        "vkGetCalibratedTimestampsKHR" => (
+            DispatchFn::GetCalibratedTimestampsKhr,
+            get_calibrated_timestamps_khr as *const () as usize,
+        ),
+        "vkGetCalibratedTimestampsEXT" => (
+            DispatchFn::GetCalibratedTimestampsExt,
+            get_calibrated_timestamps_ext as *const () as usize,
+        ),
+        "vkSetHdrMetadataEXT" => (
+            DispatchFn::SetHdrMetadataExt,
+            set_hdr_metadata_ext as *const () as usize,
         ),
         "vkSetLatencySleepModeNV" => (
             DispatchFn::SetLatencySleepModeNv,
@@ -1433,12 +1491,251 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_swapchain_timing_properties_ext(
+        dev: usize,
+        swapchain: u64,
+        props: *mut VkSwapchainTimingPropertiesEXT,
+        counter: *mut u64,
+    ) -> i32 {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            if !props.is_null() {
+                unsafe {
+                    (*props).refresh_duration = 0;
+                    (*props).refresh_interval = 0;
+                }
+            }
+            if !counter.is_null() {
+                unsafe { *counter = 1 };
+            }
+            return VK_SUCCESS;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::GetSwapchainTimingPropertiesExt);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: GetSwapchainTimingProperties = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, props, counter) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_swapchain_time_domain_properties_ext(
+        dev: usize,
+        swapchain: u64,
+        props: *mut VkSwapchainTimeDomainPropertiesEXT,
+        counter: *mut u64,
+    ) -> i32 {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            if !props.is_null() {
+                unsafe { (*props).time_domain_count = 0 };
+            }
+            if !counter.is_null() {
+                unsafe { *counter = 1 };
+            }
+            return VK_SUCCESS;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::GetSwapchainTimeDomainPropertiesExt);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: GetSwapchainTimeDomainProperties = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, props, counter) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_past_presentation_timing_ext(
+        dev: usize,
+        info: *const VkPastPresentationTimingInfoEXT,
+        props: *mut VkPastPresentationTimingPropertiesEXT,
+    ) -> i32 {
+        if !info.is_null() {
+            let sc = unsafe { (*info).swapchain };
+            if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(sc)).unwrap_or(false) {
+                if !props.is_null() {
+                    unsafe {
+                        (*props).timing_properties_counter = 1;
+                        (*props).time_domains_counter = 1;
+                        (*props).presentation_timing_count = 0;
+                    }
+                }
+                return VK_SUCCESS;
+            }
+        }
+        let pfn = real_for(Some(dev), DispatchFn::GetPastPresentationTimingExt);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: GetPastPresentationTiming = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, info, props) }
+    }
+}
+
+unsafe fn get_calibrated_timestamps_common(
+    dev: usize,
+    timestamp_count: u32,
+    infos: *const VkCalibratedTimestampInfoKHR,
+    timestamps: *mut u64,
+    max_deviation: *mut u64,
+    which: DispatchFn,
+) -> i32 {
+    if !infos.is_null() && timestamp_count > 0 {
+        let mut has_virtual = false;
+        for i in 0..timestamp_count as usize {
+            let p_next = unsafe { (*infos.add(i)).p_next };
+            if let Some(sc) = unsafe { calibrated_timestamp_swapchain(p_next) }
+                && std::panic::catch_unwind(|| virtual_swapchain::is_virtual(sc)).unwrap_or(false)
+            {
+                has_virtual = true;
+                break;
+            }
+        }
+        if has_virtual {
+            if !timestamps.is_null() {
+                for i in 0..timestamp_count as usize {
+                    unsafe { *timestamps.add(i) = 0 };
+                }
+            }
+            if !max_deviation.is_null() {
+                unsafe { *max_deviation = 1 };
+            }
+            return VK_SUCCESS;
+        }
+    }
+    let pfn = real_for(Some(dev), which);
+    if pfn == 0 {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    let real: GetCalibratedTimestamps = unsafe { std::mem::transmute(pfn) };
+    unsafe { real(dev, timestamp_count, infos, timestamps, max_deviation) }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_calibrated_timestamps_khr(
+        dev: usize,
+        timestamp_count: u32,
+        infos: *const VkCalibratedTimestampInfoKHR,
+        timestamps: *mut u64,
+        max_deviation: *mut u64,
+    ) -> i32 {
+        unsafe {
+            get_calibrated_timestamps_common(
+                dev,
+                timestamp_count,
+                infos,
+                timestamps,
+                max_deviation,
+                DispatchFn::GetCalibratedTimestampsKhr,
+            )
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_calibrated_timestamps_ext(
+        dev: usize,
+        timestamp_count: u32,
+        infos: *const VkCalibratedTimestampInfoKHR,
+        timestamps: *mut u64,
+        max_deviation: *mut u64,
+    ) -> i32 {
+        unsafe {
+            get_calibrated_timestamps_common(
+                dev,
+                timestamp_count,
+                infos,
+                timestamps,
+                max_deviation,
+                DispatchFn::GetCalibratedTimestampsExt,
+            )
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn set_hdr_metadata_ext(
+        dev: usize,
+        swapchain_count: u32,
+        swapchains: *const u64,
+        metadata: *const VkHdrMetadataEXT,
+    ) {
+        if swapchain_count == 0 || swapchains.is_null() {
+            return;
+        }
+        let count = swapchain_count as usize;
+        let virtual_count = std::panic::catch_unwind(|| {
+            let w = crate::sys::lock(&STATE.world);
+            (0..count)
+                .filter(|&i| {
+                    let sc = unsafe { *swapchains.add(i) };
+                    sc != 0 && w.virtual_swaps.contains_key(&sc)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+        if virtual_count == count {
+            return;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::SetHdrMetadataExt);
+        if pfn == 0 {
+            return;
+        }
+        let real: SetHdrMetadata = unsafe { std::mem::transmute(pfn) };
+        if virtual_count == 0 {
+            unsafe { real(dev, swapchain_count, swapchains, metadata) };
+            return;
+        }
+        if metadata.is_null() {
+            return;
+        }
+        let mut real_scs = Vec::with_capacity(count - virtual_count);
+        let mut real_meta = Vec::with_capacity(count - virtual_count);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let w = crate::sys::lock(&STATE.world);
+            for i in 0..count {
+                let sc = unsafe { *swapchains.add(i) };
+                if sc == 0 || !w.virtual_swaps.contains_key(&sc) {
+                    real_scs.push(sc);
+                    real_meta.push(unsafe { *metadata.add(i) });
+                }
+            }
+        }));
+        if !real_scs.is_empty() {
+            unsafe { real(dev, real_scs.len() as u32, real_scs.as_ptr(), real_meta.as_ptr()) };
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn latency_sleep_nv(
         dev: usize,
         swapchain: u64,
-        info: *mut std::ffi::c_void,
+        info: *mut VkLatencySleepInfoNV,
     ) -> i32 {
         if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            if !info.is_null() {
+                let sleep_info = unsafe { *info };
+                if sleep_info.signal_semaphore != 0 {
+                    let signal_fn = std::panic::catch_unwind(|| {
+                        crate::sys::lock(&STATE.world)
+                            .devices
+                            .get(&dev)
+                            .and_then(|d| d.funcs.as_ref())
+                            .and_then(|fx| fx.signal_semaphore)
+                    })
+                    .ok()
+                    .flatten();
+                    if let Some(signal_sem) = signal_fn {
+                        let sig = VkSemaphoreSignalInfo {
+                            s_type: VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+                            p_next: std::ptr::null(),
+                            semaphore: sleep_info.signal_semaphore,
+                            value: sleep_info.value,
+                        };
+                        return unsafe { signal_sem(dev, &sig) };
+                    }
+                }
+            }
             return VK_SUCCESS;
         }
         let pfn = real_for(Some(dev), DispatchFn::LatencySleepNv);

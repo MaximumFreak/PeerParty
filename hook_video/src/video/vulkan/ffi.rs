@@ -23,7 +23,8 @@ pub(super) use peerparty_vk_proto::vk_ffi::{
     VK_FORMAT_B8G8R8A8_UNORM as BGRA_UNORM, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR as PRESENT_SRC,
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL as SHADER_READ,
     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL as TRANSFER_DST, VK_IMAGE_USAGE_STORAGE_BIT,
-    VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, VK_SUCCESS, VK_TIMEOUT,
+    VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+    VK_SUCCESS, VK_TIMEOUT,
 };
 #[cfg(test)]
 pub(super) use peerparty_vk_proto::vk_ffi::{
@@ -36,6 +37,7 @@ pub(super) struct Funcs {
     pub(super) gfx: RawGfxPipelineFns,
     pub(super) get_images: PfnGetSwapchainImages,
     pub(super) mem_props: PfnGetPhysicalDeviceMemoryProperties,
+    pub(super) signal_semaphore: Option<SignalSemaphore>,
 }
 
 impl Deref for Funcs {
@@ -60,11 +62,16 @@ pub(super) fn funcs_with(
     let get_images = unsafe { load_raw_proc(&get, c"vkGetSwapchainImagesKHR")? };
     let mem_props: PfnGetPhysicalDeviceMemoryProperties =
         unsafe { std::mem::transmute(com::proc(m, c"vkGetPhysicalDeviceMemoryProperties")?) };
+    let signal_semaphore: Option<SignalSemaphore> = unsafe {
+        load_raw_proc(&get, c"vkSignalSemaphore")
+            .or_else(|| load_raw_proc(&get, c"vkSignalSemaphoreKHR"))
+    };
     Some(Funcs {
         core,
         gfx,
         get_images,
         mem_props,
+        signal_semaphore,
     })
 }
 

@@ -13,8 +13,8 @@ use peerparty_vk_proto::swapchain_lifecycle::{
 };
 use peerparty_vk_proto::vk_dispatch::FastQueueSlot;
 use peerparty_vk_proto::vk_swapchain::{
-    PresentPNextSlice, PresentWaitStages, empty_signal_submit_info, extract_present_fence,
-    next_virtual_swapchain_handle, sanitize_old_swapchain_handle,
+    PresentPNextSlice, PresentWaitStages, calibrated_timestamp_swapchain, empty_signal_submit_info,
+    extract_present_fence, next_virtual_swapchain_handle, sanitize_old_swapchain_handle,
 };
 
 use crate::capture::{
@@ -1224,6 +1224,276 @@ ffi_fn! {
 
 ffi_fn! {
     on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn get_swapchain_timing_properties_ext(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        p_timing_properties: *mut vk::VkSwapchainTimingPropertiesEXT,
+        p_timing_properties_counter: *mut u64,
+    ) -> vk::VkResult {
+        unsafe {
+            if device.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                if !p_timing_properties.is_null() {
+                    (*p_timing_properties).refresh_duration = 0;
+                    (*p_timing_properties).refresh_interval = 0;
+                }
+                if !p_timing_properties_counter.is_null() {
+                    *p_timing_properties_counter = 1;
+                }
+                return vk::VK_SUCCESS;
+            }
+            match state.get_swapchain_timing_properties_ext {
+                Some(f) => f(
+                    device,
+                    swapchain,
+                    p_timing_properties,
+                    p_timing_properties_counter,
+                ),
+                None => vk::VK_ERROR_INITIALIZATION_FAILED,
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn get_swapchain_time_domain_properties_ext(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        p_time_domain_properties: *mut vk::VkSwapchainTimeDomainPropertiesEXT,
+        p_time_domains_counter: *mut u64,
+    ) -> vk::VkResult {
+        unsafe {
+            if device.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                if !p_time_domain_properties.is_null() {
+                    (*p_time_domain_properties).time_domain_count = 0;
+                }
+                if !p_time_domains_counter.is_null() {
+                    *p_time_domains_counter = 1;
+                }
+                return vk::VK_SUCCESS;
+            }
+            match state.get_swapchain_time_domain_properties_ext {
+                Some(f) => f(
+                    device,
+                    swapchain,
+                    p_time_domain_properties,
+                    p_time_domains_counter,
+                ),
+                None => vk::VK_ERROR_INITIALIZATION_FAILED,
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn get_past_presentation_timing_ext(
+        device: vk::VkDevice,
+        p_past_timing_info: *const vk::VkPastPresentationTimingInfoEXT,
+        p_past_timing_properties: *mut vk::VkPastPresentationTimingPropertiesEXT,
+    ) -> vk::VkResult {
+        unsafe {
+            if device.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if !p_past_timing_info.is_null()
+                && is_virtual_swapchain(&state, (*p_past_timing_info).swapchain)
+            {
+                if !p_past_timing_properties.is_null() {
+                    (*p_past_timing_properties).timing_properties_counter = 1;
+                    (*p_past_timing_properties).time_domains_counter = 1;
+                    (*p_past_timing_properties).presentation_timing_count = 0;
+                }
+                return vk::VK_SUCCESS;
+            }
+            match state.get_past_presentation_timing_ext {
+                Some(f) => f(device, p_past_timing_info, p_past_timing_properties),
+                None => vk::VK_ERROR_INITIALIZATION_FAILED,
+            }
+        }
+    }
+}
+
+unsafe fn get_calibrated_timestamps_common(
+    device: vk::VkDevice,
+    timestamp_count: u32,
+    p_timestamp_infos: *const vk::VkCalibratedTimestampInfoKHR,
+    p_timestamps: *mut u64,
+    p_max_deviation: *mut u64,
+    is_khr: bool,
+) -> vk::VkResult {
+    unsafe {
+        if device.is_null() {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        };
+        if !p_timestamp_infos.is_null() && timestamp_count > 0 {
+            let mut has_virtual = false;
+            for i in 0..timestamp_count as usize {
+                if let Some(sc) = calibrated_timestamp_swapchain((*p_timestamp_infos.add(i)).p_next)
+                    && is_virtual_swapchain(&state, sc)
+                {
+                    has_virtual = true;
+                    break;
+                }
+            }
+            if has_virtual {
+                if !p_timestamps.is_null() {
+                    for i in 0..timestamp_count as usize {
+                        *p_timestamps.add(i) = 0;
+                    }
+                }
+                if !p_max_deviation.is_null() {
+                    *p_max_deviation = 1;
+                }
+                return vk::VK_SUCCESS;
+            }
+        }
+        let next_fn = if is_khr {
+            state.get_calibrated_timestamps_khr
+        } else {
+            state.get_calibrated_timestamps_ext
+        };
+        match next_fn {
+            Some(f) => f(
+                device,
+                timestamp_count,
+                p_timestamp_infos,
+                p_timestamps,
+                p_max_deviation,
+            ),
+            None => vk::VK_ERROR_INITIALIZATION_FAILED,
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn get_calibrated_timestamps_khr(
+        device: vk::VkDevice,
+        timestamp_count: u32,
+        p_timestamp_infos: *const vk::VkCalibratedTimestampInfoKHR,
+        p_timestamps: *mut u64,
+        p_max_deviation: *mut u64,
+    ) -> vk::VkResult {
+        unsafe {
+            get_calibrated_timestamps_common(
+                device,
+                timestamp_count,
+                p_timestamp_infos,
+                p_timestamps,
+                p_max_deviation,
+                true,
+            )
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn get_calibrated_timestamps_ext(
+        device: vk::VkDevice,
+        timestamp_count: u32,
+        p_timestamp_infos: *const vk::VkCalibratedTimestampInfoKHR,
+        p_timestamps: *mut u64,
+        p_max_deviation: *mut u64,
+    ) -> vk::VkResult {
+        unsafe {
+            get_calibrated_timestamps_common(
+                device,
+                timestamp_count,
+                p_timestamp_infos,
+                p_timestamps,
+                p_max_deviation,
+                false,
+            )
+        }
+    }
+}
+
+ffi_fn! {
+    pub(super) unsafe extern "C" fn set_hdr_metadata_ext(
+        device: vk::VkDevice,
+        swapchain_count: u32,
+        p_swapchains: *const vk::VkSwapchainKHR,
+        p_metadata: *const vk::VkHdrMetadataEXT,
+    ) {
+        unsafe {
+            if device.is_null() || swapchain_count == 0 || p_swapchains.is_null() {
+                return;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return;
+            };
+            let count = swapchain_count as usize;
+            let mut virtual_count = 0usize;
+            {
+                let inner = state.inner.lock();
+                for i in 0..count {
+                    if matches!(
+                        inner.swapchains.get(&*p_swapchains.add(i)),
+                        Some(SwapchainEntry::Virtual(_))
+                    ) {
+                        virtual_count += 1;
+                    }
+                }
+            }
+            if virtual_count == count {
+                return;
+            }
+            let Some(f) = state.set_hdr_metadata_ext else {
+                return;
+            };
+            if virtual_count == 0 {
+                f(device, swapchain_count, p_swapchains, p_metadata);
+                return;
+            }
+            if p_metadata.is_null() {
+                return;
+            }
+            let mut real_scs = Vec::with_capacity(count - virtual_count);
+            let mut real_meta = Vec::with_capacity(count - virtual_count);
+            {
+                let inner = state.inner.lock();
+                for i in 0..count {
+                    let sc = *p_swapchains.add(i);
+                    if !matches!(inner.swapchains.get(&sc), Some(SwapchainEntry::Virtual(_))) {
+                        real_scs.push(sc);
+                        real_meta.push(*p_metadata.add(i));
+                    }
+                }
+            }
+            if !real_scs.is_empty() {
+                f(
+                    device,
+                    real_scs.len() as u32,
+                    real_scs.as_ptr(),
+                    real_meta.as_ptr(),
+                );
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
     pub(super) unsafe extern "C" fn set_latency_sleep_mode_nv(
         device: vk::VkDevice,
         swapchain: vk::VkSwapchainKHR,
@@ -1275,7 +1545,7 @@ ffi_fn! {
     pub(super) unsafe extern "C" fn latency_sleep_nv(
         device: vk::VkDevice,
         swapchain: vk::VkSwapchainKHR,
-        p_sleep_info: *mut c_void,
+        p_sleep_info: *mut vk::VkLatencySleepInfoNV,
     ) -> vk::VkResult {
         unsafe {
             if device.is_null() {
@@ -1285,6 +1555,20 @@ ffi_fn! {
                 return vk::VK_ERROR_INITIALIZATION_FAILED;
             };
             if is_virtual_swapchain(&state, swapchain) {
+                if !p_sleep_info.is_null() {
+                    let sleep_info = *p_sleep_info;
+                    if sleep_info.signal_semaphore != 0
+                        && let Some(signal_sem) = state.signal_semaphore
+                    {
+                        let sig = vk::VkSemaphoreSignalInfo {
+                            s_type: vk::VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+                            p_next: ptr::null(),
+                            semaphore: sleep_info.signal_semaphore,
+                            value: sleep_info.value,
+                        };
+                        return signal_sem(device, &sig);
+                    }
+                }
                 return vk::VK_SUCCESS;
             }
             match state.latency_sleep_nv {

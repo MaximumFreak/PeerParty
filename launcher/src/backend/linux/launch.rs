@@ -583,11 +583,20 @@ mod run {
                 env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
             }
             if self.count >= 2 {
+                let data_dir = crate::platform::data_dir();
                 for (var, dir) in crate::backend::linux::proton::shared_shader_cache_env(
                     &self.game_exe,
-                    &crate::platform::data_dir(),
+                    &data_dir,
+                    slot,
                 ) {
                     if !env.is_set(var) && std::fs::create_dir_all(&dir).is_ok() {
+                        if var == "VKD3D_SHADER_CACHE_PATH" && slot > 0 {
+                            crate::backend::linux::proton::seed_vkd3d_slot_cache(
+                                &self.game_exe,
+                                &data_dir,
+                                slot,
+                            );
+                        }
                         env.set_default(var, dir.to_string_lossy().into_owned());
                     }
                 }

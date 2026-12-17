@@ -454,16 +454,68 @@ pub fn shared_shader_cache_dir(exe: &Path, data_dir: &Path) -> PathBuf {
 
 /// Environment variable names and per-backend cache directories under the shared
 /// split-screen shader cache root for `exe`.
+///
+/// `VKD3D_SHADER_CACHE_PATH` is isolated per slot for `slot >= 1` because `vkd3d-proton`
+/// opens `<cache>.write` with `O_CREAT | O_EXCL` and unlinks it during startup merge, so
+/// concurrent split-screen instances sharing one directory would race on or delete each
+/// other's active `.write` file. Call [`seed_vkd3d_slot_cache`] to warm secondary slots
+/// from slot 0's merged `*.cache` files.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub fn shared_shader_cache_env(exe: &Path, data_dir: &Path) -> [(&'static str, PathBuf); 4] {
+pub fn shared_shader_cache_env(
+    exe: &Path,
+    data_dir: &Path,
+    slot: u32,
+) -> [(&'static str, PathBuf); 4] {
     let root = shared_shader_cache_dir(exe, data_dir);
     let dxvk = root.join("dxvk");
+    let vkd3d = if slot == 0 {
+        root.join("vkd3d")
+    } else {
+        root.join(format!("vkd3d-slot-{slot}"))
+    };
     [
         ("DXVK_SHADER_CACHE_PATH", dxvk.clone()),
         ("DXVK_STATE_CACHE_PATH", dxvk),
-        ("VKD3D_SHADER_CACHE_PATH", root.join("vkd3d")),
+        ("VKD3D_SHADER_CACHE_PATH", vkd3d),
         ("MESA_SHADER_CACHE_DIR", root.join("mesa")),
     ]
+}
+
+/// Seeds a secondary split-screen slot's isolated `vkd3d-proton` cache directory from
+/// slot 0's already-merged `*.cache` files (never copying in-flight `*.cache.write`
+/// files) when the slot directory does not already contain a `.cache` file.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
+    if slot == 0 {
+        return;
+    }
+    let root = shared_shader_cache_dir(exe, data_dir);
+    let src_dir = root.join("vkd3d");
+    let dst_dir = root.join(format!("vkd3d-slot-{slot}"));
+    if fs::create_dir_all(&dst_dir).is_err() {
+        return;
+    }
+    let already_seeded = fs::read_dir(&dst_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("cache"));
+    if already_seeded {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(&src_dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("cache") {
+            let dst = dst_dir.join(entry.file_name());
+            if !dst.exists() {
+                let _ = fs::copy(&path, &dst);
+            }
+        }
+    }
 }
 
 fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
@@ -908,7 +960,7 @@ mod tests {
         assert_eq!(root_a, shared_shader_cache_dir(exe_a, data));
         assert_ne!(root_a, root_b);
 
-        let env_vars = shared_shader_cache_env(exe_a, data);
+        let env_vars = shared_shader_cache_env(exe_a, data, 0);
         assert_eq!(env_vars[0], ("DXVK_SHADER_CACHE_PATH", root_a.join("dxvk")));
         assert_eq!(env_vars[1], ("DXVK_STATE_CACHE_PATH", root_a.join("dxvk")));
         assert_eq!(
@@ -916,6 +968,35 @@ mod tests {
             ("VKD3D_SHADER_CACHE_PATH", root_a.join("vkd3d"))
         );
         assert_eq!(env_vars[3], ("MESA_SHADER_CACHE_DIR", root_a.join("mesa")));
+
+        let slot1_vars = shared_shader_cache_env(exe_a, data, 1);
+        assert_eq!(
+            slot1_vars[2],
+            ("VKD3D_SHADER_CACHE_PATH", root_a.join("vkd3d-slot-1"))
+        );
+        assert_eq!(slot1_vars[0], env_vars[0]);
+        assert_eq!(slot1_vars[3], env_vars[3]);
+    }
+
+    #[test]
+    fn seed_vkd3d_slot_cache_copies_merged_cache_only() {
+        let root =
+            std::env::temp_dir().join(format!("peerparty-vkd3d-seed-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let exe = Path::new("/games/SampleCoop/SampleCoop.exe");
+        let cache_root = shared_shader_cache_dir(exe, &root);
+        let slot0 = cache_root.join("vkd3d");
+        let slot1 = cache_root.join("vkd3d-slot-1");
+        mkfile(&slot0.join("vkd3d-proton.cache"), "merged-cache");
+        mkfile(&slot0.join("vkd3d-proton.cache.write"), "inflight-write");
+
+        seed_vkd3d_slot_cache(exe, &root, 1);
+        assert_eq!(
+            fs::read_to_string(slot1.join("vkd3d-proton.cache")).unwrap(),
+            "merged-cache"
+        );
+        assert!(!slot1.join("vkd3d-proton.cache.write").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

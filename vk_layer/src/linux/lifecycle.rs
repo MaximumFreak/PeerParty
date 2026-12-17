@@ -581,6 +581,36 @@ ffi_fn! {
                         dev,
                         c"vkSetSwapchainPresentTimingQueueSizeEXT",
                     ),
+                    get_swapchain_timing_properties_ext: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkGetSwapchainTimingPropertiesEXT",
+                    ),
+                    get_swapchain_time_domain_properties_ext: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkGetSwapchainTimeDomainPropertiesEXT",
+                    ),
+                    get_past_presentation_timing_ext: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkGetPastPresentationTimingEXT",
+                    ),
+                    get_calibrated_timestamps_khr: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkGetCalibratedTimestampsKHR",
+                    ),
+                    get_calibrated_timestamps_ext: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkGetCalibratedTimestampsEXT",
+                    ),
+                    set_hdr_metadata_ext: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkSetHdrMetadataEXT",
+                    ),
                     set_latency_sleep_mode_nv: load_device_proc(
                         next_gdpa,
                         dev,
@@ -597,6 +627,8 @@ ffi_fn! {
                         dev,
                         c"vkGetLatencyTimingsNV",
                     ),
+                    signal_semaphore: load_device_proc(next_gdpa, dev, c"vkSignalSemaphore")
+                        .or_else(|| load_device_proc(next_gdpa, dev, c"vkSignalSemaphoreKHR")),
                     queue_present: load_device_proc(next_gdpa, dev, c"vkQueuePresentKHR"),
                     queue_submit: load_device_proc(next_gdpa, dev, c"vkQueueSubmit"),
                     queue_submit2: load_device_proc(next_gdpa, dev, c"vkQueueSubmit2"),
