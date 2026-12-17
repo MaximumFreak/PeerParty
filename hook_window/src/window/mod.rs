@@ -603,6 +603,9 @@ pub fn in_pane() -> bool {
 }
 
 fn enable_dpi_awareness() {
+    let Some(u32_mod) = module("user32.dll") else {
+        return;
+    };
     STATE.dpi_done.call_once(|| {
         if !crate::config::screen_on("dpi") {
             return;
@@ -610,9 +613,6 @@ fn enable_dpi_awareness() {
         type SetCtx = unsafe extern "system" fn(isize) -> i32;
         type SetAware = unsafe extern "system" fn() -> i32;
         const DPI_PER_MONITOR_V2: isize = -4;
-        let Some(u32_mod) = module("user32.dll") else {
-            return;
-        };
         if let Some(a) = proc_addr(u32_mod, c"SetProcessDpiAwarenessContext") {
             let f: SetCtx = unsafe { std::mem::transmute(a) };
             if unsafe { f(DPI_PER_MONITOR_V2) } != 0 {
@@ -658,12 +658,12 @@ pub fn attach_user32(exports: &[Export]) -> usize {
 }
 
 fn install_loaded_user32() {
+    let Some(u32_mod) = module("user32.dll") else {
+        return;
+    };
     enable_dpi_awareness();
     disable_window_ghosting();
     STATE.install.call_once(|| {
-        let Some(u32_mod) = module("user32.dll") else {
-            return;
-        };
         let n = crate::sys::detour::batch(|| {
             arm_user32(&crate::sys::detour::Source::Loaded(&|s| {
                 proc_addr(u32_mod, s)

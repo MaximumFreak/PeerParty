@@ -1212,3 +1212,26 @@ fn session_slot_is_lock_free_under_sdk_state() {
     // Must not acquire `LockLevel::Window` (which would panic as a lock-order inversion).
     assert_eq!(local.session_slot(), Some(1));
 }
+
+#[test]
+fn raw_input_count_query_accepts_win32_insufficient_buffer() {
+    // Windows returns (UINT)-1 with ERROR_INSUFFICIENT_BUFFER (122) and writes count > 0.
+    assert!(raw_input_count_ok(u32::MAX, 3, 122));
+    // Non-u32::MAX with count > 0 is also accepted.
+    assert!(raw_input_count_ok(0, 2, 0));
+    // Zero devices or real errors are rejected.
+    assert!(!raw_input_count_ok(0, 0, 0));
+    assert!(!raw_input_count_ok(u32::MAX, 0, 122));
+    assert!(!raw_input_count_ok(u32::MAX, 3, 87));
+}
+
+#[test]
+fn forwarded_input_clamps_out_of_range_i16_values() {
+    assert_eq!(clamp_i16(120), 120);
+    assert_eq!(clamp_i16(-120), -120);
+    assert_eq!(clamp_i16(i32::MAX), i16::MAX);
+    assert_eq!(clamp_i16(i32::MIN), i16::MIN);
+    let lp = point_lparam(50_000, -50_000);
+    assert_eq!(lp as u16 as i16, i16::MAX);
+    assert_eq!((lp >> 16) as u16 as i16, i16::MIN);
+}
