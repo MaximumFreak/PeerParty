@@ -450,41 +450,42 @@ unsafe fn drain_host_messages(
     current_ctx: usize,
     vk_alloc: Option<&GlxVkAllocator>,
 ) -> bool {
-    let mut rejected_current = false;
+    let mut releases = Vec::new();
+    let mut rejects = Vec::new();
     if client
-        .try_recv_messages(
-            |rel| {
-                for ctx_entry in contexts.values_mut() {
-                    if let Some(cap) = ctx_entry.capture.as_mut()
-                        && rel.generation == cap.generation
-                        && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
-                    {
-                        slot.host_busy = false;
-                    }
-                }
-            },
-            |rej| {
-                if rej.force_linear {
-                    for (&key, ctx_entry) in contexts.iter_mut() {
-                        if ctx_entry
-                            .capture
-                            .as_ref()
-                            .is_some_and(|c| c.generation == rej.generation)
-                        {
-                            ctx_entry.force_linear = true;
-                            ctx_entry.failed_dims = None;
-                            ctx_entry.pending_linear_rebuild = true;
-                            if key == current_ctx {
-                                rejected_current = true;
-                            }
-                        }
-                    }
-                }
-            },
-        )
+        .try_recv_messages(|rel| releases.push(rel), |rej| rejects.push(rej))
         .is_err()
     {
         return false;
+    }
+    for rel in releases {
+        for ctx_entry in contexts.values_mut() {
+            if let Some(cap) = ctx_entry.capture.as_mut()
+                && rel.generation == cap.generation
+                && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
+            {
+                slot.host_busy = false;
+            }
+        }
+    }
+    let mut rejected_current = false;
+    for rej in rejects {
+        if rej.force_linear {
+            for (&key, ctx_entry) in contexts.iter_mut() {
+                if ctx_entry
+                    .capture
+                    .as_ref()
+                    .is_some_and(|c| c.generation == rej.generation)
+                {
+                    ctx_entry.force_linear = true;
+                    ctx_entry.failed_dims = None;
+                    ctx_entry.pending_linear_rebuild = true;
+                    if key == current_ctx {
+                        rejected_current = true;
+                    }
+                }
+            }
+        }
     }
     if rejected_current && let Some(entry) = contexts.get_mut(&current_ctx) {
         entry.pending_linear_rebuild = false;
