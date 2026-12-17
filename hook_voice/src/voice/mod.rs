@@ -392,13 +392,18 @@ pub fn mic_on() -> bool {
 
 /// The overlay's "Mute their voice" for `peer`.
 pub fn set_player_muted(peer: PeerId, muted: bool) {
-    let mut m = crate::sys::lock(&PLAYER_MUTED);
-    if muted {
-        if m.len() < 1024 {
-            m.insert(peer);
+    {
+        let mut m = crate::sys::lock(&PLAYER_MUTED);
+        if muted {
+            if m.len() < 1024 {
+                m.insert(peer);
+            }
+        } else {
+            m.remove(&peer);
         }
-    } else {
-        m.remove(&peer);
+    }
+    if muted {
+        devices::drop_peer(peer);
     }
 }
 
@@ -524,7 +529,7 @@ pub fn set_sending(room: &str, on: bool) -> bool {
 
 /// Audio from one participant (or everyone, `None`) on or off.
 pub fn set_receiving(room: &str, peer: Option<PeerId>, on: bool) -> bool {
-    with_room(room, |r| match peer {
+    let ok = with_room(room, |r| match peer {
         None => r.receiving = on,
         Some(p) if on => {
             r.muted.remove(&p);
@@ -533,20 +538,31 @@ pub fn set_receiving(room: &str, peer: Option<PeerId>, on: bool) -> bool {
             r.muted.insert(p);
         }
     })
-    .is_some()
+    .is_some();
+    if ok && !on {
+        match peer {
+            Some(p) => devices::drop_room_peer(room, p),
+            None => devices::drop_room(room),
+        }
+    }
+    ok
 }
 
 /// A participant blocked or unblocked: blocked, nothing goes either way between us,
 /// audio or data (EOS's BlockParticipant), unlike muting, which only stops what we hear.
 pub fn set_blocked(room: &str, peer: PeerId, on: bool) -> bool {
-    with_room(room, |r| {
+    let ok = with_room(room, |r| {
         if on {
             r.blocked.insert(peer);
         } else {
             r.blocked.remove(&peer);
         }
     })
-    .is_some()
+    .is_some();
+    if ok && on {
+        devices::drop_room_peer(room, peer);
+    }
+    ok
 }
 
 pub fn set_data_sending(room: &str, on: bool) -> bool {
@@ -805,9 +821,13 @@ pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
 /// Room data to chosen players, members yet or not (their room may still be
 /// announcing itself). False if we're not in the room.
 pub fn send_data_to(lan: &Lan, room: &str, peers: &[PeerId], data: &[u8]) -> bool {
-    let Some(blocked) = with_room(room, |r| r.blocked.clone()) else {
+    let Some((data_sending, blocked)) = with_room(room, |r| (r.data_sending, r.blocked.clone()))
+    else {
         return false;
     };
+    if !data_sending {
+        return true;
+    }
     let mut msg = Vec::with_capacity(data.len() + 1);
     msg.push(DATA);
     msg.extend_from_slice(data);
@@ -1345,6 +1365,19 @@ mod devices {
 
     pub(super) fn drop_room_peer(room: &str, peer: PeerId) {
         crate::sys::lock(&QUEUES).remove(&(room.to_string(), peer));
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_queue_for_test(room: &str, peer: PeerId) {
+        crate::sys::lock(&QUEUES)
+            .entry((room.to_string(), peer))
+            .or_default()
+            .push_back([100, 100]);
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_queued_for_test(room: &str, peer: PeerId) -> bool {
+        crate::sys::lock(&QUEUES).contains_key(&(room.to_string(), peer))
     }
 
     /// One frame of everyone's voices, added together (interleaved stereo) into `dst`.
@@ -2532,6 +2565,42 @@ mod tests {
         with_room(&room, |r| assert_eq!(r.peer_pan.get(&peer), Some(&1.0)));
         assert!(set_pan(&room, peer, f32::INFINITY));
         with_room(&room, |r| assert_eq!(r.peer_pan.get(&peer), Some(&0.0)));
+
+        crate::sys::lock(&S).rooms.remove(&room);
+    }
+
+    #[test]
+    fn mute_and_block_flush_queued_playback_buffers() {
+        let room = format!("flush-test-{}", std::process::id());
+        let p1 = PeerId([31; 16]);
+        let p2 = PeerId([32; 16]);
+        crate::sys::lock(&S)
+            .rooms
+            .insert(room.clone(), Room::new(false, false));
+
+        // Muting a single peer flushes only that peer's queued audio.
+        devices::seed_queue_for_test(&room, p1);
+        devices::seed_queue_for_test(&room, p2);
+        assert!(set_receiving(&room, Some(p1), false));
+        assert!(!devices::has_queued_for_test(&room, p1));
+        assert!(devices::has_queued_for_test(&room, p2));
+
+        // Blocking a peer flushes its queued audio.
+        assert!(set_blocked(&room, p2, true));
+        assert!(!devices::has_queued_for_test(&room, p2));
+
+        // Disabling room receiving flushes all peers in the room.
+        devices::seed_queue_for_test(&room, p1);
+        devices::seed_queue_for_test(&room, p2);
+        assert!(set_receiving(&room, None, false));
+        assert!(!devices::has_queued_for_test(&room, p1));
+        assert!(!devices::has_queued_for_test(&room, p2));
+
+        // Global overlay mute flushes the peer across rooms.
+        devices::seed_queue_for_test(&room, p1);
+        set_player_muted(p1, true);
+        assert!(!devices::has_queued_for_test(&room, p1));
+        set_player_muted(p1, false);
 
         crate::sys::lock(&S).rooms.remove(&room);
     }
