@@ -131,7 +131,7 @@ fn library(exe: &Path) -> Option<String> {
 /// A `steam_appid.txt` in `dir` that holds an id.
 fn txt(dir: &Path) -> Option<String> {
     let text = fs::read_to_string(dir.join("steam_appid.txt")).ok()?;
-    let id = text.trim();
+    let id = text.trim_start_matches('\u{feff}').trim();
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
 }
 
@@ -234,7 +234,7 @@ mod tests {
             Some("480")
         );
         // Next to the starter, which comes first.
-        fs::write(root.join("steam_appid.txt"), "481").unwrap();
+        fs::write(root.join("steam_appid.txt"), "\u{feff}481\r\n").unwrap();
         assert_eq!(quick_app_id(&starter).as_deref(), Some("481"));
         assert_eq!(
             Game::look(&starter, Some(&root))
