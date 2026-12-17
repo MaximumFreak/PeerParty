@@ -976,7 +976,7 @@ enum Read {
 }
 
 fn judge(h: usize) -> Read {
-    if super::in_xinput() {
+    if super::in_xinput() || device::is_wine_xinput_thread() || device::is_winexinput_handle(h) {
         return Read::Real;
     }
     if !STATE.counters.dll_loaded.load(Ordering::Acquire)

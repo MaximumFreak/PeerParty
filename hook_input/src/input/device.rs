@@ -10,14 +10,15 @@
 
 //!
 //! ## Lock Discipline
-//! `DeviceState` owns six leaf mutexes (`raw`, `paths`, `standby_anchor`, `opened`, `sides`,
-//! `kbm_cache.write`):
+//! `DeviceState` owns seven leaf mutexes (`raw`, `paths`, `standby_anchor`, `opened`,
+//! `winexinput_handles`, `sides`, `kbm_cache.write`):
 //! - Never nest any two `DeviceState` locks, and never hold a `DeviceState` lock across
 //!   Win32 device I/O (`CreateFileW`, `GetRawInputDeviceInfoW`, `CM_Get_Device_Interface_ListW`,
 //!   `HidD_*`) or calls into `super::hid::reopened`.
-//! - Lock-free hot paths: `game_opens_pads` (`Relaxed`), `opened_any` (`Acquire`/`Release`),
-//!   `hid_fns` (`OnceLock`), and `kbm_cache.lookup` (open-addressed seqlock using `epoch` +
-//!   `dev`/`key` atomics with zero locks or allocations on hit).
+//! - Lock-free hot paths: `game_opens_pads` (`Relaxed`), `opened_any` and `winexinput_any`
+//!   (`Acquire`/`Release`), `hid_fns` and `thread_desc_fns` (`OnceLock`), and
+//!   `kbm_cache.lookup` (open-addressed seqlock using `epoch` + `dev`/`key` atomics with
+//!   zero locks or allocations on hit).
 //! - Thread-local re-entrancy guards: `ASKING` (prevents `of_path`'s `CreateFileW` from
 //!   re-entering `refuse_open`/`opened`) and `LOOKING` (prevents nested `of_raw` lookups).
 
@@ -137,6 +138,15 @@ struct HidFns {
     set_usage_value: Option<SetUsageValue>,
 }
 
+type GetThreadDescriptionFn =
+    unsafe extern "system" fn(*mut std::ffi::c_void, *mut *mut u16) -> i32;
+type LocalFreeFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> *mut std::ffi::c_void;
+
+struct ThreadDescFns {
+    get_description: GetThreadDescriptionFn,
+    local_free: LocalFreeFn,
+}
+
 /// Devices already placed, by vendor, product and serial key: where each is plugged in
 /// and whether it's an XInput controller's HID side.
 type Placed = (u16, u16, u64, Option<(u64, bool)>);
@@ -208,6 +218,7 @@ impl KbmDeviceCache {
 /// carrier anchoring, opened-handle tracking, and the lock-free KB/M handle cache.
 struct DeviceState {
     hid_fns: OnceLock<Option<HidFns>>,
+    thread_desc_fns: OnceLock<Option<ThreadDescFns>>,
     /// Devices already asked, by Raw Input device handle: `(hDevice, Hid, xinput_ig_index)`.
     raw: Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>>,
     /// Paths already judged, with what they are and whether the last open was refused.
@@ -220,6 +231,10 @@ struct DeviceState {
     /// HID devices the game opened through `CreateFile`: `(handle, is_xinput_path, inst_key)`.
     opened: Mutex<Vec<(usize, bool, u64)>>,
     opened_any: AtomicBool,
+    /// Handles opened via Wine's private `GUID_DEVINTERFACE_WINEXINPUT` interface or
+    /// `wine_xinput_hid_update` worker thread (exempt from HID read/write blocking).
+    winexinput_handles: Mutex<Vec<usize>>,
+    winexinput_any: AtomicBool,
     /// Pre-hook handles placed against `CM_Get_Device_Interface_ListW`.
     sides: Mutex<Vec<Placed>>,
     /// Lock-free Raw Input `hDevice` -> `kbm_device_key` cache.
@@ -230,12 +245,15 @@ impl DeviceState {
     const fn new() -> Self {
         Self {
             hid_fns: OnceLock::new(),
+            thread_desc_fns: OnceLock::new(),
             raw: Mutex::new("input.device.raw", Vec::new()),
             paths: Mutex::new("input.device.paths", Vec::new()),
             standby_anchor: Mutex::new("input.device.standby_anchor", None),
             game_opens_pads: AtomicBool::new(false),
             opened: Mutex::new("input.device.opened", Vec::new()),
             opened_any: AtomicBool::new(false),
+            winexinput_handles: Mutex::new("input.device.winexinput_handles", Vec::new()),
+            winexinput_any: AtomicBool::new(false),
             sides: Mutex::new("input.device.sides", Vec::new()),
             kbm_cache: KbmDeviceCache::new(),
         }
@@ -464,6 +482,83 @@ thread_local! {
     static ASKING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Parsed fields of Wine's synthetic Steam Input Raw Input device path:
+/// `\\.\pipe\HID#VID_045E&PID_028E&IG_00#<real_VID>&<real_PID>...#<slot>#<pid>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WineSteamPipe {
+    vid: u16,
+    pid: u16,
+    slot: Option<u8>,
+    inst: u64,
+}
+
+fn parse_wine_steam_pipe(path: &[u16]) -> Option<WineSteamPipe> {
+    let len = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+    if len < 13 {
+        return None;
+    }
+    let lower = String::from_utf16_lossy(&path[..len]).to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix(r"\\.\pipe\")
+        .or_else(|| lower.strip_prefix(r"\\?\pipe\"))?;
+    let parts: Vec<&str> = rest.split('#').collect();
+    if parts.len() < 3 || parts[0] != "hid" {
+        return None;
+    }
+    let real_seg = parts[2];
+    let (vid, pid) = ids_in_path(real_seg)
+        .or_else(|| {
+            let mut segs = real_seg.split('&');
+            let v = segs.next()?;
+            let p = segs.next()?;
+            if v.len() == 4 && p.len() == 4 {
+                Some((
+                    u16::from_str_radix(v, 16).ok()?,
+                    u16::from_str_radix(p, 16).ok()?,
+                ))
+            } else {
+                None
+            }
+        })
+        .or_else(|| ids_in_path(parts[1]))?;
+    let tail = if parts.last().is_some_and(|s| s.starts_with('{')) {
+        &parts[..parts.len() - 1]
+    } else {
+        &parts[..]
+    };
+    let slot = if tail.len() >= 5 {
+        let s = tail[tail.len() - 2].parse::<u8>().ok();
+        let pid_ok = tail[tail.len() - 1].parse::<u32>().is_ok();
+        if pid_ok { s } else { None }
+    } else if tail.len() == 4 {
+        tail[3].parse::<u8>().ok()
+    } else {
+        None
+    };
+    let synth = match slot {
+        Some(s) => format!(r"\\.\HID#vid_{vid:04x}&pid_{pid:04x}&ig_{s:02x}#{real_seg}&slot_{s}"),
+        None => format!(r"\\.\HID#{}#{real_seg}", parts[1]),
+    };
+    let inst = hid_instance_key(vid, pid, &synth).unwrap_or(0);
+    Some(WineSteamPipe {
+        vid,
+        pid,
+        slot,
+        inst,
+    })
+}
+
+fn wine_steam_pipe_hid(path: &[u16]) -> Option<Hid> {
+    let p = parse_wine_steam_pipe(path)?;
+    Some(Hid {
+        vid: p.vid,
+        pid: p.pid,
+        key: 0,
+        inst: p.inst,
+        controller: true,
+    })
+}
+
 /// The HID device at `path` (a device interface path, NUL-terminated); None when it
 /// isn't one, or can't be opened to ask.
 pub(super) fn of_path(path: &[u16]) -> Option<Hid> {
@@ -473,6 +568,12 @@ pub(super) fn of_path(path: &[u16]) -> Option<Hid> {
     };
     if path.first().is_none_or(|c| *c == 0) || path.last() != Some(&0) {
         return None;
+    }
+    // Wine rewrites Steam Input virtual gamepads to synthetic `\\.\pipe\HID#...` names
+    // that cannot be opened with `CreateFileW(0)`. Synthesize their `Hid` directly so
+    // Raw Input filtering and standby-anchor selection see the real VID/PID and slot.
+    if let Some(hid) = wine_steam_pipe_hid(path) {
+        return Some(hid);
     }
     // No access asked: enough for the device's attributes and caps, and it never
     // competes with the game's own handle.
@@ -505,7 +606,12 @@ thread_local! {
 
 /// Extracts `&IG_NN` status from a wide HID interface path: `Some(Some(n))` for `&IG_0n`,
 /// `Some(None)` for `&IG_` without valid hex digits, `None` when not an `&IG_` path.
+/// For Wine's synthetic `\\.\pipe\HID#VID_045E&PID_028E&IG_00#...#<slot>#<pid>` Steam Input
+/// paths (where `&IG_00` is hardcoded for every slot), returns the trailing `#<slot>` index.
 pub(super) fn xinput_ig_index(path: &[u16]) -> Option<Option<u8>> {
+    if let Some(p) = parse_wine_steam_pipe(path) {
+        return Some(p.slot);
+    }
     for (i, w) in path.windows(4).enumerate() {
         if w.iter()
             .zip(b"&ig_")
@@ -657,9 +763,15 @@ pub(super) fn is_others(d: &Hid, snap: &InputSnapshot) -> bool {
     d.controller && !is_own(d, snap)
 }
 
-/// Whether `path` names a HID device (`\\?\HID#...`, any case).
+/// Whether `path` names a HID device (`\\?\HID#...`, `\\.\HID#...`, or Wine's
+/// synthetic Steam Input `\\.\pipe\HID#...`, any case).
 pub(super) fn is_hid_path(path: &[u16]) -> bool {
-    const PREFIXES: [&[u8; 8]; 2] = [b"\\\\?\\hid#", b"\\\\.\\hid#"];
+    const PREFIXES: [&[u8]; 4] = [
+        b"\\\\?\\hid#",
+        b"\\\\.\\hid#",
+        b"\\\\.\\pipe\\hid#",
+        b"\\\\?\\pipe\\hid#",
+    ];
     PREFIXES.iter().any(|p| {
         path.len() >= p.len()
             && path
@@ -670,21 +782,131 @@ pub(super) fn is_hid_path(path: &[u16]) -> bool {
 }
 
 /// Whether the NUL-terminated path at `name` (wide, or ANSI when `wide` is false) starts
-/// as a HID device's (`is_hid_path`), from its first 8 characters: every CreateFile in a
+/// as a HID device's (`is_hid_path`), from its first 13 characters: every CreateFile in a
 /// split-screen copy asks, and nearly none is one, so nothing is copied for them.
 fn hid_prefix(name: *const u8, wide: bool) -> bool {
-    let mut head = [0u16; 8];
-    for (i, c) in head.iter_mut().enumerate() {
-        *c = if wide {
-            unsafe { *name.cast::<u16>().add(i) }
+    let mut head = [0u16; 13];
+    let mut len = 0;
+    for c in &mut head {
+        let v = if wide {
+            unsafe { *name.cast::<u16>().add(len) }
         } else {
-            u16::from(unsafe { *name.add(i) })
+            u16::from(unsafe { *name.add(len) })
         };
-        if *c == 0 {
-            return false;
+        if v == 0 {
+            break;
         }
+        *c = v;
+        len += 1;
     }
-    is_hid_path(&head)
+    is_hid_path(&head[..len])
+}
+
+/// `GUID_DEVINTERFACE_WINEXINPUT` (`{6c53d5fd-6480-440f-b618-476750c5e1a6}`): Wine's
+/// private XInput device interface opened by its `wine_xinput_hid_update` worker thread.
+pub(super) fn is_winexinput_path(path: &[u16]) -> bool {
+    const GUID: &[u8; 36] = b"6c53d5fd-6480-440f-b618-476750c5e1a6";
+    path.windows(GUID.len()).any(|w| {
+        w.iter()
+            .zip(GUID.iter())
+            .all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b))
+    })
+}
+
+fn is_wine_xinput_thread_name(name: &[u16]) -> bool {
+    const TARGET: &[u8] = b"wine_xinput_hid_update";
+    let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    len == TARGET.len()
+        && name[..len]
+            .iter()
+            .zip(TARGET.iter())
+            .all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b))
+}
+
+fn thread_desc_fns() -> Option<&'static ThreadDescFns> {
+    if let Some(f) = STATE.thread_desc_fns.get() {
+        return f.as_ref();
+    }
+    if crate::watch::in_loader() {
+        return None;
+    }
+    let m = module("kernelbase.dll").or_else(|| module("kernel32.dll"))?;
+    STATE
+        .thread_desc_fns
+        .get_or_init(|| {
+            let get_description = proc_addr(m, c"GetThreadDescription".as_ptr().cast())?;
+            let local_free = proc_addr(m, c"LocalFree".as_ptr().cast())?;
+            Some(unsafe {
+                ThreadDescFns {
+                    get_description: std::mem::transmute::<usize, GetThreadDescriptionFn>(
+                        get_description,
+                    ),
+                    local_free: std::mem::transmute::<usize, LocalFreeFn>(local_free),
+                }
+            })
+        })
+        .as_ref()
+}
+
+thread_local! {
+    /// Cached per-thread check for Wine's `wine_xinput_hid_update` worker thread
+    /// (`0` = unknown, `1` = no, `2` = yes).
+    static WINE_XINPUT_THREAD: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Whether the calling thread is Wine's `xinput1_3`/`xinput1_4`/`xinput9_1_0` background
+/// HID worker (`wine_xinput_hid_update`), which opens and reads `GUID_DEVINTERFACE_WINEXINPUT`
+/// handles asynchronously outside PeerParty's `IN_XINPUT` scope.
+pub(super) fn is_wine_xinput_thread() -> bool {
+    if !crate::sys::wine::is_wine() {
+        return false;
+    }
+    match WINE_XINPUT_THREAD.with(Cell::get) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let Some(fns) = thread_desc_fns() else {
+        return false;
+    };
+    let _err = crate::sys::win::LastErrorGuard::new();
+    let mut desc: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe {
+        (fns.get_description)(
+            windows_sys::Win32::System::Threading::GetCurrentThread(),
+            &mut desc,
+        )
+    };
+    let matched = if hr >= 0 && !desc.is_null() {
+        let mut buf = [0u16; 64];
+        let mut n = 0;
+        while n < buf.len() {
+            let c = unsafe { *desc.add(n) };
+            if c == 0 {
+                break;
+            }
+            buf[n] = c;
+            n += 1;
+        }
+        unsafe { (fns.local_free)(desc.cast()) };
+        is_wine_xinput_thread_name(&buf[..n])
+    } else {
+        if !desc.is_null() {
+            unsafe { (fns.local_free)(desc.cast()) };
+        }
+        false
+    };
+    WINE_XINPUT_THREAD.with(|c| c.set(if matched { 2 } else { 1 }));
+    matched
+}
+
+/// Whether handle `h` was opened by Wine's XInput backend (`GUID_DEVINTERFACE_WINEXINPUT`
+/// or `wine_xinput_hid_update`) and must stay exempt from HID blocking.
+pub(super) fn is_winexinput_handle(h: usize) -> bool {
+    if !STATE.winexinput_any.load(Ordering::Acquire) {
+        return false;
+    }
+    super::lock_state(&STATE.winexinput_handles, "device::winexinput_handles").contains(&h)
 }
 
 /// Whether `path` is an XInput controller's HID side (`&IG_` in it): XInput's own
@@ -788,7 +1010,12 @@ pub(super) fn is_standby_handle(h: usize, d: &Hid, snap: &InputSnapshot) -> bool
 /// copy, another player's game controller isn't there for it. Called from every
 /// CreateFile; a path that isn't a HID device's costs a comparison.
 pub(crate) fn refuse_open(path: &[u16]) -> bool {
-    if !super::shm::attached() || !is_hid_path(path) || super::in_xinput() || ASKING.with(Cell::get)
+    if !super::shm::attached()
+        || !is_hid_path(path)
+        || super::in_xinput()
+        || is_winexinput_path(path)
+        || is_wine_xinput_thread()
+        || ASKING.with(Cell::get)
     {
         return false;
     }
@@ -867,12 +1094,33 @@ fn opened(path: &[u16], h: isize) {
         return;
     }
     let _keep = crate::sys::win::LastErrorGuard::new();
+    if is_winexinput_path(path) || is_wine_xinput_thread() {
+        let mut wh = super::lock_state(&STATE.winexinput_handles, "device::winexinput_handles");
+        if !wh.contains(&(h as usize)) {
+            if wh.len() >= 64 {
+                wh.remove(0);
+            }
+            wh.push(h as usize);
+        }
+        STATE.winexinput_any.store(true, Ordering::Release);
+        return;
+    }
+    if STATE.winexinput_any.load(Ordering::Acquire) {
+        let mut wh = super::lock_state(&STATE.winexinput_handles, "device::winexinput_handles");
+        wh.retain(|k| *k != h as usize);
+        STATE
+            .winexinput_any
+            .store(!wh.is_empty(), Ordering::Release);
+    }
     let xinput = is_xinput_path(path);
     // The vendor and product ids are in the path, the same as the device's own
     // (`input_shm::hid_instance_key` takes them with where it's plugged in).
-    let text = String::from_utf16_lossy(path);
-    let inst = ids_in_path(&text)
-        .and_then(|(vid, pid)| hid_instance_key(vid, pid, &text))
+    let inst = wine_steam_pipe_hid(path)
+        .map(|d| d.inst)
+        .or_else(|| {
+            let text = String::from_utf16_lossy(path);
+            ids_in_path(&text).and_then(|(vid, pid)| hid_instance_key(vid, pid, &text))
+        })
         .unwrap_or(0);
     let mut hs = super::lock_state(&STATE.opened, "device::opened");
     hs.retain(|(k, _, _)| *k != h as usize);
@@ -928,7 +1176,7 @@ fn ids_in_path(path: &str) -> Option<(u16, u16)> {
 ///   reads still go through `super::in_xinput()`, so unplugging direct HID prevents
 ///   multiple XInput pads from leaking into every split-screen copy.
 pub(super) fn may_unplug_for(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
-    if super::in_xinput() {
+    if super::in_xinput() || is_wine_xinput_thread() || is_winexinput_handle(h) {
         return false;
     }
     if !snap.any_pad_connected() {
@@ -1172,10 +1420,6 @@ pub fn refuse_open_w(name: *const u16) -> bool {
             break;
         }
         path.push(c);
-        // Not a device path: no need to read on.
-        if path.len() == 8 && !is_hid_path(&path) {
-            return false;
-        }
     }
     refuse_open(&path)
 }
@@ -1193,9 +1437,6 @@ pub fn refuse_open_a(name: *const u8) -> bool {
             break;
         }
         path.push(u16::from(c));
-        if path.len() == 8 && !is_hid_path(&path) {
-            return false;
-        }
     }
     refuse_open(&path)
 }
@@ -1502,5 +1743,55 @@ mod tests {
             "uncorrelated XInput pad refuses second &IG_ pad"
         );
         set_standby_anchor(None);
+    }
+
+    #[test]
+    fn wine_steam_input_pipe_paths_parse_real_ids_and_slots() {
+        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let slot0 = w(r"\\.\pipe\HID#VID_045E&PID_028E&IG_00#054C&0CE6&0000#0#4321");
+        let slot1 = w(r"\\.\pipe\HID#VID_045E&PID_028E&IG_00#054C&0CE6&0000#1#4321");
+        let slot2 = w(r"\\.\pipe\HID#VID_045E&PID_028E&IG_00#VID_28DE&PID_11FF&REV_0100#2#9876");
+        let other_pipe = w(r"\\.\pipe\peerparty_ipc_1234");
+
+        assert!(is_hid_path(&slot0));
+        assert!(hid_prefix(slot0.as_ptr().cast(), true));
+        assert!(is_xinput_path(&slot0));
+        assert!(!is_hid_path(&other_pipe));
+        assert!(!hid_prefix(other_pipe.as_ptr().cast(), true));
+
+        assert_eq!(xinput_ig_index(&slot0), Some(Some(0)));
+        assert_eq!(xinput_ig_index(&slot1), Some(Some(1)));
+        assert_eq!(xinput_ig_index(&slot2), Some(Some(2)));
+
+        let h0 = of_path(&slot0).expect("slot 0 pipe path should synthesize Hid");
+        let h1 = of_path(&slot1).expect("slot 1 pipe path should synthesize Hid");
+        let h2 = of_path(&slot2).expect("slot 2 pipe path should synthesize Hid");
+        assert_eq!((h0.vid, h0.pid, h0.controller), (0x054c, 0x0ce6, true));
+        assert_eq!((h1.vid, h1.pid, h1.controller), (0x054c, 0x0ce6, true));
+        assert_eq!((h2.vid, h2.pid, h2.controller), (0x28de, 0x11ff, true));
+        assert!(h0.placed() && h1.placed() && h2.placed());
+        assert_ne!(
+            h0.inst, h1.inst,
+            "identical controllers on distinct Steam Input slots must get distinct instance keys"
+        );
+        assert_eq!(of_path(&other_pipe), None);
+    }
+
+    #[test]
+    fn wine_xinput_guid_and_thread_name_match_case_insensitively() {
+        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        assert!(is_winexinput_path(&w(
+            r"\\?\HID#VID_045E&PID_028E&IG_00#1&2&3#{6c53d5fd-6480-440f-b618-476750c5e1a6}"
+        )));
+        assert!(is_winexinput_path(&w(
+            r"\\?\HID#VID_045E&PID_028E&IG_00#1&2&3#{6C53D5FD-6480-440F-B618-476750C5E1A6}"
+        )));
+        assert!(!is_winexinput_path(&w(
+            r"\\?\HID#VID_045E&PID_028E&IG_00#1&2&3#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        )));
+        assert!(is_wine_xinput_thread_name(&w("wine_xinput_hid_update")));
+        assert!(is_wine_xinput_thread_name(&w("WINE_XINPUT_HID_UPDATE")));
+        assert!(!is_wine_xinput_thread_name(&w("wine_xinput_hid_update2")));
+        assert!(!is_wine_xinput_thread_name(&w("game_input_thread")));
     }
 }
