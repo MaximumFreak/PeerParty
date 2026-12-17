@@ -324,8 +324,11 @@ impl Blocklist {
         if st.set.len() >= MAX_BLOCKED {
             return Err(io::Error::other("the block list is full"));
         }
-        st.set.insert(fp, sanitize_name(note));
-        self.save(&mut st)?;
+        st.set.insert(fp.clone(), sanitize_name(note));
+        if let Err(e) = self.save(&mut st) {
+            st.set.remove(&fp);
+            return Err(e);
+        }
         Ok(true)
     }
 
@@ -337,10 +340,13 @@ impl Blocklist {
         if self.path.is_some() {
             self.reload(&mut st);
         }
-        if st.set.remove(&fp).is_none() {
+        let Some(prev) = st.set.remove(&fp) else {
             return Ok(false);
+        };
+        if let Err(e) = self.save(&mut st) {
+            st.set.insert(fp, prev);
+            return Err(e);
         }
-        self.save(&mut st)?;
         Ok(true)
     }
 
@@ -1004,6 +1010,24 @@ mod tests {
         assert!(
             bad_bl.is_empty(),
             "failed add_many must roll back in-memory state"
+        );
+        assert!(bad_bl.add("cccc-3333-3333-3333", "fail").is_err());
+        assert!(
+            bad_bl.is_empty(),
+            "failed add must roll back in-memory state"
+        );
+        let dir_as_file = dir.join("is-a-dir");
+        std::fs::create_dir_all(&dir_as_file).unwrap();
+        let dir_bl = Blocklist::open(Some(dir_as_file));
+        dir_bl
+            .st
+            .lock()
+            .set
+            .insert("dddd-4444-4444-4444".into(), "keep".into());
+        assert!(dir_bl.remove("dddd-4444-4444-4444").is_err());
+        assert!(
+            dir_bl.is_blocked("dddd-4444-4444-4444"),
+            "failed remove must roll back in-memory state"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

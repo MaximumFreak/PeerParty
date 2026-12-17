@@ -1103,8 +1103,8 @@ impl Session {
                 let addrs6 = hooks.own_v6(now);
                 if !addrs6.is_empty() {
                     self.send_plain(cx, &addrs6_frame(addrs6), now);
-                    self.next_advert = now + ADVERT_EVERY;
                 }
+                self.next_advert = now + ADVERT_EVERY;
             }
             if self.path != self.addr {
                 if now.duration_since(self.path_rx) >= PATH_QUIET {
