@@ -1939,6 +1939,9 @@ crate::playfab::pf_getter! { safe;
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn source_next_buffer(stream: usize, out: *mut DataBuffer) -> u32 {
+        if out.is_null() {
+            return E_BAD_ARG;
+        }
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
             return E_BAD_HANDLE;
@@ -2139,6 +2142,26 @@ mod tests {
                 len: MAX_SINK_BUFFER_BYTES + 1,
             };
             assert_eq!(sink_submit_buffer(0, &huge), E_BAD_ARG);
+            assert_eq!(source_next_buffer(0, std::ptr::null_mut()), E_BAD_ARG);
         }
+
+        // A null out-pointer must not pop a queued buffer into `lent`.
+        let handle = 0xDEAD_BEEF_usize;
+        {
+            let mut st = Stream::new(1, StreamKind::Voice, voice_format(false), 120);
+            st.feed(&[7; 960]);
+            assert_eq!(st.queue.len(), 1);
+            crate::playfab::lock_sdk(&STATE, "playfab.party.state")
+                .streams
+                .insert(handle, st);
+        }
+        let rc = unsafe { source_next_buffer(handle, std::ptr::null_mut()) };
+        let removed = crate::playfab::lock_sdk(&STATE, "playfab.party.state")
+            .streams
+            .remove(&handle)
+            .expect("test stream present");
+        assert_eq!(rc, E_BAD_ARG);
+        assert_eq!(removed.queue.len(), 1);
+        assert!(removed.lent.is_empty());
     }
 }

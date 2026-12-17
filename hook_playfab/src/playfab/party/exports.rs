@@ -106,51 +106,57 @@ mod shared {
 
     macro_rules! carried_not {
         ($keys:ident, $get:ident, $set:ident, $what:literal) => {
-            pub(super) unsafe extern "system" fn $keys(
-                h: usize,
-                count: *mut u32,
-                items: *mut usize,
-            ) -> u32 {
-                trace(concat!("Party", $what, "GetSharedPropertyKeys"), || {
-                    format!("{h:#x}: none")
-                });
-                unsafe { no_items(h, count, items) }
+            crate::sys::ffi::ffi_fn! {
+                pub(super) unsafe extern "system" fn $keys(
+                    h: usize,
+                    count: *mut u32,
+                    items: *mut usize,
+                ) -> u32 {
+                    trace(concat!("Party", $what, "GetSharedPropertyKeys"), || {
+                        format!("{h:#x}: none")
+                    });
+                    unsafe { no_items(h, count, items) }
+                }
             }
-            pub(super) unsafe extern "system" fn $get(
-                h: usize,
-                key: *const c_char,
-                value: *mut DataBuffer,
-            ) -> u32 {
-                trace(concat!("Party", $what, "GetSharedProperty"), || {
-                    format!("{h:#x} key={:?}: none", unsafe { text(key) })
-                });
-                unsafe { no_property(h, key, value) }
+            crate::sys::ffi::ffi_fn! {
+                pub(super) unsafe extern "system" fn $get(
+                    h: usize,
+                    key: *const c_char,
+                    value: *mut DataBuffer,
+                ) -> u32 {
+                    trace(concat!("Party", $what, "GetSharedProperty"), || {
+                        format!("{h:#x} key={:?}: none", unsafe { text(key) })
+                    });
+                    unsafe { no_property(h, key, value) }
+                }
             }
-            pub(super) unsafe extern "system" fn $set(
-                h: usize,
-                n: u32,
-                keys: *const *const c_char,
-                values: *const DataBuffer,
-            ) -> u32 {
-                trace(concat!("Party", $what, "SetSharedProperties"), || {
-                    let set: Vec<String> = (0..n.min(16) as usize)
-                        .map(|i| unsafe {
-                            let k = if keys.is_null() {
-                                String::new()
-                            } else {
-                                text(*keys.add(i))
-                            };
-                            let len = if values.is_null() {
-                                0
-                            } else {
-                                (*values.add(i)).len
-                            };
-                            format!("{k:?}={len}B")
-                        })
-                        .collect();
-                    format!("{h:#x} n={n} {} (not carried on the LAN)", set.join(" "))
-                });
-                OK
+            crate::sys::ffi::ffi_fn! {
+                pub(super) unsafe extern "system" fn $set(
+                    h: usize,
+                    n: u32,
+                    keys: *const *const c_char,
+                    values: *const DataBuffer,
+                ) -> u32 {
+                    trace(concat!("Party", $what, "SetSharedProperties"), || {
+                        let set: Vec<String> = (0..n.min(16) as usize)
+                            .map(|i| unsafe {
+                                let k = if keys.is_null() {
+                                    String::new()
+                                } else {
+                                    text(keys.add(i).read_unaligned())
+                                };
+                                let len = if values.is_null() {
+                                    0
+                                } else {
+                                    values.add(i).read_unaligned().len
+                                };
+                                format!("{k:?}={len}B")
+                            })
+                            .collect();
+                        format!("{h:#x} n={n} {} (not carried on the LAN)", set.join(" "))
+                    });
+                    OK
+                }
             }
         };
     }
