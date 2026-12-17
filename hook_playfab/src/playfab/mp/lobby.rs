@@ -79,7 +79,7 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
             promote = View::of(&now)
                 .members
                 .iter()
-                .find(|m| &m.entity == owner)
+                .find(|m| m.entity.eq_ignore_ascii_case(owner))
                 .map(|m| m.peer);
         }
         trace("UpdateLobby (web API)", || {
@@ -254,7 +254,7 @@ pub(crate) fn rest_join_arranged(arrangement: &str, c: RestCreate) -> Result<Str
         .strip_prefix(ARRANGED_PREFIX)
         .and_then(|r| r.split_once('-'))
     {
-        Some((_, "")) => return Err("InvalidParams"),
+        Some(("", _)) | Some((_, "")) => return Err("InvalidParams"),
         Some((creator, m)) => (Some(creator.to_string()), format!("arranged-{m}")),
         None => (None, format!("arranged-{arrangement}")),
     };
@@ -279,7 +279,10 @@ pub(crate) fn rest_join_arranged(arrangement: &str, c: RestCreate) -> Result<Str
         "pfmp-lan join arranged lobby {id} through the web API (creator {})",
         creator.as_deref().unwrap_or("whoever is first")
     );
-    if creator.as_deref() == Some(c.member.0.as_str()) {
+    if creator
+        .as_deref()
+        .is_some_and(|cr| cr.eq_ignore_ascii_case(&c.member.0))
+    {
         create()?;
         return Ok(id);
     }
@@ -351,7 +354,7 @@ pub(crate) fn rest_remove(id: &str, entity: &str) -> Result<(), &'static str> {
     let target = l
         .members
         .iter()
-        .find(|m| member_entity(m).is_some_and(|(e, _)| e == entity))
+        .find(|m| member_entity(m).is_some_and(|(e, _)| e.eq_ignore_ascii_case(entity)))
         .map(|m| m.id)
         .ok_or("LobbyMemberNotFound")?;
     if target == lan.me() {
@@ -373,7 +376,7 @@ pub(crate) fn rest_invite(id: &str, invitee: &str) -> Result<(), &'static str> {
         .peers()
         .into_iter()
         .map(|(p, _)| p)
-        .find(|p| api::entity_of(*p) == invitee)
+        .find(|p| api::entity_of(*p).eq_ignore_ascii_case(invitee))
         .ok_or("InvalidParams")?;
     let connect = format!("{CONNECT_PREFIX}{id}");
     lan.invite(Some(peer), &connect, None);
@@ -461,7 +464,11 @@ crate::sys::ffi::ffi_fn! {
                 apply(&mut lobby_now.attrs, "s:", true, &search);
                 apply(&mut lobby_now.attrs, "l:", false, &props);
                 if let Some((owner, _)) = unsafe { entity_in(u.new_owner as *const EntityKey) } {
-                    promote = l.view.members.iter().find(|m| m.entity == owner).map(|m| m.peer);
+                    promote = View::of(&lobby_now)
+                        .members
+                        .iter()
+                        .find(|m| m.entity.eq_ignore_ascii_case(&owner))
+                        .map(|m| m.peer);
                 }
                 trace("PFLobbyPostUpdate lobby", || format!("{id} search={search:?} props={props:?}"));
                 edited = Some(lobby_now);
@@ -563,7 +570,11 @@ crate::sys::ffi::ffi_fn! {
             return E_INVALIDARG;
         }
         let connect = format!("{CONNECT_PREFIX}{}", l.id);
-        let peer = lan.peers().into_iter().map(|(p, _)| p).find(|p| api::entity_of(*p) == to.0);
+        let peer = lan
+            .peers()
+            .into_iter()
+            .map(|(p, _)| p)
+            .find(|p| api::entity_of(*p).eq_ignore_ascii_case(&to.0));
         let result = match peer {
             Some(p) => {
                 lan.invite(Some(p), &connect, None);

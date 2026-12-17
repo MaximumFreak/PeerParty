@@ -253,3 +253,43 @@ fn pairs_rejects_implausible_count() {
     let res = unsafe { pairs(u32::MAX, 1, 1) };
     assert!(res.is_empty());
 }
+
+#[test]
+fn parse_sort_handles_spaces_inside_distance() {
+    let keys = parse_sort("distance{ number_key1 = 5 } desc, lobby/memberCount asc");
+    assert_eq!(
+        keys,
+        vec![
+            SortKey {
+                key: "number_key1".into(),
+                near: Some(5.0),
+                descending: true,
+            },
+            SortKey {
+                key: "lobby/memberCount".into(),
+                near: None,
+                descending: false,
+            },
+        ]
+    );
+    let me = PeerId::random();
+    let mut ls = vec![
+        lobby("x", 1, &[("s:number_key1", "9")]),
+        lobby("y", 3, &[("s:number_key1", "4")]),
+        lobby("z", 2, &[("s:number_key1", "7")]),
+    ];
+    sort_lobbies(&mut ls, me, &parse_sort("distance{number_key1 = 5} desc"));
+    assert_eq!(
+        ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+        ["x", "z", "y"]
+    );
+}
+
+#[test]
+fn view_member_matches_entity_case_insensitively() {
+    let l = lobby("a", 2, &[]);
+    let v = View::of(&l);
+    assert!(v.member("e0").is_some());
+    assert!(v.member("E1").is_some());
+    assert!(v.member("e2").is_none());
+}

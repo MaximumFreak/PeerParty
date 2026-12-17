@@ -32,31 +32,53 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn party_network_remove_local_user(net: usize, user: usize, async_id: usize) -> u32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
-        let Some(n) = s.networks.get_mut(&net) else {
-            return E_BAD_HANDLE;
+impl State {
+    pub(super) fn remove_local_user(
+        &mut self,
+        lan: Option<&Lan>,
+        net: usize,
+        user: usize,
+        async_id: usize,
+    ) -> Result<(String, bool), u32> {
+        if self.forgotten(net) {
+            return Err(E_NETWORK_GONE);
+        }
+        let Some(n) = self.networks.get_mut(&net) else {
+            return Err(E_BAD_HANDLE);
         };
         let guid = n.guid.clone();
         let removed_user = n.user == user || user == 0;
         if removed_user {
             n.user = 0;
         }
-        let pending = n.auth.as_ref().is_some_and(|p| p.user == user || user == 0);
-        if pending {
-            n.auth = None;
+        let pending = n.auth.take_if(|p| p.user == user || user == 0);
+        if let Some(p) = &pending {
+            self.push_with(
+                AuthenticateCompleted {
+                    ty: AUTHENTICATE_LOCAL_USER_COMPLETED,
+                    result: CANCELED_BY_TITLE,
+                    detail: 0,
+                    network: net,
+                    user: p.user,
+                    invitation: 0,
+                    async_id: p.async_id,
+                },
+                Vec::new(),
+                Vec::new(),
+                Some(cstring(&p.invitation)),
+                |c, _, _, t| c.invitation = t,
+            );
         }
         if removed_user {
-            s.release_endpoint(net::lan(), net, CANCELED_BY_TITLE);
+            self.release_endpoint(lan, net, CANCELED_BY_TITLE);
         }
-        s.push(LocalUserRemoved {
+        self.push(LocalUserRemoved {
             ty: LOCAL_USER_REMOVED,
             network: net,
             user,
             reason: 0,
         });
-        s.push(RemoveLocalUserCompleted {
+        self.push(RemoveLocalUserCompleted {
             ty: REMOVE_LOCAL_USER_COMPLETED,
             result: SUCCEEDED,
             detail: 0,
@@ -64,8 +86,19 @@ crate::sys::ffi::ffi_fn! {
             user,
             async_id,
         });
+        Ok((guid, pending.is_some()))
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) extern "system" fn party_network_remove_local_user(net: usize, user: usize, async_id: usize) -> u32 {
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let (guid, had_pending) = match s.remove_local_user(net::lan(), net, user, async_id) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
         drop(s);
-        if pending && let Some(lan) = net::lan() {
+        if had_pending && let Some(lan) = net::lan() {
             let _ = lan.update(&guid, None, &[], &[auth::AUTH_KEY.to_string()]);
         }
         OK
