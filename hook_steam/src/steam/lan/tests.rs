@@ -192,5 +192,5 @@ fn friend_by_index_old_and_vmethod_handle_null_out_pointer() {
     assert_eq!(unsafe { get_friend_by_index_old(p, 0, 0, 0) }, p);
     assert_eq!(out, 0);
     assert!(unsafe { get_friend_by_index_old(std::ptr::null_mut(), 0, 0, 0) }.is_null());
-    assert!(unsafe { v_get_friend_by_index(0, std::ptr::null_mut(), 0, 0) }.is_null());
+    assert!(unsafe { test_v_get_friend_by_index(0, std::ptr::null_mut(), 0, 0) }.is_null());
 }

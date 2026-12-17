@@ -1298,11 +1298,11 @@ mod tests {
         crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").insert(peer);
         {
             let mut used = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
-            used.insert((false, remote), Instant::now());
-            used.insert((true, remote), Instant::now());
+            used.insert((false, remote), std::time::Instant::now());
+            used.insert((true, remote), std::time::Instant::now());
         }
         crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
-            .insert((false, remote), Instant::now());
+            .insert((false, remote), std::time::Instant::now());
 
         on_event(&Event::PeerLeft(peer));
 

@@ -732,3 +732,13 @@ vmethod! {
         unsafe { invite_user_to_game(this, id, connect) }
     }
 }
+
+#[cfg(test)]
+pub(super) unsafe fn test_v_get_friend_by_index(
+    this: usize,
+    ret: *mut u64,
+    index: i32,
+    flags: i32,
+) -> *mut u64 {
+    unsafe { v_get_friend_by_index(this, ret, index, flags) }
+}
