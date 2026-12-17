@@ -631,12 +631,13 @@ fn parse_cache(text: &str) -> Learned {
 fn learned() -> &'static traced::Mutex<Learned> {
     STATE.learned.get_or_init(|| {
         // Our own read: not routed to a player's folder or a view.
-        let was = super::BUSY.with(|b| b.replace(true));
-        let l = cache_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|t| parse_cache(&t))
-            .unwrap_or_default();
-        super::BUSY.with(|b| b.set(was));
+        let l = {
+            let _busy = super::Busy::enter();
+            cache_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| parse_cache(&t))
+                .unwrap_or_default()
+        };
         STATE
             .any_files
             .store(!l.files.is_empty(), Ordering::Relaxed);
@@ -1329,12 +1330,13 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
     let rules = if dropped {
         Vec::new()
     } else {
-        let was = super::BUSY.with(|b| b.replace(true));
-        let bytes = std::fs::metadata(path)
-            .ok()
-            .filter(|m| m.is_file() && m.len() <= MAX_FILE_BYTES)
-            .and_then(|_| std::fs::read(path).ok());
-        super::BUSY.with(|b| b.set(was));
+        let bytes = {
+            let _busy = super::Busy::enter();
+            std::fs::metadata(path)
+                .ok()
+                .filter(|m| m.is_file() && m.len() <= MAX_FILE_BYTES)
+                .and_then(|_| std::fs::read(path).ok())
+        };
         bytes
             .and_then(|b| as_text(&b))
             .map(|(_, t)| guess_rules(&t))
@@ -1351,9 +1353,10 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
         }
     }
     if !rules.is_empty() {
-        let was = super::BUSY.with(|b| b.replace(true));
-        remember(&format!("tried\t{id}"));
-        super::BUSY.with(|b| b.set(was));
+        {
+            let _busy = super::Busy::enter();
+            remember(&format!("tried\t{id}"));
+        }
         let what: Vec<String> = rules.iter().map(Rule::describe).collect();
         log!(
             "screen: {path} looks like it holds the game's saved resolution ({}): a split-screen copy reads it as its pane's from the start (recognised on sight; PEERPARTY_SCREEN_OFF=guess turns this off)",

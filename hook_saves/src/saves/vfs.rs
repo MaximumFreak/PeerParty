@@ -485,22 +485,7 @@ fn ensure_parent(p: &Path) {
     }
 }
 
-/// Marks this thread's file calls as PeerParty's own while it lives (saves/mod.rs
-/// `BUSY`): the copies and folders made here pass straight through the hooks.
-struct Busy(bool);
-
-impl Busy {
-    fn enter() -> Busy {
-        Busy(super::BUSY.with(|b| b.replace(true)))
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        let was = self.0;
-        super::BUSY.with(|b| b.set(was));
-    }
-}
+use super::Busy;
 
 /// Where the game's call with `path` goes (module comment). The file calls made here
 /// pass straight through (`Busy`).

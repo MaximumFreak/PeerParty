@@ -182,6 +182,23 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
+/// RAII guard marking this thread's file calls as PeerParty's own so hooks pass through,
+/// guaranteeing `BUSY` is restored even if a panic unwinds.
+pub(super) struct Busy(bool);
+
+impl Busy {
+    pub(super) fn enter() -> Self {
+        Self(BUSY.with(|b| b.replace(true)))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let was = self.0;
+        BUSY.with(|b| b.set(was));
+    }
+}
+
 fn add(ours: &str, from: &str, once: bool) -> bool {
     add_pair(ours, from, once, false)
 }
@@ -1338,11 +1355,13 @@ fn ansi(p: *const u8) -> Option<String> {
     if (p as usize) < 0x10000 {
         return None;
     }
+    let end = crate::sys::win::readable_end(p as usize)?;
+    let max = (end - p as usize).min(32768);
     let mut len = 0usize;
-    while len < 32768 && unsafe { *p.add(len) } != 0 {
+    while len < max && unsafe { *p.add(len) } != 0 {
         len += 1;
     }
-    if len == 0 || len == 32768 {
+    if len == 0 || len == max {
         return None;
     }
     let n = unsafe { MultiByteToWideChar(CP_ACP, 0, p, len as i32, std::ptr::null_mut(), 0) };
@@ -2077,5 +2096,25 @@ mod tests {
         assert!(hits[0].2 && hits[0].3);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn busy_guard_restores_flag_after_unwind() {
+        assert!(!BUSY.with(Cell::get));
+        let res = std::panic::catch_unwind(|| {
+            let _g = Busy::enter();
+            assert!(BUSY.with(Cell::get));
+            panic!("simulated failure");
+        });
+        assert!(res.is_err());
+        assert!(!BUSY.with(Cell::get));
+    }
+
+    #[test]
+    fn ansi_rejects_null_low_and_unmapped_pointers() {
+        assert_eq!(ansi(std::ptr::null()), None);
+        assert_eq!(ansi(0x1234 as *const u8), None);
+        assert_eq!(ansi(0x0001_0000 as *const u8), None);
+        assert_eq!(ansi(c"save.dat".as_ptr().cast()), Some("save.dat".into()));
     }
 }
