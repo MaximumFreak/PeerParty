@@ -22,11 +22,15 @@ use crate::vk_ffi::{
     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_EXTERNAL, VK_QUEUE_FAMILY_IGNORED,
     VK_SHARING_MODE_CONCURRENT, VK_SHARING_MODE_EXCLUSIVE,
     VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR,
-    VkBaseInStructure, VkExtent3D, VkFlags, VkFormat, VkImage, VkImageCopy,
-    VkImageFormatListCreateInfo, VkImageMemoryBarrier, VkImageSubresourceLayers,
-    VkImageSubresourceRange, VkOffset3D, VkPhysicalDeviceMemoryProperties, VkResult, VkSemaphore,
-    VkSubmitInfo, VkSwapchainKHR, raw,
+    VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR, VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
+    VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR, VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
+    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
+    VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT, VK_SUCCESS,
+    VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VkBaseInStructure, VkExtent3D, VkFence, VkFlags,
+    VkFormat, VkImage, VkImageCopy, VkImageFormatListCreateInfo, VkImageMemoryBarrier,
+    VkImageSubresourceLayers, VkImageSubresourceRange, VkOffset3D,
+    VkPhysicalDeviceMemoryProperties, VkPresentIdKHR, VkResult, VkSemaphore, VkSubmitInfo,
+    VkSwapchainKHR, VkSwapchainPresentFenceInfoEXT, VkSwapchainPresentModeInfoEXT, raw,
 };
 
 /// Base value for synthetic non-null `VkSwapchainKHR` handles owned by PeerParty (`"PPVS"`).
@@ -800,6 +804,215 @@ pub unsafe fn extract_image_format_list(p_next: *const c_void) -> Vec<VkFormat> 
     Vec::new()
 }
 
+/// Extracts the non-null `VkFence` at `batch_index` from a `VkSwapchainPresentFenceInfoEXT`
+/// (or `VK_KHR_swapchain_maintenance1` alias) node in `VkPresentInfoKHR::pNext`.
+///
+/// # Safety
+/// Every non-null node reachable from `p_next` must be a valid `VkBaseInStructure`.
+/// Any node with `s_type == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT` must be a
+/// valid `VkSwapchainPresentFenceInfoEXT` whose `p_fences` pointer is valid for
+/// `swapchain_count` reads when non-null.
+pub unsafe fn extract_present_fence(p_next: *const c_void, batch_index: usize) -> Option<VkFence> {
+    let mut cur = p_next.cast::<VkBaseInStructure>();
+    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
+        if cur.is_null() {
+            return None;
+        }
+        if unsafe { (*cur).s_type } == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT {
+            let info = cur.cast::<VkSwapchainPresentFenceInfoEXT>();
+            let count = unsafe { (*info).swapchain_count } as usize;
+            let ptr = unsafe { (*info).p_fences };
+            if batch_index < count && !ptr.is_null() {
+                let fence = unsafe { *ptr.add(batch_index) };
+                if fence != 0 {
+                    return Some(fence);
+                }
+            }
+            return None;
+        }
+        cur = unsafe { (*cur).p_next };
+    }
+    None
+}
+
+fn is_per_swapchain_present_pnext(s_type: u32) -> bool {
+    matches!(
+        s_type,
+        VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT
+            | VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT
+            | VK_STRUCTURE_TYPE_PRESENT_ID_KHR
+            | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
+            | VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR
+            | VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE
+    )
+}
+
+/// Owns sliced copies of per-swapchain `VkPresentInfoKHR::pNext` structs for the real-ICD
+/// subset (`real_indices`) of a mixed virtual + real `vkQueuePresentKHR` batch.
+///
+/// If `orig_p_next` contains no per-swapchain structs, `as_ptr()` returns `orig_p_next`
+/// unchanged without allocating. Otherwise, it returns a newly linked chain of sliced
+/// copies (dropping unsupported per-swapchain structs such as `VkPresentRegionsKHR` or
+/// `VkPresentTimesInfoGOOGLE` rather than forwarding mismatched `swapchainCount` arrays).
+pub struct PresentPNextSlice {
+    head: *const c_void,
+    _fence_nodes: Vec<(Box<VkSwapchainPresentFenceInfoEXT>, Vec<VkFence>)>,
+    _mode_nodes: Vec<(Box<VkSwapchainPresentModeInfoEXT>, Vec<u32>)>,
+    _id_nodes: Vec<(Box<VkPresentIdKHR>, Vec<u64>)>,
+}
+
+impl PresentPNextSlice {
+    /// Builds a sliced `pNext` chain for `real_indices` from `orig_p_next`.
+    ///
+    /// # Safety
+    /// Every non-null node reachable from `orig_p_next` must be a valid `VkBaseInStructure`,
+    /// and any recognized per-swapchain struct must have valid pointers for its `swapchain_count`.
+    pub unsafe fn new(orig_p_next: *const c_void, real_indices: &[usize]) -> Self {
+        if orig_p_next.is_null() {
+            return Self {
+                head: std::ptr::null(),
+                _fence_nodes: Vec::new(),
+                _mode_nodes: Vec::new(),
+                _id_nodes: Vec::new(),
+            };
+        }
+
+        let mut has_per_swapchain = false;
+        let mut cur = orig_p_next.cast::<VkBaseInStructure>();
+        for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
+            if cur.is_null() {
+                break;
+            }
+            if is_per_swapchain_present_pnext(unsafe { (*cur).s_type }) {
+                has_per_swapchain = true;
+                break;
+            }
+            cur = unsafe { (*cur).p_next };
+        }
+        if !has_per_swapchain {
+            return Self {
+                head: orig_p_next,
+                _fence_nodes: Vec::new(),
+                _mode_nodes: Vec::new(),
+                _id_nodes: Vec::new(),
+            };
+        }
+
+        let mut head: *const c_void = std::ptr::null();
+        let mut fence_nodes = Vec::new();
+        let mut mode_nodes = Vec::new();
+        let mut id_nodes = Vec::new();
+
+        let mut cur = orig_p_next.cast::<VkBaseInStructure>();
+        for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
+            if cur.is_null() {
+                break;
+            }
+            let s_type = unsafe { (*cur).s_type };
+            match s_type {
+                VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT => {
+                    let src = cur.cast::<VkSwapchainPresentFenceInfoEXT>();
+                    let src_count = unsafe { (*src).swapchain_count } as usize;
+                    let src_ptr = unsafe { (*src).p_fences };
+                    let buf: Vec<VkFence> = real_indices
+                        .iter()
+                        .map(|&idx| {
+                            if idx < src_count && !src_ptr.is_null() {
+                                unsafe { *src_ptr.add(idx) }
+                            } else {
+                                0
+                            }
+                        })
+                        .collect();
+                    let p_fences = if buf.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        buf.as_ptr()
+                    };
+                    let node = Box::new(VkSwapchainPresentFenceInfoEXT {
+                        s_type,
+                        p_next: head,
+                        swapchain_count: buf.len() as u32,
+                        p_fences,
+                    });
+                    head = (&*node as *const VkSwapchainPresentFenceInfoEXT).cast::<c_void>();
+                    fence_nodes.push((node, buf));
+                }
+                VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT => {
+                    let src = cur.cast::<VkSwapchainPresentModeInfoEXT>();
+                    let src_count = unsafe { (*src).swapchain_count } as usize;
+                    let src_ptr = unsafe { (*src).p_present_modes };
+                    let buf: Vec<u32> = real_indices
+                        .iter()
+                        .map(|&idx| {
+                            if idx < src_count && !src_ptr.is_null() {
+                                unsafe { *src_ptr.add(idx) }
+                            } else {
+                                0
+                            }
+                        })
+                        .collect();
+                    let p_present_modes = if buf.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        buf.as_ptr()
+                    };
+                    let node = Box::new(VkSwapchainPresentModeInfoEXT {
+                        s_type,
+                        p_next: head,
+                        swapchain_count: buf.len() as u32,
+                        p_present_modes,
+                    });
+                    head = (&*node as *const VkSwapchainPresentModeInfoEXT).cast::<c_void>();
+                    mode_nodes.push((node, buf));
+                }
+                VK_STRUCTURE_TYPE_PRESENT_ID_KHR | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR => {
+                    let src = cur.cast::<VkPresentIdKHR>();
+                    let src_count = unsafe { (*src).swapchain_count } as usize;
+                    let src_ptr = unsafe { (*src).p_present_ids };
+                    let buf: Vec<u64> = real_indices
+                        .iter()
+                        .map(|&idx| {
+                            if idx < src_count && !src_ptr.is_null() {
+                                unsafe { *src_ptr.add(idx) }
+                            } else {
+                                0
+                            }
+                        })
+                        .collect();
+                    let p_present_ids = if buf.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        buf.as_ptr()
+                    };
+                    let node = Box::new(VkPresentIdKHR {
+                        s_type,
+                        p_next: head,
+                        swapchain_count: buf.len() as u32,
+                        p_present_ids,
+                    });
+                    head = (&*node as *const VkPresentIdKHR).cast::<c_void>();
+                    id_nodes.push((node, buf));
+                }
+                _ => {}
+            }
+            cur = unsafe { (*cur).p_next };
+        }
+
+        Self {
+            head,
+            _fence_nodes: fence_nodes,
+            _mode_nodes: mode_nodes,
+            _id_nodes: id_nodes,
+        }
+    }
+
+    /// Returns the sliced `pNext` head pointer valid for the lifetime of `self`.
+    pub fn as_ptr(&self) -> *const c_void {
+        self.head
+    }
+}
+
 /// Implements `vkGetSwapchainImagesKHR` count/array/`VK_INCOMPLETE` semantics.
 ///
 /// # Safety
@@ -1480,5 +1693,110 @@ mod tests {
 
         assert_eq!(sanitize_old_swapchain_handle(0x1234, true), 0);
         assert_eq!(sanitize_old_swapchain_handle(0x1234, false), 0x1234);
+    }
+
+    #[test]
+    fn extract_present_fence_reads_indexed_fence_and_skips_null() {
+        let fences = [0x1111u64, 0u64, 0x3333u64];
+        let fence_info = VkSwapchainPresentFenceInfoEXT {
+            s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
+            p_next: ptr::null(),
+            swapchain_count: fences.len() as u32,
+            p_fences: fences.as_ptr(),
+        };
+        let wrapper = VkBaseInStructure {
+            s_type: 9999,
+            p_next: (&fence_info as *const VkSwapchainPresentFenceInfoEXT).cast(),
+        };
+        let p_next = (&wrapper as *const VkBaseInStructure).cast::<c_void>();
+
+        unsafe {
+            assert_eq!(extract_present_fence(ptr::null(), 0), None);
+            assert_eq!(extract_present_fence(p_next, 0), Some(0x1111));
+            assert_eq!(extract_present_fence(p_next, 1), None);
+            assert_eq!(extract_present_fence(p_next, 2), Some(0x3333));
+            assert_eq!(extract_present_fence(p_next, 3), None);
+        }
+    }
+
+    #[test]
+    fn present_pnext_slice_passthrough_and_subset_filtering() {
+        let unrelated = VkBaseInStructure {
+            s_type: 12345,
+            p_next: ptr::null(),
+        };
+        let unrelated_ptr = (&unrelated as *const VkBaseInStructure).cast::<c_void>();
+        unsafe {
+            let empty = PresentPNextSlice::new(ptr::null(), &[0]);
+            assert!(empty.as_ptr().is_null());
+
+            let passthrough = PresentPNextSlice::new(unrelated_ptr, &[0]);
+            assert_eq!(passthrough.as_ptr(), unrelated_ptr);
+        }
+
+        let fences = [0x10u64, 0x20, 0x30];
+        let modes = [1u32, 2, 3];
+        let ids = [100u64, 200, 300];
+        let regions_stub = VkBaseInStructure {
+            s_type: VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR,
+            p_next: ptr::null(),
+        };
+        let id_info = VkPresentIdKHR {
+            s_type: VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
+            p_next: (&regions_stub as *const VkBaseInStructure).cast(),
+            swapchain_count: 3,
+            p_present_ids: ids.as_ptr(),
+        };
+        let mode_info = VkSwapchainPresentModeInfoEXT {
+            s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT,
+            p_next: (&id_info as *const VkPresentIdKHR).cast(),
+            swapchain_count: 3,
+            p_present_modes: modes.as_ptr(),
+        };
+        let fence_info = VkSwapchainPresentFenceInfoEXT {
+            s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
+            p_next: (&mode_info as *const VkSwapchainPresentModeInfoEXT).cast(),
+            swapchain_count: 3,
+            p_fences: fences.as_ptr(),
+        };
+
+        unsafe {
+            let sliced = PresentPNextSlice::new(
+                (&fence_info as *const VkSwapchainPresentFenceInfoEXT).cast(),
+                &[0, 2],
+            );
+            let mut seen_fence = false;
+            let mut seen_mode = false;
+            let mut seen_id = false;
+            let mut cur = sliced.as_ptr().cast::<VkBaseInStructure>();
+            while !cur.is_null() {
+                match (*cur).s_type {
+                    VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT => {
+                        let f = &*cur.cast::<VkSwapchainPresentFenceInfoEXT>();
+                        assert_eq!(f.swapchain_count, 2);
+                        assert_eq!(*f.p_fences.add(0), 0x10);
+                        assert_eq!(*f.p_fences.add(1), 0x30);
+                        seen_fence = true;
+                    }
+                    VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT => {
+                        let m = &*cur.cast::<VkSwapchainPresentModeInfoEXT>();
+                        assert_eq!(m.swapchain_count, 2);
+                        assert_eq!(*m.p_present_modes.add(0), 1);
+                        assert_eq!(*m.p_present_modes.add(1), 3);
+                        seen_mode = true;
+                    }
+                    VK_STRUCTURE_TYPE_PRESENT_ID_KHR => {
+                        let id = &*cur.cast::<VkPresentIdKHR>();
+                        assert_eq!(id.swapchain_count, 2);
+                        assert_eq!(*id.p_present_ids.add(0), 100);
+                        assert_eq!(*id.p_present_ids.add(1), 300);
+                        seen_id = true;
+                    }
+                    other => panic!("unexpected sType {other} in sliced pNext"),
+                }
+                cur = (*cur).p_next;
+            }
+            assert!(seen_fence && seen_mode && seen_id);
+        }
     }
 }

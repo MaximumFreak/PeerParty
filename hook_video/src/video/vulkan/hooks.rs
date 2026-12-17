@@ -7,6 +7,8 @@ use crate::sys::detour::DetourSlot;
 use peerparty_vk_proto::vk_dispatch::{
     FAST_DEVICE_SLOTS, FAST_QUEUE_SLOTS, FastDispatchTable, FastHandleMap,
 };
+use peerparty_vk_proto::vk_ffi::VkReleaseSwapchainImagesInfoEXT;
+use peerparty_vk_proto::vk_swapchain::{PresentPNextSlice, extract_present_fence};
 
 use super::*;
 
@@ -26,6 +28,8 @@ pub(super) type AcquireNextImage =
     unsafe extern "system" fn(usize, u64, u64, u64, u64, *mut u32) -> i32;
 pub(super) type AcquireNextImage2 =
     unsafe extern "system" fn(usize, *const AcquireNextImageInfo, *mut u32) -> i32;
+pub(super) type ReleaseSwapchainImages =
+    unsafe extern "system" fn(usize, *const VkReleaseSwapchainImagesInfoEXT) -> i32;
 pub(super) type QueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
 pub(super) type QueueSubmit2 = unsafe extern "system" fn(usize, u32, usize, u64) -> i32;
 pub(super) type CreateSurface =
@@ -53,9 +57,11 @@ pub(super) enum DispatchFn {
     CreateSurface = 13,
     GetMemProps2 = 14,
     GetMemProps2Khr = 15,
+    ReleaseSwapchainImagesExt = 16,
+    ReleaseSwapchainImagesKhr = 17,
 }
 
-const DISPATCH_FN_COUNT: usize = 16;
+const DISPATCH_FN_COUNT: usize = 18;
 
 pub(super) const MAX_SURFACES: usize = 32;
 
@@ -320,6 +326,14 @@ pub(super) fn ours(name: &str, real: Pfn, dev: Option<usize>) -> Option<Pfn> {
         "vkAcquireNextImage2KHR" => (
             DispatchFn::AcquireNextImage2,
             acquire_next_image2 as *const () as usize,
+        ),
+        "vkReleaseSwapchainImagesEXT" => (
+            DispatchFn::ReleaseSwapchainImagesExt,
+            release_swapchain_images_ext as *const () as usize,
+        ),
+        "vkReleaseSwapchainImagesKHR" => (
+            DispatchFn::ReleaseSwapchainImagesKhr,
+            release_swapchain_images_khr as *const () as usize,
         ),
         "vkQueuePresentKHR" => (DispatchFn::Present, queue_present as *const () as usize),
         "vkQueueSubmit" => (DispatchFn::QueueSubmit, queue_submit as *const () as usize),
@@ -1172,6 +1186,55 @@ pub fn presented_recently() -> bool {
     t != 0 && now_ms().saturating_sub(t) < 1000
 }
 
+fn release_swapchain_images_impl(
+    dev: usize,
+    info: *const VkReleaseSwapchainImagesInfoEXT,
+    slot: DispatchFn,
+) -> i32 {
+    if info.is_null() {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    let rel = unsafe { *info };
+    if rel.swapchain != 0 {
+        let indices: &[u32] = if rel.image_index_count > 0 && !rel.p_image_indices.is_null() {
+            unsafe {
+                std::slice::from_raw_parts(rel.p_image_indices, rel.image_index_count as usize)
+            }
+        } else {
+            &[]
+        };
+        if std::panic::catch_unwind(|| virtual_swapchain::release_images(rel.swapchain, indices))
+            .unwrap_or(false)
+        {
+            return VK_SUCCESS;
+        }
+    }
+    let pfn = real_for(Some(dev), slot);
+    if pfn == 0 {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    let real: ReleaseSwapchainImages = unsafe { std::mem::transmute(pfn) };
+    unsafe { real(dev, info) }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn release_swapchain_images_ext(
+        dev: usize,
+        info: *const VkReleaseSwapchainImagesInfoEXT,
+    ) -> i32 {
+        release_swapchain_images_impl(dev, info, DispatchFn::ReleaseSwapchainImagesExt)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn release_swapchain_images_khr(
+        dev: usize,
+        info: *const VkReleaseSwapchainImagesInfoEXT,
+    ) -> i32 {
+        release_swapchain_images_impl(dev, info, DispatchFn::ReleaseSwapchainImagesKhr)
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_present(queue: usize, info: *const PresentInfo) -> i32 {
         let dev = device_for_queue(queue);
@@ -1238,6 +1301,7 @@ pub(super) fn presenting(
                 real: &'a dyn Fn(usize, *const PresentInfo) -> i32,
                 queue: usize,
                 info: &'a PresentInfo,
+                real_indices: &'a [usize],
             }
 
             impl PresentBatchBackend for WinPresentBatchBackend<'_> {
@@ -1248,10 +1312,23 @@ pub(super) fn presenting(
                     wait_semaphores: *const u64,
                     need_signal_sem: bool,
                 ) -> PresentVirtualOutcome {
+                    let present_fence = unsafe {
+                        extract_present_fence(
+                            self.info.next as *const std::ffi::c_void,
+                            item.batch_index,
+                        )
+                    };
                     if !virtual_swapchain::check_presentable(item.swapchain, item.image_index) {
+                        let consumed_waits = virtual_swapchain::signal_refused_present_sync(
+                            self.queue,
+                            !need_signal_sem,
+                            wait_count,
+                            wait_semaphores,
+                            present_fence,
+                        );
                         return PresentVirtualOutcome {
                             result: VK_ERROR_OUT_OF_DATE_KHR,
-                            consumed_waits: false,
+                            consumed_waits,
                             next_semaphore: None,
                         };
                     }
@@ -1284,6 +1361,7 @@ pub(super) fn presenting(
                             cur_wait_count,
                             cur_waits,
                             need_signal_sem,
+                            present_fence,
                         )
                     })
                     .unwrap_or(PresentVirtualOutcome {
@@ -1294,15 +1372,49 @@ pub(super) fn presenting(
                     if outcome.consumed_waits {
                         outcome
                     } else if drew.is_some() {
-                        // Overlay already consumed the wait semaphores and signalled `drew`;
-                        // keep it in the chain for any remaining swapchains in this batch.
-                        PresentVirtualOutcome {
-                            result: outcome.result,
-                            consumed_waits: true,
-                            next_semaphore: drew,
+                        // Overlay already consumed the wait semaphores and signalled `drew`.
+                        // If this is the last item, consume `drew` and signal `present_fence`;
+                        // otherwise signal `present_fence` and carry `drew` forward.
+                        if !need_signal_sem {
+                            let _ = virtual_swapchain::signal_refused_present_sync(
+                                self.queue,
+                                true,
+                                cur_wait_count,
+                                cur_waits,
+                                present_fence,
+                            );
+                            PresentVirtualOutcome {
+                                result: outcome.result,
+                                consumed_waits: true,
+                                next_semaphore: None,
+                            }
+                        } else {
+                            let _ = virtual_swapchain::signal_refused_present_sync(
+                                self.queue,
+                                false,
+                                0,
+                                std::ptr::null(),
+                                present_fence,
+                            );
+                            PresentVirtualOutcome {
+                                result: outcome.result,
+                                consumed_waits: true,
+                                next_semaphore: drew,
+                            }
                         }
                     } else {
-                        outcome
+                        let consumed_waits = virtual_swapchain::signal_refused_present_sync(
+                            self.queue,
+                            !need_signal_sem,
+                            wait_count,
+                            wait_semaphores,
+                            present_fence,
+                        );
+                        PresentVirtualOutcome {
+                            result: outcome.result,
+                            consumed_waits,
+                            next_semaphore: None,
+                        }
                     }
                 }
 
@@ -1314,9 +1426,15 @@ pub(super) fn presenting(
                     wait_count: u32,
                     wait_semaphores: *const u64,
                 ) -> i32 {
+                    let p_next_slice = unsafe {
+                        PresentPNextSlice::new(
+                            self.info.next as *const std::ffi::c_void,
+                            self.real_indices,
+                        )
+                    };
                     let filtered = PresentInfo {
                         s_type: self.info.s_type,
-                        next: self.info.next,
+                        next: p_next_slice.as_ptr() as usize,
                         wait_count,
                         waits: wait_semaphores,
                         swap_count: swapchains.len() as u32,
@@ -1334,6 +1452,7 @@ pub(super) fn presenting(
                 real,
                 queue,
                 info: i,
+                real_indices: &real_indices,
             };
             let overall_res = unsafe {
                 drive_present_batch(

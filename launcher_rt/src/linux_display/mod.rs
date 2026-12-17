@@ -27,7 +27,7 @@ pub mod wayland_outputs;
 #[cfg(unix)]
 mod xrandr;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(any(unix, test))]
 use crate::display::MonitorBounds;
@@ -164,6 +164,39 @@ pub fn is_gamescope_env(
     xdg_runtime_dir: Option<&Path>,
     socket_exists: impl Fn(&Path) -> bool,
 ) -> bool {
+    is_gamescope_env_with_wayland(
+        xdg_current_desktop,
+        gamescope_wl_display,
+        None,
+        xdg_runtime_dir,
+        socket_exists,
+        |_, _| false,
+    )
+}
+
+fn resolve_wayland_socket(display: &str, xdg_runtime_dir: Option<&Path>) -> PathBuf {
+    let p = Path::new(display);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    if let Some(rt) = xdg_runtime_dir.filter(|d| !d.as_os_str().is_empty()) {
+        return rt.join(p);
+    }
+    p.to_path_buf()
+}
+
+/// Pure predicate for Gamescope detection that also cross-checks `WAYLAND_DISPLAY`
+/// against `GAMESCOPE_WAYLAND_DISPLAY` (including `same_socket` dev/ino matching for
+/// container bind mounts, and falling back to true when `WAYLAND_DISPLAY` is missing or
+/// points to a non-existent socket).
+pub fn is_gamescope_env_with_wayland(
+    xdg_current_desktop: Option<&str>,
+    gamescope_wl_display: Option<&str>,
+    wayland_display: Option<&str>,
+    xdg_runtime_dir: Option<&Path>,
+    socket_exists: impl Fn(&Path) -> bool,
+    same_socket: impl Fn(&Path, &Path) -> bool,
+) -> bool {
     if let Some(desktop) = xdg_current_desktop.map(str::trim).filter(|s| !s.is_empty()) {
         if desktop
             .split(':')
@@ -198,18 +231,27 @@ pub fn is_gamescope_env(
             return false;
         }
     }
-    let Some(wl) = gamescope_wl_display
+    let Some(gs_wl) = gamescope_wl_display
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
         return false;
     };
-    let wl_path = Path::new(wl);
-    if wl_path.is_absolute() {
-        return socket_exists(wl_path);
+    let gs_path = resolve_wayland_socket(gs_wl, xdg_runtime_dir);
+    let can_probe = Path::new(gs_wl).is_absolute()
+        || xdg_runtime_dir.is_some_and(|p| !p.as_os_str().is_empty());
+    if can_probe && !socket_exists(&gs_path) {
+        return false;
     }
-    if let Some(rt) = xdg_runtime_dir.filter(|p| !p.as_os_str().is_empty()) {
-        return socket_exists(&rt.join(wl_path));
+    if let Some(wl) = wayland_display.map(str::trim).filter(|s| !s.is_empty()) {
+        let wl_path = resolve_wayland_socket(wl, xdg_runtime_dir);
+        if wl_path != gs_path
+            && !same_socket(&gs_path, &wl_path)
+            && can_probe
+            && socket_exists(&wl_path)
+        {
+            return false;
+        }
     }
     true
 }
@@ -217,18 +259,40 @@ pub fn is_gamescope_env(
 /// Whether we are running inside SteamOS Gaming Mode (Gamescope nested compositor).
 pub fn in_gamescope() -> bool {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
-    let wl = std::env::var("GAMESCOPE_WAYLAND_DISPLAY").ok();
+    let gs_wl = std::env::var("GAMESCOPE_WAYLAND_DISPLAY").ok();
+    let wl = std::env::var("WAYLAND_DISPLAY").ok();
     let rt = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-    is_gamescope_env(desktop.as_deref(), wl.as_deref(), rt.as_deref(), |p| {
-        #[cfg(unix)]
-        {
-            std::os::unix::net::UnixStream::connect(p).is_ok()
-        }
-        #[cfg(not(unix))]
-        {
-            p.exists()
-        }
-    })
+    is_gamescope_env_with_wayland(
+        desktop.as_deref(),
+        gs_wl.as_deref(),
+        wl.as_deref(),
+        rt.as_deref(),
+        |p| {
+            #[cfg(unix)]
+            {
+                std::os::unix::net::UnixStream::connect(p).is_ok()
+            }
+            #[cfg(not(unix))]
+            {
+                p.exists()
+            }
+        },
+        |a, b| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                match (std::fs::metadata(a), std::fs::metadata(b)) {
+                    (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+                    _ => false,
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (a, b);
+                false
+            }
+        },
+    )
 }
 
 /// Returns the unclamped global desktop logical DPI (`Xft.dpi` -> `QT_SCALE_FACTOR` /

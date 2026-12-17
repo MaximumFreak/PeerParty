@@ -13,6 +13,7 @@ use super::lifecycle::{
 use super::swapchain::{
     acquire_next_image_khr, acquire_next_image2_khr, create_swapchain_khr, destroy_swapchain_khr,
     get_swapchain_images_khr, queue_present_khr, queue_submit, queue_submit2, queue_submit2_khr,
+    release_swapchain_images_ext, release_swapchain_images_khr,
 };
 use super::{DeviceState, as_void_fn, devices, dispatch_key, instances};
 
@@ -50,6 +51,16 @@ pub(super) fn intercepted_device_proc(
     }
     if name == c"vkAcquireNextImage2KHR" && state.is_none_or(|s| s.acquire_next_image2.is_some()) {
         return as_void_fn(acquire_next_image2_khr as *const ());
+    }
+    if name == c"vkReleaseSwapchainImagesEXT"
+        && state.is_none_or(|s| s.release_swapchain_images_ext.is_some())
+    {
+        return as_void_fn(release_swapchain_images_ext as *const ());
+    }
+    if name == c"vkReleaseSwapchainImagesKHR"
+        && state.is_none_or(|s| s.release_swapchain_images_khr.is_some())
+    {
+        return as_void_fn(release_swapchain_images_khr as *const ());
     }
     if name == c"vkQueuePresentKHR" {
         return as_void_fn(queue_present_khr as *const ());

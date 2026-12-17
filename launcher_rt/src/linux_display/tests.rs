@@ -288,6 +288,33 @@ fn per_output_fractional_dpi_and_edid_parsers() {
         |p| p == rt.join("gamescope-0")
     ));
     assert!(!is_gamescope_env(None, None, Some(rt), |_| true));
+
+    // Cross-check WAYLAND_DISPLAY against GAMESCOPE_WAYLAND_DISPLAY (other live compositor vs
+    // pressure-vessel bind-mounted same inode vs missing fallback socket).
+    assert!(!is_gamescope_env_with_wayland(
+        None,
+        Some("gamescope-0"),
+        Some("wayland-1"),
+        Some(rt),
+        |_| true,
+        |_, _| false,
+    ));
+    assert!(is_gamescope_env_with_wayland(
+        None,
+        Some("gamescope-0"),
+        Some("wayland-0"),
+        Some(rt),
+        |_| true,
+        |a, b| a == rt.join("gamescope-0") && b == rt.join("wayland-0"),
+    ));
+    assert!(is_gamescope_env_with_wayland(
+        None,
+        Some("gamescope-0"),
+        Some("wayland-0"),
+        Some(rt),
+        |p| p == rt.join("gamescope-0"),
+        |_, _| false,
+    ));
 }
 
 #[test]
