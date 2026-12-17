@@ -47,7 +47,8 @@ pub mod users;
 mod voip;
 
 use peerparty_core::sync::traced::Mutex;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use config::Config;
@@ -382,12 +383,35 @@ impl State {
     fn save_matches(&self) {
         let Some(dir) = &self.dir else { return };
         let text = Json::Arr(self.matches.clone()).to_string();
-        if let Err(e) = std::fs::create_dir_all(dir)
-            .and_then(|_| std::fs::write(dir.join("matches.json"), text))
-        {
+        if let Err(e) = write_atomic(&dir.join("matches.json"), &text) {
             log!("rallyhere: the matches could not be kept: {e}");
         }
     }
+}
+
+/// Writes `text` to `path` via a unique sibling temporary file and atomic rename, falling
+/// back to a copy if another split-screen process holds `path` open on Windows.
+pub(super) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(err) = std::fs::write(&tmp, text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        if std::fs::copy(&tmp, path).is_ok() {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 static STATE: LazyLock<Mutex<State>> =
@@ -963,5 +987,28 @@ mod tests {
             error_body(false, "error_no_auth", "x"),
             r#"{"auth_success":false,"error_code":"error_no_auth","desc":"x"}"#
         );
+    }
+
+    #[test]
+    fn write_atomic_replaces_file_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "peerparty-rh-atomic-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let path = dir.join("sub").join("matches.json");
+        write_atomic(&path, "[1]").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1]");
+        write_atomic(&path, "[1,2]").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1,2]");
+        let entries: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(entries.len(), 1, "no leftover temp files");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

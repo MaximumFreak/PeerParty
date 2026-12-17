@@ -493,11 +493,7 @@ fn write_file(dir: &Path, file: TitleFile, text: &str) -> Result<bool, String> {
     }
     let folder = dir.join(file.api);
     std::fs::create_dir_all(&folder).map_err(|e| format!("no folder ({:?})", e.kind()))?;
-    let tmp = folder.join(format!(".{}.{}.tmp", file.name, std::process::id()));
-    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("can't be written ({:?})", e.kind()));
-    }
+    super::write_atomic(&path, text).map_err(|e| format!("can't be written ({:?})", e.kind()))?;
     Ok(true)
 }
 
