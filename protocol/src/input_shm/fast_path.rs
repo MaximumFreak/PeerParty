@@ -9,10 +9,16 @@ use super::{
     put,
 };
 
-/// Advances a fast-path generation counter while skipping `0` (the "never written" sentinel).
+/// Advances a fast-path generation counter while skipping `0` (the "never written" sentinel)
+/// without ever publishing `0` to concurrent lock-free readers.
 fn bump_generation(counter: &AtomicU32) {
-    if counter.fetch_add(1, Ordering::Release) == u32::MAX {
-        let _ = counter.compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed);
+    let mut cur = counter.load(Ordering::Relaxed);
+    loop {
+        let next = cur.wrapping_add(1).max(1);
+        match counter.compare_exchange_weak(cur, next, Ordering::Release, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(observed) => cur = observed,
+        }
     }
 }
 
