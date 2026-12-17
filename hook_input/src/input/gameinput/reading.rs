@@ -38,23 +38,23 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
         return hr;
     }
     // The held reading: AddRef'd under the lock (another thread's `hidden` may let it
-    // go), the real call made outside it.
-    {
+    // go), the real call made outside it. Capture `epoch` before the real call so a
+    // concurrent `hidden()` prevents caching a stale reading without calling `should_hold`
+    // (which can re-enter `hidden()` via `virtual_policy`) while holding `STATE.held`.
+    let epoch = {
         let held = crate::input::lock_state(&STATE.held, "input.gameinput.held");
-        if let Some(&(_, _, r)) = held.iter().find(|(k, d, _)| *k == kind && *d == device) {
+        if let Some(r) = held.find(kind, device) {
             unsafe { add_ref(r) };
             unsafe { *out = r };
             return 0;
         }
-    }
+        held.epoch
+    };
     let hr = unsafe { h.call(this, kind, device, out) };
-    if hr >= 0 && unsafe { *out } != 0 {
+    if hr >= 0 && unsafe { *out } != 0 && should_hold(kind) {
         let r = unsafe { *out };
         let mut held = crate::input::lock_state(&STATE.held, "input.gameinput.held");
-        if should_hold(kind) && !held.iter().any(|(k, d, _)| *k == kind && *d == device) {
-            unsafe { add_ref(r) };
-            held.push((kind, device, r));
-        }
+        held.insert_if_epoch(epoch, kind, device, r);
     }
     hr
 }

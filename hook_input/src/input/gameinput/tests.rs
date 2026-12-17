@@ -19,7 +19,7 @@ use super::device::{
 };
 use super::hooks::{call_create, hook_found, versions};
 use super::reading::{has_previous, relay, relay_v0};
-use super::state::{DETOURS, DeviceRelay, ProbeWake, STATE, relay_for};
+use super::state::{DETOURS, DeviceRelay, HeldReadings, ProbeWake, STATE, relay_for};
 use super::{devices_changed, held_kind, note_reached, take_reached};
 
 #[test]
@@ -575,4 +575,61 @@ fn device_relay_record_announced_deduplicates_atomically() {
     assert_eq!(obj.refs.load(Ordering::Relaxed), 2);
     drop(relay);
     assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn held_readings_rejects_stale_insert_after_hidden_bump() {
+    #[repr(C)]
+    struct FakeReading {
+        _vtable: *const [usize; 3],
+        refs: AtomicU64,
+    }
+    unsafe extern "system" fn qi(_: usize, _: *const [u8; 16], _: *mut usize) -> i32 {
+        -1
+    }
+    unsafe extern "system" fn add_ref_fn(this: usize) -> u32 {
+        let o = unsafe { &*(this as *const FakeReading) };
+        (o.refs.fetch_add(1, Ordering::Relaxed) + 1) as u32
+    }
+    unsafe extern "system" fn release_fn(this: usize) -> u32 {
+        let o = unsafe { &*(this as *const FakeReading) };
+        (o.refs.fetch_sub(1, Ordering::Relaxed) - 1) as u32
+    }
+    let vtable: [usize; 3] = [
+        qi as *const () as usize,
+        add_ref_fn as *const () as usize,
+        release_fn as *const () as usize,
+    ];
+    let reading = FakeReading {
+        _vtable: &vtable,
+        refs: AtomicU64::new(1),
+    };
+    let ptr = std::ptr::from_ref(&reading) as usize;
+
+    let mut held = HeldReadings::new();
+    let seen_epoch = held.epoch;
+    // Simulate `hidden()` running while `GetCurrentReading` is in flight.
+    let drained = held.drain_and_bump();
+    assert!(drained.is_empty());
+    assert_ne!(held.epoch, seen_epoch);
+
+    // Stale insert with pre-hidden epoch must be rejected without calling AddRef.
+    assert!(!held.insert_if_epoch(seen_epoch, GAMEPAD, 0, ptr));
+    assert_eq!(reading.refs.load(Ordering::Relaxed), 1);
+    assert!(held.find(GAMEPAD, 0).is_none());
+
+    // Insert with current epoch succeeds, AddRefs once, and deduplicates.
+    let current_epoch = held.epoch;
+    assert!(held.insert_if_epoch(current_epoch, GAMEPAD, 0, ptr));
+    assert_eq!(reading.refs.load(Ordering::Relaxed), 2);
+    assert_eq!(held.find(GAMEPAD, 0), Some(ptr));
+    assert!(!held.insert_if_epoch(current_epoch, GAMEPAD, 0, ptr));
+    assert_eq!(reading.refs.load(Ordering::Relaxed), 2);
+
+    // Next `hidden()` drains the cached reading for release outside the lock.
+    let drained = held.drain_and_bump();
+    assert_eq!(drained, vec![(GAMEPAD, 0, ptr)]);
+    assert!(held.find(GAMEPAD, 0).is_none());
+    release(ptr);
+    assert_eq!(reading.refs.load(Ordering::Relaxed), 1);
 }
