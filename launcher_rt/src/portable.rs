@@ -255,9 +255,13 @@ fn copy_dir(from: &Path, to: &Path, top: bool) -> io::Result<()> {
             continue;
         }
         let dest = to.join(&name);
-        if e.file_type()?.is_dir() {
+        let ft = e.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
             copy_dir(&e.path(), &dest, false)?;
-        } else {
+        } else if ft.is_file() {
             std::fs::copy(e.path(), &dest)?;
         }
     }
@@ -490,5 +494,23 @@ mod tests {
             Some(mount.clone())
         );
         assert_eq!(resolve_exe(None, Some(mount.clone())), Some(mount));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_skips_symlinks() {
+        let r = root("symlinks");
+        let (src, dst) = (r.join("src"), r.join("dst"));
+        let outside = r.join("outside.txt");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(&outside, "secret").unwrap();
+        std::fs::write(src.join("keep.txt"), "ok").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(r.join("missing.txt"), src.join("dangling.txt")).unwrap();
+        copy_dir(&src, &dst, true).unwrap();
+        assert_eq!(std::fs::read_to_string(dst.join("keep.txt")).unwrap(), "ok");
+        assert!(!dst.join("link.txt").exists());
+        assert!(!dst.join("dangling.txt").exists());
+        let _ = std::fs::remove_dir_all(&r);
     }
 }

@@ -812,10 +812,16 @@ impl Settings {
             return self.clone();
         }
         locked(path, || {
-            // A file that doesn't read (or isn't there) has nothing to keep: ours goes in whole.
             let merged = match Self::read(path) {
                 Ok(disk) => merge3_into(base, self, &disk).unwrap_or_else(|| self.clone()),
-                Err(_) => self.clone(),
+                Err(Unread::Missing) => self.clone(),
+                Err(Unread::Held) => return self.clone(),
+                Err(Unread::Broken(text)) => {
+                    if !text.trim().is_empty() {
+                        let _ = fs::write(path.with_extension("json.bad"), &text);
+                    }
+                    self.clone()
+                }
             };
             merged.write_to(path);
             merged
@@ -846,7 +852,7 @@ impl Settings {
         }
         if let Ok(text) = serde_json::to_string_pretty(self) {
             let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-            if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, path).is_err() {
+            if fs::write(&tmp, text).is_err() || fs::rename(&tmp, path).is_err() {
                 let _ = fs::remove_file(&tmp);
             }
         }
@@ -1348,5 +1354,38 @@ mod tests {
         assert_eq!(o.split_input(1), "auto");
         assert_eq!(o.split_input(2), "xinput:0");
         assert_eq!(o.split_inputs_arg().as_deref(), Some("kbm,auto,xinput:0"));
+    }
+
+    #[test]
+    fn save_over_preserves_broken_file_as_bad_and_skips_held_path() {
+        let dir = std::env::temp_dir().join(format!("peerparty-save-over-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let broken_path = dir.join("ui.json");
+        fs::write(&broken_path, "{broken json").unwrap();
+        let base = Settings::default();
+        let ours = Settings {
+            onboarded: true,
+            ..Settings::default()
+        };
+        ours.save_over_at(&broken_path, &base);
+        assert_eq!(
+            fs::read_to_string(dir.join("ui.json.bad")).unwrap(),
+            "{broken json"
+        );
+        assert!(Settings::load_from(&broken_path).onboarded);
+
+        // A directory at the target path triggers Unread::Held (cannot be read as a file).
+        let held_path = dir.join("held.json");
+        fs::create_dir_all(&held_path).unwrap();
+        ours.save_over_at(&held_path, &base);
+        assert!(held_path.is_dir());
+        assert!(
+            !dir.join(format!("held.json.{}.tmp", std::process::id()))
+                .exists()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
