@@ -215,8 +215,11 @@ impl D3d11Ring {
     /// The copy into `slot` was queued on this device's context: signal the content fence
     /// after it, send it to the GPU, and publish the slot.
     pub fn finish(&mut self, slot: usize) {
-        self.value += 1;
-        self.ctx4.signal(&self.content, self.value);
+        let next = self.value.wrapping_add(1);
+        if self.ctx4.signal(&self.content, next) < 0 {
+            return;
+        }
+        self.value = next;
         self.ctx.flush();
         publish(self.generation, slot, self.value);
     }

@@ -692,6 +692,9 @@ pub fn set_capture(
 
     if enabled {
         ensure_hooks();
+        if Api::Vulkan.state().load(Ordering::Acquire) == HOOKED {
+            vulkan::loaded();
+        }
         attach_split_screen();
     }
 }
