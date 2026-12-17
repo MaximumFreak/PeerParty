@@ -505,7 +505,7 @@ impl LayoutStudio {
 
     /// Finalizes any active mouse drag, completing an in-progress swap cleanly (restoring
     /// pre-drag rect and `keep_picture` before swapping) and emitting `Commit`.
-    pub(super) fn finish_drag(&mut self, actions: &mut Vec<StudioAction>) -> bool {
+    fn finish_drag(&mut self, actions: &mut Vec<StudioAction>) -> bool {
         let Some(drag) = self.drag.take() else {
             return false;
         };
