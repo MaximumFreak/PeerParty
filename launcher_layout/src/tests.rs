@@ -1226,3 +1226,169 @@ fn pane_interior_hover_uses_move_cursor_icon() {
         "hovering a draggable pane interior should show the Move cursor"
     );
 }
+
+#[test]
+fn adjust_mode_lb_moves_previous_monitor_on_three_monitors() {
+    let mut studio = LayoutStudio::new();
+    let slots = LayoutPreset::Horizontal.to_slots(2);
+    let bounds = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let mut info = test_info(2);
+    info.monitor_count = 3;
+    studio.open(
+        slots,
+        0,
+        StudioSync::Full,
+        bounds,
+        1.0,
+        StudioPad::default(),
+    );
+    studio.pad.using_pad = true;
+    studio.pad.mode = PadMode::Adjust;
+
+    // LB from monitor 0 must step backward (-1) to monitor 2 on a 3-monitor setup.
+    let mut actions = Vec::new();
+    studio.handle_pad(
+        StudioPad {
+            buttons: pad::LB,
+            connected: true,
+            ..StudioPad::default()
+        },
+        &info,
+        &mut actions,
+    );
+    assert_eq!(studio.slots[0].monitor, 2);
+    assert_eq!(studio.active_monitor, 2);
+    assert!(matches!(actions.last(), Some(StudioAction::Commit(_))));
+
+    // RB from monitor 2 must step forward (+1) back to monitor 0.
+    actions.clear();
+    studio.handle_pad(StudioPad::default(), &info, &mut actions);
+    studio.handle_pad(
+        StudioPad {
+            buttons: pad::RB,
+            connected: true,
+            ..StudioPad::default()
+        },
+        &info,
+        &mut actions,
+    );
+    assert_eq!(studio.slots[0].monitor, 0);
+    assert_eq!(studio.active_monitor, 0);
+}
+
+#[test]
+fn swap_drag_on_letterboxed_pane_preserves_keep_picture() {
+    let mut studio = LayoutStudio::new();
+    let slots = LayoutPreset::Horizontal.to_slots(2);
+    let orig_a = slots[0].rect;
+    let orig_b = slots[1].rect;
+    studio.slots = slots;
+    studio.initial = studio.slots.clone();
+    assert!(!studio.slots[0].keep_picture);
+
+    // Simulate mid-drag state of a letterboxed pane (start_rect != pane_rect) hovering over pane 1.
+    let pic_rect = NormRect::clamped(0, 1250, 5000, 7500);
+    studio.slots[0].rect = NormRect::clamped(4000, 1250, 5000, 7500);
+    studio.slots[0].keep_picture = true;
+    studio.drag = Some(DragMode::Move {
+        pane: 0,
+        start_rect: pic_rect,
+        anchor: pos2(200.0, 200.0),
+        swap_target: Some(1),
+        pane_rect: orig_a,
+        orig_keep_picture: false,
+    });
+
+    let mut actions = Vec::new();
+    assert!(studio.finish_drag(&mut actions));
+    assert!(studio.drag.is_none());
+    assert_eq!(studio.slots[0].rect, orig_b);
+    assert_eq!(studio.slots[1].rect, orig_a);
+    assert!(
+        !studio.slots[0].keep_picture,
+        "swap must restore pre-drag keep_picture instead of leaving it locked"
+    );
+    assert!(matches!(actions.as_slice(), [StudioAction::Commit(_)]));
+}
+
+#[test]
+fn pad_takeover_during_mouse_drag_commits_and_completes_swap() {
+    let mut studio = LayoutStudio::new();
+    let slots = LayoutPreset::Horizontal.to_slots(2);
+    let orig_a = slots[0].rect;
+    let orig_b = slots[1].rect;
+    let bounds = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let info = test_info(2);
+    studio.open(
+        slots,
+        0,
+        StudioSync::Full,
+        bounds,
+        1.0,
+        StudioPad::default(),
+    );
+    studio.pad.using_pad = false;
+    studio.slots[0].rect = NormRect::clamped(4000, 0, 5000, 10_000);
+    studio.drag = Some(DragMode::Move {
+        pane: 0,
+        start_rect: orig_a,
+        anchor: pos2(200.0, 200.0),
+        swap_target: Some(1),
+        pane_rect: orig_a,
+        orig_keep_picture: false,
+    });
+
+    let mut actions = Vec::new();
+    let close = studio.handle_pad(
+        StudioPad {
+            buttons: pad::START,
+            connected: true,
+            ..StudioPad::default()
+        },
+        &info,
+        &mut actions,
+    );
+    assert!(close);
+    assert!(studio.drag.is_none());
+    assert_eq!(studio.slots[0].rect, orig_b);
+    assert_eq!(studio.slots[1].rect, orig_a);
+    assert!(
+        actions.iter().any(|a| matches!(a, StudioAction::Commit(_))),
+        "switching to controller during an active mouse drag must commit it"
+    );
+}
+
+#[test]
+fn disjoint_panes_on_same_coordinate_do_not_create_shared_divider() {
+    // Two floating panes whose edges share x=5000 but whose Y spans [0..3000] and [7000..10000]
+    // do not touch at all.
+    let v_disjoint = vec![
+        PaneSlot::new(NormRect::clamped(0, 0, 5000, 3000)),
+        PaneSlot::new(NormRect::clamped(5000, 7000, 5000, 3000)),
+    ];
+    assert!(
+        find_shared_dividers(&v_disjoint).is_empty(),
+        "vertically disjoint panes must not create a phantom vertical divider"
+    );
+
+    // Two floating panes whose edges share y=5000 but whose X spans [0..3000] and [7000..10000]
+    // do not touch at all.
+    let h_disjoint = vec![
+        PaneSlot::new(NormRect::clamped(0, 0, 3000, 5000)),
+        PaneSlot::new(NormRect::clamped(7000, 5000, 3000, 5000)),
+    ];
+    assert!(
+        find_shared_dividers(&h_disjoint).is_empty(),
+        "horizontally disjoint panes must not create a phantom horizontal divider"
+    );
+}

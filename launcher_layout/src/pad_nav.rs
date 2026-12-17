@@ -171,7 +171,7 @@ impl LayoutStudio {
             && !self.pad.using_pad
         {
             self.pad.using_pad = true;
-            self.drag = None;
+            self.finish_drag(actions);
             self.dirty = true;
         }
 
@@ -494,8 +494,11 @@ impl LayoutStudio {
             actions.push(StudioAction::Commit(self.slots.clone()));
             self.dirty = true;
         }
-        if mon_count > 1 && pf.pressed & (pad::LB | pad::RB) != 0 {
-            self.move_selected_monitor(mon_count, actions);
+        if mon_count > 1 {
+            let delta = nav::bumper_delta(pf.pressed);
+            if delta != 0 {
+                self.move_selected_monitor_by(mon_count, delta, actions);
+            }
         }
         if pf.pressed & pad::NORTH != 0 {
             self.snap = !self.snap;
@@ -520,15 +523,24 @@ impl LayoutStudio {
     /// Moves the currently selected pane to the next monitor (when 2+ monitors exist and
     /// `selected` resides on `active_monitor`).
     pub fn move_selected_monitor(&mut self, monitor_count: usize, actions: &mut Vec<StudioAction>) {
+        self.move_selected_monitor_by(monitor_count, 1, actions);
+    }
+
+    fn move_selected_monitor_by(
+        &mut self,
+        monitor_count: usize,
+        delta: i32,
+        actions: &mut Vec<StudioAction>,
+    ) {
         let mon_count = monitor_count.max(1);
-        if mon_count <= 1 {
+        if mon_count <= 1 || delta == 0 {
             return;
         }
         let Some(i) = self.selected_on_active_monitor(mon_count) else {
             return;
         };
         let cur_m = slot_monitor(&self.slots[i], mon_count);
-        let next_m = nav::step_index_wrap(cur_m, mon_count, 1);
+        let next_m = nav::step_index_wrap(cur_m, mon_count, delta);
         move_pane_to_monitor(&mut self.slots, i, next_m, mon_count);
         self.active_monitor = next_m;
         actions.push(StudioAction::Commit(self.slots.clone()));

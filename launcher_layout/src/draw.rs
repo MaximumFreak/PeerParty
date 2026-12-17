@@ -359,6 +359,7 @@ impl LayoutStudio {
                             {
                                 self.slots = self.initial.clone();
                                 self.drag = None;
+                                self.sync_selected_to_monitor(mon_count);
                                 actions.push(StudioAction::Commit(self.slots.clone()));
                                 self.dirty = true;
                             }
@@ -825,6 +826,7 @@ impl LayoutStudio {
                         anchor: local_cursor,
                         swap_target: None,
                         pane_rect: self.slots[pane].rect,
+                        orig_keep_picture: self.slots[pane].keep_picture,
                     });
                 }
                 self.dirty = true;
@@ -928,24 +930,8 @@ impl LayoutStudio {
             }
         }
 
-        if released_now && let Some(drag) = self.drag.take() {
-            match drag {
-                DragMode::Move {
-                    pane,
-                    pane_rect,
-                    swap_target: Some(other),
-                    ..
-                } if other != pane => {
-                    // Restore dragged pane's pre-drag rect, then swap slots (rect & z) cleanly!
-                    self.slots[pane].rect = pane_rect;
-                    swap_slot_rects(&mut self.slots, pane, other);
-                    actions.push(StudioAction::Commit(self.slots.clone()));
-                }
-                _ => {
-                    actions.push(StudioAction::Commit(self.slots.clone()));
-                }
-            }
-            self.dirty = true;
+        if released_now {
+            self.finish_drag(actions);
         }
         hovered_divider
     }
