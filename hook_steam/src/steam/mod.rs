@@ -766,19 +766,21 @@ fn try_typed<T>(
     remember(out, export.addr, arm(slot, target, detour, name));
 }
 
-unsafe extern "C" fn detour_free_last(pipe: i32) {
-    // Our injected callback isn't the SDK's to free. (A game frees every callback it
-    // takes: the lock only when one of ours is out.)
-    if STATE.atomics.outstanding_n.load(Ordering::Acquire) > 0
-        && lock_sdk(&STATE.outstanding, "steam.outstanding")
-            .remove(&pipe)
-            .is_some()
-    {
-        STATE.atomics.outstanding_n.fetch_sub(1, Ordering::AcqRel);
-        return;
-    }
-    if let Some(hook) = DETOURS.free_last.get() {
-        unsafe { hook.call(pipe) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_free_last(pipe: i32) {
+        // Our injected callback isn't the SDK's to free. (A game frees every callback it
+        // takes: the lock only when one of ours is out.)
+        if STATE.atomics.outstanding_n.load(Ordering::Acquire) > 0
+            && lock_sdk(&STATE.outstanding, "steam.outstanding")
+                .remove(&pipe)
+                .is_some()
+        {
+            STATE.atomics.outstanding_n.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        if let Some(hook) = DETOURS.free_last.get() {
+            unsafe { hook.call(pipe) };
+        }
     }
 }
 
@@ -793,27 +795,29 @@ fn in_run_callbacks() -> bool {
     IN_RUN_CALLBACKS.with(|c| c.get())
 }
 
-unsafe extern "C" fn detour_run_frame(pipe: i32) {
-    if in_run_callbacks() {
-        // Once: log::throttled would go on at every power of two.
-        STATE.logged_nested_manual.call_once(|| {
-            log!("steam: steam_api's SteamAPI_RunCallbacks runs its own ManualDispatch; the game's dispatch stays the classic one, and PeerParty's callbacks go out after SteamAPI_RunCallbacks")
-        });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_run_frame(pipe: i32) {
+        if in_run_callbacks() {
+            // Once: log::throttled would go on at every power of two.
+            STATE.logged_nested_manual.call_once(|| {
+                log!("steam: steam_api's SteamAPI_RunCallbacks runs its own ManualDispatch; the game's dispatch stays the classic one, and PeerParty's callbacks go out after SteamAPI_RunCallbacks")
+            });
+            if let Some(hook) = DETOURS.run_frame.get() {
+                unsafe { hook.call(pipe) };
+            }
+            return;
+        }
+        if !STATE.atomics.manual.swap(true, Ordering::Relaxed) {
+            log!(
+                "steam: the game dispatches Steam callbacks itself (SteamAPI_ManualDispatch_RunFrame): PeerParty's go out through GetNextCallback"
+            );
+        }
+        STATE.dispatched();
         if let Some(hook) = DETOURS.run_frame.get() {
             unsafe { hook.call(pipe) };
         }
-        return;
+        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
     }
-    if !STATE.atomics.manual.swap(true, Ordering::Relaxed) {
-        log!(
-            "steam: the game dispatches Steam callbacks itself (SteamAPI_ManualDispatch_RunFrame): PeerParty's go out through GetNextCallback"
-        );
-    }
-    STATE.dispatched();
-    if let Some(hook) = DETOURS.run_frame.get() {
-        unsafe { hook.call(pipe) };
-    }
-    let _ = std::panic::catch_unwind(crate::steam::lan::pump);
 }
 
 struct InRunGuard(bool);
@@ -844,14 +848,16 @@ fn after_run_callbacks() {
     }
 }
 
-unsafe extern "C" fn detour_run_callbacks() {
-    STATE.logged_run_callbacks.call_once(|| {
-        log!("steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks")
-    });
-    if let Some(hook) = DETOURS.run_callbacks.get() {
-        run_steam_dispatch(|| unsafe { hook.call() });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_run_callbacks() {
+        STATE.logged_run_callbacks.call_once(|| {
+            log!("steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks")
+        });
+        if let Some(hook) = DETOURS.run_callbacks.get() {
+            run_steam_dispatch(|| unsafe { hook.call() });
+        }
+        after_run_callbacks();
     }
-    after_run_callbacks();
 }
 
 /// Notes steam_api's dispatch exports (steam/lan.rs `attach`), for `dispatch_swap`.
@@ -909,31 +915,35 @@ pub fn dispatch_swap(name: &str) -> Option<usize> {
     Some(f)
 }
 
-unsafe extern "C" fn run_callbacks_by_name() {
-    let real = STATE.atomics.run_callbacks_export.load(Ordering::Relaxed);
-    if real == 0 {
-        return after_run_callbacks();
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn run_callbacks_by_name() {
+        let real = STATE.atomics.run_callbacks_export.load(Ordering::Relaxed);
+        if real == 0 {
+            return after_run_callbacks();
+        }
+        let real: RunCallbacksFn = unsafe { mem::transmute(real) };
+        if run_callbacks_hooked() {
+            // The code's hook does PeerParty's part.
+            return unsafe { real() };
+        }
+        run_steam_dispatch(|| unsafe { real() });
+        after_run_callbacks();
     }
-    let real: RunCallbacksFn = unsafe { mem::transmute(real) };
-    if run_callbacks_hooked() {
-        // The code's hook does PeerParty's part.
-        return unsafe { real() };
-    }
-    run_steam_dispatch(|| unsafe { real() });
-    after_run_callbacks();
 }
 
-unsafe extern "C" fn server_run_callbacks_by_name() {
-    let real = STATE
-        .atomics
-        .server_run_callbacks_export
-        .load(Ordering::Relaxed);
-    if real != 0 {
-        let real: RunCallbacksFn = unsafe { mem::transmute(real) };
-        unsafe { real() };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn server_run_callbacks_by_name() {
+        let real = STATE
+            .atomics
+            .server_run_callbacks_export
+            .load(Ordering::Relaxed);
+        if real != 0 {
+            let real: RunCallbacksFn = unsafe { mem::transmute(real) };
+            unsafe { real() };
+        }
+        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+        deliver_server();
     }
-    let _ = std::panic::catch_unwind(crate::steam::lan::pump);
-    deliver_server();
 }
 
 /// The game server's classic dispatch (`SteamGameServer_RunCallbacks`).
@@ -943,62 +953,70 @@ pub fn deliver_server() {
     }
 }
 
-unsafe extern "C" fn detour_register_result(obj: usize, call: u64) {
-    if ours(call) {
-        if obj != 0 {
-            lock_sdk(&STATE.result_objs, "steam.result_objs").insert(call, obj);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_register_result(obj: usize, call: u64) {
+        if ours(call) {
+            if obj != 0 {
+                lock_sdk(&STATE.result_objs, "steam.result_objs").insert(call, obj);
+            }
+            return;
         }
-        return;
-    }
-    if obj != 0 {
-        unsafe { crate::steam::own::wrap(obj) };
-    }
-    if let Some(hook) = DETOURS.register_result.get() {
-        unsafe { hook.call(obj, call) };
-    }
-}
-
-unsafe extern "C" fn detour_unregister_result(obj: usize, call: u64) {
-    if ours(call) {
-        lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
-        return;
-    }
-    if let Some(hook) = DETOURS.unregister_result.get() {
-        unsafe { hook.call(obj, call) };
+        if obj != 0 {
+            unsafe { crate::steam::own::wrap(obj) };
+        }
+        if let Some(hook) = DETOURS.register_result.get() {
+            unsafe { hook.call(obj, call) };
+        }
     }
 }
 
-unsafe extern "C" fn detour_register(obj: usize, id: i32) {
-    let mut gs = false;
-    if obj != 0 {
-        // CCallbackBase: vtable, then m_nCallbackFlags (k_ECallbackFlagsGameServer = 2),
-        // set before the object registers.
-        let flags = unsafe { *((obj + size_of::<usize>()) as *const u8) };
-        gs = flags & 2 != 0;
-        lock_sdk(&STATE.registered, "steam.registered")
-            .entry(id)
-            .or_default()
-            .push((obj, gs));
-        // steam_api's own callbacks name the player as the game knows it (steamown.rs).
-        unsafe { crate::steam::own::wrap(obj) };
-    }
-    log::throttled_key(("SteamAPI_RegisterCallback", id), 4, |n| {
-        log!(
-            "call SteamAPI_RegisterCallback n={n} id={id} obj={obj:#x}{}",
-            if gs { " (game server)" } else { "" }
-        )
-    });
-    if let Some(hook) = DETOURS.register.get() {
-        unsafe { hook.call(obj, id) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_unregister_result(obj: usize, call: u64) {
+        if ours(call) {
+            lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
+            return;
+        }
+        if let Some(hook) = DETOURS.unregister_result.get() {
+            unsafe { hook.call(obj, call) };
+        }
     }
 }
 
-unsafe extern "C" fn detour_unregister(obj: usize) {
-    for objs in lock_sdk(&STATE.registered, "steam.registered").values_mut() {
-        objs.retain(|(o, _)| *o != obj);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_register(obj: usize, id: i32) {
+        let mut gs = false;
+        if obj != 0 {
+            // CCallbackBase: vtable, then m_nCallbackFlags (k_ECallbackFlagsGameServer = 2),
+            // set before the object registers.
+            let flags = unsafe { *((obj + size_of::<usize>()) as *const u8) };
+            gs = flags & 2 != 0;
+            lock_sdk(&STATE.registered, "steam.registered")
+                .entry(id)
+                .or_default()
+                .push((obj, gs));
+            // steam_api's own callbacks name the player as the game knows it (steamown.rs).
+            unsafe { crate::steam::own::wrap(obj) };
+        }
+        log::throttled_key(("SteamAPI_RegisterCallback", id), 4, |n| {
+            log!(
+                "call SteamAPI_RegisterCallback n={n} id={id} obj={obj:#x}{}",
+                if gs { " (game server)" } else { "" }
+            )
+        });
+        if let Some(hook) = DETOURS.register.get() {
+            unsafe { hook.call(obj, id) };
+        }
     }
-    if let Some(hook) = DETOURS.unregister.get() {
-        unsafe { hook.call(obj) };
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_unregister(obj: usize) {
+        for objs in lock_sdk(&STATE.registered, "steam.registered").values_mut() {
+            objs.retain(|(o, _)| *o != obj);
+        }
+        if let Some(hook) = DETOURS.unregister.get() {
+            unsafe { hook.call(obj) };
+        }
     }
 }
 
@@ -1086,209 +1104,240 @@ unsafe fn run_result(obj: usize, data: &mut [u8], call: u64) {
     );
 }
 
-unsafe extern "C" fn detour_init() -> bool {
-    let Some(hook) = DETOURS.init.get() else {
-        return false;
-    };
-    active::ensure();
-    STATE.atomics.client_started.store(true, Ordering::Relaxed);
-    let ok = unsafe { hook.call() };
-    crate::log_throttled!(4, |n| { log!("call SteamAPI_Init n={n} -> {ok}") });
-    ok
-}
-
-unsafe extern "C" fn detour_init_safe() -> bool {
-    let Some(hook) = DETOURS.init_safe.get() else {
-        return false;
-    };
-    active::ensure();
-    STATE.atomics.client_started.store(true, Ordering::Relaxed);
-    let ok = unsafe { hook.call() };
-    crate::log_throttled!(4, |n| { log!("call SteamAPI_InitSafe n={n} -> {ok}") });
-    ok
-}
-
-unsafe extern "C" fn detour_init_flat(err: *mut i8) -> i32 {
-    let Some(hook) = DETOURS.init_flat.get() else {
-        return 1;
-    };
-    active::ensure();
-    STATE.atomics.client_started.store(true, Ordering::Relaxed);
-    let rc = unsafe { hook.call(err) };
-    let msg = if err.is_null() {
-        None
-    } else {
-        read::cstr(err as usize)
-    };
-    log::throttled_key(("SteamAPI_InitFlat", rc), 4, |n| {
-        log!(
-            "call SteamAPI_InitFlat n={n} -> {rc} err={}",
-            msg.as_deref().unwrap_or("-")
-        );
-    });
-    rc
-}
-
-unsafe extern "C" fn detour_internal_init(versions: *const i8, err: *mut i8) -> i32 {
-    let Some(hook) = DETOURS.internal_init.get() else {
-        return 1;
-    };
-    active::ensure();
-    STATE.atomics.client_started.store(true, Ordering::Relaxed);
-    let interfaces = read::steam_version_blob(versions as usize);
-    let rc = unsafe { hook.call(versions, err) };
-    let msg = if err.is_null() {
-        None
-    } else {
-        read::cstr(err as usize)
-    };
-    let listed = interfaces.unwrap_or_else(|| "-".into());
-    log::throttled_key(("SteamInternal_SteamAPI_Init", rc, &listed), 4, |n| {
-        log!(
-            "call SteamInternal_SteamAPI_Init n={n} -> {rc} interfaces={listed} err={}",
-            msg.as_deref().unwrap_or("-")
-        );
-    });
-    rc
-}
-
-unsafe extern "C" fn detour_bget(pipe: i32, msg: *mut CallbackMsg, call: *mut i32) -> bool {
-    let _ = (pipe, call);
-    let Some(hook) = DETOURS.bget.get() else {
-        return false;
-    };
-    let ok = unsafe { hook.call(pipe, msg, call) };
-    if ok && !msg.is_null() {
-        unsafe { crate::steam::own::rewrite_raw((*msg).param, (*msg).param_size.max(0) as usize) };
-        let id = unsafe { (*msg).callback };
-        log::throttled_key(("callback Steam_BGetCallback", id), 4, |n| {
-            log!("callback Steam_BGetCallback n={n} id={id}");
-        });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_init() -> bool {
+        let Some(hook) = DETOURS.init.get() else {
+            return false;
+        };
+        active::ensure();
+        STATE.atomics.client_started.store(true, Ordering::Relaxed);
+        let ok = unsafe { hook.call() };
+        crate::log_throttled!(4, |n| { log!("call SteamAPI_Init n={n} -> {ok}") });
+        ok
     }
-    ok
 }
 
-unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
-    let Some(hook) = DETOURS.next_cb.get() else {
-        return false;
-    };
-    // Ours go first, one at a time: each is freed by the game's next FreeLastCallback.
-    // A call result goes out as SteamAPICallCompleted_t; the game then fetches it with
-    // GetAPICallResult. Not to steam_api's own dispatch inside SteamAPI_RunCallbacks: it
-    // has no listener for PeerParty's calls (they're registered with PeerParty), and
-    // classic delivery follows it.
-    if !msg.is_null() && !in_run_callbacks() {
-        STATE.dispatched();
-        let mut out = lock_sdk(&STATE.outstanding, "steam.outstanding");
-        let e = match out.entry(pipe) {
-            std::collections::hash_map::Entry::Vacant(e) => e,
-            std::collections::hash_map::Entry::Occupied(_) => {
-                // Real Steam returns false when the caller did not free the previous
-                // callback with FreeLastCallback before fetching the next one.
-                return false;
-            }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_init_safe() -> bool {
+        let Some(hook) = DETOURS.init_safe.get() else {
+            return false;
         };
-        // The game server's dispatch gets its callbacks; every other one the rest.
-        let server = crate::steam::gs::server_dispatch(pipe);
-        let next = {
-            let mut q = crate::sys::lock(&STATE.inject);
-            q.iter()
-                .position(|p| p.server == server)
-                .and_then(|i| q.remove(i))
+        active::ensure();
+        STATE.atomics.client_started.store(true, Ordering::Relaxed);
+        let ok = unsafe { hook.call() };
+        crate::log_throttled!(4, |n| { log!("call SteamAPI_InitSafe n={n} -> {ok}") });
+        ok
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_init_flat(err: *mut i8) -> i32 {
+        let Some(hook) = DETOURS.init_flat.get() else {
+            return 1;
         };
-        if let Some(p) = next {
-            let (id, mut data) = if p.call == 0 {
-                (p.id, p.data)
-            } else {
-                let done = CallCompleted {
-                    call: p.call,
-                    id: p.id,
-                    size: p.data.len() as u32,
-                };
-                crate::sys::lock(&STATE.completed).insert(p.call, (p.id, p.data));
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(
-                        &done as *const CallCompleted as *const u8,
-                        size_of::<CallCompleted>(),
-                    )
-                };
-                (STEAM_API_CALL_COMPLETED, bytes.to_vec())
-            };
-            unsafe {
-                (*msg).steam_user = 1;
-                (*msg).callback = id;
-                (*msg).param = data.as_mut_ptr();
-                (*msg).param_size = data.len() as i32;
-            }
-            log::throttled_key(("steam-lan manual", id), 8, |n| {
-                log!(
-                    "steam-lan delivered callback {id} ({} bytes, n={n})",
-                    data.len()
-                )
+        active::ensure();
+        STATE.atomics.client_started.store(true, Ordering::Relaxed);
+        let rc = unsafe { hook.call(err) };
+        let msg = if err.is_null() {
+            None
+        } else {
+            read::cstr(err as usize)
+        };
+        log::throttled_key(("SteamAPI_InitFlat", rc), 4, |n| {
+            log!(
+                "call SteamAPI_InitFlat n={n} -> {rc} err={}",
+                msg.as_deref().unwrap_or("-")
+            );
+        });
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_internal_init(versions: *const i8, err: *mut i8) -> i32 {
+        let Some(hook) = DETOURS.internal_init.get() else {
+            return 1;
+        };
+        active::ensure();
+        STATE.atomics.client_started.store(true, Ordering::Relaxed);
+        let interfaces = read::steam_version_blob(versions as usize);
+        let rc = unsafe { hook.call(versions, err) };
+        let msg = if err.is_null() {
+            None
+        } else {
+            read::cstr(err as usize)
+        };
+        let listed = interfaces.unwrap_or_else(|| "-".into());
+        log::throttled_key(("SteamInternal_SteamAPI_Init", rc, &listed), 4, |n| {
+            log!(
+                "call SteamInternal_SteamAPI_Init n={n} -> {rc} interfaces={listed} err={}",
+                msg.as_deref().unwrap_or("-")
+            );
+        });
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_bget(pipe: i32, msg: *mut CallbackMsg, call: *mut i32) -> bool {
+        let _ = (pipe, call);
+        let Some(hook) = DETOURS.bget.get() else {
+            return false;
+        };
+        let ok = unsafe { hook.call(pipe, msg, call) };
+        if ok && !msg.is_null() {
+            unsafe { crate::steam::own::rewrite_raw((*msg).param, (*msg).param_size.max(0) as usize) };
+            let id = unsafe { (*msg).callback };
+            log::throttled_key(("callback Steam_BGetCallback", id), 4, |n| {
+                log!("callback Steam_BGetCallback n={n} id={id}");
             });
-            e.insert(data);
-            STATE.atomics.outstanding_n.fetch_add(1, Ordering::AcqRel);
-            return true;
+        }
+        ok
+    }
+}
+
+/// Caps `STATE.completed` so uncollected manual/polled call results never leak memory.
+const MAX_COMPLETED: usize = 256;
+
+fn store_completed(call: u64, id: i32, data: Vec<u8>) {
+    let mut completed = crate::sys::lock(&STATE.completed);
+    if completed.len() >= MAX_COMPLETED
+        && !completed.contains_key(&call)
+        && let Some(oldest) = completed.keys().min().copied()
+    {
+        completed.remove(&oldest);
+    }
+    completed.insert(call, (id, data));
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
+        let Some(hook) = DETOURS.next_cb.get() else {
+            return false;
+        };
+        // Ours go first, one at a time: each is freed by the game's next FreeLastCallback.
+        // A call result goes out as SteamAPICallCompleted_t; the game then fetches it with
+        // GetAPICallResult. Not to steam_api's own dispatch inside SteamAPI_RunCallbacks: it
+        // has no listener for PeerParty's calls (they're registered with PeerParty), and
+        // classic delivery follows it.
+        if !msg.is_null() && !in_run_callbacks() {
+            STATE.dispatched();
+            // Resolve before locking `STATE.outstanding` so `server_dispatch`'s pipe query
+            // never calls into `steam_api` while holding a `LockLevel::SdkState` lock.
+            let server = crate::steam::gs::server_dispatch(pipe);
+            let mut out = lock_sdk(&STATE.outstanding, "steam.outstanding");
+            let e = match out.entry(pipe) {
+                std::collections::hash_map::Entry::Vacant(e) => e,
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    // Real Steam returns false when the caller did not free the previous
+                    // callback with FreeLastCallback before fetching the next one.
+                    return false;
+                }
+            };
+            let next = {
+                let mut q = crate::sys::lock(&STATE.inject);
+                q.iter()
+                    .position(|p| p.server == server)
+                    .and_then(|i| q.remove(i))
+            };
+            if let Some(p) = next {
+                let (id, mut data) = if p.call == 0 {
+                    (p.id, p.data)
+                } else {
+                    let done = CallCompleted {
+                        call: p.call,
+                        id: p.id,
+                        size: p.data.len() as u32,
+                    };
+                    store_completed(p.call, p.id, p.data);
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(
+                            &done as *const CallCompleted as *const u8,
+                            size_of::<CallCompleted>(),
+                        )
+                    };
+                    (STEAM_API_CALL_COMPLETED, bytes.to_vec())
+                };
+                unsafe {
+                    (*msg).steam_user = 1;
+                    (*msg).callback = id;
+                    (*msg).param = data.as_mut_ptr();
+                    (*msg).param_size = data.len() as i32;
+                }
+                log::throttled_key(("steam-lan manual", id), 8, |n| {
+                    log!(
+                        "steam-lan delivered callback {id} ({} bytes, n={n})",
+                        data.len()
+                    )
+                });
+                e.insert(data);
+                STATE.atomics.outstanding_n.fetch_add(1, Ordering::AcqRel);
+                return true;
+            }
+        }
+        let ok = unsafe { hook.call(pipe, msg) };
+        if !ok {
+            crate::steam::gs::dispatch_done();
+        }
+        if ok && !msg.is_null() {
+            unsafe { crate::steam::own::rewrite_raw((*msg).param, (*msg).param_size.max(0) as usize) };
+            let id = unsafe { (*msg).callback };
+            log::throttled_key(("callback ManualDispatch", id), 4, |n| {
+                log!("callback SteamAPI_ManualDispatch_GetNextCallback n={n} id={id}");
+            });
+        }
+        ok
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_api_result(
+        pipe: i32,
+        call: u64,
+        buf: *mut core::ffi::c_void,
+        cub: i32,
+        expected: i32,
+        failed: *mut bool,
+    ) -> bool {
+        unsafe {
+            log_api_result(
+                &DETOURS.api_result,
+                "Steam_GetAPICallResult",
+                pipe,
+                call,
+                buf,
+                cub,
+                expected,
+                failed,
+            )
         }
     }
-    let ok = unsafe { hook.call(pipe, msg) };
-    if !ok {
-        crate::steam::gs::dispatch_done();
-    }
-    if ok && !msg.is_null() {
-        unsafe { crate::steam::own::rewrite_raw((*msg).param, (*msg).param_size.max(0) as usize) };
-        let id = unsafe { (*msg).callback };
-        log::throttled_key(("callback ManualDispatch", id), 4, |n| {
-            log!("callback SteamAPI_ManualDispatch_GetNextCallback n={n} id={id}");
-        });
-    }
-    ok
 }
 
-unsafe extern "C" fn detour_api_result(
-    pipe: i32,
-    call: u64,
-    buf: *mut core::ffi::c_void,
-    cub: i32,
-    expected: i32,
-    failed: *mut bool,
-) -> bool {
-    unsafe {
-        log_api_result(
-            &DETOURS.api_result,
-            "Steam_GetAPICallResult",
-            pipe,
-            call,
-            buf,
-            cub,
-            expected,
-            failed,
-        )
-    }
-}
-
-unsafe extern "C" fn detour_manual_result(
-    pipe: i32,
-    call: u64,
-    buf: *mut core::ffi::c_void,
-    cub: i32,
-    expected: i32,
-    failed: *mut bool,
-) -> bool {
-    if ours(call) {
-        return unsafe { take_result(call, buf, cub, expected, failed) };
-    }
-    unsafe {
-        log_api_result(
-            &DETOURS.manual_result,
-            "SteamAPI_ManualDispatch_GetAPICallResult",
-            pipe,
-            call,
-            buf,
-            cub,
-            expected,
-            failed,
-        )
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_manual_result(
+        pipe: i32,
+        call: u64,
+        buf: *mut core::ffi::c_void,
+        cub: i32,
+        expected: i32,
+        failed: *mut bool,
+    ) -> bool {
+        if ours(call) {
+            return unsafe { take_result(call, buf, cub, expected, failed) };
+        }
+        unsafe {
+            log_api_result(
+                &DETOURS.manual_result,
+                "SteamAPI_ManualDispatch_GetAPICallResult",
+                pipe,
+                call,
+                buf,
+                cub,
+                expected,
+                failed,
+            )
+        }
     }
 }
 
@@ -1344,7 +1393,7 @@ fn polled(call: u64) -> bool {
     match found {
         Some(p) => {
             lock_sdk(&STATE.result_objs, "steam.result_objs").remove(&call);
-            crate::sys::lock(&STATE.completed).insert(call, (p.id, p.data));
+            store_completed(call, p.id, p.data);
             true
         }
         None => false,
@@ -1716,5 +1765,19 @@ mod tests {
     fn sdk_state_rejects_callout_under_lock() {
         let _g = lock_sdk(&STATE.registered, "steam.registered");
         crate::sys::lock_order::assert_no_locks_held("test.detour_arm");
+    }
+
+    #[test]
+    fn completed_call_results_evict_oldest_at_cap() {
+        let base = 0x5050_FFFF_0000_0000u64;
+        for i in 0..(MAX_COMPLETED as u64 + 8) {
+            store_completed(base + i, 500, vec![i as u8]);
+        }
+        let mut completed = crate::sys::lock(&STATE.completed);
+        assert!(completed.len() <= MAX_COMPLETED);
+        assert!(completed.contains_key(&(base + MAX_COMPLETED as u64 + 7)));
+        for i in 0..(MAX_COMPLETED as u64 + 8) {
+            completed.remove(&(base + i));
+        }
     }
 }

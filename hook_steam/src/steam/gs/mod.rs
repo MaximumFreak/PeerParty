@@ -695,19 +695,25 @@ pub fn shared_server_dispatch_seen() -> bool {
 
 type PipeFn = unsafe extern "C" fn() -> i32;
 
-unsafe extern "C" fn detour_server_pipe() -> i32 {
-    asked(Asked::Server);
-    DETOURS.server_pipe.call_or(0, |h| unsafe { h.call() })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_server_pipe() -> i32 {
+        asked(Asked::Server);
+        DETOURS.server_pipe.call_or(0, |h| unsafe { h.call() })
+    }
 }
 
-unsafe extern "C" fn detour_client_pipe() -> i32 {
-    asked(Asked::Client);
-    DETOURS.client_pipe.call_or(0, |h| unsafe { h.call() })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_pipe() -> i32 {
+        asked(Asked::Client);
+        DETOURS.client_pipe.call_or(0, |h| unsafe { h.call() })
+    }
 }
 
-unsafe extern "C" fn detour_client_pipe_old() -> i32 {
-    asked(Asked::Client);
-    DETOURS.client_pipe_old.call_or(0, |h| unsafe { h.call() })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_pipe_old() -> i32 {
+        asked(Asked::Client);
+        DETOURS.client_pipe_old.call_or(0, |h| unsafe { h.call() })
+    }
 }
 
 /// Calls a pipe getter; PeerParty's own asking doesn't count as the game's (`asked`).

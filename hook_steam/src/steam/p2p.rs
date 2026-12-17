@@ -896,7 +896,9 @@ vtable_group! {
                 real
             };
             crate::log_throttled!(3, |_| log!("steam-user GetSteamID answers {id}"));
-            unsafe { *ret = id };
+            if !ret.is_null() {
+                unsafe { *ret = id };
+            }
             ret
         }
         "GetAuthSessionTicket" fn get_auth_session_ticket(
@@ -1054,6 +1056,18 @@ pub fn on_event(ev: &Event) {
         }
         Event::PeerLeft(peer) => {
             crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").remove(peer);
+            let remote = steam_id(*peer);
+            {
+                let mut used = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
+                used.remove(&(false, remote));
+                used.remove(&(true, remote));
+            }
+            {
+                let mut fail =
+                    crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");
+                fail.remove(&(false, remote));
+                fail.remove(&(true, remote));
+            }
             let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
             ext.drop_peer(false, *peer, None);
             ext.drop_peer(true, *peer, None);
@@ -1277,11 +1291,36 @@ mod tests {
     }
 
     #[test]
-    fn peer_left_clears_contacted_state() {
+    fn peer_left_clears_contacted_and_used_state() {
         let key = peerparty_core::identity_key::IdentityKey::generate();
         let peer = peerparty_core::PeerId::of_key(&key.public());
+        let remote = steam_id(peer);
         crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").insert(peer);
+        {
+            let mut used = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
+            used.insert((false, remote), Instant::now());
+            used.insert((true, remote), Instant::now());
+        }
+        crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
+            .insert((false, remote), Instant::now());
+
         on_event(&Event::PeerLeft(peer));
+
         assert!(!crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").contains(&peer));
+        assert!(
+            !crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").contains_key(&(false, remote))
+        );
+        assert!(
+            !crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").contains_key(&(true, remote))
+        );
+        assert!(
+            !crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
+                .contains_key(&(false, remote))
+        );
+    }
+
+    #[test]
+    fn get_steam_id_tolerates_null_out_pointer() {
+        assert!(unsafe { get_steam_id(0, std::ptr::null_mut()) }.is_null());
     }
 }

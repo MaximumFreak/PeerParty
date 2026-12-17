@@ -95,6 +95,22 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// Older flat API (`flat_returns_class()`): hidden CSteamID return pointer before `this`.
+    pub(super) unsafe extern "C" fn get_friend_by_index_old(
+        out: *mut u64,
+        this: usize,
+        index: i32,
+        flags: i32,
+    ) -> *mut u64 {
+        let id = unsafe { get_friend_by_index(this, index, flags) };
+        if !out.is_null() {
+            unsafe { *out = id };
+        }
+        out
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn get_friend_by_index(this: usize, index: i32, flags: i32) -> u64 {
         let n_real = real_call!(
             "SteamAPI_ISteamFriends_GetFriendCount",
@@ -660,7 +676,10 @@ vmethod! { fn v_get_friend_count(this: usize, flags: i32) -> i32 { unsafe { get_
 vmethod! {
     /// Returns a CSteamID: through the hidden pointer MSVC passes after `this`.
     fn v_get_friend_by_index(this: usize, ret: *mut u64, index: i32, flags: i32) -> *mut u64 {
-        unsafe { *ret = get_friend_by_index(this, index, flags) };
+        let id = unsafe { get_friend_by_index(this, index, flags) };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
