@@ -786,7 +786,7 @@ fn rewrite_interface_list_handles_unaligned_buffer() {
     use super::routing::{INTERFACE_INFO_SIZE, rewrite_interface_list_bytes};
 
     // Shift by +1 byte so the slice is intentionally unaligned for u32.
-    let mut backing = vec![0u8; 1 + INTERFACE_INFO_SIZE * 2];
+    let mut backing = [0u8; 1 + INTERFACE_INFO_SIZE * 2];
     let buf = &mut backing[1..];
     // Entry 0: active non-loopback IPv4 interface.
     buf[0..4].copy_from_slice(&IFF_UP.to_ne_bytes());

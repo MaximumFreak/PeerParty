@@ -973,7 +973,7 @@ pub(super) const INTERFACE_INFO_SIZE: usize = 4 + 24 * 3;
 /// without requiring struct alignment on the caller's `WSAIoctl` output buffer.
 pub(super) fn rewrite_interface_list_bytes(bytes: &mut [u8], virtual_ip: Ipv4Addr) {
     let mut set_primary = false;
-    for chunk in bytes.chunks_exact_mut(INTERFACE_INFO_SIZE) {
+    for chunk in bytes.as_chunks_mut::<INTERFACE_INFO_SIZE>().0 {
         let flags = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if flags & IFF_LOOPBACK != 0 {
             continue;
