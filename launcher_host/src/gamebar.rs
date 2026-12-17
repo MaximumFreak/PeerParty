@@ -48,7 +48,21 @@ impl GameBar {
     /// Whether Game Bar covers `area` (the game's client area on screen), looked at
     /// most every EVERY.
     pub fn open(&mut self, area: Option<super::desktop::Rect>) -> bool {
-        let now = Instant::now();
+        self.open_any(area.as_slice())
+    }
+
+    /// Whether Game Bar covers any rect in `areas`, evaluated together inside a single
+    /// throttled probe window so secondary monitors are not skipped by Monitor 0's cache.
+    pub fn open_any(&mut self, areas: &[super::desktop::Rect]) -> bool {
+        self.open_any_with(areas, Instant::now(), covered)
+    }
+
+    fn open_any_with(
+        &mut self,
+        areas: &[super::desktop::Rect],
+        now: Instant,
+        mut probe: impl FnMut(RECT, &mut HashMap<u32, bool>) -> bool,
+    ) -> bool {
         if self.checked.is_some_and(|t| now.duration_since(t) < EVERY) {
             return self.open;
         }
@@ -57,8 +71,8 @@ impl GameBar {
             self.names.clear();
             self.names_at = now;
         }
-        self.open = area.is_some_and(|r| {
-            covered(
+        self.open = areas.iter().any(|r| {
+            probe(
                 RECT {
                     left: r.left,
                     top: r.top,
@@ -140,5 +154,47 @@ mod tests {
         for (x, y) in p {
             assert!(x > r.left && x < r.right && y > r.top && y < r.bottom);
         }
+    }
+
+    #[test]
+    fn open_any_probes_secondary_monitors_in_same_throttle_window() {
+        let mut gb = GameBar::new();
+        let mon0 = super::super::desktop::Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let mon1 = super::super::desktop::Rect {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        let t0 = Instant::now();
+        let mut probed = Vec::new();
+        let open = gb.open_any_with(&[mon0, mon1], t0, |r, _| {
+            probed.push(r.left);
+            r.left == 1920
+        });
+        assert!(open, "Game Bar on monitor 1 must be detected");
+        assert_eq!(probed, vec![0, 1920]);
+
+        // Within the throttle window, cached state is reused without probing.
+        probed.clear();
+        let cached = gb.open_any_with(&[mon0, mon1], t0 + Duration::from_millis(50), |r, _| {
+            probed.push(r.left);
+            false
+        });
+        assert!(cached);
+        assert!(probed.is_empty());
+
+        // After the throttle window elapses, both monitors are probed again.
+        let closed = gb.open_any_with(&[mon0, mon1], t0 + EVERY, |r, _| {
+            probed.push(r.left);
+            false
+        });
+        assert!(!closed);
+        assert_eq!(probed, vec![0, 1920]);
     }
 }

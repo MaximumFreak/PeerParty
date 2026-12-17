@@ -161,6 +161,42 @@ pub(crate) fn pipe_for_game(ipc: Option<&std::ffi::OsStr>) -> Option<Pipe> {
     }
 }
 
+struct PipePair {
+    up: usize,
+    down: usize,
+}
+
+impl PipePair {
+    fn into_raw(mut self) -> (usize, usize) {
+        let pair = (self.up, self.down);
+        self.up = 0;
+        self.down = 0;
+        pair
+    }
+}
+
+impl Drop for PipePair {
+    fn drop(&mut self) {
+        if self.up != 0 {
+            unsafe { CloseHandle(self.up as _) };
+            self.up = 0;
+        }
+        if self.down != 0 {
+            unsafe { CloseHandle(self.down as _) };
+            self.down = 0;
+        }
+    }
+}
+
+fn make_pair(name: &str, first: bool) -> Option<PipePair> {
+    let up = make(&format!("{name}-up"), PIPE_ACCESS_INBOUND, first)?;
+    let Some(down) = make(&format!("{name}-down"), PIPE_ACCESS_OUTBOUND, first) else {
+        unsafe { CloseHandle(up as _) };
+        return None;
+    };
+    Some(PipePair { up, down })
+}
+
 impl Pipe {
     /// Creates the first pair of named pipes (so the name exists before the game starts)
     /// and waits for the hook in background threads.
@@ -169,10 +205,7 @@ impl Pipe {
             std::process::id(),
             &peerparty_core::inet::crypto::random_array::<8>(),
         );
-        let first = (
-            make(&format!("{name}-up"), PIPE_ACCESS_INBOUND, true)?,
-            make(&format!("{name}-down"), PIPE_ACCESS_OUTBOUND, true)?,
-        );
+        let first = make_pair(&name, true)?;
         let endpoint = IpcEndpoint::WinPipe { name: name.clone() };
         let wakeup = PipeWakeup::WinPipe(name.clone());
         Pipe::start(endpoint, wakeup, move |tx, current, shutdown| {
@@ -236,28 +269,20 @@ fn poke_named_pipe(name: &str, access: u32) {
 /// Accepts connections one after another, each on a new pair of instances.
 fn listen(
     name: String,
-    first: (usize, usize),
+    first: PipePair,
     tx: Sender<HookMsg>,
     current: Current,
     shutdown: Arc<AtomicBool>,
 ) {
     let mut pair = Some(first);
     while !shutdown.load(Ordering::SeqCst) {
-        let Some((up, down)) = pair.take().or_else(|| {
-            Some((
-                make(&format!("{name}-up"), PIPE_ACCESS_INBOUND, false)?,
-                make(&format!("{name}-down"), PIPE_ACCESS_OUTBOUND, false)?,
-            ))
-        }) else {
+        let Some(p) = pair.take().or_else(|| make_pair(&name, false)) else {
             return;
         };
         if shutdown.load(Ordering::SeqCst) {
-            unsafe {
-                CloseHandle(up as _);
-                CloseHandle(down as _);
-            }
             return;
         }
+        let (up, down) = p.into_raw();
         // The hook opens -up, then -down.
         let up = connect(up);
         if shutdown.load(Ordering::SeqCst) {
@@ -273,12 +298,6 @@ fn listen(
         let _ = std::thread::Builder::new()
             .name("peerparty-pipe-in".into())
             .spawn(move || reader(up, tx));
-    }
-    if let Some((up, down)) = pair {
-        unsafe {
-            CloseHandle(up as _);
-            CloseHandle(down as _);
-        }
     }
 }
 

@@ -2551,3 +2551,59 @@ fn platform_boundary_close_phase_transitions_via_shell_action() {
     assert_eq!(host.prefs.perf_hud, "minimal");
     assert!(host.prefs.perf_hud_graph);
 }
+
+#[test]
+fn handle_state_resets_sent_hotkeys_on_first_state_and_pid_handoff() {
+    let mut host = multi_monitor_session();
+    host.overlay.panes[0].sent_hotkeys = Some(vec![0x09]);
+
+    // First state from a newly-connected hook must clear cached hotkeys so the
+    // live pipe receives HostMsg::Hotkeys on the next tick.
+    host.message(
+        0,
+        HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":1001}"#).expect("json")),
+    );
+    assert!(
+        host.overlay.panes[0].sent_hotkeys.is_none(),
+        "first_state must clear pre-connect sent_hotkeys cache"
+    );
+
+    // Steady-state updates from the same PID keep the cached hotkeys intact.
+    host.overlay.panes[0].sent_hotkeys = Some(vec![0x09]);
+    host.message(
+        0,
+        HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":1001}"#).expect("json")),
+    );
+    assert_eq!(
+        host.overlay.panes[0].sent_hotkeys.as_deref(),
+        Some(&[0x09][..])
+    );
+
+    // A bootstrapper -> game PID handoff must also clear cached hotkeys for the new process.
+    host.message(
+        0,
+        HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":2002}"#).expect("json")),
+    );
+    assert!(
+        host.overlay.panes[0].sent_hotkeys.is_none(),
+        "PID handoff must clear sent_hotkeys cache for the new process"
+    );
+}
+
+#[test]
+fn apply_live_profile_resizes_short_inputs_vec_without_panicking() {
+    let mut host = multi_monitor_session();
+    host.input.routing.inputs.set(vec![SlotInput::Auto]);
+    let profile = SlotInput::KeyboardMouse.to_profile();
+    host.input.routing.apply_live_profile(
+        2,
+        profile.clone(),
+        3,
+        &host.instances,
+        &mut host.input.hub,
+        &mut host.input.pads,
+    );
+    assert_eq!(host.input.routing.inputs.len(), 3);
+    assert_eq!(host.input.routing.inputs[1], SlotInput::Auto);
+    assert_eq!(host.input.routing.inputs[2], profile.into_slot_input());
+}

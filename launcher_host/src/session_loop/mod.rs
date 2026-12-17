@@ -488,6 +488,7 @@ impl SessionHost {
         if actions.layout_cycled {
             self.sync_audio_monitors();
         }
+        self.lifecycle.panes_stale |= actions.panes_stale;
         self.apply_session_focus(actions.focus, actions.keyed);
         self.sync_stale_panes();
         if actions.cycle_hud {
@@ -714,8 +715,14 @@ impl SessionHost {
         );
         // Game Bar opens over the whole screen: when `ShellUi` is open, scope the check to
         // `shell_monitor` so Game Bar on another monitor doesn't pause `ShellUi`; otherwise
-        // check every active session monitor.
-        let gamebar = if !front {
+        // check every active session monitor. Also detect when Game Bar itself took Win32
+        // foreground over `ShellUi`/Studio (`!front`) so `under_gamebar` stays steady
+        // instead of toggling false -> true every tick.
+        let fg_for_shell = (!front && self.shell_active()).then(desktop::foreground);
+        let fg_is_gamebar = fg_for_shell.as_ref().is_some_and(|f| is_gamebar_pid(f.pid));
+        let gamebar = if fg_is_gamebar {
+            true
+        } else if !front {
             false
         } else if let Some(c) = self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
             let to_rect = |b: MonitorBounds| {
@@ -739,11 +746,8 @@ impl SessionHost {
                 let b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
                 self.overlay.gamebar.open(Some(to_rect(b)))
             } else {
-                c.monitors()
-                    .iter()
-                    .copied()
-                    .map(to_rect)
-                    .any(|r| self.overlay.gamebar.open(Some(r)))
+                let rects: Vec<Rect> = c.monitors().iter().copied().map(to_rect).collect();
+                gamebar_open_any(&mut self.overlay.gamebar, &rects)
             }
         } else {
             let rect = self.game_rect();
@@ -791,11 +795,11 @@ impl SessionHost {
         let shell_front = front && desktop::in_front(std::process::id());
         if self.shell.ui.is_visible() {
             let fg = if !shell_front {
-                Some(desktop::foreground())
+                fg_for_shell.or_else(|| Some(desktop::foreground()))
             } else {
                 None
             };
-            let fg_is_gamebar = fg.as_ref().is_some_and(|f| is_gamebar_pid(f.pid));
+            let fg_is_gamebar = fg_is_gamebar || fg.as_ref().is_some_and(|f| is_gamebar_pid(f.pid));
             let guide_grace = self
                 .shell
                 .opened_by_guide_at
@@ -803,10 +807,6 @@ impl SessionHost {
             if sys_overlay || fg_is_gamebar {
                 let pad_btns = self.shell_pad(self.shell.monitor.unwrap_or(0)).buttons;
                 self.shell.ui.sync_pad_held(pad_btns);
-                if fg_is_gamebar && !self.overlay.under_gamebar {
-                    self.overlay.under_gamebar = true;
-                    session_overlay::lifecycle::gamebar_changed(self, true);
-                }
             } else if !shell_front
                 && (guide_grace
                     || self.shell.ui.is_auto_zoom_pending()
@@ -833,7 +833,10 @@ impl SessionHost {
                 session_shell::frame_shell(self, true);
             }
         } else if self.shell.studio.active {
-            let fg_is_gamebar = !shell_front && is_gamebar_pid(desktop::foreground().pid);
+            let fg_is_gamebar = fg_is_gamebar
+                || (!shell_front
+                    && fg_for_shell.is_none()
+                    && is_gamebar_pid(desktop::foreground().pid));
             if sys_overlay || fg_is_gamebar {
                 let pad_btns = self.shell_pad(self.shell.studio.active_monitor).buttons;
                 self.shell.studio.sync_pad_held(pad_btns);
@@ -958,5 +961,16 @@ impl SessionHost {
             let _ = c.take_cursor_dirty();
         }
         self.update_pointer(front);
+    }
+}
+
+fn gamebar_open_any(gb: &mut crate::gamebar::GameBar, areas: &[Rect]) -> bool {
+    #[cfg(windows)]
+    {
+        gb.open_any(areas)
+    }
+    #[cfg(not(windows))]
+    {
+        areas.iter().copied().any(|r| gb.open(Some(r)))
     }
 }

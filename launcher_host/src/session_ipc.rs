@@ -177,7 +177,6 @@ fn handle_state(
     let connected = instances[i].first_state || handoff;
     if handoff {
         audio.get_mut().follow_pid(old_pid, pid);
-        prefs.send_settings(&instances[i]);
         if i == focus
             && let Some(exe) = peerparty_launcher_rt::os::process_exe(pid)
         {
@@ -185,15 +184,21 @@ fn handle_state(
         }
     }
     // Messages sent before the hook opened the pipe (during `run_session` start-up)
-    // are dropped while no client is attached, so send the copy's session setup now
-    // that its hook is talking.
-    if connected && let Some(c) = compositor {
-        let ev = c.frame_event_for(i);
-        let inst = &mut instances[i];
-        inst.send_instance();
-        inst.send_input_shm();
-        inst.send_capture(ev.as_deref());
-        effects.panes_stale = true;
+    // are dropped while no client is attached, so send the copy's session setup and
+    // clear cached hotkeys now that its hook is talking.
+    if connected {
+        prefs.send_settings(&instances[i]);
+        if let Some(pane) = overlay.panes.get_mut(i) {
+            pane.sent_hotkeys = None;
+        }
+        if let Some(c) = compositor {
+            let ev = c.frame_event_for(i);
+            let inst = &mut instances[i];
+            inst.send_instance();
+            inst.send_input_shm();
+            inst.send_capture(ev.as_deref());
+            effects.panes_stale = true;
+        }
     }
     let mut st = ui::GameState::from_json(&pipe::to_value(state));
     // On Linux/Proton, each split-screen copy runs in its own WINEPREFIX so its hook
