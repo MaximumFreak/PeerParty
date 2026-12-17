@@ -338,6 +338,10 @@ fn probe_loop() {
                                 .collect()
                         };
                         let mut learned = Vec::new();
+                        let mut non_gamepad_candidates = Vec::new();
+                        // Pass 1: exact gamepad state matches across all held devices so
+                        // an idle or latched non-gamepad never steals a seat from a real
+                        // gamepad match.
                         for &(dev_id, dev_ptr) in &devs {
                             let mut reading = 0usize;
                             if call_current(r.gi, CONTROLLER_PROBE_KINDS, dev_ptr, &mut reading)
@@ -357,14 +361,19 @@ fn probe_loop() {
                                             break;
                                         }
                                     }
-                                } else if non_gamepad && !wanted.is_empty() {
-                                    let (port, want) = wanted.swap_remove(0);
-                                    learned.push((port, dev_id, want.buttons != 0));
-                                    if wanted.is_empty() {
-                                        break;
-                                    }
+                                } else if non_gamepad {
+                                    non_gamepad_candidates.push(dev_id);
                                 }
                             }
+                        }
+                        // Pass 2: assign any remaining unmatched wanted ports to active
+                        // non-gamepad controllers (wheels, flight sticks, generic HID).
+                        for dev_id in non_gamepad_candidates {
+                            if wanted.is_empty() {
+                                break;
+                            }
+                            let (port, want) = wanted.swap_remove(0);
+                            learned.push((port, dev_id, want.buttons != 0));
                         }
                         for (_, dev_ptr) in devs {
                             release(dev_ptr);

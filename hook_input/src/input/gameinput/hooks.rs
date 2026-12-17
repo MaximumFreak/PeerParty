@@ -296,31 +296,44 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
     n
 }
 
-/// Hooks `SetRumbleState` (slot 10 of v0, or slot 47 of v4) through device `dev`.
+/// Hooks `SetRumbleState` on both v0 (slot 10) and v4 (slot 47) when supported by `dev`
+/// (`arm` deduplicates identical addresses).
 pub(super) fn hook_rumble(dev: usize) {
     if DETOURS.rumble_tried.load(Ordering::Relaxed) {
         return;
     }
-    let (d, slot_idx) = if let Some(d) = unsafe { query(dev, &IID_DEVICE_V0) } {
-        (d, 10)
-    } else if let Some(d) = unsafe { query(dev, &IID_DEVICE_V4) } {
-        (d, 47)
-    } else {
+    let mut targets = [0usize; 2];
+    let mut count = 0usize;
+    if let Some(d) = unsafe { query(dev, &IID_DEVICE_V0) } {
+        targets[count] = unsafe { *(*(d as *const *const usize)).add(10) };
+        count += 1;
+        release(d);
+    }
+    if let Some(d) = unsafe { query(dev, &IID_DEVICE_V4) } {
+        targets[count] = unsafe { *(*(d as *const *const usize)).add(47) };
+        count += 1;
+        release(d);
+    }
+    if count == 0 {
         return;
-    };
-    let at = unsafe { *(*(d as *const *const usize)).add(slot_idx) };
-    release(d);
-    if !DETOURS.rumble_tried.swap(true, Ordering::Relaxed)
-        && arm(
-            &DETOURS.rumble,
-            at,
-            per_slot!(Rumble, [0, 1], rumble, (this: usize, params: *const u8) -> ()),
-            "IGameInputDevice::SetRumbleState",
-        ) > 0
-    {
-        log!(
-            "input: GameInput rumble hooked (in split screen it reaches this copy's own controller alone)"
-        );
+    }
+    if !DETOURS.rumble_tried.swap(true, Ordering::Relaxed) {
+        let mut armed = 0;
+        for &at in &targets[..count] {
+            if at != 0 {
+                armed += arm(
+                    &DETOURS.rumble,
+                    at,
+                    per_slot!(Rumble, [0, 1], rumble, (this: usize, params: *const u8) -> ()),
+                    "IGameInputDevice::SetRumbleState",
+                );
+            }
+        }
+        if armed > 0 {
+            log!(
+                "input: GameInput rumble hooked (in split screen it reaches this copy's own controller alone)"
+            );
+        }
     }
 }
 

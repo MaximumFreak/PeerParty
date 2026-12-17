@@ -603,11 +603,11 @@ crate::sys::ffi::ffi_fn! {
         if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
             return unsafe { d.call(data, size, header) };
         }
-        let _err = crate::sys::win::LastErrorGuard::new();
+        let err = crate::sys::win::LastErrorGuard::new();
         let capacity = unsafe { *size };
         let layout = batch_layout();
         let mut noted = false;
-        drain_filtered_batches(
+        let res = drain_filtered_batches(
             capacity,
             MAX_BUFFER_DRAIN_ITERS,
             |cap| {
@@ -627,7 +627,11 @@ crate::sys::ffi::ffi_fn! {
                     })
                 }
             },
-        )
+        );
+        if res == u32::MAX {
+            err.disarm();
+        }
+        res
     }
 }
 

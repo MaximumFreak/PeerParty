@@ -696,6 +696,19 @@ fn v4_device_pnp_key_and_kbm_filter() {
     // Another player's pinned physical keyboard is rejected.
     snap.keyboard.device_key = expected ^ 1;
     assert!(!own_kbm_device(ptr, KEYBOARD, &snap));
+
+    // Composite KEYBOARD | MOUSE device matches when either the seat's keyboard OR mouse
+    // key matches (separate pinned keyboard & mouse keys must not reject each other).
+    let composite = FakeV4Device {
+        vtable: &vt,
+        supported: KEYBOARD | MOUSE,
+    };
+    let comp_ptr = std::ptr::from_ref(&composite) as usize;
+    snap.keyboard.device_key = expected;
+    snap.mouse.device_key = expected ^ 0x55;
+    assert!(own_kbm_device(comp_ptr, KEYBOARD | MOUSE, &snap));
+    snap.keyboard.device_key = expected ^ 0x11;
+    assert!(!own_kbm_device(comp_ptr, KEYBOARD | MOUSE, &snap));
 }
 
 #[test]
