@@ -299,12 +299,6 @@ fn listen(
             .name("peerparty-pipe-in".into())
             .spawn(move || reader(up, tx));
     }
-    if let Some((up, down)) = pair {
-        unsafe {
-            CloseHandle(up as _);
-            CloseHandle(down as _);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
