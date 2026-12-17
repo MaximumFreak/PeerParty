@@ -818,3 +818,28 @@ fn pad_standby_flag_round_trips_through_input_header() {
     let got2 = hdr.read_stable().unwrap();
     assert!(!got2.is_pad_standby());
 }
+
+#[test]
+fn fast_path_generation_wrap_skips_zero_and_cursor_bitmap_clears_on_none() {
+    let mut backing = vec![0u64; INPUT_SHM_SIZE / 8];
+    let base = backing.as_mut_ptr().cast::<u8>();
+    let fm = unsafe { FastMouseBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+    let fk = unsafe { FastKeyboardBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+    fm.generation.store(u32::MAX, Ordering::Relaxed);
+    fm.record_delta(1, 2);
+    assert_ne!(fm.generation(), 0);
+    assert!(fm.read().is_some());
+
+    fk.generation.store(u32::MAX, Ordering::Relaxed);
+    fk.set_key(0x41, true);
+    assert_ne!(fk.generation.load(Ordering::Acquire), 0);
+    assert!(fk.read().is_some());
+
+    let bmp = unsafe { CursorBitmapSlot::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+    bmp.publish(1, 1, 1, 0, 0, &[1, 2, 3, 4]);
+    let mut out = vec![0xAA; 8];
+    // Simulate an active writer (odd bmp_seq): `read_into` must return `None` and clear `out`.
+    bmp.bmp_seq.store(3, Ordering::Release);
+    assert_eq!(bmp.read_into(&mut out), None);
+    assert!(out.is_empty());
+}

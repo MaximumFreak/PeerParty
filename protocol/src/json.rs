@@ -508,6 +508,9 @@ impl Parser<'_> {
 
     fn hex4(&mut self) -> Option<u32> {
         let h = std::str::from_utf8(self.s.get(self.i..self.i + 4)?).ok()?;
+        if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         self.i += 4;
         u32::from_str_radix(h, 16).ok()
     }
@@ -631,6 +634,8 @@ mod tests {
         assert_eq!(Json::parse(r#""\a""#), None);
         assert_eq!(Json::parse(r#""\x41""#), None);
         assert_eq!(Json::parse("\"\\é\""), None);
+        assert_eq!(Json::parse(r#""\u+041""#), None);
+        assert_eq!(Json::parse(r#""\u-041""#), None);
     }
 
     #[test]

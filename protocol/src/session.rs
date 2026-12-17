@@ -452,9 +452,9 @@ impl PaneSlot {
     /// `rotation` (`0..=3` clockwise 90° turns).
     pub fn rotate_delta(dx: i32, dy: i32, rotation: u8) -> (i32, i32) {
         match rotation & 3 {
-            1 => (dy, -dx),
-            2 => (-dx, -dy),
-            3 => (-dy, dx),
+            1 => (dy, dx.saturating_neg()),
+            2 => (dx.saturating_neg(), dy.saturating_neg()),
+            3 => (dy.saturating_neg(), dx),
             _ => (dx, dy),
         }
     }
@@ -1471,5 +1471,9 @@ mod tests {
         assert_eq!(PaneSlot::rotate_delta(10, 4, 1), (4, -10));
         assert_eq!(PaneSlot::rotate_delta(10, 4, 2), (-10, -4));
         assert_eq!(PaneSlot::rotate_delta(10, 4, 3), (-4, 10));
+        assert_eq!(
+            PaneSlot::rotate_delta(i32::MIN, i32::MIN, 2),
+            (i32::MAX, i32::MAX)
+        );
     }
 }

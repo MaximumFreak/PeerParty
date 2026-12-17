@@ -317,7 +317,7 @@ impl InputHeader {
     /// The mode now: the one load an input call makes while it passes through. A mode
     /// this build doesn't know passes through (the game keeps its input).
     pub fn mode(&self) -> InputMode {
-        InputMode::from_u32(get(&self.mode)).unwrap_or_default()
+        InputMode::from_u32(self.mode.load(Ordering::Acquire)).unwrap_or_default()
     }
 
     /// Writes a snapshot's words (its `seq` aside). Call inside `SeqLock::write`.
@@ -355,8 +355,9 @@ impl InputHeader {
         put(&pw.compositor_hwnd_lo, pn.compositor_hwnd as u32);
         put(&pw.compositor_hwnd_hi, (pn.compositor_hwnd >> 32) as u32);
         put(&pw.flags, pn.flags);
-        // The mode last: a reader that only checks it sees the new devices' state with it.
-        put(&self.mode, s.mode.as_u32());
+        // The mode last with Release: a reader that only checks `mode()` sees the new
+        // devices' state with it.
+        self.mode.store(s.mode.as_u32(), Ordering::Release);
     }
 
     /// Reads the snapshot words for `seq`. Call inside `SeqLock::read_once`.
