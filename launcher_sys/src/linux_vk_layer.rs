@@ -91,9 +91,76 @@ fn write_manifest_atomic(dir: &Path, manifest: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn copy_so_atomic(src_so: &Path, dst_so: &Path) -> io::Result<()> {
+    let parent = dst_so.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let up_to_date = match (fs::metadata(src_so), fs::metadata(dst_so)) {
+        (Ok(src), Ok(dst)) => {
+            src.len() == dst.len()
+                && src
+                    .modified()
+                    .ok()
+                    .is_some_and(|sm| dst.modified().ok().is_some_and(|dm| dm >= sm))
+        }
+        _ => false,
+    };
+    if up_to_date {
+        return Ok(());
+    }
+    let tmp_so = unique_tmp_path(parent, LAYER_SO_NAME);
+    let copy_res = fs::copy(src_so, &tmp_so).and_then(|_| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_so, fs::Permissions::from_mode(0o755))?;
+        }
+        fs::rename(&tmp_so, dst_so)
+    });
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp_so);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Ensures a per-arch 64-bit `LD_PRELOAD` alias (`lib64/` for Arch/Fedora/SteamOS hosts
+/// and `lib/x86_64-linux-gnu/` for Debian-based Sniper containers) points to the staged
+/// `.so`, using an atomic relative symlink on Unix with an atomic copy fallback.
+fn ensure_arch_preload_link(
+    target_rel: &str,
+    link_path: &Path,
+    staged_so: &Path,
+) -> io::Result<()> {
+    let parent = link_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        if fs::read_link(link_path).ok().as_deref() == Some(Path::new(target_rel)) {
+            return Ok(());
+        }
+        let tmp = unique_tmp_path(parent, LAYER_SO_NAME);
+        if std::os::unix::fs::symlink(target_rel, &tmp).is_ok() {
+            if fs::rename(&tmp, link_path).is_ok() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+    let _ = target_rel;
+    copy_so_atomic(staged_so, link_path)
+}
+
+/// Returns the `$LIB`-tokenized `LD_PRELOAD` path (`<layer_dir>/$LIB/libpeerparty_vk_layer.so`)
+/// so both `pressure-vessel`'s `pv-adverb` (Sniper: `lib/x86_64-linux-gnu`) and host `ld.so`
+/// (Arch/Fedora/SteamOS: `lib64`) load the 64-bit capture library while 32-bit helpers skip it.
+pub fn ld_preload_path(layer_dir: &Path) -> PathBuf {
+    layer_dir.join("$LIB").join(LAYER_SO_NAME)
+}
+
 /// Stages `src_so` and its generated manifest JSON into `<data_dir>/vk_layer/` using
 /// atomic temp-file + rename writes so concurrent slot launches never observe partial
-/// files, and best-effort mirrors the manifest into `implicit_dir` (normally
+/// files, populates 64-bit `$LIB` aliases (`lib64/` and `lib/x86_64-linux-gnu/`), and
+/// best-effort mirrors the manifest into `implicit_dir` (normally
 /// `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`). Skips copying the
 /// `.so` when the staged copy already matches length and mtime.
 pub fn stage_layer_from(
@@ -105,31 +172,20 @@ pub fn stage_layer_from(
     fs::create_dir_all(&layer_dir)?;
 
     let staged_so = layer_dir.join(LAYER_SO_NAME);
-    let up_to_date = match (fs::metadata(src_so), fs::metadata(&staged_so)) {
-        (Ok(src), Ok(dst)) => {
-            src.len() == dst.len()
-                && src
-                    .modified()
-                    .ok()
-                    .is_some_and(|sm| dst.modified().ok().is_some_and(|dm| dm >= sm))
-        }
-        _ => false,
-    };
-    if !up_to_date {
-        let tmp_so = unique_tmp_path(&layer_dir, LAYER_SO_NAME);
-        let copy_res = fs::copy(src_so, &tmp_so).and_then(|_| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&tmp_so, fs::Permissions::from_mode(0o755))?;
-            }
-            fs::rename(&tmp_so, &staged_so)
-        });
-        if let Err(e) = copy_res {
-            let _ = fs::remove_file(&tmp_so);
-            return Err(e);
-        }
-    }
+    copy_so_atomic(src_so, &staged_so)?;
+    ensure_arch_preload_link(
+        &format!("../{LAYER_SO_NAME}"),
+        &layer_dir.join("lib64").join(LAYER_SO_NAME),
+        &staged_so,
+    )?;
+    ensure_arch_preload_link(
+        &format!("../../{LAYER_SO_NAME}"),
+        &layer_dir
+            .join("lib")
+            .join("x86_64-linux-gnu")
+            .join(LAYER_SO_NAME),
+        &staged_so,
+    )?;
 
     let manifest = manifest_json(&staged_so);
     write_manifest_atomic(&layer_dir, &manifest)?;
@@ -344,12 +400,35 @@ mod tests {
         let staged_dir2 =
             stage_layer_from(&src_so, &data_dir, Some(&implicit_dir)).expect("repeat stage");
         assert_eq!(staged_dir2, staged_dir);
-        let entries: Vec<String> = fs::read_dir(&staged_dir)
+        let mut entries: Vec<String> = fs::read_dir(&staged_dir)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(entries.len(), 2);
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![
+                LAYER_MANIFEST_NAME.to_string(),
+                "lib".to_string(),
+                "lib64".to_string(),
+                LAYER_SO_NAME.to_string(),
+            ]
+        );
+        // 64-bit $LIB aliases resolve to the staged .so while 32-bit paths remain absent.
+        let lib64_so = staged_dir.join("lib64").join(LAYER_SO_NAME);
+        let multiarch_so = staged_dir
+            .join("lib")
+            .join("x86_64-linux-gnu")
+            .join(LAYER_SO_NAME);
+        assert_eq!(fs::read(&lib64_so).unwrap(), b"\x7fELF-v1");
+        assert_eq!(fs::read(&multiarch_so).unwrap(), b"\x7fELF-v1");
+        assert!(!staged_dir.join("lib32").exists());
+        assert!(!staged_dir.join("lib").join("i386-linux-gnu").exists());
+        assert_eq!(
+            ld_preload_path(&staged_dir),
+            staged_dir.join("$LIB").join(LAYER_SO_NAME)
+        );
         let imp_entries: Vec<String> = fs::read_dir(&implicit_dir)
             .unwrap()
             .flatten()
@@ -357,10 +436,12 @@ mod tests {
             .collect();
         assert_eq!(imp_entries.len(), 1);
 
-        // Updating the source .so length triggers a fresh atomic copy.
+        // Updating the source .so length triggers a fresh atomic copy and updates $LIB targets.
         fs::write(&src_so, b"\x7fELF-v2-longer").unwrap();
         stage_layer_from(&src_so, &data_dir, None).expect("updated stage");
         assert_eq!(fs::read(&staged_so).unwrap(), b"\x7fELF-v2-longer");
+        assert_eq!(fs::read(&lib64_so).unwrap(), b"\x7fELF-v2-longer");
+        assert_eq!(fs::read(&multiarch_so).unwrap(), b"\x7fELF-v2-longer");
 
         let _ = fs::remove_dir_all(&root);
     }

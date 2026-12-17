@@ -249,6 +249,28 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
     result
 }
 
+/// Returns `Some(runtime_dir)` when `PEERPARTY_RUNTIME_DIR` / `shared_frame_dir()` sits
+/// outside `/tmp` so it can be bind-mounted into `pressure-vessel` via `STEAM_COMPAT_MOUNTS`
+/// (which filters `$HOME` and reserved container prefixes like `/run/user/`).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn container_runtime_mount(runtime_dir: &Path) -> Option<&Path> {
+    let s = runtime_dir.to_string_lossy();
+    if s == "/tmp" || s.starts_with("/tmp/") {
+        None
+    } else {
+        Some(runtime_dir)
+    }
+}
+
+/// When `VK_IMPLICIT_LAYER_PATH` is already set and non-empty (overriding the Vulkan
+/// loader's default implicit layer search paths), appends `layer_dir` to it so PeerParty's
+/// implicit layer remains discoverable alongside `VK_ADD_IMPLICIT_LAYER_PATH`.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn merge_vk_implicit_layer_path(existing: Option<&str>, layer_dir: &Path) -> Option<String> {
+    let prev = existing.map(str::trim).filter(|s| !s.is_empty())?;
+    Some(peerparty_launcher_sys::linux_vk_layer::append_vk_layer_path(Some(prev), layer_dir))
+}
+
 #[cfg(unix)]
 pub use run::{attach, resolve, start, start_session};
 
@@ -343,6 +365,19 @@ mod run {
     /// resolves the game's Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris)
     /// automatically before falling back to `PEERPARTY_WINE` / `wine`.
     fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
+        let data_dir = crate::platform::data_dir();
+        let unix_data_dir = env
+            .get(penv::DATA_DIR)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| data_dir.clone());
+        let unix_log_dir = env
+            .get(penv::LOG_DIR)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(crate::platform::logs_dir);
+        let runtime_dir = crate::backend::linux::shared_frame_dir();
+
         // PeerParty's folder too when it was named (portable.rs: `peerparty-data` beside
         // this program, so the hook keeps its saves there as well).
         for (k, v) in wine_paths(&[penv::LOG_DIR, penv::GAME_ROOT, penv::DATA_DIR], |k| {
@@ -355,21 +390,47 @@ mod run {
         env.remove(penv::EXE);
         match (t.game, windows_exe()) {
             (Some(game), Some(pp)) => {
-                let pp = crate::backend::linux::proton::stage_windows_exe_for_container(
-                    &pp,
-                    &crate::platform::data_dir(),
-                );
+                let pp =
+                    crate::backend::linux::proton::stage_windows_exe_for_container(&pp, &data_dir);
                 env.set(penv::EXE, linux_to_wine_path(&pp));
+                let home = env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from);
+                let mut host_mounts: Vec<&Path> =
+                    vec![unix_data_dir.as_path(), unix_log_dir.as_path()];
+                if let Some(pp_parent) = pp.parent() {
+                    host_mounts.push(pp_parent);
+                }
+                if let Some(rt) = super::container_runtime_mount(&runtime_dir) {
+                    host_mounts.push(rt);
+                }
+                let merge_host_mounts = |env: &mut ChildEnv| {
+                    if let Some(mounts) = crate::backend::linux::proton::compat_mounts_for_paths(
+                        home.as_deref().unwrap_or_else(|| Path::new("")),
+                        &host_mounts,
+                    ) {
+                        let existing = env
+                            .get("STEAM_COMPAT_MOUNTS")
+                            .map(|s| s.to_string_lossy().into_owned());
+                        let merged = crate::backend::linux::proton::merge_compat_mounts(
+                            existing.as_deref(),
+                            &mounts,
+                        );
+                        if !merged.is_empty() {
+                            env.set("STEAM_COMPAT_MOUNTS", merged);
+                        }
+                    }
+                };
                 // Plain `.exe` launch (`game == 0`) with no explicit `PEERPARTY_WINE`: auto-resolve
                 // Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris) so SteamOS/Linux
                 // GUI launches work out of the box without bare `wine`.
                 if game == 0 && env.get(WINE_VAR).is_none() {
-                    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-                    let steam_roots = crate::backend::linux::proton::default_steam_roots(&home);
+                    let home_dir = home.clone().unwrap_or_default();
+                    let steam_roots = crate::backend::linux::proton::default_steam_roots(&home_dir);
                     if let Some(runner) = crate::backend::linux::proton::resolve_for_exe(
                         &t.exe,
-                        &home,
-                        &crate::platform::data_dir(),
+                        &home_dir,
+                        &data_dir,
                         &steam_roots,
                     ) {
                         eprintln!("peerparty: auto-resolved runner: {}", runner.label);
@@ -394,6 +455,7 @@ mod run {
                         for k in runner.env_remove {
                             env.remove_if_not_explicit(&k);
                         }
+                        merge_host_mounts(env);
                         let mut out = runner.prefix_args;
                         out.push(pp.as_os_str().to_os_string());
                         out.push("--hosted".into());
@@ -402,6 +464,7 @@ mod run {
                         return out;
                     }
                 }
+                merge_host_mounts(env);
                 inject_via(&t.command, game, &pp, env.get(WINE_VAR).as_deref())
             }
             (game, _) => {
@@ -702,17 +765,25 @@ mod run {
                 layer_dir,
             );
             env.set("VK_ADD_IMPLICIT_LAYER_PATH", merged);
+            let existing_implicit = env
+                .get("VK_IMPLICIT_LAYER_PATH")
+                .map(|v| v.to_string_lossy().into_owned());
+            if let Some(merged_implicit) =
+                super::merge_vk_implicit_layer_path(existing_implicit.as_deref(), layer_dir)
+            {
+                env.set("VK_IMPLICIT_LAYER_PATH", merged_implicit);
+            }
             let gl_layer_env = env
                 .get(penv::GL_LAYER)
                 .map(|v| v.to_string_lossy().into_owned());
             if crate::backend::linux::vk_layer::should_preload_gl_layer(gl_layer_env.as_deref()) {
-                let staged_so = layer_dir.join(crate::backend::linux::vk_layer::LAYER_SO_NAME);
+                let preload_so = crate::backend::linux::vk_layer::ld_preload_path(layer_dir);
                 let existing_preload = env
                     .get("LD_PRELOAD")
                     .map(|v| v.to_string_lossy().into_owned());
                 let merged_preload = crate::backend::linux::vk_layer::append_ld_preload(
                     existing_preload.as_deref(),
-                    &staged_so,
+                    &preload_so,
                 );
                 env.set("LD_PRELOAD", merged_preload);
             }
@@ -744,6 +815,11 @@ mod run {
                 );
                 env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
             }
+            if slot > 0 {
+                // Under Flatpak Steam, secondary split-screen slots launching concurrently
+                // should not trigger pressure-vessel's runtime GC while slot 0 is running.
+                env.set_default("PRESSURE_VESSEL_GC_RUNTIMES", "0");
+            }
             if self.count >= 2 {
                 // Keep Wine's `clip_fullscreen_window()` from grabbing the host X11/Wayland
                 // pointer when a split-screen pane activates. Only patch an existing `user.reg`
@@ -762,10 +838,12 @@ mod run {
                     disable_wine_x11_pointer_grab(&pfx);
                 }
 
-                // Keep Steam's Vulkan overlay layer and host steamclient overlay callbacks
-                // from freezing Wine input across split-screen slots, and disable Proton's
-                // Xalia gamepad-to-UI shim so launchers don't react across slots.
+                // Keep Steam's Vulkan overlay layer, preloaded `gameoverlayrenderer.so`, and
+                // host steamclient overlay callbacks from freezing Wine input across
+                // split-screen slots, and disable Proton's Xalia gamepad-to-UI shim so
+                // launchers don't react across slots.
                 env.set_default("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
+                env.set_default("PRESSURE_VESSEL_REMOVE_GAME_OVERLAY", "1");
                 env.set_if_not_explicit("SteamOverlayGameId", "");
                 env.set_default("PROTON_USE_XALIA", "0");
 
@@ -1055,8 +1133,10 @@ mod run {
                 std::thread::sleep(Duration::from_millis(20));
             }
             if !waiter.is_finished() {
-                unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+                // Collect and signal `/proc` descendants before killing `bwrap` so
+                // `pv-adverb` is not reparented away before the PPID walk completes.
                 kill_descendants(pid, libc::SIGKILL);
+                unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
                 launch::shell_note(&format!(
                     "session: player {} (pid {pid}) waiter did not exit within {}s; detaching",
                     i + 1,
@@ -1284,8 +1364,8 @@ mod run {
     ) -> LaunchError {
         for (pid, ended) in pids {
             if !ended.load(Ordering::SeqCst) {
-                unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGKILL) };
                 kill_descendants(*pid, libc::SIGKILL);
+                unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGKILL) };
             }
         }
         let until = Instant::now() + Duration::from_secs(3);
@@ -1311,14 +1391,19 @@ mod run {
             if self.ended.load(Ordering::SeqCst) {
                 return 0;
             }
+            // Signal descendants (`pv-adverb` / Proton / Wine inside `bwrap --new-session`)
+            // alongside the process group so `pv-adverb` performs graceful subreaper teardown.
+            kill_descendants(self.pid, libc::SIGTERM);
             unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGTERM) };
             1
         }
 
         fn force(&self) {
             if !self.ended.load(Ordering::SeqCst) {
-                unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
+                // Collect and signal `/proc` descendants before killing `bwrap` so
+                // `pv-adverb` is not reparented away before the PPID walk completes.
                 kill_descendants(self.pid, libc::SIGKILL);
+                unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
             }
         }
     }
@@ -1328,6 +1413,7 @@ mod run {
             return;
         }
         let group = -(pid as libc::pid_t);
+        kill_descendants(pid, libc::SIGTERM);
         unsafe { libc::kill(group, libc::SIGTERM) };
         std::thread::spawn(move || {
             for _ in 0..50 {
@@ -1337,8 +1423,8 @@ mod run {
                 }
             }
             if !ended.load(Ordering::SeqCst) {
-                unsafe { libc::kill(group, libc::SIGKILL) };
                 kill_descendants(pid, libc::SIGKILL);
+                unsafe { libc::kill(group, libc::SIGKILL) };
             }
         });
     }
@@ -1579,5 +1665,49 @@ mod tests {
             "\"GrabPointer\"=\"N\"\n\"GrabFullscreen\"=\"N\"\n\n[Software\\\\Wine\\\\Other]\n"
         ));
         assert_eq!(patch_wine_user_reg_x11_grab(&completed), completed);
+    }
+
+    #[test]
+    fn container_runtime_mount_skips_tmp_only() {
+        assert_eq!(container_runtime_mount(Path::new("/tmp")), None);
+        assert_eq!(
+            container_runtime_mount(Path::new("/tmp/peerparty-1000")),
+            None
+        );
+        assert_eq!(
+            container_runtime_mount(Path::new("/mnt/fast/peerparty-rt")),
+            Some(Path::new("/mnt/fast/peerparty-rt"))
+        );
+        assert_eq!(
+            container_runtime_mount(Path::new("/tmpfs-custom/peerparty")),
+            Some(Path::new("/tmpfs-custom/peerparty"))
+        );
+    }
+
+    #[test]
+    fn merge_vk_implicit_layer_path_only_sets_when_already_non_empty() {
+        let dir = Path::new("/home/player/.local/share/peerparty/vk_layer");
+        assert_eq!(merge_vk_implicit_layer_path(None, dir), None);
+        assert_eq!(merge_vk_implicit_layer_path(Some(""), dir), None);
+        assert_eq!(merge_vk_implicit_layer_path(Some("   "), dir), None);
+        assert_eq!(
+            merge_vk_implicit_layer_path(Some("/usr/share/vulkan/implicit_layer.d"), dir),
+            Some(
+                "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            merge_vk_implicit_layer_path(
+                Some(
+                    "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
+                ),
+                dir
+            ),
+            Some(
+                "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
+                    .to_string()
+            )
+        );
     }
 }
