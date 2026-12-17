@@ -101,6 +101,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     if !platform::first_launcher(after_update) {
         return Ok(());
     }
+    crate::update::clean_up();
+    crate::hooks::clean_up();
     #[cfg(unix)]
     platform::ensure_desktop_entry();
     let settings = Settings::load();

@@ -142,7 +142,11 @@ pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
             if !dst.is_null() {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), dst, w.len());
                 GlobalUnlock(h);
-                SetClipboardData(CF_UNICODETEXT, h);
+                if SetClipboardData(CF_UNICODETEXT, h).is_null() {
+                    windows_sys::Win32::Foundation::GlobalFree(h);
+                }
+            } else {
+                windows_sys::Win32::Foundation::GlobalFree(h);
             }
         }
         CloseClipboard();
@@ -150,40 +154,7 @@ pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
 }
 
 pub(crate) fn open_url(url: &str) {
-    let dll = wide("shell32.dll");
-    let h = unsafe {
-        LoadLibraryExW(
-            dll.as_ptr(),
-            std::ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if h.is_null() {
-        return;
-    }
-    type ShellExec = unsafe extern "system" fn(
-        HWND,
-        *const u16,
-        *const u16,
-        *const u16,
-        *const u16,
-        i32,
-    ) -> isize;
-    if let Some(p) = unsafe { GetProcAddress(h, c"ShellExecuteW".as_ptr().cast()) } {
-        let f: ShellExec = unsafe { std::mem::transmute(p) };
-        let op = wide("open");
-        let target = wide(url);
-        unsafe {
-            f(
-                std::ptr::null_mut(),
-                op.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-    }
+    crate::platform::open_url(url);
 }
 
 pub(super) fn win32_cursor(icon: CursorIcon) -> *const u16 {

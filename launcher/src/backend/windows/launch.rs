@@ -227,7 +227,7 @@ pub fn start(
         starter_loaded,
         dll: dll.clone(),
     });
-    let watch = tree.map(|t| t.watch(pi.hProcess, pi.dwProcessId, exe.clone(), fallback));
+    let watch = tree.and_then(|t| t.watch(pi.hProcess, pi.dwProcessId, exe.clone(), fallback));
     let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
     if let Some(pipe) = pipe {
         host::run(
@@ -711,7 +711,7 @@ impl SpawnCtx {
             dll: self.dll.clone(),
         });
         let watch =
-            tree.map(|tr| tr.watch(pi.hProcess, pi.dwProcessId, self.exe.clone(), fallback));
+            tree.and_then(|tr| tr.watch(pi.hProcess, pi.dwProcessId, self.exe.clone(), fallback));
         let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
         let launch = SessionLaunch {
             process: done,
@@ -1195,20 +1195,43 @@ pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, String> {
 /// IMAGE_FILE_HEADER.Machine of a PE file, and whether it's a console program (its
 /// optional header's Subsystem is IMAGE_SUBSYSTEM_WINDOWS_CUI).
 fn pe_machine(exe: &Path) -> Result<(u16, bool), LaunchError> {
-    let buf = fs::read(exe).map_err(|e| LaunchError::missing(exe, &e))?;
-    let rd16 = |o: usize| buf.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let rd32 = |o: usize| {
-        buf.get(o..o + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(exe).map_err(|e| LaunchError::missing(exe, &e))?;
+    let mut dos = [0u8; 64];
     let not_pe = || LaunchError::NotProgram(exe.to_path_buf());
-    let nt = rd32(0x3c).ok_or_else(not_pe)? as usize;
-    if rd16(0) != Some(0x5a4d) || rd32(nt) != Some(0x4550) {
+    if f.read_exact(&mut dos).is_err() || u16::from_le_bytes([dos[0], dos[1]]) != 0x5a4d {
         return Err(not_pe());
     }
-    let machine = rd16(nt + 4).ok_or_else(|| LaunchError::Other("truncated PE header".into()))?;
+    let nt = u32::from_le_bytes([dos[0x3c], dos[0x3d], dos[0x3e], dos[0x3f]]) as u64;
+    if f.seek(SeekFrom::Start(nt)).is_err() {
+        return Err(not_pe());
+    }
+    let mut hdr = [0u8; 94];
+    let mut read = 0usize;
+    while read < hdr.len() {
+        match f.read(&mut hdr[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(LaunchError::missing(exe, &e)),
+        }
+    }
+    let rd16 = |o: usize| {
+        hdr.get(..read)
+            .and_then(|b| b.get(o..o + 2))
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
+    let rd32 = |o: usize| {
+        hdr.get(..read)
+            .and_then(|b| b.get(o..o + 4))
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    if rd32(0) != Some(0x4550) {
+        return Err(not_pe());
+    }
+    let machine = rd16(4).ok_or_else(|| LaunchError::Other("truncated PE header".into()))?;
     // Subsystem sits at the same offset in PE32 and PE32+ optional headers.
-    Ok((machine, rd16(nt + 24 + 68) == Some(3)))
+    Ok((machine, rd16(24 + 68) == Some(3)))
 }
 
 /// `fs::canonicalize` returns `\\?\C:\…`; games don't expect that in argv[0].

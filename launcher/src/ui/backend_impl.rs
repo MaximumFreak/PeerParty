@@ -458,10 +458,11 @@ impl LauncherBackend for LauncherBackendImpl {
         let mut child = crate::platform::quiet(&mut cmd).spawn()?;
         let pid = child.id();
         std::thread::spawn(move || {
-            let mut stderr = String::new();
-            if let Some(mut pipe) = child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
-            }
+            let stderr = child
+                .stderr
+                .take()
+                .map(|pipe| read_bounded_stderr(pipe, MAX_SESSION_STDERR_BYTES))
+                .unwrap_or_default();
             let code = child.wait().ok().and_then(|s| s.code());
             on_exit(code, stderr);
         });
@@ -865,5 +866,65 @@ impl LauncherBackend for LauncherBackendImpl {
             cover: g.cover,
             art: g.art,
         }
+    }
+}
+
+const MAX_SESSION_STDERR_BYTES: usize = 256 * 1024;
+
+/// Drains `reader` to EOF so the child never hits `EPIPE` or blocks on a full pipe,
+/// while retaining at most the trailing `max_bytes` so `peerparty-why:` lines and
+/// recent errors are preserved without unbounded memory growth.
+fn read_bounded_stderr(mut reader: impl std::io::Read, max_bytes: usize) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let trim_at = max_bytes.saturating_mul(2);
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if max_bytes > 0 && buf.len() > trim_at {
+                    let drop_n = buf.len() - max_bytes;
+                    buf.drain(..drop_n);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    if max_bytes == 0 {
+        return String::new();
+    }
+    if buf.len() > max_bytes {
+        let drop_n = buf.len() - max_bytes;
+        buf.drain(..drop_n);
+    }
+    // Skip any orphaned UTF-8 continuation bytes left at the front after trimming.
+    let start = buf
+        .iter()
+        .position(|&b| (b & 0xC0) != 0x80)
+        .unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[start..]).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_bounded_stderr_keeps_tail_and_utf8_boundary() {
+        let small = b"peerparty: ok\n";
+        assert_eq!(read_bounded_stderr(&small[..], 64), "peerparty: ok\n");
+
+        let mut big = "a".repeat(200);
+        big.push_str("peerparty-why: exit\t1\n");
+        let out = read_bounded_stderr(big.as_bytes(), 32);
+        assert!(out.len() <= 32);
+        assert!(out.ends_with("peerparty-why: exit\t1\n"));
+
+        // Multi-byte UTF-8 boundary: trimming mid-character skips continuation bytes cleanly.
+        let utf8 = format!("{}étail", "x".repeat(20));
+        let trimmed = read_bounded_stderr(utf8.as_bytes(), 5);
+        assert_eq!(trimmed, "tail");
     }
 }

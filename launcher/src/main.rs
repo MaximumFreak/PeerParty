@@ -100,8 +100,6 @@ fn main() -> ExitCode {
     }
     let restarted = |flag: &str| args.len() == 1 && args[0] == flag;
     if args.is_empty() || restarted("--updated") || restarted("--moved") {
-        update::clean_up();
-        hooks::clean_up();
         return match ui::run(!args.is_empty(), restarted("--moved")) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(1),

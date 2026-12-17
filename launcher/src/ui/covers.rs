@@ -23,9 +23,15 @@ enum Entry {
 }
 
 #[derive(Default)]
+struct Queue {
+    jobs: VecDeque<(String, egui::Context)>,
+    closed: bool,
+}
+
+#[derive(Default)]
 struct Shared {
     cache: Mutex<HashMap<String, Entry>>,
-    queue: Mutex<VecDeque<(String, egui::Context)>>,
+    queue: Mutex<Queue>,
     wake: Condvar,
 }
 
@@ -33,6 +39,16 @@ struct Shared {
 pub struct FileImages {
     shared: Arc<Shared>,
     started: std::sync::Once,
+}
+
+impl Drop for FileImages {
+    fn drop(&mut self) {
+        let mut q = self.shared.queue.lock();
+        q.closed = true;
+        q.jobs.clear();
+        drop(q);
+        self.shared.wake.notify_all();
+    }
 }
 
 /// Lets `ctx` show `file://` pictures.
@@ -77,8 +93,11 @@ impl FileImages {
                         let (uri, ctx) = {
                             let mut q = shared.queue.lock();
                             loop {
-                                if let Some(job) = q.pop_front() {
+                                if let Some(job) = q.jobs.pop_front() {
                                     break job;
+                                }
+                                if q.closed {
+                                    return;
                                 }
                                 q = shared.wake.wait(q);
                             }
@@ -123,6 +142,7 @@ impl ImageLoader for FileImages {
         self.shared
             .queue
             .lock()
+            .jobs
             .push_back((uri.to_string(), ctx.clone()));
         self.shared.wake.notify_one();
         Ok(ImagePoll::Pending { size: None })
@@ -192,5 +212,23 @@ mod tests {
         assert!((682..=683).contains(&img.size[0]), "{:?}", img.size);
         assert_eq!(img.pixels[0], egui::Color32::from_rgb(10, 20, 30));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dropping_loader_shuts_down_workers() {
+        let loader = FileImages::default();
+        loader.start();
+        let shared = Arc::clone(&loader.shared);
+        drop(loader);
+        assert!(shared.queue.lock().closed);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while Arc::strong_count(&shared) > 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            Arc::strong_count(&shared),
+            1,
+            "worker threads should exit after FileImages is dropped"
+        );
     }
 }

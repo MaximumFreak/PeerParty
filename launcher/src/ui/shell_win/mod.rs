@@ -24,9 +24,7 @@ use windows_sys::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows_sys::Win32::System::LibraryLoader::{
-    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, ReleaseCapture, VK_CONTROL, VK_MENU, VK_SHIFT,
@@ -294,6 +292,15 @@ fn create_shell_window(
         )
     };
     if hwnd.is_null() {
+        *state.peerparty_icons.lock() = (0, 0);
+        unsafe {
+            if !icon_big.is_null() {
+                DestroyIcon(icon_big);
+            }
+            if !icon_small.is_null() {
+                DestroyIcon(icon_small);
+            }
+        }
         return Err("failed to create PeerParty D3D11 shell window".into());
     }
     set_dark_titlebar(hwnd);
@@ -340,6 +347,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     if !platform::first_launcher(after_update) {
         return Ok(());
     }
+    crate::update::clean_up();
+    crate::hooks::clean_up();
     crate::host::desktop_dpi_aware();
     let settings = Settings::load();
     crate::i18n::set(&settings.prefs.language);
@@ -362,10 +371,20 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         );
     }
 
-    let initial_gpu = Gpu::start(hwnd).ok_or_else(|| {
+    let Some(initial_gpu) = Gpu::start(hwnd) else {
         crate::launch::shell_note("error: Gpu::start failed at shell startup");
-        "failed to initialize Direct3D 11 compositor shell".to_string()
-    })?;
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(hwnd);
+            if !icon_big.is_null() {
+                DestroyIcon(icon_big);
+            }
+            if !icon_small.is_null() {
+                DestroyIcon(icon_small);
+            }
+        }
+        return Err("failed to initialize Direct3D 11 compositor shell".to_string());
+    };
     initial_gpu.set_transparency(false);
     *state.gpu.lock() = Some(initial_gpu);
     crate::launch::shell_note("d3d11 shell swap chain ready");
