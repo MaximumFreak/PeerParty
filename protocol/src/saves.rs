@@ -770,6 +770,9 @@ impl Discovered {
 /// `HKCU\Software\<vendor>\...` that's a game's own (not Windows', a driver's or a
 /// store's): `<vendor>\<rest>` with the vendor's case kept. None for anything else.
 pub fn game_registry_key(subkey: &str) -> Option<&str> {
+    if subkey.contains('\0') {
+        return None;
+    }
     let s = subkey.trim_start_matches('\\');
     let rest = s
         .get(..9)
@@ -1143,6 +1146,8 @@ mod tests {
             r"Software\PeerParty\Saves\x",
             r"Software",
             r"Software\",
+            "Software\\\0x",
+            "Software\\Microsoft\0x",
             r"System\x",
             "Co\\Game",
         ] {
