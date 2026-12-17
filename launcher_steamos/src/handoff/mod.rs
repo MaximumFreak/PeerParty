@@ -44,6 +44,7 @@ pub use kscreen::{KscreenModeOverride, build_kscreen_doctor_args, is_safe_connec
 pub use kscreen::{build_kscreen_doctor_args_with_modes, select_preferred_60hz_modes};
 #[cfg(any(unix, test))]
 use steam::*;
+pub(crate) use systemd::desktop_exec_arg;
 #[cfg(unix)]
 use systemd::*;
 #[cfg(test)]
@@ -160,6 +161,65 @@ pub fn initiate_handoff(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DuplicateSentinelState {
+    ActiveOwner(u32),
+    Cleared,
+    Stale,
+}
+
+/// Atomically replaces the appliance sentinel with `phase=running` and the owning PID so
+/// concurrent `--resume-handoff` invocations never observe a truncated or empty file.
+pub(crate) fn write_running_sentinel_atomic(rt: &Path, pid: u32) -> Result<(), String> {
+    let dst = rt.join(APPLIANCE_SENTINEL_FILENAME);
+    let tmp = crate::unique_tmp_path(&dst);
+    let body = format!("phase=running\npid={pid}\n");
+    if let Err(e) = fs::write(&tmp, body) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", tmp.display()));
+    }
+    fs::rename(&tmp, &dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", dst.display())
+    })
+}
+
+/// Waits briefly when a duplicate `--resume-handoff` loses the ticket race while the
+/// sentinel still exists (`phase=pending`), giving the winning process time to commit
+/// `phase=running` before treating the sentinel as stale and restoring plasmashell.
+pub(crate) fn wait_for_handoff_sentinel_state<F>(
+    sentinel: &Path,
+    self_pid: u32,
+    max_wait: std::time::Duration,
+    poll_interval: std::time::Duration,
+    mut is_pid_live: F,
+) -> DuplicateSentinelState
+where
+    F: FnMut(u32) -> bool,
+{
+    let start = std::time::Instant::now();
+    loop {
+        match fs::read_to_string(sentinel) {
+            Ok(content) => {
+                if let Some(owner_pid) = parse_running_sentinel_pid(&content)
+                    && owner_pid != self_pid
+                    && is_pid_live(owner_pid)
+                {
+                    return DuplicateSentinelState::ActiveOwner(owner_pid);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return DuplicateSentinelState::Cleared;
+            }
+            Err(_) => return DuplicateSentinelState::Stale,
+        }
+        if start.elapsed() >= max_wait {
+            return DuplicateSentinelState::Stale;
+        }
+        std::thread::sleep(poll_interval);
+    }
+}
+
 /// Entrypoint for `peerparty --resume-handoff` invoked by `peerparty-handoff.service`
 /// (or Plasma XDG autostart fallback):
 /// 1. Immediately deletes the autostart entry, transient service, and consumes the ticket.
@@ -179,32 +239,42 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     let Some(ticket) = consume_handoff_files(&t_path, &a_path, now_unix_secs()) else {
         if let Some(rt) = rt_dir.as_deref() {
             let sentinel = rt.join(APPLIANCE_SENTINEL_FILENAME);
-            if let Ok(content) = fs::read_to_string(&sentinel) {
-                if let Some(owner_pid) = parse_running_sentinel_pid(&content)
-                    && owner_pid != std::process::id()
-                    && proc_live_start_time(owner_pid).is_some()
-                {
-                    handoff_log(&format!(
-                        "handoff: duplicate --resume-handoff detected while owner pid={owner_pid} is active; exiting without touching appliance"
-                    ));
-                    return ExitCode::SUCCESS;
+            if sentinel.exists() {
+                match wait_for_handoff_sentinel_state(
+                    &sentinel,
+                    std::process::id(),
+                    Duration::from_millis(500),
+                    Duration::from_millis(25),
+                    |pid| proc_live_start_time(pid).is_some(),
+                ) {
+                    DuplicateSentinelState::ActiveOwner(owner_pid) => {
+                        handoff_log(&format!(
+                            "handoff: duplicate --resume-handoff detected while owner pid={owner_pid} is active; exiting without touching appliance"
+                        ));
+                        return ExitCode::SUCCESS;
+                    }
+                    DuplicateSentinelState::Cleared => {
+                        handoff_log(
+                            "handoff: duplicate --resume-handoff saw sentinel cleared by active owner; exiting",
+                        );
+                        return ExitCode::SUCCESS;
+                    }
+                    DuplicateSentinelState::Stale => {
+                        handoff_log(
+                            "handoff: no valid pending multi-display handoff ticket with stale sentinel; restoring desktop",
+                        );
+                        cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
+                        restore_plasmashell_fallback();
+                        return ExitCode::SUCCESS;
+                    }
                 }
-                handoff_log(
-                    "handoff: no valid pending multi-display handoff ticket with stale sentinel; restoring desktop",
-                );
-                cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
-                restore_plasmashell_fallback();
-                return ExitCode::SUCCESS;
             }
         }
         handoff_log("handoff: no valid pending multi-display handoff ticket; exiting");
         return ExitCode::SUCCESS;
     };
     if let Some(rt) = rt_dir.as_deref() {
-        let _ = fs::write(
-            rt.join(APPLIANCE_SENTINEL_FILENAME),
-            format!("phase=running\npid={}\n", std::process::id()),
-        );
+        let _ = write_running_sentinel_atomic(rt, std::process::id());
         let _ = fs::remove_file(rt.join(CURTAIN_DISMISS_FILENAME));
     }
 

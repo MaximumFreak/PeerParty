@@ -21,14 +21,14 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use peerparty_launcher_rt::icon_art;
-use peerparty_launcher_sys::steamos_art;
+use peerparty_launcher_sys::{linux_vk_layer, steamos_art};
 
 /// Serializes writes to `~/.local/share/peerparty` so startup auto-sync and a manual
 /// "Add to Steam Gaming Mode" click can never race on the install directory.
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn unique_tmp_path(dst: &Path) -> PathBuf {
+pub(crate) fn unique_tmp_path(dst: &Path) -> PathBuf {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut name = dst
         .file_name()
@@ -233,7 +233,7 @@ pub fn parse_vdf_map(data: &[u8], pos: &mut usize, depth: usize) -> Result<Vec<V
         };
         items.push(VdfEntry { key, value });
     }
-    Ok(items)
+    Err("unterminated binary VDF map (missing 0x08 sentinel)".into())
 }
 
 pub fn write_vdf_map(items: &[VdfEntry], out: &mut Vec<u8>) {
@@ -652,16 +652,18 @@ fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension(format!("png.{}.tmp", std::process::id()));
-    image::save_buffer_with_format(
+    let tmp = unique_tmp_path(path);
+    if let Err(e) = image::save_buffer_with_format(
         &tmp,
         rgba,
         w,
         h,
         image::ExtendedColorType::Rgba8,
         image::ImageFormat::Png,
-    )
-    .map_err(|e| format!("{}: {e}", path.display()))?;
+    ) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
@@ -749,12 +751,13 @@ fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), String> {
 
 fn desktop_entry_content(install_dir: &Path) -> String {
     let dir = install_dir.display();
+    let exec_bin = handoff::desktop_exec_arg(&install_dir.join("peerparty"));
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=PeerParty\n\
          Comment=Local LAN, split-screen, and internet co-op launcher\n\
-         Exec={dir}/peerparty\n\
+         Exec={exec_bin}\n\
          Path={dir}\n\
          Icon={dir}/peerparty.png\n\
          Terminal=false\n\
@@ -840,8 +843,21 @@ pub fn should_sync_installed_copy(
     }
 }
 
-/// Atomically updates `peerparty`, sibling `peerparty.exe` (if present), and `.version` in
-/// `install_dir` without touching `shortcuts.vdf`. Returns true if `peerparty.exe` was copied.
+/// Resolves the binary to copy into `~/.local/share/peerparty`: prefers `$APPIMAGE` when
+/// running as an AppImage (where `current_exe()` is the unwrapped ELF inside a temporary
+/// FUSE mount) so Gaming Mode keeps the full self-contained AppImage bundle.
+pub fn source_exe_for_install(current_exe: &Path, appimage_env: Option<&Path>) -> PathBuf {
+    if let Some(appimage) = appimage_env
+        && appimage.is_file()
+    {
+        return appimage.to_path_buf();
+    }
+    current_exe.to_path_buf()
+}
+
+/// Atomically updates `peerparty`, sibling `peerparty.exe` (if present), optional
+/// `libpeerparty_vk_layer.so` (for unpacked installs), and `.version` in `install_dir`
+/// without touching `shortcuts.vdf`. Returns true if `peerparty.exe` was copied.
 pub fn sync_installed_binaries(
     current_exe: &Path,
     install_dir: &Path,
@@ -858,6 +874,14 @@ pub fn sync_installed_binaries(
             copy_atomic(&sibling_exe, &install_dir.join("peerparty.exe"), true)?;
             copied_windows_exe = true;
         }
+    }
+
+    if let Some(layer_so) = linux_vk_layer::find_layer_so(Some(current_exe)) {
+        copy_atomic(
+            &layer_so,
+            &install_dir.join(linux_vk_layer::LAYER_SO_NAME),
+            true,
+        )?;
     }
 
     write_version_stamp(install_dir, build_id)?;
@@ -894,12 +918,22 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
     write_artwork(&paths.install_dir, &paths.icon_dir)?;
 
     let desktop_path = paths.apps_dir.join("peerparty.desktop");
-    fs::write(&desktop_path, desktop_entry_content(&paths.install_dir))
-        .map_err(|e| format!("{}: {e}", desktop_path.display()))?;
+    let desktop_tmp = unique_tmp_path(&desktop_path);
+    if let Err(e) = fs::write(&desktop_tmp, desktop_entry_content(&paths.install_dir)) {
+        let _ = fs::remove_file(&desktop_tmp);
+        return Err(format!("{}: {e}", desktop_path.display()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&desktop_path, fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(&desktop_tmp, fs::Permissions::from_mode(0o644));
+    }
+    fs::rename(&desktop_tmp, &desktop_path).map_err(|e| {
+        let _ = fs::remove_file(&desktop_tmp);
+        format!("{}: {e}", desktop_path.display())
+    })?;
+    #[cfg(unix)]
+    {
         let _ = std::process::Command::new("update-desktop-database")
             .arg(&paths.apps_dir)
             .stdin(std::process::Stdio::null())
@@ -936,8 +970,11 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
                 upsert_shortcuts_vdf(existing.as_deref(), &exe_str, &dir_str, &icon_str)?;
             fs::create_dir_all(&config_dir)
                 .map_err(|e| format!("{}: {e}", config_dir.display()))?;
-            let tmp = config_dir.join(format!("shortcuts.vdf.{}.tmp", std::process::id()));
-            fs::write(&tmp, &out_bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+            let tmp = unique_tmp_path(&vdf_path);
+            if let Err(e) = fs::write(&tmp, &out_bytes) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("{}: {e}", tmp.display()));
+            }
             fs::rename(&tmp, &vdf_path).map_err(|e| {
                 let _ = fs::remove_file(&tmp);
                 format!("{}: {e}", vdf_path.display())
@@ -977,10 +1014,14 @@ pub fn install_self() -> Result<InstallReport, String> {
     let home =
         peerparty_launcher_rt::os::linux::home().ok_or_else(|| "HOME is not set".to_string())?;
     let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let appimage_env = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let source_exe = source_exe_for_install(&current_exe, appimage_env.as_deref());
     let local_share = peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share")
         .unwrap_or_else(|| home.join(".local/share"));
     let paths = InstallPaths {
-        current_exe,
+        current_exe: source_exe,
         install_dir: local_share.join("peerparty"),
         bin_dir: home.join(".local/bin"),
         apps_dir: local_share.join("applications"),
@@ -1029,7 +1070,8 @@ pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
         return None;
     }
 
-    Some(sync_installed_binaries(&current_exe, &install_dir, &build_id).map(|_| build_id))
+    let source_exe = source_exe_for_install(&current_exe, appimage_env.as_deref());
+    Some(sync_installed_binaries(&source_exe, &install_dir, &build_id).map(|_| build_id))
 }
 
 #[cfg(not(unix))]
@@ -1497,6 +1539,80 @@ mod tests {
         assert_eq!(
             find_peerparty_shortcut_in_vdf(&vdf0),
             Some((appid, Some(0)))
+        );
+    }
+
+    #[test]
+    fn parse_vdf_map_rejects_truncated_maps_without_end_sentinel() {
+        let (_, valid) =
+            upsert_shortcuts_vdf(None, "/opt/peerparty", "/opt", "/opt/peerparty.png").unwrap();
+        // Drop the trailing root 0x08 sentinel.
+        let missing_root_end = &valid[..valid.len() - 1];
+        let mut pos = 0;
+        assert!(parse_vdf_map(missing_root_end, &mut pos, 0).is_err());
+        assert!(
+            upsert_shortcuts_vdf(
+                Some(missing_root_end),
+                "/opt/peerparty",
+                "/opt",
+                "/opt/peerparty.png"
+            )
+            .is_err(),
+            "truncated shortcuts.vdf must error rather than silently dropping shortcuts"
+        );
+
+        // Truncate inside the nested shortcuts map.
+        let truncated_nested = &valid[..valid.len() - 2];
+        let mut pos2 = 0;
+        assert!(parse_vdf_map(truncated_nested, &mut pos2, 0).is_err());
+    }
+
+    #[test]
+    fn source_exe_prefers_appimage_and_sync_copies_vk_layer() {
+        let root = temp_dir("appimage-vklayer");
+        let mount_bin = root.join("mount/usr/bin");
+        let mount_lib = root.join("mount/usr/lib");
+        let install_dir = root.join("installed");
+        fs::create_dir_all(&mount_bin).unwrap();
+        fs::create_dir_all(&mount_lib).unwrap();
+        fs::create_dir_all(&install_dir).unwrap();
+
+        let inner_elf = mount_bin.join("peerparty");
+        let layer_so = mount_lib.join(linux_vk_layer::LAYER_SO_NAME);
+        let appimage = root.join("PeerParty-Linux-SteamOS.AppImage");
+        let missing_appimage = root.join("missing.AppImage");
+        fs::write(&inner_elf, b"inner-elf").unwrap();
+        fs::write(&layer_so, b"fake-vk-layer").unwrap();
+        fs::write(&appimage, b"full-appimage").unwrap();
+
+        assert_eq!(
+            source_exe_for_install(&inner_elf, Some(&appimage)),
+            appimage,
+            "existing $APPIMAGE must be preferred over FUSE-mounted inner ELF"
+        );
+        assert_eq!(
+            source_exe_for_install(&inner_elf, Some(&missing_appimage)),
+            inner_elf,
+            "non-existent $APPIMAGE falls back to current_exe"
+        );
+        assert_eq!(source_exe_for_install(&inner_elf, None), inner_elf);
+
+        // Unpacked install copies ../lib/libpeerparty_vk_layer.so into install_dir.
+        sync_installed_binaries(&inner_elf, &install_dir, "v1.7.0").unwrap();
+        assert_eq!(
+            fs::read(install_dir.join(linux_vk_layer::LAYER_SO_NAME)).unwrap(),
+            b"fake-vk-layer"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_entry_quotes_exec_path_with_spaces_and_percent() {
+        let entry = desktop_entry_content(Path::new("/home/deck/My Apps 100%/peerparty"));
+        assert!(
+            entry.contains("Exec=\"/home/deck/My Apps 100%%/peerparty/peerparty\"\n"),
+            "unexpected desktop entry:\n{entry}"
         );
     }
 }

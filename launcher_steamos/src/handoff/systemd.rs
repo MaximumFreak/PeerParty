@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// Builds the hidden XDG autostart `.desktop` entry that invokes `exe --resume-handoff`.
-pub fn autostart_desktop_content(exe: &Path) -> String {
+/// Formats an executable path for a Freedesktop `.desktop` `Exec=` field (`%` escaped as
+/// `%%`, quoted and escaped when containing whitespace or reserved characters).
+pub(crate) fn desktop_exec_arg(exe: &Path) -> String {
     let raw = exe.to_string_lossy();
     let escaped_pct = raw.replace('%', "%%");
     let needs_quote = escaped_pct.is_empty()
@@ -28,7 +29,7 @@ pub fn autostart_desktop_content(exe: &Path) -> String {
                         | '`'
                 )
         });
-    let exec_bin = if needs_quote {
+    if needs_quote {
         let mut out = String::with_capacity(escaped_pct.len() + 2);
         out.push('"');
         for c in escaped_pct.chars() {
@@ -41,7 +42,12 @@ pub fn autostart_desktop_content(exe: &Path) -> String {
         out
     } else {
         escaped_pct
-    };
+    }
+}
+
+/// Builds the hidden XDG autostart `.desktop` entry that invokes `exe --resume-handoff`.
+pub fn autostart_desktop_content(exe: &Path) -> String {
+    let exec_bin = desktop_exec_arg(exe);
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
