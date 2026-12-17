@@ -692,10 +692,21 @@ pub fn set_capture(
 
     if enabled {
         ensure_hooks();
-        if Api::Vulkan.state().load(Ordering::Acquire) == HOOKED {
-            vulkan::loaded();
-        }
+        ensure_vulkan_capture_exports();
         attach_split_screen();
+    }
+}
+
+/// Installs Vulkan loader export detours when capture activates after Vulkan hooks
+/// are already installed, waiting on `install_locks[Api::Vulkan]` if an install is
+/// currently in flight so an `INSTALLING` race cannot skip `patch_exports`.
+fn ensure_vulkan_capture_exports() {
+    let Some(_reentry) = TryInstallGuard::enter(Api::Vulkan) else {
+        return;
+    };
+    let _guard = crate::sys::lock(&VIDEO.install_locks[Api::Vulkan as usize]);
+    if Api::Vulkan.state().load(Ordering::Acquire) == HOOKED {
+        vulkan::loaded();
     }
 }
 
