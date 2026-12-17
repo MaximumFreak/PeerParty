@@ -732,17 +732,17 @@ mod drain_tests {
     fn drain_skips_all_filtered_batches_and_restores_capacity() {
         let mut seen_caps = Vec::new();
         let mut batches = vec![(3u32, 0u32), (2, 0), (4, 2)].into_iter();
-        let mut kept_for_n = 0u32;
+        let kept_for_n = std::cell::Cell::new(0u32);
         let out = drain_filtered_batches(
             1024,
             MAX_BUFFER_DRAIN_ITERS,
             |cap| {
                 seen_caps.push(cap);
                 let (n, k) = batches.next().unwrap_or((0, 0));
-                kept_for_n = k;
+                kept_for_n.set(k);
                 n
             },
-            |_| kept_for_n,
+            |_| kept_for_n.get(),
         );
         assert_eq!(out, 2);
         assert_eq!(seen_caps, vec![1024, 1024, 1024]);

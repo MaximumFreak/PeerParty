@@ -23,13 +23,9 @@ const ANALOG_MATCH_TOL: f32 = 0.15;
 /// A reading's `IGameInputDevice` pointer (AddRef'd; caller must `release`), through the
 /// v0 reading interface (`GetDevice`, slot 6) or v4 fallback (`GetDevice`, slot 5).
 pub(super) fn raw_device_of(reading: usize) -> Option<usize> {
-    let (r, slot_idx) = if let Some(r) = unsafe { query(reading, &IID_READING_V0) } {
-        (r, 6)
-    } else if let Some(r) = unsafe { query(reading, &IID_READING_V4) } {
-        (r, 5)
-    } else {
-        return None;
-    };
+    let (r, slot_idx) = unsafe { query(reading, &IID_READING_V0) }
+        .map(|r| (r, 6))
+        .or_else(|| unsafe { query(reading, &IID_READING_V4) }.map(|r| (r, 5)))?;
     let get: unsafe extern "system" fn(usize, *mut usize) =
         unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(slot_idx)) };
     let mut dev = 0usize;
@@ -185,13 +181,9 @@ pub(super) fn own_kbm_reading(reading: usize, kind_hint: u32, snap: &InputSnapsh
 /// A reading's gamepad state (`GetGamepadState`, slot 22 of v0 or slot 18 of v4); `None`
 /// for a reading that isn't a gamepad's.
 pub(super) fn gamepad_state(reading: usize) -> Option<GamepadState> {
-    let (r, slot_idx) = if let Some(r) = unsafe { query(reading, &IID_READING_V0) } {
-        (r, 22)
-    } else if let Some(r) = unsafe { query(reading, &IID_READING_V4) } {
-        (r, 18)
-    } else {
-        return None;
-    };
+    let (r, slot_idx) = unsafe { query(reading, &IID_READING_V0) }
+        .map(|r| (r, 22))
+        .or_else(|| unsafe { query(reading, &IID_READING_V4) }.map(|r| (r, 18)))?;
     let get: unsafe extern "system" fn(usize, *mut GamepadState) -> bool =
         unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(slot_idx)) };
     let mut s = GamepadState::default();

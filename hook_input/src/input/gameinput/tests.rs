@@ -348,11 +348,10 @@ fn versions_and_callbacks() {
         return;
     }
     hook_found(&found);
-    let hooked6 = |a: &Mutex<[usize; 6]>| a.lock().iter().filter(|a| **a != 0).count();
     let hooked8 = |a: &Mutex<[usize; 8]>| a.lock().iter().filter(|a| **a != 0).count();
     if found.iter().any(|f| f.api != Api::V0) {
         assert!(
-            hooked6(&DETOURS.register.addrs) > 0,
+            hooked8(&DETOURS.register.addrs) > 0,
             "v1+ RegisterReadingCallback hooked"
         );
     }
