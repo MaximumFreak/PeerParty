@@ -442,7 +442,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn create_surface(inst: usize, info: *const SurfaceInfo, alloc: usize, out: *mut u64) -> i32 {
-        let real: CreateSurface = unsafe { std::mem::transmute(real_for(None, DispatchFn::CreateSurface)) };
+        let pfn = real_for(None, DispatchFn::CreateSurface);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: CreateSurface = unsafe { std::mem::transmute(pfn) };
         let r = unsafe { real(inst, info, alloc, out) };
         note_surface(r, info, out);
         r
@@ -462,7 +466,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_mem_props2(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
-        let real: GetMemProps2 = unsafe { std::mem::transmute(real_for(None, DispatchFn::GetMemProps2)) };
+        let pfn = real_for(None, DispatchFn::GetMemProps2);
+        if pfn == 0 {
+            return;
+        }
+        let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
         unsafe { real(phys, props) };
         let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
     }
@@ -470,7 +478,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_mem_props2_khr(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
-        let real: GetMemProps2 = unsafe { std::mem::transmute(real_for(None, DispatchFn::GetMemProps2Khr)) };
+        let pfn = real_for(None, DispatchFn::GetMemProps2Khr);
+        if pfn == 0 {
+            return;
+        }
+        let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
         unsafe { real(phys, props) };
         let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
     }
@@ -547,7 +559,11 @@ pub(super) fn forget_window(swaps: &[u64]) {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn create_device(phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
-        let real: CreateDevice = unsafe { std::mem::transmute(real_for(None, DispatchFn::CreateDevice)) };
+        let pfn = real_for(None, DispatchFn::CreateDevice);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: CreateDevice = unsafe { std::mem::transmute(pfn) };
         creating_device(&|p, i, a, o| unsafe { real(p, i, a, o) }, phys, info, alloc, out)
     }
 }
@@ -685,7 +701,11 @@ pub(super) fn creating_device(
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_queue(dev: usize, family: u32, index: u32, out: *mut usize) {
-        let real: GetQueue = unsafe { std::mem::transmute(real_for(Some(dev), DispatchFn::GetQueue)) };
+        let pfn = real_for(Some(dev), DispatchFn::GetQueue);
+        if pfn == 0 {
+            return;
+        }
+        let real: GetQueue = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, family, index, out) };
         note_queue(out, dev, family);
     }
@@ -716,7 +736,11 @@ pub(super) fn note_queue(out: *mut usize, dev: usize, family: u32) {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_queue2(dev: usize, info: *const QueueInfo2, out: *mut usize) {
-        let real: GetQueue2 = unsafe { std::mem::transmute(real_for(Some(dev), DispatchFn::GetQueue2)) };
+        let pfn = real_for(Some(dev), DispatchFn::GetQueue2);
+        if pfn == 0 {
+            return;
+        }
+        let real: GetQueue2 = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, info, out) };
         if !info.is_null() {
             note_queue(out, dev, unsafe { (*info).family });
@@ -738,7 +762,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn create_swapchain(dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
-        let real: CreateSwapchain = unsafe { std::mem::transmute(real_for(Some(dev), DispatchFn::CreateSwapchain)) };
+        let pfn = real_for(Some(dev), DispatchFn::CreateSwapchain);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: CreateSwapchain = unsafe { std::mem::transmute(pfn) };
         creating_swapchain(&|d, i, a, o| unsafe { real(d, i, a, o) }, dev, info, alloc, out)
     }
 }
@@ -952,7 +980,11 @@ crate::sys::ffi::ffi_fn! {
         if was_virtual {
             return;
         }
-        let real: DestroySwapchain = unsafe { std::mem::transmute(real_for(Some(dev), DispatchFn::DestroySwapchain)) };
+        let pfn = real_for(Some(dev), DispatchFn::DestroySwapchain);
+        if pfn == 0 {
+            return;
+        }
+        let real: DestroySwapchain = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, swap, alloc) }
     }
 }
@@ -975,7 +1007,11 @@ crate::sys::ffi::ffi_fn! {
         if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::get_images(swap, count, images) }) {
             return r;
         }
-        let real: GetSwapchainImages = unsafe { std::mem::transmute(real_for(Some(dev), DispatchFn::GetSwapchainImages)) };
+        let pfn = real_for(Some(dev), DispatchFn::GetSwapchainImages);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: GetSwapchainImages = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, swap, count, images) }
     }
 }
@@ -997,7 +1033,11 @@ crate::sys::ffi::ffi_fn! {
         if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::acquire(dev, swap, timeout, semaphore, fence, index) }) {
             return r;
         }
-        let real: AcquireNextImage = unsafe { std::mem::transmute(real_for(Some(dev), DispatchFn::AcquireNextImage)) };
+        let pfn = real_for(Some(dev), DispatchFn::AcquireNextImage);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: AcquireNextImage = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, swap, timeout, semaphore, fence, index) }
     }
 }
@@ -1022,7 +1062,11 @@ crate::sys::ffi::ffi_fn! {
                 return r;
             }
         }
-        let real: AcquireNextImage2 = unsafe { std::mem::transmute(real_for(Some(dev), DispatchFn::AcquireNextImage2)) };
+        let pfn = real_for(Some(dev), DispatchFn::AcquireNextImage2);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: AcquireNextImage2 = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, info, index) }
     }
 }
@@ -1045,7 +1089,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit(queue: usize, count: u32, submits: *const SubmitInfo, fence: u64) -> i32 {
         let dev = device_for_queue(queue);
-        let real: QueueSubmit = unsafe { std::mem::transmute(real_for(dev, DispatchFn::QueueSubmit)) };
+        let pfn = real_for(dev, DispatchFn::QueueSubmit);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: QueueSubmit = unsafe { std::mem::transmute(pfn) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
             return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
         }
@@ -1068,7 +1116,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit2(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
         let dev = device_for_queue(queue);
-        let real: QueueSubmit2 = unsafe { std::mem::transmute(real_for(dev, DispatchFn::QueueSubmit2)) };
+        let pfn = real_for(dev, DispatchFn::QueueSubmit2);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
             return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
         }
@@ -1079,7 +1131,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit2_khr(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
         let dev = device_for_queue(queue);
-        let real: QueueSubmit2 = unsafe { std::mem::transmute(real_for(dev, DispatchFn::QueueSubmit2Khr)) };
+        let pfn = real_for(dev, DispatchFn::QueueSubmit2Khr);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
             return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
         }
@@ -1141,8 +1197,12 @@ pub(super) fn forget_swapchain(dev: usize, swap: u64) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn destroy_device(dev: usize, alloc: usize) {
-        let real: DestroyDevice = unsafe { std::mem::transmute(real_for(Some(dev), DispatchFn::DestroyDevice)) };
+        let pfn = real_for(Some(dev), DispatchFn::DestroyDevice);
         let _ = std::panic::catch_unwind(|| forget_device(dev));
+        if pfn == 0 {
+            return;
+        }
+        let real: DestroyDevice = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, alloc) }
     }
 }
@@ -1410,7 +1470,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_present(queue: usize, info: *const PresentInfo) -> i32 {
         let dev = device_for_queue(queue);
-        let real: QueuePresent = unsafe { std::mem::transmute(real_for(dev, DispatchFn::Present)) };
+        let pfn = real_for(dev, DispatchFn::Present);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: QueuePresent = unsafe { std::mem::transmute(pfn) };
         presenting(&|q, i| unsafe { real(q, i) }, queue, info)
     }
 }

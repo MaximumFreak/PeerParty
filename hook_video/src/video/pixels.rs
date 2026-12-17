@@ -398,10 +398,13 @@ impl CpuFrames {
         }
         match &mut self.target {
             Target::Textures(r) => {
+                let Some(pitch_u32) = valid_texture_pitch(kind, pitch) else {
+                    return false;
+                };
                 let Some(slot) = r.pick() else { return false };
                 unsafe {
                     r.ctx
-                        .update_subresource(&r.textures[slot], 0, bits.cast(), pitch as u32, 0);
+                        .update_subresource(&r.textures[slot], 0, bits.cast(), pitch_u32, 0);
                 }
                 r.finish(slot);
                 true
@@ -480,6 +483,16 @@ impl CpuFrames {
     }
 }
 
+/// Validates that `pitch` covers a full row of `kind` and fits in a D3D11 `u32` row pitch.
+fn valid_texture_pitch(kind: Kind, pitch: usize) -> Option<u32> {
+    let bpp = bytes_per_pixel(kind.format)?;
+    let row = (kind.width as usize).checked_mul(bpp as usize)?;
+    if row == 0 || pitch < row {
+        return None;
+    }
+    u32::try_from(pitch).ok()
+}
+
 impl Drop for CpuFrames {
     fn drop(&mut self) {
         if let Target::File(f) = std::mem::replace(&mut self.target, Target::None) {
@@ -497,5 +510,35 @@ impl CpuFrames {
             Target::Textures(r) => Some(r.handle(slot)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_texture_pitch_rejects_short_zero_unknown_and_oversized_pitches() {
+        let kind = Kind {
+            width: 1280,
+            height: 720,
+            format: 87, // DXGI_FORMAT_B8G8R8A8_UNORM (4 bpp)
+            color_space: 0,
+        };
+        assert_eq!(valid_texture_pitch(kind, 1280 * 4), Some(5120));
+        assert_eq!(valid_texture_pitch(kind, 1280 * 4 + 256), Some(5376));
+        assert_eq!(valid_texture_pitch(kind, 1280 * 4 - 1), None);
+        assert_eq!(valid_texture_pitch(kind, 0), None);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(valid_texture_pitch(kind, (u32::MAX as usize) + 1), None);
+
+        let zero_w = Kind { width: 0, ..kind };
+        assert_eq!(valid_texture_pitch(zero_w, 64), None);
+
+        let unknown_fmt = Kind {
+            format: 9999,
+            ..kind
+        };
+        assert_eq!(valid_texture_pitch(unknown_fmt, 5120), None);
     }
 }
