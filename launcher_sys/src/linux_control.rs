@@ -9,6 +9,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use peerparty_launcher_rt::os::linux::runtime_dir;
@@ -21,11 +24,20 @@ const WAIT: Duration = Duration::from_millis(1500);
 /// This run's socket, deleted when it's dropped (the game has ended).
 pub struct Control {
     path: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Control {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Nudge the listener's blocking accept() before unlinking so the background
+        // thread exits promptly and releases its FD and captured callbacks.
+        let _ = UnixStream::connect(&self.path);
         let _ = std::fs::remove_file(&self.path);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -52,10 +64,15 @@ fn listen_in(
     // One left by an earlier process of this id (it ended without cleaning up).
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).ok()?;
-    std::thread::Builder::new()
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let thread = match std::thread::Builder::new()
         .name("peerparty-control".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
+                if stop_bg.load(Ordering::Acquire) {
+                    break;
+                }
                 let _ = stream.set_read_timeout(Some(WAIT));
                 let mut line = String::new();
                 // A question is a word: anything longer isn't one.
@@ -73,9 +90,18 @@ fn listen_in(
                 };
                 let _ = (&stream).write_all(if answer { b"1\n" } else { b"0\n" });
             }
-        })
-        .ok()?;
-    Some(Control { path })
+        }) {
+        Ok(handle) => handle,
+        Err(_) => {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+    };
+    Some(Control {
+        path,
+        stop,
+        thread: Some(thread),
+    })
 }
 
 /// Asks one run; its answer, or None when nothing answers there (a socket left behind
@@ -174,6 +200,12 @@ mod tests {
         );
         drop(run);
         assert!(runs(&dir).is_empty());
+        assert_eq!(
+            Arc::strong_count(&invited),
+            1,
+            "listener thread must exit on Control::drop and release captured closures"
+        );
+        assert_eq!(Arc::strong_count(&closed), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

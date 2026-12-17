@@ -135,53 +135,82 @@ pub fn download_to_file(
             err_buf
         })
     });
-    let file = {
+    let file_res = {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(dest)
+    };
+    let file = match file_res {
+        Ok(file) => file,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+            return Err(format!("create: {e}"));
+        }
+    };
+    struct PartialCleanup<'a>(&'a Path, bool);
+    impl Drop for PartialCleanup<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                let _ = std::fs::remove_file(self.0);
+            }
+        }
     }
-    .map_err(|e| {
-        let _ = child.kill();
-        let _ = child.wait();
-        format!("create: {e}")
-    })?;
+    let mut partial_guard = PartialCleanup(dest, true);
     let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
     let mut buf = vec![0u8; 64 * 1024];
     let mut downloaded = 0u64;
 
-    loop {
-        if cancelled.load(Ordering::Relaxed) {
+    let abort_child =
+        |child: &mut std::process::Child,
+         stderr_handle: Option<std::thread::JoinHandle<String>>| {
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+        };
+
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            drop(writer);
+            abort_child(&mut child, stderr_handle);
             return Err("cancelled".into());
         }
         let n = match stdout.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                drop(writer);
+                abort_child(&mut child, stderr_handle);
                 return Err(format!("read: {e}"));
             }
         };
         downloaded += n as u64;
         if downloaded > max {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(writer);
+            abort_child(&mut child, stderr_handle);
             return Err("the download is too large".into());
         }
         if let Err(e) = writer.write_all(&buf[..n]) {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(writer);
+            abort_child(&mut child, stderr_handle);
             return Err(format!("write: {e}"));
         }
         on_progress(downloaded, None);
     }
 
-    writer.flush().map_err(|e| format!("flush: {e}"))?;
+    if let Err(e) = writer.flush() {
+        drop(writer);
+        abort_child(&mut child, stderr_handle);
+        return Err(format!("flush: {e}"));
+    }
     drop(writer);
     let status = child.wait().map_err(|e| format!("curl wait: {e}"))?;
     let err_buf = stderr_handle
@@ -190,6 +219,7 @@ pub fn download_to_file(
     if !status.success() {
         return Err(curl_error(&err_buf));
     }
+    partial_guard.1 = false;
     Ok(downloaded)
 }
 
@@ -270,6 +300,8 @@ pub fn post(
         && let Err(e) = stdin.write_all(body)
         && e.kind() != std::io::ErrorKind::BrokenPipe
     {
+        drop(stdin);
+        let _ = child.kill();
         let _ = child.wait();
         return Err(format!("curl stdin: {e}"));
     }
