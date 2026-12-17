@@ -100,11 +100,35 @@ fn follow_all_env(env: &ChildEnv) -> bool {
         .unwrap_or(false)
 }
 
+/// Parses `PEERPARTY_INSTANCE` from `env`, if present and valid.
+fn instance_spec_from_env(env: &ChildEnv) -> Option<InstanceSpec> {
+    let raw = env.get(penv::INSTANCE)?;
+    let json = peerparty_protocol::json::Json::parse(&raw.to_string_lossy())?;
+    InstanceSpec::from_json(&json)
+}
+
+/// Resolves the 0-based player slot from `PEERPARTY_PLAYER_SLOT` (falling back to
+/// `PEERPARTY_INSTANCE.slot`, else `0`).
+fn resolve_player_slot(env: &ChildEnv) -> u32 {
+    env.get(penv::PLAYER_SLOT)
+        .and_then(|v| v.to_string_lossy().trim().parse::<u32>().ok())
+        .or_else(|| instance_spec_from_env(env).map(|s| s.slot))
+        .unwrap_or(0)
+}
+
 /// Resolves the effective display name for `slot` (0-based) for per-copy argument
 /// placeholders (`%PEERPARTY_NAME%`), matching PeerParty's split-screen and single-player
-/// naming order (`--names` / Settings for slots 2+, `PEERPARTY_NAME`, `PEERPARTY_OTHER_NAME`).
+/// naming order (`--names` / Settings `identity_override`, `PEERPARTY_NAME`,
+/// `PEERPARTY_OTHER_NAME`).
 fn resolve_player_name(env: &ChildEnv, split: Option<&SplitScreen>, slot: u32) -> String {
     if let Some(name) = split.and_then(|s| s.name(slot)) {
+        return name;
+    }
+    if let Some(name) = instance_spec_from_env(env)
+        .and_then(|s| s.identity_override)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         return name;
     }
     let env_name = |key: &str| {
@@ -142,8 +166,11 @@ pub fn start(
     log_dir: &Path,
     root: Option<&Path>,
 ) -> Result<Exited, LaunchError> {
+    let slot = resolve_player_slot(&env);
+    let player_name = resolve_player_name(&env, None, slot);
+    let expanded_args = wrapper::expand_player_args(&t.args, &player_name, slot);
     if let Some(pkg) = &t.pkg {
-        return run_packaged(pkg, &t.exe, &t.args, &env, pipe, prefs, log_dir);
+        return run_packaged(pkg, &t.exe, &expanded_args, &env, pipe, prefs, log_dir);
     }
     let exe = t.exe;
     let x86 = match pe_machine(&exe)?.0 {
@@ -153,12 +180,6 @@ pub fn start(
     };
     let dll = crate::hooks::extract(x86).map_err(LaunchError::Other)?;
 
-    let slot = env
-        .get(penv::PLAYER_SLOT)
-        .and_then(|v| v.to_string_lossy().trim().parse::<u32>().ok())
-        .unwrap_or(0);
-    let player_name = resolve_player_name(&env, None, slot);
-    let expanded_args = wrapper::expand_player_args(&t.args, &player_name, slot);
     let mut cmdline = quote(exe.as_os_str());
     for a in &expanded_args {
         cmdline.push(" ");
@@ -1447,5 +1468,17 @@ mod tests {
         assert_eq!(resolve_player_name(&env, Some(&split), 0), "P1");
         assert_eq!(resolve_player_name(&env, Some(&split), 1), "Sam");
         assert_eq!(resolve_player_name(&env, Some(&split), 2), "P3");
+
+        // Single-player `--player N` and `--hosted` split-screen pass per-player names
+        // via `PEERPARTY_INSTANCE.identity_override` with `split = None`.
+        let mut spec = InstanceSpec::solo(InstanceId(0), 2);
+        spec.identity_override = Some(" Robin ".into());
+        env.set(penv::INSTANCE, spec.to_json().to_string());
+        assert_eq!(resolve_player_name(&env, None, 2), "Robin");
+        assert_eq!(resolve_player_slot(&env), 2);
+
+        // Explicit `PEERPARTY_PLAYER_SLOT` still takes precedence over `PEERPARTY_INSTANCE.slot`.
+        env.set(penv::PLAYER_SLOT, "3");
+        assert_eq!(resolve_player_slot(&env), 3);
     }
 }
