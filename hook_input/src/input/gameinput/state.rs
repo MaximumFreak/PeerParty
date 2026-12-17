@@ -258,13 +258,15 @@ impl DeviceRelay {
         }
     }
 
-    pub(super) fn record_announced(&self, dev_id: usize, device: usize, status: u32) {
+    pub(super) fn record_announced(&self, dev_id: usize, device: usize, status: u32) -> bool {
         let mut ann = self.announced.lock();
         if let Some(entry) = ann.iter_mut().find(|(id, _, _)| *id == dev_id) {
             entry.2 = status;
+            false
         } else {
             unsafe { add_ref(device) };
             ann.push((dev_id, device, status));
+            true
         }
     }
 
@@ -285,12 +287,33 @@ pub(super) struct ProbeWake {
 }
 
 impl ProbeWake {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             started: AtomicBool::new(false),
             seq: Mutex::new("input.gameinput.probe_seq", 0),
             cv: Condvar::new(),
         }
+    }
+
+    pub(super) fn seq(&self) -> u64 {
+        *self.seq.lock()
+    }
+
+    pub(super) fn notify(&self) {
+        let mut g = self.seq.lock();
+        *g = g.wrapping_add(1);
+        self.cv.notify_all();
+    }
+
+    /// Blocks until notified unless `notify()` already advanced `seq` past `seen_seq`.
+    /// Returns `true` if the thread waited, `false` if a wakeup had already arrived.
+    pub(super) fn wait_if_unchanged(&self, seen_seq: u64) -> bool {
+        let g = self.seq.lock();
+        if *g != seen_seq {
+            return false;
+        }
+        drop(g.wait(&self.cv));
+        true
     }
 }
 

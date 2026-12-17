@@ -19,7 +19,7 @@ use super::device::{
 };
 use super::hooks::{call_create, hook_found, versions};
 use super::reading::{has_previous, relay, relay_v0};
-use super::state::{DETOURS, DeviceRelay, STATE, relay_for};
+use super::state::{DETOURS, DeviceRelay, ProbeWake, STATE, relay_for};
 use super::{devices_changed, held_kind, note_reached, take_reached};
 
 #[test]
@@ -512,4 +512,67 @@ fn readings_say_their_device() {
         release(r);
     }
     release(gi);
+}
+
+#[test]
+fn probe_wake_does_not_lose_concurrent_notify() {
+    let pw = ProbeWake::new();
+    let before = pw.seq();
+    pw.notify();
+    assert_eq!(pw.seq(), before.wrapping_add(1));
+    assert!(
+        !pw.wait_if_unchanged(before),
+        "notify between seq capture and wait must not block"
+    );
+}
+
+#[test]
+fn device_relay_record_announced_deduplicates_atomically() {
+    #[repr(C)]
+    struct FakeObj {
+        _vtable: *const [usize; 3],
+        refs: AtomicU64,
+    }
+    unsafe extern "system" fn qi(_: usize, _: *const [u8; 16], _: *mut usize) -> i32 {
+        -1
+    }
+    unsafe extern "system" fn add_ref_fn(this: usize) -> u32 {
+        let o = unsafe { &*(this as *const FakeObj) };
+        (o.refs.fetch_add(1, Ordering::Relaxed) + 1) as u32
+    }
+    unsafe extern "system" fn release_fn(this: usize) -> u32 {
+        let o = unsafe { &*(this as *const FakeObj) };
+        (o.refs.fetch_sub(1, Ordering::Relaxed) - 1) as u32
+    }
+    let vtable: [usize; 3] = [
+        qi as *const () as usize,
+        add_ref_fn as *const () as usize,
+        release_fn as *const () as usize,
+    ];
+    let obj = FakeObj {
+        _vtable: &vtable,
+        refs: AtomicU64::new(1),
+    };
+    let ptr = std::ptr::from_ref(&obj) as usize;
+    let relay = DeviceRelay {
+        gi: 0,
+        callback: 0,
+        context: 0,
+        kind: GAMEPAD,
+        status_filter: DEVICE_CONNECTED,
+        token: AtomicU64::new(1),
+        stopped: AtomicBool::new(false),
+        in_flight: Mutex::new("test.in_flight", Vec::new()),
+        in_flight_cv: Condvar::new(),
+        announced: Mutex::new("test.announced", Vec::new()),
+    };
+    assert!(relay.record_announced(0xDEAD, ptr, DEVICE_CONNECTED));
+    assert_eq!(obj.refs.load(Ordering::Relaxed), 2);
+    assert!(
+        !relay.record_announced(0xDEAD, ptr, DEVICE_CONNECTED | 1),
+        "second record for same dev_id must report already-announced without extra AddRef"
+    );
+    assert_eq!(obj.refs.load(Ordering::Relaxed), 2);
+    drop(relay);
+    assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
 }

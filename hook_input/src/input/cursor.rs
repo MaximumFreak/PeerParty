@@ -634,7 +634,14 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
     };
     let mut guard = crate::sys::lock(&STATE.own);
     let (mut pos, expired) = position_with_live(snap, live, &mut guard, Instant::now());
-    if snap.mouse.virtual_cursor && live.is_none() && !guard.recentering {
+    let use_virtual = snap.mouse.virtual_cursor && live.is_none() && !guard.recentering;
+    let clip = guard.clip;
+    let expired_copy = expired.then(|| {
+        STATE.recentering.store(false, Ordering::Relaxed);
+        *guard
+    });
+    drop(guard);
+    if use_virtual {
         let hwnd = crate::window::game_window() as HWND;
         let raw = if !hwnd.is_null() {
             let mut pt = POINT {
@@ -646,14 +653,10 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         } else {
             (snap.mouse.cursor_x, snap.mouse.cursor_y)
         };
-        pos = clamp_clip(raw, guard.clip);
+        pos = clamp_clip(raw, clip);
     }
-    if expired {
-        STATE.recentering.store(false, Ordering::Relaxed);
-        let copy = *guard;
-        drop(guard);
+    if let Some(copy) = expired_copy {
         publish_own(&copy);
-        return pos;
     }
     pos
 }

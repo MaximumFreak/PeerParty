@@ -70,10 +70,14 @@ thread_local! {
 /// Runs `f` with this copy's sound devices as Windows has them, none left out:
 /// PeerParty's own voice chat, whose echo canceller numbers endpoints as Windows does.
 pub fn unfiltered<R>(f: impl FnOnce() -> R) -> R {
-    let was = UNFILTERED.with(|u| u.replace(true));
-    let r = f();
-    UNFILTERED.with(|u| u.set(was));
-    r
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            UNFILTERED.with(|u| u.set(self.0));
+        }
+    }
+    let _guard = Reset(UNFILTERED.with(|u| u.replace(true)));
+    f()
 }
 
 fn bypassed() -> bool {
@@ -643,5 +647,40 @@ crate::sys::ffi::ffi_fn! {
                 E_INVALIDARG
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bypassed, unfiltered};
+
+    #[test]
+    fn unfiltered_restores_flag_after_panic() {
+        assert!(!bypassed());
+        let res = std::panic::catch_unwind(|| {
+            unfiltered(|| {
+                assert!(bypassed());
+                panic!("simulated voice chat panic");
+            });
+        });
+        assert!(res.is_err());
+        assert!(
+            !bypassed(),
+            "UNFILTERED TLS flag must be restored even if closure unwinds"
+        );
+
+        // Nested unfiltered: inner panic restores outer `true`, outer exit restores `false`.
+        unfiltered(|| {
+            assert!(bypassed());
+            let inner = std::panic::catch_unwind(|| {
+                unfiltered(|| {
+                    assert!(bypassed());
+                    panic!("nested panic");
+                });
+            });
+            assert!(inner.is_err());
+            assert!(bypassed());
+        });
+        assert!(!bypassed());
     }
 }
