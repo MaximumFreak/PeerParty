@@ -201,24 +201,26 @@ impl<C: SeqCounter> SeqLock<'_, C> {
     }
 
     /// Runs a single-writer update `f` bracketed by [`begin_write`](Self::begin_write)
-    /// and [`end_write`](Self::end_write).
+    /// and [`end_write`](Self::end_write). Always restores an even sequence number even
+    /// if `f` unwinds.
     #[inline]
     pub fn write<R>(&self, f: impl FnOnce() -> R) -> R {
-        let odd = self.begin_write();
-        let out = f();
-        self.end_write(odd);
-        out
+        let _guard = WriteGuard {
+            lock: self,
+            odd: self.begin_write(),
+        };
+        f()
     }
 
     /// Attempts a multi-writer update `f` via [`try_begin_write`](Self::try_begin_write)
     /// and [`end_write`](Self::end_write). Returns `None` without running `f` if another
-    /// writer is active or wins the CAS race.
+    /// writer is active or wins the CAS race. Always restores an even sequence number
+    /// even if `f` unwinds.
     #[inline]
     pub fn try_write<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
         let odd = self.try_begin_write()?;
-        let out = f();
-        self.end_write(odd);
-        Some(out)
+        let _guard = WriteGuard { lock: self, odd };
+        Some(f())
     }
 
     /// Reads once without spinning, returning `Some(out)` if the sequence number was
@@ -288,6 +290,18 @@ impl<C: SeqCounter> SeqLock<'_, C> {
     pub fn unchanged(&self, seq: C::Value) -> bool {
         fence(Ordering::Acquire);
         !C::is_odd(seq) && self.0.load(Ordering::Relaxed) == seq
+    }
+}
+
+struct WriteGuard<'a, 'b, C: SeqCounter> {
+    lock: &'b SeqLock<'a, C>,
+    odd: C::Value,
+}
+
+impl<C: SeqCounter> Drop for WriteGuard<'_, '_, C> {
+    #[inline]
+    fn drop(&mut self) {
+        self.lock.end_write(self.odd);
     }
 }
 
@@ -520,5 +534,25 @@ mod tests {
 
     fn seq_written(seq: &AtomicU64) -> bool {
         seq.load(Ordering::Acquire) >= 2
+    }
+
+    #[test]
+    fn write_and_try_write_restore_even_seq_on_panic() {
+        let seq = AtomicU32::new(0);
+        let lock = SeqLock::new(&seq);
+
+        let r1 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lock.write(|| panic!("write boom"));
+        }));
+        assert!(r1.is_err());
+        assert_eq!(seq.load(Ordering::Acquire) & 1, 0);
+        assert!(lock.read_once(true, |s| s).is_some());
+
+        let r2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = lock.try_write(|| -> () { panic!("try_write boom") });
+        }));
+        assert!(r2.is_err());
+        assert_eq!(seq.load(Ordering::Acquire) & 1, 0);
+        assert_eq!(lock.try_write(|| 42u32), Some(42));
     }
 }

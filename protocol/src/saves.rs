@@ -571,23 +571,26 @@ pub fn classify(roots: &Roots, path: &str) -> Option<(Zone, String)> {
 /// account): `<account>\<app id>\...`. The account's folder and its `config` are shared.
 fn steam_userdata_ref(p: &str) -> Option<&str> {
     let bytes = p.as_bytes();
+    let digits = |c: &str| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit());
     let mut end = bytes.len();
-    let after_userdata = loop {
+    loop {
         let sep = bytes[..end].iter().rposition(|b| *b == b'\\')?;
         let comp = &p[sep + 1..end];
         if comp.eq_ignore_ascii_case("userdata") {
-            let tail = p.get(end + 1..)?;
-            break tail;
+            let tail = p.get(end + 1..).unwrap_or("");
+            let mut it = tail.split('\\');
+            let matched = matches!(
+                (it.next(), it.next()),
+                (Some(acct), Some(app)) if digits(acct) && digits(app)
+            );
+            if matched {
+                // Steam's own folder holds `steam.exe`'s neighbours; any `userdata` with
+                // two numbers under it is taken as Steam's.
+                return Some(tail.trim_end_matches('\\'));
+            }
         }
         end = sep;
-    };
-    let mut it = after_userdata.split('\\');
-    let acct = it.next()?;
-    let app = it.next()?;
-    let digits = |c: &str| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit());
-    // Steam's own folder holds `steam.exe`'s neighbours; any `userdata` with two numbers
-    // under it is taken as Steam's.
-    (digits(acct) && digits(app)).then(|| after_userdata.trim_end_matches('\\'))
+    }
 }
 
 /// Whether `rel` is a safe relative path below a zone root (no traversal, root, drive, or NUL).
@@ -818,7 +821,10 @@ pub fn id_tokens(peer: &[u8; 16], steam: u64) -> Vec<String> {
     let hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
     let entity: String = peer[..8].iter().map(|b| format!("{b:02X}")).collect();
     let xuid = lan_gfwl_xuid(peer);
-    let mut v = vec![
+    // Keep positional slots fixed (do not dedup): callers zip two players' token lists
+    // element-by-element for `remap_name`, so collapsing adjacent duplicates in one
+    // player's list would shift all later slots out of alignment.
+    vec![
         hex,
         entity,
         steam.to_string(),
@@ -828,9 +834,7 @@ pub fn id_tokens(peer: &[u8; 16], steam: u64) -> Vec<String> {
         format!("{xuid:016x}"),
         format!("{xuid:x}"),
         xuid.to_string(),
-    ];
-    v.dedup();
-    v
+    ]
 }
 
 /// Base of PeerParty's LAN Steam account-id range (`0x7800_0000..=0x7FFF_FFFF`):
@@ -1390,5 +1394,50 @@ mod tests {
             assert!((legacy as u32) >= 0x8000_0000);
             assert_eq!(id >> 32, legacy >> 32);
         }
+    }
+
+    #[test]
+    fn steam_userdata_ref_handles_nested_userdata_subdirectory() {
+        let r = roots();
+        assert_eq!(
+            classify(
+                &r,
+                r"C:\Program Files (x86)\Steam\userdata\4660\123450\remote\userdata\slot1.sav",
+            ),
+            Some((
+                Zone::SteamUserdata,
+                r"4660\123450\remote\userdata\slot1.sav".into(),
+            ))
+        );
+        assert_eq!(
+            classify(
+                &r,
+                r"C:\Program Files (x86)\Steam\userdata\4660\123450\remote\userdata",
+            ),
+            Some((Zone::SteamUserdata, r"4660\123450\remote\userdata".into()))
+        );
+    }
+
+    #[test]
+    fn id_tokens_keeps_positional_alignment_across_edge_steam_ids() {
+        let a = [0x11u8; 16];
+        let b = [0x22u8; 16];
+        let from_zero = id_tokens(&a, 0);
+        let from_high = id_tokens(&a, 0x1000_0000_0000_0001);
+        let to = id_tokens(&b, lan_steam_id(&b));
+
+        assert_eq!(from_zero.len(), to.len());
+        assert_eq!(from_high.len(), to.len());
+
+        let xuid_a = lan_gfwl_xuid(&a);
+        let xuid_b = lan_gfwl_xuid(&b);
+        assert_eq!(
+            remap_name(&format!("save_{xuid_a}.bin"), &from_zero, &to),
+            Some(format!("save_{xuid_b}.bin"))
+        );
+        assert_eq!(
+            remap_name(&format!("save_{xuid_a:016x}.bin"), &from_high, &to),
+            Some(format!("save_{xuid_b:016x}.bin"))
+        );
     }
 }
