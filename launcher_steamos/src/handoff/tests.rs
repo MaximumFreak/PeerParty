@@ -827,3 +827,60 @@ Output: 2 HDMI-A-1
         ]
     );
 }
+
+#[test]
+fn duplicate_resume_waits_for_atomic_running_sentinel_before_treating_as_stale() {
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-handoff-sentinel-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let sentinel = dir.join(APPLIANCE_SENTINEL_FILENAME);
+
+    // 1. Stale pending sentinel with no owner committing phase=running -> Stale.
+    fs::write(&sentinel, "phase=pending\n").unwrap();
+    assert_eq!(
+        wait_for_handoff_sentinel_state(
+            &sentinel,
+            100,
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_millis(5),
+            |_| true,
+        ),
+        DuplicateSentinelState::Stale
+    );
+
+    // 2. Concurrent winner commits phase=running atomically during grace window -> ActiveOwner.
+    let dir_clone = dir.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_running_sentinel_atomic(&dir_clone, 4242).unwrap();
+    });
+    assert_eq!(
+        wait_for_handoff_sentinel_state(
+            &sentinel,
+            100,
+            std::time::Duration::from_millis(400),
+            std::time::Duration::from_millis(5),
+            |pid| pid == 4242,
+        ),
+        DuplicateSentinelState::ActiveOwner(4242)
+    );
+    writer.join().unwrap();
+
+    // 3. Sentinel removed by owner before grace window expires -> Cleared.
+    fs::remove_file(&sentinel).unwrap();
+    assert_eq!(
+        wait_for_handoff_sentinel_state(
+            &sentinel,
+            100,
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_millis(5),
+            |_| true,
+        ),
+        DuplicateSentinelState::Cleared
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
