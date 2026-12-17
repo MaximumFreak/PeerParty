@@ -446,7 +446,11 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
             if word.matches(':').count() >= 2
                 && let Ok(v6) = word.parse::<std::net::Ipv6Addr>()
             {
-                if !v6.is_loopback() && !v6.is_unspecified() && !v6.is_multicast() {
+                if !v6.is_loopback()
+                    && !v6.is_unspecified()
+                    && !v6.is_multicast()
+                    && !v6.to_ipv4_mapped().is_some_and(says_nothing)
+                {
                     // "[v6]:port" becomes "v4:port".
                     let (from, to) = if i > 0 && b[i - 1] == b'[' && b.get(stop) == Some(&b']') {
                         (i - 1, stop + 1)
@@ -938,9 +942,15 @@ fn is_path_token_start(s: &str, i: usize, allow_backslash: bool) -> bool {
             | b'{'
             | b','
             | b';'
+            | b':'
             | b'<'
             | b'>'
     ) || (allow_backslash && prev == b'\\')
+}
+
+fn is_path_or_file_uri_start(s: &str, i: usize) -> bool {
+    is_path_token_start(s, i, false)
+        || (i >= 7 && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://"))
 }
 
 fn is_path_token_end(s: &str, end: usize) -> bool {
@@ -1064,7 +1074,7 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
     let after_lead = i + lead_len;
     let preceded_by_drive = i >= 2 && b[i - 1] == b':' && b[i - 2].is_ascii_alphabetic();
     let preceded_by_file_uri = i >= 7 && b[i - 7..i].eq_ignore_ascii_case(b"file://");
-    let at_token_start = is_path_token_start(s, i, false) || preceded_by_file_uri;
+    let at_token_start = is_path_or_file_uri_start(s, i);
 
     let (marker_len, is_home_slash) = if sep == b'\\' {
         // Backslash paths never appear in HTTP URLs: accept drive, NT device
@@ -1078,10 +1088,10 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
         let preceded_by_wsl_mnt = i >= 6
             && b[i - 1].is_ascii_alphabetic()
             && &b[i - 6..i - 1] == b"/mnt/"
-            && is_path_token_start(s, i - 6, false);
+            && is_path_or_file_uri_start(s, i - 6);
         let preceded_by_var_or_host =
-            (i >= 4 && &b[i - 4..i] == b"/var" && is_path_token_start(s, i - 4, false))
-                || (i >= 9 && &b[i - 9..i] == b"/run/host" && is_path_token_start(s, i - 9, false));
+            (i >= 4 && &b[i - 4..i] == b"/var" && is_path_or_file_uri_start(s, i - 4))
+                || (i >= 9 && &b[i - 9..i] == b"/run/host" && is_path_or_file_uri_start(s, i - 9));
         if preceded_by_drive || preceded_by_wsl_mnt {
             (match_user_marker_ci(b, after_lead)?, false)
         } else if preceded_by_var_or_host {
@@ -1805,9 +1815,46 @@ mod tests {
             ("fe80::1%enp3s0_1.", Some("198.18.4.9.")),
             ("[fe80::1%eth-0]:80", Some("198.18.4.9:80")),
             ("::1.", None),
+            ("::ffff:127.0.0.1", None),
+            ("::ffff:198.18.4.9", None),
+            ("::ffff:10.241.0.1", None),
+            ("::ffff:203.0.113.5", Some("198.18.4.9")),
             ("12:30:45.", None),
         ] {
             assert_eq!(scrub("x", v, w).as_deref(), want, "{v}");
+        }
+    }
+
+    #[test]
+    fn log_line_redacts_colon_delimited_paths_and_extended_file_uris() {
+        let custom = LogPii::build(Some(r"D:\Profiles\José"), Some("/data/alex"), &[], &[], &[]);
+        let cases = [
+            (
+                "VK_LAYER_PATH=/usr/share/vulkan:/home/alex/.local/share/vulkan",
+                "VK_LAYER_PATH=/usr/share/vulkan:/home/<user>/.local/share/vulkan",
+            ),
+            (
+                "PATH=/usr/bin:/var/home/alex/bin:/run/host/home/alex/bin:/mnt/c/Users/Sam/bin",
+                "PATH=/usr/bin:/var/home/<user>/bin:/run/host/home/<user>/bin:/mnt/c/Users/<user>/bin",
+            ),
+            (
+                "env=/opt/bin:/data/alex/bin cwd:/home/alex/.config",
+                "env=/opt/bin:<home>/bin cwd:/home/<user>/.config",
+            ),
+            (r"path:D:\Profiles\José\saves", r"path:<home>\saves"),
+            (
+                "a=file:///var/home/alex/.config b=file:///run/host/home/alex/.local c=file:///mnt/c/Users/Sam/Games",
+                "a=file:///var/home/<user>/.config b=file:///run/host/home/<user>/.local c=file:///mnt/c/Users/<user>/Games",
+            ),
+        ];
+        for (input, want) in cases {
+            let got = redact_log_line_with(input, &custom);
+            assert_eq!(got.as_ref(), want, "input: {input}");
+            assert_eq!(
+                redact_log_line_with(&got, &custom).as_ref(),
+                want,
+                "idempotent: {got}"
+            );
         }
     }
 }
