@@ -1575,9 +1575,15 @@ fn dxvk_swapchain_extension_hooks_short_circuit_virtual_and_forward_real() {
         queue_submit2_khr: None,
         capture_funcs: Some(mock_capture_funcs()),
         mem_props,
-        queue_locks: Mutex::new(HashMap::new()),
+        local_mods: None,
+        has_drm_modifier: false,
+        has_external_fence_fd: true,
+        capture_enabled: true,
+        virtual_swapchain_enabled: true,
         has_virtual_swapchain: AtomicBool::new(false),
+        client_connect_lock: Mutex::new(()),
         inner: Mutex::new(inner),
+        pacer: Mutex::new(FramePacer::default()),
     });
     env.register_device(dispatch_key_val, Arc::clone(&state));
 
@@ -1587,7 +1593,7 @@ fn dxvk_swapchain_extension_hooks_short_circuit_virtual_and_forward_real() {
         flags: 0,
         surface: 0x8888,
         min_image_count: SLOTS as u32,
-        image_format: vk::VK_FORMAT_B8G8R8A8_UNORM,
+        image_format: 44,
         image_color_space: 0,
         image_extent: vk::VkExtent2D {
             width: 1280,
@@ -1789,8 +1795,13 @@ fn intercepted_device_proc_gates_optional_swapchain_hooks() {
         queue_submit2_khr: None,
         capture_funcs: None,
         mem_props: vk::VkPhysicalDeviceMemoryProperties::default(),
-        queue_locks: Mutex::new(HashMap::new()),
+        local_mods: None,
+        has_drm_modifier: false,
+        has_external_fence_fd: false,
+        capture_enabled: true,
+        virtual_swapchain_enabled: true,
         has_virtual_swapchain: AtomicBool::new(false),
+        client_connect_lock: Mutex::new(()),
         inner: Mutex::new(DeviceInner {
             queue_families: HashMap::new(),
             default_queue: None,
@@ -1801,6 +1812,7 @@ fn intercepted_device_proc_gates_optional_swapchain_hooks() {
             next_generation: 1,
             next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
         }),
+        pacer: Mutex::new(FramePacer::default()),
     };
     for name in hooks {
         assert!(
