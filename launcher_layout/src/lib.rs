@@ -228,6 +228,9 @@ enum DragMode {
         /// The pane's rect before the drag (`start_rect` is its picture's, when it has
         /// black bars): what a swap gives the other player.
         pane_rect: NormRect,
+        /// The pane's `keep_picture` flag before the drag, restored if the drag resolves
+        /// into a swap rather than a trimmed move.
+        orig_keep_picture: bool,
     },
 }
 
@@ -500,6 +503,34 @@ impl LayoutStudio {
         self.dirty = true;
     }
 
+    /// Finalizes any active mouse drag, completing an in-progress swap cleanly (restoring
+    /// pre-drag rect and `keep_picture` before swapping) and emitting `Commit`.
+    fn finish_drag(&mut self, actions: &mut Vec<StudioAction>) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        match drag {
+            DragMode::Move {
+                pane,
+                pane_rect,
+                orig_keep_picture,
+                swap_target: Some(other),
+                ..
+            } if other != pane && pane < self.slots.len() && other < self.slots.len() => {
+                // Restore dragged pane's pre-drag rect & keep_picture, then swap slots (rect & z) cleanly.
+                self.slots[pane].rect = pane_rect;
+                self.slots[pane].keep_picture = orig_keep_picture;
+                geometry::swap_slot_rects(&mut self.slots, pane, other);
+                actions.push(StudioAction::Commit(self.slots.clone()));
+            }
+            _ => {
+                actions.push(StudioAction::Commit(self.slots.clone()));
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Pending settle deadline for the fixed-resolution notice (used by `ShellUi` idle wakeups).
     pub fn notice_due(&self) -> Option<Instant> {
         self.notice_due
@@ -758,6 +789,7 @@ impl LayoutStudio {
         }
 
         if close_asked {
+            self.finish_drag(&mut actions);
             if self.pad.moving {
                 self.pad.moving = false;
                 actions.push(StudioAction::Commit(self.slots.clone()));

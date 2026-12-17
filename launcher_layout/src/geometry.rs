@@ -786,7 +786,14 @@ pub(super) fn find_shared_dividers_on(
             .filter(|(_, s)| here(s) && s.rect.x.abs_diff(pos) <= SEAM_TOL)
             .map(|(i, _)| i)
             .collect();
-        if !neg.is_empty() && !pos_panes.is_empty() {
+        let touches = neg.iter().any(|&a| {
+            pos_panes.iter().any(|&b| {
+                a != b
+                    && slots[a].rect.y < slots[b].rect.bottom()
+                    && slots[b].rect.y < slots[a].rect.bottom()
+            })
+        });
+        if touches {
             let (mut y0, mut y1) = (NORM_SCALE, 0u16);
             for &i in neg.iter().chain(&pos_panes) {
                 y0 = y0.min(slots[i].rect.y);
@@ -816,7 +823,14 @@ pub(super) fn find_shared_dividers_on(
             .filter(|(_, s)| here(s) && s.rect.y.abs_diff(pos) <= SEAM_TOL)
             .map(|(i, _)| i)
             .collect();
-        if !neg.is_empty() && !pos_panes.is_empty() {
+        let touches = neg.iter().any(|&a| {
+            pos_panes.iter().any(|&b| {
+                a != b
+                    && slots[a].rect.x < slots[b].rect.right()
+                    && slots[b].rect.x < slots[a].rect.right()
+            })
+        });
+        if touches {
             let (mut x0, mut x1) = (NORM_SCALE, 0u16);
             for &i in neg.iter().chain(&pos_panes) {
                 x0 = x0.min(slots[i].rect.x);
