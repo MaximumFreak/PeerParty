@@ -451,11 +451,13 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         if s.removed || s.epoch != epoch {
             drop(s);
             sh.host.tunnel_down(mesh, false);
+            sh.host.tunnel_closed(mesh);
             return;
         }
         let Some(keys) = s.handshake.keys_arc() else {
             drop(s);
             sh.host.tunnel_down(mesh, false);
+            sh.host.tunnel_closed(mesh);
             return;
         };
         let tx_state = s.tx_state.handle();

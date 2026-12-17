@@ -77,12 +77,18 @@ impl AbuseGuard {
             }
             self.recent_blocks.push((fp, addr));
         }
-        if self.blocked_addrs.len() < 4096 {
+        if !self.blocked_addrs.contains_key(&addr) && self.blocked_addrs.len() >= 4096 {
+            self.blocked_addrs.retain(|_, until| *until > now);
+        }
+        if self.blocked_addrs.contains_key(&addr) || self.blocked_addrs.len() < 4096 {
             self.blocked_addrs.insert(addr, now + BLOCKED_FOR);
         }
-        if self.cooldown.len() < 4096 {
-            self.cooldown
-                .insert(public::limit_key(addr.ip()), now + NEW_KEY_COOLDOWN);
+        let key = public::limit_key(addr.ip());
+        if !self.cooldown.contains_key(&key) && self.cooldown.len() >= 4096 {
+            self.cooldown.retain(|_, until| *until > now);
+        }
+        if self.cooldown.contains_key(&key) || self.cooldown.len() < 4096 {
+            self.cooldown.insert(key, now + NEW_KEY_COOLDOWN);
         }
     }
 
@@ -97,8 +103,17 @@ impl AbuseGuard {
             .collect();
         self.recent_blocks.retain(|(f, _)| f != norm_fp);
         for a in &addrs {
-            self.blocked_addrs.remove(a);
-            self.cooldown.remove(&public::limit_key(a.ip()));
+            if !self.recent_blocks.iter().any(|(_, other)| other == a) {
+                self.blocked_addrs.remove(a);
+            }
+            let key = public::limit_key(a.ip());
+            if !self
+                .recent_blocks
+                .iter()
+                .any(|(_, other)| public::limit_key(other.ip()) == key)
+            {
+                self.cooldown.remove(&key);
+            }
         }
         addrs
     }
@@ -235,5 +250,64 @@ impl Drop for CookieJar {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         self.secret.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_addr_prunes_expired_and_refreshes_existing_at_capacity() {
+        let mut guard = AbuseGuard::new();
+        let t0 = Instant::now();
+        for i in 0..4096u32 {
+            let a = SocketAddr::from((Ipv4Addr::from(0x0A00_0000 | i), 40000));
+            guard.block_addr(a, None, t0);
+        }
+        assert_eq!(guard.blocked_addrs.len(), 4096);
+        assert_eq!(guard.cooldown.len(), 4096);
+
+        // Refreshing an existing entry at capacity extends its TTL even before expiry.
+        let first = SocketAddr::from((Ipv4Addr::from(0x0A00_0000), 40000));
+        let t1 = t0 + Duration::from_secs(60);
+        guard.block_addr(first, None, t1);
+        assert_eq!(guard.blocked_addrs.get(&first), Some(&(t1 + BLOCKED_FOR)));
+        assert_eq!(
+            guard.cooldown.get(&public::limit_key(first.ip())),
+            Some(&(t1 + NEW_KEY_COOLDOWN))
+        );
+
+        // Once the other entries expire, blocking a new address prunes them and succeeds.
+        let t2 = t0 + NEW_KEY_COOLDOWN + Duration::from_secs(1);
+        let fresh = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 7), 41000));
+        guard.block_addr(fresh, None, t2);
+        assert!(guard.is_blocked_addr(fresh, t2));
+        assert!(guard.new_keys_cooling(fresh.ip(), t2));
+    }
+
+    #[test]
+    fn unblock_fingerprint_preserves_shared_nat_cooldown_and_block() {
+        let mut guard = AbuseGuard::new();
+        let now = Instant::now();
+        let nat_ip = Ipv4Addr::new(203, 0, 113, 42);
+        let a1 = SocketAddr::from((nat_ip, 50001));
+        let a2 = SocketAddr::from((nat_ip, 50002));
+        let fp1 = "aaaa-1111-1111-1111";
+        let fp2 = "bbbb-2222-2222-2222";
+
+        guard.block_addr(a1, Some(fp1), now);
+        guard.block_addr(a2, Some(fp2), now);
+
+        // Unblocking fp1 forgives a1, but keeps a2 blocked and the shared NAT IP cooling.
+        assert_eq!(guard.unblock_fingerprint(fp1), vec![a1]);
+        assert!(!guard.is_blocked_addr(a1, now));
+        assert!(guard.is_blocked_addr(a2, now));
+        assert!(guard.new_keys_cooling(IpAddr::V4(nat_ip), now));
+
+        // Unblocking fp2 now clears both a2 and the NAT IP cooldown.
+        assert_eq!(guard.unblock_fingerprint(fp2), vec![a2]);
+        assert!(!guard.is_blocked_addr(a2, now));
+        assert!(!guard.new_keys_cooling(IpAddr::V4(nat_ip), now));
     }
 }

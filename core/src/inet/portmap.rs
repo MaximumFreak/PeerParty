@@ -513,14 +513,21 @@ pub fn ssdp_search(
     let mut out: Vec<(Ipv4Addr, String)> = Vec::new();
     let mut until = Instant::now() + wait;
     let mut buf = [0u8; 2048];
+    let mut resets = 0u32;
     loop {
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break;
         }
         let _ = sock.set_read_timeout(Some(left));
-        let Ok((n, from)) = sock.recv_from(&mut buf) else {
-            if out.is_empty() { continue } else { break }
+        let (n, from) = match sock.recv_from(&mut buf) {
+            Ok(v) => v,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset && resets < 16 => {
+                resets += 1;
+                continue;
+            }
+            Err(_) => break,
         };
         let IpAddr::V4(ip) = from.ip() else { continue };
         let text = String::from_utf8_lossy(&buf[..n]);

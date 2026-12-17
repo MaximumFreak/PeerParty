@@ -48,8 +48,23 @@ pub fn parse_response(d: &[u8]) -> Option<([u8; 12], SocketAddr)> {
         let alen = u16::from_be_bytes([body[i + 2], body[i + 3]]) as usize;
         let v = body.get(i + 4..i + 4 + alen)?;
         match kind {
-            MAPPED_ADDRESS => plain = address(v, None),
-            XOR_MAPPED_ADDRESS | XOR_MAPPED_ADDRESS_OLD => xored = address(v, Some(&d[4..20])),
+            MAPPED_ADDRESS => {
+                if let Some(a) = address(v, None) {
+                    plain = Some(a);
+                }
+            }
+            XOR_MAPPED_ADDRESS => {
+                if let Some(a) = address(v, Some(&d[4..20])) {
+                    xored = Some(a);
+                }
+            }
+            XOR_MAPPED_ADDRESS_OLD => {
+                if xored.is_none()
+                    && let Some(a) = address(v, Some(&d[4..20]))
+                {
+                    xored = Some(a);
+                }
+            }
             _ => {}
         }
         i += 4 + alen.div_ceil(4) * 4;
@@ -223,5 +238,28 @@ mod tests {
 
         let clamped = Nat::predict_ports(65535, Some(2), 4);
         assert!(clamped.iter().all(|&p| p < 65535 && p > 0));
+    }
+
+    #[test]
+    fn malformed_or_legacy_trailing_attr_does_not_clobber_valid_xor_mapped() {
+        let txid = [9u8; 12];
+        let valid: SocketAddr = "203.0.113.9:54321".parse().unwrap();
+        let legacy: SocketAddr = "198.51.100.2:12345".parse().unwrap();
+        let mut pkt = response(&txid, valid);
+        // Append a legacy XOR_MAPPED_ADDRESS_OLD attribute with a different address,
+        // followed by a malformed XOR_MAPPED_ADDRESS with an unknown family (0x99).
+        let legacy_pkt = response(&txid, legacy);
+        let legacy_val = &legacy_pkt[24..];
+        pkt.extend_from_slice(&XOR_MAPPED_ADDRESS_OLD.to_be_bytes());
+        pkt.extend_from_slice(&(legacy_val.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(legacy_val);
+        let bad_val = [0u8, 0x99, 0, 0, 0, 0, 0, 0];
+        pkt.extend_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
+        pkt.extend_from_slice(&(bad_val.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&bad_val);
+        let body_len = (pkt.len() - 20) as u16;
+        pkt[2..4].copy_from_slice(&body_len.to_be_bytes());
+
+        assert_eq!(parse_response(&pkt), Some((txid, valid)));
     }
 }
