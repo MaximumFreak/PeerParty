@@ -232,9 +232,34 @@ pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-/// Joins unique, non-empty paths outside `home` with `:` for `STEAM_COMPAT_MOUNTS` so
-/// Steam Linux Runtime's `pressure-vessel` bind-mounts external libraries (e.g. SD cards)
-/// and symlink targets outside `$HOME`.
+/// Prefixes replaced or reserved by Steam Linux Runtime's `pressure-vessel` container
+/// runtime that cannot be exposed reliably via `STEAM_COMPAT_MOUNTS` or host paths.
+const PV_RESERVED_PREFIXES: &[&str] = &[
+    "/usr",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/bin",
+    "/sbin",
+    "/app",
+    "/var",
+    "/run/user",
+];
+
+/// Returns `true` when `path` lies under a `pressure-vessel` reserved container prefix.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn is_container_reserved_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    PV_RESERVED_PREFIXES
+        .iter()
+        .copied()
+        .any(|prefix| s == prefix || (s.starts_with(prefix) && s.as_bytes()[prefix.len()] == b'/'))
+}
+
+/// Joins unique, non-empty paths outside `home` (and outside `pressure-vessel` reserved
+/// container prefixes) with `:` for `STEAM_COMPAT_MOUNTS` so Steam Linux Runtime's
+/// `pressure-vessel` bind-mounts external libraries (e.g. SD cards) and symlink targets
+/// outside `$HOME`.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub fn compat_mounts_for_paths(home: &Path, paths: &[&Path]) -> Option<String> {
     let canon = |p: &Path| {
@@ -258,6 +283,9 @@ pub fn compat_mounts_for_paths(home: &Path, paths: &[&Path]) -> Option<String> {
             continue;
         }
         let p_canon = canon(p);
+        if is_container_reserved_path(&p_canon) {
+            continue;
+        }
         if !home_canon.as_os_str().is_empty() && p_canon.starts_with(&home_canon) {
             continue;
         }
@@ -291,7 +319,17 @@ fn join_library_paths(libraries: &[PathBuf]) -> Option<String> {
     Some(
         libraries
             .iter()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| {
+                let path = if p
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
+                {
+                    p.clone()
+                } else {
+                    p.join("steamapps")
+                };
+                path.to_string_lossy().into_owned()
+            })
             .collect::<Vec<_>>()
             .join(":"),
     )
@@ -430,17 +468,25 @@ pub fn find_windows_exe(
     tries.into_iter().find(|p| p.is_file())
 }
 
+/// Returns `true` when `found` sits under `/tmp/` (such as an AppImage FUSE mount) or a
+/// `pressure-vessel` reserved container prefix where the host path is hidden or replaced
+/// inside Steam Linux Runtime.
+fn needs_container_staging(found: &Path) -> bool {
+    let s = found.to_string_lossy();
+    s.starts_with("/tmp/") || is_container_reserved_path(found)
+}
+
 /// Ensures `peerparty.exe` resides on a path visible inside Steam Linux Runtime's
-/// `pressure-vessel` container. AppImage FUSE mounts live under `/tmp/.mount_*`, which
-/// `pressure-vessel` replaces with a private tmpfs; copying the helper into `data_dir`
-/// (`$HOME/.local/share/peerparty/peerparty.exe`) guarantees Proton can always spawn it.
+/// `pressure-vessel` container. AppImage FUSE mounts under `/tmp/.mount_*` and system
+/// package paths under `/usr/`, `/app/`, `/var/`, etc. are replaced or hidden inside the
+/// container; copying the helper into `data_dir` (`$HOME/.local/share/peerparty/peerparty.exe`)
+/// guarantees Proton can always spawn it.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf {
-    let in_tmp = found.to_string_lossy().starts_with("/tmp/");
-    if !in_tmp {
+    let staged = data_dir.join("peerparty.exe");
+    if !needs_container_staging(found) || found == staged {
         return found.to_path_buf();
     }
-    let staged = data_dir.join("peerparty.exe");
     let up_to_date = match (fs::metadata(found), fs::metadata(&staged)) {
         (Ok(src), Ok(dst)) => {
             src.len() == dst.len()
@@ -987,8 +1033,8 @@ mod tests {
         }));
         assert!(resolved.env.iter().any(|(k, v)| {
             k == "STEAM_COMPAT_LIBRARY_PATHS"
-                && v.contains(&steam.to_string_lossy().into_owned())
-                && v.contains(&extra_lib.to_string_lossy().into_owned())
+                && v.contains(&steam.join("steamapps").to_string_lossy().into_owned())
+                && v.contains(&extra_lib.join("steamapps").to_string_lossy().into_owned())
         }));
         assert!(
             resolved
@@ -1143,12 +1189,10 @@ mod tests {
             resolve_for_exe(&game_no_pfx, &home, &data_dir, std::slice::from_ref(&steam))
                 .expect("heroic proton with slr");
         assert_eq!(PathBuf::from(&resolved_slr.prefix_args[0]), slr);
-        assert!(
-            resolved_slr
-                .env
-                .iter()
-                .any(|(k, v)| { k == "STEAM_COMPAT_LIBRARY_PATHS" && v.contains(&slash(&steam)) })
-        );
+        assert!(resolved_slr.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_LIBRARY_PATHS"
+                && v.contains(&steam.join("steamapps").to_string_lossy().into_owned())
+        }));
         assert!(resolved_slr.env.iter().any(|(k, v)| {
             k == "STEAM_COMPAT_DATA_PATH" && Path::new(v).starts_with(data_dir.join("prefixes"))
         }));
@@ -1345,5 +1389,80 @@ mod tests {
             Some(helper)
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn join_library_paths_appends_steamapps_once() {
+        assert_eq!(join_library_paths(&[]), None);
+        let libs = vec![
+            PathBuf::from("/home/player/.local/share/Steam"),
+            PathBuf::from("/run/media/card/SteamLibrary/steamapps"),
+        ];
+        let joined = join_library_paths(&libs).expect("joined library paths");
+        assert_eq!(
+            joined,
+            format!(
+                "{}:{}",
+                Path::new("/home/player/.local/share/Steam")
+                    .join("steamapps")
+                    .display(),
+                Path::new("/run/media/card/SteamLibrary/steamapps").display(),
+            )
+        );
+    }
+
+    #[test]
+    fn container_reserved_paths_and_mounts_filter_safely() {
+        assert!(is_container_reserved_path(Path::new(
+            "/usr/share/peerparty"
+        )));
+        assert!(is_container_reserved_path(Path::new("/etc/peerparty")));
+        assert!(is_container_reserved_path(Path::new("/lib/peerparty")));
+        assert!(is_container_reserved_path(Path::new("/lib64/peerparty")));
+        assert!(is_container_reserved_path(Path::new("/bin/peerparty")));
+        assert!(is_container_reserved_path(Path::new("/sbin/peerparty")));
+        assert!(is_container_reserved_path(Path::new("/app/bin/peerparty")));
+        assert!(is_container_reserved_path(Path::new("/var/lib/peerparty")));
+        assert!(is_container_reserved_path(Path::new(
+            "/run/user/1000/peerparty"
+        )));
+        assert!(!is_container_reserved_path(Path::new(
+            "/run/media/deck/SD/Games"
+        )));
+        assert!(!is_container_reserved_path(Path::new(
+            "/opt/peerparty/peerparty.exe"
+        )));
+        assert!(!is_container_reserved_path(Path::new(
+            "/usrlocal/peerparty"
+        )));
+
+        assert!(needs_container_staging(Path::new(
+            "/tmp/.mount_PeerParty/usr/bin/peerparty.exe"
+        )));
+        assert!(needs_container_staging(Path::new(
+            "/usr/share/peerparty/peerparty.exe"
+        )));
+        assert!(needs_container_staging(Path::new("/app/bin/peerparty.exe")));
+        assert!(!needs_container_staging(Path::new(
+            "/opt/peerparty/peerparty.exe"
+        )));
+        assert!(!needs_container_staging(Path::new(
+            "/home/player/.local/share/peerparty/peerparty.exe"
+        )));
+
+        let home = Path::new("/home/player");
+        let mounts = compat_mounts_for_paths(
+            home,
+            &[
+                Path::new("/home/player/Games"),
+                Path::new("/usr/share/peerparty"),
+                Path::new("/run/user/1000/peerparty"),
+                Path::new("/var/lib/peerparty"),
+                Path::new("/opt/peerparty"),
+                Path::new("/run/media/deck/SD"),
+                Path::new("/opt/peerparty"),
+            ],
+        );
+        assert_eq!(mounts.as_deref(), Some("/opt/peerparty:/run/media/deck/SD"));
     }
 }

@@ -63,18 +63,37 @@ pub mod linux {
         dir
     }
 
+    fn resolve_shared_frame_dir(
+        runtime_dir_env: Option<PathBuf>,
+        temp_dir: &Path,
+        uid: u32,
+    ) -> PathBuf {
+        if let Some(p) = runtime_dir_env.filter(|p| p.is_absolute()) {
+            return p;
+        }
+        let temp_str = temp_dir.to_string_lossy();
+        let base = if temp_str == "/run/user" || temp_str.starts_with("/run/user/") {
+            Path::new("/tmp")
+        } else {
+            temp_dir
+        };
+        base.join(format!("peerparty-{uid}"))
+    }
+
     /// Container-safe runtime directory for `FileMmap` files shared between the native Linux
     /// host and Windows hooks running inside Proton's `SteamLinuxRuntime_sniper` /
     /// `pressure-vessel` sandbox (`overlay`, `input_shm`, `frame_ring`, `pixels`).
     ///
-    /// `pressure-vessel` selectively filters `/run/user/$UID` (`$XDG_RUNTIME_DIR`) and often
-    /// hides arbitrary subdirectories from Wine's `Z:\` drive, whereas `/tmp` (and `$HOME`)
-    /// are consistently visible. `PEERPARTY_RUNTIME_DIR` overrides this path if set.
+    /// `pressure-vessel` selectively filters `/run/user/$UID` (`$XDG_RUNTIME_DIR`) and
+    /// refuses to bind-mount `$TMPDIR` when it points under `/run/user/` (e.g. Snap Steam
+    /// or custom session `TMPDIR`), whereas `/tmp` (and `$HOME`) are consistently visible.
+    /// `PEERPARTY_RUNTIME_DIR` overrides this path if set.
     pub fn shared_frame_dir() -> PathBuf {
-        let dir = std::env::var_os(peerparty_protocol::env::RUNTIME_DIR)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| std::env::temp_dir().join(format!("peerparty-{}", user_id())));
+        let dir = resolve_shared_frame_dir(
+            std::env::var_os(peerparty_protocol::env::RUNTIME_DIR).map(PathBuf::from),
+            &std::env::temp_dir(),
+            user_id(),
+        );
         make_private_dir(&dir);
         dir
     }
@@ -194,6 +213,39 @@ pub mod linux {
             if let Some(h) = home() {
                 assert_eq!(got, Some(h.join(".local/share")));
             }
+        }
+
+        #[test]
+        fn shared_frame_dir_avoids_run_user_tmpdir_and_honors_override() {
+            assert_eq!(
+                resolve_shared_frame_dir(None, Path::new("/run/user/1000"), 1000),
+                Path::new("/tmp").join("peerparty-1000")
+            );
+            assert_eq!(
+                resolve_shared_frame_dir(None, Path::new("/run/user/1000/snap.steam"), 1000),
+                Path::new("/tmp").join("peerparty-1000")
+            );
+            assert_eq!(
+                resolve_shared_frame_dir(None, Path::new("/tmp"), 1000),
+                Path::new("/tmp").join("peerparty-1000")
+            );
+            #[cfg(unix)]
+            assert_eq!(
+                resolve_shared_frame_dir(
+                    Some(PathBuf::from("/mnt/fast/peerparty-rt")),
+                    Path::new("/run/user/1000"),
+                    1000
+                ),
+                PathBuf::from("/mnt/fast/peerparty-rt")
+            );
+            assert_eq!(
+                resolve_shared_frame_dir(
+                    Some(PathBuf::from("relative/rt")),
+                    Path::new("/run/user/1000"),
+                    1000
+                ),
+                Path::new("/tmp").join("peerparty-1000")
+            );
         }
     }
 }
