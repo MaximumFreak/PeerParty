@@ -566,6 +566,37 @@ ffi_fn! {
                         dev,
                         c"vkReleaseSwapchainImagesKHR",
                     ),
+                    wait_for_present_khr: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkWaitForPresentKHR",
+                    ),
+                    wait_for_present2_khr: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkWaitForPresent2KHR",
+                    ),
+                    set_swapchain_present_timing_queue_size_ext: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkSetSwapchainPresentTimingQueueSizeEXT",
+                    ),
+                    set_latency_sleep_mode_nv: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkSetLatencySleepModeNV",
+                    ),
+                    set_latency_marker_nv: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkSetLatencyMarkerNV",
+                    ),
+                    latency_sleep_nv: load_device_proc(next_gdpa, dev, c"vkLatencySleepNV"),
+                    get_latency_timings_nv: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkGetLatencyTimingsNV",
+                    ),
                     queue_present: load_device_proc(next_gdpa, dev, c"vkQueuePresentKHR"),
                     queue_submit: load_device_proc(next_gdpa, dev, c"vkQueueSubmit"),
                     queue_submit2: load_device_proc(next_gdpa, dev, c"vkQueueSubmit2"),

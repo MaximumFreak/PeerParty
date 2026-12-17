@@ -281,6 +281,18 @@ pub type PfnVkAcquireNextImage2KHR =
     unsafe extern "C" fn(VkDevice, *const VkAcquireNextImageInfoKHR, *mut u32) -> VkResult;
 pub type PfnVkReleaseSwapchainImagesEXT =
     unsafe extern "C" fn(VkDevice, *const VkReleaseSwapchainImagesInfoEXT) -> VkResult;
+pub type PfnVkWaitForPresentKHR =
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, u64, u64) -> VkResult;
+pub type PfnVkWaitForPresent2KHR =
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void) -> VkResult;
+pub type PfnVkSetSwapchainPresentTimingQueueSizeEXT =
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, u32) -> VkResult;
+pub type PfnVkSetLatencySleepModeNV =
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void) -> VkResult;
+pub type PfnVkSetLatencyMarkerNV = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void);
+pub type PfnVkLatencySleepNV =
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut c_void) -> VkResult;
+pub type PfnVkGetLatencyTimingsNV = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut c_void);
 pub type PfnVkQueuePresentKHR = unsafe extern "C" fn(VkQueue, *const VkPresentInfoKHR) -> VkResult;
 pub type PfnVkQueueSubmit2 = unsafe extern "C" fn(VkQueue, u32, *const c_void, VkFence) -> VkResult;
 

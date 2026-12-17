@@ -760,6 +760,14 @@ pub(super) fn release_images(swapchain: u64, indices: &[u32]) -> bool {
     true
 }
 
+/// Returns `true` if `swapchain` is a PeerParty-owned virtual swapchain.
+pub(super) fn is_virtual(swapchain: u64) -> bool {
+    swapchain != 0
+        && crate::sys::lock(&STATE.world)
+            .virtual_swaps
+            .contains_key(&swapchain)
+}
+
 /// Consumes wait semaphores (when `consume_waits`) and/or signals `present_fence` via an
 /// empty `vkQueueSubmit` so a refused virtual present never leaks unsignaled
 /// `VkSwapchainPresentFenceInfoEXT` fences or unconsumed wait semaphores.

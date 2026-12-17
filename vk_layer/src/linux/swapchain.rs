@@ -1138,6 +1138,186 @@ ffi_fn! {
     }
 }
 
+fn is_virtual_swapchain(state: &DeviceState, swapchain: vk::VkSwapchainKHR) -> bool {
+    let inner = state.inner.lock();
+    matches!(
+        inner.swapchains.get(&swapchain),
+        Some(SwapchainEntry::Virtual(_))
+    )
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn wait_for_present_khr(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        present_id: u64,
+        timeout: u64,
+    ) -> vk::VkResult {
+        unsafe {
+            if device.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                return vk::VK_SUCCESS;
+            }
+            match state.wait_for_present_khr {
+                Some(f) => f(device, swapchain, present_id, timeout),
+                None => vk::VK_ERROR_INITIALIZATION_FAILED,
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn wait_for_present2_khr(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        p_present_wait2_info: *const c_void,
+    ) -> vk::VkResult {
+        unsafe {
+            if device.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                return vk::VK_SUCCESS;
+            }
+            match state.wait_for_present2_khr {
+                Some(f) => f(device, swapchain, p_present_wait2_info),
+                None => vk::VK_ERROR_INITIALIZATION_FAILED,
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn set_swapchain_present_timing_queue_size_ext(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        size: u32,
+    ) -> vk::VkResult {
+        unsafe {
+            if device.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                return vk::VK_SUCCESS;
+            }
+            match state.set_swapchain_present_timing_queue_size_ext {
+                Some(f) => f(device, swapchain, size),
+                None => vk::VK_ERROR_INITIALIZATION_FAILED,
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn set_latency_sleep_mode_nv(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        p_sleep_mode_info: *const c_void,
+    ) -> vk::VkResult {
+        unsafe {
+            if device.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                return vk::VK_SUCCESS;
+            }
+            match state.set_latency_sleep_mode_nv {
+                Some(f) => f(device, swapchain, p_sleep_mode_info),
+                None => vk::VK_ERROR_INITIALIZATION_FAILED,
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    pub(super) unsafe extern "C" fn set_latency_marker_nv(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        p_latency_marker_info: *const c_void,
+    ) {
+        unsafe {
+            if device.is_null() {
+                return;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                return;
+            }
+            if let Some(f) = state.set_latency_marker_nv {
+                f(device, swapchain, p_latency_marker_info);
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn latency_sleep_nv(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        p_sleep_info: *mut c_void,
+    ) -> vk::VkResult {
+        unsafe {
+            if device.is_null() {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return vk::VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                return vk::VK_SUCCESS;
+            }
+            match state.latency_sleep_nv {
+                Some(f) => f(device, swapchain, p_sleep_info),
+                None => vk::VK_ERROR_INITIALIZATION_FAILED,
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    pub(super) unsafe extern "C" fn get_latency_timings_nv(
+        device: vk::VkDevice,
+        swapchain: vk::VkSwapchainKHR,
+        p_latency_marker_info: *mut c_void,
+    ) {
+        unsafe {
+            if device.is_null() {
+                return;
+            }
+            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+                return;
+            };
+            if is_virtual_swapchain(&state, swapchain) {
+                return;
+            }
+            if let Some(f) = state.get_latency_timings_nv {
+                f(device, swapchain, p_latency_marker_info);
+            }
+        }
+    }
+}
+
 /// Zero-allocation stack fast path for the common `swapchain_count == 1` present.
 /// Consolidates classification and `prepare_present` (virtual) or real capture into
 /// a single `state.inner` lock while never holding `state.inner` across blocking

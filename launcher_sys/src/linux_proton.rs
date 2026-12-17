@@ -455,10 +455,12 @@ pub fn shared_shader_cache_dir(exe: &Path, data_dir: &Path) -> PathBuf {
 /// Environment variable names and per-backend cache directories under the shared
 /// split-screen shader cache root for `exe`.
 #[cfg_attr(not(unix), allow(dead_code))]
-pub fn shared_shader_cache_env(exe: &Path, data_dir: &Path) -> [(&'static str, PathBuf); 3] {
+pub fn shared_shader_cache_env(exe: &Path, data_dir: &Path) -> [(&'static str, PathBuf); 4] {
     let root = shared_shader_cache_dir(exe, data_dir);
+    let dxvk = root.join("dxvk");
     [
-        ("DXVK_STATE_CACHE_PATH", root.join("dxvk")),
+        ("DXVK_SHADER_CACHE_PATH", dxvk.clone()),
+        ("DXVK_STATE_CACHE_PATH", dxvk),
         ("VKD3D_SHADER_CACHE_PATH", root.join("vkd3d")),
         ("MESA_SHADER_CACHE_DIR", root.join("mesa")),
     ]
@@ -907,12 +909,13 @@ mod tests {
         assert_ne!(root_a, root_b);
 
         let env_vars = shared_shader_cache_env(exe_a, data);
-        assert_eq!(env_vars[0], ("DXVK_STATE_CACHE_PATH", root_a.join("dxvk")));
+        assert_eq!(env_vars[0], ("DXVK_SHADER_CACHE_PATH", root_a.join("dxvk")));
+        assert_eq!(env_vars[1], ("DXVK_STATE_CACHE_PATH", root_a.join("dxvk")));
         assert_eq!(
-            env_vars[1],
+            env_vars[2],
             ("VKD3D_SHADER_CACHE_PATH", root_a.join("vkd3d"))
         );
-        assert_eq!(env_vars[2], ("MESA_SHADER_CACHE_DIR", root_a.join("mesa")));
+        assert_eq!(env_vars[3], ("MESA_SHADER_CACHE_DIR", root_a.join("mesa")));
     }
 
     #[test]
