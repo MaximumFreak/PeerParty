@@ -47,7 +47,11 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
         let image_size = u32_at(base, opt + 56)? as usize;
         let inside =
             |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
-        let num_dirs = u32_at(base, num_dirs_off)?;
+        let num_dirs = if inside(num_dirs_off, 4) {
+            u32_at(base, num_dirs_off)?
+        } else {
+            0
+        };
         let (export_rva, export_size) = if num_dirs == 0 || !inside(dirs, 8) {
             (0, 0)
         } else {
@@ -57,6 +61,9 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
             return Err("too many sections");
         }
         let sec_off = opt + opt_size;
+        if !inside(sec_off, sections_n * 40) {
+            return Err("section table outside the image");
+        }
         let mut sections = Vec::with_capacity(sections_n);
         for i in 0..sections_n {
             let o = sec_off + i * 40;
@@ -166,11 +173,19 @@ pub unsafe fn code_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'stat
         let sections_n = u16_at(base, coff + 2)? as usize;
         let opt_size = u16_at(base, coff + 16)? as usize;
         let opt = coff + 20;
+        if opt_size < 60 || !matches!(u16_at(base, opt)?, 0x10b | 0x20b) {
+            return Err("unknown optional header");
+        }
         let image_size = u32_at(base, opt + 56)? as usize;
+        let inside =
+            |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
         if sections_n > 96 {
             return Err("too many sections");
         }
         let sec_off = opt + opt_size;
+        if !inside(sec_off, sections_n * 40) {
+            return Err("section table outside the image");
+        }
         let mut out = Vec::new();
         for i in 0..sections_n {
             let o = sec_off + i * 40;
@@ -180,8 +195,11 @@ pub unsafe fn code_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'stat
             let va = u32_at(base, o + 12)? as usize;
             let size = (u32_at(base, o + 8)? as usize).max(u32_at(base, o + 16)? as usize);
             let end = va.saturating_add(size).min(image_size);
-            if end > va {
-                out.push((base as usize + va, end - va));
+            if end > va
+                && let Some(start) = (base as usize).checked_add(va)
+                && start.checked_add(end - va).is_some()
+            {
+                out.push((start, end - va));
             }
         }
         Ok(out)
@@ -213,6 +231,9 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= image_size)
         };
+        if !inside(num_dirs_off, 4) {
+            return None;
+        }
         let num_dirs = u32_at(base, num_dirs_off).ok()?;
         if num_dirs <= 2 || !inside(dirs + 16, 8) {
             return None;
@@ -678,5 +699,33 @@ mod tests {
         let exp = unsafe { exports(img.as_ptr()) }.expect("zero data directories");
         assert!(exp.code.is_empty());
         assert_eq!(unsafe { file_version(img.as_ptr()) }, None);
+    }
+
+    #[test]
+    fn rejects_out_of_bounds_section_tables_and_truncated_optional_headers() {
+        let mut img = vec![0u8; 0x200];
+        let lfanew = 0x80usize;
+        let coff = lfanew + 4;
+        let opt = coff + 20;
+        let magic = if cfg!(target_pointer_width = "64") {
+            0x20bu16
+        } else {
+            0x10bu16
+        };
+        img[0..2].copy_from_slice(&0x5a4du16.to_le_bytes());
+        img[0x3c..0x40].copy_from_slice(&(lfanew as u32).to_le_bytes());
+        img[lfanew..lfanew + 4].copy_from_slice(&0x4550u32.to_le_bytes());
+        img[coff + 2..coff + 4].copy_from_slice(&4u16.to_le_bytes()); // NumberOfSections = 4
+        img[coff + 16..coff + 18].copy_from_slice(&0x180u16.to_le_bytes()); // SizeOfOptionalHeader pushes sections past image_size
+        let img_len = img.len() as u32;
+        img[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
+        img[opt + 56..opt + 60].copy_from_slice(&img_len.to_le_bytes());
+
+        assert!(unsafe { exports(img.as_ptr()) }.is_err());
+        assert!(unsafe { code_ranges(img.as_ptr()) }.is_err());
+
+        // Truncated optional header (opt_size < 60) is rejected by code_ranges.
+        img[coff + 16..coff + 18].copy_from_slice(&32u16.to_le_bytes());
+        assert!(unsafe { code_ranges(img.as_ptr()) }.is_err());
     }
 }
