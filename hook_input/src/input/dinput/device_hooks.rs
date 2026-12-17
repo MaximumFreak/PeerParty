@@ -455,13 +455,26 @@ pub(super) fn shared_level(flags: u32) -> u32 {
     }
 }
 
+/// Whether `SetCooperativeLevel` may fall back to the caller's original `flags` after
+/// background cooperative-level attempts fail. Under Wine, keyboard and mouse devices
+/// must never fall back to `DISCL_FOREGROUND` (which triggers Wine's `WH_CBT`
+/// foreground-loss unacquire and omits `RIDEV_INPUTSINK` on `di_em_win`).
+pub(super) fn allow_foreground_fallback(
+    flags: u32,
+    keyboard_or_mouse: bool,
+    is_wine: bool,
+) -> bool {
+    !(is_wine && keyboard_or_mouse && (flags & DISCL_FOREGROUND) != 0)
+}
+
 pub(super) fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u32) -> i32 {
     let Some(h) = DETOURS.dev_coop.hooks[i].get() else {
         return E_FAIL;
     };
     if crate::window::focus_spoofed() || shm::attached() {
         let d = dev(this);
-        let mut want = background_level(flags, matches!(d.kind, Kind::Keyboard | Kind::Mouse));
+        let is_kbm = matches!(d.kind, Kind::Keyboard | Kind::Mouse);
+        let mut want = background_level(flags, is_kbm);
         if d.kind == Kind::Joystick && shm::attached() && !is_own(&d) {
             want = shared_level(want);
         }
@@ -491,6 +504,27 @@ pub(super) fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u
                     });
                     return rc2;
                 }
+            }
+            if !allow_foreground_fallback(flags, is_kbm, crate::sys::wine::is_wine()) {
+                if hwnd != 0 {
+                    let rc3 = unsafe { h.call(this, 0, shared) };
+                    if rc3 >= 0 {
+                        crate::log_throttled!(2, |_| {
+                            log!(
+                                "input: DirectInput {kind:?} refused background access with hwnd ({want:#x}, rc={rc:#x}); given shared background {shared:#x} with null hwnd under Wine",
+                                kind = d.kind
+                            );
+                        });
+                        return rc3;
+                    }
+                }
+                crate::log_throttled!(2, |_| {
+                    log!(
+                        "input: DirectInput {kind:?} refused background access ({want:#x}, rc={rc:#x}); suppressing DISCL_FOREGROUND fallback under Wine",
+                        kind = d.kind
+                    );
+                });
+                return rc;
             }
             crate::log_throttled!(2, |_| {
                 log!(
@@ -549,4 +583,38 @@ pub(super) fn send_command(i: usize, this: usize, flags: u32) -> i32 {
         return 0;
     }
     unsafe { h.call(this, flags) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wine_kbm_suppresses_foreground_fallback() {
+        assert!(!allow_foreground_fallback(
+            DISCL_FOREGROUND | DISCL_NONEXCLUSIVE,
+            true,
+            true,
+        ));
+        assert!(!allow_foreground_fallback(
+            DISCL_FOREGROUND | DISCL_EXCLUSIVE,
+            true,
+            true,
+        ));
+        assert!(allow_foreground_fallback(
+            DISCL_BACKGROUND | DISCL_NONEXCLUSIVE,
+            true,
+            true,
+        ));
+        assert!(allow_foreground_fallback(
+            DISCL_FOREGROUND | DISCL_EXCLUSIVE,
+            false,
+            true,
+        ));
+        assert!(allow_foreground_fallback(
+            DISCL_FOREGROUND | DISCL_NONEXCLUSIVE,
+            true,
+            false,
+        ));
+    }
 }
