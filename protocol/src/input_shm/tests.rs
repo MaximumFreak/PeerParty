@@ -843,3 +843,33 @@ fn fast_path_generation_wrap_skips_zero_and_cursor_bitmap_clears_on_none() {
     assert_eq!(bmp.read_into(&mut out), None);
     assert!(out.is_empty());
 }
+
+#[test]
+fn fast_path_generation_wrap_never_exposes_zero_to_concurrent_reader() {
+    let backing: Vec<std::sync::atomic::AtomicU64> = (0..INPUT_SHM_SIZE / 8)
+        .map(|_| std::sync::atomic::AtomicU64::new(0))
+        .collect();
+    let base = backing.as_ptr().cast::<u8>();
+    let fm = unsafe { FastMouseBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+    fm.generation.store(u32::MAX, Ordering::Release);
+
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let reader = s.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                assert_ne!(
+                    fm.generation(),
+                    0,
+                    "concurrent reader must never observe 0 during u32::MAX wraparound"
+                );
+            }
+        });
+        for _ in 0..20_000 {
+            fm.generation.store(u32::MAX, Ordering::Release);
+            fm.record_delta(1, 0);
+        }
+        done.store(true, Ordering::Release);
+        reader.join().unwrap();
+    });
+    assert_eq!(fm.generation(), 1);
+}
