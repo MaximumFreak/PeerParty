@@ -7,11 +7,7 @@ use crate::sys::detour::DetourSlot;
 use peerparty_vk_proto::vk_dispatch::{
     FAST_DEVICE_SLOTS, FAST_QUEUE_SLOTS, FastDispatchTable, FastHandleMap,
 };
-use peerparty_vk_proto::vk_ffi::{
-    PfnVkGetLatencyTimingsNV, PfnVkLatencySleepNV, PfnVkSetLatencyMarkerNV,
-    PfnVkSetLatencySleepModeNV, PfnVkSetSwapchainPresentTimingQueueSizeEXT,
-    PfnVkWaitForPresent2KHR, PfnVkWaitForPresentKHR, VkReleaseSwapchainImagesInfoEXT,
-};
+use peerparty_vk_proto::vk_ffi::VkReleaseSwapchainImagesInfoEXT;
 use peerparty_vk_proto::vk_swapchain::{PresentPNextSlice, extract_present_fence};
 
 use super::*;
@@ -34,6 +30,16 @@ pub(super) type AcquireNextImage2 =
     unsafe extern "system" fn(usize, *const AcquireNextImageInfo, *mut u32) -> i32;
 pub(super) type ReleaseSwapchainImages =
     unsafe extern "system" fn(usize, *const VkReleaseSwapchainImagesInfoEXT) -> i32;
+pub(super) type WaitForPresent = unsafe extern "system" fn(usize, u64, u64, u64) -> i32;
+pub(super) type WaitForPresent2 =
+    unsafe extern "system" fn(usize, u64, *const std::ffi::c_void) -> i32;
+pub(super) type SetSwapchainPresentTimingQueueSize =
+    unsafe extern "system" fn(usize, u64, u32) -> i32;
+pub(super) type SetLatencySleepMode =
+    unsafe extern "system" fn(usize, u64, *const std::ffi::c_void) -> i32;
+pub(super) type SetLatencyMarker = unsafe extern "system" fn(usize, u64, *const std::ffi::c_void);
+pub(super) type LatencySleep = unsafe extern "system" fn(usize, u64, *mut std::ffi::c_void) -> i32;
+pub(super) type GetLatencyTimings = unsafe extern "system" fn(usize, u64, *mut std::ffi::c_void);
 pub(super) type QueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
 pub(super) type QueueSubmit2 = unsafe extern "system" fn(usize, u32, usize, u64) -> i32;
 pub(super) type CreateSurface =
@@ -1288,8 +1294,8 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: PfnVkWaitForPresentKHR = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev as *mut std::ffi::c_void, swapchain, present_id, timeout) }
+        let real: WaitForPresent = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, present_id, timeout) }
     }
 }
 
@@ -1306,8 +1312,8 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: PfnVkWaitForPresent2KHR = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) }
+        let real: WaitForPresent2 = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, info) }
     }
 }
 
@@ -1324,9 +1330,8 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: PfnVkSetSwapchainPresentTimingQueueSizeEXT =
-            unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev as *mut std::ffi::c_void, swapchain, size) }
+        let real: SetSwapchainPresentTimingQueueSize = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, size) }
     }
 }
 
@@ -1343,8 +1348,8 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: PfnVkSetLatencySleepModeNV = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) }
+        let real: SetLatencySleepMode = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, info) }
     }
 }
 
@@ -1361,8 +1366,8 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return;
         }
-        let real: PfnVkSetLatencyMarkerNV = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) };
+        let real: SetLatencyMarker = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, info) };
     }
 }
 
@@ -1379,8 +1384,8 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: PfnVkLatencySleepNV = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) }
+        let real: LatencySleep = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, info) }
     }
 }
 
@@ -1397,8 +1402,8 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return;
         }
-        let real: PfnVkGetLatencyTimingsNV = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) };
+        let real: GetLatencyTimings = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev, swapchain, info) };
     }
 }
 
