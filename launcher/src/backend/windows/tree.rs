@@ -126,16 +126,39 @@ impl Tree {
         pid: u32,
         exe: PathBuf,
         fallback: Option<FallbackAttach>,
-    ) -> (HANDLE, Arc<Mutex<Option<Ended>>>) {
+    ) -> Option<(HANDLE, Arc<Mutex<Option<Ended>>>)> {
         let done = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if done.is_null() {
+            return None;
+        }
+        // Duplicate both handles for the watcher thread so it owns independent references
+        // and cannot race with the caller closing `first` or `done`.
+        let first_dup = duplicate(first);
+        let done_dup = duplicate(done);
+        if first_dup.is_null() || done_dup.is_null() {
+            unsafe {
+                if !first_dup.is_null() {
+                    CloseHandle(first_dup);
+                }
+                if !done_dup.is_null() {
+                    CloseHandle(done_dup);
+                }
+                CloseHandle(done);
+            }
+            return None;
+        }
         let result = Arc::new(Mutex::new(None));
-        let (out, first, ev) = (result.clone(), first as usize, done as usize);
+        let (out, first_raw, ev_raw) = (result.clone(), first_dup as usize, done_dup as usize);
         std::thread::spawn(move || {
-            let ended = self.wait(first as HANDLE, pid, exe, fallback);
+            let ended = self.wait(first_raw as HANDLE, pid, exe, fallback);
             *out.lock() = Some(ended);
-            unsafe { SetEvent(ev as HANDLE) };
+            unsafe {
+                SetEvent(ev_raw as HANDLE);
+                CloseHandle(ev_raw as HANDLE);
+                CloseHandle(first_raw as HANDLE);
+            }
         });
-        (done, result)
+        Some((done, result))
     }
 
     fn wait(

@@ -1033,18 +1033,26 @@ mod run {
     fn kill_descendants(_root_pid: u32, _sig: libc::c_int) {}
 
     /// A session that couldn't start every copy: the ones started go (their whole process
-    /// groups), and are waited for.
+    /// groups), and are waited for up to a bounded deadline.
     fn abandon(
         pids: &[(u32, Arc<AtomicBool>)],
         waiters: Vec<(u32, Waiter)>,
         e: LaunchError,
     ) -> LaunchError {
-        for (pid, _) in pids {
-            unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGKILL) };
-            kill_descendants(*pid, libc::SIGKILL);
+        for (pid, ended) in pids {
+            if !ended.load(Ordering::SeqCst) {
+                unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGKILL) };
+                kill_descendants(*pid, libc::SIGKILL);
+            }
         }
+        let until = Instant::now() + Duration::from_secs(3);
         for (_, w) in waiters {
-            let _ = w.join();
+            while !w.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if w.is_finished() {
+                let _ = w.join();
+            }
         }
         e
     }
@@ -1085,7 +1093,10 @@ mod run {
                     return;
                 }
             }
-            unsafe { libc::kill(group, libc::SIGKILL) };
+            if !ended.load(Ordering::SeqCst) {
+                unsafe { libc::kill(group, libc::SIGKILL) };
+                kill_descendants(pid, libc::SIGKILL);
+            }
         });
     }
 }
