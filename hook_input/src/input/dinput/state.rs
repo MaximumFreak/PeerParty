@@ -247,15 +247,11 @@ impl DirectInputState {
 
 pub(super) static STATE: DirectInputState = DirectInputState::new();
 
-/// Device `this`, asked once: its kind (`GetCapabilities`, slot 3) and, for a HID one,
-/// which it is (`DIPROP_GUIDANDPATH` through `GetProperty`, slot 5).
-pub(super) fn dev(this: usize) -> Dev {
-    if let Some(d) = super::super::lock_state(&STATE.devs, "dinput::devs")
-        .iter()
-        .find(|d| d.this == this)
-    {
-        return d.clone();
-    }
+/// Queries DirectInput device `this` for its kind (`GetCapabilities`, slot 3) and, for
+/// a HID device, its path (`DIPROP_GUIDANDPATH`, slot 5) without caching it in `STATE.devs`.
+/// Used by temporary enumeration probes (`hidden_from_copy`) that immediately release
+/// the COM object before `IDirectInputDevice::Release` may even be hooked.
+pub(super) fn probe_dev(this: usize) -> Dev {
     type GetCaps = unsafe extern "system" fn(usize, *mut [u32; 11]) -> i32;
     let caps: GetCaps = unsafe { std::mem::transmute(slot(this, 3)) };
     let mut c = [0u32; 11];
@@ -304,7 +300,7 @@ pub(super) fn dev(this: usize) -> Dev {
     {
         kind = Kind::Joystick;
     }
-    let d = Dev {
+    Dev {
         this,
         kind,
         dev_type,
@@ -314,7 +310,18 @@ pub(super) fn dev(this: usize) -> Dev {
         ranges: None,
         last: None,
         last_mouse: None,
-    };
+    }
+}
+
+/// Device `this`, queried once via `probe_dev` and cached in `STATE.devs` until `remove_dev`.
+pub(super) fn dev(this: usize) -> Dev {
+    if let Some(d) = super::super::lock_state(&STATE.devs, "dinput::devs")
+        .iter()
+        .find(|d| d.this == this)
+    {
+        return d.clone();
+    }
+    let d = probe_dev(this);
     let mut devs = super::super::lock_state(&STATE.devs, "dinput::devs");
     if let Some(known) = devs.iter().find(|k| k.this == this) {
         return known.clone();

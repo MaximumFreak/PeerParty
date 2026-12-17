@@ -148,24 +148,23 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
             release(old_dev);
         }
         // Announce this copy's own controller if it is connected and not yet announced.
-        if let Some((own_dev, ts, status)) = own_seen {
-            let already = r.announced.lock().iter().any(|(id, _, _)| *id == own_id);
-            if !already && !r.stopped.load(Ordering::Acquire) {
-                r.record_announced(own_id, own_dev, status);
-                log!(
-                    "input: GameInput controller {own_id:#x} announced to device callback (token {token:#x})"
-                );
-                unsafe {
-                    f(
-                        token,
-                        r.context,
-                        own_dev,
-                        ts,
-                        status,
-                        status & !DEVICE_CONNECTED,
-                    )
-                };
-            }
+        if let Some((own_dev, ts, status)) = own_seen
+            && !r.stopped.load(Ordering::Acquire)
+            && r.record_announced(own_id, own_dev, status)
+        {
+            log!(
+                "input: GameInput controller {own_id:#x} announced to device callback (token {token:#x})"
+            );
+            unsafe {
+                f(
+                    token,
+                    r.context,
+                    own_dev,
+                    ts,
+                    status,
+                    status & !DEVICE_CONNECTED,
+                )
+            };
         }
     }
     if let Some((own_dev, _, _)) = own_seen {
@@ -179,9 +178,7 @@ pub(super) fn wake_probe() {
             .name("peerparty-gi-probe".into())
             .spawn(probe_loop);
     }
-    let mut g = STATE.probe.seq.lock();
-    *g = g.wrapping_add(1);
-    STATE.probe.cv.notify_all();
+    STATE.probe.notify();
 }
 
 /// Probes held controller devices while any assigned port is unknown so games that only
@@ -189,6 +186,7 @@ pub(super) fn wake_probe() {
 /// as soon as a player presses a button or moves a stick/trigger.
 fn probe_loop() {
     loop {
+        let seq = STATE.probe.seq();
         let snap = match super::super::topology() {
             Policy::Virtual(s) => Some(s),
             _ => None,
@@ -197,8 +195,7 @@ fn probe_loop() {
             && !STATE.device_relays.lock().is_empty()
             && !STATE.seen_devices.lock().is_empty();
         if !should_poll {
-            let g = STATE.probe.seq.lock();
-            drop(g.wait(&STATE.probe.cv));
+            STATE.probe.wait_if_unchanged(seq);
             continue;
         }
         if let Some(snap) = snap {

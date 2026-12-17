@@ -12,7 +12,7 @@ use super::format::{is_keyboard_format, is_mouse_format, parse_format, standard_
 use super::pack::{
     apply_keyboard_state, buttons_down, keep_events, middle, pack, pack_keyboard, pack_mouse_state,
 };
-use super::state::{COUNTERS, Dev, Kind, Obj, STATE, What, allow_standby_guid};
+use super::state::{COUNTERS, Dev, Kind, Obj, STATE, What, allow_standby_guid, probe_dev};
 use crate::input::{device, guid};
 
 #[test]
@@ -651,4 +651,41 @@ fn mouse_and_keyboard_data_formats_are_recognized() {
         objs: kb_objs.as_ptr(),
     };
     assert!(is_keyboard_format(&parse_format(&kb_df).unwrap()));
+}
+
+#[test]
+fn probe_dev_does_not_cache_temporary_device_in_state_devs() {
+    let _turn = crate::overlay::test_turn();
+    STATE.reset();
+
+    #[repr(C)]
+    struct FakeDev {
+        _vtable: *const [usize; 6],
+    }
+    unsafe extern "system" fn get_caps(_: usize, caps: *mut [u32; 11]) -> i32 {
+        unsafe {
+            (*caps)[2] = 0x14; // DI8DEVTYPE_JOYSTICK
+        }
+        0
+    }
+    unsafe extern "system" fn get_prop(_: usize, _: usize, _: *mut u8) -> i32 {
+        -1
+    }
+    let vtable: [usize; 6] = [
+        0,
+        0,
+        0,
+        get_caps as *const () as usize,
+        0,
+        get_prop as *const () as usize,
+    ];
+    let fake = FakeDev { _vtable: &vtable };
+    let ptr = std::ptr::from_ref(&fake) as usize;
+    let info = probe_dev(ptr);
+    assert_eq!(info.this, ptr);
+    assert_eq!(info.kind, Kind::Joystick);
+    assert!(
+        !STATE.devs.lock().iter().any(|d| d.this == ptr),
+        "temporary enumeration probes must not leave zombie entries in STATE.devs"
+    );
 }

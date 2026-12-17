@@ -169,24 +169,27 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
             hash = hash.rotate_left(7) ^ mix.wrapping_mul(0xbf58_476d_1ce4_e5b9);
         }
     }
-    let multi_changed = SEAT.multi_hash.load(Ordering::Relaxed) != hash
-        && SEAT.multi_hash.swap(hash, Ordering::Relaxed) != hash;
-    if multi_changed {
-        let mut resting =
-            [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
-        for (i, slot) in resting.iter_mut().enumerate().take(count) {
-            if let Some(p) = snap.pad_at(i) {
-                *slot = VirtualPad {
-                    connected: p.connected,
-                    xinput_slot: p.xinput_slot,
-                    hid_key: p.hid_key,
-                    wgi_id: p.wgi_id,
-                    ..Default::default()
-                };
+    if SEAT.multi_hash.load(Ordering::Acquire) != hash {
+        let mut pads = super::lock_state(&SEAT.pads, "seat::pads");
+        if SEAT.multi_hash.load(Ordering::Relaxed) != hash {
+            let mut resting =
+                [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
+            for (i, slot) in resting.iter_mut().enumerate().take(count) {
+                if let Some(p) = snap.pad_at(i) {
+                    *slot = VirtualPad {
+                        connected: p.connected,
+                        xinput_slot: p.xinput_slot,
+                        hid_key: p.hid_key,
+                        wgi_id: p.wgi_id,
+                        ..Default::default()
+                    };
+                }
             }
+            *pads = Some((resting, count as u8));
+            SEAT.multi_hash.store(hash, Ordering::Release);
+            drop(pads);
+            reset_xinput_shm_fallback();
         }
-        *super::lock_state(&SEAT.pads, "seat::pads") = Some((resting, count as u8));
-        reset_xinput_shm_fallback();
     }
     note_seat(&snap.pad, flags, snap.any_pad_connected());
 }
@@ -523,4 +526,63 @@ pub(super) fn since_start_ms() -> u64 {
         .elapsed()
         .as_millis() as u64
         + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_seat_snap_updates_pads_and_hash_atomically() {
+        let _turn = crate::overlay::test_turn();
+        let pad1 = VirtualPad {
+            connected: true,
+            hid_key: 0x1111,
+            ..Default::default()
+        };
+        let mut snap1 = InputSnapshot {
+            pad: pad1,
+            pad_count: 1,
+            ..Default::default()
+        };
+        snap1.pads[0] = pad1;
+        note_seat_snap(&snap1, 0);
+        let h1 = SEAT.multi_hash.load(Ordering::Acquire);
+        {
+            let guard = super::super::lock_state(&SEAT.pads, "seat::pads");
+            let (pads, count) = guard.expect("pads populated");
+            assert_eq!(count, 1);
+            assert_eq!(pads[0].hid_key, 0x1111);
+        }
+
+        let pad2a = VirtualPad {
+            connected: true,
+            hid_key: 0x2222,
+            ..Default::default()
+        };
+        let pad2b = VirtualPad {
+            connected: true,
+            hid_key: 0x3333,
+            wgi_id: 0x4444,
+            ..Default::default()
+        };
+        let mut snap2 = InputSnapshot {
+            pad: pad2a,
+            pad_count: 2,
+            ..Default::default()
+        };
+        snap2.pads[0] = pad2a;
+        snap2.pads[1] = pad2b;
+        note_seat_snap(&snap2, 0);
+        let h2 = SEAT.multi_hash.load(Ordering::Acquire);
+        assert_ne!(h1, h2);
+        {
+            let guard = super::super::lock_state(&SEAT.pads, "seat::pads");
+            let (pads, count) = guard.expect("pads updated");
+            assert_eq!(count, 2);
+            assert_eq!(pads[0].hid_key, 0x2222);
+            assert_eq!(pads[1].hid_key, 0x3333);
+            assert_eq!(pads[1].wgi_id, 0x4444);
+        }
+    }
 }

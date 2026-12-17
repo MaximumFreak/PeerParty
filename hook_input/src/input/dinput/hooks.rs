@@ -14,7 +14,7 @@ use super::device_hooks::{
     create_effect, dev_data, dev_release, dev_state, send_command, set_cooperative_level,
     set_data_format, set_property,
 };
-use super::state::{DETOURS, Dev, Kind, STATE, allow_standby_guid, dev};
+use super::state::{DETOURS, Dev, Kind, STATE, allow_standby_guid, dev, probe_dev};
 use crate::input::{Policy, arm, arm_detour, device, module, proc_addr, release, slot, topology};
 use crate::log;
 
@@ -289,7 +289,7 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     if unsafe { real.call(ctx.di, guid, &mut d, 0) } < 0 || d == 0 {
         return false;
     }
-    let info = dev(d);
+    let info = probe_dev(d);
     release(d);
     let carrier_needed = device::needs_carrier_anchor(&snap);
     if carrier_needed

@@ -51,7 +51,7 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
     if hr >= 0 && unsafe { *out } != 0 {
         let r = unsafe { *out };
         let mut held = crate::input::lock_state(&STATE.held, "input.gameinput.held");
-        if !held.iter().any(|(k, d, _)| *k == kind && *d == device) {
+        if should_hold(kind) && !held.iter().any(|(k, d, _)| *k == kind && *d == device) {
             unsafe { add_ref(r) };
             held.push((kind, device, r));
         }
