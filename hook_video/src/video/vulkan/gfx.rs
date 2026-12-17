@@ -917,7 +917,7 @@ pub(super) fn ensure_images(fx: &Funcs, dev: usize, swap_id: u64, swap: &mut Swa
 /// the present must wait on instead of the game's, or None to present untouched.
 pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     let f = frame()?;
-    if info.swap_count == 0 {
+    if info.swap_count == 0 || info.swaps.is_null() || info.indices.is_null() {
         return None;
     }
     let mut w = crate::sys::lock(&STATE.world);
@@ -1087,8 +1087,10 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
                 extra: 0,
             };
             let mut fresh = 0u64;
-            unsafe { (fx.destroy_fence)(dev, fence, 0) };
-            let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family) {
+            let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family)
+                && ring.get(at).is_some_and(|e| e.1 == fence)
+            {
+                unsafe { (fx.destroy_fence)(dev, fence, 0) };
                 ring[at].1 = 0;
                 if made(
                     unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) },

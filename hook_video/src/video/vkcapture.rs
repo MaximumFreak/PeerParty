@@ -1031,7 +1031,8 @@ pub(super) fn more(get: impl Fn(&CStr) -> Pfn) -> Option<More> {
 /// semaphore) or the game's semaphores. Returns the semaphore the present must wait on
 /// instead, or None when this frame isn't copied.
 pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64> {
-    if info.swap_count == 0 || !capture::enabled() {
+    if info.swap_count == 0 || info.swaps.is_null() || info.indices.is_null() || !capture::enabled()
+    {
         return None;
     }
     if capture::pixels() {
@@ -1188,7 +1189,10 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
         busy: c.entries[e].busy.clone(),
     };
     if c.tx.as_ref().is_none_or(|tx| tx.send(job).is_err()) {
+        // The command buffer was already submitted to the GPU: mark it `gpu_pending` so
+        // `reclaim_gpu` / `idle` wait for its fence before resetting or destroying it.
         c.entries[e].busy.store(false, Ordering::Release);
+        c.entries[e].gpu_pending = true;
         in_flight[slot].store(0, Ordering::Release);
     }
     Some(sem)
@@ -1231,6 +1235,9 @@ fn copies_on(d: &mut super::Dev, family: u32) -> bool {
 /// or the game's semaphores; the thread hands it over once finished. The semaphore the
 /// present must wait on instead, or None when this frame isn't copied.
 fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64> {
+    if info.swap_count == 0 || info.swaps.is_null() || info.indices.is_null() {
+        return None;
+    }
     if capture::dmabuf_active() {
         let mut w = crate::sys::lock(&STATE.world);
         let dev = w.queues.get(&queue).map(|&(dev, _)| dev);
@@ -1425,7 +1432,10 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         busy: c.entries[e].busy.clone(),
     };
     if c.tx.as_ref().is_none_or(|tx| tx.send(job).is_err()) {
+        // The command buffer was already submitted to the GPU: mark it `gpu_pending` so
+        // `reclaim_gpu` / `idle` wait for its fence before resetting or destroying it.
         c.entries[e].busy.store(false, Ordering::Release);
+        c.entries[e].gpu_pending = true;
     }
     Some(sem)
 }
@@ -1861,5 +1871,32 @@ mod tests {
             assert_eq!(std::mem::size_of::<ImportSemaphoreWin32>(), 32);
             assert_eq!(std::mem::size_of::<TimelineSubmitInfo>(), 24);
         }
+    }
+
+    #[test]
+    fn capture_ignores_null_swapchain_or_index_pointers() {
+        let swap = 0x1234u64;
+        let index = 0u32;
+        let both_null = PresentInfo {
+            s_type: 1000001001,
+            next: 0,
+            wait_count: 0,
+            waits: std::ptr::null(),
+            swap_count: 1,
+            swaps: std::ptr::null(),
+            indices: std::ptr::null(),
+            results: std::ptr::null_mut(),
+        };
+        let null_indices = PresentInfo {
+            swaps: &swap,
+            ..both_null
+        };
+        let null_swaps = PresentInfo {
+            indices: &index,
+            ..both_null
+        };
+        assert_eq!(capture(0xdead_0004, &both_null, None), None);
+        assert_eq!(capture(0xdead_0004, &null_indices, None), None);
+        assert_eq!(capture(0xdead_0004, &null_swaps, None), None);
     }
 }

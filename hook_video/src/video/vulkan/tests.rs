@@ -731,3 +731,88 @@ fn default_queue_family_parses_first_unflagged_queue() {
         Some(3),
     );
 }
+
+#[test]
+fn vulkan_hooks_return_error_when_dispatch_pfn_is_missing() {
+    let dev = 0xdead_0001usize;
+    let queue = 0xdead_0002usize;
+    let mut out_swap = 0u64;
+    let mut count = 0u32;
+    let mut index = 0u32;
+
+    assert_eq!(
+        unsafe { create_device(0, std::ptr::null(), 0, std::ptr::null_mut()) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { create_surface(0, std::ptr::null(), 0, std::ptr::null_mut()) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { create_swapchain(dev, std::ptr::null(), 0, &mut out_swap) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { get_swapchain_images(dev, 1, &mut count, std::ptr::null_mut()) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { acquire_next_image(dev, 1, 0, 0, 0, &mut index) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { acquire_next_image2(dev, std::ptr::null(), &mut index) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { queue_submit(queue, 0, std::ptr::null(), 0) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { queue_submit2(queue, 0, 0, 0) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { queue_submit2_khr(queue, 0, 0, 0) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    assert_eq!(
+        unsafe { queue_present(queue, std::ptr::null()) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+    unsafe {
+        get_mem_props2(0, std::ptr::null_mut());
+        get_mem_props2_khr(0, std::ptr::null_mut());
+        get_queue(dev, 0, 0, std::ptr::null_mut());
+        get_queue2(dev, std::ptr::null(), std::ptr::null_mut());
+        destroy_swapchain(dev, 1, 0);
+        destroy_device(dev, 0);
+    }
+}
+
+#[test]
+fn draw_ignores_null_swapchain_or_index_pointers() {
+    let swap = 0x1234u64;
+    let index = 0u32;
+    let both_null = PresentInfo {
+        s_type: 1000001001,
+        next: 0,
+        wait_count: 0,
+        waits: std::ptr::null(),
+        swap_count: 1,
+        swaps: std::ptr::null(),
+        indices: std::ptr::null(),
+        results: std::ptr::null_mut(),
+    };
+    let null_indices = PresentInfo {
+        swaps: &swap,
+        ..both_null
+    };
+    let null_swaps = PresentInfo {
+        indices: &index,
+        ..both_null
+    };
+    assert_eq!(draw(0xdead_0003, &both_null), None);
+    assert_eq!(draw(0xdead_0003, &null_indices), None);
+    assert_eq!(draw(0xdead_0003, &null_swaps), None);
+}

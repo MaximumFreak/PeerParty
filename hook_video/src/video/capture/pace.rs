@@ -90,6 +90,42 @@ pub fn pace() {
     );
 }
 
+/// Thread-local high-resolution waitable timer handle closed automatically on thread exit.
+struct ThreadTimer(std::cell::Cell<Option<usize>>);
+
+impl ThreadTimer {
+    const fn new() -> Self {
+        Self(std::cell::Cell::new(None))
+    }
+
+    fn get_or_init(&self, init: impl FnOnce() -> HANDLE) -> HANDLE {
+        match self.0.get() {
+            Some(h) => h as HANDLE,
+            None => {
+                let h = init();
+                self.0.set(Some(h as usize));
+                h
+            }
+        }
+    }
+}
+
+impl Drop for ThreadTimer {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.get()
+            && h != 0
+        {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(h as HANDLE) };
+        }
+    }
+}
+
+/// Converts a positive microsecond duration to a Windows negative relative 100 ns due time
+/// without overflowing `i64`.
+fn relative_due_100ns(us: u64) -> i64 {
+    -(us.max(1).saturating_mul(10).min(i64::MAX as u64) as i64)
+}
+
 /// Waits `us` microseconds, or until `pace` (when there is one) is signalled, on a
 /// high-resolution waitable timer: a plain timeout or sleep ends on the system timer's
 /// tick (15.6 ms unless the game asked for finer), which an FPS cap can't keep to.
@@ -100,12 +136,11 @@ fn wait_until(pace: HANDLE, us: u64) -> bool {
         TIMER_ALL_ACCESS, WaitForMultipleObjects,
     };
     thread_local! {
-        static TIMER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        static TIMER: ThreadTimer = const { ThreadTimer::new() };
     }
-    // One a presenting thread, kept for its life.
-    let timer = TIMER.with(|t| match t.get() {
-        Some(h) => h,
-        None => {
+    // One per presenting thread, closed automatically when the thread exits.
+    let timer = TIMER.with(|t| {
+        t.get_or_init(|| {
             let h = unsafe {
                 CreateWaitableTimerExW(
                     std::ptr::null(),
@@ -119,22 +154,62 @@ fn wait_until(pace: HANDLE, us: u64) -> bool {
                     "video: no high-resolution timer here: frame caps wait on the system timer's tick"
                 );
             }
-            t.set(Some(h as usize));
-            h as usize
-        }
-    }) as HANDLE;
+            h
+        })
+    });
     if timer.is_null() {
         return false;
     }
-    // Relative, in 100 ns units.
-    let due = -((us.max(1) * 10) as i64);
+    let due = relative_due_100ns(us);
     if unsafe { SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0) } == 0 {
         return false;
     }
     let handles = [timer, pace];
     let n = if pace.is_null() { 1 } else { 2 };
     // The timeout only guards against a timer that never fires.
-    let limit = (us / 1000 + 50) as u32;
+    let limit = (us / 1000).saturating_add(50).min(u32::MAX as u64) as u32;
     unsafe { WaitForMultipleObjects(n, handles.as_ptr(), 0, limit) };
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_due_100ns_clamps_zero_and_overflow() {
+        assert_eq!(relative_due_100ns(0), -10);
+        assert_eq!(relative_due_100ns(1), -10);
+        assert_eq!(relative_due_100ns(16_667), -166_670);
+        assert_eq!(relative_due_100ns(u64::MAX), -i64::MAX);
+    }
+
+    #[test]
+    fn thread_timer_closes_handle_on_drop() {
+        use windows_sys::Win32::Foundation::GetHandleInformation;
+        use windows_sys::Win32::System::Threading::CreateEventW;
+
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        assert!(!handle.is_null());
+        {
+            let timer = ThreadTimer::new();
+            assert_eq!(timer.get_or_init(|| handle), handle);
+            // Subsequent call reuses the cached handle without invoking the initializer.
+            let mut called = false;
+            assert_eq!(
+                timer.get_or_init(|| {
+                    called = true;
+                    std::ptr::null_mut()
+                }),
+                handle
+            );
+            assert!(!called);
+        }
+        let mut flags = 0u32;
+        assert_eq!(
+            unsafe { GetHandleInformation(handle, &mut flags) },
+            0,
+            "ThreadTimer::drop must close its kernel handle"
+        );
+    }
 }

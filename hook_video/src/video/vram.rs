@@ -169,13 +169,10 @@ crate::sys::ffi::ffi_fn! {
         segment_group: u32,
         info: *mut VideoMemoryInfo,
     ) -> i32 {
-        let hr = unsafe {
-            HOOKS
-                .query_video_mem
-                .get()
-                .unwrap()
-                .call(adapter, node, segment_group, info)
+        let Some(detour) = HOOKS.query_video_mem.get() else {
+            return windows_sys::Win32::Foundation::E_FAIL;
         };
+        let hr = unsafe { detour.call(adapter, node, segment_group, info) };
         if hr < 0 || segment_group != SEGMENT_LOCAL || info.is_null() {
             return hr;
         }
@@ -243,5 +240,14 @@ mod tests {
         state.cache_vram(17, 17 * GIB);
         assert_eq!(state.cached_vram(1), None);
         assert_eq!(state.cached_vram(17), Some(17 * GIB));
+    }
+
+    #[test]
+    fn query_video_memory_info_hook_returns_e_fail_when_unarmed() {
+        if HOOKS.query_video_mem.get().is_none() {
+            let hr =
+                unsafe { query_video_memory_info_hook(0, 0, SEGMENT_LOCAL, std::ptr::null_mut()) };
+            assert_eq!(hr, windows_sys::Win32::Foundation::E_FAIL);
+        }
     }
 }
