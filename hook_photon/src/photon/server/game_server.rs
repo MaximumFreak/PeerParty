@@ -792,7 +792,15 @@ impl Server {
             let in_group: Vec<i32> = g
                 .actors
                 .iter()
-                .filter(|a| a.in_group(group) && (a.nr != me || matches!(rcv, Receivers::All)))
+                .filter(|a| {
+                    a.in_group(group)
+                        && match &rcv {
+                            Receivers::All => true,
+                            Receivers::Others => a.nr != me,
+                            Receivers::Master => a.nr == g.master,
+                            Receivers::Actors(l) => l.contains(&a.nr),
+                        }
+                })
                 .map(|a| a.nr)
                 .collect();
             return self.deliver(&gk, me, Receivers::Actors(in_group), &e, channel, reliable);

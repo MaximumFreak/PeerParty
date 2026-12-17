@@ -829,6 +829,13 @@ impl Server {
         if self.core.started_ms.is_none() {
             self.core.started_ms = Some(now);
             self.core.tick = 1;
+            for o in self.objects.values_mut() {
+                for t in &mut o.changed {
+                    if *t > 1 {
+                        *t = 1;
+                    }
+                }
+            }
         }
         let player = self.conns[&actor].player;
         let raw = player as i32 + 1;
@@ -1046,7 +1053,7 @@ impl Server {
         for e in lost {
             for (id, reset) in e.objects {
                 if let Some(s) = c.objects.get_mut(&id) {
-                    s.tick = reset;
+                    s.tick = s.tick.min(reset);
                 }
             }
             for id in e.destroys {
@@ -2355,5 +2362,74 @@ mod tests {
         bw.bits(0b1011, 4);
         truncate(&mut bw, 128);
         assert_eq!(bw.bit_len(), 4);
+    }
+
+    #[test]
+    fn multiple_lost_packets_preserve_earliest_object_reset_tick() {
+        let mut s = Server::new(30, 4);
+        let (mut a, mut b) = (Client::new(1), Client::new(2));
+        a.connect(&mut s, 0);
+        b.connect(&mut s, 0);
+        let init = s.tick(40);
+        b.recv(&init);
+        b.ack(&mut s, 41);
+
+        // Tick 1: create object with two distinct words set. Lost on the way to b.
+        let id = a.counter << 19 | 7;
+        let mut o1 = object(id, a.player, 30, 111, 0);
+        o1[word::HEADER + 1] = 222;
+        a.send(&mut s, 50, &[(id, o1.clone(), true)], &[], vec![]);
+        let _lost1 = s.tick(80);
+
+        // Tick 2: update only the second word. Also lost on the way to b.
+        let mut o2 = o1;
+        o2[word::HEADER + 1] = 333;
+        a.send(&mut s, 90, &[(id, o2, false)], &[], vec![]);
+        let _lost2 = s.tick(120);
+
+        // Tick 3: b receives and acks only the third packet, marking both earlier ones lost.
+        let third = s.tick(160);
+        let Some((_, p)) = third.iter().find(|(to, _)| *to == b.actor) else {
+            panic!()
+        };
+        let h = Notify::read(p).unwrap();
+        b.recv = h.seq;
+        b.mask = 1;
+        b.ack(&mut s, 161);
+
+        // Tick 4: b must receive both the initial word (111) and the updated word (333).
+        let resent = s.tick(200);
+        b.recv(&resent);
+        let got = b.objects.get(&id).expect("object resent after double loss");
+        assert_eq!(got[word::HEADER], 111);
+        assert_eq!(got[word::HEADER + 1], 333);
+    }
+
+    #[test]
+    fn restarted_session_clamps_surviving_object_change_ticks() {
+        let mut s = Server::new(60, 4);
+        let mut a = Client::new(1);
+        a.connect(&mut s, 0);
+        // Advance well past tick 1 so surviving objects record high change ticks.
+        let _ = s.tick(2000);
+        let id = a.counter << 19 | 5;
+        a.send(
+            &mut s,
+            2005,
+            &[(id, object(id, a.player, 30, 42, 0), true)],
+            &[],
+            vec![],
+        );
+        let _ = s.tick(2020);
+        assert!(s.objects[&id].changed[word::HEADER] > 1);
+
+        // All players leave; session clock resets when a new player joins later.
+        s.left(a.actor);
+        let mut b = Client::new(2);
+        b.connect(&mut s, 5000);
+        assert!(
+            s.objects[&id].changed.iter().all(|&t| t <= 1),
+            "surviving object change ticks should be clamped to 1 on session restart"
+        );
     }
 }

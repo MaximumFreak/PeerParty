@@ -536,4 +536,133 @@ mod tests {
         // An actor that joined with no player known goes by its user id, as before.
         assert_eq!(g.validate_rejoin("nobody-knew", Some(mallory)), Ok(2));
     }
+
+    fn test_server() -> Server {
+        Server::new(Config {
+            ports: PORTS,
+            tcp_ports: TCP_PORTS,
+            ws_ports: WS_PORTS,
+            advertise: Box::new(|_| "127.0.0.1".into()),
+            player: Box::new(|_| None),
+            log: Box::new(|_| {}),
+        })
+    }
+
+    fn dummy_conn(sock: usize, port: u16, app: &str, user_id: &str) -> Conn {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut enet = Peer::connect(1, 2, 0);
+        let _ = enet.flush(0);
+        enet.state = State::Connected;
+        Conn {
+            sock,
+            addr,
+            enet,
+            proto: Some(Proto::V18),
+            init_app: String::new(),
+            aes: None,
+            token: Some(format!("tok-{port}")),
+            user_id: user_id.into(),
+            app: Some((app.into(), "1.0".into())),
+            lobby: None,
+            pending_list: BTreeMap::new(),
+            game: None,
+            actor: 0,
+            left: false,
+            kill_at: None,
+        }
+    }
+
+    #[test]
+    fn find_friends_is_scoped_to_caller_app_id() {
+        let mut srv = test_server();
+        let master_sock = socket_index(Role::Master, false);
+        let game_sock = socket_index(Role::Game, false);
+
+        srv.conns
+            .insert(1, dummy_conn(master_sock, 40001, "app-a", "alice"));
+        let mut bob_same = dummy_conn(game_sock, 40002, "app-a", "bob");
+        bob_same.actor = 1;
+        bob_same.game = Some((("app-a".into(), "1.0".into()), "room-a".into()));
+        srv.conns.insert(2, bob_same);
+
+        let mut carol_other = dummy_conn(game_sock, 40003, "app-b", "carol");
+        carol_other.actor = 1;
+        carol_other.game = Some((("app-b".into(), "1.0".into()), "room-b".into()));
+        srv.conns.insert(3, carol_other);
+
+        let req = Request {
+            code: op::FIND_FRIENDS,
+            params: vec![(1, Value::Strs(vec!["bob".into(), "carol".into()]))],
+        };
+        srv.on_find_friends(1, &req);
+
+        let sent = srv.conns.get_mut(&1).unwrap().enet.flush(0);
+        assert!(!sent.is_empty(), "FindFriends response should be queued");
+        let (_, cmds) = enet::parse(&sent[0]).unwrap();
+        let payload = cmds
+            .into_iter()
+            .find_map(|c| (c.ch == 0 && !c.payload.is_empty()).then_some(c.payload))
+            .unwrap();
+        let (Msg::Response(r), _) = Proto::V18.decode(&payload, None).unwrap() else {
+            panic!("expected Response");
+        };
+        assert_eq!(param(&r.params, 1), Some(&Value::Bools(vec![true, false])));
+        assert_eq!(
+            param(&r.params, 2),
+            Some(&Value::Strs(vec!["room-a".into(), String::new()]))
+        );
+    }
+
+    #[test]
+    fn raise_event_with_interest_group_respects_receiver_and_targets() {
+        let mut srv = test_server();
+        let game_sock = socket_index(Role::Game, false);
+        let app = ("app".into(), "1.0".into());
+        let gk = (app.clone(), "room".into());
+        let mut g = Game::new((app, String::new(), 0), 0);
+        g.created = true;
+        g.master = 2;
+
+        for nr in 1..=3 {
+            let mut c = dummy_conn(game_sock, 41000 + nr as u16, "app", &format!("u{nr}"));
+            c.game = Some(gk.clone());
+            c.actor = nr;
+            srv.conns.insert(nr as u64, c);
+            let mut a = actor(nr, &format!("u{nr}"), None, false);
+            a.conn = nr as u64;
+            // All three actors subscribe to interest group 5.
+            a.groups[0] |= 1u64 << 5;
+            g.actors.push(a);
+        }
+        srv.games.insert(gk, g);
+
+        // RaiseEvent from actor 1 to MasterClient (2) in group 5: only actor 2 receives it.
+        let req_master = Request {
+            code: op::RAISE_EVENT,
+            params: vec![
+                (key::CODE, Value::Byte(10)),
+                (key::GROUP, Value::Byte(5)),
+                (key::RECEIVER_GROUP, Value::Byte(2)),
+            ],
+        };
+        srv.on_raise_event(1, req_master, 0, true, 0);
+        assert!(!srv.conns[&1].enet.has_outgoing());
+        assert!(srv.conns[&2].enet.has_outgoing());
+        assert!(!srv.conns[&3].enet.has_outgoing());
+
+        // Drain actor 2's queue, then send to explicit target [3] in group 5: only actor 3 gets it.
+        let _ = srv.conns.get_mut(&2).unwrap().enet.flush(0);
+        let req_target = Request {
+            code: op::RAISE_EVENT,
+            params: vec![
+                (key::CODE, Value::Byte(11)),
+                (key::GROUP, Value::Byte(5)),
+                (key::ACTOR_LIST, Value::Ints(vec![3])),
+            ],
+        };
+        srv.on_raise_event(1, req_target, 0, true, 0);
+        assert!(!srv.conns[&1].enet.has_outgoing());
+        assert!(!srv.conns[&2].enet.has_outgoing());
+        assert!(srv.conns[&3].enet.has_outgoing());
+    }
 }

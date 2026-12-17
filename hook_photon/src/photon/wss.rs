@@ -152,11 +152,13 @@ pub fn connect_upstream(
         }
     };
     let _ = up.set_nodelay(true);
+    let _ = up.set_write_timeout(Some(Duration::from_secs(5)));
     let mut first = request_bytes(method, path, headers, body);
     first.extend_from_slice(pending);
     if (&up).write_all(&first).is_err() {
         return None;
     }
+    let _ = up.set_write_timeout(None);
     Some(up)
 }
 
