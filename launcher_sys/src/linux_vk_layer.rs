@@ -123,9 +123,10 @@ fn copy_so_atomic(src_so: &Path, dst_so: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Ensures a per-arch 64-bit `LD_PRELOAD` alias (`lib64/` for Arch/Fedora/SteamOS hosts
-/// and `lib/x86_64-linux-gnu/` for Debian-based Sniper containers) points to the staged
-/// `.so`, using an atomic relative symlink on Unix with an atomic copy fallback.
+/// Ensures a per-arch 64-bit `LD_PRELOAD` alias (`lib/` for Arch/SteamOS hosts,
+/// `lib64/` for Fedora/openSUSE hosts, and `lib/x86_64-linux-gnu/` for Debian-based
+/// Sniper containers) points to the staged `.so`, using an atomic relative symlink on
+/// Unix with an atomic copy fallback.
 fn ensure_arch_preload_link(
     target_rel: &str,
     link_path: &Path,
@@ -152,15 +153,16 @@ fn ensure_arch_preload_link(
 
 /// Returns the `$LIB`-tokenized `LD_PRELOAD` path (`<layer_dir>/$LIB/libpeerparty_vk_layer.so`)
 /// so both `pressure-vessel`'s `pv-adverb` (Sniper: `lib/x86_64-linux-gnu`) and host `ld.so`
-/// (Arch/Fedora/SteamOS: `lib64`) load the 64-bit capture library while 32-bit helpers skip it.
+/// (Arch/SteamOS: `lib`, Fedora/openSUSE: `lib64`) load the 64-bit capture library while
+/// 32-bit Sniper/Arch helpers (`lib/i386-linux-gnu`, `lib32`) skip it.
 pub fn ld_preload_path(layer_dir: &Path) -> PathBuf {
     layer_dir.join("$LIB").join(LAYER_SO_NAME)
 }
 
 /// Stages `src_so` and its generated manifest JSON into `<data_dir>/vk_layer/` using
 /// atomic temp-file + rename writes so concurrent slot launches never observe partial
-/// files, populates 64-bit `$LIB` aliases (`lib64/` and `lib/x86_64-linux-gnu/`), and
-/// best-effort mirrors the manifest into `implicit_dir` (normally
+/// files, populates 64-bit `$LIB` aliases (`lib/`, `lib64/`, and `lib/x86_64-linux-gnu/`),
+/// and best-effort mirrors the manifest into `implicit_dir` (normally
 /// `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`). Skips copying the
 /// `.so` when the staged copy already matches length and mtime.
 pub fn stage_layer_from(
@@ -173,6 +175,11 @@ pub fn stage_layer_from(
 
     let staged_so = layer_dir.join(LAYER_SO_NAME);
     copy_so_atomic(src_so, &staged_so)?;
+    ensure_arch_preload_link(
+        &format!("../{LAYER_SO_NAME}"),
+        &layer_dir.join("lib").join(LAYER_SO_NAME),
+        &staged_so,
+    )?;
     ensure_arch_preload_link(
         &format!("../{LAYER_SO_NAME}"),
         &layer_dir.join("lib64").join(LAYER_SO_NAME),
@@ -416,11 +423,13 @@ mod tests {
             ]
         );
         // 64-bit $LIB aliases resolve to the staged .so while 32-bit paths remain absent.
+        let lib_so = staged_dir.join("lib").join(LAYER_SO_NAME);
         let lib64_so = staged_dir.join("lib64").join(LAYER_SO_NAME);
         let multiarch_so = staged_dir
             .join("lib")
             .join("x86_64-linux-gnu")
             .join(LAYER_SO_NAME);
+        assert_eq!(fs::read(&lib_so).unwrap(), b"\x7fELF-v1");
         assert_eq!(fs::read(&lib64_so).unwrap(), b"\x7fELF-v1");
         assert_eq!(fs::read(&multiarch_so).unwrap(), b"\x7fELF-v1");
         assert!(!staged_dir.join("lib32").exists());
@@ -440,6 +449,7 @@ mod tests {
         fs::write(&src_so, b"\x7fELF-v2-longer").unwrap();
         stage_layer_from(&src_so, &data_dir, None).expect("updated stage");
         assert_eq!(fs::read(&staged_so).unwrap(), b"\x7fELF-v2-longer");
+        assert_eq!(fs::read(&lib_so).unwrap(), b"\x7fELF-v2-longer");
         assert_eq!(fs::read(&lib64_so).unwrap(), b"\x7fELF-v2-longer");
         assert_eq!(fs::read(&multiarch_so).unwrap(), b"\x7fELF-v2-longer");
 
