@@ -14,7 +14,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A token's shortest and longest length (hex digits: 128 bits at least).
 pub const MIN_TOKEN: usize = 32;
@@ -169,11 +169,17 @@ fn refused(why: &str) -> std::io::Error {
 }
 
 /// One handshake line, read a byte at a time so nothing after it is taken from the
-/// stream; None past `MAX_HANDSHAKE` bytes, at the end or on a timeout.
+/// stream; None past `MAX_HANDSHAKE` bytes, at the end or past `HANDSHAKE_TIMEOUT`.
 fn handshake_line(s: &mut TcpStream) -> Option<String> {
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let mut line = Vec::new();
     let mut b = [0u8];
     while line.len() <= MAX_HANDSHAKE {
+        let rem = deadline.checked_duration_since(Instant::now())?;
+        if rem.is_zero() {
+            return None;
+        }
+        s.set_read_timeout(Some(rem)).ok()?;
         match s.read(&mut b) {
             Ok(1) if b[0] == b'\n' => {
                 if line.last() == Some(&b'\r') {
@@ -182,6 +188,7 @@ fn handshake_line(s: &mut TcpStream) -> Option<String> {
                 return String::from_utf8(line).ok();
             }
             Ok(1) => line.push(b[0]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             _ => return None,
         }
     }
@@ -311,7 +318,11 @@ impl FileShm {
             o.mode(0o600);
         }
         let file = o.open(path)?;
-        file.set_len(size)?;
+        if let Err(e) = file.set_len(size) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
         Ok(FileShm {
             file,
             path: path.to_path_buf(),

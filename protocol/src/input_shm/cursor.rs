@@ -295,7 +295,7 @@ impl CursorBitmapSlot {
     /// Host: reads a tear-free cursor bitmap into `out` (BGRA8 bytes, `width * height * 4`).
     /// Returns `None` if never published, cleared/invalid, or mid-write.
     pub fn read_into(&self, out: &mut Vec<u8>) -> Option<CursorBitmapMeta> {
-        SeqLock(&self.bmp_seq).read_retry(8, |_| {
+        let res = SeqLock(&self.bmp_seq).read_retry(8, |_| {
             let meta = CursorBitmapMeta {
                 shape_gen: get(&self.shape_gen),
                 width: get(&self.width),
@@ -315,6 +315,10 @@ impl CursorBitmapSlot {
                 out.extend_from_slice(&src.load(Ordering::Relaxed).to_le_bytes());
             }
             Some(meta)
-        })
+        });
+        if res.is_none() {
+            out.clear();
+        }
+        res
     }
 }

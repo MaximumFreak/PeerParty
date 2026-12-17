@@ -9,6 +9,13 @@ use super::{
     put,
 };
 
+/// Advances a fast-path generation counter while skipping `0` (the "never written" sentinel).
+fn bump_generation(counter: &AtomicU32) {
+    if counter.fetch_add(1, Ordering::Release) == u32::MAX {
+        let _ = counter.compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed);
+    }
+}
+
 /// Cache-line-isolated, 100% lock-free mouse state at offset 384 (64 bytes).
 /// Written directly by the dedicated Raw Input thread and read by the hook & GPU
 /// compositor with zero seqlock spin/retries even at 8000 Hz.
@@ -83,7 +90,7 @@ impl FastMouseBlock {
             f |= MOUSE_FLAG_VIRTUAL_CURSOR;
         }
         self.flags.store(f, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Updates only routing metadata (`device_key` and `flags`) without touching cursor
@@ -101,7 +108,7 @@ impl FastMouseBlock {
             f |= MOUSE_FLAG_VIRTUAL_CURSOR;
         }
         self.flags.store(f, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Updates routing metadata (`device_key` and `flags`) and cursor coordinates without
@@ -124,7 +131,7 @@ impl FastMouseBlock {
     pub fn record_delta(&self, dx: i32, dy: i32) {
         self.delta_x.fetch_add(dx, Ordering::Release);
         self.delta_y.fetch_add(dy, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Lock-free hot-path motion update directly from the Raw Input thread.
@@ -133,14 +140,14 @@ impl FastMouseBlock {
             .store(Self::pack_xy(cx, cy), Ordering::Release);
         self.delta_x.fetch_add(dx, Ordering::Release);
         self.delta_y.fetch_add(dy, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Lock-free hot-path cursor position update (e.g. `SetCursorPos` warp or bounds clamp).
     pub fn set_cursor(&self, cx: i32, cy: i32) {
         self.cursor_packed
             .store(Self::pack_xy(cx, cy), Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Lock-free hot-path button update directly from the Raw Input thread.
@@ -151,13 +158,13 @@ impl FastMouseBlock {
         if up != 0 {
             self.buttons.fetch_and(!up, Ordering::Release);
         }
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Lock-free hot-path wheel update directly from the Raw Input thread.
     pub fn record_wheel(&self, delta: i32) {
         self.wheel_delta.fetch_add(delta, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Lock-free read (zero spin loops, zero retries). Returns `None` if never written (`generation == 0`).
@@ -219,7 +226,7 @@ impl FastKeyboardBlock {
             .store((k.device_key >> 32) as u32, Ordering::Release);
         self.flags
             .store(if k.active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Updates only routing metadata (`device_key` and `flags`) without touching key bits
@@ -231,7 +238,7 @@ impl FastKeyboardBlock {
             .store((device_key >> 32) as u32, Ordering::Release);
         self.flags
             .store(if active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Clears all held key bits atomically (e.g. when a pinned keyboard pauses or blurs).
@@ -239,7 +246,7 @@ impl FastKeyboardBlock {
         for dst in &self.keys {
             dst.store(0, Ordering::Release);
         }
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     /// Lock-free hot-path single-key update directly from the Raw Input thread.
@@ -251,7 +258,7 @@ impl FastKeyboardBlock {
         } else {
             word.fetch_and(!bit, Ordering::Release);
         }
-        self.generation.fetch_add(1, Ordering::Release);
+        bump_generation(&self.generation);
     }
 
     pub fn read(&self) -> Option<VirtualKeyboard> {

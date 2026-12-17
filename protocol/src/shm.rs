@@ -146,7 +146,10 @@ impl SeqLock<'_> {
 
     pub(crate) fn end_write(&self, odd: u32) {
         fence(Ordering::Release);
-        self.0.store(odd.wrapping_add(1), Ordering::Release);
+        let even = odd.wrapping_add(1);
+        // Never wrap to 0, which `read_once(true, ..)` and `read_retry` treat as "never written".
+        self.0
+            .store(if even == 0 { 2 } else { even }, Ordering::Release);
     }
 
     pub(crate) fn write(&self, f: impl FnOnce()) {
@@ -511,5 +514,17 @@ mod tests {
         }
         writer.join().unwrap();
         assert_eq!(read(), Some((20_000, 20_000, 20_000)));
+    }
+
+    #[test]
+    fn seqlock_wrap_skips_zero_sentinel() {
+        let seq = AtomicU32::new(u32::MAX - 1);
+        let lock = SeqLock(&seq);
+        lock.write(|| {});
+        let after = seq.load(Ordering::Acquire);
+        assert_ne!(after, 0, "wrapped seqlock must not collide with zero");
+        assert_eq!(after & 1, 0, "wrapped seqlock must remain even");
+        assert_eq!(lock.read_once(true, |s| s), Some(after));
+        assert_eq!(lock.read_retry(2, Some), Some(after));
     }
 }

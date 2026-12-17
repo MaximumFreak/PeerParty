@@ -563,19 +563,18 @@ impl RingHeader {
         generation: u32,
         mut is_ready: impl FnMut(u64) -> bool,
     ) -> Option<Published> {
-        let prev = self.reading.load(Ordering::SeqCst);
         let mut touched = false;
         loop {
             if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
                 if touched {
-                    self.reading.store(prev, Ordering::SeqCst);
+                    self.reading.store(NONE, Ordering::SeqCst);
                 }
                 return None;
             }
             let Some((raw, seq, slot, ready)) = self.best_ready_slot(generation, &mut is_ready).0
             else {
                 if touched {
-                    self.reading.store(prev, Ordering::SeqCst);
+                    self.reading.store(NONE, Ordering::SeqCst);
                 }
                 return None;
             };
@@ -989,5 +988,30 @@ mod tests {
         assert!(r.set_flag(FLAG_DMABUF_ACTIVE, true));
         assert!(r.set_flag(FLAG_DMABUF_ACTIVE, false));
         assert!(!r.dmabuf_active());
+    }
+
+    #[test]
+    fn take_ready_does_not_repin_previous_slot_after_unpinning_on_race() {
+        let r = block();
+        r.publish(1, 0, 1);
+        let f0 = r.take_ready(1, |v| v <= 1).expect("slot 0 taken");
+        assert_eq!(f0.slot, 0);
+        r.publish(1, 1, 2);
+
+        // Simulate a concurrent resize (generation 2) happening right as `take_ready`
+        // switches `reading` from slot 0 to slot 1: `take_ready` must clear `reading`
+        // to `NONE` rather than re-pinning the unpinned previous slot.
+        let mut fired = false;
+        let got = r.take_ready(1, |v| {
+            if v == 2 && !fired {
+                fired = true;
+                // Invalidate slot 1 and advance to generation 2 before the Dekker re-check.
+                r.slot_frame[1].store(0, Ordering::SeqCst);
+                r.publish(2, 0, 1);
+            }
+            v <= 2
+        });
+        assert_eq!(got, None);
+        assert_eq!(r.reading.load(Ordering::SeqCst), NONE);
     }
 }
