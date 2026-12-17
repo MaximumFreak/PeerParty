@@ -1336,24 +1336,28 @@ fn b64url(data: &[u8]) -> String {
     out
 }
 
+fn id_token_for(id: u64, raw_name: &str, t: u64) -> String {
+    let header = b64url(br#"{"alg":"none","typ":"JWT"}"#);
+    let name: String = raw_name
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\\') && !c.is_control())
+        .collect();
+    let body = b64url(
+        format!(
+            r#"{{"iss":"peerparty","sub":"{id}","name":"{name}","iat":{t},"exp":{}}}"#,
+            t + 86400
+        )
+        .as_bytes(),
+    );
+    format!("{header}.{body}.")
+}
+
 /// Tokens name the player; the ID token is a JWT (unsigned) for games that read its
 /// claims.
 fn token(kind: &str) -> String {
     let id = my_id();
     match kind {
-        "id" => {
-            let header = b64url(br#"{"alg":"none","typ":"JWT"}"#);
-            let name = my_name().replace(['"', '\\'], "");
-            let t = now() as u64;
-            let body = b64url(
-                format!(
-                    r#"{{"iss":"peerparty","sub":"{id}","name":"{name}","iat":{t},"exp":{}}}"#,
-                    t + 86400
-                )
-                .as_bytes(),
-            );
-            format!("{header}.{body}.")
-        }
+        "id" => id_token_for(id, &my_name(), now() as u64),
         k => format!("peerparty-{k}-{id}"),
     }
 }
@@ -1535,6 +1539,14 @@ mod tests {
         assert_eq!(b64url(b"M"), "TQ");
         let t = token("id");
         assert_eq!(t.matches('.').count(), 2);
+
+        let clean = id_token_for(42, "P1\n\r\t\"\\x\x07", 1_000);
+        let expected_body =
+            b64url(br#"{"iss":"peerparty","sub":"42","name":"P1x","iat":1000,"exp":87400}"#);
+        let parts: Vec<&str> = clean.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[1], expected_body);
+        assert_eq!(parts[2], "");
     }
 
     #[test]

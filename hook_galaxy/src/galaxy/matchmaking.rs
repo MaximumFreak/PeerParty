@@ -356,10 +356,16 @@ vmethod! {
     fn leave_lobby(_this: usize, lobby: Gid, listener: usize) {
         ours();
         let id = gid(lobby);
+        let core = core_id(id);
         if let Some(lan) = lan() {
-            let _ = lan.leave(&core_id(id));
+            let _ = lan.leave(&core);
         }
-        crate::galaxy::lock_sdk(&S, "galaxy.s").messages.forget(id);
+        {
+            let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+            st.owners.remove(&id);
+            st.joins.remove(&core);
+            st.messages.forget(id);
+        }
         log!("galaxy LeaveLobby {id}");
         let to = targets(LOBBY_LEFT, listener);
         // LOBBY_LEAVE_REASON_USER_LEFT; before 1.133 the argument was `bool ioFailure`.
