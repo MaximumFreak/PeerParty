@@ -10,15 +10,16 @@
 
 //!
 //! ## Lock Discipline
-//! `DeviceState` owns seven leaf mutexes (`raw`, `paths`, `standby_anchor`, `opened`,
-//! `winexinput_handles`, `sides`, `kbm_cache.write`):
+//! `DeviceState` owns six leaf mutexes (`raw`, `paths`, `standby_anchor`, `opened`,
+//! `sides`, `kbm_cache.write`):
 //! - Never nest any two `DeviceState` locks, and never hold a `DeviceState` lock across
 //!   Win32 device I/O (`CreateFileW`, `GetRawInputDeviceInfoW`, `CM_Get_Device_Interface_ListW`,
 //!   `HidD_*`) or calls into `super::hid::reopened`.
-//! - Lock-free hot paths: `game_opens_pads` (`Relaxed`), `opened_any` and `winexinput_any`
-//!   (`Acquire`/`Release`), `hid_fns` and `thread_desc_fns` (`OnceLock`), and
-//!   `kbm_cache.lookup` (open-addressed seqlock using `epoch` + `dev`/`key` atomics with
-//!   zero locks or allocations on hit).
+//! - Lock-free hot paths: `game_opens_pads` (`Relaxed`), `opened_any` (`Acquire`/`Release`),
+//!   `winexinput_handles` (lock-free `[AtomicUsize; 64]` table safe inside `CloseHandle` and
+//!   on the `ReadFile`/`DeviceIoControl` hot path), `hid_fns` and `thread_desc_fns`
+//!   (`OnceLock`), and `kbm_cache.lookup` (open-addressed seqlock using `epoch` +
+//!   `dev`/`key` atomics with zero locks or allocations on hit).
 //! - Thread-local re-entrancy guards: `ASKING` (prevents `of_path`'s `CreateFileW` from
 //!   re-entering `refuse_open`/`opened`) and `LOOKING` (prevents nested `of_raw` lookups).
 
@@ -26,7 +27,7 @@ use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
 use std::cell::Cell;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_protocol::input_shm::{InputSnapshot, hid_instance_key, hid_key};
 
@@ -214,6 +215,70 @@ impl KbmDeviceCache {
     }
 }
 
+const WINEXINPUT_HANDLES_CAP: usize = 64;
+
+/// Lock-free set of handles opened via Wine's private `GUID_DEVINTERFACE_WINEXINPUT`
+/// interface or `wine_xinput_hid_update` worker thread (exempt from HID read/write
+/// blocking). Strictly lock-free so `CloseHandle` can untrack closed handles without
+/// risking deadlock and `hid::judge` never takes a mutex on the I/O hot path.
+struct WinexinputHandles {
+    slots: [AtomicUsize; WINEXINPUT_HANDLES_CAP],
+    next: AtomicUsize,
+    any: AtomicBool,
+}
+
+impl WinexinputHandles {
+    const fn new() -> Self {
+        Self {
+            slots: [const { AtomicUsize::new(0) }; WINEXINPUT_HANDLES_CAP],
+            next: AtomicUsize::new(0),
+            any: AtomicBool::new(false),
+        }
+    }
+
+    fn insert(&self, h: usize) {
+        if h == 0 || h == usize::MAX {
+            return;
+        }
+        for slot in &self.slots {
+            if slot.load(Ordering::Acquire) == h {
+                self.any.store(true, Ordering::Release);
+                return;
+            }
+        }
+        for slot in &self.slots {
+            if slot
+                .compare_exchange(0, h, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                self.any.store(true, Ordering::Release);
+                return;
+            }
+        }
+        let victim = self.next.fetch_add(1, Ordering::Relaxed) % WINEXINPUT_HANDLES_CAP;
+        self.slots[victim].store(h, Ordering::Release);
+        self.any.store(true, Ordering::Release);
+    }
+
+    fn remove(&self, h: usize) {
+        if h == 0 || h == usize::MAX || !self.any.load(Ordering::Acquire) {
+            return;
+        }
+        for slot in &self.slots {
+            if slot.load(Ordering::Acquire) == h {
+                let _ = slot.compare_exchange(h, 0, Ordering::AcqRel, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn contains(&self, h: usize) -> bool {
+        if h == 0 || h == usize::MAX || !self.any.load(Ordering::Acquire) {
+            return false;
+        }
+        self.slots.iter().any(|s| s.load(Ordering::Acquire) == h)
+    }
+}
+
 /// Consolidated process-global state for HID/Raw Input device identification, standby
 /// carrier anchoring, opened-handle tracking, and the lock-free KB/M handle cache.
 struct DeviceState {
@@ -233,8 +298,7 @@ struct DeviceState {
     opened_any: AtomicBool,
     /// Handles opened via Wine's private `GUID_DEVINTERFACE_WINEXINPUT` interface or
     /// `wine_xinput_hid_update` worker thread (exempt from HID read/write blocking).
-    winexinput_handles: Mutex<Vec<usize>>,
-    winexinput_any: AtomicBool,
+    winexinput_handles: WinexinputHandles,
     /// Pre-hook handles placed against `CM_Get_Device_Interface_ListW`.
     sides: Mutex<Vec<Placed>>,
     /// Lock-free Raw Input `hDevice` -> `kbm_device_key` cache.
@@ -252,8 +316,7 @@ impl DeviceState {
             game_opens_pads: AtomicBool::new(false),
             opened: Mutex::new("input.device.opened", Vec::new()),
             opened_any: AtomicBool::new(false),
-            winexinput_handles: Mutex::new("input.device.winexinput_handles", Vec::new()),
-            winexinput_any: AtomicBool::new(false),
+            winexinput_handles: WinexinputHandles::new(),
             sides: Mutex::new("input.device.sides", Vec::new()),
             kbm_cache: KbmDeviceCache::new(),
         }
@@ -609,7 +672,9 @@ thread_local! {
 /// For Wine's synthetic `\\.\pipe\HID#VID_045E&PID_028E&IG_00#...#<slot>#<pid>` Steam Input
 /// paths (where `&IG_00` is hardcoded for every slot), returns the trailing `#<slot>` index.
 pub(super) fn xinput_ig_index(path: &[u16]) -> Option<Option<u8>> {
-    if let Some(p) = parse_wine_steam_pipe(path) {
+    if is_xinput_path(path)
+        && let Some(p) = parse_wine_steam_pipe(path)
+    {
         return Some(p.slot);
     }
     for (i, w) in path.windows(4).enumerate() {
@@ -830,12 +895,20 @@ fn thread_desc_fns() -> Option<&'static ThreadDescFns> {
     if crate::watch::in_loader() {
         return None;
     }
-    let m = module("kernelbase.dll").or_else(|| module("kernel32.dll"))?;
+    let kb = module("kernelbase.dll");
+    let k32 = module("kernel32.dll");
+    if kb.is_none() && k32.is_none() {
+        return None;
+    }
+    let resolve = |name: &std::ffi::CStr| {
+        kb.and_then(|m| proc_addr(m, name.as_ptr().cast()))
+            .or_else(|| k32.and_then(|m| proc_addr(m, name.as_ptr().cast())))
+    };
     STATE
         .thread_desc_fns
         .get_or_init(|| {
-            let get_description = proc_addr(m, c"GetThreadDescription".as_ptr().cast())?;
-            let local_free = proc_addr(m, c"LocalFree".as_ptr().cast())?;
+            let get_description = resolve(c"GetThreadDescription")?;
+            let local_free = resolve(c"LocalFree")?;
             Some(unsafe {
                 ThreadDescFns {
                     get_description: std::mem::transmute::<usize, GetThreadDescriptionFn>(
@@ -877,7 +950,7 @@ pub(super) fn is_wine_xinput_thread() -> bool {
             &mut desc,
         )
     };
-    let matched = if hr >= 0 && !desc.is_null() {
+    let (matched, cacheable) = if hr >= 0 && !desc.is_null() {
         let mut buf = [0u16; 64];
         let mut n = 0;
         while n < buf.len() {
@@ -889,24 +962,29 @@ pub(super) fn is_wine_xinput_thread() -> bool {
             n += 1;
         }
         unsafe { (fns.local_free)(desc.cast()) };
-        is_wine_xinput_thread_name(&buf[..n])
+        (is_wine_xinput_thread_name(&buf[..n]), true)
     } else {
         if !desc.is_null() {
             unsafe { (fns.local_free)(desc.cast()) };
         }
-        false
+        (false, false)
     };
-    WINE_XINPUT_THREAD.with(|c| c.set(if matched { 2 } else { 1 }));
+    if cacheable {
+        WINE_XINPUT_THREAD.with(|c| c.set(if matched { 2 } else { 1 }));
+    }
     matched
 }
 
 /// Whether handle `h` was opened by Wine's XInput backend (`GUID_DEVINTERFACE_WINEXINPUT`
 /// or `wine_xinput_hid_update`) and must stay exempt from HID blocking.
 pub(super) fn is_winexinput_handle(h: usize) -> bool {
-    if !STATE.winexinput_any.load(Ordering::Acquire) {
-        return false;
-    }
-    super::lock_state(&STATE.winexinput_handles, "device::winexinput_handles").contains(&h)
+    STATE.winexinput_handles.contains(h)
+}
+
+/// Removes closed handle `h` from the lock-free `winexinput_handles` table (called from
+/// `CloseHandle` before the OS releases `h`, so a reused handle value is never left exempt).
+pub(super) fn untrack_winexinput_handle(h: usize) {
+    STATE.winexinput_handles.remove(h);
 }
 
 /// Whether `path` is an XInput controller's HID side (`&IG_` in it): XInput's own
@@ -1095,23 +1173,16 @@ fn opened(path: &[u16], h: isize) {
     }
     let _keep = crate::sys::win::LastErrorGuard::new();
     if is_winexinput_path(path) || is_wine_xinput_thread() {
-        let mut wh = super::lock_state(&STATE.winexinput_handles, "device::winexinput_handles");
-        if !wh.contains(&(h as usize)) {
-            if wh.len() >= 64 {
-                wh.remove(0);
-            }
-            wh.push(h as usize);
+        STATE.winexinput_handles.insert(h as usize);
+        if STATE.opened_any.load(Ordering::Acquire) {
+            let mut hs = super::lock_state(&STATE.opened, "device::opened");
+            hs.retain(|(k, _, _)| *k != h as usize);
+            STATE.opened_any.store(!hs.is_empty(), Ordering::Release);
         }
-        STATE.winexinput_any.store(true, Ordering::Release);
+        super::hid::reopened(h as usize);
         return;
     }
-    if STATE.winexinput_any.load(Ordering::Acquire) {
-        let mut wh = super::lock_state(&STATE.winexinput_handles, "device::winexinput_handles");
-        wh.retain(|k| *k != h as usize);
-        STATE
-            .winexinput_any
-            .store(!wh.is_empty(), Ordering::Release);
-    }
+    STATE.winexinput_handles.remove(h as usize);
     let xinput = is_xinput_path(path);
     // The vendor and product ids are in the path, the same as the device's own
     // (`input_shm::hid_instance_key` takes them with where it's plugged in).
@@ -1793,5 +1864,41 @@ mod tests {
         assert!(is_wine_xinput_thread_name(&w("WINE_XINPUT_HID_UPDATE")));
         assert!(!is_wine_xinput_thread_name(&w("wine_xinput_hid_update2")));
         assert!(!is_wine_xinput_thread_name(&w("game_input_thread")));
+    }
+
+    #[test]
+    fn non_ig_wine_pipe_path_is_not_reported_as_xinput_ig() {
+        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let non_ig = w(r"\\.\pipe\HID#VID_054C&PID_0CE6#054C&0CE6&0000#0#4321");
+        assert!(!is_xinput_path(&non_ig));
+        assert_eq!(xinput_ig_index(&non_ig), None);
+        let hid = of_path(&non_ig).expect("non-IG pipe path still synthesizes Hid");
+        assert_eq!((hid.vid, hid.pid, hid.controller), (0x054c, 0x0ce6, true));
+    }
+
+    #[test]
+    fn winexinput_handles_table_untracks_closed_handles_lock_free() {
+        let handles = WinexinputHandles::new();
+        assert!(!handles.contains(0));
+        assert!(!handles.contains(usize::MAX));
+        assert!(!handles.contains(0x120));
+
+        handles.insert(0);
+        handles.insert(usize::MAX);
+        handles.insert(0x120);
+        handles.insert(0x124);
+        assert!(handles.contains(0x120));
+        assert!(handles.contains(0x124));
+
+        handles.remove(0x120);
+        assert!(!handles.contains(0x120));
+        assert!(handles.contains(0x124));
+
+        // Duplicate inserts must not consume multiple slots.
+        for _ in 0..WINEXINPUT_HANDLES_CAP {
+            handles.insert(0x124);
+        }
+        handles.remove(0x124);
+        assert!(!handles.contains(0x124));
     }
 }

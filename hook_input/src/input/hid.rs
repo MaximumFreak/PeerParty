@@ -607,6 +607,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         };
         if h != 0 && h != usize::MAX {
+            device::untrack_winexinput_handle(h);
             invalidate_handle(h);
         }
         let ok = unsafe { real.call(h) };
@@ -976,7 +977,7 @@ enum Read {
 }
 
 fn judge(h: usize) -> Read {
-    if super::in_xinput() || device::is_wine_xinput_thread() || device::is_winexinput_handle(h) {
+    if super::in_xinput() {
         return Read::Real;
     }
     if !STATE.counters.dll_loaded.load(Ordering::Acquire)
@@ -987,9 +988,12 @@ fn judge(h: usize) -> Read {
         return Read::Real;
     }
     // Fast path: disk files, pipes, and console handles (`GetFileType != 0`) are never
-    // HID controllers; bypass all HID mutexes and SHM snapshot copies on asset I/O.
+    // HID controllers; bypass all HID checks, mutexes, and SHM snapshot copies on asset I/O.
     let hc_epoch = STATE.handle_cache.epoch.load(Ordering::Acquire);
     if classify_handle(h) != HandleKind::Hid {
+        return Read::Real;
+    }
+    if device::is_wine_xinput_thread() || device::is_winexinput_handle(h) {
         return Read::Real;
     }
     let epoch = STATE.verdict_cache.epoch.load(Ordering::Acquire);
