@@ -1596,7 +1596,7 @@ mod reg {
         };
         entries_under(&all, under)
             .into_iter()
-            .filter_map(|(path, _)| layout::game_registry_key(&path).map(|_| path))
+            .filter_map(|(path, _)| layout::game_registry_key(&path).is_some().then_some(path))
             .collect()
     }
 
