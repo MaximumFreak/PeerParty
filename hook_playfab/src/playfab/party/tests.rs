@@ -975,3 +975,42 @@ fn empty_descriptor_and_implausible_stat_counts_are_rejected() {
         E_BAD_ARG
     );
 }
+
+#[test]
+fn remove_local_user_cancels_pending_auth_and_rejects_forgotten_network() {
+    let types = |s: &State| -> Vec<u32> {
+        s.queue
+            .iter()
+            .map(|c| unsafe { *(c.ptr as *const u32) })
+            .collect()
+    };
+    let mut s = with_network();
+    s.networks.get_mut(&NET).unwrap().local_endpoint = None;
+    s.networks.get_mut(&NET).unwrap().user = 1;
+    s.networks.get_mut(&NET).unwrap().auth = Some(auth::Pending {
+        user: 1,
+        entity: "E1".into(),
+        invitation: "inv1".into(),
+        async_id: 77,
+        until: Instant::now() + auth::AUTH_WAIT,
+        published: true,
+    });
+    let (guid, had_pending) = s.remove_local_user(None, NET, 1, 88).expect("removed");
+    assert_eq!(guid, "g");
+    assert!(had_pending);
+    assert!(s.networks[&NET].auth.is_none());
+    assert_eq!(s.networks[&NET].user, 0);
+    assert_eq!(
+        types(&s),
+        vec![
+            AUTHENTICATE_LOCAL_USER_COMPLETED,
+            LOCAL_USER_REMOVED,
+            REMOVE_LOCAL_USER_COMPLETED,
+        ]
+    );
+    let a = unsafe { &*(s.queue[0].ptr as *const AuthenticateCompleted) };
+    assert_eq!((a.result, a.async_id, a.user), (CANCELED_BY_TITLE, 77, 1));
+
+    s.forget.push(NET);
+    assert_eq!(s.remove_local_user(None, NET, 1, 89), Err(E_NETWORK_GONE));
+}

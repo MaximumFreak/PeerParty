@@ -112,20 +112,24 @@ pub(super) fn parse_filter(s: &str) -> Vec<Clause> {
 pub(super) fn parse_sort(s: &str) -> Vec<SortKey> {
     s.split(',')
         .filter_map(|part| {
-            let mut words = part.split_whitespace();
-            let first = words.next()?;
-            let descending = words.next().is_some_and(|w| w.eq_ignore_ascii_case("desc"));
-            if let Some(inner) = first
-                .strip_prefix("distance{")
-                .and_then(|r| r.strip_suffix('}'))
+            let part = part.trim();
+            if let Some(after) = part.strip_prefix("distance{")
+                && let Some((inner, rest)) = after.split_once('}')
             {
                 let (k, v) = inner.split_once('=')?;
+                let descending = rest
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|w| w.eq_ignore_ascii_case("desc"));
                 return Some(SortKey {
                     key: k.trim().to_string(),
                     near: v.trim().parse().ok(),
                     descending,
                 });
             }
+            let mut words = part.split_whitespace();
+            let first = words.next()?;
+            let descending = words.next().is_some_and(|w| w.eq_ignore_ascii_case("desc"));
             Some(SortKey {
                 key: first.to_string(),
                 near: None,

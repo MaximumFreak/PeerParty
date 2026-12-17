@@ -683,7 +683,9 @@ impl View {
     }
 
     fn member(&self, entity: &str) -> Option<&ViewMember> {
-        self.members.iter().find(|m| m.entity == entity)
+        self.members
+            .iter()
+            .find(|m| m.entity.eq_ignore_ascii_case(entity))
     }
 }
 

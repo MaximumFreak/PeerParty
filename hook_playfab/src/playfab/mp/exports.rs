@@ -538,13 +538,18 @@ crate::sys::ffi::ffi_fn! {
         let mine = member_attrs(&entity, &props);
         // `LBA-<creator>-<match>` names who creates it; any other string, whoever finds
         // nobody there first.
-        let (creator, id) = match arrangement.strip_prefix(ARRANGED_PREFIX).and_then(|r| r.split_once('-')) {
-            Some((_, "")) => return E_INVALIDARG,
+        let (creator, id) = match arrangement
+            .strip_prefix(ARRANGED_PREFIX)
+            .and_then(|r| r.split_once('-'))
+        {
+            Some(("", _)) | Some((_, "")) => return E_INVALIDARG,
             Some((creator, m)) => (Some(creator.to_string()), format!("arranged-{m}")),
             None => (None, format!("arranged-{arrangement}")),
         };
         let lobby = new_lobby(&id, lan, c.max_members, c.migration, c.access, &[], &[], mine.clone());
-        let we_create = creator.as_deref() == Some(entity.0.as_str());
+        let we_create = creator
+            .as_deref()
+            .is_some_and(|cr| cr.eq_ignore_ascii_case(&entity.0));
         log!(
             "pfmp-lan join arranged lobby {id} as {} (creator {}) member={props:?}",
             entity.0,
