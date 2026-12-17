@@ -174,9 +174,13 @@ pub fn is_gamescope_env(
     )
 }
 
+fn is_abs_socket_path(display: &str) -> bool {
+    Path::new(display).is_absolute() || display.starts_with('/')
+}
+
 fn resolve_wayland_socket(display: &str, xdg_runtime_dir: Option<&Path>) -> PathBuf {
     let p = Path::new(display);
-    if p.is_absolute() {
+    if is_abs_socket_path(display) {
         return p.to_path_buf();
     }
     if let Some(rt) = xdg_runtime_dir.filter(|d| !d.as_os_str().is_empty()) {
@@ -238,16 +242,17 @@ pub fn is_gamescope_env_with_wayland(
         return false;
     };
     let gs_path = resolve_wayland_socket(gs_wl, xdg_runtime_dir);
-    let can_probe = Path::new(gs_wl).is_absolute()
-        || xdg_runtime_dir.is_some_and(|p| !p.as_os_str().is_empty());
-    if can_probe && !socket_exists(&gs_path) {
+    let has_runtime_dir = xdg_runtime_dir.is_some_and(|p| !p.as_os_str().is_empty());
+    let can_probe_gs = is_abs_socket_path(gs_wl) || has_runtime_dir;
+    if can_probe_gs && !socket_exists(&gs_path) {
         return false;
     }
     if let Some(wl) = wayland_display.map(str::trim).filter(|s| !s.is_empty()) {
         let wl_path = resolve_wayland_socket(wl, xdg_runtime_dir);
+        let can_probe_wl = is_abs_socket_path(wl) || has_runtime_dir;
         if wl_path != gs_path
             && !same_socket(&gs_path, &wl_path)
-            && can_probe
+            && can_probe_wl
             && socket_exists(&wl_path)
         {
             return false;

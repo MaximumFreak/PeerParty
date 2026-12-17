@@ -21,6 +21,7 @@ use crate::vk_ffi::{
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_EXTERNAL, VK_QUEUE_FAMILY_IGNORED,
     VK_SHARING_MODE_CONCURRENT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR,
     VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR, VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
     VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR, VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
@@ -844,6 +845,7 @@ fn is_per_swapchain_present_pnext(s_type: u32) -> bool {
             | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
             | VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR
             | VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE
+            | VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR
     )
 }
 
@@ -852,13 +854,31 @@ fn is_per_swapchain_present_pnext(s_type: u32) -> bool {
 ///
 /// If `orig_p_next` contains no per-swapchain structs, `as_ptr()` returns `orig_p_next`
 /// unchanged without allocating. Otherwise, it returns a newly linked chain of sliced
-/// copies (dropping unsupported per-swapchain structs such as `VkPresentRegionsKHR` or
-/// `VkPresentTimesInfoGOOGLE` rather than forwarding mismatched `swapchainCount` arrays).
+/// copies (preserving any trailing non-per-swapchain suffix after the last per-swapchain
+/// node, and dropping unsupported per-swapchain structs such as `VkPresentRegionsKHR`,
+/// `VkPresentTimesInfoGOOGLE`, or `VkDeviceGroupPresentInfoKHR` rather than forwarding
+/// mismatched `swapchainCount` arrays).
 pub struct PresentPNextSlice {
     head: *const c_void,
-    _fence_nodes: Vec<(Box<VkSwapchainPresentFenceInfoEXT>, Vec<VkFence>)>,
-    _mode_nodes: Vec<(Box<VkSwapchainPresentModeInfoEXT>, Vec<u32>)>,
-    _id_nodes: Vec<(Box<VkPresentIdKHR>, Vec<u64>)>,
+    // Heap-allocated via `Box::into_raw` so moving vectors/structs never invalidates
+    // raw `head` / `p_next` pointers under Stacked Borrows / `Box` `noalias` rules.
+    fence_nodes: Vec<(*mut VkSwapchainPresentFenceInfoEXT, Vec<VkFence>)>,
+    mode_nodes: Vec<(*mut VkSwapchainPresentModeInfoEXT, Vec<u32>)>,
+    id_nodes: Vec<(*mut VkPresentIdKHR, Vec<u64>)>,
+}
+
+impl Drop for PresentPNextSlice {
+    fn drop(&mut self) {
+        for (ptr, _) in self.fence_nodes.drain(..) {
+            unsafe { drop(Box::from_raw(ptr)) };
+        }
+        for (ptr, _) in self.mode_nodes.drain(..) {
+            unsafe { drop(Box::from_raw(ptr)) };
+        }
+        for (ptr, _) in self.id_nodes.drain(..) {
+            unsafe { drop(Box::from_raw(ptr)) };
+        }
+    }
 }
 
 impl PresentPNextSlice {
@@ -871,34 +891,36 @@ impl PresentPNextSlice {
         if orig_p_next.is_null() {
             return Self {
                 head: std::ptr::null(),
-                _fence_nodes: Vec::new(),
-                _mode_nodes: Vec::new(),
-                _id_nodes: Vec::new(),
+                fence_nodes: Vec::new(),
+                mode_nodes: Vec::new(),
+                id_nodes: Vec::new(),
             };
         }
 
         let mut has_per_swapchain = false;
+        let mut trailing_suffix: *const c_void = std::ptr::null();
         let mut cur = orig_p_next.cast::<VkBaseInStructure>();
         for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
             if cur.is_null() {
                 break;
             }
+            let next = unsafe { (*cur).p_next };
             if is_per_swapchain_present_pnext(unsafe { (*cur).s_type }) {
                 has_per_swapchain = true;
-                break;
+                trailing_suffix = next.cast::<c_void>();
             }
-            cur = unsafe { (*cur).p_next };
+            cur = next;
         }
         if !has_per_swapchain {
             return Self {
                 head: orig_p_next,
-                _fence_nodes: Vec::new(),
-                _mode_nodes: Vec::new(),
-                _id_nodes: Vec::new(),
+                fence_nodes: Vec::new(),
+                mode_nodes: Vec::new(),
+                id_nodes: Vec::new(),
             };
         }
 
-        let mut head: *const c_void = std::ptr::null();
+        let mut head: *const c_void = trailing_suffix;
         let mut fence_nodes = Vec::new();
         let mut mode_nodes = Vec::new();
         let mut id_nodes = Vec::new();
@@ -929,14 +951,14 @@ impl PresentPNextSlice {
                     } else {
                         buf.as_ptr()
                     };
-                    let node = Box::new(VkSwapchainPresentFenceInfoEXT {
+                    let ptr = Box::into_raw(Box::new(VkSwapchainPresentFenceInfoEXT {
                         s_type,
                         p_next: head,
                         swapchain_count: buf.len() as u32,
                         p_fences,
-                    });
-                    head = (&*node as *const VkSwapchainPresentFenceInfoEXT).cast::<c_void>();
-                    fence_nodes.push((node, buf));
+                    }));
+                    head = ptr.cast::<c_void>();
+                    fence_nodes.push((ptr, buf));
                 }
                 VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT => {
                     let src = cur.cast::<VkSwapchainPresentModeInfoEXT>();
@@ -957,14 +979,14 @@ impl PresentPNextSlice {
                     } else {
                         buf.as_ptr()
                     };
-                    let node = Box::new(VkSwapchainPresentModeInfoEXT {
+                    let ptr = Box::into_raw(Box::new(VkSwapchainPresentModeInfoEXT {
                         s_type,
                         p_next: head,
                         swapchain_count: buf.len() as u32,
                         p_present_modes,
-                    });
-                    head = (&*node as *const VkSwapchainPresentModeInfoEXT).cast::<c_void>();
-                    mode_nodes.push((node, buf));
+                    }));
+                    head = ptr.cast::<c_void>();
+                    mode_nodes.push((ptr, buf));
                 }
                 VK_STRUCTURE_TYPE_PRESENT_ID_KHR | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR => {
                     let src = cur.cast::<VkPresentIdKHR>();
@@ -985,14 +1007,14 @@ impl PresentPNextSlice {
                     } else {
                         buf.as_ptr()
                     };
-                    let node = Box::new(VkPresentIdKHR {
+                    let ptr = Box::into_raw(Box::new(VkPresentIdKHR {
                         s_type,
                         p_next: head,
                         swapchain_count: buf.len() as u32,
                         p_present_ids,
-                    });
-                    head = (&*node as *const VkPresentIdKHR).cast::<c_void>();
-                    id_nodes.push((node, buf));
+                    }));
+                    head = ptr.cast::<c_void>();
+                    id_nodes.push((ptr, buf));
                 }
                 _ => {}
             }
@@ -1001,9 +1023,9 @@ impl PresentPNextSlice {
 
         Self {
             head,
-            _fence_nodes: fence_nodes,
-            _mode_nodes: mode_nodes,
-            _id_nodes: id_nodes,
+            fence_nodes,
+            mode_nodes,
+            id_nodes,
         }
     }
 
@@ -1737,9 +1759,17 @@ mod tests {
         let fences = [0x10u64, 0x20, 0x30];
         let modes = [1u32, 2, 3];
         let ids = [100u64, 200, 300];
+        let trailing_non_per_swapchain = VkBaseInStructure {
+            s_type: 54321,
+            p_next: ptr::null(),
+        };
+        let dev_group_stub = VkBaseInStructure {
+            s_type: VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR,
+            p_next: (&trailing_non_per_swapchain as *const VkBaseInStructure).cast(),
+        };
         let regions_stub = VkBaseInStructure {
             s_type: VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR,
-            p_next: ptr::null(),
+            p_next: (&dev_group_stub as *const VkBaseInStructure).cast(),
         };
         let id_info = VkPresentIdKHR {
             s_type: VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
@@ -1768,6 +1798,7 @@ mod tests {
             let mut seen_fence = false;
             let mut seen_mode = false;
             let mut seen_id = false;
+            let mut seen_trailing = false;
             let mut cur = sliced.as_ptr().cast::<VkBaseInStructure>();
             while !cur.is_null() {
                 match (*cur).s_type {
@@ -1792,11 +1823,14 @@ mod tests {
                         assert_eq!(*id.p_present_ids.add(1), 300);
                         seen_id = true;
                     }
+                    54321 => {
+                        seen_trailing = true;
+                    }
                     other => panic!("unexpected sType {other} in sliced pNext"),
                 }
                 cur = (*cur).p_next;
             }
-            assert!(seen_fence && seen_mode && seen_id);
+            assert!(seen_fence && seen_mode && seen_id && seen_trailing);
         }
     }
 }
