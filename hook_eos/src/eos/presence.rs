@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 use peerparty_core::{Event, Lan, PeerId};
 
 use super::abi::result::*;
-use super::ids::{self, intern, text};
+use super::ids::{self, text};
 use super::{
     Kind, add_listener, call, hand_out, lan, later, listeners, owned_str, release, remove_listener,
     trace,
@@ -322,7 +322,11 @@ crate::sys::ffi::ffi_fn! {
         }
         let p = hand_out(Block { info, records }, keep) as *mut Block;
         unsafe {
-            (*p).info.Records = (*p).records.as_ptr();
+            (*p).info.Records = if (*p).records.is_empty() {
+                std::ptr::null()
+            } else {
+                (*p).records.as_ptr()
+            };
             *out = &(*p).info as *const Info as usize;
         }
         SUCCESS
@@ -586,10 +590,11 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 .next_ui_event
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             trace("JoinGameAccepted", || format!("from {from}: {connect}"));
+            let c_join = std::ffi::CString::new(connect.replace('\0', "")).unwrap_or_default();
             for (f, cd) in listeners(Kind::JoinGameAccepted, None) {
                 let info = JoinGameAcceptedInfo {
                     ClientData: cd,
-                    JoinInfo: intern(connect),
+                    JoinInfo: c_join.as_ptr(),
                     LocalUserId: ids::epic(lan.me()),
                     TargetUserId: ids::epic(*from),
                     UiEventId: ui,

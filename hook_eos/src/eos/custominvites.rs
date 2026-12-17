@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use peerparty_core::{Event, Lan, PeerId};
 
 use super::abi::result::*;
-use super::ids::{self, intern, text};
+use super::ids::{self, text};
 use super::{Kind, add_listener, call, lan, later, listeners, remove_listener, trace};
 
 pub(crate) const PREFIX: &str = "peerparty:eosci:";
@@ -476,12 +476,14 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
     trace("CustomInviteReceived", || {
         format!("{id} from {from}: {payload:?}")
     });
+    let c_id = std::ffi::CString::new(id.replace('\0', "")).unwrap_or_default();
+    let c_payload = std::ffi::CString::new(payload.replace('\0', "")).unwrap_or_default();
     let info = |cd| CustomInviteInfo {
         ClientData: cd,
         TargetUserId: ids::puid(from),
         LocalUserId: ids::puid(me),
-        CustomInviteId: intern(&id),
-        Payload: intern(payload),
+        CustomInviteId: c_id.as_ptr(),
+        Payload: c_payload.as_ptr(),
     };
     if decision.received() {
         for (f, cd) in listeners(Kind::CustomInviteReceived, None) {

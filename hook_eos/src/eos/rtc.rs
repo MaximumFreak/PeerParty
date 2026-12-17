@@ -1325,7 +1325,11 @@ pub fn pump(lan: &Lan) {
                     let ch = frame.channels.max(1);
                     let mut buffer = AudioBuffer {
                         ApiVersion: 1,
-                        Frames: frame.samples.as_mut_ptr(),
+                        Frames: if frame.samples.is_empty() {
+                            std::ptr::null_mut()
+                        } else {
+                            frame.samples.as_mut_ptr()
+                        },
                         FramesCount: frame.samples.len() as u32 / ch,
                         SampleRate: frame.rate,
                         Channels: ch,
@@ -1350,7 +1354,11 @@ pub fn pump(lan: &Lan) {
                             LocalUserId: me,
                             RoomName: name,
                             DataLengthBytes: data.len() as u32,
-                            Data: data.as_ptr(),
+                            Data: if data.is_empty() {
+                                std::ptr::null()
+                            } else {
+                                data.as_ptr()
+                            },
                             ParticipantId: ids::puid(p),
                         };
                         unsafe { call(f, &info) };

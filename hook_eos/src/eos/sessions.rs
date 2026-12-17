@@ -201,6 +201,13 @@ struct ModObj {
     presence: bool,
 }
 
+struct PendingJoin {
+    name: String,
+    presence: bool,
+    cb: usize,
+    cd: usize,
+}
+
 #[derive(Default)]
 struct Handles {
     /// Our sessions by local name.
@@ -213,8 +220,8 @@ struct Handles {
     // Box keeps the String's heap address stable for the FFI handle key.
     #[allow(clippy::box_collection)]
     actives: HashMap<usize, Box<String>>,
-    /// core id -> (name, presence, callback, client data) for a join in flight.
-    joins: HashMap<String, (String, bool, usize, usize)>,
+    /// core id -> waiters for a join in flight.
+    joins: HashMap<String, Vec<PendingJoin>>,
     invites: InviteQueue,
     /// Registered players of sessions we joined, as we registered them.
     registered: HashMap<String, Vec<peerparty_core::PeerId>>,
@@ -579,15 +586,48 @@ eos_fn! {
     };
     destroy_session(_h: usize, o: *const abi::PtrOptions, cd: usize, cb: usize) => {
         let Some(name) = (unsafe { ptr_text(o) }) else { return done(cb, cd, INVALID_PARAMETERS); };
-        let s = {
+        let (s, cancelled_cbs, cancelled_ids) = {
             let mut h = super::lock_sdk(&H, "eos.sessions.h");
             let s = h.sessions.remove(&name);
             if let Some(s) = &s {
                 h.registered.remove(&s.id);
             }
-            s
+            let mut cancelled_cbs = Vec::new();
+            let mut cancelled_ids = Vec::new();
+            h.joins.retain(|id, waiters| {
+                let before = waiters.len();
+                let mut kept = Vec::with_capacity(before);
+                for entry in std::mem::take(waiters) {
+                    if entry.name == name {
+                        cancelled_cbs.push((entry.cb, entry.cd));
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                *waiters = kept;
+                if waiters.is_empty() {
+                    if before > 0 {
+                        cancelled_ids.push(id.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            (s, cancelled_cbs, cancelled_ids)
         };
-        let Some(s) = s else { return done(cb, cd, NOT_FOUND); };
+        let had_pending = !cancelled_cbs.is_empty();
+        for (wcb, wcd) in cancelled_cbs {
+            done(wcb, wcd, NOT_FOUND);
+        }
+        if let Some(l) = lan() {
+            for id in &cancelled_ids {
+                let _ = l.leave(id);
+            }
+        }
+        let Some(s) = s else {
+            return done(cb, cd, if had_pending { SUCCESS } else { NOT_FOUND });
+        };
         let r = lan().map_or(Err(LobbyError::NotFound), |l| l.leave(&s.id));
         trace("EOS_Sessions_DestroySession", || format!("{name} {} -> {r:?}", s.id));
         done(cb, cd, match r {
@@ -613,9 +653,32 @@ eos_fn! {
         let presence = api_version >= 2
             && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
         trace("EOS_Sessions_JoinSession", || format!("{name} -> {} owner={}", target.id, target.owner));
-        super::lock_sdk(&H, "eos.sessions.h").ids.insert(target.id.clone());
+        {
+            let mut h = super::lock_sdk(&H, "eos.sessions.h");
+            h.ids.insert(target.id.clone());
+            if let Some(waiting) = h.joins.get_mut(&target.id) {
+                waiting.push(PendingJoin {
+                    name,
+                    presence,
+                    cb,
+                    cd,
+                });
+                return;
+            }
+        }
         match lan.join(&target) {
-            Ok(()) => { super::lock_sdk(&H, "eos.sessions.h").joins.insert(target.id, (name, presence, cb, cd)); }
+            Ok(()) => {
+                super::lock_sdk(&H, "eos.sessions.h")
+                    .joins
+                    .entry(target.id)
+                    .or_default()
+                    .push(PendingJoin {
+                        name,
+                        presence,
+                        cb,
+                        cd,
+                    });
+            }
             Err(e) => done(cb, cd, lobby_error(e)),
         }
     };
@@ -669,7 +732,11 @@ fn players_done(cb: usize, cd: usize, result: i32, changed: Vec<peerparty_core::
         let info = RegisterInfo {
             ResultCode: result,
             ClientData: cd,
-            Players: ids.as_ptr(),
+            Players: if ids.is_empty() {
+                std::ptr::null()
+            } else {
+                ids.as_ptr()
+            },
             Count: ids.len() as u32,
             Sanctioned: std::ptr::null(),
             SanctionedCount: 0,
@@ -825,19 +892,22 @@ eos_fn! {
         unsafe { super::lock_sdk(&H, "eos.sessions.h").invites.copy_id_by_index(o, buf, len) }
     };
     copy_by_invite(_h: usize, o: *const abi::PtrOptions, out: *mut usize) -> i32 => {
-        if out.is_null() { return INVALID_PARAMETERS; }
+        if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
         unsafe { *out = 0 };
         let id = unsafe { ptr_text(o) }.unwrap_or_default();
-        match super::lock_sdk(&H, "eos.sessions.h").invites.by_invite_id(&id) {
-            Some(l) => hand_out_details(l, out),
+        let mut h = super::lock_sdk(&H, "eos.sessions.h");
+        match h.invites.by_invite_id(&id) {
+            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
     copy_by_ui_event(_h: usize, o: *const abi::UiEventIdOptions, out: *mut usize) -> i32 => {
         if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
         unsafe { *out = 0 };
-        match super::lock_sdk(&H, "eos.sessions.h").invites.by_ui_event(unsafe { (*o).UiEventId }) {
-            Some(l) => hand_out_details(l, out),
+        let ev = unsafe { (*o).UiEventId };
+        let mut h = super::lock_sdk(&H, "eos.sessions.h");
+        match h.invites.by_ui_event(ev) {
+            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -931,13 +1001,28 @@ eos_fn! {
         super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| { s.query.max_results = n.clamp(1, 200); SUCCESS })
     };
     search_find(h: usize, _o: usize, cd: usize, cb: usize) => {
-        let query = super::lock_sdk(&H, "eos.sessions.h").search.searches.get(&h).map(|s| s.query.clone());
-        let Some(query) = query else { return done(cb, cd, INVALID_PARAMETERS); };
         let Some(lan) = lan() else { return done(cb, cd, NO_CONNECTION); };
-        // A search for one session or player that finds nothing is NotFound.
-        let specific = query.lobby_id.is_some() || query.member.is_some();
-        let search = lan.search(query);
-        super::lock_sdk(&H, "eos.sessions.h").search.finds.insert(search, (h, cb, cd, specific));
+        let query = {
+            let mut hs = super::lock_sdk(&H, "eos.sessions.h");
+            match hs.search.searches.get_mut(&h) {
+                Some(s) if s.searching => Err(ALREADY_PENDING),
+                Some(s) => {
+                    s.searching = true;
+                    s.results.clear();
+                    Ok(s.query.clone())
+                }
+                None => Err(INVALID_PARAMETERS),
+            }
+        };
+        match query {
+            Ok(query) => {
+                // A search for one session or player that finds nothing is NotFound.
+                let specific = query.lobby_id.is_some() || query.member.is_some();
+                let search = lan.search(query);
+                super::lock_sdk(&H, "eos.sessions.h").search.finds.insert(search, (h, cb, cd, specific));
+            }
+            Err(r) => done(cb, cd, r),
+        }
     };
     search_copy(h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
         if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
@@ -1201,6 +1286,7 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
                 }
                 if let Some(s) = h.search.searches.get_mut(&handle) {
                     s.results = results.clone();
+                    s.searching = false;
                 }
             }
             trace("EOS_SessionSearch_Find(done)", || {
@@ -1218,36 +1304,41 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
             unsafe { call(cb, &info) };
         }
         Event::JoinDone { lobby, result } => {
-            let Some((name, presence, cb, cd)) =
-                super::lock_sdk(&H, "eos.sessions.h").joins.remove(lobby)
-            else {
+            let Some(waiting) = super::lock_sdk(&H, "eos.sessions.h").joins.remove(lobby) else {
                 return;
             };
             trace("EOS_Sessions_JoinSession(done)", || {
-                format!("{name} {lobby} {result:?}")
+                format!("{lobby} {result:?} ({} call(s))", waiting.len())
             });
             let code = match result {
                 JoinResult::Ok => {
-                    super::lock_sdk(&H, "eos.sessions.h").sessions.insert(
-                        name,
-                        Session {
-                            id: lobby.clone(),
-                            presence,
-                        },
-                    );
+                    let mut h = super::lock_sdk(&H, "eos.sessions.h");
+                    for w in &waiting {
+                        h.sessions.insert(
+                            w.name.clone(),
+                            Session {
+                                id: lobby.clone(),
+                                presence: w.presence,
+                            },
+                        );
+                    }
                     SUCCESS
                 }
                 JoinResult::Full => SESSION_TOO_MANY_PLAYERS,
                 JoinResult::NotAllowed | JoinResult::WrongSecret => SESSION_NOT_ALLOWED,
                 JoinResult::NotFound | JoinResult::TimedOut => SESSION_INVALID,
             };
+            let callbacks: Vec<(usize, usize)> =
+                waiting.into_iter().map(|w| (w.cb, w.cd)).collect();
             // As with lobbies: a LAN join beats any game's "joining" screen otherwise.
             later_after(super::lobby::JOIN_LATENCY, move || {
-                let info = abi::Completion {
-                    ResultCode: code,
-                    ClientData: cd,
-                };
-                unsafe { call(cb, &info) };
+                for (cb, cd) in callbacks {
+                    let info = abi::Completion {
+                        ResultCode: code,
+                        ClientData: cd,
+                    };
+                    unsafe { call(cb, &info) };
+                }
             });
         }
         Event::MemberStatus {
@@ -1897,5 +1988,130 @@ mod tests {
             ),
             "127.0.0.1"
         );
+    }
+
+    #[test]
+    fn copy_by_invite_and_ui_event_return_details_and_guard_nulls() {
+        let _guard = super::super::test_lock();
+        let mut out = 0x1234usize;
+        assert_eq!(
+            unsafe { copy_by_invite(0, std::ptr::null(), &mut out) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { copy_by_ui_event(0, std::ptr::null(), &mut out) },
+            INVALID_PARAMETERS
+        );
+
+        let peer = peerparty_core::PeerId([0x55; 16]);
+        let mut l = Lobby::new(NS);
+        l.id = "inv-sess-1".into();
+        let (inv_id, ui_ev) = super::super::lock_sdk(&H, "eos.sessions.h")
+            .invites
+            .record("sinv", l, peer);
+        let c_id = std::ffi::CString::new(inv_id).unwrap();
+
+        let mut h1 = 0usize;
+        assert_eq!(
+            unsafe {
+                copy_by_invite(
+                    0,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c_id.as_ptr() as usize,
+                    },
+                    &mut h1,
+                )
+            },
+            SUCCESS
+        );
+        assert_ne!(h1, 0);
+        unsafe { details_release(h1) };
+
+        let mut h2 = 0usize;
+        assert_eq!(
+            unsafe {
+                copy_by_ui_event(
+                    0,
+                    &abi::UiEventIdOptions {
+                        ApiVersion: 1,
+                        UiEventId: ui_ev,
+                    },
+                    &mut h2,
+                )
+            },
+            SUCCESS
+        );
+        assert_ne!(h2, 0);
+        unsafe { details_release(h2) };
+    }
+
+    #[test]
+    fn destroy_session_cancels_pending_join_and_players_done_nulls_empty_slice() {
+        let _guard = super::super::test_lock();
+        use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+
+        static PLAYERS_NULL: AtomicBool = AtomicBool::new(false);
+        static PLAYERS_COUNT: AtomicU32 = AtomicU32::new(99);
+        unsafe extern "system" fn on_players(info: *const RegisterInfo) {
+            let info = unsafe { &*info };
+            PLAYERS_NULL.store(info.Players.is_null(), Ordering::SeqCst);
+            PLAYERS_COUNT.store(info.Count, Ordering::SeqCst);
+        }
+        players_done(on_players as *const () as usize, 0, SUCCESS, Vec::new());
+        super::super::run_later();
+        assert!(PLAYERS_NULL.load(Ordering::SeqCst));
+        assert_eq!(PLAYERS_COUNT.load(Ordering::SeqCst), 0);
+
+        static JOIN_A_RES: AtomicI32 = AtomicI32::new(-1);
+        static DESTROY_RES: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_join_a(info: *const abi::Completion) {
+            JOIN_A_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+        unsafe extern "system" fn on_destroy(info: *const abi::Completion) {
+            DESTROY_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+
+        {
+            let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+            h.joins.insert(
+                "pending-sess-id".into(),
+                vec![
+                    PendingJoin {
+                        name: "sess-a".into(),
+                        presence: false,
+                        cb: on_join_a as *const () as usize,
+                        cd: 1,
+                    },
+                    PendingJoin {
+                        name: "sess-b".into(),
+                        presence: false,
+                        cb: 0,
+                        cd: 2,
+                    },
+                ],
+            );
+        }
+        unsafe {
+            destroy_session(
+                0,
+                &abi::PtrOptions {
+                    ApiVersion: 1,
+                    Value: c"sess-a".as_ptr() as usize,
+                },
+                0x10,
+                on_destroy as *const () as usize,
+            );
+        }
+        super::super::run_later();
+        assert_eq!(JOIN_A_RES.load(Ordering::SeqCst), NOT_FOUND);
+        assert_eq!(DESTROY_RES.load(Ordering::SeqCst), SUCCESS);
+
+        let remaining = super::super::lock_sdk(&H, "eos.sessions.h")
+            .joins
+            .remove("pending-sess-id")
+            .unwrap_or_default();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].name, "sess-b");
     }
 }

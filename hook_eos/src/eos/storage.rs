@@ -574,6 +574,17 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Bound per-chunk write buffer allocation so a corrupt or oversized chunk size cannot OOM.
+const MAX_WRITE_CHUNK: usize = 1024 * 1024;
+
+fn write_chunk_size(requested: u32) -> usize {
+    if requested == 0 {
+        4096
+    } else {
+        (requested as usize).min(MAX_WRITE_CHUNK)
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn player_write(_h: usize, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
         if o.is_null() {
@@ -581,7 +592,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let o = unsafe { &*o };
         let name = unsafe { text(o.filename) };
-        let (chunk, data_cb, progress_cb) = (if o.chunk == 0 { 4096 } else { o.chunk } as usize, o.data_callback, o.progress_callback);
+        let (chunk, data_cb, progress_cb) = (write_chunk_size(o.chunk), o.data_callback, o.progress_callback);
         let req = new_request(&name);
         let handle = handle_of(&req);
         trace("EOS_PlayerDataStorage_WriteFile", || name.clone());
@@ -839,5 +850,13 @@ mod tests {
         );
         super::super::run_later();
         assert_eq!(DEL_RES.load(Ordering::SeqCst), SUCCESS);
+    }
+
+    #[test]
+    fn write_chunk_size_clamps_default_and_oversized_requests() {
+        use super::*;
+        assert_eq!(write_chunk_size(0), 4096);
+        assert_eq!(write_chunk_size(8192), 8192);
+        assert_eq!(write_chunk_size(u32::MAX), MAX_WRITE_CHUNK);
     }
 }

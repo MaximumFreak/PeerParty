@@ -136,7 +136,7 @@ macro_rules! handlers {
             // edx:eax (edx is zero here); on x64 it's rax either way. Callers of the
             // narrower results ignore edx.
             unsafe extern "system" fn $name<const C: u8>($($a: usize),*) -> u64 {
-                unsafe { run(C, &[$($a),*]) as u64 }
+                crate::sys::ffi::catch_ffi(0, || unsafe { run(C, &[$($a),*]) as u64 })
             }
         )*
     };
