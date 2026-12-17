@@ -478,9 +478,12 @@ fn handle_stanza(state: &mut SessionState, xml: &str) -> Action {
                 && !user.is_empty()
                 && user.len() <= 128
             {
-                state.authed_user = sanitize_jid_node(&user);
-                state.bare_jid = format!("{}@{XMPP_DOMAIN}", state.authed_user);
-                state.full_jid = format!("{}/peerparty", state.bare_jid);
+                let sanitized = sanitize_jid_node(&user);
+                if !sanitized.is_empty() {
+                    state.authed_user = sanitized;
+                    state.bare_jid = format!("{}@{XMPP_DOMAIN}", state.authed_user);
+                    state.full_jid = format!("{}/peerparty", state.bare_jid);
+                }
             }
             state.stage = Stage::Authed;
             log!(
@@ -592,7 +595,9 @@ fn handle_presence(state: &mut SessionState, xml: &str) -> String {
 
     // Relay our presence stanza to all known LAN peers and remember it for peers who join later.
     let outgoing = stamp_from(xml, &state.full_jid);
-    if !ptype.eq_ignore_ascii_case("unavailable") {
+    if ptype.eq_ignore_ascii_case("unavailable") {
+        state.last_presence = None;
+    } else {
         state.last_presence = Some(outgoing.clone());
     }
     broadcast_to_lan(outgoing.as_bytes());
@@ -618,9 +623,10 @@ fn handle_muc_presence(state: &mut SessionState, to: &str, ptype: &str, xml: &st
         Some((r, n)) if !n.is_empty() => (r.to_string(), n.to_string()),
         _ => (to.to_string(), state.authed_user.clone()),
     };
+    let room_key = room_jid.to_ascii_lowercase();
 
     if ptype.eq_ignore_ascii_case("unavailable") {
-        state.rooms.remove(&room_jid);
+        state.rooms.remove(&room_key);
         let leave = format!(
             "<presence type='unavailable' from='{}/{}' to='{}'>\
              <x xmlns='http://jabber.org/protocol/muc#user'>\
@@ -636,8 +642,8 @@ fn handle_muc_presence(state: &mut SessionState, to: &str, ptype: &str, xml: &st
         return leave;
     }
 
-    if state.rooms.len() < MAX_ROOMS {
-        state.rooms.insert(room_jid.clone(), nick.clone());
+    if state.rooms.len() < MAX_ROOMS || state.rooms.contains_key(&room_key) {
+        state.rooms.insert(room_key, nick.clone());
     }
 
     // Notify peers over LAN about our room join.
@@ -694,9 +700,10 @@ fn handle_message(state: &mut SessionState, xml: &str) -> String {
         broadcast_to_lan(outgoing.as_bytes());
         if mtype.eq_ignore_ascii_case("groupchat") {
             let room_bare = to.split('/').next().unwrap_or(&to);
+            let room_key = room_bare.to_ascii_lowercase();
             let nick = state
                 .rooms
-                .get(room_bare)
+                .get(&room_key)
                 .map(String::as_str)
                 .unwrap_or(&state.authed_user);
             let from_room = format!("{room_bare}/{nick}");
@@ -752,7 +759,7 @@ fn format_incoming_lan_stanza(state: &SessionState, sender: PeerId, data: &[u8])
         .contains(&format!("@{XMPP_HANGOUTS_DOMAIN}"))
     {
         let room_bare = to.split('/').next().unwrap_or(&to);
-        if !state.rooms.contains_key(room_bare) {
+        if !state.rooms.contains_key(&room_bare.to_ascii_lowercase()) {
             return None;
         }
         let peer_nick = format!("shift_{}", account::shift_id_str(sender));
@@ -1063,11 +1070,27 @@ pub fn extract_attr(xml: &str, name: &str) -> Option<String> {
 
 fn extract_element_text(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}");
-    let start = xml.find(&open)?;
-    let after_open = find_tag_end(xml.as_bytes(), start)? + 1;
-    let close = format!("</{tag}>");
-    let end = xml[after_open..].find(&close)?;
-    Some(xml_unescape(xml[after_open..after_open + end].trim()))
+    let bytes = xml.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = xml[offset..].find(&open) {
+        let start = offset + rel;
+        let after_name = start + open.len();
+        if bytes
+            .get(after_name)
+            .is_some_and(|b| *b == b'>' || *b == b'/' || b.is_ascii_whitespace())
+        {
+            let tag_end = find_tag_end(bytes, start)?;
+            if tag_end > start + 1 && bytes[tag_end - 1] == b'/' {
+                return Some(String::new());
+            }
+            let after_open = tag_end + 1;
+            let close = format!("</{tag}>");
+            let end = xml[after_open..].find(&close)?;
+            return Some(xml_unescape(xml[after_open..after_open + end].trim()));
+        }
+        offset = after_name;
+    }
+    None
 }
 
 fn parse_sasl_plain_user(xml: &str) -> Option<String> {
@@ -1161,9 +1184,9 @@ fn strip_attr(head: &str, name: &str) -> String {
     let mut i = 0;
     // Copy `<tagname`
     while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
-        out.push(bytes[i] as char);
         i += 1;
     }
+    out.push_str(&head[..i]);
     while i < bytes.len() {
         let ws_start = i;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -1204,6 +1227,10 @@ fn strip_attr(head: &str, name: &str) -> String {
                     i += 1;
                 }
                 if i < bytes.len() {
+                    i += 1;
+                }
+            } else {
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
                     i += 1;
                 }
             }
@@ -1417,5 +1444,44 @@ mod tests {
         assert!(stun_binding_response(&bad_type, from).is_none());
         let v6: SocketAddr = "[::1]:1234".parse().unwrap();
         assert!(stun_binding_response(&req, v6).is_none());
+    }
+
+    #[test]
+    fn sasl_empty_sanitized_user_preserves_default_jid_and_unavailable_clears_presence() {
+        let mut state = SessionState::new();
+        let default_user = state.authed_user.clone();
+        // base64("\0!!!\0pw") = "ACEhIQBwdw=="
+        let auth =
+            "<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN'>ACEhIQBwdw==</auth>";
+        let _ = handle_stanza(&mut state, auth);
+        assert_eq!(state.authed_user, default_user);
+        assert!(!state.bare_jid.starts_with('@'));
+
+        let _ = handle_stanza(&mut state, "<presence><show>chat</show></presence>");
+        assert!(state.last_presence.is_some());
+        let _ = handle_stanza(&mut state, "<presence type='unavailable'/>");
+        assert!(state.last_presence.is_none());
+    }
+
+    #[test]
+    fn muc_room_lookup_is_case_insensitive_and_xml_helpers_handle_edge_cases() {
+        let mut state = SessionState::new();
+        let join = "<presence to='RoomOne@hangouts.chat.services.gearboxsoftware.com/me'><x xmlns='http://jabber.org/protocol/muc'/></presence>";
+        let _ = handle_stanza(&mut state, join);
+        let peer = PeerId([9; 16]);
+        let msg = "<message type='groupchat' to='roomone@hangouts.chat.services.gearboxsoftware.com'><body>hi</body></message>";
+        let delivered = format_incoming_lan_stanza(&state, peer, msg.as_bytes());
+        assert!(delivered.is_some(), "case-insensitive room match expected");
+
+        assert_eq!(
+            extract_element_text(
+                "<iq><resources>wrong</resources><resource>ok</resource></iq>",
+                "resource"
+            )
+            .as_deref(),
+            Some("ok")
+        );
+        let stripped = strip_attr("<message from=unquoted to='b' id='1'", "from");
+        assert_eq!(stripped, "<message to='b' id='1'");
     }
 }
