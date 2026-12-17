@@ -968,3 +968,46 @@ fn what_other_copies_put_in_a_lobby_is_bounded() {
         Some(MAX_PLAYERS as i64)
     );
 }
+
+#[test]
+fn omitting_team_id_joins_the_sessions_first_nonzero_team() {
+    let port = peerparty_core::test_ports::claim(1);
+    let game = format!("test:rallyhere:firstteam:{}", std::process::id());
+    let (a, b) = (start(&game, port, "a"), start(&game, port, "b"));
+    pump(&[&a, &b], "the copies to meet", || {
+        a.peers().iter().any(|(p, _)| *p == b.me()) && b.peers().iter().any(|(p, _)| *p == a.me())
+    });
+    let (_pa, _pb) = (Pumped::of(&a), Pumped::of(&b));
+    let (wa, wb) = (world_of(&a, &[&b]), world_of(&b, &[&a]));
+    let (mut sa, mut sb) = (state(), state());
+
+    // Create a session whose only team has non-zero id 2.
+    let r = req(
+        &wa,
+        &mut sa,
+        "POST",
+        "/session/v1/session",
+        r#"{"session_type":"example_party"}"#,
+    );
+    let id = json(&r.body)
+        .get("session_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut l = a.lobby(&id).unwrap();
+    let mut s = Session::from_lobby(&l);
+    s.teams = vec![Team { id: 2, max_size: 4 }];
+    l.attrs = s.to_attrs();
+    a.update(&id, Some(&l), &[], &[]).unwrap();
+
+    // Joining without `team_id` sends an empty secret and lands on team 2.
+    let r = req(
+        &wb,
+        &mut sb,
+        "POST",
+        &format!("/session/v1/session/{id}/player/me"),
+        "{}",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(json(&r.body).get("team_id").as_i64(), Some(2));
+}

@@ -165,13 +165,20 @@ pub fn unlink(world: &World, platform: &str, psid_b64: &str, id: &str) -> Reply 
     if l.owner != lan.me() {
         return not_owner();
     }
+    let mut s = Session::from_lobby(&l);
+    let same_platform = s.platform_session.as_ref().is_some_and(|list| {
+        list.as_arr().first().is_some_and(|e| {
+            e.get("platform")
+                .as_str()
+                .is_some_and(|p| p.eq_ignore_ascii_case(platform))
+        })
+    });
     let linked = decode(psid_b64)
         .map(|d| key(&d))
         .is_some_and(|k| link_of(&l).as_deref() == Some(k.as_str()));
-    if !platform_ok(platform) || !linked {
+    if !platform_ok(platform) || !linked || !same_platform {
         return link_not_found();
     }
-    let mut s = Session::from_lobby(&l);
     s.platform_session = None;
     let mut edited = l.clone();
     edited.attrs = s.to_attrs();

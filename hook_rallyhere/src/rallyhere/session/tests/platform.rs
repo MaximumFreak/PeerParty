@@ -603,13 +603,21 @@ fn two_copies_link_a_platform_session_and_a_stranger_finds_it() {
     let r = req(&wb, &mut sb, "POST", &link, "");
     assert_eq!(code(&r).as_deref(), Some("not_owner"));
 
-    // Unlinking: another psid is a 404, the right one a 204, then it is gone.
+    // Unlinking: another psid or another platform is a 404, the right one a 204, then it is gone.
     let other = encoding::base64(b"STEAM:7");
     let r = req(
         &wa,
         &mut sa,
         "DELETE",
         &format!("/session/v1/platform/Steam/platform-session/{other}/session/{id}"),
+        "",
+    );
+    assert_eq!(code(&r).as_deref(), Some("platform_session_not_found"));
+    let r = req(
+        &wa,
+        &mut sa,
+        "DELETE",
+        &format!("/session/v1/platform/Xbox/platform-session/{psid}/session/{id}"),
         "",
     );
     assert_eq!(code(&r).as_deref(), Some("platform_session_not_found"));

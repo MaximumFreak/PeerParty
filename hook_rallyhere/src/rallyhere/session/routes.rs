@@ -589,8 +589,8 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
         return Reply::err(400, "already_in_session", "Already in the session.", true);
     }
     let me = lan.me();
-    let team = body.get("team_id").as_i64().unwrap_or(0);
-    let secret = team.to_string();
+    let requested_team = body.get("team_id").as_i64();
+    let secret = requested_team.map_or_else(String::new, |t| t.to_string());
     let deadline = Instant::now() + JOIN_WAIT;
     let key = id.to_ascii_lowercase();
     {
@@ -659,6 +659,10 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
         }
         return join_error(result);
     }
+    let team = requested_team.unwrap_or_else(|| {
+        lan.lobby(&lobby_id)
+            .map_or(0, |l| Session::from_lobby(&l).teams[0].id)
+    });
     let platform = crate::rallyhere::lock_sdk(state, "rallyhere.state").platform_name();
     let mine = PlayerFields {
         team: Some(team),
