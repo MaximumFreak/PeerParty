@@ -830,7 +830,12 @@ Output: 2 HDMI-A-1
 
 #[test]
 fn duplicate_resume_waits_for_atomic_running_sentinel_before_treating_as_stale() {
-    let dir = temp_dir("sentinel-race");
+    let dir = std::env::temp_dir().join(format!(
+        "peerparty-handoff-sentinel-race-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
     let sentinel = dir.join(APPLIANCE_SENTINEL_FILENAME);
 
     // 1. Stale pending sentinel with no owner committing phase=running -> Stale.
