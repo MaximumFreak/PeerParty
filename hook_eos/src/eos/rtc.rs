@@ -35,8 +35,8 @@ use peerparty_core::{Event, Lan};
 use super::abi::result::*;
 use super::ids::{self, intern, text};
 use super::{
-    Kind, add_listener, call, hand_out, lan, later, listeners, owned_str, release, remove_listener,
-    trace,
+    Kind, add_listener, call, for_each_listener, hand_out, lan, later, owned_str, release,
+    remove_listener, trace,
 };
 use crate::voice::{self, Frame, RoomEvent};
 
@@ -903,9 +903,9 @@ fn devices_changed() {
     struct Info {
         ClientData: usize,
     }
-    for (f, cd) in listeners(Kind::RtcAudioDevices, None) {
+    for_each_listener(Kind::RtcAudioDevices, None, |f, cd| {
         unsafe { call(f, &Info { ClientData: cd }) };
-    }
+    });
 }
 
 // ---- EOS_RTCData ----
@@ -1096,8 +1096,10 @@ crate::sys::ffi::ffi_fn! {
         }
         lobby_voice_for(&lobby, o.LocalRTCOptions);
         super::lock_sdk(&STATE.lobby_rooms, "eos.rtc.lobby_rooms").remove(&lobby);
-        // Now, not when the tick's throttle next lets it: the game hears it's in.
-        sync_lobby_rooms_now();
+        // Join voice now (without waiting for the tick's throttle), but defer the
+        // notification callback until EOS_Platform_Tick so callers never see a
+        // re-entrant callback before join_lobby_room returns.
+        sync_lobby_rooms_now(true);
         lobby_done(cb, cd, SUCCESS, &lobby);
     }
 }
@@ -1112,7 +1114,8 @@ crate::sys::ffi::ffi_fn! {
         let left = voice::leave(lan, &key(&lobby_room(&lobby)));
         if left {
             super::lock_sdk(&STATE.lobby_rooms, "eos.rtc.lobby_rooms").insert(lobby.clone(), false);
-            fire_lobby_room(&lobby, false);
+            let left_lobby = lobby.clone();
+            later(move || fire_lobby_room(&left_lobby, false));
         }
         lobby_done(cb, cd, if left { SUCCESS } else { NOT_FOUND }, &lobby);
     }
@@ -1130,7 +1133,7 @@ struct LobbyRoomChanged {
 
 fn fire_lobby_room(lobby: &str, connected: bool) {
     let id = intern(lobby);
-    for (f, cd) in listeners(Kind::LobbyRtcConnection, None) {
+    for_each_listener(Kind::LobbyRtcConnection, None, |f, cd| {
         let info = LobbyRoomChanged {
             ClientData: cd,
             LobbyId: id,
@@ -1139,7 +1142,7 @@ fn fire_lobby_room(lobby: &str, connected: bool) {
             DisconnectReason: SUCCESS,
         };
         unsafe { call(f, &info) };
-    }
+    });
 }
 
 /// Lobby rooms follow the lobbies: joined when we're in a lobby (unless the game left
@@ -1153,10 +1156,10 @@ fn sync_lobby_rooms() {
         }
         *last = Some(std::time::Instant::now());
     }
-    sync_lobby_rooms_now();
+    sync_lobby_rooms_now(false);
 }
 
-fn sync_lobby_rooms_now() {
+fn sync_lobby_rooms_now(defer_notify: bool) {
     let Some(lan) = lan() else { return };
     // Only lobbies with a voice room: each joined as the game asked for it.
     let lobbies: Vec<String> = lan
@@ -1200,7 +1203,11 @@ fn sync_lobby_rooms_now() {
             super::lock_sdk(&STATE.lobby_wishes, "eos.rtc.lobby_wishes").remove(&l);
             voice::leave(lan, &room);
         }
-        fire_lobby_room(&l, join);
+        if defer_notify {
+            later(move || fire_lobby_room(&l, join));
+        } else {
+            fire_lobby_room(&l, join);
+        }
     }
 }
 
@@ -1282,7 +1289,7 @@ pub fn pump(lan: &Lan) {
                     let joined = matches!(ev, RoomEvent::Joined(_));
                     trace("RTC participant", || format!("{room} {p} joined={joined}"));
                     let puid = ids::puid(p);
-                    for (f, cd) in listeners(Kind::RtcParticipantStatus, Some(room)) {
+                    for_each_listener(Kind::RtcParticipantStatus, Some(room), |f, cd| {
                         let info = ParticipantStatusInfo {
                             ClientData: cd,
                             LocalUserId: me,
@@ -1294,9 +1301,9 @@ pub fn pump(lan: &Lan) {
                             bParticipantInBlocklist: 0,
                         };
                         unsafe { call(f, &info) };
-                    }
+                    });
                     if joined {
-                        for (f, cd) in listeners(Kind::RtcDataParticipant, Some(room)) {
+                        for_each_listener(Kind::RtcDataParticipant, Some(room), |f, cd| {
                             let info = DataParticipantInfo {
                                 ClientData: cd,
                                 LocalUserId: me,
@@ -1305,11 +1312,11 @@ pub fn pump(lan: &Lan) {
                                 DataStatus: DATA_ENABLED,
                             };
                             unsafe { call(f, &info) };
-                        }
+                        });
                     }
                 }
                 RoomEvent::Speaking(p, speaking) => {
-                    for (f, cd) in listeners(Kind::RtcAudioParticipant, Some(room)) {
+                    for_each_listener(Kind::RtcAudioParticipant, Some(room), |f, cd| {
                         let info = AudioParticipantInfo {
                             ClientData: cd,
                             LocalUserId: me,
@@ -1319,7 +1326,7 @@ pub fn pump(lan: &Lan) {
                             AudioStatus: AUDIO_ENABLED,
                         };
                         unsafe { call(f, &info) };
-                    }
+                    });
                 }
                 RoomEvent::Audio(p, mut frame) => {
                     let ch = frame.channels.max(1);
@@ -1334,7 +1341,7 @@ pub fn pump(lan: &Lan) {
                         SampleRate: frame.rate,
                         Channels: ch,
                     };
-                    for (f, cd) in listeners(Kind::RtcBeforeRender, Some(room)) {
+                    for_each_listener(Kind::RtcBeforeRender, Some(room), |f, cd| {
                         let info = BeforeRenderInfo {
                             ClientData: cd,
                             LocalUserId: me,
@@ -1343,12 +1350,12 @@ pub fn pump(lan: &Lan) {
                             ParticipantId: ids::puid(p),
                         };
                         unsafe { call(f, &info) };
-                    }
+                    });
                 }
                 // The SDK never delivers more; a game's buffer may be sized to it.
                 RoomEvent::Data(_, data) if data.len() > MAX_DATA as usize => {}
                 RoomEvent::Data(p, data) => {
-                    for (f, cd) in listeners(Kind::RtcData, Some(room)) {
+                    for_each_listener(Kind::RtcData, Some(room), |f, cd| {
                         let info = DataReceivedInfo {
                             ClientData: cd,
                             LocalUserId: me,
@@ -1362,7 +1369,7 @@ pub fn pump(lan: &Lan) {
                             ParticipantId: ids::puid(p),
                         };
                         unsafe { call(f, &info) };
-                    }
+                    });
                 }
             }
         }

@@ -26,7 +26,7 @@ use peerparty_core::{Event, Lan, PeerId};
 
 use super::abi::result::*;
 use super::ids::{self, text};
-use super::{Kind, add_listener, call, lan, later, listeners, remove_listener, trace};
+use super::{Kind, add_listener, call, for_each_listener, lan, later, remove_listener, trace};
 
 pub(crate) const PREFIX: &str = "peerparty:eosci:";
 const INVITE: &str = "peerparty:eosci:invite:";
@@ -486,16 +486,16 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
         Payload: c_payload.as_ptr(),
     };
     if decision.received() {
-        for (f, cd) in listeners(Kind::CustomInviteReceived, None) {
+        for_each_listener(Kind::CustomInviteReceived, None, |f, cd| {
             unsafe { call(f, &info(cd)) };
-        }
+        });
     }
     if !decision.accept() {
         return;
     }
-    for (f, cd) in listeners(Kind::CustomInviteAccepted, None) {
+    for_each_listener(Kind::CustomInviteAccepted, None, |f, cd| {
         unsafe { call(f, &info(cd)) };
-    }
+    });
 }
 
 /// A request to join arrived. When the player accepts it (at once with auto-accept on),
@@ -514,30 +514,28 @@ fn receive_request(from: PeerId, connect: &str) {
         .requests
         .insert(from);
     trace("RequestToJoinReceived", || format!("from {from}"));
-    for (f, cd) in listeners(Kind::RequestToJoinReceived, None)
-        .into_iter()
-        .filter(|_| decision.received())
-    {
-        let info = RequestToJoinReceivedInfo {
-            ClientData: cd,
-            FromUserId: ids::puid(from),
-            ToUserId: ids::puid(me),
-        };
-        unsafe { call(f, &info) };
+    if decision.received() {
+        for_each_listener(Kind::RequestToJoinReceived, None, |f, cd| {
+            let info = RequestToJoinReceivedInfo {
+                ClientData: cd,
+                FromUserId: ids::puid(from),
+                ToUserId: ids::puid(me),
+            };
+            unsafe { call(f, &info) };
+        });
     }
     if !decision.accept() {
         return;
     }
     answer(from, true);
-    let overlay = listeners(Kind::RequestToJoinAccepted, None);
-    for (f, cd) in overlay {
+    for_each_listener(Kind::RequestToJoinAccepted, None, |f, cd| {
         let info = RequestToJoinOverlayInfo {
             ClientData: cd,
             TargetUserId: ids::puid(from),
             LocalUserId: ids::puid(me),
         };
         unsafe { call(f, &info) };
-    }
+    });
 }
 
 fn receive_response(from: PeerId, accepted: bool) {
@@ -551,7 +549,7 @@ fn receive_response(from: PeerId, accepted: bool) {
     trace("RequestToJoinResponseReceived", || {
         format!("from {from}: accepted={accepted}")
     });
-    for (f, cd) in listeners(Kind::RequestToJoinResponse, None) {
+    for_each_listener(Kind::RequestToJoinResponse, None, |f, cd| {
         let info = RequestToJoinResponseInfo {
             ClientData: cd,
             FromUserId: ids::puid(from),
@@ -563,7 +561,7 @@ fn receive_response(from: PeerId, accepted: bool) {
             },
         };
         unsafe { call(f, &info) };
-    }
+    });
 }
 
 /// What a LAN invite's connect string asks for, if it is one of ours.

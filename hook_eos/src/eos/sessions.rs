@@ -23,7 +23,9 @@ use super::shared_handles::{
     AttrCopy, InviteQueue, NotifyRegistry, SearchStore, eos_count_fn, eos_fn, eos_notify_pair,
     eos_release, hand_out_details as insert_details, handle_key,
 };
-use super::{Kind, call, hand_out, lan, later, later_after, listeners, owned_str, release, trace};
+use super::{
+    Kind, call, for_each_listener, hand_out, lan, later, later_after, owned_str, release, trace,
+};
 
 pub(super) const NS: &str = "eos.session";
 const HIDDEN: &str = "peerparty:";
@@ -222,6 +224,11 @@ struct Handles {
     actives: HashMap<usize, Box<String>>,
     /// core id -> waiters for a join in flight.
     joins: HashMap<String, Vec<PendingJoin>>,
+    /// Join answers received from the LAN and waiting out JOIN_LATENCY before firing,
+    /// keyed by a monotonic token so DestroySession or MemberStatus::Closed can still
+    /// cancel them instead of letting a stale timer fire SUCCESS.
+    next_delivery: u64,
+    delivering: HashMap<u64, (String, Vec<PendingJoin>)>,
     invites: InviteQueue,
     /// Registered players of sessions we joined, as we registered them.
     registered: HashMap<String, Vec<peerparty_core::PeerId>>,
@@ -614,6 +621,26 @@ eos_fn! {
                     true
                 }
             });
+            h.delivering.retain(|_, (id, waiters)| {
+                let before = waiters.len();
+                let mut kept = Vec::with_capacity(before);
+                for entry in std::mem::take(waiters) {
+                    if entry.name == name {
+                        cancelled_cbs.push((entry.cb, entry.cd));
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                *waiters = kept;
+                if waiters.is_empty() {
+                    if before > 0 {
+                        cancelled_ids.push(id.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
             (s, cancelled_cbs, cancelled_ids)
         };
         let had_pending = !cancelled_cbs.is_empty();
@@ -781,7 +808,7 @@ fn change_registration(o: *const PlayersOptions, cd: usize, cb: usize, add: bool
         let there = list.contains(&p);
         if add && !there {
             if list.len() as u32 >= l.max_members {
-                return players_done(cb, cd, SESSION_TOO_MANY_PLAYERS, changed);
+                return players_done(cb, cd, SESSION_TOO_MANY_PLAYERS, Vec::new());
             }
             list.push(p);
         } else if !add && there {
@@ -821,43 +848,40 @@ fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
         format!("{invite_id} session={} from={from}", lobby.id)
     });
     let decision = crate::invite::decision(from, connect, Some(&lobby));
-    for (f, cd) in listeners(Kind::SessionInviteReceived, None)
-        .into_iter()
-        .filter(|_| decision.received())
-    {
-        let info = InviteReceivedInfo {
-            ClientData: cd,
-            LocalUserId: local,
-            TargetUserId: sender,
-            InviteId: intern(&invite_id),
-        };
-        unsafe { call(f, &info) };
-    }
-    if !decision.accept() {
-        return;
-    }
-    let accepted = listeners(Kind::SessionInviteAccepted, None);
-    if !accepted.is_empty() {
-        for (f, cd) in accepted {
-            let info = InviteAcceptedInfo {
+    if decision.received() {
+        for_each_listener(Kind::SessionInviteReceived, None, |f, cd| {
+            let info = InviteReceivedInfo {
                 ClientData: cd,
-                SessionId: intern(&lobby.id),
                 LocalUserId: local,
                 TargetUserId: sender,
                 InviteId: intern(&invite_id),
             };
             unsafe { call(f, &info) };
-        }
+        });
+    }
+    if !decision.accept() {
         return;
     }
-    for (f, cd) in listeners(Kind::JoinSessionAccepted, None) {
+    if for_each_listener(Kind::SessionInviteAccepted, None, |f, cd| {
+        let info = InviteAcceptedInfo {
+            ClientData: cd,
+            SessionId: intern(&lobby.id),
+            LocalUserId: local,
+            TargetUserId: sender,
+            InviteId: intern(&invite_id),
+        };
+        unsafe { call(f, &info) };
+    }) {
+        return;
+    }
+    for_each_listener(Kind::JoinSessionAccepted, None, |f, cd| {
         let info = JoinAcceptedInfo {
             ClientData: cd,
             LocalUserId: local,
             UiEventId: ui_event,
         };
         unsafe { call(f, &info) };
-    }
+    });
 }
 
 fn hand_out_details(l: Lobby, out: *mut usize) -> i32 {
@@ -1304,40 +1328,51 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
             unsafe { call(cb, &info) };
         }
         Event::JoinDone { lobby, result } => {
-            let Some(waiting) = super::lock_sdk(&H, "eos.sessions.h").joins.remove(lobby) else {
-                return;
+            let (token, count, code) = {
+                let mut h = super::lock_sdk(&H, "eos.sessions.h");
+                let Some(waiting) = h.joins.remove(lobby) else {
+                    return;
+                };
+                let count = waiting.len();
+                let code = match result {
+                    JoinResult::Ok => {
+                        for w in &waiting {
+                            h.sessions.insert(
+                                w.name.clone(),
+                                Session {
+                                    id: lobby.clone(),
+                                    presence: w.presence,
+                                },
+                            );
+                        }
+                        SUCCESS
+                    }
+                    JoinResult::Full => SESSION_TOO_MANY_PLAYERS,
+                    JoinResult::NotAllowed | JoinResult::WrongSecret => SESSION_NOT_ALLOWED,
+                    JoinResult::NotFound | JoinResult::TimedOut => SESSION_INVALID,
+                };
+                let token = h.next_delivery;
+                h.next_delivery = h.next_delivery.wrapping_add(1);
+                h.delivering.insert(token, (lobby.clone(), waiting));
+                (token, count, code)
             };
             trace("EOS_Sessions_JoinSession(done)", || {
-                format!("{lobby} {result:?} ({} call(s))", waiting.len())
+                format!("{lobby} {result:?} ({count} call(s))")
             });
-            let code = match result {
-                JoinResult::Ok => {
-                    let mut h = super::lock_sdk(&H, "eos.sessions.h");
-                    for w in &waiting {
-                        h.sessions.insert(
-                            w.name.clone(),
-                            Session {
-                                id: lobby.clone(),
-                                presence: w.presence,
-                            },
-                        );
-                    }
-                    SUCCESS
-                }
-                JoinResult::Full => SESSION_TOO_MANY_PLAYERS,
-                JoinResult::NotAllowed | JoinResult::WrongSecret => SESSION_NOT_ALLOWED,
-                JoinResult::NotFound | JoinResult::TimedOut => SESSION_INVALID,
-            };
-            let callbacks: Vec<(usize, usize)> =
-                waiting.into_iter().map(|w| (w.cb, w.cd)).collect();
             // As with lobbies: a LAN join beats any game's "joining" screen otherwise.
             later_after(super::lobby::JOIN_LATENCY, move || {
-                for (cb, cd) in callbacks {
+                let Some((_, waiting)) = super::lock_sdk(&H, "eos.sessions.h")
+                    .delivering
+                    .remove(&token)
+                else {
+                    return;
+                };
+                for w in waiting {
                     let info = abi::Completion {
                         ResultCode: code,
-                        ClientData: cd,
+                        ClientData: w.cd,
                     };
-                    unsafe { call(cb, &info) };
+                    unsafe { call(w.cb, &info) };
                 }
             });
         }
@@ -1347,9 +1382,24 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
             ..
         } => {
             // The host ended it: the session is gone here too.
-            let mut h = super::lock_sdk(&H, "eos.sessions.h");
-            h.sessions.retain(|_, s| s.id != *lobby);
-            h.registered.remove(lobby);
+            let cancelled = {
+                let mut h = super::lock_sdk(&H, "eos.sessions.h");
+                h.sessions.retain(|_, s| s.id != *lobby);
+                h.registered.remove(lobby);
+                let mut out = Vec::new();
+                h.delivering.retain(|_, (id, waiters)| {
+                    if id == lobby {
+                        out.append(waiters);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                out
+            };
+            for w in cancelled {
+                done(w.cb, w.cd, SESSION_INVALID);
+            }
         }
         Event::Invite {
             from,
@@ -2113,5 +2163,59 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].name, "sess-b");
+    }
+
+    #[test]
+    fn destroy_session_cancels_delivering_join_during_latency_window() {
+        let _guard = super::super::test_lock();
+        use std::sync::atomic::{AtomicI32, Ordering};
+
+        static JOIN_RES: AtomicI32 = AtomicI32::new(-1);
+        static DESTROY_RES: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_join(info: *const abi::Completion) {
+            JOIN_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+        unsafe extern "system" fn on_destroy(info: *const abi::Completion) {
+            DESTROY_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+
+        let token = {
+            let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+            let token = h.next_delivery;
+            h.next_delivery = h.next_delivery.wrapping_add(1);
+            h.delivering.insert(
+                token,
+                (
+                    "delivering-sess-id".into(),
+                    vec![PendingJoin {
+                        name: "delivering-sess".into(),
+                        presence: false,
+                        cb: on_join as *const () as usize,
+                        cd: 1,
+                    }],
+                ),
+            );
+            token
+        };
+
+        unsafe {
+            destroy_session(
+                0,
+                &abi::PtrOptions {
+                    ApiVersion: 1,
+                    Value: c"delivering-sess".as_ptr() as usize,
+                },
+                0x20,
+                on_destroy as *const () as usize,
+            );
+        }
+        super::super::run_later();
+        assert_eq!(JOIN_RES.load(Ordering::SeqCst), NOT_FOUND);
+        assert_eq!(DESTROY_RES.load(Ordering::SeqCst), SUCCESS);
+        assert!(
+            !super::super::lock_sdk(&H, "eos.sessions.h")
+                .delivering
+                .contains_key(&token)
+        );
     }
 }

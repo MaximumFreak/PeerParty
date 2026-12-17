@@ -10,7 +10,7 @@ use peerparty_core::{CloseReason, Event, Lan, SendResult};
 
 use super::abi::{self, result::*};
 use super::ids;
-use super::{Kind, add_listener, call, lan, later, listeners, remove_listener, trace};
+use super::{Kind, add_listener, call, for_each_listener, lan, later, remove_listener, trace};
 
 /// Process-global EOS P2P configuration and NAT query state.
 ///
@@ -547,7 +547,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
         Event::ChanRequest { peer, socket } => {
             trace("P2P request", || format!("{peer} {socket}"));
             let sid = socket_id(socket);
-            for (f, cd) in listeners(Kind::P2PRequest, Some(socket)) {
+            for_each_listener(Kind::P2PRequest, Some(socket), |f, cd| {
                 let info = abi::ConnectionInfo {
                     ClientData: cd,
                     LocalUserId: local,
@@ -555,12 +555,12 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     SocketId: &sid,
                 };
                 unsafe { call(f, &info) };
-            }
+            });
         }
         Event::ChanOpen { peer, socket } => {
             trace("P2P established", || format!("{peer} {socket}"));
             let sid = socket_id(socket);
-            for (f, cd) in listeners(Kind::P2PEstablished, Some(socket)) {
+            for_each_listener(Kind::P2PEstablished, Some(socket), |f, cd| {
                 let info = abi::ConnectionEstablishedInfo {
                     ClientData: cd,
                     LocalUserId: local,
@@ -571,7 +571,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     NetworkType: 1,
                 };
                 unsafe { call(f, &info) };
-            }
+            });
         }
         Event::ChanClosed {
             peer,
@@ -581,7 +581,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             trace("P2P closed", || format!("{peer} {socket} {reason:?}"));
             let sid = socket_id(socket);
             if *reason == CloseReason::Lost {
-                for (f, cd) in listeners(Kind::P2PInterrupted, Some(socket)) {
+                for_each_listener(Kind::P2PInterrupted, Some(socket), |f, cd| {
                     let info = abi::ConnectionInfo {
                         ClientData: cd,
                         LocalUserId: local,
@@ -589,14 +589,14 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                         SocketId: &sid,
                     };
                     unsafe { call(f, &info) };
-                }
+                });
             }
             let code = match reason {
                 CloseReason::ByLocal => 1,
                 CloseReason::ByPeer => 2,
                 CloseReason::Lost => 3,
             };
-            for (f, cd) in listeners(Kind::P2PClosed, Some(socket)) {
+            for_each_listener(Kind::P2PClosed, Some(socket), |f, cd| {
                 let info = abi::ConnectionClosedInfo {
                     ClientData: cd,
                     LocalUserId: local,
@@ -605,7 +605,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     Reason: code,
                 };
                 unsafe { call(f, &info) };
-            }
+            });
         }
         _ => {}
     }
