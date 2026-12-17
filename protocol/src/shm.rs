@@ -153,9 +153,20 @@ impl SeqLock<'_> {
     }
 
     pub(crate) fn write(&self, f: impl FnOnce()) {
-        let odd = self.begin_write();
+        struct Guard<'a, 'b> {
+            lock: &'b SeqLock<'a>,
+            odd: u32,
+        }
+        impl Drop for Guard<'_, '_> {
+            fn drop(&mut self) {
+                self.lock.end_write(self.odd);
+            }
+        }
+        let _guard = Guard {
+            lock: self,
+            odd: self.begin_write(),
+        };
         f();
-        self.end_write(odd);
     }
 
     #[cfg(test)]
@@ -270,12 +281,24 @@ impl FrameHeader {
     }
 
     /// Publishes a frame whose pixels `pixels` writes (it runs while the sequence is
-    /// odd, so no reader takes a half-written frame).
+    /// odd, so no reader takes a half-written frame). Always restores an even sequence
+    /// number even if `pixels` unwinds.
     pub fn publish(&self, f: &FrameWrite<'_>, pixels: impl FnOnce()) {
-        let seq = self.begin_write();
+        struct Guard<'a> {
+            header: &'a FrameHeader,
+            seq: u32,
+        }
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.header.end_write(self.seq);
+            }
+        }
+        let _guard = Guard {
+            header: self,
+            seq: self.begin_write(),
+        };
         pixels();
         self.set_frame(f);
-        self.end_write(seq);
     }
 
     /// Hides the frame (nothing to write when it's hidden already).
@@ -526,5 +549,35 @@ mod tests {
         assert_eq!(after & 1, 0, "wrapped seqlock must remain even");
         assert_eq!(lock.read_once(true, |s| s), Some(after));
         assert_eq!(lock.read_retry(2, Some), Some(after));
+    }
+
+    #[test]
+    fn seqlock_write_and_frame_publish_restore_even_seq_on_panic() {
+        let seq = AtomicU32::new(0);
+        let lock = SeqLock(&seq);
+        let r1 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lock.write(|| panic!("shm seqlock boom"));
+        }));
+        assert!(r1.is_err());
+        assert_eq!(seq.load(Ordering::Acquire) & 1, 0);
+        assert!(lock.read_once(true, |s| s).is_some());
+
+        let header = FrameHeader::new();
+        let r2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            header.publish(
+                &FrameWrite {
+                    visible: true,
+                    w: 128,
+                    h: 64,
+                    ..Default::default()
+                },
+                || panic!("pixel writer boom"),
+            );
+        }));
+        assert!(r2.is_err());
+        let info = header.read();
+        assert!(!info.writing());
+        assert!(!info.visible);
+        assert_eq!(header.read_stable(|f| f.w), Some(0));
     }
 }
