@@ -112,7 +112,8 @@ fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
         true,
     );
     assert_eq!(SEAT.opening.load(Ordering::Relaxed), 0x2000);
-    // INPUT_FLAG_PAD_HELD suppresses SEAT.opening, updates seat, and yields Policy::BlockAll.
+    // INPUT_FLAG_PAD_HELD suppresses SEAT.opening, updates seat (including pinned KBM keys),
+    // and yields Policy::BlockAll.
     let held_snap = InputSnapshot {
         mode: InputMode::Virtual,
         flags: INPUT_FLAG_CLAIM_PRESS | INPUT_FLAG_PAD_HELD,
@@ -123,12 +124,22 @@ fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
             buttons: 0x1000,
             ..Default::default()
         },
+        keyboard: peerparty_protocol::input_shm::VirtualKeyboard {
+            device_key: 0xAAAA_1111,
+            ..Default::default()
+        },
+        mouse: peerparty_protocol::input_shm::VirtualMouse {
+            device_key: 0xBBBB_2222,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert_eq!(virtual_policy(held_snap), Policy::BlockAll);
     assert_eq!(SEAT.opening.load(Ordering::Relaxed), 0);
     assert_eq!(SEAT.slot.load(Ordering::Relaxed), 4);
     assert_eq!(SEAT.key.load(Ordering::Relaxed), 0x55);
+    assert_eq!(SEAT.kb_device_key.load(Ordering::Relaxed), 0xAAAA_1111);
+    assert_eq!(SEAT.mouse_device_key.load(Ordering::Relaxed), 0xBBBB_2222);
     // Releasing PAD_HELD returns Policy::Virtual with the same seat.
     let live_snap = InputSnapshot {
         flags: 0,
@@ -136,6 +147,8 @@ fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
     };
     assert_eq!(virtual_policy(live_snap), Policy::Virtual(live_snap));
     SEAT.opening.store(0, Ordering::Relaxed);
+    SEAT.kb_device_key.store(0, Ordering::Relaxed);
+    SEAT.mouse_device_key.store(0, Ordering::Relaxed);
 }
 
 #[test]

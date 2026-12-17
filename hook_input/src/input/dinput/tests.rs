@@ -14,7 +14,9 @@ use super::pack::{
     apply_keyboard_state, buttons_down, emit_pinned_keyboard_events, emit_pinned_mouse_events,
     keep_events, middle, pack, pack_keyboard, pack_mouse_state,
 };
-use super::state::{COUNTERS, Dev, Kind, Obj, STATE, What, allow_standby_guid, probe_dev};
+use super::state::{
+    COUNTERS, Dev, Kind, MouseLast, Obj, STATE, What, allow_standby_guid, probe_dev,
+};
 use crate::input::{device, guid};
 
 #[test]
@@ -794,32 +796,47 @@ fn pinned_mouse_events_flush_buttons_and_sync_deltas_without_jump() {
             buf.as_mut_ptr(),
             20,
             8,
-            true,
-            (10, 20, 0, 0b11),
-            Some((10, 20, 0, 0)),
+            Some((10, 20, 0, 0b11)),
+            None,
+            Some(MouseLast {
+                deltas: Some((10, 20, 0)),
+                buttons: 0,
+            }),
             100,
             &mut next_seq,
         )
     };
     assert_eq!(w, 2);
-    assert_eq!(last, (10, 20, 0, 0b11));
+    assert_eq!(
+        last,
+        MouseLast {
+            deltas: Some((10, 20, 0)),
+            buttons: 0b11,
+        }
+    );
 
-    // Lose focus / open overlay while mouse moves from (10, 20) -> (510, 620):
+    // Lose focus while mouse moves from (10, 20) -> (510, 620) with live SHM counters:
     // must emit button-up events for LMB + RMB and sync delta baseline to (510, 620).
     let (w, last) = unsafe {
         emit_pinned_mouse_events(
             buf.as_mut_ptr(),
             20,
             8,
-            false,
-            (510, 620, 120, 0b11),
+            None,
+            Some((510, 620, 120)),
             Some(last),
             200,
             &mut next_seq,
         )
     };
     assert_eq!(w, 2);
-    assert_eq!(last, (510, 620, 120, 0));
+    assert_eq!(
+        last,
+        MouseLast {
+            deltas: Some((510, 620, 120)),
+            buttons: 0,
+        }
+    );
     let e0_ofs = u32::from_le_bytes(buf[0..4].try_into().unwrap());
     let e0_val = u32::from_le_bytes(buf[4..8].try_into().unwrap());
     let e1_ofs = u32::from_le_bytes(buf[20..24].try_into().unwrap());
@@ -833,16 +850,128 @@ fn pinned_mouse_events_flush_buttons_and_sync_deltas_without_jump() {
             buf.as_mut_ptr(),
             20,
             8,
-            true,
-            (515, 620, 120, 0),
+            Some((515, 620, 120, 0)),
+            None,
             Some(last),
             300,
             &mut next_seq,
         )
     };
     assert_eq!(w, 1);
-    assert_eq!(last, (515, 620, 120, 0));
+    assert_eq!(
+        last,
+        MouseLast {
+            deltas: Some((515, 620, 120)),
+            buttons: 0,
+        }
+    );
     let dx_ofs = u32::from_le_bytes(buf[0..4].try_into().unwrap());
     let dx_val = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as i32;
     assert_eq!((dx_ofs, dx_val), (0, 5));
+}
+
+#[test]
+fn pinned_mouse_block_all_flushes_buttons_and_rebaselines_without_jump() {
+    let mut seq = 1u32;
+    let mut next_seq = || {
+        seq += 1;
+        seq
+    };
+    let mut buf = [0u8; 4 * 20];
+    let held = MouseLast {
+        deltas: Some((1000, -2000, 120)),
+        buttons: 0b11,
+    };
+
+    // Entering Policy::BlockAll with room=1 flushes one button at a time and invalidates deltas.
+    let (w, after_one) = unsafe {
+        emit_pinned_mouse_events(
+            buf.as_mut_ptr(),
+            20,
+            1,
+            None,
+            None,
+            Some(held),
+            100,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 1);
+    assert_eq!(
+        after_one,
+        MouseLast {
+            deltas: None,
+            buttons: 0b10,
+        }
+    );
+    let (w, after_two) = unsafe {
+        emit_pinned_mouse_events(
+            buf.as_mut_ptr(),
+            20,
+            4,
+            None,
+            None,
+            Some(after_one),
+            101,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 1);
+    assert_eq!(
+        after_two,
+        MouseLast {
+            deltas: None,
+            buttons: 0,
+        }
+    );
+
+    // Resuming at large cumulative counters must produce zero delta jump while still
+    // reporting a newly pressed button.
+    let (w, resumed) = unsafe {
+        emit_pinned_mouse_events(
+            buf.as_mut_ptr(),
+            20,
+            4,
+            Some((50_000, -40_000, 360, 0b01)),
+            None,
+            Some(after_two),
+            200,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 1);
+    assert_eq!(
+        resumed,
+        MouseLast {
+            deltas: Some((50_000, -40_000, 360)),
+            buttons: 0b01,
+        }
+    );
+    let e0_ofs = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+    let e0_val = u32::from_le_bytes(buf[4..8].try_into().unwrap());
+    assert_eq!((e0_ofs, e0_val), (12, 0x80));
+
+    // GetDeviceState after BlockAll invalidation also produces (0, 0, 0) instead of jumping.
+    let mut state_buf = [0u8; 20];
+    let m = VirtualMouse {
+        active: true,
+        delta_x: 50_000,
+        delta_y: -40_000,
+        wheel_delta: 360,
+        buttons: 0b01,
+        device_key: 0x1234,
+        ..Default::default()
+    };
+    let next = pack_mouse_state(&mut state_buf, &m, Some(after_two));
+    assert_eq!(i32::from_le_bytes(state_buf[0..4].try_into().unwrap()), 0);
+    assert_eq!(i32::from_le_bytes(state_buf[4..8].try_into().unwrap()), 0);
+    assert_eq!(i32::from_le_bytes(state_buf[8..12].try_into().unwrap()), 0);
+    assert_eq!(state_buf[12], 0x80);
+    assert_eq!(
+        next,
+        MouseLast {
+            deltas: Some((50_000, -40_000, 360)),
+            buttons: 0b01,
+        }
+    );
 }

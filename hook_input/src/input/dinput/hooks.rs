@@ -300,7 +300,7 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     }
     let info = probe_dev(d);
     release(d);
-    if info.kind != Kind::Joystick && matches!(info.dev_type & 0xFF, 0x11 | 0x01) {
+    if info.kind != Kind::Joystick {
         return false;
     }
     let carrier_needed = device::needs_carrier_anchor(&snap);
