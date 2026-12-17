@@ -281,6 +281,62 @@ impl GlSurfaceCapture {
         }
     }
 
+    /// Releases all non-GL resources (`SyncFd`, `EGLImage`, headless Vulkan
+    /// images/memory/semaphores) when the owning GL context is being destroyed and may
+    /// not be current on the calling thread.
+    pub(super) unsafe fn destroy_external_only(&mut self, vk_alloc: Option<&GlxVkAllocator>) {
+        let egl = egl_funcs();
+        if let Some(alloc) = vk_alloc
+            && self.slots.iter().any(|s| {
+                matches!(
+                    s.backing,
+                    SlotBacking::VkMem {
+                        sync_relay: Some(_),
+                        ..
+                    }
+                )
+            })
+        {
+            unsafe { alloc.wait_idle_for_relay() };
+        }
+        for slot in self.slots.drain(..) {
+            if let GlSlotSync::SyncFd(fd) = slot.sync
+                && fd >= 0
+            {
+                unsafe { libc::close(fd) };
+            }
+            match slot.backing {
+                SlotBacking::Egl { egl_dpy, egl_image } => {
+                    if !egl_image.is_null()
+                        && let Some(destroy_img) = egl.and_then(|e| e.destroy_image)
+                    {
+                        unsafe { destroy_img(egl_dpy, egl_image) };
+                    }
+                }
+                SlotBacking::VkMem {
+                    vk_image,
+                    vk_memory,
+                    sync_relay,
+                    ..
+                } => {
+                    if let Some(relay) = sync_relay
+                        && let Some(alloc) = vk_alloc
+                    {
+                        unsafe {
+                            alloc.free_sync_relay_no_wait(
+                                relay.vk_gl_to_vk_sem,
+                                relay.vk_export_sem,
+                            );
+                        }
+                    }
+                    if let Some(alloc) = vk_alloc {
+                        unsafe { alloc.free_slot(vk_image, vk_memory) };
+                    }
+                }
+            }
+        }
+    }
+
     fn is_slot_ready(&mut self, gl: &GlFuncs, idx: usize) -> bool {
         let slot = &mut self.slots[idx];
         if slot.host_busy {
@@ -836,6 +892,19 @@ fn publish_frame_and_decide_swap_skip(
     }
 }
 
+pub(super) fn take_context_capture(ctx_key: usize) -> Option<GlSurfaceCapture> {
+    let mut inner = gl_state().inner.lock();
+    inner
+        .contexts
+        .remove(&ctx_key)
+        .and_then(|entry| entry.capture)
+}
+
+pub(super) unsafe fn destroy_detached_capture(mut cap: GlSurfaceCapture) {
+    let inner = gl_state().inner.lock();
+    unsafe { cap.destroy_external_only(inner.vk_alloc.as_ref()) };
+}
+
 pub(super) unsafe fn capture_current_frame(
     ctx_key: usize,
     drawable_key: usize,
@@ -913,4 +982,46 @@ pub(super) unsafe fn capture_current_frame(
     cap.slots[slot_idx].sync = slot_sync;
 
     publish_frame_and_decide_swap_skip(client, entry, slot_idx, sync_fd, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destroy_external_only_closes_sync_fds_without_gl_calls() {
+        let mut pipe_fds = [-1 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+        let sync_fd = pipe_fds[0];
+        let write_end = pipe_fds[1];
+
+        let mut cap = GlSurfaceCapture {
+            generation: 1,
+            width: 640,
+            height: 480,
+            is_egl: false,
+            has_native_fence: false,
+            negotiated_with_caps: true,
+            egl_dpy: ptr::null_mut(),
+            slots: vec![GlSlot {
+                tex: 7,
+                fbo: 8,
+                backing: SlotBacking::VkMem {
+                    gl_mem_obj: 9,
+                    vk_image: 0,
+                    vk_memory: 0,
+                    sync_relay: None,
+                },
+                sync: GlSlotSync::SyncFd(sync_fd),
+                host_busy: false,
+            }],
+            default_fb_props: None,
+            seq: 0,
+        };
+
+        unsafe { cap.destroy_external_only(None) };
+        assert!(cap.slots.is_empty());
+        assert_eq!(unsafe { libc::fcntl(sync_fd, libc::F_GETFD) }, -1);
+        unsafe { libc::close(write_end) };
+    }
 }

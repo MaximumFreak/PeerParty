@@ -66,6 +66,7 @@ pub(super) const GLX_HEIGHT: i32 = 0x801E;
 // --- Function pointer types ----------------------------------------------------------
 
 pub(super) type PfnGlxSwapBuffers = unsafe extern "C" fn(*mut c_void, usize);
+pub(super) type PfnGlxDestroyContext = unsafe extern "C" fn(*mut c_void, *mut c_void);
 pub(super) type PfnGlxGetProcAddress = unsafe extern "C" fn(*const c_char) -> *mut c_void;
 pub(super) type PfnGlxGetCurrentContext = unsafe extern "C" fn() -> *mut c_void;
 pub(super) type PfnGlxQueryDrawable = unsafe extern "C" fn(*mut c_void, usize, c_int, *mut c_uint);
@@ -82,6 +83,7 @@ pub(super) type PfnXGetGeometry = unsafe extern "C" fn(
 ) -> c_int;
 
 pub(super) type PfnEglSwapBuffers = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
+pub(super) type PfnEglDestroyContext = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
 pub(super) type PfnEglGetProcAddress = unsafe extern "C" fn(*const c_char) -> *mut c_void;
 pub(super) type PfnEglGetCurrentContext = unsafe extern "C" fn() -> *mut c_void;
 pub(super) type PfnEglQuerySurface =

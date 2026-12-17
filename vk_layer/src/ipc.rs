@@ -117,6 +117,8 @@ pub(crate) struct DmabufClient {
     stream: UnixStream,
     recv_buf: Vec<u8>,
     pending_fds: VecDeque<OwnedFd>,
+    pending_releases: VecDeque<DmabufRelease>,
+    pending_rejects: VecDeque<DmabufSurfaceReject>,
     send_buf: Vec<u8>,
     pending_send: Vec<u8>,
     pending_off: usize,
@@ -147,6 +149,8 @@ impl DmabufClient {
             stream,
             recv_buf: Vec::with_capacity(256),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::with_capacity(4 + 128),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -182,6 +186,8 @@ impl DmabufClient {
             stream,
             recv_buf: Vec::new(),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -190,13 +196,27 @@ impl DmabufClient {
         }
     }
 
+    fn recv_into_pending(&mut self) -> io::Result<()> {
+        let mut releases = Vec::new();
+        let mut rejects = Vec::new();
+        let res = self.recv_socket_messages(|r| releases.push(r), |j| rejects.push(j));
+        if res.is_ok() {
+            self.pending_releases.extend(releases);
+            self.pending_rejects.extend(rejects);
+        }
+        res
+    }
+
     /// Briefly waits (bounded to `timeout`, one-time during first swapchain setup) for
     /// the host's `DmabufMsg::HostCaps` reply so tiled DRM modifiers can be negotiated.
+    /// Any `Release` or `SurfaceReject` messages arriving during this wait are buffered
+    /// and delivered on the next [`Self::try_recv_messages`] call so sibling swapchains
+    /// never lose replies.
     pub(crate) fn wait_for_host_caps(&mut self, timeout: Duration) {
         if self.host_caps().is_some() || self.is_dead() {
             return;
         }
-        if self.try_recv_messages(|_| {}, |_| {}).is_err()
+        if self.recv_into_pending().is_err()
             || self.host_caps().is_some()
             || self.is_dead()
             || timeout.is_zero()
@@ -231,7 +251,7 @@ impl DmabufClient {
             if rc == 0 {
                 break;
             }
-            if self.try_recv_messages(|_| {}, |_| {}).is_err()
+            if self.recv_into_pending().is_err()
                 || self.host_caps().is_some()
                 || self.is_dead()
                 || (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
@@ -254,7 +274,7 @@ impl DmabufClient {
                 Ok(n) => self.pending_off += n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
                 Err(e) => {
-                    self.state = ClientState::Dead;
+                    self.mark_dead();
                     self.pending_send.clear();
                     self.pending_off = 0;
                     return Err(e);
@@ -303,7 +323,7 @@ impl DmabufClient {
                     return Ok(());
                 }
                 Err(e) => {
-                    self.state = ClientState::Dead;
+                    self.mark_dead();
                     return Err(e);
                 }
             }
@@ -314,6 +334,33 @@ impl DmabufClient {
     /// Drains any pending host replies (`Release`, `HostCaps`, `SurfaceReject`) without
     /// blocking. Returns `Err` and marks the client dead on EOF or fatal socket errors.
     pub(crate) fn try_recv_messages(
+        &mut self,
+        mut on_release: impl FnMut(DmabufRelease),
+        mut on_reject: impl FnMut(DmabufSurfaceReject),
+    ) -> io::Result<()> {
+        if self.is_dead() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "dmabuf socket closed",
+            ));
+        }
+        while let Some(rel) = self.pending_releases.pop_front() {
+            on_release(rel);
+        }
+        while let Some(rej) = self.pending_rejects.pop_front() {
+            on_reject(rej);
+        }
+        self.recv_socket_messages(on_release, on_reject)
+    }
+
+    fn mark_dead(&mut self) {
+        self.state = ClientState::Dead;
+        self.pending_fds.clear();
+        self.pending_releases.clear();
+        self.pending_rejects.clear();
+    }
+
+    fn recv_socket_messages(
         &mut self,
         mut on_release: impl FnMut(DmabufRelease),
         mut on_reject: impl FnMut(DmabufSurfaceReject),
@@ -379,8 +426,7 @@ impl DmabufClient {
                         }
                     }
                     if (msg.msg_flags & libc::MSG_CTRUNC) != 0 {
-                        self.state = ClientState::Dead;
-                        self.pending_fds.clear();
+                        self.mark_dead();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "dmabuf recvmsg control data truncated",
@@ -388,8 +434,7 @@ impl DmabufClient {
                     }
                     self.recv_buf.extend_from_slice(&tmp[..n as usize]);
                 } else if n == 0 {
-                    self.state = ClientState::Dead;
-                    self.pending_fds.clear();
+                    self.mark_dead();
                     return Err(io::Error::new(
                         io::ErrorKind::BrokenPipe,
                         "dmabuf host disconnected",
@@ -403,8 +448,7 @@ impl DmabufClient {
                         hit_would_block = true;
                         break;
                     }
-                    self.state = ClientState::Dead;
-                    self.pending_fds.clear();
+                    self.mark_dead();
                     return Err(err);
                 }
             }
@@ -415,8 +459,7 @@ impl DmabufClient {
                 let len = u32::from_le_bytes(header) as usize;
                 if len == 0 || len > MAX_MSG_BYTES {
                     self.recv_buf.clear();
-                    self.pending_fds.clear();
-                    self.state = ClientState::Dead;
+                    self.mark_dead();
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "invalid dmabuf frame length",
@@ -581,6 +624,8 @@ mod tests {
             stream: client_stream,
             recv_buf: Vec::new(),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -675,6 +720,8 @@ mod tests {
             stream: client_stream,
             recv_buf: Vec::new(),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -758,6 +805,8 @@ mod tests {
             stream: client_stream,
             recv_buf: Vec::new(),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -780,6 +829,8 @@ mod tests {
             stream: client_stream2,
             recv_buf: Vec::new(),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -805,6 +856,8 @@ mod tests {
             stream: client_stream,
             recv_buf: Vec::new(),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -848,6 +901,8 @@ mod tests {
             stream: client_stream,
             recv_buf: Vec::new(),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -902,6 +957,8 @@ mod tests {
             stream: client_stream,
             recv_buf: Vec::new(),
             pending_fds: VecDeque::new(),
+            pending_releases: VecDeque::new(),
+            pending_rejects: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
@@ -1000,5 +1057,76 @@ mod tests {
             started_eof.elapsed() < Duration::from_millis(250),
             "expected immediate EOF exit"
         );
+    }
+
+    #[test]
+    fn wait_for_host_caps_preserves_releases_and_rejects_for_next_drain() {
+        let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+
+        let rel0 = DmabufRelease {
+            generation: 1,
+            slot: 2,
+        };
+        let rej0 = DmabufSurfaceReject {
+            generation: 1,
+            force_linear: true,
+        };
+        let caps = DmabufHostCaps {
+            device_uuid: [0x11; 16],
+            driver_uuid: [0x22; 16],
+            supports_modifiers: true,
+            formats: vec![],
+        };
+        let rel1 = DmabufRelease {
+            generation: 2,
+            slot: 0,
+        };
+
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::Release(rel0).encode(),
+            &[],
+        )
+        .expect("send rel0");
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::SurfaceReject(rej0).encode(),
+            &[],
+        )
+        .expect("send rej0");
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::HostCaps(caps.clone()).encode(),
+            &[],
+        )
+        .expect("send caps");
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::Release(rel1).encode(),
+            &[],
+        )
+        .expect("send rel1");
+
+        client.wait_for_host_caps(Duration::from_millis(100));
+        assert_eq!(client.host_caps(), Some(&caps));
+
+        let mut got_releases = Vec::new();
+        let mut got_rejects = Vec::new();
+        client
+            .try_recv_messages(|r| got_releases.push(r), |j| got_rejects.push(j))
+            .expect("drain preserved messages");
+        assert_eq!(got_releases, vec![rel0, rel1]);
+        assert_eq!(got_rejects, vec![rej0]);
+
+        // Subsequent drain must not redeliver buffered messages.
+        got_releases.clear();
+        got_rejects.clear();
+        client
+            .try_recv_messages(|r| got_releases.push(r), |j| got_rejects.push(j))
+            .expect("empty second drain");
+        assert!(got_releases.is_empty());
+        assert!(got_rejects.is_empty());
     }
 }

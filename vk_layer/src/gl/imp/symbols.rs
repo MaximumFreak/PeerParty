@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use super::super::{ext_string_has, gl_version_at_least, has_gl_semaphore_fd_exts};
 use super::hooks::{
-    eglGetProcAddress, eglSwapBuffers, glXGetProcAddress, glXGetProcAddressARB, glXSwapBuffers,
+    eglDestroyContext, eglGetProcAddress, eglSwapBuffers, glXDestroyContext, glXGetProcAddress,
+    glXGetProcAddressARB, glXSwapBuffers,
 };
 use super::sys::*;
 
@@ -68,6 +69,19 @@ pub(super) fn next_glx_swap() -> Option<PfnGlxSwapBuffers> {
     (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxSwapBuffers>(p) })
 }
 
+pub(super) fn next_glx_destroy_context() -> Option<PfnGlxDestroyContext> {
+    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let p = unsafe {
+        resolve_cached_next(
+            &FN,
+            c"glXDestroyContext",
+            glXDestroyContext as *const (),
+            &[c"libGLX.so.0", c"libGL.so.1"],
+        )
+    };
+    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxDestroyContext>(p) })
+}
+
 pub(super) fn next_glx_get_proc() -> Option<PfnGlxGetProcAddress> {
     static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     let p = unsafe {
@@ -105,6 +119,19 @@ pub(super) fn next_egl_swap() -> Option<PfnEglSwapBuffers> {
         )
     };
     (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglSwapBuffers>(p) })
+}
+
+pub(super) fn next_egl_destroy_context() -> Option<PfnEglDestroyContext> {
+    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let p = unsafe {
+        resolve_cached_next(
+            &FN,
+            c"eglDestroyContext",
+            eglDestroyContext as *const (),
+            &[c"libEGL.so.1"],
+        )
+    };
+    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglDestroyContext>(p) })
 }
 
 pub(super) fn next_egl_get_proc() -> Option<PfnEglGetProcAddress> {

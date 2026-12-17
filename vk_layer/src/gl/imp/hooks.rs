@@ -9,11 +9,15 @@ use peerparty_vk_proto::dmabuf::MAX_DIMENSION;
 use crate::ffi::ffi_fn;
 
 use super::super::GlxSizeCache;
-use super::capture::{GlCaptureResult, capture_current_frame, gl_state};
+use super::capture::{
+    GlCaptureResult, capture_current_frame, destroy_detached_capture, gl_state,
+    take_context_capture,
+};
 use super::gl_layer_enabled;
 use super::symbols::{
-    GlxFuncs, egl_funcs, glx_funcs, next_egl_get_proc, next_egl_swap, next_glx_get_proc,
-    next_glx_get_proc_arb, next_glx_swap, resolve_gl_symbol,
+    GlxFuncs, egl_funcs, glx_funcs, next_egl_destroy_context, next_egl_get_proc, next_egl_swap,
+    next_glx_destroy_context, next_glx_get_proc, next_glx_get_proc_arb, next_glx_swap,
+    resolve_gl_symbol,
 };
 use super::sys::*;
 
@@ -125,17 +129,42 @@ ffi_fn! {
 
 ffi_fn! {
     /// # Safety
-    /// Intercepts `glXGetProcAddress` so dynamically resolved `glXSwapBuffers` pointers route
-    /// through PeerParty's capture hook when enabled.
+    /// Intercepts `glXDestroyContext` when preloaded via `LD_PRELOAD` so destroyed GLX
+    /// contexts evict their cached capture state and release external Vulkan/FD resources
+    /// before the allocator can reuse the context pointer address.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn glXDestroyContext(dpy: *mut c_void, ctx: *mut c_void) {
+        unsafe {
+            let detached = if !ctx.is_null() && gl_layer_enabled() {
+                take_context_capture(ctx as usize)
+            } else {
+                None
+            };
+            if let Some(real) = next_glx_destroy_context() {
+                real(dpy, ctx);
+            }
+            if let Some(cap) = detached {
+                destroy_detached_capture(cap);
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    /// # Safety
+    /// Intercepts `glXGetProcAddress` so dynamically resolved `glXSwapBuffers` and
+    /// `glXDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXGetProcAddress(proc_name: *const c_char) -> *mut c_void {
         unsafe {
-            if !proc_name.is_null()
-                && gl_layer_enabled()
-                && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
-                && next_glx_swap().is_some()
-            {
-                return glXSwapBuffers as *mut c_void;
+            if !proc_name.is_null() && gl_layer_enabled() {
+                let name = CStr::from_ptr(proc_name);
+                if name == c"glXSwapBuffers" && next_glx_swap().is_some() {
+                    return glXSwapBuffers as *mut c_void;
+                }
+                if name == c"glXDestroyContext" && next_glx_destroy_context().is_some() {
+                    return glXDestroyContext as *mut c_void;
+                }
             }
             next_glx_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
         }
@@ -144,17 +173,19 @@ ffi_fn! {
 
 ffi_fn! {
     /// # Safety
-    /// Intercepts `glXGetProcAddressARB` so dynamically resolved `glXSwapBuffers` pointers
-    /// route through PeerParty's capture hook when enabled.
+    /// Intercepts `glXGetProcAddressARB` so dynamically resolved `glXSwapBuffers` and
+    /// `glXDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXGetProcAddressARB(proc_name: *const c_char) -> *mut c_void {
         unsafe {
-            if !proc_name.is_null()
-                && gl_layer_enabled()
-                && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
-                && next_glx_swap().is_some()
-            {
-                return glXSwapBuffers as *mut c_void;
+            if !proc_name.is_null() && gl_layer_enabled() {
+                let name = CStr::from_ptr(proc_name);
+                if name == c"glXSwapBuffers" && next_glx_swap().is_some() {
+                    return glXSwapBuffers as *mut c_void;
+                }
+                if name == c"glXDestroyContext" && next_glx_destroy_context().is_some() {
+                    return glXDestroyContext as *mut c_void;
+                }
             }
             next_glx_get_proc_arb()
                 .or_else(next_glx_get_proc)
@@ -212,17 +243,41 @@ ffi_fn! {
 
 ffi_fn! {
     /// # Safety
-    /// Intercepts `eglGetProcAddress` so dynamically resolved `eglSwapBuffers` pointers route
-    /// through PeerParty's capture hook when enabled.
+    /// Intercepts `eglDestroyContext` when preloaded via `LD_PRELOAD` so destroyed EGL
+    /// contexts evict their cached capture state and release external EGLImage/Vulkan/FD
+    /// resources before the allocator can reuse the context pointer address.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn eglDestroyContext(dpy: *mut c_void, ctx: *mut c_void) -> u32 {
+        unsafe {
+            let detached = if !ctx.is_null() && gl_layer_enabled() {
+                take_context_capture(ctx as usize)
+            } else {
+                None
+            };
+            let rc = next_egl_destroy_context().map_or(0, |real| real(dpy, ctx));
+            if let Some(cap) = detached {
+                destroy_detached_capture(cap);
+            }
+            rc
+        }
+    }
+}
+
+ffi_fn! {
+    /// # Safety
+    /// Intercepts `eglGetProcAddress` so dynamically resolved `eglSwapBuffers` and
+    /// `eglDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn eglGetProcAddress(proc_name: *const c_char) -> *mut c_void {
         unsafe {
-            if !proc_name.is_null()
-                && gl_layer_enabled()
-                && CStr::from_ptr(proc_name) == c"eglSwapBuffers"
-                && next_egl_swap().is_some()
-            {
-                return eglSwapBuffers as *mut c_void;
+            if !proc_name.is_null() && gl_layer_enabled() {
+                let name = CStr::from_ptr(proc_name);
+                if name == c"eglSwapBuffers" && next_egl_swap().is_some() {
+                    return eglSwapBuffers as *mut c_void;
+                }
+                if name == c"eglDestroyContext" && next_egl_destroy_context().is_some() {
+                    return eglDestroyContext as *mut c_void;
+                }
             }
             next_egl_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
         }

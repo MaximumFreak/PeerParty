@@ -88,7 +88,8 @@ pub fn is_layer_enabled() -> bool {
 
 #[cfg(target_os = "linux")]
 pub use gl::imp::{
-    eglGetProcAddress, eglSwapBuffers, glXGetProcAddress, glXGetProcAddressARB, glXSwapBuffers,
+    eglDestroyContext, eglGetProcAddress, eglSwapBuffers, glXDestroyContext, glXGetProcAddress,
+    glXGetProcAddressARB, glXSwapBuffers,
 };
 #[cfg(target_os = "linux")]
 pub use linux::{
