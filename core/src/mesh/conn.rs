@@ -249,8 +249,8 @@ impl Conn {
     /// buffer when UDP is ready and the wire datagram fits within `MAX_DATAGRAM`, only
     /// materializing owned `String`/`Vec<u8>` fields on the TCP fallback path.
     pub fn send_unreliable_chan(&self, socket: &str, channel: u8, reliable: bool, data: &[u8]) {
-        if self.udp_ok.load(Ordering::Relaxed) {
-            let seq = self.peer_seq.load(Ordering::Relaxed);
+        if self.udp_ok.load(Ordering::Acquire) {
+            let seq = self.peer_seq.load(Ordering::Acquire);
             let mut buf = [0u8; MAX_DATAGRAM];
             if let Some(len) = encode_unreliable_chan(
                 self.local,
@@ -288,12 +288,12 @@ impl Conn {
 
     /// Whether our datagrams to this peer carry sequence numbers.
     pub fn udp_sequenced(&self) -> bool {
-        self.peer_seq.load(Ordering::Relaxed)
+        self.peer_seq.load(Ordering::Acquire)
     }
 
     /// Whether unreliable data to this peer goes over UDP.
     pub fn udp_ready(&self) -> bool {
-        self.udp_ok.load(Ordering::Relaxed)
+        self.udp_ok.load(Ordering::Acquire)
     }
 
     pub(super) fn ping(&self) {
@@ -310,7 +310,7 @@ impl Conn {
     /// drops us at once instead of waiting for us to come back (see `link`).
     pub fn bye(&self) {
         self.send(&Msg::Bye);
-        self.ending.store(true, Ordering::Relaxed);
+        self.ending.store(true, Ordering::Release);
         self.tx.lock().take();
     }
 

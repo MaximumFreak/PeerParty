@@ -347,22 +347,22 @@ pub(super) fn handle_datagram_into<'a>(
                 // unsequenced for good, as the pings stop once UDP works.
                 return;
             }
-            if !conn.udp_ok.swap(true, Ordering::Relaxed) {
+            if let Some((caps, epoch, echo)) = caps {
+                conn.seq_in.lock().set_epoch(epoch);
+                if caps & CAP_SEQ != 0
+                    && echo == Some(conn.epoch)
+                    && !conn.peer_seq.swap(true, Ordering::Release)
+                {
+                    sink.log(&format!("lan udp to {peer} is sequenced"));
+                }
+            }
+            if !conn.udp_ok.swap(true, Ordering::Release) {
                 match from {
                     Some(from) => sink.log(&format!(
                         "lan udp to {peer} works ({})",
                         crate::redact::lan(from)
                     )),
                     None => sink.log(&format!("lan udp to {peer} works (tunnel)")),
-                }
-            }
-            if let Some((caps, epoch, echo)) = caps {
-                conn.seq_in.lock().set_epoch(epoch);
-                if caps & CAP_SEQ != 0
-                    && echo == Some(conn.epoch)
-                    && !conn.peer_seq.swap(true, Ordering::Relaxed)
-                {
-                    sink.log(&format!("lan udp to {peer} is sequenced"));
                 }
             }
         }

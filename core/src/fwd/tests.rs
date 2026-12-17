@@ -946,3 +946,40 @@ fn inbound_lan_beacon_response_rewrites_embedded_host_ip_to_stand_in() {
     drop(f);
     lan.shutdown();
 }
+
+#[test]
+fn peer_events_invalidate_peer_cache() {
+    fn quiet(_: &str) {}
+    let lan = Lan::start(crate::Options {
+        game: format!("fwdtest:cacheinv:{}", std::process::id()),
+        identity: crate::Identity::ephemeral("client"),
+        discovery_port: crate::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: quiet,
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    let f = Forwarder::new(lan.clone(), None, quiet);
+    let peer = PeerId([0xEF; 16]);
+    let stand = Forwarder::address_of(peer);
+    {
+        let mut cache = f.peer_cache.write();
+        cache.peers = vec![(stand, peer)];
+        cache.peers_at = Some(Instant::now());
+    }
+    assert_eq!(f.peer_at(stand), Some(peer));
+
+    f.event(&Event::PeerLeft(peer));
+    assert!(f.peer_cache.read().peers_at.is_none());
+    assert_eq!(f.peer_at(stand), None);
+
+    f.peer_cache.write().peers_at = Some(Instant::now());
+    f.event(&Event::PeerJoined(peer));
+    assert!(f.peer_cache.read().peers_at.is_none());
+
+    drop(f);
+    lan.shutdown();
+}
