@@ -561,7 +561,7 @@ mod runtime {
             let released = kbm
                 .keyboards
                 .get_mut(&kb)
-                .map(|state| std::mem::replace(&mut state.keys, [0u32; 8]))
+                .map(|state| std::mem::take(&mut state.keys))
                 .unwrap_or([0u32; 8]);
             for (word, &mask) in released.iter().enumerate() {
                 let mut bits = mask;
