@@ -1782,7 +1782,11 @@ vtable_group! {
         /// else, and the global ones too, still goes to Steam.
         "SetConfigValue" fn set_config_value(this: usize, value: i32, scope: i32, obj: isize, kind: i32, arg: *const u8) -> bool {
             if (CB_STATUS..=CB_SESSION_FAILED).contains(&value) && kind == CONFIG_PTR {
-                let f = if arg.is_null() { 0 } else { unsafe { *(arg as *const usize) } };
+                let f = if arg.is_null() {
+                    0
+                } else {
+                    unsafe { std::ptr::read_unaligned(arg as *const usize) }
+                };
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
                 let h = obj as u32;
                 match scope {

@@ -194,3 +194,10 @@ fn friend_by_index_old_and_vmethod_handle_null_out_pointer() {
     assert!(unsafe { get_friend_by_index_old(std::ptr::null_mut(), 0, 0, 0) }.is_null());
     assert!(unsafe { test_v_get_friend_by_index(0, std::ptr::null_mut(), 0, 0) }.is_null());
 }
+
+#[test]
+fn steam_id_cached_is_safe_under_sdk_state_lock() {
+    let _g = crate::steam::lock_sdk(&STATE.my_presence, "steam.lan.my_presence");
+    let peer = PeerId([0x42; 16]);
+    assert_eq!(steam_id_cached(peer), lan_steam_id(peer));
+}

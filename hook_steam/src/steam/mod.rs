@@ -990,10 +990,14 @@ crate::sys::ffi::ffi_fn! {
             // set before the object registers.
             let flags = unsafe { *((obj + size_of::<usize>()) as *const u8) };
             gs = flags & 2 != 0;
-            lock_sdk(&STATE.registered, "steam.registered")
-                .entry(id)
-                .or_default()
-                .push((obj, gs));
+            let mut reg = lock_sdk(&STATE.registered, "steam.registered");
+            let list = reg.entry(id).or_default();
+            if let Some(existing) = list.iter_mut().find(|(o, _)| *o == obj) {
+                existing.1 = gs;
+            } else {
+                list.push((obj, gs));
+            }
+            drop(reg);
             // steam_api's own callbacks name the player as the game knows it (steamown.rs).
             unsafe { crate::steam::own::wrap(obj) };
         }
@@ -1779,5 +1783,40 @@ mod tests {
         for i in 0..(MAX_COMPLETED as u64 + 8) {
             completed.remove(&(base + i));
         }
+    }
+
+    #[test]
+    fn duplicate_register_callback_deduplicates_per_id() {
+        #[repr(C)]
+        struct FakeCallback {
+            vtable: usize,
+            flags: u8,
+        }
+        let mut cb = FakeCallback {
+            vtable: 0,
+            flags: 0,
+        };
+        let obj = &mut cb as *mut FakeCallback as usize;
+        let id = 990_001;
+        unsafe {
+            detour_register(obj, id);
+            detour_register(obj, id);
+        }
+        {
+            let reg = lock_sdk(&STATE.registered, "steam.registered");
+            assert_eq!(reg.get(&id).map(Vec::as_slice), Some(&[(obj, false)][..]));
+        }
+        cb.flags = 2;
+        unsafe { detour_register(obj, id) };
+        {
+            let reg = lock_sdk(&STATE.registered, "steam.registered");
+            assert_eq!(reg.get(&id).map(Vec::as_slice), Some(&[(obj, true)][..]));
+        }
+        unsafe { detour_unregister(obj) };
+        assert!(
+            lock_sdk(&STATE.registered, "steam.registered")
+                .get(&id)
+                .is_none_or(Vec::is_empty)
+        );
     }
 }

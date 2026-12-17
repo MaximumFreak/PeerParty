@@ -1632,7 +1632,7 @@ crate::sys::ffi::ffi_fn! {
         if opt.is_null() {
             return false;
         }
-        let o = unsafe { &*opt };
+        let o = unsafe { std::ptr::read_unaligned(opt) };
         let arg = if o.kind == CFG_STRING {
             o.val as usize as *const u8
         } else {

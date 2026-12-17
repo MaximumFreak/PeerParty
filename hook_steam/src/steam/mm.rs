@@ -993,25 +993,10 @@ vtable_group! {
             let Some(l) = view(lobby) else {
                 return false;
             };
-            let Some((mut a, b, c)) = text(&l, KEY_SERVER).and_then(|v| parse_server(&v)) else {
+            let Some((raw_ip, b, c)) = text(&l, KEY_SERVER).and_then(|v| parse_server(&v)) else {
                 return false;
             };
-            if b != 0
-                && let Some(lan) = lan()
-                && l.owner != lan.me()
-            {
-                let owner_vlan_ip = crate::net::vlan::active()
-                    .then(|| crate::net::vlan::vlan_ip_for_peer(l.owner))
-                    .flatten();
-                a = resolve_lobby_game_server_ip(
-                    a,
-                    b,
-                    false,
-                    owner_vlan_ip,
-                    lan.peer_ip(l.owner),
-                    lan.game_address(l.owner),
-                );
-            }
+            let a = resolve_server_ip_for_lobby(&l, raw_ip, b);
             unsafe {
                 if !ip.is_null() {
                     *ip = a;
@@ -1054,6 +1039,31 @@ vtable_group! {
         }
         "SetLinkedLobby" fn set_linked_lobby(_this: usize, _lobby: u64, _dependent: u64) -> bool { false }
     }
+}
+
+/// Resolves a lobby's advertised game server IPv4 address for a remote member (`l.owner != me`)
+/// so both `GetLobbyGameServer` and `LobbyGameCreated_t` hand the game a reachable address.
+fn resolve_server_ip_for_lobby(l: &Lobby, raw_ip: u32, port: u16) -> u32 {
+    if port == 0 {
+        return raw_ip;
+    }
+    let Some(lan) = lan() else {
+        return raw_ip;
+    };
+    if l.owner == lan.me() {
+        return raw_ip;
+    }
+    let owner_vlan_ip = crate::net::vlan::active()
+        .then(|| crate::net::vlan::vlan_ip_for_peer(l.owner))
+        .flatten();
+    resolve_lobby_game_server_ip(
+        raw_ip,
+        port,
+        false,
+        owner_vlan_ip,
+        lan.peer_ip(l.owner),
+        lan.game_address(l.owner),
+    )
 }
 
 // ---- LAN events -> Steam callbacks ----
@@ -1206,7 +1216,8 @@ pub fn on_event(ev: &Event) {
                     .insert(lobby, v.clone())
                     .as_ref()
                     != Some(&v);
-                if let (true, Some((ip, port, server))) = (new, parse_server(&v)) {
+                if let (true, Some((raw_ip, port, server))) = (new, parse_server(&v)) {
+                    let ip = resolve_server_ip_for_lobby(&l, raw_ip, port);
                     crate::steam::inject(
                         LOBBY_GAME_CREATED,
                         bytes(&LobbyGameCreatedT {
