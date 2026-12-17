@@ -1012,20 +1012,28 @@ mod tests {
 
     #[test]
     fn resolve_heroic_proton_sets_client_install_path_and_unsets_steam_game_id() {
-        let root = std::env::temp_dir().join(format!(
+        let root_raw = std::env::temp_dir().join(format!(
             "peerparty-heroic-proton-test-{}",
             std::process::id()
         ));
+        // Use forward slashes so JSON strings and `exe.to_string_lossy()` match cleanly
+        // when this Linux-oriented unit test runs on Windows CI too.
+        let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let root = PathBuf::from(slash(&root_raw));
         let _ = fs::remove_dir_all(&root);
-        let home = root.join("home");
-        let data_dir = root.join("data");
-        let proton_bin = root.join("GE-Proton").join("proton");
-        let game_exe = root.join("ExternalGames").join("Coop").join("Coop.exe");
-        let prefix = home
-            .join("Games")
-            .join("Heroic")
-            .join("Prefixes")
-            .join("Coop");
+        let home = PathBuf::from(slash(&root.join("home")));
+        let data_dir = PathBuf::from(slash(&root.join("data")));
+        let proton_bin = PathBuf::from(slash(&root.join("GE-Proton").join("proton")));
+        let game_exe = PathBuf::from(slash(
+            &root.join("ExternalGames").join("Coop").join("Coop.exe"),
+        ));
+        let prefix = PathBuf::from(slash(
+            &home
+                .join("Games")
+                .join("Heroic")
+                .join("Prefixes")
+                .join("Coop"),
+        ));
         mkfile(&proton_bin, "#!/bin/sh\n");
         mkfile(&game_exe, "MZ");
         mkfile(
@@ -1034,9 +1042,9 @@ mod tests {
                 .join("coop-app.json"),
             &format!(
                 r#"{{"coop-app": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}, "targetExe": "{}"}}}}"#,
-                prefix.display(),
-                proton_bin.display(),
-                game_exe.display(),
+                slash(&prefix),
+                slash(&proton_bin),
+                slash(&game_exe),
             ),
         );
 
