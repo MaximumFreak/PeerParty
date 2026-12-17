@@ -494,6 +494,10 @@ impl Forwarder {
                     t.cv.notify_all();
                 })
         };
+        if writer.is_err() {
+            t.flow.lock().writing = false;
+            t.kill();
+        }
         // Game → peer.
         {
             let mut f = t.flow.lock();
