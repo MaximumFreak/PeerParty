@@ -12,8 +12,10 @@ use super::lifecycle::{
 };
 use super::swapchain::{
     acquire_next_image_khr, acquire_next_image2_khr, create_swapchain_khr, destroy_swapchain_khr,
-    get_swapchain_images_khr, queue_present_khr, queue_submit, queue_submit2, queue_submit2_khr,
-    release_swapchain_images_ext, release_swapchain_images_khr,
+    get_latency_timings_nv, get_swapchain_images_khr, latency_sleep_nv, queue_present_khr,
+    queue_submit, queue_submit2, queue_submit2_khr, release_swapchain_images_ext,
+    release_swapchain_images_khr, set_latency_marker_nv, set_latency_sleep_mode_nv,
+    set_swapchain_present_timing_queue_size_ext, wait_for_present_khr, wait_for_present2_khr,
 };
 use super::{DeviceState, as_void_fn, devices, dispatch_key, instances};
 
@@ -61,6 +63,32 @@ pub(super) fn intercepted_device_proc(
         && state.is_none_or(|s| s.release_swapchain_images_khr.is_some())
     {
         return as_void_fn(release_swapchain_images_khr as *const ());
+    }
+    if name == c"vkWaitForPresentKHR" && state.is_none_or(|s| s.wait_for_present_khr.is_some()) {
+        return as_void_fn(wait_for_present_khr as *const ());
+    }
+    if name == c"vkWaitForPresent2KHR" && state.is_none_or(|s| s.wait_for_present2_khr.is_some()) {
+        return as_void_fn(wait_for_present2_khr as *const ());
+    }
+    if name == c"vkSetSwapchainPresentTimingQueueSizeEXT"
+        && state.is_none_or(|s| s.set_swapchain_present_timing_queue_size_ext.is_some())
+    {
+        return as_void_fn(set_swapchain_present_timing_queue_size_ext as *const ());
+    }
+    if name == c"vkSetLatencySleepModeNV"
+        && state.is_none_or(|s| s.set_latency_sleep_mode_nv.is_some())
+    {
+        return as_void_fn(set_latency_sleep_mode_nv as *const ());
+    }
+    if name == c"vkSetLatencyMarkerNV" && state.is_none_or(|s| s.set_latency_marker_nv.is_some()) {
+        return as_void_fn(set_latency_marker_nv as *const ());
+    }
+    if name == c"vkLatencySleepNV" && state.is_none_or(|s| s.latency_sleep_nv.is_some()) {
+        return as_void_fn(latency_sleep_nv as *const ());
+    }
+    if name == c"vkGetLatencyTimingsNV" && state.is_none_or(|s| s.get_latency_timings_nv.is_some())
+    {
+        return as_void_fn(get_latency_timings_nv as *const ());
     }
     if name == c"vkQueuePresentKHR" {
         return as_void_fn(queue_present_khr as *const ());

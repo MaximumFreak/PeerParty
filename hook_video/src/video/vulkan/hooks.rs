@@ -7,7 +7,11 @@ use crate::sys::detour::DetourSlot;
 use peerparty_vk_proto::vk_dispatch::{
     FAST_DEVICE_SLOTS, FAST_QUEUE_SLOTS, FastDispatchTable, FastHandleMap,
 };
-use peerparty_vk_proto::vk_ffi::VkReleaseSwapchainImagesInfoEXT;
+use peerparty_vk_proto::vk_ffi::{
+    PfnVkGetLatencyTimingsNV, PfnVkLatencySleepNV, PfnVkSetLatencyMarkerNV,
+    PfnVkSetLatencySleepModeNV, PfnVkSetSwapchainPresentTimingQueueSizeEXT,
+    PfnVkWaitForPresent2KHR, PfnVkWaitForPresentKHR, VkReleaseSwapchainImagesInfoEXT,
+};
 use peerparty_vk_proto::vk_swapchain::{PresentPNextSlice, extract_present_fence};
 
 use super::*;
@@ -59,9 +63,16 @@ pub(super) enum DispatchFn {
     GetMemProps2Khr = 15,
     ReleaseSwapchainImagesExt = 16,
     ReleaseSwapchainImagesKhr = 17,
+    WaitForPresentKhr = 18,
+    WaitForPresent2Khr = 19,
+    SetSwapchainPresentTimingQueueSizeExt = 20,
+    SetLatencySleepModeNv = 21,
+    SetLatencyMarkerNv = 22,
+    LatencySleepNv = 23,
+    GetLatencyTimingsNv = 24,
 }
 
-const DISPATCH_FN_COUNT: usize = 18;
+const DISPATCH_FN_COUNT: usize = 25;
 
 pub(super) const MAX_SURFACES: usize = 32;
 
@@ -334,6 +345,34 @@ pub(super) fn ours(name: &str, real: Pfn, dev: Option<usize>) -> Option<Pfn> {
         "vkReleaseSwapchainImagesKHR" => (
             DispatchFn::ReleaseSwapchainImagesKhr,
             release_swapchain_images_khr as *const () as usize,
+        ),
+        "vkWaitForPresentKHR" => (
+            DispatchFn::WaitForPresentKhr,
+            wait_for_present_khr as *const () as usize,
+        ),
+        "vkWaitForPresent2KHR" => (
+            DispatchFn::WaitForPresent2Khr,
+            wait_for_present2_khr as *const () as usize,
+        ),
+        "vkSetSwapchainPresentTimingQueueSizeEXT" => (
+            DispatchFn::SetSwapchainPresentTimingQueueSizeExt,
+            set_swapchain_present_timing_queue_size_ext as *const () as usize,
+        ),
+        "vkSetLatencySleepModeNV" => (
+            DispatchFn::SetLatencySleepModeNv,
+            set_latency_sleep_mode_nv as *const () as usize,
+        ),
+        "vkSetLatencyMarkerNV" => (
+            DispatchFn::SetLatencyMarkerNv,
+            set_latency_marker_nv as *const () as usize,
+        ),
+        "vkLatencySleepNV" => (
+            DispatchFn::LatencySleepNv,
+            latency_sleep_nv as *const () as usize,
+        ),
+        "vkGetLatencyTimingsNV" => (
+            DispatchFn::GetLatencyTimingsNv,
+            get_latency_timings_nv as *const () as usize,
         ),
         "vkQueuePresentKHR" => (DispatchFn::Present, queue_present as *const () as usize),
         "vkQueueSubmit" => (DispatchFn::QueueSubmit, queue_submit as *const () as usize),
@@ -1232,6 +1271,134 @@ crate::sys::ffi::ffi_fn! {
         info: *const VkReleaseSwapchainImagesInfoEXT,
     ) -> i32 {
         release_swapchain_images_impl(dev, info, DispatchFn::ReleaseSwapchainImagesKhr)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn wait_for_present_khr(
+        dev: usize,
+        swapchain: u64,
+        present_id: u64,
+        timeout: u64,
+    ) -> i32 {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            return VK_SUCCESS;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::WaitForPresentKhr);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: PfnVkWaitForPresentKHR = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev as *mut std::ffi::c_void, swapchain, present_id, timeout) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn wait_for_present2_khr(
+        dev: usize,
+        swapchain: u64,
+        info: *const std::ffi::c_void,
+    ) -> i32 {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            return VK_SUCCESS;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::WaitForPresent2Khr);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: PfnVkWaitForPresent2KHR = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn set_swapchain_present_timing_queue_size_ext(
+        dev: usize,
+        swapchain: u64,
+        size: u32,
+    ) -> i32 {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            return VK_SUCCESS;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::SetSwapchainPresentTimingQueueSizeExt);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: PfnVkSetSwapchainPresentTimingQueueSizeEXT =
+            unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev as *mut std::ffi::c_void, swapchain, size) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn set_latency_sleep_mode_nv(
+        dev: usize,
+        swapchain: u64,
+        info: *const std::ffi::c_void,
+    ) -> i32 {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            return VK_SUCCESS;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::SetLatencySleepModeNv);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: PfnVkSetLatencySleepModeNV = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn set_latency_marker_nv(
+        dev: usize,
+        swapchain: u64,
+        info: *const std::ffi::c_void,
+    ) {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            return;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::SetLatencyMarkerNv);
+        if pfn == 0 {
+            return;
+        }
+        let real: PfnVkSetLatencyMarkerNV = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) };
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn latency_sleep_nv(
+        dev: usize,
+        swapchain: u64,
+        info: *mut std::ffi::c_void,
+    ) -> i32 {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            return VK_SUCCESS;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::LatencySleepNv);
+        if pfn == 0 {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let real: PfnVkLatencySleepNV = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_latency_timings_nv(
+        dev: usize,
+        swapchain: u64,
+        info: *mut std::ffi::c_void,
+    ) {
+        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            return;
+        }
+        let pfn = real_for(Some(dev), DispatchFn::GetLatencyTimingsNv);
+        if pfn == 0 {
+            return;
+        }
+        let real: PfnVkGetLatencyTimingsNV = unsafe { std::mem::transmute(pfn) };
+        unsafe { real(dev as *mut std::ffi::c_void, swapchain, info) };
     }
 }
 
