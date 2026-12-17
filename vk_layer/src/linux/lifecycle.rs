@@ -556,6 +556,16 @@ ffi_fn! {
                         dev,
                         c"vkAcquireNextImage2KHR",
                     ),
+                    release_swapchain_images_ext: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkReleaseSwapchainImagesEXT",
+                    ),
+                    release_swapchain_images_khr: load_device_proc(
+                        next_gdpa,
+                        dev,
+                        c"vkReleaseSwapchainImagesKHR",
+                    ),
                     queue_present: load_device_proc(next_gdpa, dev, c"vkQueuePresentKHR"),
                     queue_submit: load_device_proc(next_gdpa, dev, c"vkQueueSubmit"),
                     queue_submit2: load_device_proc(next_gdpa, dev, c"vkQueueSubmit2"),

@@ -114,6 +114,13 @@ pub const VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO: VkStructureType = 10
 pub const VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO: VkStructureType = 1000207004;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT: VkStructureType =
     1_000_237_000;
+pub const VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR: VkStructureType = 1_000_084_000;
+pub const VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE: VkStructureType = 1_000_092_000;
+pub const VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT: VkStructureType = 1_000_275_001;
+pub const VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT: VkStructureType = 1_000_275_003;
+pub const VK_STRUCTURE_TYPE_RELEASE_SWAPCHAIN_IMAGES_INFO_EXT: VkStructureType = 1_000_275_005;
+pub const VK_STRUCTURE_TYPE_PRESENT_ID_KHR: VkStructureType = 1_000_294_000;
+pub const VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR: VkStructureType = 1_000_479_001;
 
 // --- Image / memory / barrier / sync constants -------------------------------------------
 
@@ -271,6 +278,8 @@ pub type PfnVkAcquireNextImageKHR =
     unsafe extern "C" fn(VkDevice, VkSwapchainKHR, u64, VkSemaphore, VkFence, *mut u32) -> VkResult;
 pub type PfnVkAcquireNextImage2KHR =
     unsafe extern "C" fn(VkDevice, *const VkAcquireNextImageInfoKHR, *mut u32) -> VkResult;
+pub type PfnVkReleaseSwapchainImagesEXT =
+    unsafe extern "C" fn(VkDevice, *const VkReleaseSwapchainImagesInfoEXT) -> VkResult;
 pub type PfnVkQueuePresentKHR = unsafe extern "C" fn(VkQueue, *const VkPresentInfoKHR) -> VkResult;
 pub type PfnVkQueueSubmit2 = unsafe extern "C" fn(VkQueue, u32, *const c_void, VkFence) -> VkResult;
 
@@ -490,6 +499,43 @@ pub struct VkPresentInfoKHR {
     pub p_swapchains: *const VkSwapchainKHR,
     pub p_image_indices: *const u32,
     pub p_results: *mut VkResult,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSwapchainPresentFenceInfoEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub swapchain_count: u32,
+    pub p_fences: *const VkFence,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSwapchainPresentModeInfoEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub swapchain_count: u32,
+    pub p_present_modes: *const u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPresentIdKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub swapchain_count: u32,
+    pub p_present_ids: *const u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkReleaseSwapchainImagesInfoEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub swapchain: VkSwapchainKHR,
+    pub image_index_count: u32,
+    pub p_image_indices: *const u32,
 }
 
 #[repr(C)]

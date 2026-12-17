@@ -13,7 +13,8 @@ use peerparty_vk_proto::swapchain_lifecycle::{
 };
 use peerparty_vk_proto::vk_dispatch::FastQueueSlot;
 use peerparty_vk_proto::vk_swapchain::{
-    empty_signal_submit_info, next_virtual_swapchain_handle, sanitize_old_swapchain_handle,
+    PresentPNextSlice, PresentWaitStages, empty_signal_submit_info, extract_present_fence,
+    next_virtual_swapchain_handle, sanitize_old_swapchain_handle,
 };
 
 use crate::capture::{
@@ -1035,6 +1036,108 @@ unsafe fn finish_real_present(
     res
 }
 
+/// Consumes wait semaphores (when `consume_waits`) and/or signals `present_fence`
+/// via an empty `vkQueueSubmit` so a refused virtual present never leaks unsignaled
+/// `VkSwapchainPresentFenceInfoEXT` fences or unconsumed wait semaphores.
+///
+/// Caller must hold the per-queue submit lock for `queue`.
+unsafe fn submit_refused_present_sync(
+    queue: vk::VkQueue,
+    funcs: &CaptureFuncs,
+    consume_waits: bool,
+    wait_count: u32,
+    wait_semaphores: *const vk::VkSemaphore,
+    present_fence: Option<vk::VkFence>,
+) -> bool {
+    let has_waits = consume_waits && wait_count > 0 && !wait_semaphores.is_null();
+    let fence = present_fence.unwrap_or(0);
+    if !has_waits && fence == 0 {
+        return false;
+    }
+    if has_waits {
+        let stages =
+            PresentWaitStages::new(wait_count, true, vk::VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        let submit = vk::VkSubmitInfo {
+            s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            p_next: ptr::null(),
+            wait_semaphore_count: stages.count(),
+            p_wait_semaphores: wait_semaphores,
+            p_wait_dst_stage_mask: stages.as_ptr(),
+            command_buffer_count: 0,
+            p_command_buffers: ptr::null(),
+            signal_semaphore_count: 0,
+            p_signal_semaphores: ptr::null(),
+        };
+        unsafe { (funcs.queue_submit)(queue, 1, &submit, fence) == vk::VK_SUCCESS }
+    } else {
+        unsafe {
+            let _ = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
+        }
+        false
+    }
+}
+
+unsafe fn release_swapchain_images_impl(
+    device: vk::VkDevice,
+    p_release_info: *const vk::VkReleaseSwapchainImagesInfoEXT,
+    is_khr: bool,
+) -> vk::VkResult {
+    unsafe {
+        if device.is_null() || p_release_info.is_null() {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        }
+        let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
+            return vk::VK_ERROR_INITIALIZATION_FAILED;
+        };
+        let info = *p_release_info;
+        {
+            let mut inner = state.inner.lock();
+            if let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&info.swapchain) {
+                if !info.p_image_indices.is_null() {
+                    for i in 0..info.image_index_count as usize {
+                        let idx = *info.p_image_indices.add(i) as usize;
+                        vsc.cancel_acquired(idx);
+                    }
+                }
+                return vk::VK_SUCCESS;
+            }
+        }
+        let next = if is_khr {
+            state
+                .release_swapchain_images_khr
+                .or(state.release_swapchain_images_ext)
+        } else {
+            state
+                .release_swapchain_images_ext
+                .or(state.release_swapchain_images_khr)
+        };
+        match next {
+            Some(f) => f(device, p_release_info),
+            None => vk::VK_ERROR_INITIALIZATION_FAILED,
+        }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn release_swapchain_images_ext(
+        device: vk::VkDevice,
+        p_release_info: *const vk::VkReleaseSwapchainImagesInfoEXT,
+    ) -> vk::VkResult {
+        unsafe { release_swapchain_images_impl(device, p_release_info, false) }
+    }
+}
+
+ffi_fn! {
+    on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    pub(super) unsafe extern "C" fn release_swapchain_images_khr(
+        device: vk::VkDevice,
+        p_release_info: *const vk::VkReleaseSwapchainImagesInfoEXT,
+    ) -> vk::VkResult {
+        unsafe { release_swapchain_images_impl(device, p_release_info, true) }
+    }
+}
+
 /// Zero-allocation stack fast path for the common `swapchain_count == 1` present.
 /// Consolidates classification and `prepare_present` (virtual) or real capture into
 /// a single `state.inner` lock while never holding `state.inner` across blocking
@@ -1088,11 +1191,12 @@ unsafe fn queue_present_single(
 
         match outcome {
             SingleOutcome::Virtual(prep) => {
+                let present_fence = extract_present_fence(present_info.p_next, 0);
+                let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
                 let (item_res, pace_ring) = if let Some(prep) = prep {
                     let submit_res = {
-                        let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
                         let _qguard = qlock.lock();
-                        record_and_submit_present(
+                        let res = record_and_submit_present(
                             state.device(),
                             queue,
                             funcs,
@@ -1100,10 +1204,36 @@ unsafe fn queue_present_single(
                             present_info.p_wait_semaphores,
                             present_info.wait_semaphore_count,
                             false,
-                        )
+                        );
+                        if res.is_some() {
+                            if let Some(fence) = present_fence {
+                                let _ = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
+                            }
+                        } else {
+                            submit_refused_present_sync(
+                                queue,
+                                funcs,
+                                true,
+                                present_info.wait_semaphore_count,
+                                present_info.p_wait_semaphores,
+                                present_fence,
+                            );
+                        }
+                        res
                     };
                     finish_virtual_present(state, sc, img_idx, submit_res)
                 } else {
+                    {
+                        let _qguard = qlock.lock();
+                        submit_refused_present_sync(
+                            queue,
+                            funcs,
+                            true,
+                            present_info.wait_semaphore_count,
+                            present_info.p_wait_semaphores,
+                            present_fence,
+                        );
+                    }
                     (vk::VK_ERROR_OUT_OF_DATE_KHR, None)
                 };
                 if !present_info.p_results.is_null() {
@@ -1236,6 +1366,7 @@ ffi_fn! {
                 queue_family: u32,
                 qlock: &'a QueueLock<'a>,
                 present_info: vk::VkPresentInfoKHR,
+                real_indices: &'a [usize],
                 pace_ring: Option<Arc<PaceRing>>,
             }
 
@@ -1247,6 +1378,9 @@ ffi_fn! {
                     wait_semaphores: *const vk::VkSemaphore,
                     need_signal_sem: bool,
                 ) -> PresentVirtualOutcome {
+                    let present_fence = unsafe {
+                        extract_present_fence(self.present_info.p_next, item.batch_index)
+                    };
                     let prep = {
                         let mut inner = self.state.inner.lock();
                         if let Some(SwapchainEntry::Virtual(vsc)) =
@@ -1266,9 +1400,9 @@ ffi_fn! {
                         }
                     };
                     if let Some(prep) = prep {
-                        let submit_res = {
+                        let (submit_res, consumed_waits) = {
                             let _qguard = self.qlock.lock();
-                            unsafe {
+                            let res = unsafe {
                                 record_and_submit_present(
                                     self.state.device(),
                                     self.queue,
@@ -1278,9 +1412,34 @@ ffi_fn! {
                                     wait_count,
                                     need_signal_sem,
                                 )
-                            }
+                            };
+                            let consumed = if res.is_some() {
+                                if let Some(fence) = present_fence {
+                                    unsafe {
+                                        let _ = (self.funcs.queue_submit)(
+                                            self.queue,
+                                            0,
+                                            ptr::null(),
+                                            fence,
+                                        );
+                                    }
+                                }
+                                true
+                            } else {
+                                unsafe {
+                                    submit_refused_present_sync(
+                                        self.queue,
+                                        self.funcs,
+                                        !need_signal_sem,
+                                        wait_count,
+                                        wait_semaphores,
+                                        present_fence,
+                                    )
+                                }
+                            };
+                            (res, consumed)
                         };
-                        let consumed_waits = submit_res.is_some();
+                        let submitted = submit_res.is_some();
                         let (res, ring) = unsafe {
                             finish_virtual_present(
                                 self.state,
@@ -1295,12 +1454,26 @@ ffi_fn! {
                         PresentVirtualOutcome {
                             result: res,
                             consumed_waits,
-                            next_semaphore: need_signal_sem.then_some(prep.done_semaphore),
+                            next_semaphore: (submitted && need_signal_sem)
+                                .then_some(prep.done_semaphore),
                         }
                     } else {
+                        let consumed_waits = {
+                            let _qguard = self.qlock.lock();
+                            unsafe {
+                                submit_refused_present_sync(
+                                    self.queue,
+                                    self.funcs,
+                                    !need_signal_sem,
+                                    wait_count,
+                                    wait_semaphores,
+                                    present_fence,
+                                )
+                            }
+                        };
                         PresentVirtualOutcome {
                             result: vk::VK_ERROR_OUT_OF_DATE_KHR,
-                            consumed_waits: false,
+                            consumed_waits,
                             next_semaphore: None,
                         }
                     }
@@ -1314,7 +1487,11 @@ ffi_fn! {
                     wait_count: u32,
                     wait_semaphores: *const vk::VkSemaphore,
                 ) -> vk::VkResult {
+                    let p_next_slice = unsafe {
+                        PresentPNextSlice::new(self.present_info.p_next, self.real_indices)
+                    };
                     let mut sub_present = self.present_info;
+                    sub_present.p_next = p_next_slice.as_ptr();
                     sub_present.swapchain_count = swapchains.len() as u32;
                     sub_present.p_swapchains = swapchains.as_ptr();
                     sub_present.p_image_indices = image_indices.as_ptr();
@@ -1334,6 +1511,7 @@ ffi_fn! {
                 queue_family,
                 qlock: &qlock,
                 present_info,
+                real_indices: &real_indices,
                 pace_ring: None,
             };
             let overall_res = drive_present_batch(

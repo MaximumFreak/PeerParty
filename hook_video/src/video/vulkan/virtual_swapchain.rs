@@ -24,7 +24,8 @@ use peerparty_vk_proto::swapchain_lifecycle::{
 };
 use peerparty_vk_proto::vk_dispatch::{FAST_QUEUE_SLOTS, FastQueueFns, FastQueueSubmitTable};
 use peerparty_vk_proto::vk_ffi::{
-    VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_SEMAPHORE_WAIT_ANY_BIT,
+    VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
 pub(super) use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled;
 use peerparty_vk_proto::vk_swapchain::{
@@ -651,6 +652,7 @@ struct WinPresentBarrierBackend<'a> {
     prep: &'a PresentPrep,
     waits: *const u64,
     need_signal_sem: bool,
+    present_fence: Option<u64>,
 }
 
 impl PresentBarrierBackend for WinPresentBarrierBackend<'_> {
@@ -737,8 +739,81 @@ impl PresentBarrierBackend for WinPresentBarrierBackend<'_> {
             signal_count,
             signals: signals_ptr,
         };
-        (unsafe { (self.prep.submit)(self.queue, 1, &submit, fence) } == VK_SUCCESS).then_some(())
+        let ok = unsafe { (self.prep.submit)(self.queue, 1, &submit, fence) } == VK_SUCCESS;
+        if ok && let Some(pf) = self.present_fence {
+            let _ = unsafe { (self.prep.submit)(self.queue, 0, std::ptr::null(), pf) };
+        }
+        ok.then_some(())
     }
+}
+
+/// Releases acquired virtual swapchain image indices (for `vkReleaseSwapchainImagesEXT` /
+/// `vkReleaseSwapchainImagesKHR`). Returns `true` if `swapchain` is a virtual swapchain.
+pub(super) fn release_images(swapchain: u64, indices: &[u32]) -> bool {
+    let mut w = crate::sys::lock(&STATE.world);
+    let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) else {
+        return false;
+    };
+    for &idx in indices {
+        vsc.core.cancel_acquired(idx as usize);
+    }
+    true
+}
+
+/// Consumes wait semaphores (when `consume_waits`) and/or signals `present_fence` via an
+/// empty `vkQueueSubmit` so a refused virtual present never leaks unsignaled
+/// `VkSwapchainPresentFenceInfoEXT` fences or unconsumed wait semaphores.
+pub(super) fn signal_refused_present_sync(
+    queue: usize,
+    consume_waits: bool,
+    wait_count: u32,
+    waits: *const u64,
+    present_fence: Option<u64>,
+) -> bool {
+    let has_waits = consume_waits && wait_count > 0 && !waits.is_null();
+    let fence = present_fence.unwrap_or(0);
+    if !has_waits && fence == 0 {
+        return false;
+    }
+    let submit_fn = {
+        let mut w = crate::sys::lock(&STATE.world);
+        let Some(&(dev, _)) = w.queues.get(&queue) else {
+            return false;
+        };
+        let Some(d) = w.devices.get_mut(&dev) else {
+            return false;
+        };
+        if d.funcs.is_none() {
+            d.funcs = super::funcs(dev);
+        }
+        d.funcs.as_ref().map(|fx| fx.submit)
+    };
+    let Some(submit_fn) = submit_fn else {
+        return false;
+    };
+    with_queue_submit_lock(queue, || {
+        if has_waits {
+            let stages =
+                PresentWaitStages::new(wait_count, true, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+            let submit = SubmitInfo {
+                s_type: 4,
+                next: 0,
+                wait_count: stages.count(),
+                waits,
+                stages: stages.as_ptr(),
+                cmd_count: 0,
+                cmds: std::ptr::null(),
+                signal_count: 0,
+                signals: std::ptr::null(),
+            };
+            unsafe { submit_fn(queue, 1, &submit, fence) == VK_SUCCESS }
+        } else {
+            unsafe {
+                let _ = submit_fn(queue, 0, std::ptr::null(), fence);
+            }
+            false
+        }
+    })
 }
 
 /// Presents one virtual swapchain slot: transitions `PRESENT_SRC_KHR -> GENERAL`, releases
@@ -752,6 +827,7 @@ pub(super) fn present_slot(
     wait_count: u32,
     waits: *const u64,
     need_signal_sem: bool,
+    present_fence: Option<u64>,
 ) -> PresentVirtualOutcome {
     const NOT_SUBMITTED_OOD: PresentVirtualOutcome = PresentVirtualOutcome {
         result: VK_ERROR_OUT_OF_DATE_KHR,
@@ -812,6 +888,7 @@ pub(super) fn present_slot(
         prep: &prep,
         waits,
         need_signal_sem,
+        present_fence,
     };
     let submit_ok = submit_present_release(
         &prep.plan,

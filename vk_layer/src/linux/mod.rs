@@ -92,6 +92,8 @@ struct DeviceState {
     get_swapchain_images: Option<vk::PfnVkGetSwapchainImagesKHR>,
     acquire_next_image: Option<vk::PfnVkAcquireNextImageKHR>,
     acquire_next_image2: Option<vk::PfnVkAcquireNextImage2KHR>,
+    release_swapchain_images_ext: Option<vk::PfnVkReleaseSwapchainImagesEXT>,
+    release_swapchain_images_khr: Option<vk::PfnVkReleaseSwapchainImagesEXT>,
     queue_present: Option<vk::PfnVkQueuePresentKHR>,
     queue_submit: Option<vk::PfnVkQueueSubmit>,
     queue_submit2: Option<vk::PfnVkQueueSubmit2>,
