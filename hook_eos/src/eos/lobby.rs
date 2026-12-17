@@ -327,7 +327,12 @@ eos_fn! {
     };
     join_lobby(_h: usize, o: *const abi::JoinLobbyOptions, cd: usize, cb: usize) => {
         let target = (!o.is_null())
-            .then(|| H.lock().details.get(&unsafe { (*o).LobbyDetailsHandle }).map(|l| (**l).clone()))
+            .then(|| {
+                super::lock_sdk(&H, "eos.lobby.h")
+                    .details
+                    .get(&unsafe { (*o).LobbyDetailsHandle })
+                    .map(|l| (**l).clone())
+            })
             .flatten();
         let (Some(lan), Some(target)) = (lan(), target) else {
             return complete(cb, cd, INVALID_PARAMETERS, "");
@@ -614,8 +619,9 @@ eos_fn! {
         }
         unsafe { *out = 0 };
         let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
-        match super::lock_sdk(&H, "eos.lobby.h").invites.by_invite_id(&id) {
-            Some(l) => hand_out_details(l, out),
+        let mut h = super::lock_sdk(&H, "eos.lobby.h");
+        match h.invites.by_invite_id(&id) {
+            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -625,8 +631,9 @@ eos_fn! {
         }
         unsafe { *out = 0 };
         let ev = unsafe { (*o).UiEventId };
-        match super::lock_sdk(&H, "eos.lobby.h").invites.by_ui_event(ev) {
-            Some(l) => hand_out_details(l, out),
+        let mut h = super::lock_sdk(&H, "eos.lobby.h");
+        match h.invites.by_ui_event(ev) {
+            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
             None => NOT_FOUND,
         }
     };
@@ -1832,5 +1839,67 @@ mod tests {
         }
         assert_eq!(COUNT.load(Ordering::SeqCst), 6);
         unsafe { remove_notify(0, lid) };
+    }
+
+    #[test]
+    fn copy_by_invite_and_ui_event_return_details_without_deadlocking() {
+        let _guard = super::super::test_lock();
+        let peer = peerparty_core::PeerId([0x44; 16]);
+        let mut l = Lobby::new(NS);
+        l.id = "inv-lob-1".into();
+        let (inv_id, ui_ev) = super::super::lock_sdk(&H, "eos.lobby.h")
+            .invites
+            .record("inv", l, peer);
+        let c_id = std::ffi::CString::new(inv_id).unwrap();
+
+        let mut h1 = 0usize;
+        assert_eq!(
+            unsafe {
+                copy_by_invite(
+                    0,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c_id.as_ptr() as usize,
+                    },
+                    &mut h1,
+                )
+            },
+            SUCCESS
+        );
+        assert_ne!(h1, 0);
+        unsafe { details_release(h1) };
+
+        let mut h2 = 0usize;
+        assert_eq!(
+            unsafe {
+                copy_by_ui_event(
+                    0,
+                    &abi::UiEventIdOptions {
+                        ApiVersion: 1,
+                        UiEventId: ui_ev,
+                    },
+                    &mut h2,
+                )
+            },
+            SUCCESS
+        );
+        assert_ne!(h2, 0);
+        unsafe { details_release(h2) };
+
+        let mut missing = 0x1234usize;
+        assert_eq!(
+            unsafe {
+                copy_by_invite(
+                    0,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c"no-such-invite".as_ptr() as usize,
+                    },
+                    &mut missing,
+                )
+            },
+            NOT_FOUND
+        );
+        assert_eq!(missing, 0);
     }
 }
