@@ -1206,6 +1206,28 @@ mod imp {
         })
     }
 
+    /// Syncs `shared.live_scale_120`, `shared.bounds.dpi`, and `shared.resized` when
+    /// the effective Wayland scale changes (including constant-swapchain scale changes
+    /// where `wp_viewport.set_destination` changed without rebuilding the swapchain).
+    pub(super) fn sync_wayland_scale(shared: &Shared, eff_s120: u32) -> bool {
+        let prev_s120 = shared.live_scale_120.swap(eff_s120, Ordering::AcqRel);
+        let next_dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
+        let dpi_changed = {
+            let mut bnd = lock(&shared.bounds);
+            if bnd.dpi != next_dpi {
+                bnd.dpi = next_dpi;
+                true
+            } else {
+                false
+            }
+        };
+        let changed = prev_s120 != eff_s120 || dpi_changed;
+        if changed {
+            shared.resized.store(true, Ordering::Release);
+        }
+        changed
+    }
+
     fn apply_wayland_resize(
         ws: &mut WaylandSurface,
         shared: &Arc<Shared>,
@@ -1245,12 +1267,7 @@ mod imp {
                 .map_or("NONE", |s| present_mode_name(s.present_mode));
             let img_count = vk.swap.as_ref().map_or(0, |s| s.images.len());
             ws.state.swap_size = new_size;
-            let eff_s120 = ws.state.effective_scale_120();
-            shared.live_scale_120.store(eff_s120, Ordering::Release);
-            {
-                let mut bnd = lock(&shared.bounds);
-                bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
-            }
+            let _ = sync_wayland_scale(shared, ws.state.effective_scale_120());
             peerparty_launcher_rt::logging::shell_note(&format!(
                 "wayland: mon {} resize logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} swap={}x{} (snapped={snapped}, capped={capped}, mode={mode_name}, images={img_count})",
                 ws.state.monitor,
@@ -1268,6 +1285,12 @@ mod imp {
             sync_swap_extent(shared, new_size);
             pl.last_present = None;
             pl.dirty = true;
+        } else {
+            let scale_changed = sync_wayland_scale(shared, ws.state.effective_scale_120());
+            if ws.viewport.is_some() || scale_changed {
+                pl.last_present = None;
+                pl.dirty = true;
+            }
         }
     }
 
@@ -1523,13 +1546,9 @@ mod imp {
                     );
                     swap.as_ref().is_some_and(|ns| {
                         ws.state.swap_size = ns.size;
-                        let eff_s120 = ws.state.effective_scale_120();
-                        shared.live_scale_120.store(eff_s120, Ordering::Release);
-                        {
-                            let mut bnd = lock(&shared.bounds);
-                            bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
-                        }
-                        sync_swap_extent(shared, ns.size)
+                        let scale_changed =
+                            sync_wayland_scale(shared, ws.state.effective_scale_120());
+                        sync_swap_extent(shared, ns.size) || scale_changed
                     })
                 },
             ) {
@@ -1708,5 +1727,60 @@ mod tests {
         assert_eq!(wayland_sync_bucket(1), 1);
         assert_eq!(wayland_sync_bucket(2), 1);
         assert_eq!(wayland_sync_bucket(3), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_wayland_scale_updates_dpi_and_flags_resize_only_on_change() {
+        use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+        use peerparty_base::sync::Mutex;
+
+        use crate::x11::{EguiOverlayState, Shared, lock};
+
+        let shared = Shared {
+            want: Mutex::new((0, Vec::new())),
+            live: Mutex::new(Vec::new()),
+            overlay: Mutex::new((0, None)),
+            egui_overlay: Mutex::new(EguiOverlayState::default()),
+            egui_toast: Mutex::new(EguiOverlayState::default()),
+            supports_gpu_egui: AtomicBool::new(false),
+            host_dmabuf_caps: Mutex::new(None),
+            toast: Mutex::new((0, None)),
+            stage: Mutex::new((0, None)),
+            bounds: Mutex::new(MonitorBounds {
+                x: 0,
+                y: 0,
+                width: 3840,
+                height: 2160,
+                dpi: 144,
+            }),
+            pending_bounds: Mutex::new(None),
+            pending_warp: Mutex::new(None),
+            xid: AtomicU64::new(0),
+            live_scale_120: AtomicU32::new(180),
+            click: Mutex::new(None),
+            session_any_visible: AtomicBool::new(false),
+            hide_cursor: AtomicBool::new(false),
+            idle_hide_cursor: AtomicBool::new(false),
+            sync_interval: AtomicU8::new(1),
+            upscale: AtomicBool::new(true),
+            refresh_hz: AtomicU32::new(60),
+            resized: AtomicBool::new(false),
+            close: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            wake: None,
+        };
+
+        // Unchanged scale/DPI does not spuriously flag resized.
+        assert!(!imp::sync_wayland_scale(&shared, 180));
+        assert!(!shared.resized.load(Ordering::Acquire));
+
+        // Constant-swapchain scale change (e.g. 150% -> 200% on 4K) updates live_scale_120,
+        // bounds.dpi, and resized.
+        assert!(imp::sync_wayland_scale(&shared, 240));
+        assert_eq!(shared.live_scale_120.load(Ordering::Acquire), 240);
+        assert_eq!(lock(&shared.bounds).dpi, 192);
+        assert!(shared.resized.load(Ordering::Acquire));
     }
 }
