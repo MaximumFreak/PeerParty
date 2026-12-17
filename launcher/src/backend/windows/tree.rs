@@ -29,12 +29,14 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
 };
 
-/// Programs that outlive a crash on purpose: not the game.
-const NOT_WAITED: [&str; 4] = [
+/// Programs that outlive a crash or host a console on purpose: not the game.
+const NOT_WAITED: [&str; 6] = [
     "crashreportclient",
     "unitycrashhandler",
     "crashpad_handler",
     "crashreporter",
+    "werfault",
+    "conhost.exe",
 ];
 
 /// How the game ended: the last of its programs to end.
@@ -77,15 +79,19 @@ fn starter_unhooked(starter_loaded: HANDLE) -> bool {
 pub struct Tree {
     job: HANDLE,
     root: Option<String>,
+    /// When `PEERPARTY_FOLLOW=1` is set, wait for any surviving child process in the
+    /// job (outside `NOT_WAITED`), even if it lives outside `root` (e.g. a launcher
+    /// spawning a runtime or game binary from another folder).
+    follow_all: bool,
 }
 
 // The job handle is only used by the waiting thread once it has it.
 unsafe impl Send for Tree {}
 
 impl Tree {
-    /// A job for the game started from `root` (its folder; `None`: wait for the first
-    /// program only).
-    pub fn new(root: Option<&Path>) -> Option<Tree> {
+    /// A job for the game started from `root` (its folder; `None` with `follow_all =
+    /// false`: wait for the first program only).
+    pub fn new(root: Option<&Path>, follow_all: bool) -> Option<Tree> {
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job.is_null() {
@@ -102,6 +108,7 @@ impl Tree {
             Some(Tree {
                 job,
                 root: root.map(|r| lower(&r.to_string_lossy()) + "\\"),
+                follow_all,
             })
         }
     }
@@ -153,15 +160,16 @@ impl Tree {
             .filter(|fb| starter_unhooked(fb.starter_loaded))
             .map(|fb| fb.dll.clone());
         drop(fallback);
-        let Some(root) = self.root.clone() else {
+        if self.root.is_none() && !self.follow_all {
             return ended;
-        };
+        }
+        let root = self.root.clone();
         let mut first_done = false;
         loop {
             let left: Vec<(u32, PathBuf, HANDLE)> = self
                 .members()
                 .into_iter()
-                .filter_map(|p| self.waitable(p, &root))
+                .filter_map(|p| self.waitable(p, root.as_deref()))
                 .collect();
             if left.is_empty() {
                 break;
@@ -411,10 +419,22 @@ fn members(job: HANDLE) -> Vec<u32> {
         .collect()
 }
 
+/// Whether a surviving process image in the job should keep the session open:
+/// never crash reporters or console hosts, and either inside `root` or anywhere
+/// when `follow_all` (`PEERPARTY_FOLLOW=1`) is enabled.
+fn is_waitable_exe(exe: &Path, root: Option<&str>, follow_all: bool) -> bool {
+    let l = lower(&exe.to_string_lossy());
+    let file = l.rsplit('\\').next().unwrap_or(&l);
+    if NOT_WAITED.iter().any(|n| file.starts_with(n)) {
+        return false;
+    }
+    follow_all || root.is_some_and(|r| l.starts_with(r))
+}
+
 impl Tree {
-    /// A running program of the job worth waiting for: inside the game's folder, not a
-    /// crash reporter.
-    fn waitable(&self, pid: u32, root: &str) -> Option<(u32, PathBuf, HANDLE)> {
+    /// A running program of the job worth waiting for: inside the game's folder (or
+    /// anywhere when `PEERPARTY_FOLLOW=1`), and not a crash reporter or console host.
+    fn waitable(&self, pid: u32, root: Option<&str>) -> Option<(u32, PathBuf, HANDLE)> {
         unsafe {
             let h = OpenProcess(
                 PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -425,11 +445,10 @@ impl Tree {
                 return None;
             }
             let exe = image(h);
-            let keep = exe.as_ref().is_some_and(|e| {
-                let l = lower(&e.to_string_lossy());
-                let file = l.rsplit('\\').next().unwrap_or(&l).to_string();
-                l.starts_with(root) && !NOT_WAITED.iter().any(|n| file.starts_with(n))
-            }) && WaitForSingleObject(h, 0) != WAIT_OBJECT_0;
+            let keep = exe
+                .as_ref()
+                .is_some_and(|e| is_waitable_exe(e, root, self.follow_all))
+                && WaitForSingleObject(h, 0) != WAIT_OBJECT_0;
             if !keep {
                 CloseHandle(h);
                 return None;
@@ -476,8 +495,30 @@ mod tests {
     /// Close all ends a game that has no window to ask (one stuck loading, or a console
     /// program here), every program in its job, once the wait is over.
     #[test]
+    fn waitable_exe_respects_follow_all_and_exclusions() {
+        let root = Some(r"c:\games\launcher\");
+        let inside = Path::new(r"C:\Games\Launcher\game.exe");
+        let outside = Path::new(r"C:\Program Files\Java\bin\javaw.exe");
+        let crash = Path::new(r"C:\Games\Launcher\CrashReportClient.exe");
+        let conhost = Path::new(r"C:\Windows\System32\conhost.exe");
+        let werfault = Path::new(r"C:\Windows\System32\WerFault.exe");
+
+        assert!(is_waitable_exe(inside, root, false));
+        assert!(!is_waitable_exe(outside, root, false));
+        assert!(!is_waitable_exe(crash, root, false));
+
+        // With PEERPARTY_FOLLOW=1, surviving children outside `root` (or with no root)
+        // keep the session alive, while crash reporters and conhost are still skipped.
+        assert!(is_waitable_exe(outside, root, true));
+        assert!(is_waitable_exe(outside, None, true));
+        assert!(!is_waitable_exe(crash, root, true));
+        assert!(!is_waitable_exe(conhost, root, true));
+        assert!(!is_waitable_exe(werfault, root, true));
+    }
+
+    #[test]
     fn close_ends_what_doesnt_answer() {
-        let tree = Tree::new(None).expect("a job");
+        let tree = Tree::new(None, false).expect("a job");
         let mut cmd = std::process::Command::new("ping");
         cmd.args(["-n", "60", "127.0.0.1"])
             .stdout(std::process::Stdio::null());

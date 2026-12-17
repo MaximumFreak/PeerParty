@@ -227,8 +227,66 @@ pub fn parse(
     Ok(w)
 }
 
+/// Per-player placeholders resolved per launched copy rather than once when the
+/// `.bat` is read (unless the script itself defines them via `set`).
+fn is_deferred_player_var(name: &str) -> bool {
+    name.eq_ignore_ascii_case(peerparty_protocol::env::NAME)
+        || name.eq_ignore_ascii_case(peerparty_protocol::env::PLAYER_SLOT)
+        || name.eq_ignore_ascii_case(peerparty_protocol::env::PLAYER)
+}
+
+/// Replaces `%PEERPARTY_NAME%`, `%PEERPARTY_PLAYER%` (1-based) and
+/// `%PEERPARTY_PLAYER_SLOT%` (0-based) in each argument for a specific player copy.
+pub fn expand_player_args(args: &[OsString], name: &str, slot: u32) -> Vec<OsString> {
+    let slot_str = slot.to_string();
+    let player_str = slot.saturating_add(1).to_string();
+    args.iter()
+        .map(|arg| {
+            let Some(s) = arg.to_str() else {
+                return arg.clone();
+            };
+            if !s.contains('%') {
+                return arg.clone();
+            }
+            OsString::from(expand_player_str(s, name, &slot_str, &player_str))
+        })
+        .collect()
+}
+
+fn expand_player_str(s: &str, name: &str, slot_str: &str, player_str: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        if let Some(end) = after.find('%') {
+            let var = &after[..end];
+            if var.eq_ignore_ascii_case(peerparty_protocol::env::NAME) {
+                out.push_str(name);
+                rest = &after[end + 1..];
+                continue;
+            }
+            if var.eq_ignore_ascii_case(peerparty_protocol::env::PLAYER_SLOT) {
+                out.push_str(slot_str);
+                rest = &after[end + 1..];
+                continue;
+            }
+            if var.eq_ignore_ascii_case(peerparty_protocol::env::PLAYER) {
+                out.push_str(player_str);
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        out.push('%');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Fills in `%~dp0`, `%0`, `%1`..`%9`, `%*`, `%%` and `%NAME%` (the script's own
-/// variables first, then ours; an unknown one is empty, as in cmd).
+/// variables first, then ours; per-player placeholders stay intact for per-copy
+/// expansion unless defined in the script, and any other unknown one is empty, as in cmd).
 fn expand(
     line: &str,
     script: &Path,
@@ -264,14 +322,19 @@ fn expand(
             rest = &after[1..];
         } else if let Some(end) = after.find('%') {
             let name = &after[..end];
-            let value = vars
+            if let Some((_, v)) = vars
                 .iter()
                 .rev()
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v.clone())
-                .or_else(|| std::env::var(name).ok())
-                .unwrap_or_default();
-            out.push_str(&value);
+            {
+                out.push_str(v);
+            } else if is_deferred_player_var(name) {
+                out.push('%');
+                out.push_str(name);
+                out.push('%');
+            } else if let Ok(v) = std::env::var(name) {
+                out.push_str(&v);
+            }
             rest = &after[end + 1..];
         } else {
             out.push('%');
@@ -322,6 +385,51 @@ mod tests {
         assert_eq!(w.exe, Path::new(r"D:\Games\Some Game\Game.exe"));
         assert_eq!(w.args, [OsString::from("a")]);
         assert_eq!(w.cwd, None);
+    }
+
+    #[test]
+    fn preserves_and_expands_per_player_placeholders() {
+        let w = run(
+            "set PEERPARTY_FOLLOW=1\nGame.exe --launch Pack%PEERPARTY_PLAYER% -o \"%PEERPARTY_NAME%\" --slot %peerparty_player_slot%\n",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            w.args,
+            [
+                "--launch",
+                "Pack%PEERPARTY_PLAYER%",
+                "-o",
+                "%PEERPARTY_NAME%",
+                "--slot",
+                "%peerparty_player_slot%",
+            ]
+            .map(OsString::from)
+        );
+        assert_eq!(
+            expand_player_args(&w.args, "Alex", 0),
+            ["--launch", "Pack1", "-o", "Alex", "--slot", "0"].map(OsString::from)
+        );
+        assert_eq!(
+            expand_player_args(&w.args, "Sam", 1),
+            ["--launch", "Pack2", "-o", "Sam", "--slot", "1"].map(OsString::from)
+        );
+
+        // An explicit `set` inside the script still takes precedence.
+        let fixed = run(
+            "set PEERPARTY_NAME=Fixed\nGame.exe -o \"%PEERPARTY_NAME%\"\n",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(fixed.args, ["-o", "Fixed"].map(OsString::from));
+
+        // Unrelated percent tokens are left alone by per-player expansion.
+        let untouched = expand_player_args(
+            &[OsString::from("100%"), OsString::from("%OTHER%")],
+            "Alex",
+            0,
+        );
+        assert_eq!(untouched, ["100%", "%OTHER%"].map(OsString::from));
     }
 
     #[test]

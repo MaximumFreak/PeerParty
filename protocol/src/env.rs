@@ -66,6 +66,9 @@ pub const SAVE_GAME: &str = "PEERPARTY_SAVE_GAME";
 /// The player this copy plays as (0 is player 1), when the launcher chose one: its
 /// saves, registry and Steam Remote Storage are that player's from the hook's start.
 pub const PLAYER_SLOT: &str = "PEERPARTY_PLAYER_SLOT";
+/// 1-based player number placeholder (`1`, `2`, ...) expanded per copy in `.bat` wrappers
+/// and launch arguments alongside `PEERPARTY_NAME` and `PEERPARTY_PLAYER_SLOT`.
+pub const PLAYER: &str = "PEERPARTY_PLAYER";
 /// `1`: a later player with no saves of its own yet starts from a copy of player 1's
 /// (the launcher's "Start new players from Player 1's saves", `--copy-saves`).
 pub const SAVE_SEED: &str = "PEERPARTY_SAVE_SEED";

@@ -227,12 +227,16 @@ both.
   the game starts once it has loaded a game SDK itself. PeerParty runs until the last of
   the game's programs in that folder ends, and hands back its exit code.
 - `PEERPARTY_FOLLOW=1`: PeerParty goes into every program the game starts (on by itself
-  in packaged games, for the programs of their own package).
+  in packaged games, for the programs of their own package) and keeps waiting until
+  surviving followed child processes exit, even if they live outside the starter's folder.
 - A `.bat` or `.cmd` in place of the exe: PeerParty reads it and starts the program it
   runs, with its arguments, folder and variables (`@echo off`, comments, `cd`, `pushd`,
-  `set`, `start ""`, `%~dp0`, `%*` and `%1`..`%9`; one program line). A script that does
-  more (`if`, `goto`, `call`, a second program) is refused with a message to start the
-  game's .exe instead.
+  `set`, `start ""`, `%~dp0`, `%*` and `%1`..`%9`; one program line). Per-player
+  placeholders (`%PEERPARTY_NAME%`, `%PEERPARTY_PLAYER%` 1-based, and
+  `%PEERPARTY_PLAYER_SLOT%` 0-based) are expanded per launched copy in split-screen and
+  `--player N` (unless overridden by `set` in the script). A script that does more (`if`,
+  `goto`, `call`, a second program) is refused with a message to start the game's .exe
+  instead.
 - A game that asks Epic's SDK whether Epic's launcher started it, and would restart
   itself through the launcher, is told to carry on when PeerParty started it.
 - When a game exits with a non-zero code, its log says so with the modules on the
