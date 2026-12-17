@@ -289,6 +289,8 @@ fn focus_spoofing_preserves_own_window_and_masks_loss() {
     assert!(!should_suppress_focus_loss(WM_ACTIVATE, 1, true));
     assert!(should_suppress_focus_loss(WM_ACTIVATEAPP, 0, true));
     assert!(!should_suppress_focus_loss(WM_ACTIVATEAPP, 1, true));
+    assert!(should_suppress_focus_loss(WM_CANCELMODE, 0, true));
+    assert!(!should_suppress_focus_loss(WM_CANCELMODE, 0, false));
     assert!(!should_suppress_focus_loss(WM_KILLFOCUS, 0, false));
     assert!(should_suppress_capture_changed(
         WM_CAPTURECHANGED,

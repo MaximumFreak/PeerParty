@@ -146,6 +146,7 @@ unsafe extern "system" {
         iid: *const Guid,
         out: *mut usize,
     ) -> i32;
+    fn CoTaskMemFree(pv: *const std::ffi::c_void);
     fn PropVariantClear(v: *mut PropVariant) -> i32;
 }
 
@@ -491,6 +492,66 @@ fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
     out
 }
 
+const WINEPULSE_DEFAULT_RENDER: &str = "PulseAudio Output";
+
+fn is_winepulse_default_render(name: &str) -> bool {
+    name.eq_ignore_ascii_case(WINEPULSE_DEFAULT_RENDER)
+}
+
+/// Windows/Wine MMDevice render endpoint IDs start with `{0.0.0.` (`eRender`), whereas
+/// capture endpoint IDs start with `{0.0.1.` (`eCapture`).
+fn is_render_endpoint_id(id: &str) -> bool {
+    id.starts_with("{0.0.0.")
+}
+
+/// Pure helper: whether `winepulse.drv` render endpoints should be steered to the default
+/// `"PulseAudio Output"` endpoint (empty `pulse_name`) so `PULSE_SINK`/`PIPEWIRE_NODE`
+/// and runtime PipeWire/PulseAudio sink moves aren't blocked by `PA_STREAM_DONT_MOVE`.
+fn wine_audio_routing_active(
+    is_wine: bool,
+    in_pane: bool,
+    pulse_sink: Option<&str>,
+    pipewire_node: Option<&str>,
+    pulse_prop: Option<&str>,
+) -> bool {
+    is_wine
+        && (in_pane
+            || pulse_sink.is_some_and(|v| !v.trim().is_empty())
+            || pipewire_node.is_some_and(|v| !v.trim().is_empty())
+            || pulse_prop.is_some_and(|v| v.contains("peerparty.slot=")))
+}
+
+fn steer_wine_render_active() -> bool {
+    if !crate::sys::wine::is_wine() {
+        return false;
+    }
+    let pulse_sink = std::env::var("PULSE_SINK").ok();
+    let pipewire_node = std::env::var("PIPEWIRE_NODE").ok();
+    let pulse_prop = std::env::var("PULSE_PROP").ok();
+    wine_audio_routing_active(
+        true,
+        crate::window::in_pane(),
+        pulse_sink.as_deref(),
+        pipewire_node.as_deref(),
+        pulse_prop.as_deref(),
+    )
+}
+
+/// Reads `IMMDevice::GetId` (vtable slot 5) and frees the COM-allocated string.
+fn endpoint_id(dev: usize) -> Option<String> {
+    let mut p: *mut u16 = std::ptr::null_mut();
+    if vcall!(dev, 5, fn(*mut *mut u16) -> i32, &mut p) < 0 || p.is_null() {
+        return None;
+    }
+    let mut n = 0;
+    while unsafe { *p.add(n) } != 0 && n < 512 {
+        n += 1;
+    }
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    unsafe { CoTaskMemFree(p.cast()) };
+    Some(s)
+}
+
 /// Whether endpoint `dev` is in one of `containers`.
 fn hidden(dev: usize, containers: &[[u8; 16]]) -> bool {
     !containers.is_empty()
@@ -525,11 +586,40 @@ crate::sys::ffi::ffi_fn! {
         }
         let (Some(count), Some(item)) = (DETOURS.count.get(), DETOURS.item.get()) else { return hr };
         let containers = others_containers();
-        if coll == 0 || containers.is_empty() {
+        let steer_wine = (flow == 0 || flow == 2) && steer_wine_render_active();
+        if coll == 0 || (containers.is_empty() && !steer_wine) {
             return hr;
         }
         let mut n = 0u32;
         unsafe { count.call(coll, &mut n) };
+        let has_pulse_default = if steer_wine {
+            let mut found = false;
+            for i in 0..n {
+                let mut dev = 0usize;
+                if unsafe { item.call(coll, i, &mut dev) } < 0 || dev == 0 {
+                    continue;
+                }
+                let is_render = flow == 0
+                    || endpoint_id(dev)
+                        .as_deref()
+                        .is_some_and(is_render_endpoint_id);
+                if is_render
+                    && endpoint_prop(dev, &FRIENDLY_NAME)
+                        .1
+                        .as_deref()
+                        .is_some_and(is_winepulse_default_render)
+                {
+                    found = true;
+                }
+                release(dev);
+                if found {
+                    break;
+                }
+            }
+            found
+        } else {
+            false
+        };
         let mut kept = Vec::with_capacity(n as usize);
         for i in 0..n {
             let mut dev = 0usize;
@@ -539,6 +629,19 @@ crate::sys::ffi::ffi_fn! {
             }
             if hidden(dev, &containers) {
                 left_out(dev);
+            } else if has_pulse_default
+                && (flow == 0
+                    || endpoint_id(dev)
+                        .as_deref()
+                        .is_some_and(is_render_endpoint_id))
+                && !endpoint_prop(dev, &FRIENDLY_NAME)
+                    .1
+                    .as_deref()
+                    .is_some_and(is_winepulse_default_render)
+            {
+                crate::log_throttled!(1, |_| {
+                    log!("input: sound devices: hiding non-default winepulse render endpoints so per-slot PULSE_SINK/PIPEWIRE_NODE routing and runtime sink moves work");
+                });
             } else {
                 kept.push(i);
             }
@@ -612,6 +715,33 @@ crate::sys::ffi::ffi_fn! {
             unsafe { *out = 0 };
             return E_NOTFOUND;
         }
+        if steer_wine_render_active()
+            && endpoint_id(dev)
+                .as_deref()
+                .is_some_and(is_render_endpoint_id)
+            && !endpoint_prop(dev, &FRIENDLY_NAME)
+                .1
+                .as_deref()
+                .is_some_and(is_winepulse_default_render)
+            && let Some(def_fn) = DETOURS.default.get()
+        {
+            let mut def = 0usize;
+            if unsafe { def_fn.call(this, 0, 0, &mut def) } >= 0 && def != 0 {
+                if endpoint_prop(def, &FRIENDLY_NAME)
+                    .1
+                    .as_deref()
+                    .is_some_and(is_winepulse_default_render)
+                {
+                    crate::log_throttled!(1, |_| {
+                        log!("input: sound devices: steering non-default winepulse GetDevice render lookup to default PulseAudio Output");
+                    });
+                    release(dev);
+                    unsafe { *out = def };
+                    return 0;
+                }
+                release(def);
+            }
+        }
         hr
     }
 }
@@ -652,7 +782,51 @@ crate::sys::ffi::ffi_fn! {
 
 #[cfg(test)]
 mod tests {
-    use super::{bypassed, unfiltered};
+    use super::{
+        bypassed, is_render_endpoint_id, is_winepulse_default_render, unfiltered,
+        wine_audio_routing_active,
+    };
+
+    #[test]
+    fn wine_audio_routing_helpers_match_render_endpoints_and_routing_env() {
+        assert!(is_winepulse_default_render("PulseAudio Output"));
+        assert!(is_winepulse_default_render("pulseaudio output"));
+        assert!(!is_winepulse_default_render("HDMI / DisplayPort"));
+
+        assert!(is_render_endpoint_id("{0.0.0.00000000}.{abc}"));
+        assert!(!is_render_endpoint_id("{0.0.1.00000000}.{abc}"));
+
+        assert!(!wine_audio_routing_active(
+            false,
+            true,
+            Some("sink"),
+            None,
+            None
+        ));
+        assert!(!wine_audio_routing_active(true, false, None, None, None));
+        assert!(wine_audio_routing_active(true, true, None, None, None));
+        assert!(wine_audio_routing_active(
+            true,
+            false,
+            Some("hdmi"),
+            None,
+            None
+        ));
+        assert!(wine_audio_routing_active(
+            true,
+            false,
+            None,
+            Some("usb"),
+            None
+        ));
+        assert!(wine_audio_routing_active(
+            true,
+            false,
+            None,
+            None,
+            Some("peerparty.session=1 peerparty.slot=0")
+        ));
+    }
 
     #[test]
     fn unfiltered_restores_flag_after_panic() {

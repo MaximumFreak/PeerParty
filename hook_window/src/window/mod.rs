@@ -402,6 +402,7 @@ const DEVMODEA_PELS_HEIGHT: usize = 112;
 pub const WM_ACTIVATE: u32 = 0x0006;
 pub const WM_KILLFOCUS: u32 = 0x0008;
 pub const WM_ACTIVATEAPP: u32 = 0x001C;
+pub const WM_CANCELMODE: u32 = 0x001F;
 pub const WM_NCACTIVATE: u32 = 0x0086;
 pub const WM_CAPTURECHANGED: u32 = 0x0215;
 

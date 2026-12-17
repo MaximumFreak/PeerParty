@@ -54,6 +54,41 @@ pub struct Endpoint {
     pub name: String,
 }
 
+const WINEPULSE_DEFAULT_RENDER: &str = "PulseAudio Output";
+
+/// Pure helper: whether voice output should prefer Wine's default `"PulseAudio Output"`
+/// endpoint so `winepulse.drv` leaves `pulse_name` empty (honoring `PULSE_SINK` /
+/// `PIPEWIRE_NODE` and omitting `PA_STREAM_DONT_MOVE` for runtime sink moves).
+fn prefer_wine_pulse_default(
+    output: bool,
+    is_wine: bool,
+    pulse_sink: Option<&str>,
+    pipewire_node: Option<&str>,
+    pulse_prop: Option<&str>,
+) -> bool {
+    output
+        && is_wine
+        && (pulse_sink.is_some_and(|v| !v.trim().is_empty())
+            || pipewire_node.is_some_and(|v| !v.trim().is_empty())
+            || pulse_prop.is_some_and(|v| v.contains("peerparty.slot=")))
+}
+
+fn prefer_wine_pulse_default_now(output: bool) -> bool {
+    if !output || !crate::sys::wine::is_wine() {
+        return false;
+    }
+    let pulse_sink = std::env::var("PULSE_SINK").ok();
+    let pipewire_node = std::env::var("PIPEWIRE_NODE").ok();
+    let pulse_prop = std::env::var("PULSE_PROP").ok();
+    prefer_wine_pulse_default(
+        output,
+        true,
+        pulse_sink.as_deref(),
+        pipewire_node.as_deref(),
+        pulse_prop.as_deref(),
+    )
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Side {
     pub list: Vec<Endpoint>,
@@ -84,6 +119,26 @@ impl Side {
             .or_else(|| self.resolve(&Choice::Communications))
             .or_else(|| self.resolve(&Choice::System))
             .or_else(|| self.list.first())
+    }
+
+    /// Like [`Self::effective`], but when `prefer_pulse_default` is set and the caller
+    /// did not pin a specific `Choice::Device`, prefers Wine's `"PulseAudio Output"`
+    /// endpoint if present so `PULSE_SINK`/`PIPEWIRE_NODE` and runtime sink moves work.
+    pub fn effective_with_wine_routing(
+        &self,
+        c: &Choice,
+        prefer_pulse_default: bool,
+    ) -> Option<&Endpoint> {
+        if prefer_pulse_default
+            && !matches!(c, Choice::Device(_))
+            && let Some(ep) = self
+                .list
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(WINEPULSE_DEFAULT_RENDER))
+        {
+            return Some(ep);
+        }
+        self.effective(c)
     }
 }
 
@@ -242,7 +297,10 @@ pub fn chosen(output: bool) -> Choice {
 /// The endpoint voice uses now each way, by the game's choice.
 pub fn effective(output: bool) -> Option<Endpoint> {
     let c = chosen(output);
-    snapshot().side(output).effective(&c).cloned()
+    snapshot()
+        .side(output)
+        .effective_with_wine_routing(&c, prefer_wine_pulse_default_now(output))
+        .cloned()
 }
 
 #[cfg(test)]
@@ -254,6 +312,79 @@ mod tests {
             id: id.into(),
             name: format!("{id} name"),
         }
+    }
+
+    #[test]
+    fn wine_routing_prefers_pulseaudio_output_unless_device_is_explicitly_pinned() {
+        let pulse = Endpoint {
+            id: "{0.0.0.00000000}.{pulse-default}".into(),
+            name: "PulseAudio Output".into(),
+        };
+        let hdmi = Endpoint {
+            id: "{0.0.0.00000000}.{hdmi-sink}".into(),
+            name: "HDMI / DisplayPort".into(),
+        };
+        let s = Side {
+            list: vec![hdmi.clone(), pulse.clone()],
+            system: Some(hdmi.id.clone()),
+            communications: Some(hdmi.id.clone()),
+        };
+
+        assert!(prefer_wine_pulse_default(
+            true,
+            true,
+            Some("alsa_output.hdmi"),
+            None,
+            None
+        ));
+        assert!(prefer_wine_pulse_default(
+            true,
+            true,
+            None,
+            Some("alsa_output.usb"),
+            None
+        ));
+        assert!(prefer_wine_pulse_default(
+            true,
+            true,
+            None,
+            None,
+            Some("peerparty.session=1 peerparty.slot=0")
+        ));
+        assert!(!prefer_wine_pulse_default(
+            false,
+            true,
+            Some("alsa_output.hdmi"),
+            None,
+            None
+        ));
+        assert!(!prefer_wine_pulse_default(
+            true,
+            false,
+            Some("alsa_output.hdmi"),
+            None,
+            None
+        ));
+
+        // When Wine routing is active, default/communications choices steer to PulseAudio Output.
+        assert_eq!(
+            s.effective_with_wine_routing(&Choice::Communications, true),
+            Some(&pulse)
+        );
+        assert_eq!(
+            s.effective_with_wine_routing(&Choice::System, true),
+            Some(&pulse)
+        );
+        // Explicit user/game-pinned device is respected.
+        assert_eq!(
+            s.effective_with_wine_routing(&Choice::Device(hdmi.id.clone()), true),
+            Some(&hdmi)
+        );
+        // When Wine routing is inactive, normal defaults apply.
+        assert_eq!(
+            s.effective_with_wine_routing(&Choice::Communications, false),
+            Some(&hdmi)
+        );
     }
 
     #[test]

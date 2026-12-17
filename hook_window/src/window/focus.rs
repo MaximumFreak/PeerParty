@@ -697,6 +697,9 @@ pub fn should_suppress_focus_loss(msg: u32, wparam: usize, focus_spoof: bool) ->
         WM_KILLFOCUS => true,
         WM_ACTIVATE => (wparam & 0xFFFF) == 0,
         WM_ACTIVATEAPP => wparam == 0,
+        // Wine's X11DRV_FocusOut sends WM_CANCELMODE before changing foreground,
+        // cancelling in-flight drags, menus, and pointer capture.
+        WM_CANCELMODE => true,
         // The frame drawn inactive, which some engines take as the focus gone too.
         WM_NCACTIVATE => wparam == 0,
         _ => false,
