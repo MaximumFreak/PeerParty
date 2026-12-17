@@ -175,7 +175,7 @@ struct State {
     synthetic_hostname: Option<String>,
     real_ifaces: OnceLock<(Vec<Ipv4Addr>, Vec<Ipv4Addr>)>,
     board: Option<BoardMapping>,
-    snap: traced::Mutex<(Instant, Vec<SlotSnap>)>,
+    snap: traced::Mutex<(Option<Instant>, Vec<SlotSnap>)>,
 }
 
 // --- Per-socket tracking & companion external UDP state -------------------------------
@@ -841,7 +841,7 @@ pub fn init() -> bool {
                 synthetic_hostname,
                 real_ifaces: OnceLock::new(),
                 board,
-                snap: traced::Mutex::new("vlan.snap", (Instant::now() - Duration::from_secs(10), Vec::new())),
+                snap: traced::Mutex::new("vlan.snap", (None, Vec::new())),
             };
             log!(
                 "vlan: slot {slot} virtual={virtual_ip}/12 mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} backing={backing_ip} loopback_base=127.{loopback_base}.0.0 (span {loopback_span})",
@@ -966,8 +966,9 @@ fn snapshot_real_interfaces() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
     let mut subnets = Vec::new();
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut len = 16384u32;
-    let mut buf = vec![0u8; len as usize];
-    let call_gaa = |buf: &mut [u8], len: &mut u32| -> u32 {
+    // Use a `u64`-backed buffer so `IP_ADAPTER_ADDRESSES_LH` is always 8-byte aligned.
+    let mut buf = vec![0u64; (len as usize).div_ceil(size_of::<u64>())];
+    let call_gaa = |buf: &mut [u64], len: &mut u32| -> u32 {
         match VLAN_HOOKS.get_adapters_addresses.get() {
             Some(real) => unsafe {
                 real.call(
@@ -991,7 +992,7 @@ fn snapshot_real_interfaces() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
     };
     let mut rc = call_gaa(&mut buf, &mut len);
     if rc == 111 && len > 0 && len <= 1_048_576 {
-        buf.resize(len as usize, 0);
+        buf.resize((len as usize).div_ceil(size_of::<u64>()), 0);
         rc = call_gaa(&mut buf, &mut len);
     }
     if rc == 0 {
@@ -1005,7 +1006,8 @@ fn snapshot_real_interfaces() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
                     if !ua.Address.lpSockaddr.is_null()
                         && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32
                     {
-                        let sin = unsafe { &*(ua.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
+                        let sin =
+                            unsafe { ua.Address.lpSockaddr.cast::<SOCKADDR_IN>().read_unaligned() };
                         if sin.sin_family == AF_INET {
                             let ip =
                                 Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes());

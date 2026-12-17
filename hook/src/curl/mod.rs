@@ -776,45 +776,62 @@ fn keep(h: usize, bytes: &[u8], write: bool) {
 /// CURL_READFUNC_ABORT.
 const READ_ABORT: usize = 0x1000_0000;
 
+/// Computes `size * n` for libcurl read/write callbacks, returning `None` if it
+/// overflows `usize` or exceeds `isize::MAX` (required by `slice::from_raw_parts`).
+fn checked_slice_len(size: usize, n: usize) -> Option<usize> {
+    size.checked_mul(n)
+        .filter(|&len| len <= isize::MAX as usize)
+}
+
 unsafe extern "C" fn read_wrap(buf: *mut u8, size: usize, n: usize, data: usize) -> usize {
-    let Some((h, f, game_data)) = original(data, false) else {
-        return READ_ABORT;
-    };
-    let got = unsafe { f(buf, size, n, game_data) };
-    // CURL_READFUNC_ABORT / PAUSE are large sentinels, not lengths.
-    if got <= size.saturating_mul(n) && !buf.is_null() {
-        keep(h, unsafe { std::slice::from_raw_parts(buf, got) }, false);
-    }
-    got
+    crate::sys::ffi::catch_ffi(READ_ABORT, || {
+        let Some((h, f, game_data)) = original(data, false) else {
+            return READ_ABORT;
+        };
+        let got = unsafe { f(buf, size, n, game_data) };
+        // CURL_READFUNC_ABORT / PAUSE are large sentinels, not lengths.
+        if !buf.is_null()
+            && let Some(cap) = checked_slice_len(size, n)
+            && got <= cap
+        {
+            keep(h, unsafe { std::slice::from_raw_parts(buf, got) }, false);
+        }
+        got
+    })
 }
 
 unsafe extern "C" fn write_wrap(buf: *mut u8, size: usize, n: usize, data: usize) -> usize {
-    let Some((h, f, game_data)) = original(data, true) else {
-        return 0;
-    };
-    let len = size.saturating_mul(n);
-    if !buf.is_null() {
-        keep(h, unsafe { std::slice::from_raw_parts(buf, len) }, true);
-    }
-    unsafe { f(buf, size, n, game_data) }
+    crate::sys::ffi::catch_ffi(0, || {
+        let Some((h, f, game_data)) = original(data, true) else {
+            return 0;
+        };
+        if !buf.is_null()
+            && let Some(len) = checked_slice_len(size, n)
+        {
+            keep(h, unsafe { std::slice::from_raw_parts(buf, len) }, true);
+        }
+        unsafe { f(buf, size, n, game_data) }
+    })
 }
 
 /// `curl_easy_reset`: every option back to curl's default, so nothing is wrapped or
 /// pinned, and the handle's last call is over.
 unsafe extern "C" fn reset<const I: usize>(h: usize) {
-    let call = {
-        let mut calls = crate::sys::lock(&STATE.calls);
-        calls.slots.remove(&h);
-        calls.by_handle.remove(&h)
-    };
-    crate::sys::lock(&STATE.tls).forget(h);
-    if let Some(call) = call.filter(Call::done) {
-        let copy = &STATE.copies[I];
-        finish(copy, copy.kind().unwrap_or(Kind::XCurl), call);
-    }
-    if let Some(hook) = STATE.copies[I].reset.get() {
-        unsafe { hook.call(h) }
-    }
+    crate::sys::ffi::catch_ffi((), || {
+        let call = {
+            let mut calls = crate::sys::lock(&STATE.calls);
+            calls.slots.remove(&h);
+            calls.by_handle.remove(&h)
+        };
+        crate::sys::lock(&STATE.tls).forget(h);
+        if let Some(call) = call.filter(Call::done) {
+            let copy = &STATE.copies[I];
+            finish(copy, copy.kind().unwrap_or(Kind::XCurl), call);
+        }
+        if let Some(hook) = STATE.copies[I].reset.get() {
+            unsafe { hook.call(h) }
+        }
+    })
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -827,23 +844,25 @@ fn text(bytes: &[u8]) -> String {
 }
 
 unsafe extern "C" fn cleanup<const I: usize>(h: usize) {
-    let copy = &STATE.copies[I];
-    let kind = copy.kind().unwrap_or(Kind::XCurl);
-    let call = {
-        // The slot itself stays (never freed): a copy made of this handle may still
-        // point at it. Only the handle's claim on it goes, since curl_easy_init can
-        // hand the same address out again, and a new handle starts with nothing wrapped.
-        let mut calls = crate::sys::lock(&STATE.calls);
-        calls.slots.remove(&h);
-        calls.by_handle.remove(&h)
-    };
-    crate::sys::lock(&STATE.tls).forget(h);
-    if let Some(call) = call {
-        finish(copy, kind, call);
-    }
-    if let Some(hook) = copy.cleanup.get() {
-        unsafe { hook.call(h) }
-    }
+    crate::sys::ffi::catch_ffi((), || {
+        let copy = &STATE.copies[I];
+        let kind = copy.kind().unwrap_or(Kind::XCurl);
+        let call = {
+            // The slot itself stays (never freed): a copy made of this handle may still
+            // point at it. Only the handle's claim on it goes, since curl_easy_init can
+            // hand the same address out again, and a new handle starts with nothing wrapped.
+            let mut calls = crate::sys::lock(&STATE.calls);
+            calls.slots.remove(&h);
+            calls.by_handle.remove(&h)
+        };
+        crate::sys::lock(&STATE.tls).forget(h);
+        if let Some(call) = call {
+            finish(copy, kind, call);
+        }
+        if let Some(hook) = copy.cleanup.get() {
+            unsafe { hook.call(h) }
+        }
+    })
 }
 
 /// A call that is over: logged when traced, its answer handed to the harvest when held for it.
@@ -1406,5 +1425,17 @@ mod tests {
 
         crate::rallyhere::harvest::TEST.with(|t| *t.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checked_slice_len_rejects_overflow_and_isize_max() {
+        assert_eq!(checked_slice_len(1, 0), Some(0));
+        assert_eq!(checked_slice_len(4, 16), Some(64));
+        assert_eq!(
+            checked_slice_len(1, isize::MAX as usize),
+            Some(isize::MAX as usize)
+        );
+        assert_eq!(checked_slice_len(1, (isize::MAX as usize) + 1), None);
+        assert_eq!(checked_slice_len(usize::MAX, 2), None);
     }
 }

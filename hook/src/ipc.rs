@@ -394,7 +394,7 @@ fn serve(up: Up, down: impl Read) {
 
 fn writer(mut up: Up, rx: Receiver<String>) {
     let mut last_state = String::new();
-    let mut last_sent = Instant::now() - HEARTBEAT;
+    let mut last_sent: Option<Instant> = None;
     loop {
         if phase(Ordering::Acquire) == IpcPhase::HandedOver {
             return;
@@ -416,14 +416,14 @@ fn writer(mut up: Up, rx: Receiver<String>) {
             continue;
         }
         state.push('\n');
-        if state == last_state && last_sent.elapsed() < HEARTBEAT {
+        if state == last_state && last_sent.is_some_and(|t| t.elapsed() < HEARTBEAT) {
             continue;
         }
         if up.write_all(state.as_bytes()).is_err() {
             return;
         }
         last_state = state;
-        last_sent = Instant::now();
+        last_sent = Some(Instant::now());
     }
 }
 

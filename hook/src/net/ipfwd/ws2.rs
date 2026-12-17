@@ -458,7 +458,7 @@ crate::sys::ffi::ffi_fn! {
                 UdpSendKind::Sync { len: n },
                 |max, allow_empty| {
                     if allow_empty {
-                        (n >= 0 && (!data.is_null() || n == 0)).then(|| {
+                        (n >= 0 && (n as usize) <= max && (!data.is_null() || n == 0)).then(|| {
                             if n == 0 {
                                 Vec::new()
                             } else {
