@@ -912,7 +912,9 @@ jobs:
           # - pf_rest: two-copy local PlayFab HTTPS/TLS REST lobby, stats, user data, and friends
           # - ugs: two-copy local Unity Gaming Services auth, lobby, Wire WebSocket, and Relay UDP
           # - ipfwd: two-copy typed-IP async Winsock overlapped UDP forwarding over loopback room
-          $expectedProbes = @("split_screen", "warp_capture", "warp_d3d12_capture", "window_input_probe", "opengl_capture", "saves_isolation", "pf_rest", "ugs", "ipfwd")
+          # - party_chat: two-copy PlayFab Party chat, text, permissions, and manual voice streams
+          # - starter / starter_menu: starter-to-game SDK handover and first-player slot ownership
+          $expectedProbes = @("split_screen", "warp_capture", "warp_d3d12_capture", "window_input_probe", "opengl_capture", "saves_isolation", "pf_rest", "ugs", "ipfwd", "party_chat", "starter", "starter_menu")
           $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ($expectedProbes -join ",") -Jobs 4 | Tee-Object -FilePath $probeLog
           $probeRc = $LASTEXITCODE
