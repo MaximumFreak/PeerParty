@@ -144,6 +144,10 @@ fn parse_config(xml: &str) -> Option<Title> {
         .split("</TitleId>")
         .next()?
         .trim();
+    let id = id
+        .strip_prefix("0x")
+        .or_else(|| id.strip_prefix("0X"))
+        .unwrap_or(id);
     let id = u32::from_str_radix(id, 16).ok()?;
     let name = xml
         .split("DefaultDisplayName=\"")
@@ -475,6 +479,13 @@ mod tests {
             Some(Title {
                 id: 0x12345678,
                 name: "Sample Game".into()
+            })
+        );
+        assert_eq!(
+            parse_config(r#"<Game><TitleId>0x12345678</TitleId></Game>"#),
+            Some(Title {
+                id: 0x12345678,
+                name: String::new()
             })
         );
         assert_eq!(parse_config("<Game/>"), None);

@@ -95,8 +95,11 @@ mod tests {
 
         // UI async-block tracking is isolated per instance.
         a.ui.mark_ours(0x1000);
+        assert!(a.ui.is_ours(0x1000));
+        assert!(!b.ui.is_ours(0x1000));
         assert!(!b.ui.take_ours(0x1000));
         assert!(a.ui.take_ours(0x1000));
+        assert!(!a.ui.is_ours(0x1000));
         assert!(!a.ui.take_ours(0x1000));
 
         // WinHTTP handle tracking is isolated per instance.

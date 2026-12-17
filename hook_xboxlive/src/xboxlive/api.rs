@@ -166,6 +166,8 @@ pub fn route(
                 .as_arr()
                 .iter()
                 .filter_map(Json::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .collect();
             ok(profiles(dir, &xuids(body.get("userIds")), &settings))
         }
@@ -177,7 +179,12 @@ pub fn route(
             let raw = query(q, "settings");
             let settings: Vec<&str> = raw
                 .as_deref()
-                .map(|s| s.split(',').collect())
+                .map(|s| {
+                    s.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
                 .unwrap_or_default();
             ok(profiles(dir, &[w], &settings))
         }
@@ -189,7 +196,12 @@ pub fn route(
             let raw = query(q, "settings");
             let settings: Vec<&str> = raw
                 .as_deref()
-                .map(|s| s.split(',').collect())
+                .map(|s| {
+                    s.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
                 .unwrap_or_default();
             let ids: Vec<u64> = if is_favorite_group(group) {
                 Vec::new()
@@ -1063,5 +1075,30 @@ mod tests {
         let (status, j) = call("userpresence", "POST", "/users/batch", r#"{"users":[]}"#);
         assert_eq!(status, 200);
         assert!(j.as_arr().is_empty());
+
+        // Empty or whitespace-padded profile settings queries fall back cleanly.
+        let (status, j) = call("profile", "GET", "/users/me/profile/settings?settings=", "");
+        assert_eq!(status, 200);
+        assert_eq!(
+            j.get("profileUsers").as_arr()[0]
+                .get("settings")
+                .as_arr()
+                .len(),
+            SETTINGS.len()
+        );
+        let (status, j) = call(
+            "profile",
+            "GET",
+            "/users/me/profile/settings?settings=%20Gamertag%20,%20GameDisplayName%20,",
+            "",
+        );
+        assert_eq!(status, 200);
+        assert_eq!(
+            j.get("profileUsers").as_arr()[0]
+                .get("settings")
+                .as_arr()
+                .len(),
+            2
+        );
     }
 }
