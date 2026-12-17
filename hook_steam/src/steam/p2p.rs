@@ -1056,25 +1056,21 @@ pub fn on_event(ev: &Event) {
         }
         Event::PeerLeft(peer) => {
             crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").remove(peer);
-            let remote = steam_id(*peer);
-            let server_remote = crate::steam::gs::server_id_of(*peer);
+            let mut ids = crate::steam::lan::known_steam_ids(*peer);
+            ids.extend(crate::steam::gs::server_ids_of(*peer));
             {
                 let mut used = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
-                used.remove(&(false, remote));
-                used.remove(&(true, remote));
-                if let Some(sid) = server_remote {
-                    used.remove(&(false, sid));
-                    used.remove(&(true, sid));
+                for id in &ids {
+                    used.remove(&(false, *id));
+                    used.remove(&(true, *id));
                 }
             }
             {
                 let mut fail =
                     crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");
-                fail.remove(&(false, remote));
-                fail.remove(&(true, remote));
-                if let Some(sid) = server_remote {
-                    fail.remove(&(false, sid));
-                    fail.remove(&(true, sid));
+                for id in &ids {
+                    fail.remove(&(false, *id));
+                    fail.remove(&(true, *id));
                 }
             }
             let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
@@ -1304,28 +1300,46 @@ mod tests {
         let key = peerparty_core::identity_key::IdentityKey::generate();
         let peer = peerparty_core::PeerId::of_key(&key.public());
         let remote = steam_id(peer);
+        let remembered_real = 0x0110_0001_0000_1234u64;
+        crate::steam::lan::note_steam_id(remembered_real, peer);
+        let [server_id, anon_server_id] = crate::steam::gs::server_ids_of(peer);
+        let all_ids = [remote, remembered_real, server_id, anon_server_id];
+
         crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").insert(peer);
         {
             let mut used = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
-            used.insert((false, remote), std::collections::HashSet::from([0]));
-            used.insert((true, remote), std::collections::HashSet::from([1]));
+            for id in all_ids {
+                used.insert((false, id), std::collections::HashSet::from([0]));
+                used.insert((true, id), std::collections::HashSet::from([1]));
+            }
         }
-        crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
-            .insert((false, remote), std::time::Instant::now());
+        {
+            let mut fail = crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");
+            for id in all_ids {
+                fail.insert((false, id), std::time::Instant::now());
+                fail.insert((true, id), std::time::Instant::now());
+            }
+        }
 
         on_event(&Event::PeerLeft(peer));
 
         assert!(!crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").contains(&peer));
-        assert!(
-            !crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").contains_key(&(false, remote))
-        );
-        assert!(
-            !crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").contains_key(&(true, remote))
-        );
-        assert!(
-            !crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
-                .contains_key(&(false, remote))
-        );
+        for id in all_ids {
+            assert!(
+                !crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").contains_key(&(false, id))
+            );
+            assert!(
+                !crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").contains_key(&(true, id))
+            );
+            assert!(
+                !crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
+                    .contains_key(&(false, id))
+            );
+            assert!(
+                !crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
+                    .contains_key(&(true, id))
+            );
+        }
     }
 
     #[test]

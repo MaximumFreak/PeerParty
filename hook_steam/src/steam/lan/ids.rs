@@ -119,6 +119,22 @@ pub fn steam_id(peer: PeerId) -> u64 {
     id
 }
 
+/// Every SteamID our game may have associated with `peer`, including any real SteamID
+/// remembered before `Event::PeerLeft` removed their presence, plus their current/LAN ID.
+pub(crate) fn known_steam_ids(peer: PeerId) -> Vec<u64> {
+    let current = steam_id(peer);
+    let mut out = crate::sys::lock(&LAN.book).known_ids(peer);
+    if !out.contains(&current) {
+        out.push(current);
+    }
+    out
+}
+
+#[cfg(test)]
+pub(crate) fn note_steam_id(id: u64, peer: PeerId) {
+    crate::sys::lock(&LAN.book).note(id, peer);
+}
+
 /// Whether account IDs (a SteamID's low 32 bits) are swapped in packets too while a
 /// clash is on: only with `PEERPARTY_STEAM_ACCOUNTS=1`. Off by default: an account id
 /// that two players share is usually small (a few hex digits), and as 4 bytes it turns

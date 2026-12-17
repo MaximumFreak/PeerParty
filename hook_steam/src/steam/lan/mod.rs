@@ -394,12 +394,16 @@ pub(crate) mod user;
 
 use friends::*;
 pub use friends::{friends, overlay_activated, publish_presence};
+#[cfg(test)]
+pub(crate) use ids::note_steam_id;
 use ids::*;
 pub use ids::{
     app_id, dump, dump_answer, ids_changed, ids_in, ids_in_text, ids_out, my_steam_id, peer_of,
     steam_id,
 };
-pub(crate) use ids::{cached_my_steam_id, own_id_on, steam_id_cached, sync_own_id};
+pub(crate) use ids::{
+    cached_my_steam_id, known_steam_ids, own_id_on, steam_id_cached, sync_own_id,
+};
 pub use input::input;
 use input::*;
 pub(crate) use user::real_steam_client;
