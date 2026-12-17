@@ -33,9 +33,11 @@ impl Drop for Control {
         self.stop.store(true, Ordering::Release);
         // Nudge the listener's blocking accept() before unlinking so the background
         // thread exits promptly and releases its FD and captured callbacks.
-        let _ = UnixStream::connect(&self.path);
+        // Only join if the nudge connected; if the socket was externally unlinked,
+        // accept() would never wake up and joining would hang on exit.
+        let nudged = UnixStream::connect(&self.path).is_ok();
         let _ = std::fs::remove_file(&self.path);
-        if let Some(handle) = self.thread.take() {
+        if nudged && let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
     }
@@ -206,6 +208,20 @@ mod tests {
             "listener thread must exit on Control::drop and release captured closures"
         );
         assert_eq!(Arc::strong_count(&closed), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_does_not_hang_if_socket_already_removed() {
+        let dir = std::env::temp_dir().join(format!(
+            "peerparty-control-unlinked-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = listen_in(&dir, 4243, || false, || {}).expect("a socket");
+        std::fs::remove_file(socket_for(&dir, 4243)).unwrap();
+        drop(run);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
