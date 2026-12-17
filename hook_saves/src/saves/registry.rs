@@ -83,21 +83,21 @@ static STATE: RegistryState = RegistryState::new();
 fn follow(h: isize) {
     let mut s = super::lock_sdk(&STATE.software, "saves.registry.software");
     s.insert(h);
-    STATE.software_len.store(s.len(), Ordering::Relaxed);
+    STATE.software_len.store(s.len(), Ordering::Release);
 }
 
 /// Handle `h` is closed: no longer followed.
 fn unfollow(h: isize) {
-    if STATE.software_len.load(Ordering::Relaxed) == 0 {
+    if STATE.software_len.load(Ordering::Acquire) == 0 {
         return;
     }
     let mut s = super::lock_sdk(&STATE.software, "saves.registry.software");
     s.remove(&h);
-    STATE.software_len.store(s.len(), Ordering::Relaxed);
+    STATE.software_len.store(s.len(), Ordering::Release);
 }
 
 fn followed(h: isize) -> bool {
-    STATE.software_len.load(Ordering::Relaxed) != 0
+    STATE.software_len.load(Ordering::Acquire) != 0
         && super::lock_sdk(&STATE.software, "saves.registry.software").contains(&h)
 }
 
