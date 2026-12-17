@@ -492,6 +492,21 @@ fn hold_packet_enforces_packet_count_limit() {
 }
 
 #[test]
+fn push_unannounced_caps_at_held_packet_limit() {
+    let mut u = VecDeque::new();
+    for i in 0..(P2P_HELD_PACKETS as u32) {
+        push_unannounced(&mut u, 1, i);
+    }
+    assert_eq!(u.len(), P2P_HELD_PACKETS);
+    assert_eq!(u.front(), Some(&(1, 0)));
+
+    push_unannounced(&mut u, 2, 99_999);
+    assert_eq!(u.len(), P2P_HELD_PACKETS);
+    assert_eq!(u.front(), Some(&(1, 1)));
+    assert_eq!(u.back(), Some(&(2, 99_999)));
+}
+
+#[test]
 fn copy_out_truncates_null_terminates_and_ignores_null_or_zero() {
     copy_out("abc", std::ptr::null_mut(), 10);
     let mut untouched = [0x7Fi8; 4];

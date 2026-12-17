@@ -42,8 +42,17 @@ pub(super) fn take_packets() {
                 )
             });
         }
-        st.unannounced.push((channel, len));
+        push_unannounced(&mut st.unannounced, channel, len);
     }
+}
+
+/// Appends an unannounced packet notification, dropping the oldest once `P2P_HELD_PACKETS`
+/// are queued so games that poll without calling ProcessData cannot grow it unboundedly.
+pub(super) fn push_unannounced(unannounced: &mut VecDeque<(u8, u32)>, channel: u8, len: u32) {
+    if unannounced.len() >= P2P_HELD_PACKETS {
+        unannounced.pop_front();
+    }
+    unannounced.push_back((channel, len));
 }
 
 /// Queues a packet on its channel; returns how many oldest packets went to keep within
@@ -259,6 +268,12 @@ pub(super) fn on_event(ev: &Event) {
             let who = galaxy_id(*member);
             let me = lan().map(|l| l.me()) == Some(*member);
             if me && *status == MemberStatus::Closed {
+                {
+                    let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+                    st.owners.remove(&id);
+                    st.joins.remove(lobby);
+                    st.messages.forget(id);
+                }
                 let to = targets(LOBBY_LEFT, 0);
                 // LOBBY_LEAVE_REASON_LOBBY_CLOSED, or no I/O failure before 1.133.
                 let reason = if sdk() >= (1, 133, 0) { 2 } else { 0 };
@@ -334,7 +349,7 @@ pub(super) fn on_event(ev: &Event) {
                 },
                 0,
             );
-            let c = CString::new(connect.clone()).unwrap_or_default();
+            let c = CString::new(connect.replace('\0', "")).unwrap_or_default();
             later(move || {
                 for l in to {
                     virt!(l, 1, fn(Gid, *const c_char), by_value(&id), c.as_ptr());

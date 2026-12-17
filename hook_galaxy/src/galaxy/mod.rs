@@ -623,8 +623,9 @@ struct State {
     packet_bytes: usize,
     /// Packets taken from the LAN whose OnP2PPacketAvailable hasn't gone out yet:
     /// (channel, size). A read on one channel takes every channel's packets, and the
-    /// others are still announced.
-    unannounced: Vec<(u8, u32)>,
+    /// others are still announced. Bounded like `packets` in case a game never calls
+    /// ProcessData.
+    unannounced: VecDeque<(u8, u32)>,
     rich: BTreeMap<String, String>,
     /// This player's user data (kept for the run; LAN players have none).
     user_data: BTreeMap<String, String>,

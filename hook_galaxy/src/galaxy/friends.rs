@@ -361,7 +361,7 @@ vmethod! {
         crate::invite::send(Some(p), &c);
         let to = targets(INVITATION_SEND, listener);
         later(move || {
-            let cs = CString::new(c).unwrap_or_default();
+            let cs = CString::new(c.replace('\0', "")).unwrap_or_default();
             for l in to {
                 virt!(l, 1, fn(Gid, *const c_char), by_value(&id), cs.as_ptr());
             }
