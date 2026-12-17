@@ -709,10 +709,21 @@ mod imp {
                     crate::linux_pads::publish_state(&state, out);
                 }
             }
+            // Clear any held buttons/axes before marking dead so sleep/wake or sudden
+            // disconnects never leave a ghost button stuck in the UI or overlay.
+            crate::linux_pads::publish_state(&state, State::default());
             reader_alive.store(false, Ordering::Release);
         });
         if !started {
             alive.store(false, Ordering::Release);
+            list.lock().retain(|e| !Arc::ptr_eq(&e.alive, &alive));
+            let mut bridge = DECK_BRIDGE.lock();
+            if bridge
+                .as_ref()
+                .is_some_and(|b| Arc::ptr_eq(&b.alive, &alive))
+            {
+                *bridge = None;
+            }
         }
     }
 }
