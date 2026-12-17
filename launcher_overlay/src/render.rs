@@ -45,6 +45,7 @@ impl Overlay {
         }
         let (rows, tabs, tab_i) = self.process_frame_nav(nav, prefs, out);
         let sel_before = self.sel;
+        let page_before = self.page.clone();
 
         // The panel: a lit card over the dimmed game.
         let panel = panel_rect(screen);
@@ -84,13 +85,16 @@ impl Overlay {
         self.paint_footer(&ctx, &rows);
         self.paint_bottom_plates(&painter, screen, panel);
 
-        self.sel_key = rows.get(self.sel).filter(|r| r.selectable).map(Row::key);
+        let page_changed = self.page != page_before;
+        if !page_changed {
+            self.sel_key = rows.get(self.sel).filter(|r| r.selectable).map(Row::key);
+        }
         if pending_action != Action::None {
             self.act(pending_action, prefs, out);
         }
         // A click or the pointer changed something: egui runs the frame again at once so
         // it shows (the next input may be a while away).
-        if pending_action != Action::None || self.sel != sel_before {
+        if pending_action != Action::None || self.sel != sel_before || page_changed {
             ui.ctx().request_discard("the overlay changed");
         }
     }
@@ -136,9 +140,6 @@ impl Overlay {
             let i = (tab_i as i32 + if nav.next_tab { 1 } else { -1 }).rem_euclid(n) as usize;
             self.open(tabs[i].clone(), false);
         }
-        // The tab to highlight is the one switched to just now (frames are only drawn
-        // on input, so a stale one would stay until the next button press).
-        let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
         if nav.close {
             out.push(Cmd::Close);
         }
@@ -201,6 +202,7 @@ impl Overlay {
         } else {
             rows
         };
+        let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
         (rows, tabs, tab_i)
     }
 
@@ -289,11 +291,7 @@ impl Overlay {
             me_reserve = mw + 28.0;
         }
         let title_x = mark.right() + 10.0;
-        let title_reserve = if show_pill {
-            me_reserve
-        } else {
-            me_reserve.max(pill_reserve)
-        };
+        let title_reserve = me_reserve.max(pill_reserve);
         let tw = (inner.right() - title_x - title_reserve - 8.0).max(72.0);
         let mut tjob = egui::text::LayoutJob::simple_singleline(
             self.game_name.clone(),
@@ -1462,7 +1460,7 @@ pub fn background(panel: Rect) -> Vec<egui::Shape> {
 /// Health indicator color for live per-copy FPS / frame-time telemetry:
 /// green (>=55 fps or <=18 ms), amber (30-54 fps or <=33.4 ms), red (<30 fps).
 pub(crate) fn telemetry_health_color(fps: Option<f32>, frame_ms: Option<f32>) -> Color32 {
-    if let Some(f) = fps {
+    if let Some(f) = fps.filter(|v| v.is_finite()) {
         if f >= 55.0 {
             GOOD
         } else if f >= 30.0 {
@@ -1470,7 +1468,7 @@ pub(crate) fn telemetry_health_color(fps: Option<f32>, frame_ms: Option<f32>) ->
         } else {
             theme::BAD
         }
-    } else if let Some(ms) = frame_ms {
+    } else if let Some(ms) = frame_ms.filter(|v| v.is_finite()) {
         if ms <= 18.0 {
             GOOD
         } else if ms <= 33.4 {
@@ -1485,7 +1483,10 @@ pub(crate) fn telemetry_health_color(fps: Option<f32>, frame_ms: Option<f32>) ->
 
 /// Formatted live telemetry string for the header status pill (e.g. `"60 FPS · 16.6 ms"`).
 pub(crate) fn telemetry_text(fps: Option<f32>, frame_ms: Option<f32>) -> Option<String> {
-    match (fps, frame_ms) {
+    match (
+        fps.filter(|v| v.is_finite()),
+        frame_ms.filter(|v| v.is_finite()),
+    ) {
         (Some(f), Some(ms)) => Some(format!("{:.0} FPS · {:.1} ms", f.max(0.0), ms.max(0.0))),
         (Some(f), None) => Some(format!("{:.0} FPS", f.max(0.0))),
         (None, Some(ms)) => Some(format!("{:.1} ms", ms.max(0.0))),

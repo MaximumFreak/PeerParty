@@ -217,6 +217,7 @@ impl Overlay {
             .state
             .internet
             .iter()
+            .filter(|n| n.mode == p.via)
             .flat_map(|n| &n.peers)
             .find(|x| x.0 == p.name)?;
         let ping = t!("overlay.d_ping", ms = (*rtt)?);
@@ -229,10 +230,14 @@ impl Overlay {
 
     /// The stand-in or virtual LAN address a game that asks for an IP reaches an internet player at.
     pub(super) fn ip_to_type(&self, p: &Peer) -> Option<String> {
+        if !(p.public() || p.via == "room") {
+            return None;
+        }
         let (.., address, _) = self
             .state
             .internet
             .iter()
+            .filter(|n| n.mode == p.via)
             .flat_map(|n| &n.peers)
             .find(|x| x.0 == p.name)?;
         (!address.is_empty() && address != "hidden").then(|| address.clone())
@@ -287,9 +292,13 @@ impl Overlay {
             } else {
                 r
             }
-        } else if st.official_servers && self.peer_connect_ip(p).is_some() {
-            Row::action(name, detail, Action::CopyPeerIp(i), t!("overlay.copy_ip"))
-                .third(details.0, details.1)
+        } else if st.official_servers {
+            if self.peer_connect_ip(p).is_some() {
+                Row::action(name, detail, Action::CopyPeerIp(i), t!("overlay.copy_ip"))
+                    .third(details.0, details.1)
+            } else {
+                Row::action(name, detail, details.0, details.1)
+            }
         } else if self.invite_mode() {
             Row::action(name, detail, Action::Invite(i), t!("overlay.invite"))
                 .third(details.0, details.1)

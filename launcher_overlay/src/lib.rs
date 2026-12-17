@@ -167,20 +167,132 @@ fn local_ip_only(s: &str) -> String {
 
 /// Replaces anything in `s` that reads as an IP address on the internet with "hidden".
 fn no_ip(s: &str) -> String {
-    s.split(' ')
-        .map(|w| {
-            let core = w.trim_matches(|c: char| !(c.is_ascii_hexdigit() || c == '.' || c == ':'));
-            let ip = core
-                .parse::<std::net::IpAddr>()
-                .ok()
-                .or_else(|| core.parse::<std::net::SocketAddr>().ok().map(|a| a.ip()));
-            match ip {
-                Some(ip) if !peerparty_base::redact::is_local(ip) => w.replace(core, "hidden"),
-                _ => w.to_string(),
+    if !s.bytes().any(|c| c.is_ascii_digit() || c == b':') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    let mut i = 0;
+    let port_end = |from: usize| -> usize {
+        if b.get(from) == Some(&b':') {
+            let mut j = from + 1;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+            if j > from + 1 {
+                return j;
+            }
+        }
+        from
+    };
+    while i < b.len() {
+        // Bracketed IPv6, with optional %zone and :port (e.g. "[2001:db8::1]:5000").
+        if b[i] == b'['
+            && let Some(rel) = s[i + 1..].find(']')
+        {
+            let close = i + 1 + rel;
+            let inside = &s[i + 1..close];
+            let host = inside.split('%').next().unwrap_or(inside);
+            if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
+                let end = port_end(close + 1);
+                if !peerparty_base::redact::is_local(std::net::IpAddr::V6(v6)) {
+                    out.push_str(&s[last..i]);
+                    out.push_str("hidden");
+                    last = end;
+                }
+                i = end;
+                continue;
+            }
+        }
+        // IPv4 dotted quad, with optional :port.
+        if b[i].is_ascii_digit()
+            && (i == 0 || !(b[i - 1].is_ascii_digit() || b[i - 1] == b'.'))
+            && let Some((v4, quad_end)) = parse_ipv4_quad(b, i)
+        {
+            let end = port_end(quad_end);
+            if !peerparty_base::redact::is_local(std::net::IpAddr::V4(v4)) {
+                out.push_str(&s[last..i]);
+                out.push_str("hidden");
+                last = end;
+            }
+            i = end;
+            continue;
+        }
+        // Bare IPv6 run (at least two colons, optional trailing punctuation or %zone).
+        if (b[i].is_ascii_hexdigit() || b[i] == b':')
+            && (i == 0 || !(b[i - 1].is_ascii_hexdigit() || b[i - 1] == b'.'))
+        {
+            let mut run_start = i;
+            if b[run_start] == b':' && b.get(run_start + 1) != Some(&b':') {
+                run_start += 1;
+            }
+            let mut end = run_start;
+            while end < b.len() && (b[end].is_ascii_hexdigit() || matches!(b[end], b':' | b'.')) {
+                end += 1;
+            }
+            let trimmed = s[run_start..end].trim_end_matches('.');
+            let word = if trimmed.ends_with(':') && !trimmed.ends_with("::") {
+                &trimmed[..trimmed.len() - 1]
+            } else {
+                trimmed
+            };
+            let v6_end = run_start + word.len();
+            let mut stop = v6_end;
+            if v6_end == end && b.get(end) == Some(&b'%') {
+                stop = end + 1;
+                while stop < b.len()
+                    && (b[stop].is_ascii_alphanumeric() || matches!(b[stop], b'-' | b'_'))
+                {
+                    stop += 1;
+                }
+            }
+            if word.matches(':').count() >= 2
+                && let Ok(v6) = word.parse::<std::net::Ipv6Addr>()
+            {
+                if !peerparty_base::redact::is_local(std::net::IpAddr::V6(v6)) {
+                    out.push_str(&s[last..run_start]);
+                    out.push_str("hidden");
+                    last = stop;
+                }
+                i = stop;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if last == 0 {
+        return s.to_string();
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+fn parse_ipv4_quad(b: &[u8], i: usize) -> Option<(std::net::Ipv4Addr, usize)> {
+    let mut j = i;
+    let mut o = [0u8; 4];
+    for (g, slot) in o.iter_mut().enumerate() {
+        if g > 0 {
+            if b.get(j) != Some(&b'.') {
+                return None;
+            }
+            j += 1;
+        }
+        let start = j;
+        while j < b.len() && b[j].is_ascii_digit() && j - start < 3 {
+            j += 1;
+        }
+        if j == start {
+            return None;
+        }
+        *slot = std::str::from_utf8(&b[start..j]).ok()?.parse().ok()?;
+    }
+    if b.get(j).is_some_and(u8::is_ascii_digit)
+        || (b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit))
+    {
+        return None;
+    }
+    Some((std::net::Ipv4Addr::from(o), j))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -434,7 +546,7 @@ impl GameState {
                                     no_ip(&s(p, "name")),
                                     rtt,
                                     p.get("resent").and_then(Value::as_f64).unwrap_or(0.0) as u64,
-                                    no_ip(&s(p, "address")),
+                                    local_ip_only(&s(p, "address")),
                                     p.get("ipv6").and_then(Value::as_bool).unwrap_or(false),
                                 )
                             })
