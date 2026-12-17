@@ -318,7 +318,7 @@ pub(super) fn handshake(
             // stops writing (no end sent: see `Conn::retire`), so its reader still gets
             // what the peer sends; a closed one is already shut both ways; one that said
             // goodbye is shut now that the goodbye went out.
-            if !clean || ending.load(Ordering::Relaxed) {
+            if !clean || ending.load(Ordering::Acquire) {
                 conn_send.stream.shutdown();
             }
         })

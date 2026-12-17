@@ -504,6 +504,7 @@ impl Forwarder {
                 }
             }
             Event::PeerJoined(_) => {
+                self.peer_cache.write().peers_at = None;
                 self.refresh_relay_flags();
             }
             Event::PeerLeft(peer) => {
@@ -519,6 +520,7 @@ impl Forwarder {
                         .cloned()
                         .collect()
                 };
+                self.peer_cache.write().peers_at = None;
                 let aliases: Vec<_> = self
                     .udp_routes
                     .read()
@@ -815,7 +817,7 @@ impl Forwarder {
             return;
         }
         let (weak, pump) = (self.me.clone(), self.pump.clone());
-        let _ = thread::Builder::new()
+        if thread::Builder::new()
             .name("peerparty-ipfwd".into())
             .spawn(move || {
                 let mut last_tick = Instant::now() - Duration::from_secs(1);
@@ -868,7 +870,11 @@ impl Forwarder {
                     }
                 }
                 pump.done.store(true, Ordering::Release);
-            });
+            })
+            .is_err()
+        {
+            self.pumping.store(false, Ordering::Release);
+        }
     }
 }
 

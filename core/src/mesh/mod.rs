@@ -356,6 +356,12 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
         crate::own::udp(data.local_addr()?.port()),
     ];
     let stop = Arc::new(AtomicBool::new(false));
+    let mut start_guard = StartGuard {
+        stop: stop.clone(),
+        port,
+        accept_started: false,
+        disarmed: false,
+    };
     let cfg = Arc::new(cfg);
     let dialing = Arc::new(Mutex::new(HashSet::new()));
     let upgrades = Arc::new(Upgrades::default());
@@ -412,6 +418,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                     }
                 }
             })?;
+        start_guard.accept_started = true;
     }
 
     {
@@ -447,11 +454,13 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                     if !lan {
                         board = None;
                         board_tried = None;
+                        shared.clear();
                     } else if board.is_none()
                         && board_tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
                     {
                         board_tried = Some(Instant::now());
                         board = Board::open(&cfg, port);
+                        shared.clear();
                     }
                     if lan && !crate::loopback_only() {
                         let _ = udp.send_to(&beacon, broadcast);
@@ -578,6 +587,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
             })?;
     }
 
+    start_guard.disarmed = true;
     Ok(Mesh {
         port,
         stop,
@@ -588,6 +598,28 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
         upgrades,
         _own: own,
     })
+}
+
+struct StartGuard {
+    stop: Arc<AtomicBool>,
+    port: u16,
+    accept_started: bool,
+    disarmed: bool,
+}
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        self.stop.store(true, Ordering::Relaxed);
+        if self.accept_started {
+            let _ = TcpStream::connect_timeout(
+                &SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
+                Duration::from_secs(1),
+            );
+        }
+    }
 }
 
 struct WaitingGuard(Arc<AtomicUsize>);
