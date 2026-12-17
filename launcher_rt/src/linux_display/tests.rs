@@ -315,6 +315,24 @@ fn per_output_fractional_dpi_and_edid_parsers() {
         |p| p == rt.join("gamescope-0"),
         |_, _| false,
     ));
+    // Absolute GAMESCOPE_WAYLAND_DISPLAY with relative WAYLAND_DISPLAY and no XDG_RUNTIME_DIR
+    // must not probe a relative WAYLAND_DISPLAY path in CWD; absolute WAYLAND_DISPLAY is probed.
+    assert!(is_gamescope_env_with_wayland(
+        None,
+        Some("/run/user/1000/gamescope-0"),
+        Some("wayland-1"),
+        None,
+        |_| true,
+        |_, _| false,
+    ));
+    assert!(!is_gamescope_env_with_wayland(
+        None,
+        Some("gamescope-0"),
+        Some("/run/user/1000/wayland-1"),
+        None,
+        |p| p == Path::new("/run/user/1000/wayland-1"),
+        |_, _| false,
+    ));
 }
 
 #[test]
