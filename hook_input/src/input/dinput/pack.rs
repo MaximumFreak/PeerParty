@@ -235,6 +235,114 @@ pub(super) fn pack_mouse_state(
     cur
 }
 
+/// Writes synthetic buffered DirectInput keyboard events (`DIDEVICEOBJECTDATA`) diffing
+/// `now` against `prev`, up to `room` events of `sz` bytes (`sz >= EVENT_MIN`). Returns
+/// `(events_written, next_last)` so the caller can update `Dev::last` when not peeking.
+pub(super) unsafe fn emit_pinned_keyboard_events(
+    data: *mut u8,
+    sz: usize,
+    room: u32,
+    now: &[u8; 256],
+    prev: Option<&[u8]>,
+    at: u32,
+    mut next_seq: impl FnMut() -> u32,
+) -> (u32, [u8; 256]) {
+    let mut given = match prev {
+        Some(l) if l.len() == 256 => {
+            let mut a = [0u8; 256];
+            a.copy_from_slice(l);
+            a
+        }
+        _ => [0u8; 256],
+    };
+    let mut w = 0u32;
+    for dik in 0..256usize {
+        if now[dik] != given[dik] && w < room {
+            let e = unsafe { data.add(w as usize * sz) };
+            unsafe {
+                std::ptr::write_bytes(e, 0, sz);
+                *(e as *mut u32) = dik as u32;
+                *(e.add(4) as *mut u32) = u32::from(now[dik]);
+                *(e.add(8) as *mut u32) = at;
+                *(e.add(12) as *mut u32) = next_seq();
+            }
+            given[dik] = now[dik];
+            w += 1;
+        }
+    }
+    (w, given)
+}
+
+/// Writes synthetic buffered DirectInput mouse events (`DIDEVICEOBJECTDATA`) for a pinned
+/// mouse. When `active` is true, diffs `(dx, dy, dz, buttons)` against `prev`; when
+/// `active` is false (unfocused or blocked), emits button-up (`0`) events for any buttons
+/// previously reported down in `prev` and syncs the delta baseline to `cur` so
+/// re-activation never produces a spurious delta jump.
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn emit_pinned_mouse_events(
+    data: *mut u8,
+    sz: usize,
+    room: u32,
+    active: bool,
+    cur: (i32, i32, i32, u32),
+    prev: Option<(i32, i32, i32, u32)>,
+    at: u32,
+    mut next_seq: impl FnMut() -> u32,
+) -> (u32, (i32, i32, i32, u32)) {
+    let mut w = 0u32;
+    let mut emit = |ofs: u32, val: u32| -> bool {
+        if w < room {
+            let e = unsafe { data.add(w as usize * sz) };
+            unsafe {
+                std::ptr::write_bytes(e, 0, sz);
+                *(e as *mut u32) = ofs;
+                *(e.add(4) as *mut u32) = val;
+                *(e.add(8) as *mut u32) = at;
+                *(e.add(12) as *mut u32) = next_seq();
+            }
+            w += 1;
+            true
+        } else {
+            false
+        }
+    };
+    if active {
+        let (px, py, pz, pbtn) = prev.unwrap_or(cur);
+        let mut given = (px, py, pz, pbtn);
+        let dx = cur.0.wrapping_sub(px);
+        let dy = cur.1.wrapping_sub(py);
+        let dz = cur.2.wrapping_sub(pz);
+        if dx != 0 && emit(0, dx as u32) {
+            given.0 = cur.0;
+        }
+        if dy != 0 && emit(4, dy as u32) {
+            given.1 = cur.1;
+        }
+        if dz != 0 && emit(8, dz as u32) {
+            given.2 = cur.2;
+        }
+        for b in 0..5u32 {
+            let bit = 1u32 << b;
+            if (cur.3 & bit) != (pbtn & bit)
+                && emit(12 + b, if cur.3 & bit != 0 { 0x80 } else { 0 })
+            {
+                given.3 = (given.3 & !bit) | (cur.3 & bit);
+            }
+        }
+        (w, given)
+    } else {
+        let pbtn = prev.map_or(0, |p| p.3);
+        let mut given_btn = pbtn;
+        for b in 0..5u32 {
+            let bit = 1u32 << b;
+            if pbtn & bit != 0 && emit(12 + b, 0) {
+                given_btn &= !bit;
+            }
+        }
+        (w, (cur.0, cur.1, cur.2, given_btn))
+    }
+}
+
 /// Keeps the events `keep` takes from a buffered read's `n` events of `size` bytes each,
 /// moved up; how many are kept.
 pub(super) fn keep_events(
