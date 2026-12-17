@@ -792,9 +792,12 @@ impl GameSaves {
     }
 
     fn staging(&self, what: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let p = self
             .game_dir()
-            .join(format!(".staging-{what}-{}", std::process::id()));
+            .join(format!(".staging-{what}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -1233,8 +1236,10 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut u64, what: &str) -> Result<usi
 #[cfg(windows)]
 fn is_junction(p: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
+    const DIR: u32 = 0x10;
     const REPARSE: u32 = 0x400;
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & REPARSE != 0)
+    std::fs::symlink_metadata(p)
+        .is_ok_and(|m| (m.file_attributes() & (DIR | REPARSE)) == (DIR | REPARSE))
 }
 
 #[cfg(not(windows))]
@@ -2114,6 +2119,16 @@ mod tests {
         let mut expected = vec![matched_dir, scoped_file];
         expected.sort();
         assert_eq!(paths, expected);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn staging_returns_unique_paths_per_call() {
+        let b = base("staging-unique");
+        let g = game(&b);
+        let a = g.staging("copy");
+        let c = g.staging("copy");
+        assert_ne!(a, c);
         let _ = std::fs::remove_dir_all(&b);
     }
 }
