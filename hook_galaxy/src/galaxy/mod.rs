@@ -321,15 +321,16 @@ fn rtti_slots(base: usize, class: &str) -> Option<usize> {
     // addresses.
     let mut col = None;
     'find: for (r, s) in &data {
+        let end = r.saturating_add(*s).min(img.len());
         let mut o = *r;
-        while o + 24 <= r + s && o + 24 <= img.len() {
+        while o.saturating_add(24) <= end {
             let sig = rd32(o);
             let offset = rd32(o + 4);
             let td_field = rd32(o + 12);
             let hit = if ptr == 8 {
                 sig == 1 && offset == 0 && td_field == td && rd32(o + 20) == o
             } else {
-                sig == 0 && offset == 0 && td_field == base + td
+                sig == 0 && offset == 0 && td_field == base.wrapping_add(td)
             };
             if hit {
                 col = Some(o);
@@ -338,13 +339,21 @@ fn rtti_slots(base: usize, class: &str) -> Option<usize> {
             o += 4;
         }
     }
-    let col_va = base + col?;
+    let col_va = base.checked_add(col?)?;
     for (r, s) in &data {
+        let end = r.saturating_add(*s).min(img.len());
         let mut o = *r;
-        while o + ptr <= r + s && o + 2 * ptr <= img.len() {
+        while o.saturating_add(ptr) <= end && o.saturating_add(2 * ptr) <= img.len() {
             if rdp(o) == col_va {
-                let mut n = 0;
-                while o + ptr * (n + 2) <= img.len() && is_code(rdp(o + ptr * (n + 1))) {
+                let mut n = 0usize;
+                while let Some(next_end) = n
+                    .checked_add(2)
+                    .and_then(|k| k.checked_mul(ptr))
+                    .and_then(|d| o.checked_add(d))
+                {
+                    if next_end > img.len() || !is_code(rdp(o + ptr * (n + 1))) {
+                        break;
+                    }
                     n += 1;
                 }
                 return Some(n);
