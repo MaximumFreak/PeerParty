@@ -240,12 +240,21 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Whether `DIDEVICEINSTANCE.dwDevType` (low byte) can represent a game controller
+/// that `EnumDevices` should probe for split-screen filtering: DirectInput 8 controller
+/// types (`0x14..=0x19 | 0x1B..=0x1C`), legacy `DIDEVTYPE_JOYSTICK` (`0x04`), and
+/// generic `DI8DEVTYPE_DEVICE` (`0x11`) / `DIDEVTYPE_DEVICE` (`0x01`) whose HID
+/// collection `probe_dev` classifies as `Kind::Joystick` only when `h.controller` is true.
+pub(super) fn is_enum_joystick_candidate(dev_type: u32) -> bool {
+    matches!(dev_type & 0xFF, 0x14..=0x19 | 0x1B..=0x1C | 0x04 | 0x11 | 0x01)
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_one(inst: *const u8, rf: usize) -> i32 {
         let ctx = unsafe { &mut *(rf as *mut EnumCtx) };
         // DIDEVICEINSTANCE: dwSize, guidInstance (4), guidProduct (20), dwDevType (36).
-        let ty = unsafe { *(inst.add(36) as *const u32) } & 0xFF;
-        if matches!(ty, 0x14..=0x19 | 0x1B..=0x1C) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
+        let ty = unsafe { *(inst.add(36) as *const u32) };
+        if is_enum_joystick_candidate(ty) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
             ctx.dropped += 1;
             // DIENUM_CONTINUE.
             return 1;
@@ -291,6 +300,9 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     }
     let info = probe_dev(d);
     release(d);
+    if info.kind != Kind::Joystick && matches!(info.dev_type & 0xFF, 0x11 | 0x01) {
+        return false;
+    }
     let carrier_needed = device::needs_carrier_anchor(&snap);
     if carrier_needed
         && (info.xinput_side || crate::sys::wine::is_wine())

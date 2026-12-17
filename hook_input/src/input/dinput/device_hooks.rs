@@ -12,7 +12,8 @@ use super::format::{
     format_of, is_keyboard_format, is_mouse_format, parse_format, ranges_for, standard_joystick,
 };
 use super::pack::{
-    apply_keyboard_state, buttons_down, keep_events, pack, pack_keyboard, pack_mouse_state,
+    apply_keyboard_state, buttons_down, emit_pinned_keyboard_events, emit_pinned_mouse_events,
+    keep_events, pack, pack_keyboard, pack_mouse_state,
 };
 use super::state::{COUNTERS, DETOURS, Kind, STATE, What, dev, remove_dev, unbind_dev, update_dev};
 use crate::input::{GLOBALS, Policy, device, first_use, policy, shm, topology};
@@ -85,6 +86,17 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
             }
             if !snap.mouse.active {
                 buf.fill(0);
+                if snap.mouse.device_key != 0 {
+                    update_dev(this, |k| {
+                        let btn = k.last_mouse.map_or(0, |m| m.3);
+                        k.last_mouse = Some((
+                            snap.mouse.delta_x,
+                            snap.mouse.delta_y,
+                            snap.mouse.wheel_delta,
+                            btn,
+                        ));
+                    });
+                }
             } else if snap.mouse.device_key != 0 {
                 let next = pack_mouse_state(buf, &snap.mouse, d.last_mouse);
                 update_dev(this, |k| k.last_mouse = Some(next));
@@ -93,6 +105,20 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
         (Kind::Keyboard | Kind::Mouse, _) => {
             COUNTERS.held.fetch_add(1, Ordering::Relaxed);
             buf.fill(0);
+            if kind == Kind::Mouse
+                && let Policy::Virtual(topo) = topology()
+                && topo.mouse.device_key != 0
+            {
+                update_dev(this, |k| {
+                    let btn = k.last_mouse.map_or(0, |m| m.3);
+                    k.last_mouse = Some((
+                        topo.mouse.delta_x,
+                        topo.mouse.delta_y,
+                        topo.mouse.wheel_delta,
+                        btn,
+                    ));
+                });
+            }
         }
         (Kind::Joystick, p) => {
             let Some(f) = format_of(&d, size) else {
@@ -177,28 +203,12 @@ pub(super) fn dev_data(
             if snap.keyboard.device_key != 0 {
                 let mut now = [0u8; 256];
                 pack_keyboard(&mut now, &snap.keyboard);
-                let before = d.last.as_ref().filter(|l| l.len() == 256);
-                let mut given = before.map_or([0u8; 256], |l| {
-                    let mut a = [0u8; 256];
-                    a.copy_from_slice(l);
-                    a
-                });
                 let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                let mut w = 0u32;
-                for dik in 0..256usize {
-                    if now[dik] != given[dik] && w < room {
-                        let e = unsafe { data.add(w as usize * sz) };
-                        unsafe {
-                            std::ptr::write_bytes(e, 0, sz);
-                            *(e as *mut u32) = dik as u32;
-                            *(e.add(4) as *mut u32) = u32::from(now[dik]);
-                            *(e.add(8) as *mut u32) = at;
-                            *(e.add(12) as *mut u32) = COUNTERS.next_sequence();
-                        }
-                        given[dik] = now[dik];
-                        w += 1;
-                    }
-                }
+                let (w, given) = unsafe {
+                    emit_pinned_keyboard_events(data, sz, room, &now, d.last.as_deref(), at, || {
+                        COUNTERS.next_sequence()
+                    })
+                };
                 if flags & DIGDD_PEEK == 0 {
                     update_dev(this, |k| k.last = Some(given.as_slice().into()));
                 }
@@ -223,46 +233,12 @@ pub(super) fn dev_data(
                     snap.mouse.wheel_delta,
                     snap.mouse.buttons,
                 );
-                let (px, py, pz, pbtn) = d.last_mouse.unwrap_or(cur);
-                let mut given = (px, py, pz, pbtn);
                 let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                let mut w = 0u32;
-                let mut emit = |ofs: u32, val: u32| -> bool {
-                    if w < room {
-                        let e = unsafe { data.add(w as usize * sz) };
-                        unsafe {
-                            std::ptr::write_bytes(e, 0, sz);
-                            *(e as *mut u32) = ofs;
-                            *(e.add(4) as *mut u32) = val;
-                            *(e.add(8) as *mut u32) = at;
-                            *(e.add(12) as *mut u32) = COUNTERS.next_sequence();
-                        }
-                        w += 1;
-                        true
-                    } else {
-                        false
-                    }
+                let (w, given) = unsafe {
+                    emit_pinned_mouse_events(data, sz, room, true, cur, d.last_mouse, at, || {
+                        COUNTERS.next_sequence()
+                    })
                 };
-                let dx = cur.0.wrapping_sub(px);
-                let dy = cur.1.wrapping_sub(py);
-                let dz = cur.2.wrapping_sub(pz);
-                if dx != 0 && emit(0, dx as u32) {
-                    given.0 = cur.0;
-                }
-                if dy != 0 && emit(4, dy as u32) {
-                    given.1 = cur.1;
-                }
-                if dz != 0 && emit(8, dz as u32) {
-                    given.2 = cur.2;
-                }
-                for b in 0..5u32 {
-                    let bit = 1u32 << b;
-                    if (cur.3 & bit) != (pbtn & bit)
-                        && emit(12 + b, if cur.3 & bit != 0 { 0x80 } else { 0 })
-                    {
-                        given.3 = (given.3 & !bit) | (cur.3 & bit);
-                    }
-                }
                 if flags & DIGDD_PEEK == 0 {
                     update_dev(this, |k| k.last_mouse = Some(given));
                 }
@@ -270,7 +246,10 @@ pub(super) fn dev_data(
             }
         }
         // A key let go, or a mouse button (DIMOFS_BUTTON0..7), still reaches a copy that
-        // doesn't have them now: it was pressed while it did.
+        // doesn't have them now: it was pressed while it did. For pinned KBM
+        // (`device_key != 0`), never pass through DirectInput's global system buffer (which
+        // contains other players' devices); instead emit synthetic releases for any keys or
+        // buttons still held in `d.last` / `d.last_mouse`.
         (Kind::Keyboard, _) => {
             if !STATE
                 .log_once
@@ -281,13 +260,55 @@ pub(super) fn dev_data(
                     "input: the game reads DirectInput keyboard (GetDeviceData, held back while unfocused)"
                 );
             }
-            unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) };
+            if matches!(topology(), Policy::Virtual(topo) if topo.keyboard.device_key != 0) {
+                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+                let (w, given) = unsafe {
+                    emit_pinned_keyboard_events(
+                        data,
+                        sz,
+                        room,
+                        &[0u8; 256],
+                        d.last.as_deref(),
+                        at,
+                        || COUNTERS.next_sequence(),
+                    )
+                };
+                if flags & DIGDD_PEEK == 0 {
+                    update_dev(this, |k| k.last = Some(given.as_slice().into()));
+                }
+                unsafe { *count = w };
+            } else {
+                unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) };
+            }
         }
-        (Kind::Mouse, _) => unsafe {
-            *count = keep_events(data, sz, n, |ofs, v| {
-                (12..20).contains(&ofs) && v & 0x80 == 0
-            })
-        },
+        (Kind::Mouse, _) => {
+            if let Policy::Virtual(topo) = topology()
+                && topo.mouse.device_key != 0
+            {
+                let cur = (
+                    topo.mouse.delta_x,
+                    topo.mouse.delta_y,
+                    topo.mouse.wheel_delta,
+                    topo.mouse.buttons,
+                );
+                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+                let (w, given) = unsafe {
+                    emit_pinned_mouse_events(data, sz, room, false, cur, d.last_mouse, at, || {
+                        COUNTERS.next_sequence()
+                    })
+                };
+                if flags & DIGDD_PEEK == 0 {
+                    update_dev(this, |k| k.last_mouse = Some(given));
+                }
+                unsafe { *count = w };
+            } else {
+                unsafe {
+                    *count = keep_events(data, sz, n, |ofs, v| {
+                        (12..20).contains(&ofs) && v & 0x80 == 0
+                    })
+                };
+            }
+        }
         (Kind::Joystick, Policy::Virtual(snap)) => {
             // Its own events are the device's own; any other joystick's are dropped,
             // and the one carrying the virtual pad gets its changes as events.

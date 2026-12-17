@@ -9,8 +9,10 @@ use super::abi::{
 use super::binding::{Joy, bound_port, joystick};
 use super::device_hooks::{background_level, shared_level};
 use super::format::{is_keyboard_format, is_mouse_format, parse_format, standard_joystick};
+use super::hooks::is_enum_joystick_candidate;
 use super::pack::{
-    apply_keyboard_state, buttons_down, keep_events, middle, pack, pack_keyboard, pack_mouse_state,
+    apply_keyboard_state, buttons_down, emit_pinned_keyboard_events, emit_pinned_mouse_events,
+    keep_events, middle, pack, pack_keyboard, pack_mouse_state,
 };
 use super::state::{COUNTERS, Dev, Kind, Obj, STATE, What, allow_standby_guid, probe_dev};
 use crate::input::{device, guid};
@@ -688,4 +690,159 @@ fn probe_dev_does_not_cache_temporary_device_in_state_devs() {
         !STATE.devs.lock().iter().any(|d| d.this == ptr),
         "temporary enumeration probes must not leave zombie entries in STATE.devs"
     );
+}
+
+#[test]
+fn enum_joystick_candidate_covers_legacy_and_generic_controllers() {
+    // DirectInput 8 controllers, legacy DIDEVTYPE_JOYSTICK (0x04), and generic
+    // DI8DEVTYPE_DEVICE (0x11) / DIDEVTYPE_DEVICE (0x01) must all be probed.
+    for ty in [
+        0x04u32, 0x01, 0x11, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1B, 0x1C,
+    ] {
+        assert!(
+            is_enum_joystick_candidate(ty | 0x0001_0000),
+            "dev_type {ty:#x} must be probed by EnumDevices"
+        );
+    }
+    // Keyboards and mice must not be treated as joystick candidates.
+    for ty in [0x02u32, 0x03, 0x12, 0x13, 0x1A] {
+        assert!(
+            !is_enum_joystick_candidate(ty),
+            "dev_type {ty:#x} must not be probed as a joystick"
+        );
+    }
+}
+
+#[test]
+fn pinned_keyboard_events_flush_releases_without_leaking_real_buffer() {
+    let mut seq = 10u32;
+    let mut next_seq = || {
+        seq += 1;
+        seq
+    };
+    let mut buf = [0u8; 4 * 20];
+    // Press DIK_W (0x11) and DIK_SPACE (0x39) while active.
+    let mut active_now = [0u8; 256];
+    active_now[0x11] = 0x80;
+    active_now[0x39] = 0x80;
+    let (w, last) = unsafe {
+        emit_pinned_keyboard_events(
+            buf.as_mut_ptr(),
+            20,
+            4,
+            &active_now,
+            None,
+            100,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 2);
+    assert_eq!(last[0x11], 0x80);
+    assert_eq!(last[0x39], 0x80);
+
+    // Pre-fill buffer with another player's key-up event (DIK_A = 0x1E, value = 0)
+    // to verify unfocused/blocked pinned mode overwrites it and flushes only held keys.
+    buf[0..4].copy_from_slice(&0x1Eu32.to_le_bytes());
+    buf[4..8].copy_from_slice(&0u32.to_le_bytes());
+    let (w, released) = unsafe {
+        emit_pinned_keyboard_events(
+            buf.as_mut_ptr(),
+            20,
+            4,
+            &[0u8; 256],
+            Some(&last),
+            200,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 2);
+    assert_eq!(released[0x11], 0);
+    assert_eq!(released[0x39], 0);
+    let e0_ofs = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+    let e0_val = u32::from_le_bytes(buf[4..8].try_into().unwrap());
+    let e1_ofs = u32::from_le_bytes(buf[20..24].try_into().unwrap());
+    let e1_val = u32::from_le_bytes(buf[24..28].try_into().unwrap());
+    assert_eq!((e0_ofs, e0_val), (0x11, 0));
+    assert_eq!((e1_ofs, e1_val), (0x39, 0));
+
+    // Subsequent inactive read emits 0 events (no leakage from other players' keyboards).
+    let (w, _) = unsafe {
+        emit_pinned_keyboard_events(
+            buf.as_mut_ptr(),
+            20,
+            4,
+            &[0u8; 256],
+            Some(&released),
+            300,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 0);
+}
+
+#[test]
+fn pinned_mouse_events_flush_buttons_and_sync_deltas_without_jump() {
+    let mut seq = 1u32;
+    let mut next_seq = || {
+        seq += 1;
+        seq
+    };
+    let mut buf = [0u8; 8 * 20];
+    // Establish baseline and press LMB (bit 0) + RMB (bit 1).
+    let (w, last) = unsafe {
+        emit_pinned_mouse_events(
+            buf.as_mut_ptr(),
+            20,
+            8,
+            true,
+            (10, 20, 0, 0b11),
+            Some((10, 20, 0, 0)),
+            100,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 2);
+    assert_eq!(last, (10, 20, 0, 0b11));
+
+    // Lose focus / open overlay while mouse moves from (10, 20) -> (510, 620):
+    // must emit button-up events for LMB + RMB and sync delta baseline to (510, 620).
+    let (w, last) = unsafe {
+        emit_pinned_mouse_events(
+            buf.as_mut_ptr(),
+            20,
+            8,
+            false,
+            (510, 620, 120, 0b11),
+            Some(last),
+            200,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 2);
+    assert_eq!(last, (510, 620, 120, 0));
+    let e0_ofs = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+    let e0_val = u32::from_le_bytes(buf[4..8].try_into().unwrap());
+    let e1_ofs = u32::from_le_bytes(buf[20..24].try_into().unwrap());
+    let e1_val = u32::from_le_bytes(buf[24..28].try_into().unwrap());
+    assert_eq!((e0_ofs, e0_val), (12, 0));
+    assert_eq!((e1_ofs, e1_val), (13, 0));
+
+    // Re-activating at (515, 620, 120) must emit only dx=+5 (no +505 jump).
+    let (w, last) = unsafe {
+        emit_pinned_mouse_events(
+            buf.as_mut_ptr(),
+            20,
+            8,
+            true,
+            (515, 620, 120, 0),
+            Some(last),
+            300,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w, 1);
+    assert_eq!(last, (515, 620, 120, 0));
+    let dx_ofs = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+    let dx_val = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as i32;
+    assert_eq!((dx_ofs, dx_val), (0, 5));
 }
