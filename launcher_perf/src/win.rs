@@ -186,7 +186,7 @@ impl PlatformGpuSampler {
         };
 
         let Some(query) = self.query_fn else {
-            let (used, budget) = query_dxgi_vram_fallback();
+            let (used, budget) = query_dxgi_vram_fallback(self.luid);
             out.vram_used_mib = used;
             if budget > 0 {
                 out.vram_budget_mib = budget;
@@ -218,7 +218,7 @@ impl PlatformGpuSampler {
                 limit_mib
             };
         } else {
-            let (used, budget) = query_dxgi_vram_fallback();
+            let (used, budget) = query_dxgi_vram_fallback(self.luid);
             out.vram_used_mib = used;
             if budget > 0 {
                 out.vram_budget_mib = budget;
@@ -600,28 +600,45 @@ pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
     applied
 }
 
-fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
-    use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
-    #[repr(C)]
-    struct AdapterDesc1 {
-        description: [u16; 128],
-        vendor_id: u32,
-        device_id: u32,
-        sub_sys_id: u32,
-        revision: u32,
-        dedicated_video_memory: usize,
-        dedicated_system_memory: usize,
-        shared_system_memory: usize,
-        luid_low: u32,
-        luid_high: i32,
-        flags: u32,
-    }
-    const IID_IDXGIFACTORY1: Guid = Guid(
+#[repr(C)]
+struct DxgiAdapterDesc1 {
+    description: [u16; 128],
+    vendor_id: u32,
+    device_id: u32,
+    sub_sys_id: u32,
+    revision: u32,
+    dedicated_video_memory: usize,
+    dedicated_system_memory: usize,
+    shared_system_memory: usize,
+    luid_low: u32,
+    luid_high: i32,
+    flags: u32,
+}
+
+const IID_IDXGIFACTORY1: peerparty_launcher_rt::os::windows::Guid =
+    peerparty_launcher_rt::os::windows::Guid(
         0x770aae78,
         0xf26f,
         0x4dba,
         [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
     );
+
+/// Returns `true` when candidate `(cand_is_sw, cand_vram_mib)` should replace `best`.
+/// Always prefers a hardware adapter over a software adapter (even a 0-MiB iGPU over WARP),
+/// and breaks ties within the same class by highest dedicated VRAM.
+fn should_replace_adapter(best: Option<(bool, u32)>, cand_is_sw: bool, cand_vram_mib: u32) -> bool {
+    match best {
+        None => true,
+        Some((best_is_sw, best_vram_mib)) => match (best_is_sw, cand_is_sw) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => cand_vram_mib > best_vram_mib,
+        },
+    }
+}
+
+fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
+    use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
     const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
 
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
@@ -634,7 +651,7 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
     let vt_f = unsafe { *(factory as *const *const usize) };
     let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
         unsafe { std::mem::transmute(*vt_f.add(12)) };
-    let mut best: Option<((u32, i32), String, u32)> = None;
+    let mut best: Option<(((u32, i32), String, u32), bool)> = None;
     for idx in 0..8u32 {
         let mut adapter = 0usize;
         if unsafe { enum_adapters1(factory, idx, &mut adapter) } < 0 || adapter == 0 {
@@ -642,9 +659,9 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
         }
         let vt_a = unsafe { *(adapter as *const *const usize) };
         // IDXGIAdapter1::GetDesc1 is slot 10.
-        let get_desc1: unsafe extern "system" fn(usize, *mut AdapterDesc1) -> i32 =
+        let get_desc1: unsafe extern "system" fn(usize, *mut DxgiAdapterDesc1) -> i32 =
             unsafe { std::mem::transmute(*vt_a.add(10)) };
-        let mut desc: AdapterDesc1 = unsafe { std::mem::zeroed() };
+        let mut desc: DxgiAdapterDesc1 = unsafe { std::mem::zeroed() };
         if unsafe { get_desc1(adapter, &mut desc) } >= 0 {
             let is_sw = desc.flags & DXGI_ADAPTER_FLAG_SOFTWARE != 0;
             let end = desc
@@ -657,17 +674,17 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
                 .to_string();
             let vram_mib = (desc.dedicated_video_memory / (1024 * 1024)) as u32;
             let cand = ((desc.luid_low, desc.luid_high), name, vram_mib);
-            if best.is_none() || (!is_sw && best.as_ref().is_some_and(|b| vram_mib > b.2)) {
-                best = Some(cand);
+            if should_replace_adapter(best.as_ref().map(|(b, sw)| (*sw, b.2)), is_sw, vram_mib) {
+                best = Some((cand, is_sw));
             }
         }
         release(adapter);
     }
     release(factory);
-    best
+    best.map(|(b, _)| b)
 }
 
-fn query_dxgi_vram_fallback() -> (u32, u32) {
+fn query_adapter_vram(adapter: usize) -> (u32, u32) {
     use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
     #[repr(C)]
     struct VideoMemoryInfo {
@@ -676,18 +693,35 @@ fn query_dxgi_vram_fallback() -> (u32, u32) {
         available_for_reservation: u64,
         current_reservation: u64,
     }
-    const IID_IDXGIFACTORY1: Guid = Guid(
-        0x770aae78,
-        0xf26f,
-        0x4dba,
-        [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
-    );
     const IID_IDXGIADAPTER3: Guid = Guid(
         0x645967a4,
         0x1392,
         0x4310,
         [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd],
     );
+    let mut out = (0u32, 0u32);
+    let mut a3 = 0usize;
+    let vt_a = unsafe { *(adapter as *const *const usize) };
+    let qi: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(*vt_a) };
+    if unsafe { qi(adapter, &IID_IDXGIADAPTER3, &mut a3) } >= 0 && a3 != 0 {
+        let mut info: VideoMemoryInfo = unsafe { std::mem::zeroed() };
+        let vt_a3 = unsafe { *(a3 as *const *const usize) };
+        let qvmi: unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32 =
+            unsafe { std::mem::transmute(*vt_a3.add(14)) };
+        if unsafe { qvmi(a3, 0, 0, &mut info) } >= 0 {
+            out = (
+                (info.current_usage / (1024 * 1024)) as u32,
+                (info.budget / (1024 * 1024)) as u32,
+            );
+        }
+        release(a3);
+    }
+    out
+}
+
+fn query_dxgi_vram_fallback(target_luid: (u32, i32)) -> (u32, u32) {
+    use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
 
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
     let Some(p) = system_proc_pub("dxgi.dll", c"CreateDXGIFactory1") else {
@@ -698,33 +732,40 @@ fn query_dxgi_vram_fallback() -> (u32, u32) {
     if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 || factory == 0 {
         return (0, 0);
     }
-    let mut adapter = 0usize;
     let vt_f = unsafe { *(factory as *const *const usize) };
     let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
         unsafe { std::mem::transmute(*vt_f.add(12)) };
+    let mut fallback = None;
     let mut out = (0u32, 0u32);
-    if unsafe { enum_adapters1(factory, 0, &mut adapter) } >= 0 && adapter != 0 {
-        let mut a3 = 0usize;
+    for idx in 0..8u32 {
+        let mut adapter = 0usize;
+        if unsafe { enum_adapters1(factory, idx, &mut adapter) } < 0 || adapter == 0 {
+            break;
+        }
+        if target_luid == (0, 0) {
+            out = query_adapter_vram(adapter);
+            release(adapter);
+            break;
+        }
         let vt_a = unsafe { *(adapter as *const *const usize) };
-        let qi: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
-            unsafe { std::mem::transmute(*vt_a) };
-        if unsafe { qi(adapter, &IID_IDXGIADAPTER3, &mut a3) } >= 0 && a3 != 0 {
-            let mut info: VideoMemoryInfo = unsafe { std::mem::zeroed() };
-            let vt_a3 = unsafe { *(a3 as *const *const usize) };
-            let qvmi: unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32 =
-                unsafe { std::mem::transmute(*vt_a3.add(14)) };
-            if unsafe { qvmi(a3, 0, 0, &mut info) } >= 0 {
-                out = (
-                    (info.current_usage / (1024 * 1024)) as u32,
-                    (info.budget / (1024 * 1024)) as u32,
-                );
-            }
-            release(a3);
+        let get_desc1: unsafe extern "system" fn(usize, *mut DxgiAdapterDesc1) -> i32 =
+            unsafe { std::mem::transmute(*vt_a.add(10)) };
+        let mut desc: DxgiAdapterDesc1 = unsafe { std::mem::zeroed() };
+        if unsafe { get_desc1(adapter, &mut desc) } >= 0
+            && (desc.luid_low, desc.luid_high) == target_luid
+        {
+            out = query_adapter_vram(adapter);
+            release(adapter);
+            fallback = None;
+            break;
+        }
+        if idx == 0 {
+            fallback = Some(query_adapter_vram(adapter));
         }
         release(adapter);
     }
     release(factory);
-    out
+    fallback.unwrap_or(out)
 }
 
 #[cfg(test)]
@@ -755,6 +796,18 @@ mod tests {
         // Calling on the current process handle succeeds on Windows 10/11.
         let cur = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
         assert!(disable_background_throttling(cur));
+    }
+
+    #[test]
+    fn adapter_selection_prefers_hardware_over_software_even_at_zero_vram() {
+        assert!(should_replace_adapter(None, true, 0));
+        // Hardware iGPU reporting 0 MiB dedicated VRAM must replace a software adapter.
+        assert!(should_replace_adapter(Some((true, 0)), false, 0));
+        // Software adapter must never replace a hardware adapter.
+        assert!(!should_replace_adapter(Some((false, 0)), true, 4096));
+        // Among hardware adapters, highest dedicated VRAM wins.
+        assert!(should_replace_adapter(Some((false, 512)), false, 8192));
+        assert!(!should_replace_adapter(Some((false, 8192)), false, 512));
     }
 
     #[test]
