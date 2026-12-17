@@ -93,6 +93,39 @@ pub fn resolve(
     })
 }
 
+/// Whether `PEERPARTY_FOLLOW` is enabled in the child environment (matching `hook_rt`).
+fn follow_all_env(env: &ChildEnv) -> bool {
+    env.get(penv::FOLLOW)
+        .and_then(|v| penv::parse_bool(&v.to_string_lossy()))
+        .unwrap_or(false)
+}
+
+/// Resolves the effective display name for `slot` (0-based) for per-copy argument
+/// placeholders (`%PEERPARTY_NAME%`), matching PeerParty's split-screen and single-player
+/// naming order (`--names` / Settings for slots 2+, `PEERPARTY_NAME`, `PEERPARTY_OTHER_NAME`).
+fn resolve_player_name(env: &ChildEnv, split: Option<&SplitScreen>, slot: u32) -> String {
+    if let Some(name) = split.and_then(|s| s.name(slot)) {
+        return name;
+    }
+    let env_name = |key: &str| {
+        env.get(key)
+            .map(|v| v.to_string_lossy().trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let p1 = env_name(penv::NAME)
+        .or_else(|| {
+            let u = crate::platform::user_name();
+            let t = u.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        })
+        .unwrap_or_else(|| "Player 1".to_string());
+    match slot {
+        0 => p1,
+        1 => env_name(penv::OTHER_NAME).unwrap_or_else(|| format!("{p1} (2)")),
+        _ => format!("{p1} ({})", slot + 1),
+    }
+}
+
 /// `--attach`: run by Windows for a packaged (Microsoft Store) game (packaged.rs).
 pub fn attach(rest: &[String]) -> Result<u32, LaunchError> {
     packaged::attach(rest).map_err(LaunchError::Other)
@@ -120,8 +153,14 @@ pub fn start(
     };
     let dll = crate::hooks::extract(x86).map_err(LaunchError::Other)?;
 
+    let slot = env
+        .get(penv::PLAYER_SLOT)
+        .and_then(|v| v.to_string_lossy().trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let player_name = resolve_player_name(&env, None, slot);
+    let expanded_args = wrapper::expand_player_args(&t.args, &player_name, slot);
     let mut cmdline = quote(exe.as_os_str());
-    for a in &t.args {
+    for a in &expanded_args {
         cmdline.push(" ");
         cmdline.push(quote(a));
     }
@@ -133,7 +172,7 @@ pub fn start(
         eprintln!("peerparty: working folder is {} ({why})", cwd.display());
     }
 
-    let tree = tree::Tree::new(root);
+    let tree = tree::Tree::new(root, follow_all_env(&env));
 
     let (pi, loaded) = unsafe {
         start_injected(
@@ -272,11 +311,6 @@ pub fn start_session(
         m => return Err(LaunchError::Machine(m)),
     };
     let dll = crate::hooks::extract(x86).map_err(LaunchError::Other)?;
-    let mut cmdline = quote(exe.as_os_str());
-    for a in &t.args {
-        cmdline.push(" ");
-        cmdline.push(quote(a));
-    }
     let inherited = env::current_dir().ok().map(|p| strip_verbatim(&p));
     let (cwd, cwd_why) = working_dir(&exe, t.cwd.as_deref(), root, inherited.as_deref());
     if let Some(why) = cwd_why
@@ -356,7 +390,6 @@ pub fn start_session(
     let ctx = SpawnCtx {
         exe: exe.clone(),
         args: t.args,
-        cmdline,
         cwd: cwd.to_path_buf(),
         base_env,
         split: split.clone(),
@@ -505,7 +538,6 @@ pub fn start_session(
 struct SpawnCtx {
     exe: PathBuf,
     args: Vec<OsString>,
-    cmdline: OsString,
     cwd: PathBuf,
     base_env: ChildEnv,
     split: SplitScreen,
@@ -588,10 +620,20 @@ impl SpawnCtx {
             env.set(penv::INPUT_SHM, b.name.clone());
         }
 
-        let mut line = self.cmdline.clone();
-        if let Some(unity_log) =
-            unity_log_for(&self.exe, &self.args, &self.log_dir, &self.stamp, slot + 1)
-        {
+        let player_name = resolve_player_name(&env, Some(&self.split), slot);
+        let expanded_args = wrapper::expand_player_args(&self.args, &player_name, slot);
+        let mut line = quote(self.exe.as_os_str());
+        for a in &expanded_args {
+            line.push(" ");
+            line.push(quote(a));
+        }
+        if let Some(unity_log) = unity_log_for(
+            &self.exe,
+            &expanded_args,
+            &self.log_dir,
+            &self.stamp,
+            slot + 1,
+        ) {
             eprintln!(
                 "peerparty: player {}'s Unity log is {}",
                 slot + 1,
@@ -602,8 +644,9 @@ impl SpawnCtx {
         }
         // Each copy has a job of its own: a starter (Unreal's bootstrap, a launcher beside
         // the game) ends once its game runs, and the copy is the game's programs from the
-        // game's folder until the last of them ends, as a game started alone is (tree.rs).
-        let tree = tree::Tree::new(self.root.as_deref());
+        // game's folder (or any followed child when PEERPARTY_FOLLOW=1) until the last of
+        // them ends, as a game started alone is (tree.rs).
+        let tree = tree::Tree::new(self.root.as_deref(), follow_all_env(&env));
         let preferred_cpus = self.cpu_sets.get(slot as usize).map(Vec::as_slice);
         // A console program started from a program without a console gets a new console
         // window (in Windows Terminal, on Windows 11) over the session's window, where it
@@ -1372,5 +1415,37 @@ mod tests {
         // Existing non-zero compositor HWND is preserved.
         seed_compositor_hwnd(&mut snap, 0x5678);
         assert_eq!(snap.pane.compositor_hwnd, 0x1234);
+    }
+
+    #[test]
+    fn follow_all_env_parses_boolean_values() {
+        let mut env = ChildEnv::default();
+        env.set(penv::FOLLOW, "1");
+        assert!(follow_all_env(&env));
+        env.set(penv::FOLLOW, "true");
+        assert!(follow_all_env(&env));
+        env.set(penv::FOLLOW, "0");
+        assert!(!follow_all_env(&env));
+        env.set(penv::FOLLOW, "off");
+        assert!(!follow_all_env(&env));
+    }
+
+    #[test]
+    fn resolve_player_name_follows_split_and_env_precedence() {
+        let mut env = ChildEnv::default();
+        env.set(penv::NAME, "Alex");
+        env.set(penv::OTHER_NAME, "Sam");
+
+        assert_eq!(resolve_player_name(&env, None, 0), "Alex");
+        assert_eq!(resolve_player_name(&env, None, 1), "Sam");
+        assert_eq!(resolve_player_name(&env, None, 2), "Alex (3)");
+
+        let split = SplitScreen {
+            names: vec!["P1".into(), "".into(), "P3".into()],
+            ..SplitScreen::default()
+        };
+        assert_eq!(resolve_player_name(&env, Some(&split), 0), "P1");
+        assert_eq!(resolve_player_name(&env, Some(&split), 1), "Sam");
+        assert_eq!(resolve_player_name(&env, Some(&split), 2), "P3");
     }
 }
