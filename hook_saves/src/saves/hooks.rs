@@ -108,7 +108,10 @@ impl PathChar for u16 {
 
     fn ini(name: *const Self, intent: Intent) -> Own<Self> {
         if name.is_null()
-            || !matches!(intent, Intent::Read | Intent::Write | Intent::Create)
+            || !matches!(
+                intent,
+                Intent::Read | Intent::Write | Intent::WriteExisting | Intent::Create
+            )
             || BUSY.with(|b| b.get())
             || crate::window::virtual_size().is_none()
             || !super::screen_ini::active(intent)
@@ -171,7 +174,10 @@ impl PathChar for u8 {
 
     fn ini(name: *const Self, intent: Intent) -> Own<Self> {
         if name.is_null()
-            || !matches!(intent, Intent::Read | Intent::Write | Intent::Create)
+            || !matches!(
+                intent,
+                Intent::Read | Intent::Write | Intent::WriteExisting | Intent::Create
+            )
             || BUSY.with(|b| b.get())
             || crate::window::virtual_size().is_none()
             || !super::screen_ini::active(intent)
@@ -311,13 +317,15 @@ pub fn open_intent(access: u32, disposition: u32, flags: u32) -> Intent {
     const DELETE_ON_CLOSE: u32 = 0x0400_0000;
     match disposition {
         // CREATE_ALWAYS (2) unconditionally replaces the file; CREATE_NEW (1) and
-        // TRUNCATE_EXISTING (5) depend on whether the file already exists in GameDir.
+        // OPEN_ALWAYS (4) can create a missing file; TRUNCATE_EXISTING (5) and
+        // OPEN_EXISTING (3) with write access only modify an existing file.
         2 => Intent::Create,
-        1 | 4 | 5 => Intent::Write,
+        1 | 4 => Intent::Write,
+        5 => Intent::WriteExisting,
         _ if access & (GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED | WRITES) != 0
             || flags & DELETE_ON_CLOSE != 0 =>
         {
-            Intent::Write
+            Intent::WriteExisting
         }
         _ => Intent::Read,
     }
@@ -580,13 +588,13 @@ fn one_path_impl<C: PathChar, R>(
     name: *const C,
     touch_first: bool,
     intent: Intent,
-    done_val: R,
+    on_done: impl FnOnce() -> R,
     call: impl FnOnce(*const C) -> R,
 ) -> R {
     if touch_first {
         C::touch(name);
     }
-    own!(C::own, name, intent, keep, done_val);
+    own!(C::own, name, intent, keep, on_done());
     call(name)
 }
 
@@ -632,7 +640,7 @@ fn replace_impl<C: PathChar>(
 ) -> i32 {
     let asked = replacement;
     let to_asked = replaced;
-    own!(C::own, replaced, Intent::Write, keep_r, 0);
+    own!(C::own, replaced, Intent::WriteExisting, keep_r, 0);
     own!(C::own, replacement, Intent::MoveFrom, keep_n, 0);
     own!(C::own, backup, Intent::Create, keep_b, 0);
     let ok = call(replaced, replacement, backup);
@@ -683,7 +691,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = ATTRS.get() else {
             return u32::MAX;
         };
-        one_path_impl(name, true, Intent::Read, u32::MAX, |n| unsafe { real.call(n) })
+        one_path_impl(name, true, Intent::Read, || u32::MAX, |n| unsafe { real.call(n) })
     }
 }
 
@@ -692,7 +700,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = ATTRS_A.get() else {
             return u32::MAX;
         };
-        one_path_impl(name, true, Intent::Read, u32::MAX, |n| unsafe { real.call(n) })
+        one_path_impl(name, true, Intent::Read, || u32::MAX, |n| unsafe { real.call(n) })
     }
 }
 
@@ -701,7 +709,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = ATTRS_EX.get() else {
             return 0;
         };
-        one_path_impl(name, true, Intent::Read, 0, |n| unsafe { real.call(n, level, info) })
+        one_path_impl(name, true, Intent::Read, || 0, |n| unsafe { real.call(n, level, info) })
     }
 }
 
@@ -710,7 +718,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = ATTRS_EX_A.get() else {
             return 0;
         };
-        one_path_impl(name, true, Intent::Read, 0, |n| unsafe { real.call(n, level, info) })
+        one_path_impl(name, true, Intent::Read, || 0, |n| unsafe { real.call(n, level, info) })
     }
 }
 
@@ -775,7 +783,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = MKDIR.get() else {
             return 0;
         };
-        one_path_impl(name, true, Intent::Mkdir, 0, |n| unsafe { real.call(n, sa) })
+        one_path_impl(name, true, Intent::Mkdir, || 0, |n| unsafe { real.call(n, sa) })
     }
 }
 
@@ -784,7 +792,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = MKDIR_A.get() else {
             return 0;
         };
-        one_path_impl(name, true, Intent::Mkdir, 0, |n| unsafe { real.call(n, sa) })
+        one_path_impl(name, true, Intent::Mkdir, || 0, |n| unsafe { real.call(n, sa) })
     }
 }
 
@@ -818,7 +826,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = DELETE.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::Delete, done(), |n| unsafe { real.call(n) })
+        one_path_impl(name, false, Intent::Delete, done, |n| unsafe { real.call(n) })
     }
 }
 
@@ -827,7 +835,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = DELETE_A.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::Delete, done(), |n| unsafe { real.call(n) })
+        one_path_impl(name, false, Intent::Delete, done, |n| unsafe { real.call(n) })
     }
 }
 
@@ -836,7 +844,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = RMDIR.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::RemoveDir, done(), |n| unsafe { real.call(n) })
+        one_path_impl(name, false, Intent::RemoveDir, done, |n| unsafe { real.call(n) })
     }
 }
 
@@ -845,7 +853,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = RMDIR_A.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::RemoveDir, done(), |n| unsafe { real.call(n) })
+        one_path_impl(name, false, Intent::RemoveDir, done, |n| unsafe { real.call(n) })
     }
 }
 
@@ -854,7 +862,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = SET_ATTRS.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::Write, done(), |n| unsafe { real.call(n, attrs) })
+        one_path_impl(name, false, Intent::WriteExisting, done, |n| unsafe { real.call(n, attrs) })
     }
 }
 
@@ -863,7 +871,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = SET_ATTRS_A.get() else {
             return 0;
         };
-        one_path_impl(name, false, Intent::Write, done(), |n| unsafe { real.call(n, attrs) })
+        one_path_impl(name, false, Intent::WriteExisting, done, |n| unsafe { real.call(n, attrs) })
     }
 }
 
@@ -1149,7 +1157,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = PROFILE_STR.get() else {
             return 0;
         };
-        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { real.call(app, key, default, out, size, f) })
+        one_path_impl(file, false, Intent::Read, || 0, |f| unsafe { real.call(app, key, default, out, size, f) })
     }
 }
 
@@ -1158,7 +1166,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = PROFILE_STR_A.get() else {
             return 0;
         };
-        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { real.call(app, key, default, out, size, f) })
+        one_path_impl(file, false, Intent::Read, || 0, |f| unsafe { real.call(app, key, default, out, size, f) })
     }
 }
 
@@ -1167,7 +1175,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = PROFILE_INT.get() else {
             return default as u32;
         };
-        one_path_impl(file, false, Intent::Read, default as u32, |f| unsafe { real.call(app, key, default, f) })
+        one_path_impl(file, false, Intent::Read, || default as u32, |f| unsafe { real.call(app, key, default, f) })
     }
 }
 
@@ -1176,7 +1184,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = PROFILE_INT_A.get() else {
             return default as u32;
         };
-        one_path_impl(file, false, Intent::Read, default as u32, |f| unsafe { real.call(app, key, default, f) })
+        one_path_impl(file, false, Intent::Read, || default as u32, |f| unsafe { real.call(app, key, default, f) })
     }
 }
 
@@ -1185,7 +1193,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = WRITE_PROFILE.get() else {
             return 0;
         };
-        one_path_impl(file, false, Intent::Write, 0, |f| unsafe { real.call(app, key, value, f) })
+        one_path_impl(file, false, Intent::Write, || 0, |f| unsafe { real.call(app, key, value, f) })
     }
 }
 
@@ -1194,7 +1202,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = WRITE_PROFILE_A.get() else {
             return 0;
         };
-        one_path_impl(file, false, Intent::Write, 0, |f| unsafe { real.call(app, key, value, f) })
+        one_path_impl(file, false, Intent::Write, || 0, |f| unsafe { real.call(app, key, value, f) })
     }
 }
 
@@ -1203,7 +1211,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = PROFILE_SECTION.get() else {
             return 0;
         };
-        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { real.call(app, out, size, f) })
+        one_path_impl(file, false, Intent::Read, || 0, |f| unsafe { real.call(app, out, size, f) })
     }
 }
 
@@ -1212,7 +1220,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = PROFILE_SECTION_A.get() else {
             return 0;
         };
-        one_path_impl(file, false, Intent::Read, 0, |f| unsafe { real.call(app, out, size, f) })
+        one_path_impl(file, false, Intent::Read, || 0, |f| unsafe { real.call(app, out, size, f) })
     }
 }
 
@@ -1238,22 +1246,31 @@ mod tests {
             Intent::Write,
             "OPEN_ALWAYS makes the file"
         );
-        assert_eq!(open_intent(READ | WRITE, 3, 0), Intent::Write);
-        assert_eq!(open_intent(0x4, 3, 0), Intent::Write, "append");
-        assert_eq!(open_intent(0x1_0000, 3, 0), Intent::Write, "delete access");
+        assert_eq!(open_intent(READ | WRITE, 3, 0), Intent::WriteExisting);
+        assert_eq!(open_intent(0x4, 3, 0), Intent::WriteExisting, "append");
+        assert_eq!(
+            open_intent(0x1_0000, 3, 0),
+            Intent::WriteExisting,
+            "delete access"
+        );
         assert_eq!(
             open_intent(READ, 3, 0x0400_0000),
-            Intent::Write,
+            Intent::WriteExisting,
             "delete on close"
         );
         assert_eq!(open_intent(WRITE, 2, 0), Intent::Create, "CREATE_ALWAYS");
-        for d in [1, 4, 5] {
+        for d in [1, 4] {
             assert_eq!(
                 open_intent(WRITE, d, 0),
                 Intent::Write,
-                "disposition {d} depends on existing file"
+                "disposition {d} can create a missing file"
             );
         }
+        assert_eq!(
+            open_intent(WRITE, 5, 0),
+            Intent::WriteExisting,
+            "TRUNCATE_EXISTING requires existing file"
+        );
         assert_eq!(open_intent(0x80, 3, 0), Intent::Read, "attributes only");
     }
 

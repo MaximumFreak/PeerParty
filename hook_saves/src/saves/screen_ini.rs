@@ -377,7 +377,10 @@ struct ActiveFlags {
 }
 
 fn active_with(intent: Intent, f: ActiveFlags) -> bool {
-    if !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
+    if !matches!(
+        intent,
+        Intent::Read | Intent::Write | Intent::WriteExisting | Intent::Create
+    ) {
         return false;
     }
     f.unreal
@@ -390,7 +393,10 @@ fn active_with(intent: Intent, f: ActiveFlags) -> bool {
 /// Lets the hot `CreateFile` path skip `VirtualQuery` and string decoding when no
 /// `screen_ini` target rules are active and learning is inactive.
 pub(crate) fn active(intent: Intent) -> bool {
-    if !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
+    if !matches!(
+        intent,
+        Intent::Read | Intent::Write | Intent::WriteExisting | Intent::Create
+    ) {
         return false;
     }
     let cfg = crate::config::HookConfig::global();
@@ -415,7 +421,10 @@ pub(crate) fn active(intent: Intent) -> bool {
 /// `BUSY`) are on while it runs.
 pub fn route(path: &str, intent: Intent) -> Option<String> {
     let (w, h) = crate::window::virtual_size()?;
-    if !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
+    if !matches!(
+        intent,
+        Intent::Read | Intent::Write | Intent::WriteExisting | Intent::Create
+    ) {
         return None;
     }
     let known = settings_kind(path).filter(|k| match k {
@@ -479,7 +488,7 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
         return view(e, &dir, w, h);
     }
     let ours = written_path(&dir, e);
-    if intent == Intent::Write && !ours.exists() {
+    if matches!(intent, Intent::Write | Intent::WriteExisting) && !ours.exists() {
         // Opened to change what's there: it starts as the real file. An options.txt opened
         // for reading and writing at once (OPEN_ALWAYS) is read from too: it starts as the
         // pane's view of it, and its screen values go back on the merge as for any write.
@@ -970,6 +979,13 @@ mod tests {
             Intent::Write,
             ActiveFlags {
                 options_txt: true,
+                ..none
+            }
+        ));
+        assert!(active_with(
+            Intent::WriteExisting,
+            ActiveFlags {
+                unreal: true,
                 ..none
             }
         ));

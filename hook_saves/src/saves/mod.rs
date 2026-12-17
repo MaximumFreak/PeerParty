@@ -853,22 +853,34 @@ fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
     Ok(1)
 }
 
-/// Bytes under `p`, stopping once past `cap`.
+/// Bytes under `p`, stopping once past `cap`. Follows `p` itself (matching `copy_newer`),
+/// while skipping symlinks/junctions encountered inside the tree.
 fn size_of_tree(p: &Path, cap: u64) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(p) else {
-        return 0;
-    };
-    if !meta.is_dir() {
-        return meta.len();
-    }
-    let mut total = 0;
-    for entry in std::fs::read_dir(p).into_iter().flatten().flatten() {
-        total += size_of_tree(&entry.path(), cap.saturating_sub(total));
-        if total > cap {
-            break;
+    fn walk(p: &Path, cap: u64, follow_root: bool) -> u64 {
+        let meta = if follow_root {
+            std::fs::metadata(p)
+        } else {
+            std::fs::symlink_metadata(p)
+        };
+        let Ok(meta) = meta else {
+            return 0;
+        };
+        if !follow_root && meta.file_type().is_symlink() {
+            return 0;
         }
+        if !meta.is_dir() {
+            return meta.len();
+        }
+        let mut total = 0;
+        for entry in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            total += walk(&entry.path(), cap.saturating_sub(total), false);
+            if total > cap {
+                break;
+            }
+        }
+        total
     }
-    total
+    walk(p, cap, true)
 }
 
 /// Copies `from` to `to`, which doesn't exist: into a temporary name beside it first, so
@@ -1234,6 +1246,9 @@ fn is_abs_win_u8(s: &[u8]) -> bool {
 /// of `PAIRS`'s ids (and no save-like hint while `UNMATCHED_SHOWN < 40`). Relative paths
 /// fall through so `GetFullPathNameW` resolves CWD.
 unsafe fn might_match_w(name: *const u16) -> bool {
+    if (name as usize) < 0x10000 {
+        return false;
+    }
     if !name.is_aligned() {
         return true;
     }
@@ -1261,6 +1276,9 @@ unsafe fn might_match_w(name: *const u16) -> bool {
 
 /// As `might_match_w`, for an ANSI (`*const u8`) path.
 unsafe fn might_match_a(name: *const u8) -> bool {
+    if (name as usize) < 0x10000 {
+        return false;
+    }
     let mut len = 0usize;
     while len < 32768 && unsafe { *name.add(len) } != 0 {
         len += 1;
@@ -1317,6 +1335,9 @@ fn touch_a(name: *const u8) {
 
 fn ansi(p: *const u8) -> Option<String> {
     use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+    if (p as usize) < 0x10000 {
+        return None;
+    }
     let mut len = 0usize;
     while len < 32768 && unsafe { *p.add(len) } != 0 {
         len += 1;

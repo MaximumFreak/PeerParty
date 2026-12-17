@@ -41,9 +41,13 @@ use crate::log;
 pub enum Intent {
     /// Reading or looking: opening to read, attributes, a listing.
     Read,
-    /// Writing what's there (opened for writing, attributes set): in the game's folder,
-    /// the file is copied in first.
+    /// Writing what's there, or creating it if missing (`OPEN_ALWAYS`, `CREATE_NEW`,
+    /// `WritePrivateProfileString`): in the game's folder, an existing file is copied in first.
     Write,
+    /// Modifying an existing file without creating one (`OPEN_EXISTING` with write access,
+    /// `TRUNCATE_EXISTING`, `SetFileAttributes`): in the game's folder, an existing file is
+    /// copied in first, while a whiteouted or missing file stays absent.
+    WriteExisting,
     /// Making it anew (created, truncated, a copy's or move's destination).
     Create,
     /// Making a folder.
@@ -291,8 +295,26 @@ pub fn start(slot: u32) {
         game,
         seed: c.saves.save_seed || c.saves.copy_saves,
     };
+    crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").clear();
+    crate::saves::lock_sdk(&VFS.noted, "saves.vfs.noted").clear();
+    {
+        let mut g = VFS.noted_game_dir.write();
+        g.clear();
+        VFS.noted_game_dir_any.store(false, Ordering::Release);
+    }
+    crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry").clear();
     let show = |o: &Option<String>| o.clone().unwrap_or_else(|| "unknown".into());
     if slot == 0 {
+        {
+            let mut own = VFS.own.write();
+            own.clear();
+            VFS.own_any.store(false, Ordering::Release);
+        }
+        {
+            let mut w = VFS.whiteouts.write();
+            w.clear();
+            VFS.whiteouts_any.store(false, Ordering::Release);
+        }
         log!(
             "saves: player 1 keeps the real folders; where the game writes its saves is noted in {}",
             st.first.join(layout::DISCOVERED).display()
@@ -611,11 +633,11 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
     };
     match intent {
         Intent::Read => unreachable!(),
-        Intent::Write | Intent::MoveFrom => {
+        Intent::Write | Intent::WriteExisting | Intent::MoveFrom => {
             if own || strict || deleted {
-                // Moving from a whiteouted (deleted) path that the player does not own
-                // must fail without clearing the whiteout or recording phantom ownership.
-                if matches!(intent, Intent::MoveFrom) && !own && deleted {
+                // Moving from or modifying a whiteouted (deleted) path that the player does
+                // not own must fail without clearing the whiteout or recording phantom ownership.
+                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) && !own && deleted {
                     return to();
                 }
                 ensure_parent(&sandbox);
@@ -661,7 +683,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                     }
                 }
                 Err(_) => {
-                    if matches!(intent, Intent::MoveFrom) {
+                    if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
                         return to();
                     }
                     ensure_parent(&sandbox);
@@ -908,6 +930,7 @@ pub fn note(st: &State, line: Discovered) {
 /// Player 1's notes, read once by a later player (its game-folder saves and the keys its
 /// game writes aren't read through).
 pub fn load_noted() {
+    let _busy = Busy::enter();
     let Some(st) = state() else { return };
     let text = std::fs::read_to_string(st.first.join(layout::DISCOVERED)).unwrap_or_default();
     let mut g = VFS.noted_game_dir.write();
@@ -1206,6 +1229,9 @@ pub(crate) mod tests {
         );
         assert!(game.join("data.pak").exists());
         assert!(!to(route(&s(&game.join("data.pak")), Intent::Read)).exists());
+        // Modifying an already-deleted file without creating (e.g. SetFileAttributes or
+        // OPEN_EXISTING with write access) must not clear the whiteout or record ownership.
+        assert!(!to(route(&s(&game.join("data.pak")), Intent::WriteExisting)).exists());
         assert!(
             std::fs::read_to_string(
                 b.join(r"data\saves\test-game-00000000\player-2\whiteouts.txt")
