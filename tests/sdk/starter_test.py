@@ -20,7 +20,11 @@ DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 
 if ROLE == "game":
-    ctypes.CDLL(os.environ["PPTEST_STARTER_DLL"])
+    dll = os.environ.get("PPTEST_STARTER_DLL")
+    if not dll:
+        from stub_dll import ensure_stub_dll
+        dll = ensure_stub_dll(os.path.join(DIR, "stub-game", "steam_api64.dll"), ["SteamAPI_Init"])
+    ctypes.CDLL(dll)
     time.sleep(6)
     sys.exit(0)
 

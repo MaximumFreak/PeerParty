@@ -23,10 +23,13 @@ API and layouts: Party_c.h from the PlayFab Party C++ SDK for Windows
 call order of PlayFab's Unity plugin (github.com/PlayFab/PlayFabPartyUnity)."""
 import ctypes as C, math, os, struct, sys, time
 
-DLL = os.environ["PPTEST_PARTY_DLL"]
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 OTHER = "B" if ROLE == "A" else "A"
+DLL = os.environ.get("PPTEST_PARTY_DLL")
+if not DLL:
+    from stub_dll import ensure_stub_dll
+    DLL = ensure_stub_dll(os.path.join(DIR, f"stub-{ROLE}", "PartyWin.dll"), ["PartyInitialize"])
 party = C.CDLL(DLL)
 
 def log(*a):

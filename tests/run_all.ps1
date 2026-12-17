@@ -496,7 +496,7 @@ try {
         @{ Name = 'eos_rtc'; Py = 'eos_rtc_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_VOICE=0'); Probe = $true; ProbeOf = 'eos' },
         @{ Name = 'eos_rtc_lobby'; Py = 'eos_rtc_lobby_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_VOICE=0'); Probe = $true; ProbeOf = 'eos' },
         @{ Name = 'eos_custominvites'; Py = 'eos_custominvites_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_INVITES=auto'); Probe = $true; ProbeOf = 'eos' },
-        @{ Name = 'party_chat'; Py = 'party_chat_test.py'; Var = 'PPTEST_PARTY_DLL'; Files = @('PartyWin.dll'); File = $true; Env = @('PEERPARTY_VOICE=0') },
+        @{ Name = 'party_chat'; Py = 'party_chat_test.py'; Var = 'PPTEST_PARTY_DLL'; Files = @('PartyWin.dll'); File = $true; OptionalDll = $true; Env = @('PEERPARTY_VOICE=0') },
         @{ Name = 'pf_core'; Py = 'pf_core_test.py'; Var = 'PPTEST_PFCORE_DIR'; Files = @('libHttpClient.Win32.dll', 'PlayFabCore.Win32.dll'); File = $false; Env = @(); Roles = @('A') },
         @{ Name = 'ugs'; Py = 'ugs_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_UGS=1') },
         @{ Name = 'vivox'; Py = 'vivox_test.py'; Var = 'PPTEST_VIVOX_DIR'; Files = @('VivoxNative.dll', 'vivoxsdk.dll'); File = $false; Env = @('PEERPARTY_VIVOX=1', 'PEERPARTY_VOICE=0') },
@@ -517,9 +517,9 @@ try {
         # A starter that starts the game, with a room code set: the game, not the starter,
         # is this PC's first player. Only loads the DLL: no Steam client needed. Each with
         # a room of its own (the two run side by side).
-        @{ Name = 'starter'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-1", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0'); Roles = @('A') },
+        @{ Name = 'starter'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-1", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0'); Roles = @('A') },
         # The same with a menu first (5 s): the starter starts its LAN, then gives it up.
-        @{ Name = 'starter_menu'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-2", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0', 'PPTEST_STARTER_MENU=5'); Roles = @('A') },
+        @{ Name = 'starter_menu'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-2", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0', 'PPTEST_STARTER_MENU=5'); Roles = @('A') },
         # One peerparty, two copies, a starter in each that hands over to the game, then
         # Close all. The test starts peerparty itself; the session window stays hidden.
         # No SDK DLL.
@@ -565,13 +565,17 @@ try {
                 if (-not $have) {
                     $kept = if ($p.Dlls) { $p.Dlls } else { $p.Name }
                     $dir = Copy-Dlls $kept $p.Files
-                    if (-not $dir) { Note $name 'skipped' "needs $($p.Files -join ', ') in $copies\$kept (or $($p.Var))"; continue }
-                    $have = if ($p.File) { Join-Path $dir $p.Files[0] } else { $dir }
+                    if (-not $dir) {
+                        if (-not $p.OptionalDll) { Note $name 'skipped' "needs $($p.Files -join ', ') in $copies\$kept (or $($p.Var))"; continue }
+                    }
+                    else {
+                        $have = if ($p.File) { Join-Path $dir $p.Files[0] } else { $dir }
+                    }
                 }
             }
             $python = $null
             $x86 = $false
-            if ($p.File) {
+            if ($p.File -and $have) {
                 if (-not (Test-Path -LiteralPath $have)) { Note $name 'skipped' "DLL not found: $have"; continue }
                 $have = (Resolve-Path -LiteralPath $have).Path
                 $x86 = Test-X86 $have
