@@ -1833,7 +1833,7 @@ mod tests {
 
         // Mutating the view triggers a Wire publish; holding `ugs.lobby.track` across
         // `wire::publish` would panic under the strict SdkState lock-order check.
-        l.name = "Changed".into();
+        l.max_members += 1;
         let v2 = render(&l, peer(1));
         let r2 = record_view(id, v2, "2026-01-01T00:00:01Z".into());
         assert_eq!(r2.get("version").as_f64(), Some(2.0));
