@@ -929,11 +929,22 @@ fn lobby_secret_is_withheld_from_strangers_and_non_migrating_lobbies() {
         secret_for_member(&handed, PeerId([4; 16]), true, Some(SECRET)),
         [0; 32]
     );
-    // With host migration off, nobody receives the secret.
+    // With host migration off, non-owner members never receive the secret, while an
+    // explicitly named owner still receives it so chained `promote()` can sign new terms.
     l.host_migration = false;
     assert_eq!(secret_for_member(&l, friend, false, Some(SECRET)), [0; 32]);
-    assert_eq!(secret_for_member(&l, owner, false, Some(SECRET)), [0; 32]);
+    assert_eq!(secret_for_member(&l, owner, false, Some(SECRET)), SECRET);
     assert_eq!(secret_for_member(&l, stranger, true, Some(SECRET)), [0; 32]);
+    let mut handed_no_mig = l.clone();
+    handed_no_mig.owner = stranger;
+    assert_eq!(
+        secret_for_member(&handed_no_mig, stranger, true, Some(SECRET)),
+        SECRET
+    );
+    assert_eq!(
+        secret_for_member(&handed_no_mig, friend, false, Some(SECRET)),
+        [0; 32]
+    );
 }
 
 /// Joining a lobby whose key we have (a search result): an answer under another key
@@ -1629,4 +1640,41 @@ fn loopback_channel_delivers_held_and_live_packets() {
         lan.send(me, "steam:p2p:gs", 0, b"reopen", true, true, true),
         SendResult::Held
     );
+}
+
+#[test]
+fn timed_out_join_clears_join_secret() {
+    let port = crate::test_ports::claim(1);
+    let lan = Lan::start(Options {
+        game: "test-join-timeout".into(),
+        identity: Identity::ephemeral("joiner"),
+        discovery_port: port,
+        extra_targets: Vec::new(),
+        log: |_| {},
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    {
+        let mut s = lan.inner.state.lock();
+        s.joins.insert(
+            "expired-lobby".into(),
+            Instant::now() - Duration::from_secs(1),
+        );
+        s.remember_secret("expired-lobby", "top-secret-pass");
+        assert!(s.join_secrets.contains_key("expired-lobby"));
+    }
+    lan.tick_locked();
+    let s = lan.inner.state.lock();
+    assert!(!s.joins.contains_key("expired-lobby"));
+    assert!(!s.join_secrets.contains_key("expired-lobby"));
+    assert!(s.events.iter().any(|e| matches!(
+        e,
+        Event::JoinDone {
+            lobby,
+            result: JoinResult::TimedOut
+        } if lobby == "expired-lobby"
+    )));
 }

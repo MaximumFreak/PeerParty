@@ -607,7 +607,7 @@ impl Lan {
         // the socket's name and the framing): the connection would drop it unseen, so
         // the game hears it wasn't sent.
         if let Some(p) = s.peers.get(&peer)
-            && data.len() + socket.len() + 64 > p.conn.frame_max()
+            && data.len().saturating_add(socket.len()).saturating_add(64) > p.conn.frame_max()
         {
             let max = p.conn.frame_max();
             drop(s);
@@ -629,7 +629,9 @@ impl Lan {
                 },
             );
         }
-        let chan = s.chans.get_mut(by(&(peer, socket))).unwrap();
+        let Some(chan) = s.chans.get_mut(by(&(peer, socket))) else {
+            return SendResult::Dropped;
+        };
         if chan.state != ChanState::Open {
             if !allow_delayed
                 || !chan.hold(

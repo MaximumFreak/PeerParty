@@ -159,8 +159,9 @@ pub(super) fn settle(answers: &[(PeerId, JoinResult, crate::lobby::Claim, bool)]
     Settled::Take(best)
 }
 
-/// The lobby secret a member may receive in `Msg::State`: only when host migration is on,
-/// and only for trusted (LAN/room) members or the member explicitly named as the new owner.
+/// The lobby secret a member may receive in `Msg::State`: always for the member
+/// explicitly named as the owner, and for trusted (LAN/room) members when host migration
+/// is on.
 pub(super) fn secret_for_member(
     lobby: &Lobby,
     member: PeerId,
@@ -168,7 +169,7 @@ pub(super) fn secret_for_member(
     secret: Option<[u8; 32]>,
 ) -> [u8; 32] {
     match secret {
-        Some(s) if lobby.host_migration && (member == lobby.owner || !stranger) => s,
+        Some(s) if member == lobby.owner || (lobby.host_migration && !stranger) => s,
         _ => [0; 32],
     }
 }
@@ -620,12 +621,10 @@ impl State {
             lobby: lobby.clone(),
             secret: [0; 32],
         };
-        let with_secret = secret
-            .filter(|s| lobby.host_migration && *s != [0; 32])
-            .map(|s| Msg::State {
-                lobby: lobby.clone(),
-                secret: s,
-            });
+        let with_secret = secret.filter(|s| *s != [0; 32]).map(|s| Msg::State {
+            lobby: lobby.clone(),
+            secret: s,
+        });
         for m in &lobby.members {
             let stranger = self.peers.get(&m.id).is_none_or(|p| p.stranger);
             let msg = if secret_for_member(lobby, m.id, stranger, secret) != [0; 32] {
