@@ -2083,7 +2083,13 @@ mod tests {
     #[test]
     fn store_entries_skips_nested_children_of_matched_dir() {
         let b = base("store-dedup");
-        let g = game(&b);
+        let mut g = game(&b);
+        g.exe = Some(
+            b.join("real")
+                .join("Games")
+                .join("Test Game")
+                .join("testgame.exe"),
+        );
         let p2 = peerparty_core::Identity::ensure_slot(&g.identity, 1).unwrap();
         let tok = layout::lan_steam_id(&p2.0).to_string();
         let store = g.data.join("eos-storage").join("testgame");
