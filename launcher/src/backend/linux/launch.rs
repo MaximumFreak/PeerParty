@@ -147,6 +147,108 @@ fn recommended_worker_cores(total_logical: u32, instances: u32) -> Option<u32> {
     (per < total_logical).then_some(per)
 }
 
+/// Whether to set `WINE_DISABLE_FULLSCREEN_HACK=1` for a Linux/Wine split-screen slot:
+/// Proton's fullscreen hack rescales and centers windows against the native monitor
+/// resolution, which fights PeerParty's compositor capture whenever the pane's virtual
+/// size differs from the native monitor size.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn should_disable_wine_fullscreen_hack(
+    compositor_capture: bool,
+    virtual_size: Option<(u32, u32)>,
+    monitor_size: Option<(u32, u32)>,
+) -> bool {
+    compositor_capture
+        && matches!(
+            (virtual_size, monitor_size),
+            (Some((vw, vh)), Some((mw, mh))) if vw > 0 && vh > 0 && (vw != mw || vh != mh)
+        )
+}
+
+/// Ensures `HKCU\Software\Wine\X11 Driver` in a Wine `user.reg` file sets
+/// `"GrabFullscreen"="N"` and `"GrabPointer"="N"` so Wine's `clip_fullscreen_window()`
+/// inside `set_active_window` cannot bypass `user32!ClipCursor` and grab the host
+/// X11/Wayland pointer across split-screen panes.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
+    const SECTION: &str = r"Software\\Wine\\X11 Driver";
+    const GRAB_FS: &str = r#""GrabFullscreen"="N""#;
+    const GRAB_PTR: &str = r#""GrabPointer"="N""#;
+
+    let mut out: Vec<String> = Vec::new();
+    let mut in_section = false;
+    let mut found_section = false;
+    let mut saw_grab_fs = false;
+    let mut saw_grab_ptr = false;
+
+    let flush_missing = |out: &mut Vec<String>, saw_fs: bool, saw_ptr: bool| {
+        if saw_fs && saw_ptr {
+            return;
+        }
+        let mut trailing_blanks = 0usize;
+        while trailing_blanks < out.len() && out[out.len() - 1 - trailing_blanks].trim().is_empty()
+        {
+            trailing_blanks += 1;
+        }
+        let insert_at = out.len() - trailing_blanks;
+        let mut extra = Vec::new();
+        if !saw_fs {
+            extra.push(GRAB_FS.to_string());
+        }
+        if !saw_ptr {
+            extra.push(GRAB_PTR.to_string());
+        }
+        out.splice(insert_at..insert_at, extra);
+    };
+
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some((sec, _)) = rest.split_once(']')
+        {
+            if in_section {
+                flush_missing(&mut out, saw_grab_fs, saw_grab_ptr);
+            }
+            in_section = sec.eq_ignore_ascii_case(SECTION);
+            if in_section {
+                found_section = true;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        if in_section && let Some((k, _)) = trimmed.split_once('=') {
+            let k_trim = k.trim();
+            if k_trim.eq_ignore_ascii_case(r#""GrabFullscreen""#) {
+                saw_grab_fs = true;
+                out.push(GRAB_FS.to_string());
+                continue;
+            }
+            if k_trim.eq_ignore_ascii_case(r#""GrabPointer""#) {
+                saw_grab_ptr = true;
+                out.push(GRAB_PTR.to_string());
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+
+    if in_section {
+        flush_missing(&mut out, saw_grab_fs, saw_grab_ptr);
+    } else if !found_section {
+        if !out.is_empty() && !out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.push(String::new());
+        }
+        out.push(format!("[{SECTION}]"));
+        out.push(GRAB_FS.to_string());
+        out.push(GRAB_PTR.to_string());
+    }
+
+    let mut result = out.join("\n");
+    if !result.is_empty() {
+        result.push('\n');
+    }
+    result
+}
+
 #[cfg(unix)]
 pub use run::{attach, resolve, start, start_session};
 
@@ -417,6 +519,31 @@ mod run {
         }
     }
 
+    /// Updates `HKCU\Software\Wine\X11 Driver` in an existing Wine prefix's `user.reg`
+    /// to disable fullscreen/pointer grabs atomically. Skips missing `user.reg` files so
+    /// Proton's initial `default_pfx` seeding is never preempted by a stub registry file.
+    fn disable_wine_x11_pointer_grab(prefix: &Path) {
+        let user_reg = prefix.join("user.reg");
+        if !user_reg.is_file() {
+            return;
+        }
+        let Ok(orig) = std::fs::read_to_string(&user_reg) else {
+            return;
+        };
+        let patched = super::patch_wine_user_reg_x11_grab(&orig);
+        if patched == orig {
+            return;
+        }
+        let tmp = prefix.join(format!("user.reg.peerparty.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, patched).is_ok() {
+            if std::fs::rename(&tmp, &user_reg).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
     /// Runs `split.instances` copies in one `SessionHost` (`run_session`), with prewarmed
     /// controller seating, smart ready-gate launch staggering, multi-monitor pane sizing,
     /// and fair-share CPU affinity matching the Windows launcher.
@@ -527,6 +654,14 @@ mod run {
                 spec.virtual_width = Some(vw);
                 spec.virtual_height = Some(vh);
                 spec.dpi = Some(dpi);
+                let mon_size = self.monitors.get(mon).map(|b| (b.width, b.height));
+                if super::should_disable_wine_fullscreen_hack(
+                    spec.compositor_capture,
+                    Some((vw, vh)),
+                    mon_size,
+                ) {
+                    env.set_default("WINE_DISABLE_FULLSCREEN_HACK", "1");
+                }
             }
             env.set(penv::INSTANCE, spec.to_json().to_string());
             spec
@@ -610,6 +745,23 @@ mod run {
                 env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
             }
             if self.count >= 2 {
+                // Keep Wine's `clip_fullscreen_window()` from grabbing the host X11/Wayland
+                // pointer when a split-screen pane activates. Only patch an existing `user.reg`
+                // so a fresh Proton prefix still copies its full `default_pfx/user.reg`.
+                let pfx = env
+                    .get("WINEPREFIX")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        env.get("STEAM_COMPAT_DATA_PATH")
+                            .filter(|v| !v.is_empty())
+                            .map(|v| PathBuf::from(v).join("pfx"))
+                    })
+                    .or_else(|| home.as_ref().map(|h| h.join(".wine")));
+                if let Some(pfx) = pfx {
+                    disable_wine_x11_pointer_grab(&pfx);
+                }
+
                 // Keep Steam's Vulkan overlay layer and host steamclient overlay callbacks
                 // from freezing Wine input across split-screen slots, and disable Proton's
                 // Xalia gamepad-to-UI shim so launchers don't react across slots.
@@ -1343,5 +1495,89 @@ mod tests {
         assert_eq!(recommended_worker_cores(16, 1), None);
         assert_eq!(recommended_worker_cores(0, 2), None);
         assert_eq!(recommended_worker_cores(16, 8), Some(2));
+    }
+
+    #[test]
+    fn wine_fullscreen_hack_disabled_only_when_compositor_capture_resizes_pane() {
+        assert!(should_disable_wine_fullscreen_hack(
+            true,
+            Some((960, 1080)),
+            Some((1920, 1080))
+        ));
+        assert!(should_disable_wine_fullscreen_hack(
+            true,
+            Some((1280, 720)),
+            Some((1920, 1080))
+        ));
+        // Native monitor size matches virtual size: no resize conflict.
+        assert!(!should_disable_wine_fullscreen_hack(
+            true,
+            Some((1920, 1080)),
+            Some((1920, 1080))
+        ));
+        // Compositor capture disabled: leave Proton fullscreen hack untouched.
+        assert!(!should_disable_wine_fullscreen_hack(
+            false,
+            Some((960, 1080)),
+            Some((1920, 1080))
+        ));
+        assert!(!should_disable_wine_fullscreen_hack(
+            true,
+            None,
+            Some((1920, 1080))
+        ));
+        assert!(!should_disable_wine_fullscreen_hack(
+            true,
+            Some((0, 1080)),
+            Some((1920, 1080))
+        ));
+    }
+
+    #[test]
+    fn patch_wine_user_reg_x11_grab_updates_appends_and_is_idempotent() {
+        // Missing section: appends cleanly with both keys.
+        let base = concat!(
+            "WINE REGISTRY Version 2\n\n",
+            "[Software\\\\Wine\\\\Direct3D] 1700000000\n",
+            "\"csmt\"=dword:00000001\n",
+        );
+        let added = patch_wine_user_reg_x11_grab(base);
+        assert!(added.contains(
+            "[Software\\\\Wine\\\\X11 Driver]\n\"GrabFullscreen\"=\"N\"\n\"GrabPointer\"=\"N\"\n"
+        ));
+        assert_eq!(patch_wine_user_reg_x11_grab(&added), added);
+
+        // Existing section with Y values + other keys + timestamp: updates in place and preserves rest.
+        let existing = concat!(
+            "WINE REGISTRY Version 2\n\n",
+            "[Software\\\\Wine\\\\X11 Driver] 1700000000\n",
+            "\"Managed\"=\"Y\"\n",
+            "\"GrabPointer\"=\"Y\"\n",
+            "\"GrabFullscreen\"=\"Y\"\n\n",
+            "[Software\\\\Wine\\\\DirectSound] 1700000000\n",
+            "\"MaxShadowSize\"=\"2\"\n",
+        );
+        let updated = patch_wine_user_reg_x11_grab(existing);
+        assert!(updated.contains("[Software\\\\Wine\\\\X11 Driver] 1700000000\n"));
+        assert!(updated.contains("\"Managed\"=\"Y\"\n"));
+        assert!(updated.contains("\"GrabPointer\"=\"N\"\n"));
+        assert!(updated.contains("\"GrabFullscreen\"=\"N\"\n"));
+        assert!(!updated.contains("\"GrabPointer\"=\"Y\""));
+        assert!(!updated.contains("\"GrabFullscreen\"=\"Y\""));
+        assert!(updated.contains("[Software\\\\Wine\\\\DirectSound] 1700000000\n"));
+        assert_eq!(patch_wine_user_reg_x11_grab(&updated), updated);
+
+        // Existing section with only one key: inserts the missing key before the next section.
+        let partial = concat!(
+            "WINE REGISTRY Version 2\n\n",
+            "[Software\\\\Wine\\\\X11 Driver] 1700000000\n",
+            "\"GrabPointer\"=\"Y\"\n\n",
+            "[Software\\\\Wine\\\\Other]\n",
+        );
+        let completed = patch_wine_user_reg_x11_grab(partial);
+        assert!(completed.contains(
+            "\"GrabPointer\"=\"N\"\n\"GrabFullscreen\"=\"N\"\n\n[Software\\\\Wine\\\\Other]\n"
+        ));
+        assert_eq!(patch_wine_user_reg_x11_grab(&completed), completed);
     }
 }

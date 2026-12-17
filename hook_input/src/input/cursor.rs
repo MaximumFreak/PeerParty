@@ -877,6 +877,25 @@ fn fit_clip_to_window(c: RECT) -> RECT {
     }
 }
 
+/// Pure helper: whether a one-shot `SetCursorPos` warp should update `FastMouseBlock`
+/// directly. Enabled in virtual-cursor mode and under Wine/Linux, where calling Wine's
+/// real `SetCursorPos` causes X11 `XFixesHideCursor`/`ShowCursor` flicker and fails
+/// silently under `winewayland.drv` when the Wine surface lacks pointer focus.
+pub(super) fn should_update_fast_mouse_on_warp(virtual_cursor: bool, is_wine: bool) -> bool {
+    virtual_cursor || is_wine
+}
+
+/// Pure helper: whether a one-shot `SetCursorPos` warp should inversely project to the
+/// compositor's pane and call the real OS `SetCursorPos`. Disabled under Wine/Linux.
+pub(super) fn should_call_real_set_cursor_pos(
+    virtual_cursor: bool,
+    live_os: bool,
+    compositor_front: bool,
+    is_wine: bool,
+) -> bool {
+    !virtual_cursor && !is_wine && live_os && compositor_front
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> i32 {
         if !ours() {
@@ -914,21 +933,28 @@ crate::sys::ffi::ffi_fn! {
         if first_recenter {
             log!("input: the game recenters its cursor (SetCursorPos to ({x}, {y})): reading raw mouse deltas from there while it keeps recentering");
         }
-        // One-shot warp (menu / UI): update `FastMouseBlock` in virtual-cursor mode, or
-        // inversely map to the compositor's pane and move the real OS cursor.
+        // One-shot warp (menu / UI): update `FastMouseBlock` in virtual-cursor mode (and
+        // under Wine/Linux to avoid X11 hide/show flicker and Wayland focus-less no-ops),
+        // or inversely map to the compositor's pane and move the real OS cursor on Windows.
         if !recenter
             && let Some(s) = snap
         {
             let hwnd = crate::window::game_window() as HWND;
             if !hwnd.is_null() {
-                if s.mouse.virtual_cursor {
+                let is_wine = crate::sys::wine::is_wine();
+                if should_update_fast_mouse_on_warp(s.mouse.virtual_cursor, is_wine) {
                     let mut pt = POINT { x, y };
                     if unsafe { ScreenToClient(hwnd, &mut pt) != 0 }
                         && let Some(fm) = shm::fast_mouse()
                     {
                         fm.set_cursor(pt.x, pt.y);
                     }
-                } else if s.pane.live_os() && s.pane.compositor_front() {
+                } else if should_call_real_set_cursor_pos(
+                    s.mouse.virtual_cursor,
+                    s.pane.live_os(),
+                    s.pane.compositor_front(),
+                    is_wine,
+                ) {
                     let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                     let mut pt = POINT { x, y };
                     if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
@@ -1376,6 +1402,23 @@ mod tests {
             shifted_clip(r(1720, 0, 3440, 1440), client).is_none(),
             "already the window"
         );
+    }
+
+    #[test]
+    fn wine_one_shot_warp_updates_fast_mouse_without_calling_real_set_cursor_pos() {
+        // Windows: virtual cursor updates FastMouseBlock; live OS front compositor calls real SetCursorPos.
+        assert!(should_update_fast_mouse_on_warp(true, false));
+        assert!(!should_update_fast_mouse_on_warp(false, false));
+        assert!(should_call_real_set_cursor_pos(false, true, true, false));
+        assert!(!should_call_real_set_cursor_pos(true, true, true, false));
+        assert!(!should_call_real_set_cursor_pos(false, false, true, false));
+        assert!(!should_call_real_set_cursor_pos(false, true, false, false));
+
+        // Wine: always updates FastMouseBlock and never calls Wine's flickering SetCursorPos.
+        assert!(should_update_fast_mouse_on_warp(false, true));
+        assert!(should_update_fast_mouse_on_warp(true, true));
+        assert!(!should_call_real_set_cursor_pos(false, true, true, true));
+        assert!(!should_call_real_set_cursor_pos(true, true, true, true));
     }
 
     #[test]
