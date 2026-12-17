@@ -428,9 +428,15 @@ pub(crate) fn mk_wparam(buttons: u32) -> usize {
     mk
 }
 
+/// Clamps an `i32` value to `i16` range so large coordinates or wheel deltas saturate
+/// instead of wrapping and flipping sign when packed into Win32 `WPARAM`/`LPARAM`.
+pub(crate) fn clamp_i16(v: i32) -> i16 {
+    v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
 /// Packs signed `(x, y)` coordinates into a Win32 mouse message `LPARAM`.
 pub(crate) fn point_lparam(x: i32, y: i32) -> isize {
-    ((x as i16 as u16 as u32) | ((y as i16 as u16 as u32) << 16)) as isize
+    ((clamp_i16(x) as u16 as u32) | ((clamp_i16(y) as u16 as u32) << 16)) as isize
 }
 
 /// Maps a PeerParty `MOUSE_*` button bit + press/release state to `(WM_*BUTTON*, extra_wparam)`.
@@ -547,7 +553,7 @@ pub fn post_forwarded_input(ev: peerparty_protocol::ipc::WinInput) {
         } => {
             let mut pt = POINT { x, y };
             unsafe { ClientToScreen(h, &mut pt) };
-            let wp = (((delta as i16 as u16) as usize) << 16) | mk_wparam(buttons);
+            let wp = (((clamp_i16(delta) as u16) as usize) << 16) | mk_wparam(buttons);
             unsafe { PostMessageW(h, WM_MOUSEWHEEL_ID, wp, point_lparam(pt.x, pt.y)) };
         }
         WinInput::Key { vk, down } => {

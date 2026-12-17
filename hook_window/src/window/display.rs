@@ -81,6 +81,7 @@ static DISPLAY: DisplayState = DisplayState::new();
 /// opengl32.dll), past PeerParty's and Windows' own modules on the stack.
 #[inline(never)]
 pub(super) fn from_graphics_driver() -> bool {
+    let _err = LastErrorGuard::new();
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleHandleExW,
@@ -140,7 +141,10 @@ pub(super) fn caller_kind(m: usize) -> Caller {
             buf.len() as u32,
         )
     } as usize;
-    let path = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
+    if len == 0 {
+        return Caller::Other;
+    }
+    let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]).to_ascii_lowercase();
     let system = std::env::var("SystemRoot")
         .unwrap_or_else(|_| r"C:\Windows".into())
         .to_ascii_lowercase();

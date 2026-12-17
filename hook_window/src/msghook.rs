@@ -283,7 +283,11 @@ fn note(hook: isize, kind: i32, proc_: usize, thread: u32, synthetic: bool) {
     let mut v = lock_ordered(&STATE.noted, LockLevel::Input, "msghook.noted");
     v.retain(|x| x.hook != hook);
     if v.len() >= MAX_NOTED {
-        v.remove(0);
+        if let Some(pos) = v.iter().position(|x| !x.synthetic) {
+            v.remove(pos);
+        } else {
+            v.remove(0);
+        }
     }
     v.push(Noted {
         hook,
@@ -712,5 +716,27 @@ mod tests {
         std::mem::forget(guard);
         assert!(remove_noted(h));
         assert!(!any_ll());
+    }
+
+    #[test]
+    fn thread_hook_churn_does_not_evict_synthetic_ll_hooks() {
+        let _lock = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let synth = set_hook(None, WH_KEYBOARD_LL, 0x1000, 0, 0);
+        let synth_guard = NotedGuard(synth);
+        let mut guards = Vec::with_capacity(MAX_NOTED + 4);
+        for i in 1..=(MAX_NOTED + 4) {
+            let h = 1000 + i as isize;
+            note(h, WH_KEYBOARD, 0x2000 + i, 42, false);
+            guards.push(NotedGuard(h));
+        }
+        assert!(any_ll());
+        std::mem::forget(synth_guard);
+        assert!(
+            remove_noted(synth),
+            "synthetic LL hook must survive thread-level hook eviction"
+        );
+        drop(guards);
     }
 }

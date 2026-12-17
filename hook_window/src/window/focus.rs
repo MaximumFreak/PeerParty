@@ -589,10 +589,20 @@ pub(super) fn sinks_skipped() -> bool {
     skipped
 }
 
+/// Pure helper: whether the `NULL`-buffer size query to `GetRegisteredRawInputDevices`
+/// succeeded with a non-zero device count. On Windows, passing `NULL` when 1+ devices are
+/// registered returns `u32::MAX` (`(UINT)-1`) with `ERROR_INSUFFICIENT_BUFFER` (122) and
+/// writes the required count into `*puiNumDevices`.
+pub(super) fn raw_input_count_ok(rc: u32, count: u32, last_error: u32) -> bool {
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    count > 0 && (rc != u32::MAX || last_error == ERROR_INSUFFICIENT_BUFFER)
+}
+
 pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
     if sinks_skipped() {
         return;
     }
+    let _err = LastErrorGuard::new();
     let Some(u32_mod) = module("user32.dll") else {
         return;
     };
@@ -604,7 +614,12 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
     let cb = std::mem::size_of::<RawInputDevice>() as u32;
     let mut count = 0u32;
     let rc = unsafe { get_registered(std::ptr::null_mut(), &mut count, cb) };
-    if rc == u32::MAX || count == 0 {
+    let last_err = if rc == u32::MAX {
+        unsafe { windows_sys::Win32::Foundation::GetLastError() }
+    } else {
+        0
+    };
+    if !raw_input_count_ok(rc, count, last_err) {
         return;
     }
     let mut devs = vec![
@@ -621,6 +636,7 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
         return;
     }
     devs.truncate(got as usize);
+    record_raw_devnotify(&devs, fallback_hwnd);
     let mut changed = Vec::new();
     for mut d in devs {
         if upgrade_raw_input_device(&mut d, fallback_hwnd) {

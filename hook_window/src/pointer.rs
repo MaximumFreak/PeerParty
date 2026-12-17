@@ -357,6 +357,7 @@ crate::sys::ffi::ffi_fn! {
             if on != 0 && !was {
                 log!("window: the game takes the mouse as pointer messages: the session's forwarded mouse reaches it as those");
             } else if on == 0 && was {
+                *lock_ordered(&STATE.pointer, LockLevel::Input, "pointer.pointer") = NO_POINTER;
                 log!("window: the game turned pointer messages off: the forwarded mouse reaches it as mouse messages again");
             }
             return 1;
