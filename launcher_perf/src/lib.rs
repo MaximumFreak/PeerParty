@@ -1022,6 +1022,18 @@ pub fn disable_background_throttling(handle: windows_sys::Win32::Foundation::HAN
     win::disable_background_throttling(handle)
 }
 
+/// Computes the topology-aware physical-core CPU partition for copy `slot` of `count` on Unix.
+#[cfg(unix)]
+pub fn slot_cpu_partition(slot: usize, count: usize) -> Option<(Vec<usize>, usize)> {
+    linux::slot_cpu_partition(slot, count)
+}
+
+/// Formats a logical CPU list as Proton's `PROTON_CPU_TOPOLOGY` value (`"<count>:<c0>,<c1>,..."`).
+#[cfg(unix)]
+pub fn format_proton_cpu_topology(cpus: &[usize]) -> Option<String> {
+    linux::format_proton_cpu_topology(cpus)
+}
+
 /// Applies topology-aware physical-core CPU affinity to a newly spawned copy on Unix.
 #[cfg(unix)]
 pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Vec<usize>, usize)> {

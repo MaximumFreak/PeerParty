@@ -194,6 +194,16 @@ impl ChildEnv {
         }
     }
 
+    /// Removes `k` unless it was explicitly set or removed on this `ChildEnv`, preventing
+    /// ambient values inherited from PeerParty's own process environment from leaking into
+    /// child processes.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn remove_if_not_explicit(&mut self, k: &str) {
+        if !self.changes.contains_key(&Self::fold(k)) {
+            self.remove(k);
+        }
+    }
+
     pub fn remove(&mut self, k: &str) {
         self.changes.insert(Self::fold(k), (k.to_string(), None));
     }

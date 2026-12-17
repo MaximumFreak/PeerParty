@@ -22,6 +22,10 @@ pub struct ResolvedRunner {
     /// Environment variables required by Proton / Wine (e.g. `STEAM_COMPAT_DATA_PATH`,
     /// `STEAM_COMPAT_CLIENT_INSTALL_PATH`, `STEAM_COMPAT_APP_ID`, `WINEPREFIX`).
     pub env: Vec<(String, String)>,
+    /// Environment variables to unset in the child process unless explicitly overridden
+    /// (e.g. `SteamGameId` for non-Steam Proton launches so Proton's `steam_helper` does
+    /// not initialize `lsteamclient` against the host Steam client).
+    pub env_remove: Vec<String>,
     /// Resolved compatdata / Wine prefix root (for save-path discovery as well).
     pub compat_data: Option<PathBuf>,
     /// Human-readable description for logs (e.g. `"Proton - Experimental (app 12345)"`).
@@ -65,6 +69,13 @@ pub fn steam_libraries(steam_root: &Path) -> Vec<PathBuf> {
 /// returning `(appid, library_root)` when the executable lives inside a Steam app's
 /// `steamapps/common/<installdir>` folder.
 pub fn match_steam_app(exe: &Path, libraries: &[PathBuf]) -> Option<(String, PathBuf)> {
+    match_steam_app_with_root(exe, libraries).map(|(id, lib, _)| (id, lib))
+}
+
+fn match_steam_app_with_root(
+    exe: &Path,
+    libraries: &[PathBuf],
+) -> Option<(String, PathBuf, PathBuf)> {
     let exe_canon = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     for lib in libraries {
         let steamapps = lib.join("steamapps");
@@ -93,9 +104,9 @@ pub fn match_steam_app(exe: &Path, libraries: &[PathBuf]) -> Option<(String, Pat
             }
             if let (Some(id), Some(dir)) = (appid, installdir) {
                 let app_root = steamapps.join("common").join(dir);
-                let app_canon = fs::canonicalize(&app_root).unwrap_or(app_root);
+                let app_canon = fs::canonicalize(&app_root).unwrap_or_else(|_| app_root.clone());
                 if exe_canon.starts_with(&app_canon) {
-                    return Some((id, lib.clone()));
+                    return Some((id, lib.clone(), app_root));
                 }
             }
         }
@@ -221,6 +232,38 @@ pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// Joins unique, non-empty paths outside `home` with `:` for `STEAM_COMPAT_MOUNTS` so
+/// Steam Linux Runtime's `pressure-vessel` bind-mounts external libraries (e.g. SD cards).
+fn compat_mounts_for_paths(home: &Path, paths: &[&Path]) -> Option<String> {
+    let mut mounts: Vec<String> = Vec::new();
+    for p in paths {
+        if p.as_os_str().is_empty() {
+            continue;
+        }
+        if !home.as_os_str().is_empty() && p.starts_with(home) {
+            continue;
+        }
+        let s = p.to_string_lossy().into_owned();
+        if !mounts.contains(&s) {
+            mounts.push(s);
+        }
+    }
+    (!mounts.is_empty()).then(|| mounts.join(":"))
+}
+
+fn join_library_paths(libraries: &[PathBuf]) -> Option<String> {
+    if libraries.is_empty() {
+        return None;
+    }
+    Some(
+        libraries
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
 /// Resolves the best Proton / Steam Linux Runtime / Heroic / Lutris runner for `exe`.
 /// Returns `None` only when no Steam Proton, Heroic, or Lutris runner is installed.
 pub fn resolve_for_exe(
@@ -229,37 +272,40 @@ pub fn resolve_for_exe(
     data_dir: &Path,
     steam_roots: &[PathBuf],
 ) -> Option<ResolvedRunner> {
-    // 1. Steam / Proton across all discovered Steam roots & libraries.
-    if let Some(steam_root) = steam_roots.first() {
-        let mut libraries = Vec::new();
-        for root in steam_roots {
-            for lib in steam_libraries(root) {
-                if !libraries.contains(&lib) {
-                    libraries.push(lib);
-                }
+    let mut libraries = Vec::new();
+    for root in steam_roots {
+        for lib in steam_libraries(root) {
+            if !libraries.contains(&lib) {
+                libraries.push(lib);
             }
         }
+    }
+
+    // 1. Steam / Proton across all discovered Steam roots & libraries.
+    if let Some(steam_root) = steam_roots.first() {
         let mapping = fs::read_to_string(steam_root.join("config").join("config.vdf"))
             .map(|t| parse_compat_tool_mapping(&t))
             .unwrap_or_default();
-        let matched = match_steam_app(exe, &libraries);
+        let matched = match_steam_app_with_root(exe, &libraries);
         let preferred = matched
             .as_ref()
-            .and_then(|(id, _)| mapping.get(id))
+            .and_then(|(id, _, _)| mapping.get(id))
             .or_else(|| mapping.get("0"))
             .map(String::as_str);
 
         if let Some((proton, proton_name)) = find_proton(steam_root, &libraries, preferred) {
-            let (compat_data, app_id_str, label) = if let Some((appid, lib)) = matched {
-                let cd = lib.join("steamapps").join("compatdata").join(&appid);
-                let lbl = format!("{proton_name} (Steam app {appid})");
-                (cd, appid, lbl)
-            } else {
-                let slug = prefix_slug(exe);
-                let cd = data_dir.join("prefixes").join(slug);
-                let lbl = format!("{proton_name} (PeerParty prefix)");
-                (cd, "0".to_string(), lbl)
-            };
+            let (compat_data, app_id_str, install_path, label) =
+                if let Some((appid, lib, app_root)) = matched {
+                    let cd = lib.join("steamapps").join("compatdata").join(&appid);
+                    let lbl = format!("{proton_name} (Steam app {appid})");
+                    (cd, appid, app_root, lbl)
+                } else {
+                    let slug = prefix_slug(exe);
+                    let cd = data_dir.join("prefixes").join(slug);
+                    let install = exe.parent().unwrap_or(exe).to_path_buf();
+                    let lbl = format!("{proton_name} (PeerParty prefix)");
+                    (cd, "0".to_string(), install, lbl)
+                };
             let _ = fs::create_dir_all(&compat_data);
             let mut prefix_args: Vec<OsString> = Vec::new();
             if let Some(slr) = find_steam_linux_runtime(&libraries) {
@@ -281,18 +327,29 @@ pub fn resolve_for_exe(
                 ),
                 ("STEAM_COMPAT_APP_ID".into(), app_id_str.clone()),
                 (
+                    "STEAM_COMPAT_INSTALL_PATH".into(),
+                    install_path.to_string_lossy().into_owned(),
+                ),
+                (
                     "WINEPREFIX".into(),
                     compat_data.join("pfx").to_string_lossy().into_owned(),
                 ),
             ];
+            if let Some(lib_paths) = join_library_paths(&libraries) {
+                env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
+            }
+            if let Some(mounts) = compat_mounts_for_paths(home, &[&install_path, &compat_data]) {
+                env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
+            }
+            let mut env_remove = Vec::new();
             if app_id_str != "0" {
                 env.push(("SteamAppId".into(), app_id_str.clone()));
                 env.push(("SteamGameId".into(), app_id_str));
             } else {
-                // Prevent PeerParty's own Non-Steam shortcut SteamAppId/SteamGameId from
-                // leaking from Steam Gaming Mode into child Proton games.
+                // Zero SteamAppId and unset SteamGameId so PeerParty's own Gaming Mode
+                // shortcut ID never leaks and Proton's steam_helper skips host Steam IPC.
                 env.push(("SteamAppId".into(), "0".into()));
-                env.push(("SteamGameId".into(), "0".into()));
+                env_remove.push("SteamGameId".into());
             }
             // Clear SteamOverlayGameId so Gaming Mode's shortcut ID never leaks and
             // hook::ipc::foreign_overlays() does not mistake PeerParty's direct Proton
@@ -301,6 +358,7 @@ pub fn resolve_for_exe(
             return Some(ResolvedRunner {
                 prefix_args,
                 env,
+                env_remove,
                 compat_data: Some(compat_data),
                 label,
             });
@@ -308,7 +366,7 @@ pub fn resolve_for_exe(
     }
 
     // 2. Heroic GamesConfig JSON fallback (matches `winePrefix` + `wineVersion.bin`).
-    if let Some(r) = resolve_heroic(exe, home) {
+    if let Some(r) = resolve_heroic(exe, home, steam_roots, &libraries) {
         return Some(r);
     }
 
@@ -452,6 +510,23 @@ pub fn shared_shader_cache_dir(exe: &Path, data_dir: &Path) -> PathBuf {
     data_dir.join("shader-cache").join(prefix_slug(exe))
 }
 
+/// Returns the per-slot `PROTON_LOG_DIR` subdirectory so `PROTON_LOG=1` writes
+/// `steam-$SteamGameId.log` to distinct folders per split-screen player instead of
+/// unlinking earlier slots' logs on startup.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn proton_log_dir_for_slot(
+    base_dir: Option<&Path>,
+    home: Option<&Path>,
+    data_dir: &Path,
+    slot: u32,
+) -> PathBuf {
+    let base = base_dir
+        .or(home)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| data_dir.join("logs"));
+    base.join(format!("peerparty-p{}", slot + 1))
+}
+
 /// Environment variable names and per-backend cache directories under the shared
 /// split-screen shader cache root for `exe`.
 ///
@@ -465,7 +540,7 @@ pub fn shared_shader_cache_env(
     exe: &Path,
     data_dir: &Path,
     slot: u32,
-) -> [(&'static str, PathBuf); 4] {
+) -> [(&'static str, PathBuf); 3] {
     let root = shared_shader_cache_dir(exe, data_dir);
     let dxvk = root.join("dxvk");
     let vkd3d = if slot == 0 {
@@ -474,7 +549,6 @@ pub fn shared_shader_cache_env(
         root.join(format!("vkd3d-slot-{slot}"))
     };
     [
-        ("DXVK_SHADER_CACHE_PATH", dxvk.clone()),
         ("DXVK_STATE_CACHE_PATH", dxvk),
         ("VKD3D_SHADER_CACHE_PATH", vkd3d),
         ("MESA_SHADER_CACHE_DIR", root.join("mesa")),
@@ -528,7 +602,12 @@ pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
     }
 }
 
-fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
+fn resolve_heroic(
+    exe: &Path,
+    home: &Path,
+    steam_roots: &[PathBuf],
+    libraries: &[PathBuf],
+) -> Option<ResolvedRunner> {
     let exe_str = exe.to_string_lossy();
     for base in [
         home.join(".config/heroic/GamesConfig"),
@@ -566,13 +645,40 @@ fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
                 let Some(bin) = bin.filter(|b| b.is_file()) else {
                     continue;
                 };
-                let mut prefix_args = vec![bin.into_os_string()];
-                if kind.eq_ignore_ascii_case("proton") {
+                let is_proton = kind.eq_ignore_ascii_case("proton");
+                let mut prefix_args: Vec<OsString> = Vec::new();
+                if is_proton && let Some(slr) = find_steam_linux_runtime(libraries) {
+                    prefix_args.push(slr.into_os_string());
+                    prefix_args.push("--verb=waitforexitandrun".into());
+                    prefix_args.push("--".into());
+                }
+                prefix_args.push(bin.into_os_string());
+                if is_proton {
                     prefix_args.push("waitforexitandrun".into());
                 }
                 let mut env = Vec::new();
-                if let Some(p) = &prefix {
-                    if kind.eq_ignore_ascii_case("proton") {
+                let mut env_remove = Vec::new();
+                if is_proton {
+                    let client_install = steam_roots
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| home.join(".local/share/Steam"));
+                    let install_path = exe.parent().unwrap_or(exe);
+                    env.push((
+                        "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
+                        client_install.to_string_lossy().into_owned(),
+                    ));
+                    env.push(("STEAM_COMPAT_APP_ID".into(), "0".into()));
+                    env.push((
+                        "STEAM_COMPAT_INSTALL_PATH".into(),
+                        install_path.to_string_lossy().into_owned(),
+                    ));
+                    if let Some(lib_paths) = join_library_paths(libraries) {
+                        env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
+                    }
+                    let mut mount_paths: Vec<&Path> = vec![install_path];
+                    if let Some(p) = &prefix {
+                        mount_paths.push(p.as_path());
                         env.push((
                             "STEAM_COMPAT_DATA_PATH".into(),
                             p.to_string_lossy().into_owned(),
@@ -581,13 +687,20 @@ fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
                             "WINEPREFIX".into(),
                             p.join("pfx").to_string_lossy().into_owned(),
                         ));
-                    } else {
-                        env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
                     }
+                    if let Some(mounts) = compat_mounts_for_paths(home, &mount_paths) {
+                        env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
+                    }
+                    env.push(("SteamAppId".into(), "0".into()));
+                    env_remove.push("SteamGameId".into());
+                    env.push(("SteamOverlayGameId".into(), String::new()));
+                } else if let Some(p) = &prefix {
+                    env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
                 }
                 return Some(ResolvedRunner {
                     prefix_args,
                     env,
+                    env_remove,
                     compat_data: prefix,
                     label: format!("Heroic ({kind})"),
                 });
@@ -638,6 +751,7 @@ fn resolve_lutris(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
             return Some(ResolvedRunner {
                 prefix_args: vec![bin.into_os_string()],
                 env,
+                env_remove: Vec::new(),
                 compat_data: prefix,
                 label: "Lutris Wine".into(),
             });
@@ -819,6 +933,19 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "STEAM_COMPAT_APP_ID" && v == "48000")
         );
+        assert!(resolved.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_INSTALL_PATH"
+                && Path::new(v)
+                    == extra_lib
+                        .join("steamapps")
+                        .join("common")
+                        .join("SampleCoop")
+        }));
+        assert!(resolved.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_LIBRARY_PATHS"
+                && v.contains(&steam.to_string_lossy().into_owned())
+                && v.contains(&extra_lib.to_string_lossy().into_owned())
+        }));
         assert!(
             resolved
                 .env
@@ -826,9 +953,9 @@ mod tests {
                 .any(|(k, v)| k == "SteamOverlayGameId" && v.is_empty())
         );
 
-        // Non-Steam Windows .exe falls back to global default Proton - Experimental + PeerParty prefix
-        // and explicitly zeroes SteamAppId/SteamGameId and clears SteamOverlayGameId so Gaming Mode
-        // shortcut IDs never leak.
+        // Non-Steam Windows .exe falls back to global default Proton - Experimental + PeerParty prefix,
+        // zeroes SteamAppId, unsets SteamGameId (so Proton's steam_helper skips host Steam IPC),
+        // clears SteamOverlayGameId, and sets STEAM_COMPAT_INSTALL_PATH.
         let non_steam = root.join("OtherGames").join("Indie").join("Indie.exe");
         mkfile(&non_steam, "MZ");
         let resolved2 = resolve_for_exe(&non_steam, &root, &data_dir, std::slice::from_ref(&steam))
@@ -847,12 +974,11 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "SteamAppId" && v == "0")
         );
-        assert!(
-            resolved2
-                .env
-                .iter()
-                .any(|(k, v)| k == "SteamGameId" && v == "0")
-        );
+        assert!(!resolved2.env.iter().any(|(k, _)| k == "SteamGameId"));
+        assert!(resolved2.env_remove.iter().any(|k| k == "SteamGameId"));
+        assert!(resolved2.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_INSTALL_PATH" && Path::new(v) == non_steam.parent().unwrap()
+        }));
         assert!(
             resolved2
                 .env
@@ -860,7 +986,104 @@ mod tests {
                 .any(|(k, v)| k == "SteamOverlayGameId" && v.is_empty())
         );
 
+        // External library path outside `home` populates STEAM_COMPAT_MOUNTS for pressure-vessel.
+        let fake_home = root.join("home_dir");
+        let resolved_ext = resolve_for_exe(
+            &game_exe,
+            &fake_home,
+            &data_dir,
+            std::slice::from_ref(&steam),
+        )
+        .expect("external resolved");
+        assert!(resolved_ext.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_MOUNTS"
+                && v.contains(
+                    &extra_lib
+                        .join("steamapps")
+                        .join("common")
+                        .join("SampleCoop")
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+        }));
+
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_heroic_proton_sets_client_install_path_and_unsets_steam_game_id() {
+        let root = std::env::temp_dir().join(format!(
+            "peerparty-heroic-proton-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let data_dir = root.join("data");
+        let proton_bin = root.join("GE-Proton").join("proton");
+        let game_exe = root.join("ExternalGames").join("Coop").join("Coop.exe");
+        let prefix = home
+            .join("Games")
+            .join("Heroic")
+            .join("Prefixes")
+            .join("Coop");
+        mkfile(&proton_bin, "#!/bin/sh\n");
+        mkfile(&game_exe, "MZ");
+        mkfile(
+            &home
+                .join(".config/heroic/GamesConfig")
+                .join("coop-app.json"),
+            &format!(
+                r#"{{"coop-app": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}, "targetExe": "{}"}}}}"#,
+                prefix.display(),
+                proton_bin.display(),
+                game_exe.display(),
+            ),
+        );
+
+        // Even with no discovered Steam roots, Heroic Proton must set STEAM_COMPAT_CLIENT_INSTALL_PATH
+        // to avoid Proton crashing with KeyError.
+        let resolved = resolve_for_exe(&game_exe, &home, &data_dir, &[]).expect("heroic proton");
+        assert!(
+            resolved
+                .env
+                .iter()
+                .any(|(k, v)| k == "STEAM_COMPAT_CLIENT_INSTALL_PATH" && !v.is_empty())
+        );
+        assert!(
+            resolved
+                .env
+                .iter()
+                .any(|(k, v)| k == "STEAM_COMPAT_DATA_PATH" && Path::new(v) == prefix)
+        );
+        assert!(resolved.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_INSTALL_PATH" && Path::new(v) == game_exe.parent().unwrap()
+        }));
+        assert!(resolved.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_MOUNTS"
+                && v.contains(&game_exe.parent().unwrap().to_string_lossy().into_owned())
+        }));
+        assert!(resolved.env_remove.iter().any(|k| k == "SteamGameId"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn proton_log_dir_isolates_per_slot() {
+        let data = Path::new("/data");
+        let home = Path::new("/home/player");
+        let custom = Path::new("/tmp/proton-logs");
+        assert_eq!(
+            proton_log_dir_for_slot(Some(custom), Some(home), data, 0),
+            PathBuf::from("/tmp/proton-logs/peerparty-p1")
+        );
+        assert_eq!(
+            proton_log_dir_for_slot(None, Some(home), data, 1),
+            PathBuf::from("/home/player/peerparty-p2")
+        );
+        assert_eq!(
+            proton_log_dir_for_slot(None, None, data, 2),
+            PathBuf::from("/data/logs/peerparty-p3")
+        );
     }
 
     #[test]
@@ -971,21 +1194,20 @@ mod tests {
         assert_ne!(root_a, root_b);
 
         let env_vars = shared_shader_cache_env(exe_a, data, 0);
-        assert_eq!(env_vars[0], ("DXVK_SHADER_CACHE_PATH", root_a.join("dxvk")));
-        assert_eq!(env_vars[1], ("DXVK_STATE_CACHE_PATH", root_a.join("dxvk")));
+        assert_eq!(env_vars[0], ("DXVK_STATE_CACHE_PATH", root_a.join("dxvk")));
         assert_eq!(
-            env_vars[2],
+            env_vars[1],
             ("VKD3D_SHADER_CACHE_PATH", root_a.join("vkd3d"))
         );
-        assert_eq!(env_vars[3], ("MESA_SHADER_CACHE_DIR", root_a.join("mesa")));
+        assert_eq!(env_vars[2], ("MESA_SHADER_CACHE_DIR", root_a.join("mesa")));
 
         let slot1_vars = shared_shader_cache_env(exe_a, data, 1);
         assert_eq!(
-            slot1_vars[2],
+            slot1_vars[1],
             ("VKD3D_SHADER_CACHE_PATH", root_a.join("vkd3d-slot-1"))
         );
         assert_eq!(slot1_vars[0], env_vars[0]);
-        assert_eq!(slot1_vars[3], env_vars[3]);
+        assert_eq!(slot1_vars[2], env_vars[2]);
     }
 
     #[test]
