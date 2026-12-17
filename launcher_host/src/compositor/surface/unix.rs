@@ -398,7 +398,14 @@ impl CompositorOutput {
             if preview {
                 self.0.set_preview_pixels(i, frames, ring);
             } else {
+                let gone = ctx.instances.get(i).is_some_and(|inst| inst.is_gone());
+                let dmabuf = if gone {
+                    None
+                } else {
+                    cached.and_then(|c| c.dmabuf.clone())
+                };
                 self.0.set_pixels(i, frames, ring);
+                self.0.set_dmabuf(i, dmabuf);
             }
         }
         let mon_panes = Self::build_unix_panes(target_m, ctx);

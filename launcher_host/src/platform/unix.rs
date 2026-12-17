@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use eframe::egui;
 use peerparty_protocol::ipc::HostMsg;
 use peerparty_protocol::transport::IpcEndpoint;
 
@@ -17,9 +16,7 @@ use crate::layout_studio::{LayoutStudio, StudioSync};
 use crate::pipe::{Current, Pipe};
 use crate::session_launch::SessionLaunch;
 use crate::session_overlay::{UnixToastHudRenderer, unix_toast_hud};
-use crate::{
-    AudioState, OverlayOwner, SessionHost, audio, frame, overlay_render, perf, ring, shell_ui,
-};
+use crate::{AudioState, OverlayOwner, SessionHost, audio, frame, perf, ring, shell_ui};
 
 pub mod exports {
     pub use peerparty_launcher_display::desktop::notify_ended;
@@ -968,44 +965,17 @@ fn render_unix_monitor_toasts_cpu(
     }
     for &(i, pr, _) in active_panes {
         let p = &mut host.overlay.panes[i];
-        p.render.fonts();
-        let (w, h) = (pr.width as f32, pr.height as f32);
-        let ppp = overlay_render::scale_for(h, scale);
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(w / ppp, h / ppp),
-            )),
-            time: Some(time),
-            ..Default::default()
-        };
-        p.render.ctx.set_pixels_per_point(ppp);
-        let mut area = None;
-        let out = p
-            .render
-            .ctx
-            .run_ui(input, |ui| area = p.overlay.toasts_frame(ui));
-        p.render.render.textures.apply(out.textures_delta);
-        p.render.render.invalidate();
-        if let Some(area) = area {
-            let prims = p.render.ctx.tessellate(out.shapes, out.pixels_per_point);
-            let x0 = (area.min.x * ppp).floor().max(0.0);
-            let y0 = (area.min.y * ppp).floor().max(0.0);
-            let cw = ((area.max.x * ppp).ceil() - x0).max(1.0) as usize;
-            let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
-            let mut canvas = crate::raster::Canvas::new(cw, ch);
-            canvas.clear(egui::Color32::TRANSPARENT);
+        if let Some((ox, oy, canvas)) =
             p.render
-                .render
-                .textures
-                .draw(&mut canvas, &prims, out.pixels_per_point, (x0, y0));
+                .rasterize_toast_for_pane(&mut p.overlay, pr.width, pr.height, scale, time)
+        {
             unix_toast_hud::blend_canvas_into_monitor_rgba(
                 &mut rgba,
                 mw,
                 mh,
-                &canvas,
-                pr.x + x0 as i32,
-                pr.y + y0 as i32,
+                canvas,
+                pr.x + ox,
+                pr.y + oy,
             );
             any_drawn = true;
         }

@@ -336,6 +336,56 @@ impl OverlayRenderer {
         })))
     }
 
+    /// Rasterizes corner notifications for a pane into `self.toast_canvas` using the
+    /// dedicated `toast_ctx` and `toast_textures`, returning `(x0, y0, &canvas)` when any
+    /// toast is visible. Keeping CPU toast rendering on `toast_ctx` avoids consuming
+    /// `self.ctx`'s font-atlas `TexturesDelta` before GPU overlay rendering runs.
+    #[cfg(any(unix, test))]
+    pub(crate) fn rasterize_toast_for_pane(
+        &mut self,
+        overlay: &mut Overlay,
+        width: u32,
+        height: u32,
+        overlay_scale: f32,
+        time: f64,
+    ) -> Option<(i32, i32, &raster::Canvas)> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        self.fonts();
+        let (w, h) = (width as f32, height as f32);
+        let ppp = scale_for(h, overlay_scale);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w / ppp, h / ppp),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        self.toast_ctx.set_pixels_per_point(ppp);
+        let mut area = None;
+        let out = self
+            .toast_ctx
+            .run_ui(input, |ui| area = overlay.toasts_frame(ui));
+        self.toast_textures.apply(out.textures_delta);
+        let area = area?;
+        let prims = self.toast_ctx.tessellate(out.shapes, out.pixels_per_point);
+        let x0 = (area.min.x * ppp).floor().max(0.0);
+        let y0 = (area.min.y * ppp).floor().max(0.0);
+        let cw = ((area.max.x * ppp).ceil() - x0).max(1.0) as usize;
+        let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
+        self.toast_canvas.resize(cw, ch);
+        self.toast_canvas.clear(egui::Color32::TRANSPARENT);
+        self.toast_textures.draw(
+            &mut self.toast_canvas,
+            &prims,
+            out.pixels_per_point,
+            (x0, y0),
+        );
+        Some((x0 as i32, y0 as i32, &self.toast_canvas))
+    }
+
     /// Renders `overlay` directly for GPU Layer 2 compositing (zero CPU rasterization,
     /// zero `window::Layered`), strictly scoped to `pane_rect` (`[x, y, w, h]` in physical
     /// pixels relative to the monitor of `monitor_size = [mon_w, mon_h]`).
@@ -552,6 +602,42 @@ mod tests {
             )
             .is_none(),
             "empty pane returns None"
+        );
+    }
+
+    #[test]
+    fn cpu_toast_rasterization_does_not_consume_gpu_overlay_font_atlas() {
+        let mut r = OverlayRenderer::new();
+        let mut ov = Overlay::new("Sample Game".into());
+        ov.toast("Controller connected", "Assigned to Player 1");
+        let (ox, oy, canvas) = r
+            .rasterize_toast_for_pane(&mut ov, 960, 1080, 1.0, 1.0)
+            .expect("visible toast rasterizes to canvas");
+        assert!(ox >= 0 && oy >= 0 && canvas.w > 0 && canvas.h > 0);
+        let mut prefs = peerparty_launcher_rt::store::Prefs::default();
+        let mut cmds = Vec::new();
+        let (_, mut delta) = r
+            .draw_gpu(
+                &mut ov,
+                [0.0, 0.0, 960.0, 1080.0],
+                [1920, 1080],
+                1.0,
+                2.0,
+                Nav::default(),
+                Vec::new(),
+                None,
+                &mut prefs,
+                &mut cmds,
+            )
+            .expect("GPU overlay renders after CPU toast");
+        let has_font_atlas = delta
+            .set
+            .iter()
+            .any(|(id, _)| *id == egui::TextureId::default());
+        delta.clear();
+        assert!(
+            has_font_atlas,
+            "first draw_gpu after CPU toast must still emit the font atlas texture delta"
         );
     }
 }
