@@ -160,9 +160,6 @@ impl Tree {
             .filter(|fb| starter_unhooked(fb.starter_loaded))
             .map(|fb| fb.dll.clone());
         drop(fallback);
-        if self.root.is_none() && !self.follow_all {
-            return ended;
-        }
         let root = self.root.clone();
         let mut first_done = false;
         loop {
@@ -419,16 +416,23 @@ fn members(job: HANDLE) -> Vec<u32> {
         .collect()
 }
 
+/// Java runtimes (`javaw.exe`, `java.exe`) spawned by third-party launchers often live
+/// outside `root`; keep waiting on them automatically so the session doesn't end when
+/// the launcher exits.
+fn is_java_runtime_file(file: &str) -> bool {
+    file == "javaw.exe" || file == "java.exe"
+}
+
 /// Whether a surviving process image in the job should keep the session open:
-/// never crash reporters or console hosts, and either inside `root` or anywhere
-/// when `follow_all` (`PEERPARTY_FOLLOW=1`) is enabled.
+/// never crash reporters or console hosts, and either inside `root`, a Java runtime,
+/// or anywhere when `follow_all` (`PEERPARTY_FOLLOW=1`) is enabled.
 fn is_waitable_exe(exe: &Path, root: Option<&str>, follow_all: bool) -> bool {
     let l = lower(&exe.to_string_lossy());
     let file = l.rsplit('\\').next().unwrap_or(&l);
     if NOT_WAITED.iter().any(|n| file.starts_with(n)) {
         return false;
     }
-    follow_all || root.is_some_and(|r| l.starts_with(r))
+    follow_all || is_java_runtime_file(file) || root.is_some_and(|r| l.starts_with(r))
 }
 
 impl Tree {
@@ -498,7 +502,8 @@ mod tests {
     fn waitable_exe_respects_follow_all_and_exclusions() {
         let root = Some(r"c:\games\launcher\");
         let inside = Path::new(r"C:\Games\Launcher\game.exe");
-        let outside = Path::new(r"C:\Program Files\Java\bin\javaw.exe");
+        let outside = Path::new(r"C:\Tools\helper.exe");
+        let javaw = Path::new(r"C:\Program Files\Java\bin\javaw.exe");
         let crash = Path::new(r"C:\Games\Launcher\CrashReportClient.exe");
         let conhost = Path::new(r"C:\Windows\System32\conhost.exe");
         let werfault = Path::new(r"C:\Windows\System32\WerFault.exe");
@@ -507,8 +512,12 @@ mod tests {
         assert!(!is_waitable_exe(outside, root, false));
         assert!(!is_waitable_exe(crash, root, false));
 
-        // With PEERPARTY_FOLLOW=1, surviving children outside `root` (or with no root)
-        // keep the session alive, while crash reporters and conhost are still skipped.
+        // Java runtimes spawned outside `root` keep the session alive automatically.
+        assert!(is_waitable_exe(javaw, root, false));
+        assert!(is_waitable_exe(javaw, None, false));
+
+        // With PEERPARTY_FOLLOW=1, any surviving child outside `root` (or with no root)
+        // keeps the session alive, while crash reporters and conhost are still skipped.
         assert!(is_waitable_exe(outside, root, true));
         assert!(is_waitable_exe(outside, None, true));
         assert!(!is_waitable_exe(crash, root, true));

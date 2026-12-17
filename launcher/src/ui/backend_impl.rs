@@ -179,9 +179,14 @@ impl LauncherBackend for LauncherBackendImpl {
     }
 
     fn pick_exe(&self, dir: Option<&Path>, title: &str) -> Option<PathBuf> {
+        let (label, exts): (&str, &[&str]) = if cfg!(windows) {
+            ("Programs & scripts", &["exe", "bat", "cmd"])
+        } else {
+            ("Programs", &["exe"])
+        };
         let mut dlg = rfd::FileDialog::new()
             .set_title(title)
-            .add_filter("Programs", &["exe"]);
+            .add_filter(label, exts);
         if let Some(d) = dir {
             dlg = dlg.set_directory(d);
         }
