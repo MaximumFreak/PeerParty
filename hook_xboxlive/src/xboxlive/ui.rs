@@ -119,6 +119,7 @@ const SLOT_VERIFY_CERT: usize = 14;
 const SLOT_GET_STATUS: usize = 3;
 const SLOT_RUN: usize = 6;
 const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+const E_PENDING: i32 = 0x8000_000A_u32 as i32;
 
 static QUERY: DetourSlot<QueryApi> = DetourSlot::new();
 static SEND: DetourSlot<SendInvite> = DetourSlot::new();
@@ -153,6 +154,10 @@ impl UiState {
 
     pub(crate) fn mark_ours(&self, async_block: usize) {
         super::lock_sdk(&self.ours, "xboxlive.ui.ours").insert(async_block);
+    }
+
+    pub(crate) fn is_ours(&self, async_block: usize) -> bool {
+        super::lock_sdk(&self.ours, "xboxlive.ui.ours").contains(&async_block)
     }
 
     pub(crate) fn take_ours(&self, async_block: usize) -> bool {
@@ -199,19 +204,18 @@ unsafe fn method(obj: usize, i: usize) -> Option<usize> {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query(clsid: *const [u8; 16], iid: *const [u8; 16], out: *mut usize) -> i32 {
         let hr = QUERY.call_or(-1, |orig| unsafe { orig.call(clsid, iid, out) });
-        if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == CLSID_UI {
+        if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() {
+            let _err = LastErrorGuard::new();
+            let clsid_val = unsafe { *clsid };
             let obj = unsafe { *out };
-            let iid = unsafe { *iid };
-            if obj != 0 && (iid == IID_UI || IID_UI_2_TO_4.contains(&iid)) {
-                unsafe { hook_methods(obj, iid != IID_UI) };
+            let iid_val = unsafe { *iid };
+            if clsid_val == CLSID_UI && obj != 0 && (iid_val == IID_UI || IID_UI_2_TO_4.contains(&iid_val)) {
+                unsafe { hook_methods(obj, iid_val != IID_UI) };
             }
-        }
-        if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == XNETWORKING {
-            let obj = unsafe { *out };
-            let iid = unsafe { *iid };
-            if obj != 0
+            if clsid_val == XNETWORKING
+                && obj != 0
                 && !VERIFY.is_armed()
-                && (iid == XNETWORKING || iid == IID_XNETWORKING_2)
+                && (iid_val == XNETWORKING || iid_val == IID_XNETWORKING_2)
                 && crate::xboxlive::wanted()
                 && let Some(f) = unsafe { method(obj, SLOT_VERIFY_CERT) }
                 && arm(
@@ -385,10 +389,10 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
 
 /// The result of a request PeerParty finished, or None for one Xbox's screen took.
 fn result(async_block: usize) -> Option<i32> {
-    if !super::state().ui.take_ours(async_block) {
+    if !super::state().ui.is_ours(async_block) {
         return None;
     }
-    unsafe {
+    let hr = unsafe {
         threading(|t| {
             let Some(status_addr) = method(t, SLOT_GET_STATUS) else {
                 return 0;
@@ -398,7 +402,11 @@ fn result(async_block: usize) -> Option<i32> {
             status(t, async_block, 0)
         })
     }
-    .or(Some(0))
+    .unwrap_or(0);
+    if hr != E_PENDING {
+        super::state().ui.take_ours(async_block);
+    }
+    Some(hr)
 }
 
 crate::sys::ffi::ffi_fn! {
