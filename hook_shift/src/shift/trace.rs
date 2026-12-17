@@ -91,7 +91,7 @@ pub fn redact_path(path: &str) -> String {
     let Some((base, query)) = path.split_once('?') else {
         return truncate(&sanitize_inline(path), 512);
     };
-    let mut out = String::from(base);
+    let mut out = sanitize_inline(base);
     out.push('?');
     for (i, pair) in query.split('&').take(32).enumerate() {
         if i > 0 {
@@ -99,12 +99,12 @@ pub fn redact_path(path: &str) -> String {
         }
         match pair.split_once('=') {
             Some((k, v)) if is_sensitive_key(k) => {
-                out.push_str(k);
+                out.push_str(&sanitize_inline(k));
                 out.push_str("=[redacted]");
                 let _ = v;
             }
             Some((k, v)) => {
-                out.push_str(k);
+                out.push_str(&sanitize_inline(k));
                 out.push('=');
                 out.push_str(&truncate(&sanitize_inline(v), 96));
             }
@@ -290,6 +290,9 @@ mod tests {
         assert!(path.contains("access_token=[redacted]"));
         assert!(path.contains("code=[redacted]"));
         assert!(!path.contains("xyz"));
+
+        let dirty = redact_path("/v1/a\nb\rc?tok\nen=1&ok=2");
+        assert!(!dirty.contains('\n') && !dirty.contains('\r'));
     }
 
     #[test]

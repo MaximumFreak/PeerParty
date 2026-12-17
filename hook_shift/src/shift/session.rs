@@ -421,12 +421,18 @@ pub fn apply_body_attrs(lobby: &mut Lobby, body: &[u8]) {
             || key.eq_ignore_ascii_case("max_occupants")
         {
             if let Some(n) = v.as_u64() {
-                lobby.max_members = (n as u32).clamp(1, MAX_MEMBERS);
+                lobby.max_members = n.clamp(1, u64::from(MAX_MEMBERS)) as u32;
             }
             continue;
         }
-        if key.eq_ignore_ascii_case("public") && v.as_bool() == Some(true) {
-            lobby.permission = Permission::Public;
+        if key.eq_ignore_ascii_case("public")
+            && let Some(is_public) = v.as_bool()
+        {
+            lobby.permission = if is_public {
+                Permission::Public
+            } else {
+                Permission::Friends
+            };
             continue;
         }
         if key.eq_ignore_ascii_case("privacy")
@@ -449,7 +455,9 @@ pub fn apply_body_attrs(lobby: &mut Lobby, body: &[u8]) {
             Json::Num(n) => Value::Double(n),
             _ => continue,
         };
-        if lobby.attrs.len() < MAX_ATTRS {
+        if let Some(existing) = lobby.attrs.iter_mut().find(|a| a.key == key) {
+            existing.value = attr_val;
+        } else if lobby.attrs.len() < MAX_ATTRS {
             lobby.attrs.push(Attr {
                 key,
                 value: attr_val,
@@ -615,5 +623,25 @@ mod tests {
         assert_eq!(qstatus, 200);
         let qv = Json::parse(&qbody).expect("json");
         assert!(qv.get("qos_servers").as_arr().is_empty());
+    }
+
+    #[test]
+    fn apply_body_attrs_updates_existing_keys_handles_public_false_and_large_max_players() {
+        let mut lobby = Lobby::new(NS);
+        // 2^32 would wrap to 0 if cast to u32 before clamping.
+        apply_body_attrs(
+            &mut lobby,
+            br#"{"max_players":4294967296,"public":true,"map":"level1"}"#,
+        );
+        assert_eq!(lobby.max_members, MAX_MEMBERS);
+        assert_eq!(lobby.permission, Permission::Public);
+        assert_eq!(lobby.attrs.len(), 1);
+        assert_eq!(lobby.attrs[0].value.text(), "level1");
+
+        // Subsequent update replaces "map" in-place and switches public back to Friends.
+        apply_body_attrs(&mut lobby, br#"{"public":false,"map":"level2"}"#);
+        assert_eq!(lobby.permission, Permission::Friends);
+        assert_eq!(lobby.attrs.len(), 1);
+        assert_eq!(lobby.attrs[0].value.text(), "level2");
     }
 }
