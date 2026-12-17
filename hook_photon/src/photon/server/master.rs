@@ -203,6 +203,11 @@ impl Server {
     }
 
     pub(super) fn on_find_friends(&mut self, id: u64, req: &Request) {
+        let app_id = self.conns[&id]
+            .app
+            .as_ref()
+            .map(|a| a.0.as_str())
+            .unwrap_or("");
         let users = param(&req.params, 1)
             .and_then(Value::as_strs)
             .unwrap_or_default();
@@ -211,7 +216,11 @@ impl Server {
             let conns: Vec<&Conn> = self
                 .conns
                 .values()
-                .filter(|c| &c.user_id == u && c.kill_at.is_none())
+                .filter(|c| {
+                    &c.user_id == u
+                        && c.kill_at.is_none()
+                        && c.app.as_ref().is_some_and(|a| a.0 == app_id)
+                })
                 .collect();
             online.push(!conns.is_empty());
             let room = conns

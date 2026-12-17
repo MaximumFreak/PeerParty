@@ -257,6 +257,9 @@ fn typed_code(v: &Value) -> (u8, Ty) {
 
 /// A value without its type byte, as the declared type says.
 fn payload(w: &mut Vec<u8>, ty: &Ty, v: &Value, depth: usize) -> R<()> {
+    if depth > MAX_DEPTH {
+        return Err("value nested too deep");
+    }
     match (ty, v) {
         (Ty::Any, _) | (Ty::Jagged(_), _) => write_typed(w, v, depth + 1)?,
         (Ty::Bool, Value::Bool(b)) => w.push(*b as u8),
@@ -776,5 +779,23 @@ mod depth_tests {
         // DOUBLES array declaring 1 element (8 bytes needed) with only 4 bytes present.
         let bad_doubles = [DOUBLES, 1, 0, 0, 0, 0];
         assert!(read_value(&mut Rd::new(&bad_doubles)).is_err());
+    }
+
+    #[test]
+    fn nested_typed_dicts_respect_max_depth() {
+        let mut ty = DictTy {
+            key: Ty::Byte,
+            val: Ty::Byte,
+        };
+        let mut val = Value::Dict(ty.clone(), vec![(Value::Byte(1), Value::Byte(2))]);
+        for _ in 0..=MAX_DEPTH {
+            ty = DictTy {
+                key: Ty::Byte,
+                val: Ty::Dict(Box::new(ty)),
+            };
+            val = Value::Dict(ty.clone(), vec![(Value::Byte(1), val)]);
+        }
+        let mut w = Vec::new();
+        assert!(write_value(&mut w, &val).is_err());
     }
 }
