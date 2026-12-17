@@ -117,7 +117,42 @@ const DISPATCH_FN_COUNT: usize = 31;
 
 pub(super) const MAX_SURFACES: usize = 32;
 
-pub(super) type ExportDetour<T> = DetourSlot<T>;
+/// Export detour paired with the raw loader-export address it patched so non-export
+/// `vkGet*ProcAddr` wrappers route through the original trampoline whenever `HOOKS.dispatch`
+/// resolves to a patched loader export (avoiding double-hooking and submit-lock self-deadlock).
+pub(super) struct ExportDetour<T: retour::Function + Copy + Send + Sync + 'static> {
+    slot: DetourSlot<T>,
+    pub(super) patched_addr: AtomicUsize,
+}
+
+impl<T: retour::Function + Copy + Send + Sync + 'static> ExportDetour<T> {
+    pub(super) const fn new() -> Self {
+        Self {
+            slot: DetourSlot::new(),
+            patched_addr: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline]
+    pub(super) fn get(&self) -> Option<&retour::GenericDetour<T>> {
+        self.slot.get()
+    }
+
+    #[inline]
+    pub(super) fn as_once_lock(&self) -> &OnceLock<retour::GenericDetour<T>> {
+        self.slot.as_once_lock()
+    }
+
+    /// Returns the detour trampoline when `pfn` is the loader export patched by this slot.
+    #[inline]
+    pub(super) fn detour_for(&self, pfn: Pfn) -> Option<&retour::GenericDetour<T>> {
+        if pfn != 0 && self.patched_addr.load(Ordering::Acquire) == pfn {
+            self.slot.get()
+        } else {
+            None
+        }
+    }
+}
 
 /// Detours installed on `vulkan-1.dll` / `winevulkan.dll` loader exports.
 pub(super) struct ExportDetours {
@@ -142,22 +177,22 @@ pub(super) struct ExportDetours {
 impl ExportDetours {
     const fn new() -> Self {
         Self {
-            get_device_proc: DetourSlot::new(),
-            get_instance_proc: DetourSlot::new(),
-            create_device: DetourSlot::new(),
-            get_queue: DetourSlot::new(),
-            get_queue2: DetourSlot::new(),
-            create_swapchain: DetourSlot::new(),
-            destroy_swapchain: DetourSlot::new(),
-            get_swapchain_images: DetourSlot::new(),
-            acquire_next_image: DetourSlot::new(),
-            acquire_next_image2: DetourSlot::new(),
-            present: DetourSlot::new(),
-            queue_submit: DetourSlot::new(),
-            queue_submit2: DetourSlot::new(),
-            destroy_device: DetourSlot::new(),
-            create_surface: DetourSlot::new(),
-            get_mem_props2: DetourSlot::new(),
+            get_device_proc: ExportDetour::new(),
+            get_instance_proc: ExportDetour::new(),
+            create_device: ExportDetour::new(),
+            get_queue: ExportDetour::new(),
+            get_queue2: ExportDetour::new(),
+            create_swapchain: ExportDetour::new(),
+            destroy_swapchain: ExportDetour::new(),
+            get_swapchain_images: ExportDetour::new(),
+            acquire_next_image: ExportDetour::new(),
+            acquire_next_image2: ExportDetour::new(),
+            present: ExportDetour::new(),
+            queue_submit: ExportDetour::new(),
+            queue_submit2: ExportDetour::new(),
+            destroy_device: ExportDetour::new(),
+            create_surface: ExportDetour::new(),
+            get_mem_props2: ExportDetour::new(),
         }
     }
 }
@@ -251,7 +286,7 @@ pub(super) fn real_for(dev: Option<usize>, func: DispatchFn) -> Pfn {
     HOOKS.dispatch.get(dev, func as usize)
 }
 
-pub(super) fn patch<T>(slot: &DetourSlot<T>, addr: Option<usize>, detour: T) -> usize
+pub(super) fn patch<T>(slot: &ExportDetour<T>, addr: Option<usize>, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
@@ -266,10 +301,14 @@ where
     let Some(detour) = slot.get() else {
         return 0;
     };
+    // Publish `patched_addr` before enabling so any concurrent non-export hook routes
+    // through the original trampoline the instant the inline patch goes live.
+    slot.patched_addr.store(addr, Ordering::Release);
     if crate::sys::hook::frozen(addr, || unsafe { detour.enable() }).is_ok() {
         crate::sys::lock(&HOOKS.patched).push(addr);
         1
     } else {
+        slot.patched_addr.store(0, Ordering::Release);
         0
     }
 }
@@ -505,8 +544,12 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: CreateSurface = unsafe { std::mem::transmute(pfn) };
-        let r = unsafe { real(inst, info, alloc, out) };
+        let r = if let Some(detour) = HOOKS.detours.create_surface.detour_for(pfn) {
+            unsafe { detour.call(inst, info, alloc, out) }
+        } else {
+            let real: CreateSurface = unsafe { std::mem::transmute(pfn) };
+            unsafe { real(inst, info, alloc, out) }
+        };
         note_surface(r, info, out);
         r
     }
@@ -529,8 +572,12 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return;
         }
-        let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(phys, props) };
+        if let Some(detour) = HOOKS.detours.get_mem_props2.detour_for(pfn) {
+            unsafe { detour.call(phys, props) };
+        } else {
+            let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
+            unsafe { real(phys, props) };
+        }
         let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
     }
 }
@@ -541,8 +588,12 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return;
         }
-        let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(phys, props) };
+        if let Some(detour) = HOOKS.detours.get_mem_props2.detour_for(pfn) {
+            unsafe { detour.call(phys, props) };
+        } else {
+            let real: GetMemProps2 = unsafe { std::mem::transmute(pfn) };
+            unsafe { real(phys, props) };
+        }
         let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
     }
 }
@@ -621,6 +672,9 @@ crate::sys::ffi::ffi_fn! {
         let pfn = real_for(None, DispatchFn::CreateDevice);
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        if let Some(detour) = HOOKS.detours.create_device.detour_for(pfn) {
+            return creating_device(&|p, i, a, o| unsafe { detour.call(p, i, a, o) }, phys, info, alloc, out);
         }
         let real: CreateDevice = unsafe { std::mem::transmute(pfn) };
         creating_device(&|p, i, a, o| unsafe { real(p, i, a, o) }, phys, info, alloc, out)
@@ -764,8 +818,12 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return;
         }
-        let real: GetQueue = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev, family, index, out) };
+        if let Some(detour) = HOOKS.detours.get_queue.detour_for(pfn) {
+            unsafe { detour.call(dev, family, index, out) };
+        } else {
+            let real: GetQueue = unsafe { std::mem::transmute(pfn) };
+            unsafe { real(dev, family, index, out) };
+        }
         note_queue(out, dev, family);
     }
 }
@@ -799,8 +857,12 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return;
         }
-        let real: GetQueue2 = unsafe { std::mem::transmute(pfn) };
-        unsafe { real(dev, info, out) };
+        if let Some(detour) = HOOKS.detours.get_queue2.detour_for(pfn) {
+            unsafe { detour.call(dev, info, out) };
+        } else {
+            let real: GetQueue2 = unsafe { std::mem::transmute(pfn) };
+            unsafe { real(dev, info, out) };
+        }
         if !info.is_null() {
             note_queue(out, dev, unsafe { (*info).family });
         }
@@ -824,6 +886,9 @@ crate::sys::ffi::ffi_fn! {
         let pfn = real_for(Some(dev), DispatchFn::CreateSwapchain);
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        if let Some(detour) = HOOKS.detours.create_swapchain.detour_for(pfn) {
+            return creating_swapchain(&|d, i, a, o| unsafe { detour.call(d, i, a, o) }, dev, info, alloc, out);
         }
         let real: CreateSwapchain = unsafe { std::mem::transmute(pfn) };
         creating_swapchain(&|d, i, a, o| unsafe { real(d, i, a, o) }, dev, info, alloc, out)
@@ -1043,6 +1108,9 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return;
         }
+        if let Some(detour) = HOOKS.detours.destroy_swapchain.detour_for(pfn) {
+            return unsafe { detour.call(dev, swap, alloc) };
+        }
         let real: DestroySwapchain = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, swap, alloc) }
     }
@@ -1070,6 +1138,9 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
+        if let Some(detour) = HOOKS.detours.get_swapchain_images.detour_for(pfn) {
+            return unsafe { detour.call(dev, swap, count, images) };
+        }
         let real: GetSwapchainImages = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, swap, count, images) }
     }
@@ -1095,6 +1166,9 @@ crate::sys::ffi::ffi_fn! {
         let pfn = real_for(Some(dev), DispatchFn::AcquireNextImage);
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        if let Some(detour) = HOOKS.detours.acquire_next_image.detour_for(pfn) {
+            return unsafe { detour.call(dev, swap, timeout, semaphore, fence, index) };
         }
         let real: AcquireNextImage = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, swap, timeout, semaphore, fence, index) }
@@ -1125,6 +1199,9 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
+        if let Some(detour) = HOOKS.detours.acquire_next_image2.detour_for(pfn) {
+            return unsafe { detour.call(dev, info, index) };
+        }
         let real: AcquireNextImage2 = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, info, index) }
     }
@@ -1152,11 +1229,18 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: QueueSubmit = unsafe { std::mem::transmute(pfn) };
+        let call_real = || {
+            if let Some(detour) = HOOKS.detours.queue_submit.detour_for(pfn) {
+                unsafe { detour.call(queue, count, submits, fence) }
+            } else {
+                let real: QueueSubmit = unsafe { std::mem::transmute(pfn) };
+                unsafe { real(queue, count, submits, fence) }
+            }
+        };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, call_real);
         }
-        unsafe { real(queue, count, submits, fence) }
+        call_real()
     }
 }
 
@@ -1179,11 +1263,18 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
+        let call_real = || {
+            if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
+                unsafe { detour.call(queue, count, submits, fence) }
+            } else {
+                let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
+                unsafe { real(queue, count, submits, fence) }
+            }
+        };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, call_real);
         }
-        unsafe { real(queue, count, submits, fence) }
+        call_real()
     }
 }
 
@@ -1194,11 +1285,18 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
+        let call_real = || {
+            if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
+                unsafe { detour.call(queue, count, submits, fence) }
+            } else {
+                let real: QueueSubmit2 = unsafe { std::mem::transmute(pfn) };
+                unsafe { real(queue, count, submits, fence) }
+            }
+        };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, call_real);
         }
-        unsafe { real(queue, count, submits, fence) }
+        call_real()
     }
 }
 
@@ -1260,6 +1358,9 @@ crate::sys::ffi::ffi_fn! {
         let _ = std::panic::catch_unwind(|| forget_device(dev));
         if pfn == 0 {
             return;
+        }
+        if let Some(detour) = HOOKS.detours.destroy_device.detour_for(pfn) {
+            return unsafe { detour.call(dev, alloc) };
         }
         let real: DestroyDevice = unsafe { std::mem::transmute(pfn) };
         unsafe { real(dev, alloc) }
@@ -1784,6 +1885,9 @@ crate::sys::ffi::ffi_fn! {
         let pfn = real_for(dev, DispatchFn::Present);
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        if let Some(detour) = HOOKS.detours.present.detour_for(pfn) {
+            return presenting(&|q, i| unsafe { detour.call(q, i) }, queue, info);
         }
         let real: QueuePresent = unsafe { std::mem::transmute(pfn) };
         presenting(&|q, i| unsafe { real(q, i) }, queue, info)

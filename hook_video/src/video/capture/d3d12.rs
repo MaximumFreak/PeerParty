@@ -242,8 +242,11 @@ impl D3d12Capture {
             return None;
         }
         queue.execute_command_list(&entry.list);
-        self.value += 1;
-        queue.signal(content, self.value);
+        let next = self.value.wrapping_add(1);
+        if queue.signal(content, next) < 0 {
+            return None;
+        }
+        self.value = next;
         entry.value = self.value;
         publish(self.generation, slot, self.value);
         Some(self.value)

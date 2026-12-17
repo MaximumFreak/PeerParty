@@ -1262,10 +1262,13 @@ crate::sys::ffi::ffi_fn! {
             .call_or(E_FAIL, |hook| unsafe { hook.call(swap, n, w, h, fmt, flags, mask, queues) });
         let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
         // A Direct3D 12 swap chain may present on another queue from here on (the first
-        // buffer's): the overlay and the copies follow it.
-        if hr >= 0 && !queues.is_null() && n > 0 {
+        // buffer's): the overlay and the copies follow it. `BufferCount == 0` preserves
+        // the existing buffer count (>= 1), so `queues[0]` is still valid when non-null.
+        if hr >= 0 && !queues.is_null() {
             let q = unsafe { *queues };
-            let _ = std::panic::catch_unwind(|| d3d12::note_swap(swap, q));
+            if q != 0 {
+                let _ = std::panic::catch_unwind(|| d3d12::note_swap(swap, q));
+            }
         }
         hr
     }

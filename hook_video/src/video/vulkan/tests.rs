@@ -816,3 +816,47 @@ fn draw_ignores_null_swapchain_or_index_pointers() {
     assert_eq!(draw(0xdead_0003, &null_indices), None);
     assert_eq!(draw(0xdead_0003, &null_swaps), None);
 }
+
+#[test]
+fn export_detour_routes_patched_address_to_trampoline_without_reentry() {
+    use std::sync::atomic::AtomicU32;
+
+    static DETOUR_CALLS: AtomicU32 = AtomicU32::new(0);
+
+    /// Long enough a prologue for a detour, with no jump back into it.
+    #[inline(never)]
+    unsafe extern "system" fn target_fn(a: u64, b: u64, c: u64) -> u64 {
+        let (a, b, c) = (
+            std::hint::black_box(a),
+            std::hint::black_box(b),
+            std::hint::black_box(c),
+        );
+        a.wrapping_mul(1_000_003).wrapping_add(b.rotate_left(7)) ^ c.wrapping_mul(31)
+    }
+
+    #[inline(never)]
+    unsafe extern "system" fn detour_fn(a: u64, b: u64, c: u64) -> u64 {
+        DETOUR_CALLS.fetch_add(1, Ordering::Relaxed);
+        a.wrapping_add(b).wrapping_add(c).wrapping_add(99)
+    }
+
+    type FnSig = unsafe extern "system" fn(u64, u64, u64) -> u64;
+    let slot: ExportDetour<FnSig> = ExportDetour::new();
+    let target_addr = target_fn as *const () as usize;
+    let want = unsafe { target_fn(5, 7, 11) };
+    assert!(slot.detour_for(0).is_none());
+    assert!(slot.detour_for(target_addr).is_none());
+
+    let h = unsafe { retour::GenericDetour::new(target_fn as FnSig, detour_fn as FnSig) }
+        .expect("GenericDetour on test target");
+    assert!(slot.as_once_lock().set(h).is_ok());
+    slot.patched_addr.store(target_addr, Ordering::Release);
+
+    assert!(slot.detour_for(0).is_none());
+    assert!(slot.detour_for(target_addr.wrapping_add(16)).is_none());
+    let d = slot
+        .detour_for(target_addr)
+        .expect("patched export address resolves to trampoline");
+    assert_eq!(unsafe { d.call(5, 7, 11) }, want);
+    assert_eq!(DETOUR_CALLS.load(Ordering::Relaxed), 0);
+}
