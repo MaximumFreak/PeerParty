@@ -696,3 +696,35 @@ fn state_lifecycle_and_reset() {
     assert!(!STATE.claim_grant());
     STATE.reset();
 }
+
+#[test]
+fn follows_java_runtime_outside_root_before_sdk_loads() {
+    let root = Some(r"c:\games\launcher\");
+    let javaw = r"c:\program files\java\bin\javaw.exe";
+    let java = r"c:\users\me\appdata\roaming\runtime\bin\java.exe";
+
+    assert_eq!(
+        verdict(javaw, "", None, false, &[], root, &[], false),
+        Ok(Follow::HandOver)
+    );
+    assert_eq!(
+        verdict(java, "", None, false, &[], None, &[], false),
+        Ok(Follow::HandOver)
+    );
+    // Once a game SDK has loaded, external Java runtimes are no longer followed.
+    assert!(verdict(javaw, "", None, false, &[], root, &[], true).is_err());
+    // Unrelated programs outside the game's folder are still not followed.
+    assert!(
+        verdict(
+            r"c:\program files\other\tool.exe",
+            "",
+            None,
+            false,
+            &[],
+            root,
+            &[],
+            false,
+        )
+        .is_err()
+    );
+}

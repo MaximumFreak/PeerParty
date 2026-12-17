@@ -97,6 +97,15 @@ const NOT_GAME_DIRS: [&str; 12] = [
     "\\crashreporter\\",
 ];
 
+/// Java runtime launchers (`javaw.exe`, `java.exe`) spawned by third-party game
+/// launchers or wrapper scripts commonly live outside `PEERPARTY_GAME_ROOT` (for example
+/// under a system JRE/JDK or shared runtime cache). Follow them automatically before a
+/// game SDK has loaded so users don't need to set `PEERPARTY_FOLLOW=1` manually.
+fn is_java_runtime(path: &str) -> bool {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    file == "javaw.exe" || file == "java.exe"
+}
+
 /// Why a program is never followed, whatever folder it is in. `path` is `norm_path`'s.
 fn never_followed(path: &str) -> Option<&'static str> {
     let file = path.rsplit('\\').next().unwrap_or(path);
@@ -223,6 +232,7 @@ pub(super) fn verdict(
         return Ok(mode);
     }
     let in_temp = temps.iter().any(|t| path.starts_with(t.as_str()));
+    let java_runtime = is_java_runtime(path);
     match root {
         Some(root) if path.starts_with(root) => {
             if !sdk_seen {
@@ -233,7 +243,7 @@ pub(super) fn verdict(
                 Err("this process is the game (a game SDK loaded), so what it starts isn't")
             }
         }
-        Some(_) if in_temp => {
+        Some(_) if in_temp || java_runtime => {
             if !sdk_seen {
                 Ok(Follow::HandOver)
             } else {
@@ -241,7 +251,7 @@ pub(super) fn verdict(
             }
         }
         Some(_) => Err("outside the game's folder"),
-        None if !packages.is_empty() && in_temp => {
+        None if (!packages.is_empty() && in_temp) || java_runtime => {
             if !sdk_seen {
                 Ok(Follow::HandOver)
             } else {
