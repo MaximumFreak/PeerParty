@@ -546,29 +546,51 @@ mod runtime {
     /// Releases all held keys/buttons for a disconnected or `SYN_DROPPED` evdev device.
     fn release_device(kb_key: Option<u64>, ms_key: Option<u64>) {
         if let Some(kb) = kb_key {
-            let mut st = direct_state().lock();
-            refresh_routing(&mut st);
-            if let Some(target) = st.engine.routing.keyboards.get(&kb).cloned() {
-                if let Some(state) = st.engine.kb_states.get_mut(&kb) {
-                    release_held_keys_state(state, &target);
+            {
+                let mut st = direct_state().lock();
+                refresh_routing(&mut st);
+                if let Some(target) = st.engine.routing.keyboards.get(&kb).cloned() {
+                    if let Some(state) = st.engine.kb_states.get_mut(&kb) {
+                        release_held_keys_state(state, &target);
+                    }
+                } else {
+                    st.engine.kb_states.remove(&kb);
                 }
-            } else {
-                st.engine.kb_states.remove(&kb);
             }
             let mut kbm = raw_kbm().lock();
-            if let Some(state) = kbm.keyboards.get_mut(&kb) {
-                state.keys = [0u32; 8];
+            let released = kbm
+                .keyboards
+                .get_mut(&kb)
+                .map(|state| std::mem::replace(&mut state.keys, [0u32; 8]))
+                .unwrap_or([0u32; 8]);
+            for (word, &mask) in released.iter().enumerate() {
+                let mut bits = mask;
+                if bits == 0 {
+                    continue;
+                }
+                for (other_kb, other_state) in &kbm.keyboards {
+                    if *other_kb != kb {
+                        bits &= !other_state.keys[word];
+                    }
+                }
+                while bits != 0 {
+                    let bit = bits.trailing_zeros() as usize;
+                    EVDEV.physical_kb_down[word * 32 + bit].store(false, Ordering::Release);
+                    bits &= bits - 1;
+                }
             }
         }
         if let Some(ms) = ms_key {
-            let mut st = direct_state().lock();
-            refresh_routing(&mut st);
-            let clear = [RawEvent::Buttons {
-                device: ms,
-                down: 0,
-                up: MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2,
-            }];
-            st.engine.apply_mouse(ms, &clear);
+            {
+                let mut st = direct_state().lock();
+                refresh_routing(&mut st);
+                let clear = [RawEvent::Buttons {
+                    device: ms,
+                    down: 0,
+                    up: MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2,
+                }];
+                st.engine.apply_mouse(ms, &clear);
+            }
             let mut kbm = raw_kbm().lock();
             if let Some(state) = kbm.mice.get_mut(&ms) {
                 state.buttons = 0;
@@ -1023,6 +1045,16 @@ mod runtime {
     pub(crate) fn test_dispatch_for_tests(events: &[RawEvent]) {
         dispatch_events(events, true);
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_release_device_for_tests(kb_key: Option<u64>, ms_key: Option<u64>) {
+        release_device(kb_key, ms_key);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_physical_kb_down_for_tests(vk: u8) -> bool {
+        EVDEV.physical_kb_down[vk as usize].load(Ordering::Acquire)
+    }
 }
 
 #[cfg(unix)]
@@ -1329,12 +1361,15 @@ mod tests {
     }
 
     #[cfg(unix)]
+    static RUNTIME_TEST_LOCK: peerparty_base::sync::Mutex<()> =
+        peerparty_base::sync::Mutex::new(());
+
+    #[cfg(unix)]
     #[test]
     fn direct_routing_and_x11_fallback_update_shm_and_release_cleanly() {
         use crate::input_hub::{DirectKbTarget, DirectMouseTarget, DirectRouting, InputBlock};
 
-        static TEST_LOCK: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
-        let _guard = TEST_LOCK.lock();
+        let _guard = RUNTIME_TEST_LOCK.lock();
 
         let dir = std::env::temp_dir();
         let block = InputBlock::create_file(&dir, std::process::id()).expect("shm block");
@@ -1441,5 +1476,54 @@ mod tests {
 
         // Clean up global routing after test.
         set_routing(DirectRouting::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_device_clears_physical_kb_down_unless_held_elsewhere() {
+        use crate::input_hub::DirectRouting;
+
+        let _guard = RUNTIME_TEST_LOCK.lock();
+        reset_transient_state();
+        set_routing(DirectRouting::default());
+
+        let kb1 = 0xAAAA_0000_0000_0001u64;
+        let kb2 = 0xBBBB_0000_0000_0002u64;
+
+        // Hold W only on kb1, and A on both kb1 and kb2.
+        runtime::test_dispatch_for_tests(&[
+            RawEvent::Key {
+                device: kb1,
+                vk: b'W',
+                down: true,
+            },
+            RawEvent::Key {
+                device: kb1,
+                vk: b'A',
+                down: true,
+            },
+            RawEvent::Key {
+                device: kb2,
+                vk: b'A',
+                down: true,
+            },
+        ]);
+        assert!(runtime::test_physical_kb_down_for_tests(b'W'));
+        assert!(runtime::test_physical_kb_down_for_tests(b'A'));
+
+        // Releasing kb1 clears W (no other keyboard holds it) but keeps A down (kb2 still holds it).
+        runtime::test_release_device_for_tests(Some(kb1), None);
+        assert!(
+            !runtime::test_physical_kb_down_for_tests(b'W'),
+            "disconnected keyboard must clear physical_kb_down for keys it uniquely held"
+        );
+        assert!(
+            runtime::test_physical_kb_down_for_tests(b'A'),
+            "key still held on another keyboard must remain marked physically down"
+        );
+
+        // Releasing kb2 clears A as well.
+        runtime::test_release_device_for_tests(Some(kb2), None);
+        assert!(!runtime::test_physical_kb_down_for_tests(b'A'));
     }
 }

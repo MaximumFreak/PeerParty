@@ -41,15 +41,18 @@ pub struct WgiPad {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn parse_reading(buf: &[u8; 64]) -> State {
     let wgi = u32::from_le_bytes(buf[8..12].try_into().unwrap());
-    let f = |at: usize| f64::from_le_bytes(buf[at..at + 8].try_into().unwrap()) as f32;
+    let f = |at: usize, lo: f32, hi: f32| {
+        let v = f64::from_le_bytes(buf[at..at + 8].try_into().unwrap()) as f32;
+        if v.is_nan() { 0.0 } else { v.clamp(lo, hi) }
+    };
     State {
         buttons: logical_buttons(wgi),
-        lt: f(16).clamp(0.0, 1.0),
-        rt: f(24).clamp(0.0, 1.0),
-        lx: f(32).clamp(-1.0, 1.0),
-        ly: f(40).clamp(-1.0, 1.0),
-        rx: f(48).clamp(-1.0, 1.0),
-        ry: f(56).clamp(-1.0, 1.0),
+        lt: f(16, 0.0, 1.0),
+        rt: f(24, 0.0, 1.0),
+        lx: f(32, -1.0, 1.0),
+        ly: f(40, -1.0, 1.0),
+        rx: f(48, -1.0, 1.0),
+        ry: f(56, -1.0, 1.0),
     }
 }
 
@@ -445,6 +448,25 @@ mod tests {
         assert!((s.lt - 0.75).abs() < 0.01 && (s.rt - 1.0).abs() < 0.01);
         assert!((s.lx + 0.5).abs() < 0.01 && (s.ly - 0.8).abs() < 0.01);
         assert!((s.rx - 0.25).abs() < 0.01 && (s.ry + 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn wgi_reading_sanitizes_nan_and_infinite_axes() {
+        let mut buf = [0u8; 64];
+        buf[16..24].copy_from_slice(&f64::NAN.to_le_bytes());
+        buf[24..32].copy_from_slice(&f64::INFINITY.to_le_bytes());
+        buf[32..40].copy_from_slice(&f64::NAN.to_le_bytes());
+        buf[40..48].copy_from_slice(&f64::NEG_INFINITY.to_le_bytes());
+        buf[48..56].copy_from_slice(&f64::INFINITY.to_le_bytes());
+        buf[56..64].copy_from_slice(&f64::NAN.to_le_bytes());
+        let s = parse_reading(&buf);
+        assert_eq!(s.lt, 0.0);
+        assert_eq!(s.rt, 1.0);
+        assert_eq!(s.lx, 0.0);
+        assert_eq!(s.ly, -1.0);
+        assert_eq!(s.rx, 1.0);
+        assert_eq!(s.ry, 0.0);
+        assert_eq!(s, s, "sanitized state must be reflexive for change checks");
     }
 
     #[test]
