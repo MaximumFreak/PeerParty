@@ -335,6 +335,19 @@ const TRUE: i32 = 1;
 /// `MOVEFILE_COPY_ALLOWED`: a player's own folder may be on another drive than the path
 /// the game named.
 const COPY_ALLOWED: u32 = 0x2;
+/// `MOVEFILE_DELAY_UNTIL_REBOOT`: mutually exclusive with `MOVEFILE_COPY_ALLOWED`
+/// (Windows fails `MoveFileEx` with `ERROR_INVALID_PARAMETER` if both are set).
+const DELAY_UNTIL_REBOOT: u32 = 0x4;
+
+/// Adds `MOVEFILE_COPY_ALLOWED` when a move was redirected across volumes, unless
+/// `MOVEFILE_DELAY_UNTIL_REBOOT` is requested.
+fn move_flags(flags: u32, redirected: bool) -> u32 {
+    if redirected && flags & DELAY_UNTIL_REBOOT == 0 {
+        flags | COPY_ALLOWED
+    } else {
+        flags
+    }
+}
 
 type CreateFileW = unsafe extern "system" fn(*const u16, u32, u32, usize, u32, u32, isize) -> isize;
 type CreateFileA = unsafe extern "system" fn(*const u8, u32, u32, usize, u32, u32, isize) -> isize;
@@ -917,7 +930,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         };
         move_impl(from, to, |f, t, m| unsafe {
-            real.call(f, t, if m { flags | COPY_ALLOWED } else { flags })
+            real.call(f, t, move_flags(flags, m))
         })
     }
 }
@@ -928,7 +941,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         };
         move_impl(from, to, |f, t, m| unsafe {
-            real.call(f, t, if m { flags | COPY_ALLOWED } else { flags })
+            real.call(f, t, move_flags(flags, m))
         })
     }
 }
@@ -939,7 +952,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         };
         move_impl(from, to, |f, t, m| unsafe {
-            real.call(f, t, progress, data, if m { flags | COPY_ALLOWED } else { flags })
+            real.call(f, t, progress, data, move_flags(flags, m))
         })
     }
 }
@@ -950,7 +963,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         };
         move_impl(from, to, |f, t, m| unsafe {
-            real.call(f, t, progress, data, if m { flags | COPY_ALLOWED } else { flags })
+            real.call(f, t, progress, data, move_flags(flags, m))
         })
     }
 }
@@ -1494,5 +1507,20 @@ mod tests {
         // Long paths (>= 512 code units) pass through conservatively.
         let long = wide(&format!(r"C:\{}\file.pak", "a".repeat(520)));
         assert!(unsafe { might_be_screen_ini_w(long.as_ptr()) });
+    }
+
+    #[test]
+    fn move_flags_omits_copy_allowed_when_delay_until_reboot() {
+        const REPLACE_EXISTING: u32 = 0x1;
+        assert_eq!(move_flags(REPLACE_EXISTING, false), REPLACE_EXISTING);
+        assert_eq!(
+            move_flags(REPLACE_EXISTING, true),
+            REPLACE_EXISTING | COPY_ALLOWED
+        );
+        assert_eq!(move_flags(DELAY_UNTIL_REBOOT, true), DELAY_UNTIL_REBOOT);
+        assert_eq!(
+            move_flags(REPLACE_EXISTING | DELAY_UNTIL_REBOOT, true),
+            REPLACE_EXISTING | DELAY_UNTIL_REBOOT
+        );
     }
 }

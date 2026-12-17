@@ -415,13 +415,38 @@ crate::sys::ffi::ffi_fn! {
                 IN_SYNTH_SETCURSOR.with(|f| f.set(false));
             }
         }
+        let dispatched = std::cell::Cell::new(false);
         let call = |m: u32, w: usize, l: isize| -> isize {
-            if old == 0 {
-                return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
+            // Re-read the wrapped entry on subsequent dispatches in the same `focus_proc`
+            // invocation (after synthetic `WM_SETCURSOR` or multi-message pointer
+            // conversion) so re-entrant `SetWindowLongPtr(GWLP_WNDPROC)` or `WM_NCDESTROY`
+            // never invokes a stale or freed WndProc.
+            let (cur_old, cur_unicode) = if dispatched.replace(true) {
+                lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped")
+                    .iter()
+                    .find(|x| x.hwnd == h as usize)
+                    .map_or((0, unicode), |x| (x.old, x.unicode))
+            } else {
+                (old, unicode)
+            };
+            if cur_old == 0 {
+                return unsafe {
+                    if cur_unicode {
+                        DefWindowProcW(h, m, w, l)
+                    } else {
+                        DefWindowProcA(h, m, w, l)
+                    }
+                };
             }
-            let proc: WNDPROC = unsafe { std::mem::transmute::<usize, WNDPROC>(old) };
+            let proc: WNDPROC = unsafe { std::mem::transmute::<usize, WNDPROC>(cur_old) };
             let _guard = ForwardingGuard(FORWARDING.with(|f| f.replace((h as usize, m, w, l))));
-            unsafe { if unicode { CallWindowProcW(proc, h, m, w, l) } else { CallWindowProcA(proc, h, m, w, l) } }
+            unsafe {
+                if cur_unicode {
+                    CallWindowProcW(proc, h, m, w, l)
+                } else {
+                    CallWindowProcA(proc, h, m, w, l)
+                }
+            }
         };
         let mut w = w;
         let mut l = l;

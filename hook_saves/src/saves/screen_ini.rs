@@ -714,7 +714,7 @@ pub fn on_exit() {
     if !STATE.used.load(Ordering::Relaxed) {
         return;
     }
-    let was = super::BUSY.with(|b| b.replace(true));
+    let _busy = super::Busy::enter();
     if merge_all(true) {
         log!(
             "window: the game exits with its last screen settings still open: they're left in {}",
@@ -723,7 +723,6 @@ pub fn on_exit() {
     } else if let Some(d) = dir() {
         let _ = std::fs::remove_dir_all(d);
     }
-    super::BUSY.with(|b| b.set(was));
 }
 
 #[cfg(test)]
