@@ -1796,7 +1796,8 @@ mod tests {
             vtable: 0,
             flags: 0,
         };
-        let obj = &mut cb as *mut FakeCallback as usize;
+        let ptr = &raw mut cb;
+        let obj = ptr as usize;
         let id = 990_001;
         unsafe {
             detour_register(obj, id);
@@ -1806,8 +1807,10 @@ mod tests {
             let reg = lock_sdk(&STATE.registered, "steam.registered");
             assert_eq!(reg.get(&id).map(Vec::as_slice), Some(&[(obj, false)][..]));
         }
-        cb.flags = 2;
-        unsafe { detour_register(obj, id) };
+        unsafe {
+            (*ptr).flags = 2;
+            detour_register(obj, id);
+        }
         {
             let reg = lock_sdk(&STATE.registered, "steam.registered");
             assert_eq!(reg.get(&id).map(Vec::as_slice), Some(&[(obj, true)][..]));
