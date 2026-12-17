@@ -1067,3 +1067,83 @@ fn audio_mute_and_full_menu_rows_emit_commands() {
             .any(|r| matches!(r.main, Action::ToggleGameAudioMute | Action::OpenFullMenu))
     );
 }
+
+#[test]
+fn no_ip_redacts_bracketed_ipv6_punctuated_and_prefixed_public_ips() {
+    let cases = [
+        (
+            "UPnP: external port 5000 at [2001:db8::1]:5000",
+            "UPnP: external port 5000 at hidden",
+        ),
+        ("peer at ([2001:db8::1]:7777),", "peer at (hidden),"),
+        ("addr:203.0.113.7.", "addr:hidden."),
+        ("ip:2001:db8::1.", "ip:hidden."),
+        ("203.0.113.7,198.51.100.4", "hidden,hidden"),
+        ("mapped ::ffff:203.0.113.7 ok", "mapped hidden ok"),
+        (
+            "local 192.168.1.20 and 198.18.7.9",
+            "local 192.168.1.20 and 198.18.7.9",
+        ),
+        ("link-local [fe80::1]:5000", "link-local [fe80::1]:5000"),
+        ("room a1b2c3d4 at 12:30:45", "room a1b2c3d4 at 12:30:45"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(no_ip(input), want, "input: {input}");
+    }
+}
+
+#[test]
+fn peer_ping_ip_and_official_servers_respect_via_and_mode() {
+    peerparty_launcher_rt::i18n::set("en");
+    let mut o = Overlay::new("Game".into());
+    o.state = GameState::from_json(&serde_json::json!({
+        "t": "state",
+        "peers": [
+            {"id": "lan1", "name": "Alex", "via": "lan", "ip": ""},
+            {"id": "room1", "name": "Alex", "via": "room"},
+            {"id": "pub1", "name": "Alex", "via": "public", "fp": "1111-2222"}
+        ],
+        "internet": [
+            {
+                "mode": "room",
+                "online": true,
+                "peers": [{"name": "Alex", "rtt_ms": 15, "address": "10.244.0.2"}]
+            },
+            {
+                "mode": "public",
+                "online": true,
+                "peers": [{"name": "Alex", "rtt_ms": 48, "address": "198.18.2.3"}]
+            }
+        ]
+    }));
+    // LAN peer must not inherit an internet peer's stand-in IP or ping.
+    assert_eq!(o.ping_of(&o.state.peers[0]), None);
+    assert_eq!(o.ip_to_type(&o.state.peers[0]), None);
+    // Room and public peers with the same name each resolve against their own mode.
+    assert_eq!(
+        o.ip_to_type(&o.state.peers[1]).as_deref(),
+        Some("10.244.0.2")
+    );
+    assert_eq!(
+        o.ip_to_type(&o.state.peers[2]).as_deref(),
+        Some("198.18.2.3")
+    );
+    assert!(
+        o.ping_of(&o.state.peers[1])
+            .is_some_and(|p| p.contains("15 ms"))
+    );
+    assert!(
+        o.ping_of(&o.state.peers[2])
+            .is_some_and(|p| p.contains("48 ms"))
+    );
+
+    // Official Servers mode without a routable IP opens Details rather than SDK Join.
+    o.state.official_servers = true;
+    o.open(Page::Players, false);
+    let lan_row = o
+        .rows()
+        .into_iter()
+        .find(|r| r.id == "peer lan1")
+        .expect("LAN peer listed");
+    assert_eq!(lan_row.main, Action::Profile(0));
+}

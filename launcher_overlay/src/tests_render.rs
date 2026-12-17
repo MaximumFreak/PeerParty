@@ -684,4 +684,87 @@ fn telemetry_header_pill_colors_and_renders() {
         o.panel
             .is_some_and(|p| p.width() <= 420.0 && p.height() <= 540.0)
     );
+    // Non-finite telemetry values are ignored rather than formatted as "inf" / "0".
+    assert_eq!(
+        render::telemetry_text(Some(f32::NAN), Some(f32::INFINITY)),
+        None
+    );
+    assert_eq!(
+        render::telemetry_health_color(Some(f32::NAN), Some(f32::INFINITY)),
+        theme::TEXT3
+    );
+}
+
+/// Activating an alert row that opens the Network tab highlights the Network tab
+/// in that same frame (not waiting for a subsequent input).
+#[test]
+fn row_action_opening_network_highlights_network_tab_immediately() {
+    peerparty_launcher_rt::i18n::set("en");
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
+    let mut o = Overlay::new("Game".into());
+    o.state = GameState::from_json(&serde_json::json!({
+        "t": "state",
+        "lan_unreachable": 2,
+        "lan_other_version": 1,
+        "internet": []
+    }));
+    o.open(Page::Players, false);
+    draw(&ctx, &mut tex, &mut o, &mut prefs, Nav::default());
+    let opened = draw(
+        &ctx,
+        &mut tex,
+        &mut o,
+        &mut prefs,
+        Nav {
+            select: true,
+            ..Nav::default()
+        },
+    );
+    assert_eq!(o.page, Page::Network);
+    let again = draw(&ctx, &mut tex, &mut o, &mut prefs, Nav::default());
+    assert_eq!(
+        opened.px, again.px,
+        "the frame that opens Network already highlights the Network tab"
+    );
+}
+
+/// Clicking a tab repaints immediately (even when selection was already 0) and does
+/// not arm `sel_moved` from the previous page's row key.
+#[test]
+fn clicking_tab_switches_without_arming_sel_moved() {
+    peerparty_launcher_rt::i18n::set("en");
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
+    let mut o = Overlay::new("Game".into());
+    o.state = sample_state();
+    o.open(Page::Players, false);
+    press(&ctx, &mut tex, &mut o, &mut prefs, Nav::default());
+    let panel = o.panel.expect("panel drawn");
+    let tab_y = panel.top() + 20.0 + 58.0 + 16.0;
+    let mut switched = false;
+    for x in ((panel.left() as i32 + 120)..(panel.left() as i32 + 360)).step_by(20) {
+        let mut o2 = Overlay::new("Game".into());
+        o2.state = sample_state();
+        o2.open(Page::Players, false);
+        press(&ctx, &mut tex, &mut o2, &mut prefs, Nav::default());
+        click(
+            &ctx,
+            &mut tex,
+            &mut o2,
+            &mut prefs,
+            Pos2::new(x as f32, tab_y),
+        );
+        if o2.page == Page::Network {
+            assert!(
+                o2.sel_moved.is_none(),
+                "tab click must not arm sel_moved lockout"
+            );
+            switched = true;
+            break;
+        }
+    }
+    assert!(switched, "click should hit the Network tab");
 }
