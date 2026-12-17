@@ -1515,10 +1515,16 @@ mod reg {
         all: &'a serde_json::Value,
         under: &str,
     ) -> Vec<(String, &'a serde_json::Value)> {
+        if under.contains('\0') {
+            return Vec::new();
+        }
         let valid_seg = |s: &str| !s.is_empty() && !s.contains(['\\', '\0']);
         let mut out = Vec::new();
         let is_software_root = under.eq_ignore_ascii_case("software\\");
         for (rel, tree) in all.as_object().into_iter().flatten() {
+            if rel.contains('\0') {
+                continue;
+            }
             if rel.is_empty() && is_software_root {
                 for (vendor, vtree) in tree["keys"].as_object().into_iter().flatten() {
                     if !valid_seg(vendor) {
@@ -2065,7 +2071,9 @@ mod tests {
                         }
                     }
                 }
-            }
+            },
+            "\u{0}x": {"values": [], "keys": {}},
+            "Microsoft\u{0}x": {"values": [], "keys": {}}
         });
         std::fs::write(&file, serde_json::to_string_pretty(&dump).unwrap()).unwrap();
         let mut keys = reg::imported_keys(&file, "Software\\");
