@@ -971,3 +971,20 @@ pub struct Launch {
     /// identity.
     pub player: Option<u32>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_env_remove_if_not_explicit_respects_explicit_overrides() {
+        let mut env = ChildEnv::default();
+        env.set("SteamGameId", "12345");
+        env.remove_if_not_explicit("SteamGameId");
+        assert_eq!(env.get("SteamGameId"), Some(OsString::from("12345")));
+
+        let mut env2 = ChildEnv::default();
+        env2.remove_if_not_explicit("SteamGameId");
+        assert_eq!(env2.get("SteamGameId"), None);
+    }
+}

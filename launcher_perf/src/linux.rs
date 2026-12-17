@@ -1253,4 +1253,15 @@ mod tests {
         assert_eq!(map.get(&3), Some(&3072));
         assert_eq!(map.get(&80), Some(&(80 * 1024)));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn format_proton_cpu_topology_formats_expected_syntax() {
+        assert_eq!(format_proton_cpu_topology(&[]), None);
+        assert_eq!(format_proton_cpu_topology(&[0]), Some("1:0".into()));
+        assert_eq!(
+            format_proton_cpu_topology(&[0, 1, 4, 5]),
+            Some("4:0,1,4,5".into())
+        );
+    }
 }
