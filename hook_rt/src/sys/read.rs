@@ -49,7 +49,7 @@ pub fn wstr(p: usize) -> Option<String> {
     let end = region_end(p)?;
     let mut units = Vec::new();
     let mut cur = p;
-    while cur + 1 < end && units.len() < 512 {
+    while end.saturating_sub(cur) >= 2 && units.len() < 512 {
         let u = unsafe { (cur as *const u16).read_unaligned() };
         if u == 0 {
             return Some(String::from_utf16_lossy(&units));
@@ -72,7 +72,7 @@ pub fn steam_version_blob(p: usize) -> Option<String> {
             break;
         }
         budget -= s.len() + 1;
-        cur += s.len() + 1;
+        cur = cur.checked_add(s.len() + 1)?;
         parts.push(s);
         let end = region_end(cur)?;
         if cur >= end || unsafe { (cur as *const u8).read() } == 0 {
@@ -114,7 +114,10 @@ pub fn addrinfos(head: *const u8, next_offset: usize) -> String {
         let Some(end) = region_end(cur as usize) else {
             break;
         };
-        if (cur as usize) + next_offset + PTR > end {
+        let Some(req) = next_offset.max(AI_ADDR).checked_add(PTR) else {
+            break;
+        };
+        if end.saturating_sub(cur as usize) < req {
             break;
         }
         let addr = unsafe { cur.add(AI_ADDR).cast::<*const u8>().read_unaligned() };
@@ -135,7 +138,7 @@ fn sockaddr(p: *const u8) -> Option<String> {
         return None;
     }
     let end = region_end(p as usize)?;
-    if (p as usize) + 8 > end {
+    if end.saturating_sub(p as usize) < 8 {
         return None;
     }
     match unsafe { p.cast::<u16>().read_unaligned() } {
@@ -144,7 +147,7 @@ fn sockaddr(p: *const u8) -> Option<String> {
             Some(ipv4(b))
         }
         23 => {
-            if (p as usize) + 24 > end {
+            if end.saturating_sub(p as usize) < 24 {
                 return None;
             }
             let b = unsafe { std::slice::from_raw_parts(p.add(8), 16) };

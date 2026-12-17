@@ -33,6 +33,8 @@ fn bad(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
+/// Maximum bytes accepted in a single chunk-size header line (including extensions).
+const MAX_CHUNK_LINE: usize = 8 * 1024;
 /// Maximum total bytes accepted across chunked trailer lines.
 const MAX_TRAILERS: usize = 64 * 1024;
 
@@ -65,6 +67,13 @@ impl Dechunk {
     pub fn feed(&mut self, buf: &mut Vec<u8>) -> io::Result<bool> {
         loop {
             let Some(line) = find(buf, b"\r\n") else {
+                if self.trailers {
+                    if self.trailer_bytes.saturating_add(buf.len()) > MAX_TRAILERS {
+                        return Err(bad("trailers too big"));
+                    }
+                } else if buf.len() > MAX_CHUNK_LINE {
+                    return Err(bad("chunk size line too big"));
+                }
                 return Ok(false);
             };
             if self.trailers {
@@ -78,6 +87,9 @@ impl Dechunk {
                     return Err(bad("trailers too big"));
                 }
                 continue;
+            }
+            if line > MAX_CHUNK_LINE {
+                return Err(bad("chunk size line too big"));
             }
             let text = std::str::from_utf8(&buf[..line]).map_err(|_| bad("bad chunk size"))?;
             let size_hex = text.split(';').next().unwrap_or("").trim();
@@ -221,6 +233,16 @@ mod tests {
             }
         }
         assert!(failed, "excessive trailers must be rejected");
+        // Unterminated oversized chunk-size or trailer lines are rejected before CRLF arrives.
+        let mut d = Dechunk::new(100);
+        let mut huge_line = vec![b'0'; MAX_CHUNK_LINE + 1];
+        assert!(d.feed(&mut huge_line).is_err());
+
+        let mut d = Dechunk::new(100);
+        let mut buf = b"0\r\n".to_vec();
+        assert!(!d.feed(&mut buf).unwrap());
+        buf.resize(MAX_TRAILERS + 1, b'a');
+        assert!(d.feed(&mut buf).is_err());
     }
 
     #[test]

@@ -93,24 +93,47 @@ pub fn executable(p: usize) -> bool {
 /// Where the readable region `p` is in ends.
 pub fn readable_end(p: usize) -> Option<usize> {
     let info = query(p).filter(|i| can_read(i.Protect))?;
-    Some(info.BaseAddress as usize + info.RegionSize)
+    Some((info.BaseAddress as usize).saturating_add(info.RegionSize))
 }
 
-/// Whether every region of `[p, p + len)` allows `ok`.
-fn span_allows(p: usize, len: usize, ok: fn(u32) -> bool) -> bool {
+/// Core region-stepping check for `[p, p + len)`, separated from `VirtualQuery` so edge
+/// cases (address-space top overflow, zero-size regions) can be tested directly.
+fn span_allows_with(
+    p: usize,
+    len: usize,
+    mut query_region: impl FnMut(usize) -> Option<(usize, usize)>,
+) -> bool {
     let Some(end) = p.checked_add(len) else {
         return false;
     };
     let mut at = p;
     loop {
-        let Some(info) = query(at).filter(|i| ok(i.Protect)) else {
+        let Some((base, size)) = query_region(at) else {
             return false;
         };
-        at = info.BaseAddress as usize + info.RegionSize;
-        if at >= end || len == 0 {
+        if len == 0 {
             return true;
         }
+        let Some(next) = base.checked_add(size) else {
+            return true;
+        };
+        if next >= end {
+            return true;
+        }
+        if next <= at {
+            return false;
+        }
+        at = next;
     }
+}
+
+/// Whether every region of `[p, p + len)` allows `ok`.
+fn span_allows(p: usize, len: usize, ok: fn(u32) -> bool) -> bool {
+    span_allows_with(p, len, |addr| {
+        query(addr)
+            .filter(|i| ok(i.Protect))
+            .map(|i| (i.BaseAddress as usize, i.RegionSize))
+    })
 }
 
 /// Whether `len` bytes from `p` can be read (across regions).
@@ -300,5 +323,31 @@ mod tests {
             guard.disarm();
         }
         assert_eq!(unsafe { GetLastError() }, CLOBBERED);
+    }
+
+    #[test]
+    fn span_allows_handles_top_of_address_space_and_zero_size_regions() {
+        // Region reaching the top of the address space overflows base + size without wrapping.
+        assert!(span_allows_with(usize::MAX - 0x100, 0x100, |_| {
+            Some((usize::MAX - 0xfff, 0x1000))
+        }));
+        // A zero-size or non-advancing region must terminate cleanly instead of looping forever.
+        assert!(!span_allows_with(0x1000, 0x2000, |addr| Some((addr, 0))));
+        assert!(!span_allows_with(0x2000, 0x2000, |_| Some((
+            0x1000, 0x1000
+        ))));
+        // Multi-region walk succeeds across contiguous regions and fails on a gap.
+        assert!(span_allows_with(0x1000, 0x2000, |addr| match addr {
+            0x1000 => Some((0x1000, 0x1000)),
+            0x2000 => Some((0x2000, 0x1000)),
+            _ => None,
+        }));
+        assert!(!span_allows_with(0x1000, 0x3000, |addr| match addr {
+            0x1000 => Some((0x1000, 0x1000)),
+            0x2000 => Some((0x2000, 0x1000)),
+            _ => None,
+        }));
+        // Zero-length span succeeds when the probed address is allowed.
+        assert!(span_allows_with(0x1000, 0, |_| Some((0x1000, 0))));
     }
 }
