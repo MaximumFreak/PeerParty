@@ -45,6 +45,53 @@ struct HttpsRequest {
     _session: H,
 }
 
+fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
+    if url.contains(['\0', '\r', '\n']) {
+        return Err("invalid url".into());
+    }
+    let rest = url.strip_prefix("https://").ok_or("only https")?;
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(idx) => {
+            let (a, tail) = rest.split_at(idx);
+            if tail.starts_with('?') {
+                (a, format!("/{tail}"))
+            } else {
+                (a, tail.to_string())
+            }
+        }
+        None => (rest, "/".to_string()),
+    };
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let end = after_open.find(']').ok_or("invalid host")?;
+        let host = &after_open[..end];
+        let tail = &after_open[end + 1..];
+        let port = if tail.is_empty() {
+            INTERNET_DEFAULT_HTTPS_PORT
+        } else if let Some(p) = tail.strip_prefix(':') {
+            let parsed = p.parse::<u16>().map_err(|_| "invalid port".to_string())?;
+            if parsed == 0 {
+                return Err("invalid port".into());
+            }
+            parsed
+        } else {
+            return Err("invalid host".into());
+        };
+        (host, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        let parsed = p.parse::<u16>().map_err(|_| "invalid port".to_string())?;
+        if parsed == 0 {
+            return Err("invalid port".into());
+        }
+        (h, parsed)
+    } else {
+        (authority, INTERNET_DEFAULT_HTTPS_PORT)
+    };
+    if host.is_empty() {
+        return Err("invalid host".into());
+    }
+    Ok((host.to_string(), port, path))
+}
+
 fn open_https_request(
     url: &str,
     method: &str,
@@ -54,11 +101,7 @@ fn open_https_request(
     redirect_policy: u32,
     ok_status: impl FnOnce(u32) -> bool,
 ) -> Result<HttpsRequest, String> {
-    let rest = url.strip_prefix("https://").ok_or("only https")?;
-    let (host, path) = match rest.split_once('/') {
-        Some((h, p)) => (h, format!("/{p}")),
-        None => (rest, "/".to_string()),
-    };
+    let (host, port, path) = parse_https_url(url)?;
     let body_len = match body {
         Some(b) => u32::try_from(b.len()).map_err(|_| "request body too large".to_string())?,
         None => 0,
@@ -76,12 +119,7 @@ fn open_https_request(
             return Err(err("WinHttpOpen"));
         }
         WinHttpSetTimeouts(session.0, timeouts.0, timeouts.1, timeouts.2, timeouts.3);
-        let conn = H(WinHttpConnect(
-            session.0,
-            w(host).as_ptr(),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        ));
+        let conn = H(WinHttpConnect(session.0, w(&host).as_ptr(), port, 0));
         if conn.0.is_null() {
             return Err(err("WinHttpConnect"));
         }
@@ -126,14 +164,17 @@ fn open_https_request(
         }
         let mut code = 0u32;
         let mut len = 4u32;
-        WinHttpQueryHeaders(
+        if WinHttpQueryHeaders(
             req.0,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             std::ptr::null(),
             (&mut code as *mut u32).cast(),
             &mut len,
             std::ptr::null_mut(),
-        );
+        ) == 0
+        {
+            return Err(err("WinHttpQueryHeaders"));
+        }
         if !ok_status(code) {
             return Err(format!("HTTP {code}"));
         }
@@ -218,37 +259,43 @@ pub fn download_to_file(
             .create_new(true)
             .open(dest)
             .map_err(|e| format!("create: {e}"))?;
-        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut downloaded = 0u64;
-        loop {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err("cancelled".into());
+        let write_res: Result<u64, String> = (|| {
+            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut downloaded = 0u64;
+            loop {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                let mut n = 0u32;
+                if WinHttpReadData(
+                    http.req.0,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u32,
+                    &mut n,
+                ) == 0
+                {
+                    return Err(err("reading the download"));
+                }
+                if n == 0 {
+                    break;
+                }
+                downloaded += u64::from(n);
+                if downloaded > max {
+                    return Err("the download is too large".into());
+                }
+                writer
+                    .write_all(&buf[..n as usize])
+                    .map_err(|e| format!("write: {e}"))?;
+                on_progress(downloaded, total);
             }
-            let mut n = 0u32;
-            if WinHttpReadData(
-                http.req.0,
-                buf.as_mut_ptr().cast(),
-                buf.len() as u32,
-                &mut n,
-            ) == 0
-            {
-                return Err(err("reading the download"));
-            }
-            if n == 0 {
-                break;
-            }
-            downloaded += u64::from(n);
-            if downloaded > max {
-                return Err("the download is too large".into());
-            }
-            writer
-                .write_all(&buf[..n as usize])
-                .map_err(|e| format!("write: {e}"))?;
-            on_progress(downloaded, total);
+            writer.flush().map_err(|e| format!("flush: {e}"))?;
+            Ok(downloaded)
+        })();
+        if write_res.is_err() {
+            let _ = std::fs::remove_file(dest);
         }
-        writer.flush().map_err(|e| format!("flush: {e}"))?;
-        Ok(downloaded)
+        write_res
     }
 }
 
@@ -285,5 +332,39 @@ mod tests {
         assert!(format_headers(&[("Accept", "application/json\r\nX-Inject: 1")]).is_err());
         assert!(format_headers(&[("Accept", "application/json\0")]).is_err());
         assert!(format_headers(&[("Bad\0Key", "val")]).is_err());
+    }
+
+    #[test]
+    fn parse_https_url_handles_ports_ipv6_queries_and_rejects_bad_input() {
+        assert_eq!(
+            parse_https_url("https://api.example.com/v1/releases").unwrap(),
+            (
+                "api.example.com".to_string(),
+                INTERNET_DEFAULT_HTTPS_PORT,
+                "/v1/releases".to_string()
+            )
+        );
+        assert_eq!(
+            parse_https_url("https://example.com:8443/v1?x=1").unwrap(),
+            ("example.com".to_string(), 8443, "/v1?x=1".to_string())
+        );
+        assert_eq!(
+            parse_https_url("https://example.com?x=1").unwrap(),
+            (
+                "example.com".to_string(),
+                INTERNET_DEFAULT_HTTPS_PORT,
+                "/?x=1".to_string()
+            )
+        );
+        assert_eq!(
+            parse_https_url("https://[::1]:9443/health").unwrap(),
+            ("::1".to_string(), 9443, "/health".to_string())
+        );
+        assert!(parse_https_url("http://example.com/").is_err());
+        assert!(parse_https_url("https:///missing-host").is_err());
+        assert!(parse_https_url("https://example.com:0/").is_err());
+        assert!(parse_https_url("https://example.com:99999/").is_err());
+        assert!(parse_https_url("https://example.com/\r\nX-Bad: 1").is_err());
+        assert!(parse_https_url("https://example.com/\0").is_err());
     }
 }

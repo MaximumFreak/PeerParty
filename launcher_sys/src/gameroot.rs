@@ -65,6 +65,8 @@ fn too_wide(dir: &Path) -> bool {
         env_dir("USERPROFILE"),
         env_dir("LOCALAPPDATA"),
         env_dir("APPDATA"),
+        env_dir("HOME"),
+        env_dir("XDG_DATA_HOME"),
     ];
     if wide.iter().flatten().any(|w| *w == d) {
         return true;
@@ -91,6 +93,7 @@ fn too_wide(dir: &Path) -> bool {
             | "program files"
             | "program files (x86)"
             | "users"
+            | "home"
     )
 }
 
@@ -242,5 +245,15 @@ mod tests {
         let (found, _) = find(&bin.join("Proj-Win64-Shipping.exe"), &[]).unwrap();
         assert_eq!(found, root);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_home_directory_as_too_wide() {
+        assert!(too_wide(Path::new("/home")));
+        if let Some(home) = std::env::var_os("HOME") {
+            let home_path = PathBuf::from(home);
+            assert!(too_wide(&home_path));
+            assert!(find(&home_path.join("game.exe"), &[]).is_none());
+        }
     }
 }
