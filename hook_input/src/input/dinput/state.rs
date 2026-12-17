@@ -125,6 +125,15 @@ pub(super) struct Format {
     pub(super) objs: Vec<Obj>,
 }
 
+/// Last synced state for a pinned DirectInput mouse. `deltas` is `None` when the
+/// baseline was invalidated (e.g. during `Policy::BlockAll` where live mouse counters
+/// are unavailable) so the next active read latches the current counters with zero jump.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MouseLast {
+    pub(super) deltas: Option<(i32, i32, i32)>,
+    pub(super) buttons: u32,
+}
+
 /// One device, as asked once (and its format as the game set it). Copied out of `STATE.devs`
 /// on every read, so what's big is shared.
 #[derive(Clone)]
@@ -141,8 +150,8 @@ pub(super) struct Dev {
     /// The last state its buffered reads handed out (a joystick carrying the virtual pad,
     /// or a pinned DirectInput keyboard).
     pub(super) last: Option<Arc<[u8]>>,
-    /// Last `(delta_x, delta_y, wheel_delta, buttons)` read for a pinned DirectInput mouse.
-    pub(super) last_mouse: Option<(i32, i32, i32, u32)>,
+    /// Last synced delta counters and buttons read for a pinned DirectInput mouse.
+    pub(super) last_mouse: Option<MouseLast>,
 }
 
 /// Per-seat bindings from DirectInput joystick object pointer `this` to in-game pad port

@@ -39,6 +39,10 @@ pub(super) struct SeatState {
     pub(super) key: AtomicU64,
     /// Topology flags (`INPUT_FLAG_PAD_STANDBY`) remembered for `BlockAll`.
     pub(super) flags: AtomicU32,
+    /// Pinned keyboard `device_key` remembered for `BlockAll` topology.
+    pub(super) kb_device_key: AtomicU64,
+    /// Pinned mouse `device_key` remembered for `BlockAll` topology.
+    pub(super) mouse_device_key: AtomicU64,
     /// Full multi-pad seat identity (`0..=8` pads, at rest) remembered for `BlockAll` topology.
     pub(super) pads: Mutex<
         Option<(
@@ -73,6 +77,8 @@ impl SeatState {
             slot: AtomicU32::new(0),
             key: AtomicU64::new(0),
             flags: AtomicU32::new(0),
+            kb_device_key: AtomicU64::new(0),
+            mouse_device_key: AtomicU64::new(0),
             pads: Mutex::new("input.seat.pads", None),
             multi_hash: AtomicU64::new(0),
             at_ms: AtomicU64::new(0),
@@ -157,6 +163,10 @@ pub(super) fn sync_seat_from_shm(held: bool) {
 pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
     SEAT.flags
         .store(flags & INPUT_FLAG_PAD_STANDBY, Ordering::Relaxed);
+    SEAT.kb_device_key
+        .store(snap.keyboard.device_key, Ordering::Relaxed);
+    SEAT.mouse_device_key
+        .store(snap.mouse.device_key, Ordering::Relaxed);
     let count = snap.effective_pad_count();
     let mut hash = (count as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     for i in 0..count {
@@ -307,6 +317,14 @@ pub(super) fn seat() -> Option<InputSnapshot> {
         return None;
     }
     let flags = SEAT.flags.load(Ordering::Relaxed);
+    let keyboard = peerparty_protocol::input_shm::VirtualKeyboard {
+        device_key: SEAT.kb_device_key.load(Ordering::Relaxed),
+        ..Default::default()
+    };
+    let mouse = peerparty_protocol::input_shm::VirtualMouse {
+        device_key: SEAT.mouse_device_key.load(Ordering::Relaxed),
+        ..Default::default()
+    };
     if let Some((pads, count)) = *super::lock_state(&SEAT.pads, "seat::pads") {
         let pad = if count > 0 {
             pads[0]
@@ -319,6 +337,8 @@ pub(super) fn seat() -> Option<InputSnapshot> {
             pad,
             pads,
             pad_count: count,
+            keyboard,
+            mouse,
             ..Default::default()
         });
     }
@@ -333,6 +353,8 @@ pub(super) fn seat() -> Option<InputSnapshot> {
         mode: InputMode::Virtual,
         flags,
         pad,
+        keyboard,
+        mouse,
         ..Default::default()
     })
 }

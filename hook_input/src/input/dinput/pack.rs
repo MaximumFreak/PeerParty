@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use peerparty_protocol::input_shm::{VirtualKeyboard, VirtualMouse, VirtualPad};
 
-use super::state::{Format, STATE, What};
+use super::state::{Format, MouseLast, STATE, What};
 
 pub(super) fn middle(min: i32, max: i32) -> i32 {
     ((min as i64 + max as i64) / 2) as i32
@@ -209,12 +209,15 @@ pub(super) fn apply_keyboard_state(buf: &mut [u8], kb: &VirtualKeyboard) {
 pub(super) fn pack_mouse_state(
     buf: &mut [u8],
     m: &VirtualMouse,
-    prev: Option<(i32, i32, i32, u32)>,
-) -> (i32, i32, i32, u32) {
+    prev: Option<MouseLast>,
+) -> MouseLast {
     buf.fill(0);
-    let cur = (m.delta_x, m.delta_y, m.wheel_delta, m.buttons);
-    let (dx, dy, dz) = match prev {
-        Some((px, py, pz, _)) => (
+    let cur = MouseLast {
+        deltas: Some((m.delta_x, m.delta_y, m.wheel_delta)),
+        buttons: m.buttons,
+    };
+    let (dx, dy, dz) = match prev.and_then(|p| p.deltas) {
+        Some((px, py, pz)) => (
             m.delta_x.wrapping_sub(px),
             m.delta_y.wrapping_sub(py),
             m.wheel_delta.wrapping_sub(pz),
@@ -274,21 +277,23 @@ pub(super) unsafe fn emit_pinned_keyboard_events(
 }
 
 /// Writes synthetic buffered DirectInput mouse events (`DIDEVICEOBJECTDATA`) for a pinned
-/// mouse. When `active` is true, diffs `(dx, dy, dz, buttons)` against `prev`; when
-/// `active` is false (unfocused or blocked), emits button-up (`0`) events for any buttons
-/// previously reported down in `prev` and syncs the delta baseline to `cur` so
-/// re-activation never produces a spurious delta jump.
+/// mouse. When `active` is `Some((dx, dy, dz, buttons))`, diffs deltas and buttons against
+/// `prev` (re-baselining with zero delta jump if `prev.deltas` was invalidated during
+/// `Policy::BlockAll`). When `active` is `None` (unfocused or blocked), emits button-up
+/// (`0`) events for any buttons previously reported down in `prev` and sets the next delta
+/// baseline to `inactive_deltas` (`Some(...)` when unfocused with live SHM counters, or
+/// `None` during `Policy::BlockAll` so re-activation never produces a spurious delta jump).
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn emit_pinned_mouse_events(
     data: *mut u8,
     sz: usize,
     room: u32,
-    active: bool,
-    cur: (i32, i32, i32, u32),
-    prev: Option<(i32, i32, i32, u32)>,
+    active: Option<(i32, i32, i32, u32)>,
+    inactive_deltas: Option<(i32, i32, i32)>,
+    prev: Option<MouseLast>,
     at: u32,
     mut next_seq: impl FnMut() -> u32,
-) -> (u32, (i32, i32, i32, u32)) {
+) -> (u32, MouseLast) {
     let mut w = 0u32;
     let mut emit = |ofs: u32, val: u32| -> bool {
         if w < room {
@@ -306,32 +311,39 @@ pub(super) unsafe fn emit_pinned_mouse_events(
             false
         }
     };
-    if active {
-        let (px, py, pz, pbtn) = prev.unwrap_or(cur);
-        let mut given = (px, py, pz, pbtn);
-        let dx = cur.0.wrapping_sub(px);
-        let dy = cur.1.wrapping_sub(py);
-        let dz = cur.2.wrapping_sub(pz);
+    if let Some((cx, cy, cz, cbtn)) = active {
+        let pbtn = prev.map_or(cbtn, |p| p.buttons);
+        let (px, py, pz) = prev.and_then(|p| p.deltas).unwrap_or((cx, cy, cz));
+        let mut given_deltas = (px, py, pz);
+        let mut given_btn = pbtn;
+        let dx = cx.wrapping_sub(px);
+        let dy = cy.wrapping_sub(py);
+        let dz = cz.wrapping_sub(pz);
         if dx != 0 && emit(0, dx as u32) {
-            given.0 = cur.0;
+            given_deltas.0 = cx;
         }
         if dy != 0 && emit(4, dy as u32) {
-            given.1 = cur.1;
+            given_deltas.1 = cy;
         }
         if dz != 0 && emit(8, dz as u32) {
-            given.2 = cur.2;
+            given_deltas.2 = cz;
         }
         for b in 0..5u32 {
             let bit = 1u32 << b;
-            if (cur.3 & bit) != (pbtn & bit)
-                && emit(12 + b, if cur.3 & bit != 0 { 0x80 } else { 0 })
+            if (cbtn & bit) != (pbtn & bit) && emit(12 + b, if cbtn & bit != 0 { 0x80 } else { 0 })
             {
-                given.3 = (given.3 & !bit) | (cur.3 & bit);
+                given_btn = (given_btn & !bit) | (cbtn & bit);
             }
         }
-        (w, given)
+        (
+            w,
+            MouseLast {
+                deltas: Some(given_deltas),
+                buttons: given_btn,
+            },
+        )
     } else {
-        let pbtn = prev.map_or(0, |p| p.3);
+        let pbtn = prev.map_or(0, |p| p.buttons);
         let mut given_btn = pbtn;
         for b in 0..5u32 {
             let bit = 1u32 << b;
@@ -339,7 +351,13 @@ pub(super) unsafe fn emit_pinned_mouse_events(
                 given_btn &= !bit;
             }
         }
-        (w, (cur.0, cur.1, cur.2, given_btn))
+        (
+            w,
+            MouseLast {
+                deltas: inactive_deltas,
+                buttons: given_btn,
+            },
+        )
     }
 }
 
