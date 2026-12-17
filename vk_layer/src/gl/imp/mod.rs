@@ -8,7 +8,8 @@ mod sys;
 mod vk_alloc;
 
 pub use hooks::{
-    eglGetProcAddress, eglSwapBuffers, glXGetProcAddress, glXGetProcAddressARB, glXSwapBuffers,
+    eglDestroyContext, eglGetProcAddress, eglSwapBuffers, glXDestroyContext, glXGetProcAddress,
+    glXGetProcAddressARB, glXSwapBuffers,
 };
 
 #[cfg(test)]
