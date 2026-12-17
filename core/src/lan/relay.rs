@@ -476,7 +476,9 @@ pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
 }
 
 /// The far end of a relayed connection reached us: our mesh takes it as it takes an
-/// internet tunnel's.
+/// internet tunnel's. Returns `false` if the relay thread could not be spawned (the
+/// caller holds `inner.state` locked and must clean up under that lock instead of
+/// calling `closed`).
 fn answer(
     this: Weak<Inner>,
     key: EndKey,
@@ -484,18 +486,17 @@ fn answer(
     fp: Option<String>,
     name: String,
     rx: Receiver<Vec<u8>>,
-) {
-    let this_spawn = this.clone();
-    if thread::Builder::new()
+) -> bool {
+    thread::Builder::new()
         .name("peerparty-relay".into())
         .spawn(move || {
             let unreg = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-            let Some(inner) = this_spawn.upgrade() else {
+            let Some(inner) = this.upgrade() else {
                 return;
             };
             let Some(port) = inner.mesh_port.get().copied() else {
                 drop(inner);
-                closed(&this_spawn, key, unreg);
+                closed(&this, key, unreg);
                 return;
             };
             let tcp = TcpStream::connect_timeout(
@@ -504,22 +505,19 @@ fn answer(
             );
             let Ok(tcp) = tcp else {
                 drop(inner);
-                closed(&this_spawn, key, unreg);
+                closed(&this, key, unreg);
                 return;
             };
             let Ok(addr) = tcp.local_addr() else {
                 drop(inner);
-                closed(&this_spawn, key, unreg);
+                closed(&this, key, unreg);
                 return;
             };
             register(&inner, addr, key.1, name, trust, fp);
             drop(inner);
-            pump(this_spawn, key, addr, tcp, rx);
+            pump(this, key, addr, tcp, rx);
         })
-        .is_err()
-    {
-        closed(&this, key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
-    }
+        .is_ok()
 }
 
 /// Carries a relayed connection between our mesh's loopback socket and the player in
@@ -867,9 +865,14 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
     let fp = (trust == Trust::Public).then(|| public::fingerprint(&s.peers[&far].conn.key));
     (inner.log)(&format!("lan peer {far}: reached us through {hop}"));
     let Some(this) = inner.this.get().cloned() else {
+        s.relay.ends.remove(&key);
+        refuse(s);
         return;
     };
-    answer(this, key, trust, fp, s.peers[&far].name.clone(), rx);
+    if !answer(this, key, trust, fp, s.peers[&far].name.clone(), rx) {
+        s.relay.ends.remove(&key);
+        refuse(s);
+    }
 }
 
 /// Bytes between two others that we carry: a new connection only for two players both
