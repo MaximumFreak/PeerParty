@@ -751,7 +751,8 @@ fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), String> {
 
 fn desktop_entry_content(install_dir: &Path) -> String {
     let dir = install_dir.display();
-    let exec_bin = handoff::desktop_exec_arg(&install_dir.join("peerparty"));
+    let exec_path = format!("{dir}/peerparty");
+    let exec_bin = handoff::desktop_exec_arg(Path::new(&exec_path));
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
