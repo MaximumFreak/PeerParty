@@ -312,7 +312,17 @@ impl Link {
         self.acked(their_recv);
         // Our own `Msg::Session` told the peer how far we've read.
         self.acked = self.recv;
-        self.numbered()
+        // Resumed: the peer is back live, so any away-period overfull mark clears and the
+        // replay buffer returns to its live bound.
+        self.overfull = false;
+        let out = self.numbered();
+        while self.kept_bytes > KEEP_MAX {
+            let Some(old) = self.kept.pop_front() else {
+                break;
+            };
+            self.kept_bytes -= size(&old);
+        }
+        out
     }
 }
 
@@ -486,6 +496,34 @@ mod tests {
         }
         assert_eq!(c.standing().first, 1);
         assert!(c.overfull());
+    }
+
+    #[test]
+    fn replay_clears_overfull_and_restores_live_bound() {
+        let mut l = Link::new(1);
+        for n in 0..5 {
+            l.sent(&data(n, KEEP_MAX / 4), true);
+        }
+        assert!(l.overfull());
+        assert!(l.kept_bytes() > KEEP_MAX);
+        // Peer resumes before the grace tick evicts it, having received nothing yet:
+        // all 5 messages are returned for replay, overfull clears, and the retained
+        // buffer trims back to KEEP_MAX.
+        let out = l.replay(0);
+        assert_eq!(out.len(), 5);
+        assert!(!l.overfull());
+        assert!(l.kept_bytes() <= KEEP_MAX);
+
+        // Same when the peer already received part of the backlog.
+        let mut l2 = Link::new(2);
+        for n in 0..5 {
+            l2.sent(&data(n, KEEP_MAX / 4), true);
+        }
+        assert!(l2.overfull());
+        let out2 = l2.replay(3);
+        assert_eq!(out2.len(), 2);
+        assert!(!l2.overfull());
+        assert!(l2.kept_bytes() <= KEEP_MAX);
     }
 
     #[test]
