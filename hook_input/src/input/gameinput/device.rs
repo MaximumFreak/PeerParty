@@ -100,17 +100,32 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(19)) };
         let mut buf = [0u8; 512];
         let n = unsafe { get_pnp(d, buf.len() as u32, buf.as_mut_ptr()) };
-        release(d);
-        if n > 0 {
-            let len = (n as usize).min(buf.len());
-            let slice = &buf[..len];
-            let end = slice.iter().position(|&b| b == 0).unwrap_or(len);
-            if let Ok(path) = std::str::from_utf8(&slice[..end]) {
-                let key = kbm_device_key(path);
-                if key != 0 {
-                    return Some(key);
-                }
+        let key = if n > 0 && (n as usize) <= buf.len() {
+            let slice = &buf[..n as usize];
+            let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+            std::str::from_utf8(&slice[..end])
+                .ok()
+                .map(kbm_device_key)
+                .filter(|&k| k != 0)
+        } else if (n as usize) > buf.len() && n <= 4096 {
+            let mut big = vec![0u8; n as usize];
+            let n2 = unsafe { get_pnp(d, n, big.as_mut_ptr()) };
+            if n2 > 0 && (n2 as usize) <= big.len() {
+                let slice = &big[..n2 as usize];
+                let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+                std::str::from_utf8(&slice[..end])
+                    .ok()
+                    .map(kbm_device_key)
+                    .filter(|&k| k != 0)
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        release(d);
+        if key.is_some() {
+            return key;
         }
     }
     if let Some(d) = unsafe { query(device, &IID_DEVICE_V1) } {
@@ -142,7 +157,11 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
 /// per-device KBM keys (`device_key != 0`) are assigned. Shared KBM (`device_key == 0`)
 /// always passes here (readings are gated by `should_hold` on active focus).
 pub(super) fn own_kbm_device(device: usize, kind_hint: u32, snap: &InputSnapshot) -> bool {
-    let supported = device_supported_input(device).unwrap_or(kind_hint);
+    let supported = match device_supported_input(device) {
+        Some(s) if kind_hint != 0 => s & kind_hint,
+        Some(s) => s,
+        None => kind_hint,
+    };
     let check_kb = supported & KEYBOARD != 0 && snap.keyboard.device_key != 0;
     let check_mouse = supported & MOUSE != 0 && snap.mouse.device_key != 0;
     if !check_kb && !check_mouse {
@@ -151,7 +170,7 @@ pub(super) fn own_kbm_device(device: usize, kind_hint: u32, snap: &InputSnapshot
     let Some(pnp) = device_pnp_key(device) else {
         return false;
     };
-    (!check_kb || pnp == snap.keyboard.device_key) && (!check_mouse || pnp == snap.mouse.device_key)
+    (check_kb && pnp == snap.keyboard.device_key) || (check_mouse && pnp == snap.mouse.device_key)
 }
 
 /// Whether a KBM GameInput reading belongs to this seat's pinned keyboard/mouse.
@@ -175,7 +194,7 @@ pub(super) fn own_kbm_reading(reading: usize, kind_hint: u32, snap: &InputSnapsh
     };
     let pnp = device_pnp_key(raw_dev);
     release(raw_dev);
-    (kb_key == 0 || pnp == Some(kb_key)) && (mouse_key == 0 || pnp == Some(mouse_key))
+    (kb_key != 0 && pnp == Some(kb_key)) || (mouse_key != 0 && pnp == Some(mouse_key))
 }
 
 /// A reading's gamepad state (`GetGamepadState`, slot 22 of v0 or slot 18 of v4); `None`
