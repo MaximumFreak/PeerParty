@@ -30,6 +30,10 @@ use crate::util::ws::{
     OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
 };
 
+/// Upper bound on stored per-channel publication offsets so long sessions cannot leak
+/// entries for channels that were never explicitly cleared.
+const MAX_OFFSETS: usize = 1024;
+
 pub(crate) enum Out {
     Text(String),
 }
@@ -58,6 +62,9 @@ impl WireState {
     pub(crate) fn publish(&self, channel: &str, payload: &str) {
         let offset = {
             let mut o = super::lock_sdk(&self.offsets, "ugs.wire.offsets");
+            if !o.contains_key(channel) && o.len() >= MAX_OFFSETS {
+                o.clear();
+            }
             let n = o.entry(channel.to_string()).or_insert(0);
             *n += 1;
             *n
@@ -112,6 +119,11 @@ impl WireState {
                 let _ = tx.send(Out::Text(msg.clone()));
             }
         }
+        super::lock_sdk(&self.offsets, "ugs.wire.offsets").remove(channel);
+    }
+
+    pub(crate) fn forget(&self, channel: &str) {
+        super::lock_sdk(&self.offsets, "ugs.wire.offsets").remove(channel);
     }
 
     pub(crate) fn subscribe(&self, channel: &str, conn: u64, tx: &Sender<Out>) {
@@ -149,6 +161,11 @@ pub fn publish(channel: &str, payload: &str) {
 /// Tells the channel's subscribers they were removed (the SDK's KickedFromLobby).
 pub fn kick(channel: &str) {
     super::state().wire.kick(channel);
+}
+
+/// Drops stored publication offset state for a channel whose lobby has ended.
+pub fn forget(channel: &str) {
+    super::state().wire.forget(channel);
 }
 
 fn subscribe(channel: &str, conn: u64, tx: &Sender<Out>) {
@@ -341,7 +358,9 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
                 ) => {}
             Err(e) => return Err(e),
         }
@@ -418,5 +437,94 @@ mod tests {
         unsubscribe(None, 77);
         publish("lobby:pre", "{}");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn kick_and_forget_clear_channel_offsets_and_publish_caps_map() {
+        let ws = WireState::new();
+        ws.publish("lobby:a", "{}");
+        ws.publish("lobby:a", "{}");
+        assert_eq!(ws.offset_of("lobby:a"), 2);
+        ws.kick("lobby:a");
+        assert_eq!(ws.offset_of("lobby:a"), 0);
+
+        ws.publish("lobby:b", "{}");
+        assert_eq!(ws.offset_of("lobby:b"), 1);
+        ws.forget("lobby:b");
+        assert_eq!(ws.offset_of("lobby:b"), 0);
+
+        for i in 0..=MAX_OFFSETS + 4 {
+            ws.publish(&format!("lobby:cap-{i}"), "{}");
+        }
+        let len = super::super::lock_sdk(&ws.offsets, "ugs.wire.offsets").len();
+        assert!(len <= MAX_OFFSETS, "offsets len {len} exceeded cap");
+    }
+
+    #[test]
+    fn serve_retries_on_interrupted_read() {
+        struct InterruptThenPing {
+            step: usize,
+            written: Vec<u8>,
+        }
+        impl Read for InterruptThenPing {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.step += 1;
+                match self.step {
+                    1 => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                    2 => {
+                        // Masked client PING frame with 2-byte payload "hi".
+                        let mask = [0x11u8, 0x22, 0x33, 0x44];
+                        let ping = [
+                            0x80 | OP_PING,
+                            0x80 | 2,
+                            mask[0],
+                            mask[1],
+                            mask[2],
+                            mask[3],
+                            b'h' ^ mask[0],
+                            b'i' ^ mask[1],
+                        ];
+                        buf[..ping.len()].copy_from_slice(&ping);
+                        Ok(ping.len())
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        impl Write for InterruptThenPing {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.written.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let req = Request {
+            method: "GET".into(),
+            path: "/v2/ws".into(),
+            headers: vec![(
+                "Sec-WebSocket-Key".into(),
+                "dGhlIHNhbXBsZSBub25jZQ==".into(),
+            )],
+            body: Vec::new(),
+        };
+        let mut stream = InterruptThenPing {
+            step: 0,
+            written: Vec::new(),
+        };
+        serve(&mut stream, &req, Vec::new());
+
+        let header_end = stream
+            .written
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP 101 handshake");
+        let head = std::str::from_utf8(&stream.written[..header_end]).unwrap();
+        assert!(head.starts_with("HTTP/1.1 101 Switching Protocols"));
+        let rest = &stream.written[header_end + 4..];
+        let (fin, op, payload, _) = parse_frame(rest).expect("PONG frame after EINTR");
+        assert!(fin && op == OP_PONG && payload == b"hi");
     }
 }
