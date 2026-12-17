@@ -1299,7 +1299,7 @@ ffi_fn! {
     pub(super) unsafe extern "C" fn get_latency_timings_nv(
         device: vk::VkDevice,
         swapchain: vk::VkSwapchainKHR,
-        p_latency_marker_info: *mut c_void,
+        p_latency_marker_info: *mut vk::VkGetLatencyMarkerInfoNV,
     ) {
         unsafe {
             if device.is_null() {
@@ -1309,6 +1309,9 @@ ffi_fn! {
                 return;
             };
             if is_virtual_swapchain(&state, swapchain) {
+                if !p_latency_marker_info.is_null() {
+                    (*p_latency_marker_info).timing_count = 0;
+                }
                 return;
             }
             if let Some(f) = state.get_latency_timings_nv {

@@ -7,7 +7,7 @@ use crate::sys::detour::DetourSlot;
 use peerparty_vk_proto::vk_dispatch::{
     FAST_DEVICE_SLOTS, FAST_QUEUE_SLOTS, FastDispatchTable, FastHandleMap,
 };
-use peerparty_vk_proto::vk_ffi::VkReleaseSwapchainImagesInfoEXT;
+use peerparty_vk_proto::vk_ffi::{VkGetLatencyMarkerInfoNV, VkReleaseSwapchainImagesInfoEXT};
 use peerparty_vk_proto::vk_swapchain::{PresentPNextSlice, extract_present_fence};
 
 use super::*;
@@ -39,7 +39,8 @@ pub(super) type SetLatencySleepMode =
     unsafe extern "system" fn(usize, u64, *const std::ffi::c_void) -> i32;
 pub(super) type SetLatencyMarker = unsafe extern "system" fn(usize, u64, *const std::ffi::c_void);
 pub(super) type LatencySleep = unsafe extern "system" fn(usize, u64, *mut std::ffi::c_void) -> i32;
-pub(super) type GetLatencyTimings = unsafe extern "system" fn(usize, u64, *mut std::ffi::c_void);
+pub(super) type GetLatencyTimings =
+    unsafe extern "system" fn(usize, u64, *mut VkGetLatencyMarkerInfoNV);
 pub(super) type QueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
 pub(super) type QueueSubmit2 = unsafe extern "system" fn(usize, u32, usize, u64) -> i32;
 pub(super) type CreateSurface =
@@ -1453,9 +1454,12 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_latency_timings_nv(
         dev: usize,
         swapchain: u64,
-        info: *mut std::ffi::c_void,
+        info: *mut VkGetLatencyMarkerInfoNV,
     ) {
         if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
+            if !info.is_null() {
+                unsafe { (*info).timing_count = 0 };
+            }
             return;
         }
         let pfn = real_for(Some(dev), DispatchFn::GetLatencyTimingsNv);
