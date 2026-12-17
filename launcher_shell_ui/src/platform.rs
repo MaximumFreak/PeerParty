@@ -13,7 +13,7 @@ pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, OpenClipboard,
     };
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     const CF_UNICODETEXT: u32 = 13;
 
     if unsafe { OpenClipboard(hwnd) } == 0 {
@@ -24,12 +24,16 @@ pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
         if h.is_null() {
             None
         } else {
+            let max_u16 = (GlobalSize(h) / 2).min(65_536);
             let ptr = GlobalLock(h) as *const u16;
-            if ptr.is_null() {
+            if ptr.is_null() || max_u16 == 0 {
+                if !ptr.is_null() {
+                    GlobalUnlock(h);
+                }
                 None
             } else {
                 let mut len = 0usize;
-                while *ptr.add(len) != 0 && len < 65_536 {
+                while len < max_u16 && *ptr.add(len) != 0 {
                     len += 1;
                 }
                 let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
@@ -44,6 +48,7 @@ pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
 
 #[cfg(windows)]
 pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
+    use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -65,7 +70,11 @@ pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
             if !dst.is_null() {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), dst, w.len());
                 GlobalUnlock(h);
-                SetClipboardData(CF_UNICODETEXT, h);
+                if SetClipboardData(CF_UNICODETEXT, h).is_null() {
+                    GlobalFree(h);
+                }
+            } else {
+                GlobalFree(h);
             }
         }
         CloseClipboard();
@@ -74,11 +83,15 @@ pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
 
 #[cfg(windows)]
 pub(crate) fn open_url(url: &str) {
+    use windows_sys::Win32::Foundation::FreeLibrary;
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return;
+    }
     let dll = wide("shell32.dll");
     let h = unsafe {
         LoadLibraryExW(
@@ -113,6 +126,7 @@ pub(crate) fn open_url(url: &str) {
             )
         };
     }
+    unsafe { FreeLibrary(h) };
 }
 
 #[cfg(not(windows))]

@@ -16,6 +16,7 @@ use peerparty_launcher_input::pad::{self, DeviceInfo, Haptic, Style};
 pub struct PadThread {
     rx: Receiver<(u32, Style, f32, u8)>,
     front: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
     haptic: Arc<AtomicU8>,
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
     devices_gen: Arc<AtomicU64>,
@@ -27,15 +28,23 @@ pub struct PadThread {
     pub style: Style,
 }
 
+impl Drop for PadThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 impl PadThread {
     pub fn start(ctx: egui::Context) -> PadThread {
         let (tx, rx) = channel();
         let front = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let haptic = Arc::new(AtomicU8::new(0));
         let devices = Arc::new(Mutex::new(Vec::<DeviceInfo>::new()));
         let devices_gen = Arc::new(AtomicU64::new(0));
         let device_count = Arc::new(AtomicUsize::new(0));
         let f = front.clone();
+        let stop_flag = stop.clone();
         let haptic_tx = haptic.clone();
         let devs_shared = devices.clone();
         let devs_gen = devices_gen.clone();
@@ -55,6 +64,10 @@ impl PadThread {
                 #[cfg(target_os = "linux")]
                 let mut post_wake_rescan: Option<std::time::Instant> = None;
                 loop {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        pads.stop_rumble();
+                        return;
+                    }
                     #[cfg(target_os = "linux")]
                     let woke_from_sleep = {
                         let cur = peerparty_launcher_input::linux_pads::suspend_secs();
@@ -136,6 +149,7 @@ impl PadThread {
         PadThread {
             rx,
             front,
+            stop,
             haptic,
             devices,
             devices_gen,

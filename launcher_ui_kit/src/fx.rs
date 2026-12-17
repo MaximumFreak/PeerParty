@@ -150,7 +150,14 @@ pub fn spotlight(p: &Painter, rect: Rect, r: f32, at: Pos2, reach: f32, color: C
 }
 
 pub fn spotlight_shape(rect: Rect, r: f32, at: Pos2, reach: f32, color: Color32) -> Shape {
-    if !theme::effects() || color.a() == 0 {
+    if !theme::effects()
+        || color.a() == 0
+        || !rect.is_finite()
+        || rect.width() <= 2.0
+        || rect.height() <= 2.0
+        || !reach.is_finite()
+        || reach <= 0.0
+    {
         return Shape::Noop;
     }
     let inside = rect.shrink(1.0);
@@ -201,7 +208,7 @@ pub fn rim(
     let s = sides(rect, 16.0);
     let outer = outline(rect, r, 8, s);
     let inner = outline(rect.shrink(width), (r - width).max(0.0), 8, s);
-    let lit = theme::effects();
+    let lit = theme::effects() && reach.is_finite() && reach > 0.0;
     let cols: Vec<Color32> = outer
         .iter()
         .map(|q| {
@@ -439,5 +446,35 @@ pub fn electric_edge(p: &Painter, rect: Rect, r: f32, t: f32, seed: u64, color: 
             pts.push(edge[i] + normal * next() * 3.2 * taper);
         }
         strike(p, pts, color, strength, 1.1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spotlight_shape_handles_tiny_rects_and_non_positive_reach() {
+        let zero = Rect::from_min_size(Pos2::ZERO, Vec2::ZERO);
+        let tiny = Rect::from_min_size(pos2(10.0, 20.0), vec2(1.5, 1.5));
+        let normal = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 60.0));
+        let col = Color32::from_rgba_unmultiplied(100, 150, 255, 80);
+
+        assert!(matches!(
+            spotlight_shape(zero, 8.0, Pos2::ZERO, 50.0, col),
+            Shape::Noop
+        ));
+        assert!(matches!(
+            spotlight_shape(tiny, 4.0, pos2(10.0, 20.0), 50.0, col),
+            Shape::Noop
+        ));
+        assert!(matches!(
+            spotlight_shape(normal, 8.0, pos2(20.0, 20.0), 0.0, col),
+            Shape::Noop
+        ));
+        assert!(matches!(
+            spotlight_shape(normal, 8.0, pos2(20.0, 20.0), f32::NAN, col),
+            Shape::Noop
+        ));
     }
 }
