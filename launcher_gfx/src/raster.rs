@@ -364,6 +364,9 @@ impl Textures {
 }
 
 fn sample(t: &Texture, u: f32, v: f32) -> [f32; 4] {
+    if t.w == 0 || t.h == 0 || t.rgba.len() < t.w.saturating_mul(t.h) {
+        return [0.0; 4];
+    }
     if !t.linear {
         let x = ((u * t.w as f32) as isize).clamp(0, t.w as isize - 1) as usize;
         let y = ((v * t.h as f32) as isize).clamp(0, t.h as isize - 1) as usize;
@@ -614,5 +617,24 @@ mod tests {
         assert_eq!(a, 255);
         assert!((r as i32 - 128).abs() <= 1, "{r}");
         assert!((b as i32 - 127).abs() <= 1, "{b}");
+    }
+
+    #[test]
+    fn sample_empty_or_truncated_texture_returns_zero() {
+        let empty = Texture {
+            w: 0,
+            h: 0,
+            rgba: Vec::new(),
+            linear: true,
+        };
+        assert_eq!(sample(&empty, 0.5, 0.5), [0.0; 4]);
+
+        let truncated = Texture {
+            w: 4,
+            h: 4,
+            rgba: vec![[255; 4]; 2],
+            linear: false,
+        };
+        assert_eq!(sample(&truncated, 0.5, 0.5), [0.0; 4]);
     }
 }

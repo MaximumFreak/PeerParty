@@ -387,11 +387,8 @@ impl Blitter {
             unsafe extern "system" fn(usize, usize)
         )?;
         let s = surface(&vk, instance);
-        let made = Self::with_instance(vk, instance, destroy_instance, s, device_exts, can_present);
-        if made.is_none() {
-            unsafe { destroy_instance(instance, 0) };
-        }
-        made.map(|b| (b, s))
+        Self::with_instance(vk, instance, destroy_instance, s, device_exts, can_present)
+            .map(|b| (b, s))
     }
 
     pub(super) fn with_instance(
@@ -402,6 +399,52 @@ impl Blitter {
         device_exts: &[&CStr],
         can_present: impl Fn(&Vk, usize, usize, u32, u64) -> bool,
     ) -> Option<Blitter> {
+        type DestroySurface = unsafe extern "system" fn(usize, u64, usize);
+        struct InitGuard {
+            instance: usize,
+            surface: u64,
+            dev: usize,
+            destroy_surface: Option<DestroySurface>,
+            destroy_device: Option<PfnDestroyDevice>,
+            destroy_instance: unsafe extern "system" fn(usize, usize),
+            armed: bool,
+        }
+        impl Drop for InitGuard {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                unsafe {
+                    if self.dev != 0
+                        && let Some(destroy_device) = self.destroy_device
+                    {
+                        destroy_device(self.dev, 0);
+                    }
+                    if self.surface != 0
+                        && let Some(destroy_surface) = self.destroy_surface
+                    {
+                        destroy_surface(self.instance, self.surface, 0);
+                    }
+                    (self.destroy_instance)(self.instance, 0);
+                }
+            }
+        }
+        let mut init_guard = InitGuard {
+            instance,
+            surface,
+            dev: 0,
+            destroy_surface: (surface != 0)
+                .then(|| {
+                    vkfn!(
+                        vk.instance_fn(instance, c"vkDestroySurfaceKHR"),
+                        DestroySurface
+                    )
+                })
+                .flatten(),
+            destroy_device: None,
+            destroy_instance,
+            armed: true,
+        };
         type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
         type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
         type MemProps = unsafe extern "system" fn(usize, *mut u8);
@@ -498,11 +541,13 @@ impl Blitter {
             #[cfg(not(unix))]
             return None;
         }
+        init_guard.dev = dev;
         let gdpa = vkfn!(
             vk.instance_fn(instance, c"vkGetDeviceProcAddr"),
             PfnGetProcAddr
         )?;
         let d = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
+        init_guard.destroy_device = vkfn!(d(c"vkDestroyDevice"), PfnDestroyDevice);
         #[cfg(unix)]
         {
             if dmabuf_ext.external_memory_fd {
@@ -522,6 +567,43 @@ impl Blitter {
         let mem_types = (0..count as usize)
             .map(|i| u32::from_le_bytes(props[4 + i * 8..8 + i * 8].try_into().unwrap()))
             .collect();
+        let mut pool = 0u64;
+        let mut fences = [0u64; FRAMES];
+        let mut cmds = [0usize; FRAMES];
+        let pool_info: [usize; 3] = [39, 0, 0x2 | (family as usize) << 32];
+        let fence_info: [usize; 3] = [8, 0, 1];
+        if unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) } != 0 {
+            return None;
+        }
+        for fence in &mut fences {
+            if unsafe { (fx.create_fence)(dev, &fence_info, 0, fence) } != 0 {
+                unsafe {
+                    for f in fences {
+                        if f != 0 {
+                            (fx.destroy_fence)(dev, f, 0);
+                        }
+                    }
+                    (fx.destroy_pool)(dev, pool, 0);
+                }
+                return None;
+            }
+        }
+        let ai = AllocInfo {
+            s_type: 40,
+            next: 0,
+            pool,
+            level: 0,
+            count: FRAMES as u32,
+        };
+        if unsafe { (fx.alloc_cmd)(dev, &ai, cmds.as_mut_ptr()) } != 0 {
+            unsafe {
+                for f in fences {
+                    (fx.destroy_fence)(dev, f, 0);
+                }
+                (fx.destroy_pool)(dev, pool, 0);
+            }
+            return None;
+        }
         let gfx = Gfx::new(dev, &d);
         #[cfg(unix)]
         let host_dmabuf_caps = query_host_dmabuf_caps(
@@ -532,7 +614,8 @@ impl Blitter {
             dmabuf_ext.image_drm_format_modifier,
         );
         let egui = gfx.as_ref().and_then(|g| egui::VulkanEgui::new(dev, g));
-        let mut b = Blitter {
+        init_guard.armed = false;
+        Some(Blitter {
             vk,
             instance,
             phys,
@@ -540,9 +623,9 @@ impl Blitter {
             queue,
             family,
             fx,
-            pool: 0,
-            cmds: [0; FRAMES],
-            fences: [0; FRAMES],
+            pool,
+            cmds,
+            fences,
             in_flight: [false; FRAMES],
             slot: 0,
             mem_types,
@@ -578,28 +661,7 @@ impl Blitter {
             pane_snapshots_scratch: Vec::with_capacity(8),
             dirty_flags_scratch: Vec::with_capacity(8),
             destroy_instance,
-        };
-        let pool_info: [usize; 3] = [39, 0, 0x2 | (family as usize) << 32];
-        let fence_info: [usize; 3] = [8, 0, 1];
-        if unsafe { (b.fx.create_pool)(dev, &pool_info, 0, &mut b.pool) } != 0 {
-            return None;
-        }
-        for i in 0..FRAMES {
-            if unsafe { (b.fx.create_fence)(dev, &fence_info, 0, &mut b.fences[i]) } != 0 {
-                return None;
-            }
-        }
-        let ai = AllocInfo {
-            s_type: 40,
-            next: 0,
-            pool: b.pool,
-            level: 0,
-            count: FRAMES as u32,
-        };
-        if unsafe { (b.fx.alloc_cmd)(dev, &ai, b.cmds.as_mut_ptr()) } != 0 {
-            return None;
-        }
-        Some(b)
+        })
     }
 
     /// Whether the full-GPU shader compositor pipeline initialized cleanly.
@@ -677,13 +739,17 @@ impl Blitter {
         }
         let mut reqs = [0u64; 3];
         unsafe { (self.fx.image_reqs)(self.dev, image, &mut reqs) };
-        let Some(mem) = self
-            .alloc(reqs, &[0x1, 0])
-            .filter(|m| unsafe { (self.fx.bind_image)(self.dev, image, *m, 0) } == 0)
-        else {
+        let Some(mem) = self.alloc(reqs, &[0x1, 0]) else {
             unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
             return None;
         };
+        if unsafe { (self.fx.bind_image)(self.dev, image, mem, 0) } != 0 {
+            unsafe {
+                (self.fx.destroy_image)(self.dev, image, 0);
+                (self.fx.free_mem)(self.dev, mem, 0);
+            }
+            return None;
+        }
         Some((image, mem))
     }
 
@@ -719,20 +785,22 @@ impl Blitter {
         }
         let mut reqs = [0u64; 3];
         unsafe { (self.fx.buffer_reqs)(self.dev, buf, &mut reqs) };
+        let Some(mem) = self.alloc(reqs, &[0x2 | 0x4 | 0x8, 0x2 | 0x4]) else {
+            unsafe { (self.fx.destroy_buffer)(self.dev, buf, 0) };
+            return None;
+        };
         let mut ptr = std::ptr::null_mut();
-        let mem = self
-            .alloc(reqs, &[0x2 | 0x4 | 0x8, 0x2 | 0x4])
-            .filter(|m| unsafe {
-                (self.fx.bind_buffer)(self.dev, buf, *m, 0) == 0
-                    && (self.fx.map)(self.dev, *m, 0, u64::MAX, 0, &mut ptr) == 0
-            });
-        match mem {
-            Some(m) => Some((buf, m, ptr)),
-            None => {
-                unsafe { (self.fx.destroy_buffer)(self.dev, buf, 0) };
-                None
+        if unsafe {
+            (self.fx.bind_buffer)(self.dev, buf, mem, 0) != 0
+                || (self.fx.map)(self.dev, mem, 0, u64::MAX, 0, &mut ptr) != 0
+        } {
+            unsafe {
+                (self.fx.destroy_buffer)(self.dev, buf, 0);
+                (self.fx.free_mem)(self.dev, mem, 0);
             }
+            return None;
         }
+        Some((buf, mem, ptr))
     }
 
     pub(super) fn alloc_staging_pair(&self, size: usize) -> Option<[(u64, u64, *mut u8); FRAMES]> {

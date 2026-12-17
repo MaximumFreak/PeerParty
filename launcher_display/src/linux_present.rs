@@ -83,6 +83,22 @@ pub(super) fn sync_wants(
             r.signal_pace();
         }
     }
+    let still_owned = |ring: &Arc<peerparty_launcher_gfx::ring::RingBlock>| {
+        w.1.iter()
+            .any(|x| !x.preview && x.ring.as_ref().is_some_and(|r| Arc::ptr_eq(r, ring)))
+    };
+    for (i, old) in wants.iter().enumerate().skip(w.1.len()) {
+        blitter.forget(i);
+        if !old.preview
+            && let Some(r) = &old.ring
+            && !still_owned(r)
+        {
+            r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
+            r.header().set_flag(FLAG_HIDDEN, false);
+            r.header().stop_reading();
+            r.signal_pace();
+        }
+    }
     *wants = w.1.clone();
     let host_caps = blitter.host_dmabuf_caps();
     for want in wants.iter() {
@@ -926,7 +942,17 @@ impl PresentLoop {
         mut recreate_swap: impl FnMut(&mut Blitter, &mut Option<Swap>) -> bool,
     ) -> bool {
         if swap.is_none() {
-            std::thread::sleep(Duration::from_millis(50));
+            if !poll_fn(50) {
+                return false;
+            }
+            if shared.quit.load(Ordering::Acquire) {
+                return false;
+            }
+            recreate_swap(b, swap);
+            if swap.is_some() {
+                self.last_present = None;
+                self.dirty = true;
+            }
             return true;
         }
         if !self.coalescer.has_pending_frame() && !self.dirty {
@@ -1048,11 +1074,9 @@ impl PresentLoop {
             active_egui,
         );
         if !b.submit(acq_sem, rendered) {
-            if let Some(s) = swap.as_mut()
-                && let Some(l) = s.image_layouts.get_mut(index as usize)
-            {
-                *l = UNDEFINED;
-            }
+            recreate_swap(b, swap);
+            self.last_present = None;
+            self.dirty = true;
             return true;
         }
         if shared.quit.load(Ordering::Acquire) {

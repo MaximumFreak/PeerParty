@@ -739,8 +739,9 @@ mod imp {
                         WEnum::Value(wl_keyboard::KeyState::Released) => false,
                         _ => return,
                     };
-                    if let Some(vk) =
-                        peerparty_launcher_input::input_hub::linux_raw::evdev_key_to_vk(key as u16)
+                    if let Some(vk) = u16::try_from(key)
+                        .ok()
+                        .and_then(peerparty_launcher_input::input_hub::linux_raw::evdev_key_to_vk)
                     {
                         let captured =
                             crate::unix::input::push_key_on(state.monitor, u32::from(vk), down);

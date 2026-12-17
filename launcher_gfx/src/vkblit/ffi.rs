@@ -78,6 +78,7 @@ impl Library {
                     if !f.is_null() {
                         return Some((Library(h), f as Pfn));
                     }
+                    unsafe { libc::dlclose(h) };
                 }
             }
             None
@@ -98,7 +99,11 @@ impl Library {
             if h.is_null() {
                 return None;
             }
-            let f = unsafe { GetProcAddress(h, c"vkGetInstanceProcAddr".as_ptr().cast()) }?;
+            let Some(f) = (unsafe { GetProcAddress(h, c"vkGetInstanceProcAddr".as_ptr().cast()) })
+            else {
+                unsafe { windows_sys::Win32::Foundation::FreeLibrary(h) };
+                return None;
+            };
             Some((Library(h.cast()), f as Pfn))
         }
     }
