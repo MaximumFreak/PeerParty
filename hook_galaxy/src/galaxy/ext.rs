@@ -783,9 +783,12 @@ vtable_group! {
         }
         "FileRead" fn file_read(_this: usize, name: *const c_char, data: *mut u8, size: u32) -> u32 {
             ours();
+            if data.is_null() || size == 0 {
+                return 0;
+            }
             let Some(got) = storage_path(&s(name)).and_then(|p| std::fs::read(p).ok()) else { return 0 };
             let n = got.len().min(size as usize);
-            if !data.is_null() && n > 0 {
+            if n > 0 {
                 unsafe { std::ptr::copy_nonoverlapping(got.as_ptr(), data, n) };
             }
             n as u32
@@ -996,9 +999,11 @@ vtable_group! {
             let (c, n) = (s(container), s(name));
             match cloud_read(&c, &n) {
                 None => get_failed(&c, &n, CLOUD_NOT_FOUND, listener),
-                Some(d) if d.len() > len as usize => get_failed(&c, &n, CLOUD_BUFFER_TOO_SMALL, listener),
+                Some(d) if d.len() > len as usize || (!d.is_empty() && buf.is_null()) => {
+                    get_failed(&c, &n, CLOUD_BUFFER_TOO_SMALL, listener)
+                }
                 Some(d) => {
-                    if !buf.is_null() && !d.is_empty() {
+                    if !d.is_empty() {
                         unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), buf, d.len()) };
                     }
                     get_succeeded(&c, &n, d.len() as u32, listener);
@@ -1009,6 +1014,9 @@ vtable_group! {
             ours();
             let (c, n) = (s(container), s(name));
             let Some(d) = cloud_read(&c, &n) else { return get_failed(&c, &n, CLOUD_NOT_FOUND, listener) };
+            if !d.is_empty() && write == 0 {
+                return get_failed(&c, &n, CLOUD_WRITE_FUNC_ERROR, listener);
+            }
             if write != 0 {
                 let write: WriteFunc = unsafe { std::mem::transmute(write) };
                 for chunk in d.chunks(64 << 10) {

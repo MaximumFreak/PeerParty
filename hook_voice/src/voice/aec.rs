@@ -15,6 +15,7 @@
 //! our own), wmcodecdsp.h for the property ids.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::DEVICE_RATE;
 use crate::log;
@@ -116,7 +117,7 @@ fn index_of(enumerator: usize, flow: u32, id: &str) -> Option<u32> {
 #[repr(C)]
 struct Buffer {
     vtbl: *const BufferVtbl,
-    refs: u32,
+    refs: AtomicU32,
     len: u32,
     data: Vec<u8>,
 }
@@ -145,14 +146,14 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return 0x8000_4003_u32 as i32; // E_POINTER
         }
-        if iid.is_null() {
+        if this.is_null() || iid.is_null() {
             unsafe { *out = 0 };
             return 0x8000_4003_u32 as i32; // E_POINTER
         }
         let iid = unsafe { &*iid };
         if iid.same(&IID_MEDIA_BUFFER) || iid.same(&IID_UNKNOWN) {
             unsafe {
-                (*this).refs += 1;
+                (*this).refs.fetch_add(1, Ordering::AcqRel);
                 *out = this as usize;
             }
             0
@@ -165,25 +166,39 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn buf_add_ref(this: *mut Buffer) -> u32 {
-        unsafe {
-            (*this).refs += 1;
-            (*this).refs
+        if this.is_null() {
+            return 0;
         }
+        unsafe { (*this).refs.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     /// The buffer lives in `Capture` (a Box), so the count only tracks the DSP's references.
     unsafe extern "system" fn buf_release(this: *mut Buffer) -> u32 {
-        unsafe {
-            (*this).refs = (*this).refs.saturating_sub(1);
-            (*this).refs
+        if this.is_null() {
+            return 0;
+        }
+        let refs = unsafe { &(*this).refs };
+        let mut cur = refs.load(Ordering::Acquire);
+        loop {
+            if cur == 0 {
+                return 0;
+            }
+            let next = cur - 1;
+            match refs.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return next,
+                Err(actual) => cur = actual,
+            }
         }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn buf_set_length(this: *mut Buffer, len: u32) -> Hresult {
+        if this.is_null() {
+            return 0x8000_4003_u32 as i32; // E_POINTER
+        }
         let b = unsafe { &mut *this };
         if len as usize > b.data.len() {
             return 0x8007_0057_u32 as i32; // E_INVALIDARG
@@ -195,7 +210,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn buf_max_length(this: *mut Buffer, out: *mut u32) -> Hresult {
-        if out.is_null() {
+        if this.is_null() || out.is_null() {
             return 0x8000_4003_u32 as i32; // E_POINTER
         }
         unsafe { *out = (*this).data.len() as u32 };
@@ -205,6 +220,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn buf_get(this: *mut Buffer, data: *mut *mut u8, len: *mut u32) -> Hresult {
+        if this.is_null() {
+            return 0x8000_4003_u32 as i32; // E_POINTER
+        }
         let b = unsafe { &mut *this };
         unsafe {
             if !data.is_null() {
@@ -437,7 +455,7 @@ impl Capture {
         // A second of audio; the DSP hands out 10 ms at a time.
         let buf = Box::new(Buffer {
             vtbl: &BUFFER_VTBL,
-            refs: 1,
+            refs: AtomicU32::new(1),
             len: 0,
             data: vec![0; DEVICE_RATE as usize * 2],
         });
@@ -513,7 +531,7 @@ mod tests {
 
         let mut buf = Box::new(Buffer {
             vtbl: &BUFFER_VTBL,
-            refs: 1,
+            refs: AtomicU32::new(1),
             len: 0,
             data: vec![0; 16],
         });
@@ -528,10 +546,41 @@ mod tests {
             e_pointer
         );
         assert_eq!(out, 0);
+        out = 0xdeadusize;
+        assert_eq!(
+            unsafe { buf_qi(std::ptr::null_mut(), &IID_MEDIA_BUFFER, &mut out) },
+            e_pointer
+        );
+        assert_eq!(out, 0);
         assert_eq!(
             unsafe { buf_max_length(&mut *buf, std::ptr::null_mut()) },
             e_pointer
         );
+        let mut max = 0u32;
+        assert_eq!(
+            unsafe { buf_max_length(std::ptr::null_mut(), &mut max) },
+            e_pointer
+        );
+        assert_eq!(
+            unsafe { buf_set_length(std::ptr::null_mut(), 0) },
+            e_pointer
+        );
+        assert_eq!(
+            unsafe {
+                buf_get(
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            e_pointer
+        );
+        assert_eq!(unsafe { buf_add_ref(std::ptr::null_mut()) }, 0);
+        assert_eq!(unsafe { buf_release(std::ptr::null_mut()) }, 0);
+        assert_eq!(unsafe { buf_add_ref(&mut *buf) }, 2);
+        assert_eq!(unsafe { buf_release(&mut *buf) }, 1);
+        assert_eq!(unsafe { buf_release(&mut *buf) }, 0);
+        assert_eq!(unsafe { buf_release(&mut *buf) }, 0);
     }
 
     /// Opens the DSP on this PC's devices and reads a moment of audio (skipped without
