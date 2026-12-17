@@ -535,15 +535,17 @@ mod tests {
     #[test]
     fn note_seat_snap_updates_pads_and_hash_atomically() {
         let _turn = crate::overlay::test_turn();
-        let snap1 = InputSnapshot {
-            pad: VirtualPad {
-                connected: true,
-                hid_key: 0x1111,
-                ..Default::default()
-            },
+        let pad1 = VirtualPad {
+            connected: true,
+            hid_key: 0x1111,
+            ..Default::default()
+        };
+        let mut snap1 = InputSnapshot {
+            pad: pad1,
             pad_count: 1,
             ..Default::default()
         };
+        snap1.pads[0] = pad1;
         note_seat_snap(&snap1, 0);
         let h1 = SEAT.multi_hash.load(Ordering::Acquire);
         {
@@ -553,21 +555,24 @@ mod tests {
             assert_eq!(pads[0].hid_key, 0x1111);
         }
 
-        let mut snap2 = InputSnapshot {
-            pad: VirtualPad {
-                connected: true,
-                hid_key: 0x2222,
-                ..Default::default()
-            },
-            pad_count: 2,
+        let pad2a = VirtualPad {
+            connected: true,
+            hid_key: 0x2222,
             ..Default::default()
         };
-        snap2.extra_pads[0] = VirtualPad {
+        let pad2b = VirtualPad {
             connected: true,
             hid_key: 0x3333,
             wgi_id: 0x4444,
             ..Default::default()
         };
+        let mut snap2 = InputSnapshot {
+            pad: pad2a,
+            pad_count: 2,
+            ..Default::default()
+        };
+        snap2.pads[0] = pad2a;
+        snap2.pads[1] = pad2b;
         note_seat_snap(&snap2, 0);
         let h2 = SEAT.multi_hash.load(Ordering::Acquire);
         assert_ne!(h1, h2);
