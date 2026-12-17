@@ -70,7 +70,7 @@ fn parse_cpu_sets(buf: &[u8]) -> Vec<CpuSetEntry> {
     let mut off = 0usize;
     while off + 20 <= buf.len() {
         let size = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
-        if size < 20 || off + size > buf.len() {
+        if size < 20 || off.checked_add(size).is_none_or(|end| end > buf.len()) {
             break;
         }
         let kind = u32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap());
@@ -212,17 +212,18 @@ pub fn recommended_worker_cores(total_logical: u32, instances: u32) -> Option<u3
 }
 
 fn kernel32_proc(name: &std::ffi::CStr) -> Option<usize> {
-    let m = unsafe {
+    static KERNEL32: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let m = *KERNEL32.get_or_init(|| unsafe {
         LoadLibraryExW(
             wide("kernel32.dll").as_ptr(),
             std::ptr::null_mut(),
             LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if m.is_null() {
+        ) as usize
+    });
+    if m == 0 {
         return None;
     }
-    unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize)
+    unsafe { GetProcAddress(m as _, name.as_ptr().cast()) }.map(|f| f as usize)
 }
 
 #[cfg(test)]
@@ -318,6 +319,35 @@ mod tests {
         assert_eq!(recommended_worker_cores(16, 4), Some(4));
         assert_eq!(recommended_worker_cores(12, 4), Some(4));
         assert_eq!(recommended_worker_cores(16, 1), None);
+    }
+
+    #[test]
+    fn parse_cpu_sets_handles_malformed_and_overflowing_sizes() {
+        let mut buf = Vec::new();
+        // Valid 24-byte entry (kind=0, id=256, group=0, logical=1, core=0, llc=0, eff=1).
+        let mut valid = [0u8; 24];
+        valid[0..4].copy_from_slice(&24u32.to_le_bytes());
+        valid[4..8].copy_from_slice(&0u32.to_le_bytes());
+        valid[8..12].copy_from_slice(&256u32.to_le_bytes());
+        valid[12..14].copy_from_slice(&0u16.to_le_bytes());
+        valid[14] = 1;
+        valid[15] = 0;
+        valid[16] = 0;
+        valid[18] = 1;
+        buf.extend_from_slice(&valid);
+
+        // Trailing malformed entry with u32::MAX size must stop cleanly without overflow.
+        let mut bad = [0u8; 24];
+        bad[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        buf.extend_from_slice(&bad);
+
+        let parsed = parse_cpu_sets(&buf);
+        assert_eq!(parsed, vec![entry(256, 1, 0, 0, 1)]);
+
+        // Entry with size < 20 stops immediately.
+        let mut too_small = [0u8; 24];
+        too_small[0..4].copy_from_slice(&12u32.to_le_bytes());
+        assert!(parse_cpu_sets(&too_small).is_empty());
     }
 
     #[test]

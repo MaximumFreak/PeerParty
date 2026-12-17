@@ -732,7 +732,7 @@ pub(super) fn hid_paths() -> Vec<String> {
         {
             break;
         }
-        let mut buf = vec![0u8; 1024];
+        let mut buf = vec![0u32; 256];
         let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
         unsafe { (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32 };
         if unsafe {
@@ -740,7 +740,7 @@ pub(super) fn hid_paths() -> Vec<String> {
                 set,
                 &iface,
                 detail,
-                buf.len() as u32,
+                std::mem::size_of_val(buf.as_slice()) as u32,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             )
