@@ -101,9 +101,7 @@ pub(super) fn filtered(kind: u32) -> Option<InputSnapshot> {
 
 pub fn hidden() {
     let held: Vec<(u32, usize, usize)> =
-        crate::input::lock_state(&STATE.held, "input.gameinput.held")
-            .drain(..)
-            .collect();
+        crate::input::lock_state(&STATE.held, "input.gameinput.held").drain_and_bump();
     for (_, _, r) in held {
         release(r);
     }

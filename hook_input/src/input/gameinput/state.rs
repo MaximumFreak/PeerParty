@@ -317,10 +317,56 @@ impl ProbeWake {
     }
 }
 
+/// Held GameInput readings cached while input is blocked, with a monotonic epoch bumped
+/// by `hidden()` so an in-flight `GetCurrentReading` call cannot cache a stale reading
+/// after `hidden()` drains the cache—without re-entering `policy()` under `STATE.held`.
+pub(super) struct HeldReadings {
+    pub(super) epoch: u64,
+    pub(super) entries: Vec<(u32, usize, usize)>,
+}
+
+impl HeldReadings {
+    pub(super) const fn new() -> Self {
+        Self {
+            epoch: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    pub(super) fn find(&self, kind: u32, device: usize) -> Option<usize> {
+        self.entries
+            .iter()
+            .find_map(|(k, d, r)| (*k == kind && *d == device).then_some(*r))
+    }
+
+    /// Inserts `(kind, device, r)` only if `hidden()` has not advanced `epoch` since
+    /// `seen_epoch` and no entry for `(kind, device)` is already cached.
+    pub(super) fn insert_if_epoch(
+        &mut self,
+        seen_epoch: u64,
+        kind: u32,
+        device: usize,
+        r: usize,
+    ) -> bool {
+        if self.epoch != seen_epoch || self.find(kind, device).is_some() {
+            return false;
+        }
+        unsafe { add_ref(r) };
+        self.entries.push((kind, device, r));
+        true
+    }
+
+    /// Advances `epoch` and drains all cached readings for release outside the lock.
+    pub(super) fn drain_and_bump(&mut self) -> Vec<(u32, usize, usize)> {
+        self.epoch = self.epoch.wrapping_add(1);
+        std::mem::take(&mut self.entries)
+    }
+}
+
 /// Consolidated runtime state for GameInput readings, callbacks, device learning, and probe.
 pub(super) struct GameInputState {
     /// Readings held while blocked: (kind, device, reading, AddRef'd).
-    pub(super) held: Mutex<Vec<(u32, usize, usize)>>,
+    pub(super) held: Mutex<HeldReadings>,
     /// Reading callbacks the game registered: (token, its relay, which `unregistered` frees).
     pub(super) relays: Mutex<Vec<(u64, usize)>>,
     /// Device callbacks the game registered: (raw Arc ptr passed to GameInput, Arc handle).
@@ -338,7 +384,7 @@ pub(super) struct GameInputState {
 impl GameInputState {
     const fn new() -> Self {
         Self {
-            held: Mutex::new("input.gameinput.held", Vec::new()),
+            held: Mutex::new("input.gameinput.held", HeldReadings::new()),
             relays: Mutex::new("input.gameinput.relays", Vec::new()),
             device_relays: Mutex::new("input.gameinput.device_relays", Vec::new()),
             seen_devices: Mutex::new("input.gameinput.seen_devices", Vec::new()),
@@ -353,9 +399,7 @@ impl GameInputState {
     #[cfg(test)]
     pub(super) fn reset(&self) {
         let held: Vec<(u32, usize, usize)> =
-            crate::input::lock_state(&self.held, "input.gameinput.held")
-                .drain(..)
-                .collect();
+            crate::input::lock_state(&self.held, "input.gameinput.held").drain_and_bump();
         for (_, _, r) in held {
             if r != 0 {
                 release(r);
