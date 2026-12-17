@@ -7,12 +7,12 @@ use peerparty_base::sync::traced::Mutex;
 
 use super::super::{Policy, arm, module, proc_addr, release};
 use super::abi::{
-    Api, Create, Current, DLLS, Found, IID_DEVICE_V0, IID_LATER, IID_V0, Initialize, NOT_FOUND,
-    Rumble, add_ref, identity, query,
+    Api, Create, Current, DLLS, Found, IID_DEVICE_V0, IID_DEVICE_V4, IID_LATER, IID_V0, IID_V4,
+    Initialize, NOT_FOUND, Rumble, add_ref, identity, query,
 };
 use super::callbacks::{
-    register_detours, register_device_detours, register_v0_detours, stop_callback_detours,
-    unregister_detours, unregister_v0_detours,
+    register_detours, register_device_detours, register_device_v4_detours, register_v0_detours,
+    stop_callback_detours, unregister_detours, unregister_v0_detours,
 };
 use super::device::is_own_device;
 use super::reading::{current_detours, next_detours};
@@ -100,6 +100,9 @@ fn collect(obj: usize, legacy: bool, found: &mut Vec<Found>) {
             objects.push((Api::V1To3, o));
         }
     }
+    if let Some(o) = unsafe { query(obj, &IID_V4) } {
+        objects.push((Api::V4, o));
+    }
     if objects.is_empty() && !legacy {
         // An object of a version not known here: hooked conservatively.
         objects.push((Api::Unknown, obj));
@@ -126,7 +129,7 @@ pub(super) fn versions() -> Vec<Found> {
             }
         }
         if let Some(init) = proc_addr(m, c"GameInputInitialize".as_ptr().cast()) {
-            for iid in &IID_LATER {
+            for iid in IID_LATER.iter().chain(std::iter::once(&IID_V4)) {
                 let mut o = 0usize;
                 if call_initialize(init, iid, &mut o) >= 0 && o != 0 {
                     collect(o, false, &mut found);
@@ -189,10 +192,12 @@ pub fn install() -> usize {
 /// v1..v3 drop GetTemporalReading (7), so GetPreviousReading stays at 6,
 /// RegisterReadingCallback is 7, RegisterDeviceCallback is 8, StopCallback is 11, and
 /// UnregisterCallback is 12 (taking no timeout).
+/// v4 drops RegisterKeyboardLayoutCallback, RegisterSystemButtonCallback, and StopCallback,
+/// changes RegisterDeviceCallback (8) to a 6-arg signature, and moves UnregisterCallback to 9.
 pub(super) fn hook_found(found: &[Found]) -> usize {
     let mut n = 0;
     for f in found {
-        if matches!(f.api, Api::V0 | Api::V1To3) {
+        if matches!(f.api, Api::V0 | Api::V1To3 | Api::V4) {
             let mut prev = DETOURS.prev_vtables.lock();
             if !prev.contains(&(f.vt as usize)) {
                 prev.push(f.vt as usize);
@@ -266,28 +271,44 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
                     "IGameInput::UnregisterCallback",
                 );
             }
-            Api::Unknown => {
+            Api::V4 => {
+                n += arm(
+                    &DETOURS.register_device_v4,
+                    unsafe { *f.vt.add(8) },
+                    register_device_v4_detours(),
+                    "IGameInput::RegisterDeviceCallback (v4)",
+                );
                 n += arm(
                     &DETOURS.unregister,
-                    unsafe { *f.vt.add(12) },
+                    unsafe { *f.vt.add(9) },
                     unregister_detours(),
-                    "IGameInput::UnregisterCallback",
+                    "IGameInput::UnregisterCallback (v4)",
                 );
+            }
+            Api::Unknown => {
+                // Unknown future interface version: do not guess vtable slots past
+                // RegisterReadingCallback (7), as v4 demonstrated slot shifts (e.g.
+                // UnregisterCallback moved from 12 to 9 while slot 12 became
+                // FindDeviceFromPlatformString).
             }
         }
     }
     n
 }
 
-/// Hooks `SetRumbleState` (slot 10 of the v0 device interface) through device `dev`.
+/// Hooks `SetRumbleState` (slot 10 of v0, or slot 47 of v4) through device `dev`.
 pub(super) fn hook_rumble(dev: usize) {
     if DETOURS.rumble_tried.load(Ordering::Relaxed) {
         return;
     }
-    let Some(d) = (unsafe { query(dev, &IID_DEVICE_V0) }) else {
+    let (d, slot_idx) = if let Some(d) = unsafe { query(dev, &IID_DEVICE_V0) } {
+        (d, 10)
+    } else if let Some(d) = unsafe { query(dev, &IID_DEVICE_V4) } {
+        (d, 47)
+    } else {
         return;
     };
-    let at = unsafe { *(*(d as *const *const usize)).add(10) };
+    let at = unsafe { *(*(d as *const *const usize)).add(slot_idx) };
     release(d);
     if !DETOURS.rumble_tried.swap(true, Ordering::Relaxed)
         && arm(

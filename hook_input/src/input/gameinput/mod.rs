@@ -99,6 +99,20 @@ pub(super) fn filtered(kind: u32) -> Option<InputSnapshot> {
     }
 }
 
+/// In a split-screen copy with dedicated physical KBM (`device_key != 0`), the snapshot
+/// when `kind` reads keyboard/mouse so only the seat's pinned physical device reaches it.
+pub(super) fn filtered_kbm(kind: u32) -> Option<InputSnapshot> {
+    match policy() {
+        Policy::Virtual(snap) if !held_kind(kind) => {
+            let filter_kb =
+                kind & KEYBOARD != 0 && snap.keyboard.active && snap.keyboard.device_key != 0;
+            let filter_mouse = kind & MOUSE != 0 && snap.mouse.active && snap.mouse.device_key != 0;
+            (filter_kb || filter_mouse).then_some(snap)
+        }
+        _ => None,
+    }
+}
+
 pub fn hidden() {
     let held: Vec<(u32, usize, usize)> =
         crate::input::lock_state(&STATE.held, "input.gameinput.held").drain_and_bump();

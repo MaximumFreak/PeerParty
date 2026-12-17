@@ -19,8 +19,8 @@ use peerparty_base::sync::{Condvar, traced::Mutex};
 
 use super::super::{Slots, release};
 use super::abi::{
-    Create, Current, Initialize, Next, Register, RegisterDevice, RegisterV0, Rumble, StopCallback,
-    Unregister, UnregisterV0, add_ref,
+    Create, Current, Initialize, Next, Register, RegisterDevice, RegisterDeviceV4, RegisterV0,
+    Rumble, StopCallback, Unregister, UnregisterV0, add_ref,
 };
 
 /// Process-lifetime GameInput detour slots and discovered vtable metadata.
@@ -31,14 +31,15 @@ pub(super) struct GameInputDetours {
     pub(super) current: Slots<Current, 8>,
     pub(super) next: Slots<Next, 8>,
     pub(super) register_v0: Slots<RegisterV0, 2>,
-    pub(super) register: Slots<Register, 6>,
+    pub(super) register: Slots<Register, 8>,
     pub(super) register_device: Slots<RegisterDevice, 8>,
+    pub(super) register_device_v4: Slots<RegisterDeviceV4, 4>,
     pub(super) stop_callback: Slots<StopCallback, 8>,
     pub(super) unregister_v0: Slots<UnregisterV0, 2>,
-    pub(super) unregister: Slots<Unregister, 6>,
+    pub(super) unregister: Slots<Unregister, 8>,
     pub(super) rumble: Slots<Rumble, 2>,
     pub(super) rumble_tried: AtomicBool,
-    /// The vtables of the v0..v3 interfaces found (`GetPreviousReading` is at slot 6 there).
+    /// The vtables of the v0..v4 interfaces found (`GetPreviousReading` is at slot 6 there).
     pub(super) prev_vtables: Mutex<Vec<usize>>,
 }
 
@@ -53,6 +54,7 @@ impl GameInputDetours {
             register_v0: Slots::new(),
             register: Slots::new(),
             register_device: Slots::new(),
+            register_device_v4: Slots::new(),
             stop_callback: Slots::new(),
             unregister_v0: Slots::new(),
             unregister: Slots::new(),
@@ -206,6 +208,8 @@ pub(super) struct DeviceRelay {
     pub(super) context: usize,
     pub(super) kind: u32,
     pub(super) status_filter: u32,
+    /// `true` for GameInput v4+ (`DeviceCallbackV4` 4-arg signature).
+    pub(super) is_v4: bool,
     pub(super) token: AtomicU64,
     pub(super) stopped: AtomicBool,
     pub(super) in_flight: Mutex<Vec<std::thread::ThreadId>>,

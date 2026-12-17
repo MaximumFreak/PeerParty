@@ -563,25 +563,71 @@ pub(super) fn batch_layout() -> (usize, usize) {
     }
 }
 
+/// Maximum consecutive all-filtered batches drained per `GetRawInputBuffer` call so
+/// callers that stop on `0` (such as SDL3's `WIN_PollRawInput`) don't stall when another
+/// seat's packets fill a batch ahead of this seat's packets.
+const MAX_BUFFER_DRAIN_ITERS: usize = 32;
+
+/// Pure helper: repeatedly invokes `fetch(capacity)` and `filter(n)` while batches contain
+/// only filtered-out packets (`n > 0 && kept == 0`), up to `max_iters`.
+pub(super) fn drain_filtered_batches(
+    capacity: u32,
+    max_iters: usize,
+    mut fetch: impl FnMut(u32) -> u32,
+    mut filter: impl FnMut(u32) -> u32,
+) -> u32 {
+    for _ in 0..max_iters {
+        let n = fetch(capacity);
+        if n == 0 || n == u32::MAX {
+            return n;
+        }
+        let kept = filter(n);
+        if kept > 0 {
+            return kept;
+        }
+    }
+    0
+}
+
 crate::sys::ffi::ffi_fn! {
     /// Raw input read in batches: the reports a copy shouldn't get (`keep_raw`) are taken
     /// out and the rest moved up, each where the next block starts (aligned in memory, as
-    /// `NEXTRAWINPUTBLOCK` finds it).
+    /// `NEXTRAWINPUTBLOCK` finds it). When every report in a batch belongs to another seat,
+    /// keeps draining so callers that stop on `0` still see this seat's queued reports.
     pub(super) unsafe extern "system" fn raw_input_buffer(data: *mut u8, size: *mut u32, header: u32) -> u32 {
         let Some(d) = GLOBALS.detours.raw.buffer.get() else { return u32::MAX };
-        let n = unsafe { d.call(data, size, header) };
-        if data.is_null() || n == 0 || n == u32::MAX {
-            return n;
+        if data.is_null() || size.is_null() {
+            return unsafe { d.call(data, size, header) };
         }
-        let _err = crate::sys::win::LastErrorGuard::new();
         let pol = policy();
         if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
-            return n;
+            return unsafe { d.call(data, size, header) };
         }
-        first_use_with(&GLOBALS.api_usage.raw_buffer, || format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", batch_layout().0));
-        // `size`: the buffer's size in bytes (the reports are inside it).
-        let room = unsafe { size.as_ref() }.map_or(0, |s| *s as usize);
-        unsafe { filter_batch(data, room, n, batch_layout(), |report, hdr| keep_raw_with(report, hdr, &pol)) }
+        let _err = crate::sys::win::LastErrorGuard::new();
+        let capacity = unsafe { *size };
+        let layout = batch_layout();
+        let mut noted = false;
+        drain_filtered_batches(
+            capacity,
+            MAX_BUFFER_DRAIN_ITERS,
+            |cap| {
+                unsafe { *size = cap };
+                unsafe { d.call(data, size, header) }
+            },
+            |n| {
+                if !noted {
+                    first_use_with(&GLOBALS.api_usage.raw_buffer, || {
+                        format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", layout.0)
+                    });
+                    noted = true;
+                }
+                unsafe {
+                    filter_batch(data, capacity as usize, n, layout, |report, hdr| {
+                        keep_raw_with(report, hdr, &pol)
+                    })
+                }
+            },
+        )
     }
 }
 
@@ -675,5 +721,62 @@ pub(super) fn releases_only_at(kind: u32, report: &mut [u8], header: usize) -> b
             true
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::*;
+
+    #[test]
+    fn drain_skips_all_filtered_batches_and_restores_capacity() {
+        let mut seen_caps = Vec::new();
+        let mut batches = vec![(3u32, 0u32), (2, 0), (4, 2)].into_iter();
+        let kept_for_n = std::cell::Cell::new(0u32);
+        let out = drain_filtered_batches(
+            1024,
+            MAX_BUFFER_DRAIN_ITERS,
+            |cap| {
+                seen_caps.push(cap);
+                let (n, k) = batches.next().unwrap_or((0, 0));
+                kept_for_n.set(k);
+                n
+            },
+            |_| kept_for_n.get(),
+        );
+        assert_eq!(out, 2);
+        assert_eq!(seen_caps, vec![1024, 1024, 1024]);
+    }
+
+    #[test]
+    fn drain_stops_on_empty_error_or_cap() {
+        let mut calls = 0;
+        let empty = drain_filtered_batches(
+            512,
+            8,
+            |_| {
+                calls += 1;
+                if calls == 1 { 3 } else { 0 }
+            },
+            |_| 0,
+        );
+        assert_eq!(empty, 0);
+        assert_eq!(calls, 2);
+
+        let err = drain_filtered_batches(512, 8, |_| u32::MAX, |_| unreachable!());
+        assert_eq!(err, u32::MAX);
+
+        let mut bounded_calls = 0;
+        let bounded = drain_filtered_batches(
+            512,
+            4,
+            |_| {
+                bounded_calls += 1;
+                2
+            },
+            |_| 0,
+        );
+        assert_eq!(bounded, 0);
+        assert_eq!(bounded_calls, 4);
     }
 }

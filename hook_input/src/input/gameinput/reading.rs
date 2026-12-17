@@ -4,9 +4,12 @@ use peerparty_protocol::input_shm::InputSnapshot;
 
 use super::super::release;
 use super::abi::{Callback, CallbackV0, Current, NOT_FOUND, Next, add_ref, identity};
-use super::device::{all_own_known, any_own_known, any_own_pad_active, is_own_device, own_reading};
+use super::device::{
+    all_own_known, any_own_known, any_own_pad_active, is_own_device, own_kbm_device,
+    own_kbm_reading, own_reading,
+};
 use super::state::{DETOURS, Relay, STATE};
-use super::{filtered, note_reached, should_hold};
+use super::{filtered, filtered_kbm, note_reached, should_hold};
 
 /// How far back or on a split-screen copy looks for its own device's reading.
 const WALK: usize = 64;
@@ -31,6 +34,9 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
         return own_current(h, this, kind, device, out, &snap);
     }
     if !should_hold(kind) {
+        if let Some(snap) = filtered_kbm(kind) {
+            return own_kbm_current(h, this, kind, device, out, &snap);
+        }
         let hr = unsafe { h.call(this, kind, device, out) };
         if hr >= 0 && unsafe { *out } != 0 {
             note_reached(kind, unsafe { *out }, true);
@@ -106,6 +112,52 @@ fn own_current(
     NOT_FOUND
 }
 
+/// A split-screen copy's current KBM reading when pinned to a physical `device_key`:
+/// walks `GetPreviousReading` (slot 6 on v0..v4) when another seat's KBM reading is newer.
+fn own_kbm_current(
+    h: &retour::GenericDetour<Current>,
+    this: usize,
+    kind: u32,
+    device: usize,
+    out: *mut usize,
+    snap: &InputSnapshot,
+) -> i32 {
+    if device != 0 && !own_kbm_device(device, kind, snap) {
+        unsafe { *out = 0 };
+        return NOT_FOUND;
+    }
+    let hr = unsafe { h.call(this, kind, device, out) };
+    if hr < 0 || unsafe { *out } == 0 {
+        return hr;
+    }
+    let mut r = unsafe { *out };
+    unsafe { *out = 0 };
+    if own_kbm_reading(r, kind, snap) {
+        unsafe { *out = r };
+        return hr;
+    }
+    if !has_previous(this) {
+        release(r);
+        return NOT_FOUND;
+    }
+    let previous: Next = unsafe { std::mem::transmute(*(*(this as *const *const usize)).add(6)) };
+    for _ in 0..WALK {
+        let mut p = 0usize;
+        let found = unsafe { previous(this, r, kind, device, &mut p) } >= 0 && p != 0;
+        release(r);
+        if !found {
+            return NOT_FOUND;
+        }
+        if own_kbm_reading(p, kind, snap) {
+            unsafe { *out = p };
+            return 0;
+        }
+        r = p;
+    }
+    release(r);
+    NOT_FOUND
+}
+
 pub(super) fn next_detours() -> [Next; 8] {
     per_slot!(Next, [0, 1, 2, 3, 4, 5, 6, 7], next, (this: usize, reference: usize, kind: u32, device: usize, out: *mut usize) -> i32)
 }
@@ -155,6 +207,36 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
         unsafe { *out = 0 };
         return NOT_FOUND;
     }
+    if let Some(snap) = filtered_kbm(kind) {
+        if device != 0 && !own_kbm_device(device, kind, &snap) {
+            unsafe { *out = 0 };
+            return NOT_FOUND;
+        }
+        let mut at = reference;
+        let mut taken = 0usize;
+        for _ in 0..WALK {
+            let mut r = 0usize;
+            let hr = unsafe { h.call(this, at, kind, device, &mut r) };
+            if taken != 0 {
+                release(taken);
+            }
+            if hr < 0 || r == 0 {
+                unsafe { *out = 0 };
+                return if hr < 0 { hr } else { NOT_FOUND };
+            }
+            if own_kbm_reading(r, kind, &snap) {
+                unsafe { *out = r };
+                return hr;
+            }
+            at = r;
+            taken = r;
+        }
+        if taken != 0 {
+            release(taken);
+        }
+        unsafe { *out = 0 };
+        return NOT_FOUND;
+    }
     let hr = unsafe { h.call(this, reference, kind, device, out) };
     if hr >= 0 && unsafe { *out } != 0 {
         note_reached(kind, unsafe { *out }, false);
@@ -164,10 +246,16 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
 
 /// Whether a callback's reading of `kind` reaches the game.
 fn passes(kind: u32, reading: usize) -> bool {
-    match filtered(kind) {
-        Some(snap) => reading != 0 && own_reading(reading, &snap),
-        None => !should_hold(kind),
+    if let Some(snap) = filtered(kind) {
+        return reading != 0 && own_reading(reading, &snap);
     }
+    if should_hold(kind) {
+        return false;
+    }
+    if let Some(snap) = filtered_kbm(kind) {
+        return reading != 0 && own_kbm_reading(reading, kind, &snap);
+    }
+    true
 }
 
 crate::sys::ffi::ffi_fn! {
