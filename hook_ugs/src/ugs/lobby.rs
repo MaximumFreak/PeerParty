@@ -423,6 +423,32 @@ pub fn member_status(id: &str, member: PeerId, status: MemberStatus) {
 /// Stops following a lobby without telling the game it's gone (we left or deleted it).
 fn forget(id: &str) {
     super::state().lobby.forget(id);
+    wire::forget(&channel(id));
+}
+
+fn record_view(id: &str, view: Json, now: String) -> Json {
+    let (version, updated, pending) = {
+        let mut t = super::lock_sdk(&super::state().lobby.track, "ugs.lobby.track");
+        let e = t.entry(id.to_string()).or_insert_with(|| Tracked {
+            version: 1,
+            view: view.clone(),
+            updated: now.clone(),
+        });
+        let pending = if e.view != view {
+            let patches = diff(&e.view, &view, &now);
+            e.version += 1;
+            e.updated = now;
+            e.view = view.clone();
+            Some(patches)
+        } else {
+            None
+        };
+        (e.version, e.updated.clone(), pending)
+    };
+    if let Some(patches) = pending {
+        publish(id, version, patches);
+    }
+    with_version(view, version, &updated)
 }
 
 /// Our copy's current view of a lobby we're in, with its version; changes since the
@@ -430,24 +456,7 @@ fn forget(id: &str) {
 pub fn refresh(id: &str) -> Option<Json> {
     let lan = net::lan()?;
     match lan.lobby(id) {
-        Some(l) if l.namespace == NS => {
-            let view = render(&l, lan.me());
-            let now = now_iso();
-            let mut t = super::lock_sdk(&super::state().lobby.track, "ugs.lobby.track");
-            let e = t.entry(id.to_string()).or_insert_with(|| Tracked {
-                version: 1,
-                view: view.clone(),
-                updated: now.clone(),
-            });
-            if e.view != view {
-                let patches = diff(&e.view, &view, &now);
-                e.version += 1;
-                e.updated = now;
-                e.view = view.clone();
-                publish(id, e.version, patches);
-            }
-            Some(with_version(view, e.version, &e.updated))
-        }
+        Some(l) if l.namespace == NS => Some(record_view(id, render(&l, lan.me()), now_iso())),
         Some(_) => None,
         None => {
             let gone = super::lock_sdk(&super::state().lobby.track, "ugs.lobby.track").remove(id);
@@ -458,6 +467,7 @@ pub fn refresh(id: &str) -> Option<Json> {
                 } else {
                     log!("ugs lobby {id} is gone");
                     publish(id, e.version + 1, vec![patch("remove", "/", None)]);
+                    wire::forget(&channel(id));
                 }
             }
             None
@@ -1809,5 +1819,24 @@ mod tests {
             join_check(&l, peer(9), "password1"),
             Some(JoinResult::NotAllowed)
         );
+    }
+
+    #[test]
+    fn record_view_publishes_changes_without_nested_sdk_locks() {
+        let id = "lock-order-test-lobby";
+        forget(id);
+        let mut l = lobby();
+        l.id = id.into();
+        let v1 = render(&l, peer(1));
+        let r1 = record_view(id, v1, "2026-01-01T00:00:00Z".into());
+        assert_eq!(r1.get("version").as_f64(), Some(1.0));
+
+        // Mutating the view triggers a Wire publish; holding `ugs.lobby.track` across
+        // `wire::publish` would panic under the strict SdkState lock-order check.
+        l.name = "Changed".into();
+        let v2 = render(&l, peer(1));
+        let r2 = record_view(id, v2, "2026-01-01T00:00:01Z".into());
+        assert_eq!(r2.get("version").as_f64(), Some(2.0));
+        forget(id);
     }
 }
