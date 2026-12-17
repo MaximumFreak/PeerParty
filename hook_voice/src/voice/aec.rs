@@ -142,6 +142,13 @@ static BUFFER_VTBL: BufferVtbl = BufferVtbl {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn buf_qi(this: *mut Buffer, iid: *const Guid, out: *mut usize) -> Hresult {
+        if out.is_null() {
+            return 0x8000_4003_u32 as i32; // E_POINTER
+        }
+        if iid.is_null() {
+            unsafe { *out = 0 };
+            return 0x8000_4003_u32 as i32; // E_POINTER
+        }
         let iid = unsafe { &*iid };
         if iid.same(&IID_MEDIA_BUFFER) || iid.same(&IID_UNKNOWN) {
             unsafe {
@@ -188,6 +195,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn buf_max_length(this: *mut Buffer, out: *mut u32) -> Hresult {
+        if out.is_null() {
+            return 0x8000_4003_u32 as i32; // E_POINTER
+        }
         unsafe { *out = (*this).data.len() as u32 };
         0
     }
@@ -286,6 +296,7 @@ impl Silence {
         let mut frames = 0u32;
         if !ok
             || vcall!(client, 4, fn(*mut u32) -> Hresult, &mut frames) < 0
+            || frames == 0
             || vcall!(
                 client,
                 14,
@@ -304,7 +315,9 @@ impl Silence {
             frames,
         };
         s.top_up();
-        vcall!(client, 10, fn() -> Hresult);
+        if vcall!(client, 10, fn() -> Hresult) < 0 {
+            return None;
+        }
         Some(s)
     }
 
@@ -380,7 +393,7 @@ impl Capture {
         let ok = vcall!(dmo, 0, fn(*const Guid, *mut usize) -> Hresult, &IID_PROPERTY_STORE, &mut store) >= 0
             && store != 0
             && set_prop(store, SYSTEM_MODE, 3, 0) // VT_I4 SINGLE_CHANNEL_AEC
-            && set_prop(store, DEVICE_INDEXES, 3, ((speakers.unwrap_or(0) as i32) << 16) | (mic as i32 & 0xFFFF))
+            && set_prop(store, DEVICE_INDEXES, 3, pack_device_indexes(mic, speakers))
             && set_prop(store, FEATURE_MODE, 11, -1) // VT_BOOL VARIANT_TRUE
             && set_prop(store, FEATR_NS, 3, 1)
             && set_prop(store, FEATR_AGC, 11, -1);
@@ -480,9 +493,46 @@ impl Drop for Capture {
     }
 }
 
+/// Packs `(mic, speakers)` into `MFPKEY_WMAAECMA_DEVICE_INDEXES`: high 16 bits are the
+/// render endpoint index (or `-1` / `0xFFFF` for the default render device when `None`),
+/// low 16 bits are the capture endpoint index.
+fn pack_device_indexes(mic: u32, speakers: Option<u32>) -> i32 {
+    let spk = speakers.map_or(-1i32, |i| i as i32);
+    (spk << 16) | (mic as i32 & 0xFFFF)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_indexes_use_minus_one_for_default_speakers_and_reject_null_com_ptrs() {
+        assert_eq!(pack_device_indexes(3, None), (-1i32 << 16) | 3);
+        assert_eq!(pack_device_indexes(2, Some(5)), (5i32 << 16) | 2);
+        assert_eq!(pack_device_indexes(0, Some(0)), 0);
+
+        let mut buf = Box::new(Buffer {
+            vtbl: &BUFFER_VTBL,
+            refs: 1,
+            len: 0,
+            data: vec![0; 16],
+        });
+        let e_pointer = 0x8000_4003_u32 as i32;
+        assert_eq!(
+            unsafe { buf_qi(&mut *buf, &IID_MEDIA_BUFFER, std::ptr::null_mut()) },
+            e_pointer
+        );
+        let mut out = 0xdeadusize;
+        assert_eq!(
+            unsafe { buf_qi(&mut *buf, std::ptr::null(), &mut out) },
+            e_pointer
+        );
+        assert_eq!(out, 0);
+        assert_eq!(
+            unsafe { buf_max_length(&mut *buf, std::ptr::null_mut()) },
+            e_pointer
+        );
+    }
 
     /// Opens the DSP on this PC's devices and reads a moment of audio (skipped without
     /// a microphone).
