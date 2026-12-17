@@ -471,6 +471,12 @@ mod run {
             if !self.split.no_vram_budget && self.count >= 2 {
                 env.set_default(penv::VRAM_SHARE, self.count.to_string());
             }
+            if self.count >= 2 {
+                // Keep SDL2/SDL3 split-screen instances polling gamepads and staying
+                // unminimized when another pane holds OS focus.
+                env.set_default("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+                env.set_default("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
+            }
             if let Some(cores) = self.cpu_cores {
                 env.set_default(penv::CPU_CORES, cores.to_string());
             }

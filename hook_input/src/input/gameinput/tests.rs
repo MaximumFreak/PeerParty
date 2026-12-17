@@ -271,6 +271,7 @@ fn device_relay_filters_and_replays_own_controller_only() {
         context: 0,
         kind: 0,
         status_filter: DEVICE_CONNECTED,
+        is_v4: false,
         token: AtomicU64::new(0x99),
         stopped: AtomicBool::new(false),
         in_flight: Mutex::new("input.gameinput.test_in_flight", Vec::new()),
@@ -560,6 +561,7 @@ fn device_relay_record_announced_deduplicates_atomically() {
         context: 0,
         kind: GAMEPAD,
         status_filter: DEVICE_CONNECTED,
+        is_v4: false,
         token: AtomicU64::new(1),
         stopped: AtomicBool::new(false),
         in_flight: Mutex::new("test.in_flight", Vec::new()),
@@ -632,4 +634,140 @@ fn held_readings_rejects_stale_insert_after_hidden_bump() {
     assert!(held.find(GAMEPAD, 0).is_none());
     release(ptr);
     assert_eq!(reading.refs.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn v4_device_pnp_key_and_kbm_filter() {
+    use super::abi::IID_DEVICE_V4;
+    use super::device::{device_is_controller, device_pnp_key, own_kbm_device};
+    use peerparty_protocol::input_shm::kbm_device_key;
+
+    const PATH: &[u8] = br"\\?\HID#VID_046D&PID_C31C#7&1234#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+
+    #[repr(C)]
+    struct FakeV4Device {
+        vtable: *const [usize; 20],
+        supported: u32,
+    }
+    unsafe extern "system" fn qi(this: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+        if unsafe { *iid == IID_DEVICE_V4 } {
+            unsafe { *out = this };
+            0
+        } else {
+            unsafe { *out = 0 };
+            -1
+        }
+    }
+    unsafe extern "system" fn noop_ref(_: usize) -> u32 {
+        1
+    }
+    unsafe extern "system" fn get_supported(this: usize) -> u32 {
+        unsafe { (*(this as *const FakeV4Device)).supported }
+    }
+    unsafe extern "system" fn get_pnp(_: usize, cap: u32, buf: *mut u8) -> u32 {
+        let n = (cap as usize).min(PATH.len());
+        unsafe { std::ptr::copy_nonoverlapping(PATH.as_ptr(), buf, n) };
+        n as u32
+    }
+
+    let mut vt = [0usize; 20];
+    vt[0] = qi as *const () as usize;
+    vt[1] = noop_ref as *const () as usize;
+    vt[2] = noop_ref as *const () as usize;
+    vt[12] = get_supported as *const () as usize;
+    vt[19] = get_pnp as *const () as usize;
+
+    let dev = FakeV4Device {
+        vtable: &vt,
+        supported: KEYBOARD,
+    };
+    let ptr = std::ptr::from_ref(&dev) as usize;
+    let expected = kbm_device_key(std::str::from_utf8(PATH).unwrap());
+
+    assert!(!device_is_controller(ptr));
+    assert_eq!(device_pnp_key(ptr), Some(expected));
+
+    let mut snap = InputSnapshot::default();
+    snap.keyboard.active = true;
+    // Shared KBM (device_key == 0) always passes.
+    assert!(own_kbm_device(ptr, KEYBOARD, &snap));
+    // Matching pinned physical keyboard passes.
+    snap.keyboard.device_key = expected;
+    assert!(own_kbm_device(ptr, KEYBOARD, &snap));
+    // Another player's pinned physical keyboard is rejected.
+    snap.keyboard.device_key = expected ^ 1;
+    assert!(!own_kbm_device(ptr, KEYBOARD, &snap));
+}
+
+#[test]
+fn non_gamepad_v4_reading_detects_button_and_switch_activity() {
+    use super::abi::IID_READING_V4;
+    use super::device::controller_has_input;
+
+    #[repr(C)]
+    struct FakeV4Reading {
+        vtable: *const [usize; 12],
+        btn_pressed: bool,
+        sw_pos: u32,
+    }
+    unsafe extern "system" fn qi(this: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+        if unsafe { *iid == IID_READING_V4 } {
+            unsafe { *out = this };
+            0
+        } else {
+            unsafe { *out = 0 };
+            -1
+        }
+    }
+    unsafe extern "system" fn noop_ref(_: usize) -> u32 {
+        1
+    }
+    unsafe extern "system" fn btn_cnt(_: usize) -> u32 {
+        2
+    }
+    unsafe extern "system" fn btn_state(this: usize, cap: u32, out: *mut bool) -> u32 {
+        let r = unsafe { &*(this as *const FakeV4Reading) };
+        if cap >= 2 {
+            unsafe {
+                *out = false;
+                *out.add(1) = r.btn_pressed;
+            }
+            2
+        } else {
+            0
+        }
+    }
+    unsafe extern "system" fn sw_cnt(_: usize) -> u32 {
+        1
+    }
+    unsafe extern "system" fn sw_state(this: usize, cap: u32, out: *mut u32) -> u32 {
+        let r = unsafe { &*(this as *const FakeV4Reading) };
+        if cap >= 1 {
+            unsafe { *out = r.sw_pos };
+            1
+        } else {
+            0
+        }
+    }
+
+    let mut vt = [0usize; 12];
+    vt[0] = qi as *const () as usize;
+    vt[1] = noop_ref as *const () as usize;
+    vt[2] = noop_ref as *const () as usize;
+    vt[8] = btn_cnt as *const () as usize;
+    vt[9] = btn_state as *const () as usize;
+    vt[10] = sw_cnt as *const () as usize;
+    vt[11] = sw_state as *const () as usize;
+
+    let mut r = FakeV4Reading {
+        vtable: &vt,
+        btn_pressed: false,
+        sw_pos: 0,
+    };
+    assert!(!controller_has_input(std::ptr::from_ref(&r) as usize));
+    r.btn_pressed = true;
+    assert!(controller_has_input(std::ptr::from_ref(&r) as usize));
+    r.btn_pressed = false;
+    r.sw_pos = 1;
+    assert!(controller_has_input(std::ptr::from_ref(&r) as usize));
 }

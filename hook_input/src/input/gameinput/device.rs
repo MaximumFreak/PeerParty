@@ -1,10 +1,11 @@
 //! GameInput device inspection, ownership learning, and self-correction.
 
-use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
+use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad, kbm_device_key};
 
 use super::super::release;
 use super::abi::{
-    DEVICE_CONNECTED, GamepadState, IID_DEVICE_V0, IID_READING_V0, add_ref, identity, query,
+    DEVICE_CONNECTED, DeviceInfoV1Prefix, GamepadState, IID_DEVICE_V0, IID_DEVICE_V1,
+    IID_DEVICE_V4, IID_READING_V0, IID_READING_V4, KEYBOARD, MOUSE, add_ref, identity, query,
 };
 use super::callbacks;
 use super::held_kind;
@@ -19,55 +20,231 @@ pub(super) const OWN_DISAGREES: u32 = 15;
 const ANALOG_LEARN_THRESHOLD: f32 = 0.5;
 const ANALOG_MATCH_TOL: f32 = 0.15;
 
-/// A reading's device's identity (its IUnknown), through the v0 reading interface
-/// (`GetDevice`, slot 6). None when the reading doesn't answer it.
-pub(super) fn device_of(reading: usize) -> Option<usize> {
-    let r = unsafe { query(reading, &IID_READING_V0) }?;
+/// A reading's `IGameInputDevice` pointer (AddRef'd; caller must `release`), through the
+/// v0 reading interface (`GetDevice`, slot 6) or v4 fallback (`GetDevice`, slot 5).
+pub(super) fn raw_device_of(reading: usize) -> Option<usize> {
+    let (r, slot_idx) = if let Some(r) = unsafe { query(reading, &IID_READING_V0) } {
+        (r, 6)
+    } else if let Some(r) = unsafe { query(reading, &IID_READING_V4) } {
+        (r, 5)
+    } else {
+        return None;
+    };
     let get: unsafe extern "system" fn(usize, *mut usize) =
-        unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(6)) };
+        unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(slot_idx)) };
     let mut dev = 0usize;
     unsafe { get(r, &mut dev) };
     release(r);
-    if dev == 0 {
-        return None;
-    }
+    (dev != 0).then_some(dev)
+}
+
+/// A reading's device's identity (its IUnknown), through the v0 or v4 reading interface.
+pub(super) fn device_of(reading: usize) -> Option<usize> {
+    let dev = raw_device_of(reading)?;
     let id = identity(dev);
     hook_rumble(dev);
     release(dev);
     id
 }
 
-/// Whether `device` supports controller input (as opposed to keyboard/mouse only).
-/// Reads `IGameInputDevice::GetDeviceInfo` (slot 3 of `IID_DEVICE_V0`, where
-/// `supportedInput` is a `u32` at byte offset 104 on both x86 and x64). Defaults to
-/// `true` if unknown so a controller is never leaked as keyboard/mouse.
-pub(super) fn device_is_controller(device: usize) -> bool {
-    let Some(d) = (unsafe { query(device, &IID_DEVICE_V0) }) else {
-        return true;
+/// `IGameInputReading::GetInputKind` (slot 3 on both v0 and v4).
+pub(super) fn reading_input_kind(reading: usize) -> u32 {
+    let Some(r) =
+        (unsafe { query(reading, &IID_READING_V0).or_else(|| query(reading, &IID_READING_V4)) })
+    else {
+        return 0;
     };
-    let get_info: unsafe extern "system" fn(usize) -> *const u8 =
-        unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(3)) };
-    let info = unsafe { get_info(d) };
-    let supported = if !info.is_null() {
-        let info_size = unsafe { *(info as *const u16) };
-        (info_size >= 108).then(|| unsafe { *(info.add(104) as *const u32) })
-    } else {
-        None
-    };
-    release(d);
-    supported.is_none_or(held_kind)
+    let get: unsafe extern "system" fn(usize) -> u32 =
+        unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(3)) };
+    let kind = unsafe { get(r) };
+    release(r);
+    kind
 }
 
-/// A reading's gamepad state (`GetGamepadState`, slot 22 of the v0 reading); None for a
-/// reading that isn't a gamepad's.
+/// `IGameInputDevice`'s supported `GameInputKind` bitmask (v0 `GetDeviceInfo` slot 3, or
+/// v4 `GetSupportedInput` slot 12).
+pub(super) fn device_supported_input(device: usize) -> Option<u32> {
+    if let Some(d) = unsafe { query(device, &IID_DEVICE_V0) } {
+        let get_info: unsafe extern "system" fn(usize) -> *const u8 =
+            unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(3)) };
+        let info = unsafe { get_info(d) };
+        let supported = if !info.is_null() {
+            let info_size = unsafe { *(info as *const u16) };
+            (info_size >= 108).then(|| unsafe { *(info.add(104) as *const u32) })
+        } else {
+            None
+        };
+        release(d);
+        if supported.is_some() {
+            return supported;
+        }
+    }
+    if let Some(d) = unsafe { query(device, &IID_DEVICE_V4) } {
+        let get_supported: unsafe extern "system" fn(usize) -> u32 =
+            unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(12)) };
+        let supported = unsafe { get_supported(d) };
+        release(d);
+        return Some(supported);
+    }
+    None
+}
+
+/// Whether `device` supports controller input (as opposed to keyboard/mouse only).
+/// Defaults to `true` if unknown so a controller is never leaked as keyboard/mouse.
+pub(super) fn device_is_controller(device: usize) -> bool {
+    device_supported_input(device).is_none_or(held_kind)
+}
+
+/// Stable `kbm_device_key` derived from an `IGameInputDevice`'s PnP path (`v4::GetPnpPath`
+/// slot 19, or `v1::GetDeviceInfo` slot 3 `pnpPath`). Returns `None` on v0-only runtimes
+/// or when the device reports no path.
+pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
+    if let Some(d) = unsafe { query(device, &IID_DEVICE_V4) } {
+        let get_pnp: unsafe extern "system" fn(usize, u32, *mut u8) -> u32 =
+            unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(19)) };
+        let mut buf = [0u8; 512];
+        let n = unsafe { get_pnp(d, buf.len() as u32, buf.as_mut_ptr()) };
+        release(d);
+        if n > 0 {
+            let len = (n as usize).min(buf.len());
+            let slice = &buf[..len];
+            let end = slice.iter().position(|&b| b == 0).unwrap_or(len);
+            if let Ok(path) = std::str::from_utf8(&slice[..end]) {
+                let key = kbm_device_key(path);
+                if key != 0 {
+                    return Some(key);
+                }
+            }
+        }
+    }
+    if let Some(d) = unsafe { query(device, &IID_DEVICE_V1) } {
+        let get_info: unsafe extern "system" fn(usize, *mut *const DeviceInfoV1Prefix) -> i32 =
+            unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(3)) };
+        let mut info: *const DeviceInfoV1Prefix = std::ptr::null();
+        let hr = unsafe { get_info(d, &mut info) };
+        let key = if hr >= 0 && !info.is_null() {
+            let p = unsafe { (*info).pnp_path };
+            if !p.is_null() {
+                let path = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy();
+                let k = kbm_device_key(&path);
+                (k != 0).then_some(k)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        release(d);
+        if key.is_some() {
+            return key;
+        }
+    }
+    None
+}
+
+/// Whether a non-controller GameInput device `device` belongs to this seat when dedicated
+/// per-device KBM keys (`device_key != 0`) are assigned. Shared KBM (`device_key == 0`)
+/// always passes here (readings are gated by `should_hold` on active focus).
+pub(super) fn own_kbm_device(device: usize, kind_hint: u32, snap: &InputSnapshot) -> bool {
+    let supported = device_supported_input(device).unwrap_or(kind_hint);
+    let check_kb = supported & KEYBOARD != 0 && snap.keyboard.device_key != 0;
+    let check_mouse = supported & MOUSE != 0 && snap.mouse.device_key != 0;
+    if !check_kb && !check_mouse {
+        return true;
+    }
+    let Some(pnp) = device_pnp_key(device) else {
+        return false;
+    };
+    (!check_kb || pnp == snap.keyboard.device_key) && (!check_mouse || pnp == snap.mouse.device_key)
+}
+
+/// Whether a KBM GameInput reading belongs to this seat's pinned keyboard/mouse.
+pub(super) fn own_kbm_reading(reading: usize, kind_hint: u32, snap: &InputSnapshot) -> bool {
+    let r_kind = match reading_input_kind(reading) {
+        0 => kind_hint,
+        k => k,
+    };
+    let is_kb = r_kind & KEYBOARD != 0;
+    let is_mouse = r_kind & MOUSE != 0;
+    if (is_kb && !snap.keyboard.active) || (is_mouse && !snap.mouse.active) {
+        return false;
+    }
+    let kb_key = if is_kb { snap.keyboard.device_key } else { 0 };
+    let mouse_key = if is_mouse { snap.mouse.device_key } else { 0 };
+    if kb_key == 0 && mouse_key == 0 {
+        return true;
+    }
+    let Some(raw_dev) = raw_device_of(reading) else {
+        return false;
+    };
+    let pnp = device_pnp_key(raw_dev);
+    release(raw_dev);
+    (kb_key == 0 || pnp == Some(kb_key)) && (mouse_key == 0 || pnp == Some(mouse_key))
+}
+
+/// A reading's gamepad state (`GetGamepadState`, slot 22 of v0 or slot 18 of v4); `None`
+/// for a reading that isn't a gamepad's.
 pub(super) fn gamepad_state(reading: usize) -> Option<GamepadState> {
-    let r = unsafe { query(reading, &IID_READING_V0) }?;
+    let (r, slot_idx) = if let Some(r) = unsafe { query(reading, &IID_READING_V0) } {
+        (r, 22)
+    } else if let Some(r) = unsafe { query(reading, &IID_READING_V4) } {
+        (r, 18)
+    } else {
+        return None;
+    };
     let get: unsafe extern "system" fn(usize, *mut GamepadState) -> bool =
-        unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(22)) };
+        unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(slot_idx)) };
     let mut s = GamepadState::default();
     let ok = unsafe { get(r, &mut s) };
     release(r);
     ok.then_some(s)
+}
+
+/// Whether a non-gamepad controller reading (wheel, flight stick, arcade stick, generic
+/// HID) has any active digital button press or non-center hat switch, so it can be
+/// seat-learned when `GetGamepadState` returns `false`.
+pub(super) fn controller_has_input(reading: usize) -> bool {
+    // v0: buttonCount=10, buttonState=11, switchCount=12, switchState=13.
+    // v4: buttonCount=8, buttonState=9, switchCount=10, switchState=11.
+    let (r, btn_cnt_slot, btn_state_slot, sw_cnt_slot, sw_state_slot) =
+        if let Some(r) = unsafe { query(reading, &IID_READING_V0) } {
+            (r, 10, 11, 12, 13)
+        } else if let Some(r) = unsafe { query(reading, &IID_READING_V4) } {
+            (r, 8, 9, 10, 11)
+        } else {
+            return false;
+        };
+    let vt = unsafe { *(r as *const *const usize) };
+    let get_btn_cnt: unsafe extern "system" fn(usize) -> u32 =
+        unsafe { std::mem::transmute(*vt.add(btn_cnt_slot)) };
+    let btn_cnt = (unsafe { get_btn_cnt(r) } as usize).min(64);
+    if btn_cnt > 0 {
+        let get_btn_state: unsafe extern "system" fn(usize, u32, *mut bool) -> u32 =
+            unsafe { std::mem::transmute(*vt.add(btn_state_slot)) };
+        let mut buttons = [false; 64];
+        let got = (unsafe { get_btn_state(r, btn_cnt as u32, buttons.as_mut_ptr()) } as usize)
+            .min(btn_cnt);
+        if buttons[..got].iter().any(|&b| b) {
+            release(r);
+            return true;
+        }
+    }
+    let get_sw_cnt: unsafe extern "system" fn(usize) -> u32 =
+        unsafe { std::mem::transmute(*vt.add(sw_cnt_slot)) };
+    let sw_cnt = (unsafe { get_sw_cnt(r) } as usize).min(8);
+    if sw_cnt > 0 {
+        let get_sw_state: unsafe extern "system" fn(usize, u32, *mut u32) -> u32 =
+            unsafe { std::mem::transmute(*vt.add(sw_state_slot)) };
+        let mut switches = [0u32; 8];
+        let got =
+            (unsafe { get_sw_state(r, sw_cnt as u32, switches.as_mut_ptr()) } as usize).min(sw_cnt);
+        if switches[..got].iter().any(|&sw| sw != 0) {
+            release(r);
+            return true;
+        }
+    }
+    release(r);
+    false
 }
 
 pub(super) fn own_pad_at(snap: &InputSnapshot, port: usize) -> VirtualPad {
@@ -189,29 +366,33 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     };
     let count = snap.effective_pad_count();
     let want0 = pad_to_gamepad_state(&own_pad_at(snap, 0));
+    let got = gamepad_state(reading);
     if let Some(d) = own_for_seat() {
         if d == dev {
-            if let Some(got) = gamepad_state(reading) {
-                return verify_own(dev, &want0, &got);
+            if let Some(g) = got {
+                return verify_own(dev, &want0, &g);
             }
             return true;
         }
-    } else if pad_active(&want0)
-        && gamepad_state(reading).is_some_and(|got| gamepad_matches(&want0, &got))
-    {
-        let how = if want0.buttons != 0 {
-            "its buttons went down with it"
-        } else {
-            "its stick or trigger moved with it"
-        };
-        return learn_own(dev, how);
+    } else if pad_active(&want0) {
+        if let Some(g) = got {
+            if gamepad_matches(&want0, &g) {
+                let how = if want0.buttons != 0 {
+                    "its buttons went down with it"
+                } else {
+                    "its stick or trigger moved with it"
+                };
+                return learn_own(dev, how);
+            }
+        } else if controller_has_input(reading) {
+            return learn_own(dev, "a non-gamepad controller button moved with it");
+        }
     }
     if count <= 1 {
         return false;
     }
     // Additional ports `1..count`: match already-learned extra devices or learn a free port.
     let stamp = super::super::seat_stamp();
-    let got = gamepad_state(reading);
     let mut own = crate::input::lock_state(&STATE.own, "input.gameinput.own");
     own.sync_extra_stamp(stamp);
     if let Some(pos) = own.extra.iter().position(|(_, d, _)| *d == dev) {
@@ -230,13 +411,18 @@ pub(super) fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
         }
         return true;
     }
-    if let Some(g) = got {
+    let non_gamepad_active = got.is_none() && controller_has_input(reading);
+    if got.is_some() || non_gamepad_active {
         for port in 1..count {
             if own.extra.iter().any(|(p, _, _)| *p == port) {
                 continue;
             }
             let want = pad_to_gamepad_state(&own_pad_at(snap, port));
-            if pad_active(&want) && gamepad_matches(&want, &g) {
+            let matched = match got {
+                Some(g) => pad_active(&want) && gamepad_matches(&want, &g),
+                None => pad_active(&want) && non_gamepad_active,
+            };
+            if matched {
                 own.extra.push((port, dev, 0));
                 drop(own);
                 log!("input: GameInput device {dev:#x} is this copy's controller port {port}");

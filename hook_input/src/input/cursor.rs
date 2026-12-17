@@ -113,8 +113,12 @@ pub(super) struct CursorInfo {
 /// How long after the game last recentered its cursor it still reads raw motion from the
 /// anchor before returning to live pointer coordinates.
 const HELD_FOR: Duration = Duration::from_millis(500);
-/// Two `SetCursorPos` calls closer than this indicate a recentering mouselook loop
-/// rather than a one-shot menu warp.
+/// Synchronous `SetCursorPos` bursts shorter than this (e.g. SDL3's `WIN_SetCursorPos`
+/// issuing 3 back-to-back calls for a single warp) preserve the current recentering state
+/// instead of falsely entering recentering mouselook.
+const RECENTER_MIN_GAP: Duration = Duration::from_millis(2);
+/// Two `SetCursorPos` calls at least `RECENTER_MIN_GAP` and less than this apart indicate
+/// a recentering mouselook loop rather than a one-shot menu warp.
 const RECENTER_WINDOW: Duration = Duration::from_millis(250);
 
 /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
@@ -248,9 +252,34 @@ fn with_per_monitor_v2<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Pure helper: whether a `SetCursorPos` at `now` is part of a continuous recentering
-/// loop rather than a one-shot warp.
+/// loop rather than a one-shot warp or synchronous multi-call burst.
+#[cfg(test)]
 pub(super) fn is_recentering_call(prev_set: Option<Instant>, now: Instant) -> bool {
-    prev_set.is_some_and(|t| now.saturating_duration_since(t) < RECENTER_WINDOW)
+    prev_set.is_some_and(|t| {
+        let dt = now.saturating_duration_since(t);
+        dt >= RECENTER_MIN_GAP && dt < RECENTER_WINDOW
+    })
+}
+
+/// Pure helper: classifies a `SetCursorPos` call at `now`, returning `(recenter, update_last_set)`.
+/// Synchronous bursts (`dt < RECENTER_MIN_GAP`, such as SDL3's 3-call `WIN_SetCursorPos`)
+/// preserve `was_recentering` without advancing `last_set`.
+pub(super) fn classify_set_cursor_pos(
+    prev_set: Option<Instant>,
+    was_recentering: bool,
+    now: Instant,
+) -> (bool, bool) {
+    match prev_set {
+        Some(t) => {
+            let dt = now.saturating_duration_since(t);
+            if dt < RECENTER_MIN_GAP {
+                (was_recentering, false)
+            } else {
+                (dt < RECENTER_WINDOW, true)
+            }
+        }
+        None => (false, true),
+    }
 }
 
 /// Pure helper: clamps `(x, y)` inside `clip` (Win32 clip right/bottom are exclusive).
@@ -860,9 +889,12 @@ crate::sys::ffi::ffi_fn! {
         };
         let (recenter, changed_recenter, first_recenter, copy_for_publish) = {
             let mut own = crate::sys::lock(&STATE.own);
-            let recenter = is_recentering_call(own.last_set, now);
-            own.last_set = Some(now);
             let was_recentering = own.recentering;
+            let (recenter, update_last_set) =
+                classify_set_cursor_pos(own.last_set, was_recentering, now);
+            if update_last_set {
+                own.last_set = Some(now);
+            }
             let first = recenter && own.anchor.is_none();
             if recenter {
                 own.recentering = true;
@@ -1247,6 +1279,23 @@ mod tests {
         assert!(
             !is_recentering_call(Some(t0), t0 + RECENTER_WINDOW + Duration::from_millis(1)),
             "far-apart call is a one-shot warp"
+        );
+        // Synchronous burst (e.g. SDL3 WIN_SetCursorPos issuing 3 calls < 2ms apart)
+        // must preserve existing recentering state without advancing last_set.
+        assert_eq!(
+            classify_set_cursor_pos(Some(t0), false, t0 + Duration::from_micros(50)),
+            (false, false),
+            "one-shot warp burst stays non-recentering"
+        );
+        assert_eq!(
+            classify_set_cursor_pos(Some(t0), true, t0 + Duration::from_micros(50)),
+            (true, false),
+            "burst during active recentering preserves recentering"
+        );
+        assert_eq!(
+            classify_set_cursor_pos(Some(t0), false, t0 + Duration::from_millis(16)),
+            (true, true),
+            "next-frame call enters recentering and advances last_set"
         );
 
         assert_eq!(
