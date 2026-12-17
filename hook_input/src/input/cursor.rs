@@ -885,6 +885,26 @@ pub(super) fn should_update_fast_mouse_on_warp(virtual_cursor: bool, is_wine: bo
     virtual_cursor || is_wine
 }
 
+/// Pure helper: chooses the coordinate pair written to `FastMouseBlock::set_cursor` on a
+/// one-shot `SetCursorPos(screen_x, screen_y)` warp.
+///
+/// - In virtual-cursor mode (`virtual_cursor == true`), `FastMouseBlock` stores
+///   client-relative coordinates (which `cursor::now` converts back via `ClientToScreen`).
+/// - In non-virtual-cursor mode (`virtual_cursor == false`, e.g. single-mouse Wine),
+///   `FastMouseBlock` stores screen coordinates (matching the host's `cursor_screen` and
+///   `position_with_live`), so `SetCursorPos`'s screen coordinates are written directly.
+pub(super) fn fast_mouse_warp_coords(
+    virtual_cursor: bool,
+    screen_xy: (i32, i32),
+    client_xy: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    if virtual_cursor {
+        client_xy
+    } else {
+        Some(screen_xy)
+    }
+}
+
 /// Pure helper: whether a one-shot `SetCursorPos` warp should inversely project to the
 /// compositor's pane and call the real OS `SetCursorPos`. Disabled under Wine/Linux.
 pub(super) fn should_call_real_set_cursor_pos(
@@ -940,30 +960,36 @@ crate::sys::ffi::ffi_fn! {
             && let Some(s) = snap
         {
             let hwnd = crate::window::game_window() as HWND;
-            if !hwnd.is_null() {
-                let is_wine = crate::sys::wine::is_wine();
-                if should_update_fast_mouse_on_warp(s.mouse.virtual_cursor, is_wine) {
+            let is_wine = crate::sys::wine::is_wine();
+            if should_update_fast_mouse_on_warp(s.mouse.virtual_cursor, is_wine) {
+                let client_xy = if s.mouse.virtual_cursor && !hwnd.is_null() {
                     let mut pt = POINT { x, y };
-                    if unsafe { ScreenToClient(hwnd, &mut pt) != 0 }
-                        && let Some(fm) = shm::fast_mouse()
-                    {
-                        fm.set_cursor(pt.x, pt.y);
-                    }
-                } else if should_call_real_set_cursor_pos(
+                    (unsafe { ScreenToClient(hwnd, &mut pt) != 0 }).then_some((pt.x, pt.y))
+                } else {
+                    None
+                };
+                if let Some((fx, fy)) =
+                    fast_mouse_warp_coords(s.mouse.virtual_cursor, (x, y), client_xy)
+                    && let Some(fm) = shm::fast_mouse()
+                {
+                    fm.set_cursor(fx, fy);
+                }
+            } else if !hwnd.is_null()
+                && should_call_real_set_cursor_pos(
                     s.mouse.virtual_cursor,
                     s.pane.live_os(),
                     s.pane.compositor_front(),
                     is_wine,
-                ) {
-                    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                    let mut pt = POINT { x, y };
-                    if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
-                        let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
-                        if let Some((sx, sy)) = s.pane.unproject_from_client(pt.x, pt.y, cw, ch)
-                            && let Some(real) = DETOURS.set_pos.get()
-                        {
-                            with_per_monitor_v2(|| unsafe { real.call(sx, sy) });
-                        }
+                )
+            {
+                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                let mut pt = POINT { x, y };
+                if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
+                    let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
+                    if let Some((sx, sy)) = s.pane.unproject_from_client(pt.x, pt.y, cw, ch)
+                        && let Some(real) = DETOURS.set_pos.get()
+                    {
+                        with_per_monitor_v2(|| unsafe { real.call(sx, sy) });
                     }
                 }
             }
@@ -1419,6 +1445,24 @@ mod tests {
         assert!(should_update_fast_mouse_on_warp(true, true));
         assert!(!should_call_real_set_cursor_pos(false, true, true, true));
         assert!(!should_call_real_set_cursor_pos(true, true, true, true));
+
+        // Virtual-cursor mode stores client-relative coordinates in FastMouseBlock.
+        assert_eq!(
+            fast_mouse_warp_coords(true, (1200, 300), Some((240, 300))),
+            Some((240, 300))
+        );
+        assert_eq!(fast_mouse_warp_coords(true, (1200, 300), None), None);
+
+        // Non-virtual-cursor mode (single-mouse Wine) stores screen coordinates directly,
+        // matching the host's screen-space FastMouseBlock contract for panes not at (0, 0).
+        assert_eq!(
+            fast_mouse_warp_coords(false, (1200, 300), Some((240, 300))),
+            Some((1200, 300))
+        );
+        assert_eq!(
+            fast_mouse_warp_coords(false, (1200, 300), None),
+            Some((1200, 300))
+        );
     }
 
     #[test]
