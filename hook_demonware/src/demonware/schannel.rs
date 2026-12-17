@@ -186,10 +186,13 @@ fn twin_cred(use_: u32, auth: *const c_void) -> Option<SCHANNEL_CRED> {
     if use_ & SECPKG_CRED_OUTBOUND == 0 || auth.is_null() || !is_target_active() {
         return None;
     }
-    let mut sc: SCHANNEL_CRED = unsafe { std::ptr::read_unaligned(auth as *const SCHANNEL_CRED) };
-    if sc.dwVersion != SCHANNEL_CRED_VERSION {
+    // Check dwVersion before reading the full SCHANNEL_CRED: newer clients pass
+    // SCH_CREDENTIALS (version 5, smaller than SCHANNEL_CRED on x64).
+    let version = unsafe { std::ptr::read_unaligned(auth as *const u32) };
+    if version != SCHANNEL_CRED_VERSION {
         return None;
     }
+    let mut sc: SCHANNEL_CRED = unsafe { std::ptr::read_unaligned(auth as *const SCHANNEL_CRED) };
     sc.dwFlags = twin_flags(sc.dwFlags)?;
     Some(sc)
 }
@@ -541,5 +544,13 @@ mod tests {
         }
         let long = vec![u16::from(b'a'); 5000];
         assert_eq!(unsafe { w_text(long.as_ptr()) }.len(), 4096);
+    }
+
+    #[test]
+    fn twin_cred_rejects_other_versions_without_overreading() {
+        crate::demonware::set_active();
+        // Only a 4-byte dwVersion field (e.g. SCH_CREDENTIALS = 5), smaller than SCHANNEL_CRED.
+        let version: u32 = 5;
+        assert!(twin_cred(SECPKG_CRED_OUTBOUND, (&raw const version).cast()).is_none());
     }
 }
