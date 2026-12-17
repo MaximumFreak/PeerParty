@@ -129,7 +129,9 @@ pub(super) fn poll_session_focus_and_hotkeys(
                 0 => {
                     compositor.cycle_layout();
                     let text = format!("session: the {} layout", compositor.layout().as_str());
-                    instances[focus].send(&HostMsg::Note { text });
+                    if let Some(inst) = instances.get(focus) {
+                        inst.send(&HostMsg::Note { text });
+                    }
                     if shell.ui.is_visible() {
                         shell.ui.studio.set_slots(compositor.slots().to_vec());
                     }
@@ -152,10 +154,12 @@ pub(super) fn poll_session_focus_and_hotkeys(
                             compositor.layout().as_str()
                         )
                     };
-                    peerparty_launcher_rt::logging::note(
-                        instances[compositor.focused()].pid,
-                        &text,
-                    );
+                    if let Some(inst) = instances
+                        .get(compositor.focused())
+                        .or_else(|| instances.get(focus))
+                    {
+                        peerparty_launcher_rt::logging::note(inst.pid, &text);
+                    }
                     actions.panes_stale = true;
                 }
                 20 => {

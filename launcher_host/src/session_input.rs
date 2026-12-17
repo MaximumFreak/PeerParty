@@ -769,6 +769,9 @@ impl InputRoutingState {
             }
         }
         let token = profile.to_token();
+        if next_inputs.len() <= k {
+            next_inputs.resize(k + 1, SlotInput::Auto);
+        }
         next_inputs[k] = profile.into_slot_input();
         self.inputs.set(next_inputs);
         self.rebuild_seat_map(stagger_total, instances.len(), input, pads);
