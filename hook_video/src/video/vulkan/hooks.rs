@@ -1663,45 +1663,55 @@ crate::sys::ffi::ffi_fn! {
             return;
         }
         let count = swapchain_count as usize;
-        let virtual_count = std::panic::catch_unwind(|| {
+        let filtered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let w = crate::sys::lock(&STATE.world);
-            (0..count)
-                .filter(|&i| {
-                    let sc = unsafe { *swapchains.add(i) };
-                    sc != 0 && w.virtual_swaps.contains_key(&sc)
-                })
-                .count()
-        })
-        .unwrap_or(0);
-        if virtual_count == count {
+            let mut saw_virtual = false;
+            let mut real_scs: Option<Vec<u64>> = None;
+            let mut real_meta: Option<Vec<VkHdrMetadataEXT>> = None;
+            for i in 0..count {
+                let sc = unsafe { *swapchains.add(i) };
+                let is_virtual = sc != 0 && w.virtual_swaps.contains_key(&sc);
+                if is_virtual {
+                    if !saw_virtual {
+                        saw_virtual = true;
+                        if i > 0 && !metadata.is_null() {
+                            let mut scs = Vec::with_capacity(count - 1);
+                            let mut meta = Vec::with_capacity(count - 1);
+                            for j in 0..i {
+                                scs.push(unsafe { *swapchains.add(j) });
+                                meta.push(unsafe { *metadata.add(j) });
+                            }
+                            real_scs = Some(scs);
+                            real_meta = Some(meta);
+                        }
+                    }
+                } else if saw_virtual && !metadata.is_null() {
+                    real_scs
+                        .get_or_insert_with(|| Vec::with_capacity(count - i))
+                        .push(sc);
+                    real_meta
+                        .get_or_insert_with(|| Vec::with_capacity(count - i))
+                        .push(unsafe { *metadata.add(i) });
+                }
+            }
+            (saw_virtual, real_scs, real_meta)
+        }));
+        let Ok((saw_virtual, real_scs, real_meta)) = filtered else {
             return;
-        }
+        };
         let pfn = real_for(Some(dev), DispatchFn::SetHdrMetadataExt);
         if pfn == 0 {
             return;
         }
         let real: SetHdrMetadata = unsafe { std::mem::transmute(pfn) };
-        if virtual_count == 0 {
+        if !saw_virtual {
             unsafe { real(dev, swapchain_count, swapchains, metadata) };
             return;
         }
-        if metadata.is_null() {
-            return;
-        }
-        let mut real_scs = Vec::with_capacity(count - virtual_count);
-        let mut real_meta = Vec::with_capacity(count - virtual_count);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let w = crate::sys::lock(&STATE.world);
-            for i in 0..count {
-                let sc = unsafe { *swapchains.add(i) };
-                if sc == 0 || !w.virtual_swaps.contains_key(&sc) {
-                    real_scs.push(sc);
-                    real_meta.push(unsafe { *metadata.add(i) });
-                }
-            }
-        }));
-        if !real_scs.is_empty() {
-            unsafe { real(dev, real_scs.len() as u32, real_scs.as_ptr(), real_meta.as_ptr()) };
+        if let (Some(scs), Some(meta)) = (real_scs, real_meta)
+            && !scs.is_empty()
+        {
+            unsafe { real(dev, scs.len() as u32, scs.as_ptr(), meta.as_ptr()) };
         }
     }
 }

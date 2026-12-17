@@ -510,9 +510,19 @@ pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
     for entry in rd.flatten() {
         let path = entry.path();
         if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("cache") {
-            let dst = dst_dir.join(entry.file_name());
+            let file_name = entry.file_name();
+            let dst = dst_dir.join(&file_name);
             if !dst.exists() {
-                let _ = fs::copy(&path, &dst);
+                let mut tmp_name = file_name;
+                tmp_name.push(format!(".tmp.{}", std::process::id()));
+                let tmp = dst_dir.join(tmp_name);
+                if fs::copy(&path, &tmp).is_ok() {
+                    if fs::rename(&tmp, &dst).is_err() {
+                        let _ = fs::remove_file(&tmp);
+                    }
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                }
             }
         }
     }
