@@ -48,8 +48,10 @@ unsafe fn collapse_single_bo_fds(fds: &[c_int], plane_count: usize) -> Option<Ra
             return None;
         }
     }
-    for &fd in &fds[1..plane_count] {
-        unsafe { libc::close(fd) };
+    for (i, &fd) in fds[..plane_count].iter().enumerate().skip(1) {
+        if !fds[..i].contains(&fd) {
+            unsafe { libc::close(fd) };
+        }
     }
     Some(fds[0])
 }
@@ -688,4 +690,32 @@ pub(super) unsafe fn create_vk_mem_capture(
         return None;
     }
     Some(capture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapse_single_bo_fds_preserves_primary_when_planes_share_numeric_fd() {
+        let mut pipe_fds = [-1 as c_int; 2];
+        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+        let fd0 = pipe_fds[0];
+        let write_end = pipe_fds[1];
+        let dup_fd = unsafe { libc::dup(fd0) };
+        assert!(dup_fd >= 0);
+
+        // Same numeric fd repeated across planes must not close fd0.
+        let collapsed = unsafe { collapse_single_bo_fds(&[fd0, fd0], 2) };
+        assert_eq!(collapsed, Some(fd0));
+        assert_ne!(unsafe { libc::fcntl(fd0, libc::F_GETFD) }, -1);
+
+        // Distinct dup fd repeated in later planes closes dup_fd once and keeps fd0 open.
+        let collapsed = unsafe { collapse_single_bo_fds(&[fd0, dup_fd, dup_fd], 3) };
+        assert_eq!(collapsed, Some(fd0));
+        assert_ne!(unsafe { libc::fcntl(fd0, libc::F_GETFD) }, -1);
+        assert_eq!(unsafe { libc::fcntl(dup_fd, libc::F_GETFD) }, -1);
+
+        close_fds(&[fd0, write_end]);
+    }
 }

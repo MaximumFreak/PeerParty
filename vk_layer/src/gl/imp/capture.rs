@@ -324,6 +324,7 @@ struct GlContextEntry {
     gl: GlFuncs,
     capture: Option<GlSurfaceCapture>,
     force_linear: bool,
+    pending_linear_rebuild: bool,
     failed_dims: Option<(u32, u32)>,
     last_drawable: Option<usize>,
     last_real_swap_size: Option<(u32, u32)>,
@@ -393,7 +394,7 @@ unsafe fn ensure_client_and_context(
     &mut DmabufClient,
     &mut Option<GlxVkAllocator>,
     &mut bool,
-    &mut GlContextEntry,
+    &mut HashMap<usize, GlContextEntry>,
 )> {
     if !inner.client_attempted {
         inner.client_attempted = true;
@@ -418,6 +419,7 @@ unsafe fn ensure_client_and_context(
                 gl,
                 capture: None,
                 force_linear: false,
+                pending_linear_rebuild: false,
                 failed_dims: None,
                 last_drawable: None,
                 last_real_swap_size: None,
@@ -433,34 +435,50 @@ unsafe fn ensure_client_and_context(
         ..
     } = inner;
     let client = client.as_mut()?;
-    let entry = contexts.get_mut(&ctx_key)?;
-    Some((client, vk_alloc, vk_alloc_attempted, entry))
+    Some((client, vk_alloc, vk_alloc_attempted, contexts))
 }
 
-/// Drains non-blocking host replies (`Release`, `SurfaceReject`, `PaceRing`) and tears
-/// down the current capture if the host rejected tiled modifiers (`force_linear`).
+/// Drains non-blocking host replies (`Release`, `SurfaceReject`, `PaceRing`) and
+/// dispatches them across every tracked GL context so replies for sibling contexts are
+/// never dropped. Only tears down `current_ctx`'s capture inline (since only its GL
+/// context is current on this thread); rejected sibling contexts are marked
+/// `pending_linear_rebuild` to tear down and rebuild safely on their own next frame.
 /// Returns `false` if the host socket failed.
 unsafe fn drain_host_messages(
     client: &mut DmabufClient,
-    entry: &mut GlContextEntry,
+    contexts: &mut HashMap<usize, GlContextEntry>,
+    current_ctx: usize,
     vk_alloc: Option<&GlxVkAllocator>,
 ) -> bool {
-    let gl = entry.gl;
-    let active_gen = entry.capture.as_ref().map(|c| c.generation);
-    let mut rejected_linear = false;
+    let mut rejected_current = false;
     if client
         .try_recv_messages(
             |rel| {
-                if let Some(cap) = entry.capture.as_mut()
-                    && rel.generation == cap.generation
-                    && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
-                {
-                    slot.host_busy = false;
+                for ctx_entry in contexts.values_mut() {
+                    if let Some(cap) = ctx_entry.capture.as_mut()
+                        && rel.generation == cap.generation
+                        && let Some(slot) = cap.slots.get_mut(usize::from(rel.slot))
+                    {
+                        slot.host_busy = false;
+                    }
                 }
             },
             |rej| {
-                if active_gen == Some(rej.generation) && rej.force_linear {
-                    rejected_linear = true;
+                if rej.force_linear {
+                    for (&key, ctx_entry) in contexts.iter_mut() {
+                        if ctx_entry
+                            .capture
+                            .as_ref()
+                            .is_some_and(|c| c.generation == rej.generation)
+                        {
+                            ctx_entry.force_linear = true;
+                            ctx_entry.failed_dims = None;
+                            ctx_entry.pending_linear_rebuild = true;
+                            if key == current_ctx {
+                                rejected_current = true;
+                            }
+                        }
+                    }
                 }
             },
         )
@@ -468,9 +486,9 @@ unsafe fn drain_host_messages(
     {
         return false;
     }
-    if rejected_linear {
-        entry.force_linear = true;
-        entry.failed_dims = None;
+    if rejected_current && let Some(entry) = contexts.get_mut(&current_ctx) {
+        entry.pending_linear_rebuild = false;
+        let gl = entry.gl;
         if let Some(mut old) = entry.capture.take() {
             unsafe { old.destroy(&gl, vk_alloc) };
         }
@@ -504,12 +522,14 @@ unsafe fn ensure_surface_capture<'a>(
                 37,
             )
     });
-    let need_rebuild = upgrade_tiled
+    let need_rebuild = entry.pending_linear_rebuild
+        || upgrade_tiled
         || entry
             .capture
             .as_ref()
             .is_none_or(|c| c.width != width || c.height != height);
     if need_rebuild {
+        entry.pending_linear_rebuild = false;
         if entry.failed_dims == Some(size) {
             reset_swap_skip(entry, size);
             return Err(GlCaptureResult {
@@ -834,12 +854,22 @@ pub(super) unsafe fn capture_current_frame(
     let size = (width, height);
 
     let mut inner = gl_state().inner.lock();
-    let Some((client, vk_alloc, vk_alloc_attempted, entry)) =
+    let Some((client, vk_alloc, vk_alloc_attempted, contexts)) =
         (unsafe { ensure_client_and_context(&mut inner, ctx_key, egl_ctx_info.is_some()) })
     else {
         return GlCaptureResult::default();
     };
 
+    if !unsafe { drain_host_messages(client, contexts, ctx_key, vk_alloc.as_ref()) } {
+        if let Some(entry) = contexts.get_mut(&ctx_key) {
+            reset_swap_skip(entry, size);
+        }
+        return GlCaptureResult::default();
+    }
+
+    let Some(entry) = contexts.get_mut(&ctx_key) else {
+        return GlCaptureResult::default();
+    };
     on_drawable_change(
         &mut entry.last_drawable,
         drawable_key,
@@ -848,11 +878,6 @@ pub(super) unsafe fn capture_current_frame(
         entry.capture.as_mut().map(|c| &mut c.default_fb_props),
     );
     let gl = entry.gl;
-
-    if !unsafe { drain_host_messages(client, entry, vk_alloc.as_ref()) } {
-        reset_swap_skip(entry, size);
-        return GlCaptureResult::default();
-    }
 
     let cap = match unsafe {
         ensure_surface_capture(

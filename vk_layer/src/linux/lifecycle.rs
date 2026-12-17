@@ -690,17 +690,17 @@ ffi_fn! {
                 }
                 crate::dec_vk_capture_swapchains(drained_count);
                 state.set_has_virtual_swapchain(false);
-                if let Some(funcs) = state.capture_funcs.as_ref() {
-                    for mut cap in drained {
-                        cap.destroy(device, funcs);
-                    }
-                    if !drained_virtual.is_empty() {
-                        state.with_all_queues_locked(|| {
-                            for mut vsc in drained_virtual {
-                                vsc.destroy(device, funcs);
-                            }
-                        });
-                    }
+                if let Some(funcs) = state.capture_funcs.as_ref()
+                    && (!drained.is_empty() || !drained_virtual.is_empty())
+                {
+                    state.with_all_queues_locked(|| {
+                        for mut cap in drained {
+                            cap.destroy(device, funcs);
+                        }
+                        for mut vsc in drained_virtual {
+                            vsc.destroy(device, funcs);
+                        }
+                    });
                 }
                 clear_fast_queues_for_device(key);
                 if let Some(destroy) = state.destroy_device {

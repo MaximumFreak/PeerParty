@@ -92,6 +92,7 @@ struct LinuxCmdPoolBackend<'a> {
     device: vk::VkDevice,
     funcs: &'a CaptureFuncs,
     wait_idle_on_destroy: bool,
+    deferred_pools: Option<&'a mut Vec<vk::VkCommandPool>>,
 }
 
 impl CommandPoolBackend for LinuxCmdPoolBackend<'_> {
@@ -141,11 +142,37 @@ impl CommandPoolBackend for LinuxCmdPoolBackend<'_> {
         _entries: Vec<Self::Entry>,
         _pending_gpu_slots: &[usize],
     ) {
+        if let Some(deferred) = self.deferred_pools.as_deref_mut() {
+            deferred.push(pool);
+            return;
+        }
         unsafe {
             if self.wait_idle_on_destroy {
                 let _ = (self.funcs.device_wait_idle)(self.device);
             }
             (self.funcs.destroy_command_pool)(self.device, pool, ptr::null());
+        }
+    }
+}
+
+/// Drains GPU work and destroys any command pools retired during a queue-family switch.
+///
+/// Caller must hold `DeviceState::with_all_queues_locked` and MUST NOT hold
+/// `DeviceState::inner`.
+pub(crate) unsafe fn destroy_retired_cmd_pools(
+    device: vk::VkDevice,
+    funcs: &CaptureFuncs,
+    pools: &[vk::VkCommandPool],
+) {
+    if pools.is_empty() {
+        return;
+    }
+    unsafe {
+        let _ = (funcs.device_wait_idle)(device);
+        for &pool in pools {
+            if pool != 0 {
+                (funcs.destroy_command_pool)(device, pool, ptr::null());
+            }
         }
     }
 }
@@ -479,6 +506,10 @@ impl VirtualSwapchain {
     }
 
     /// Prepares a virtual slot for zero-copy presentation on `queue` (`queue_family`).
+    ///
+    /// Any replaced command pool from a queue-family switch is returned in the second
+    /// tuple element so the caller can drain and destroy it outside `DeviceState::inner`
+    /// under `DeviceState::with_all_queues_locked`.
     pub(crate) unsafe fn prepare_present(
         &mut self,
         device: vk::VkDevice,
@@ -486,22 +517,32 @@ impl VirtualSwapchain {
         slot_idx: usize,
         queue_family: u32,
         queue: vk::VkQueue,
-    ) -> Option<PresentPrep> {
+    ) -> (Option<PresentPrep>, Vec<vk::VkCommandPool>) {
+        let mut retired_pools = Vec::new();
         let mut pool_backend = LinuxCmdPoolBackend {
             device,
             funcs,
-            wait_idle_on_destroy: true,
+            wait_idle_on_destroy: false,
+            deferred_pools: Some(&mut retired_pools),
         };
-        let plan =
+        let Some(plan) =
             self.core
-                .prepare_present(&mut pool_backend, slot_idx, queue_family, queue, false)?;
-        let slot = self.slots.get(slot_idx)?;
-        Some(PresentPrep {
-            plan,
-            done_semaphore: slot.done_semaphore,
-            export_fence: slot.export_fence,
-            has_external_fence_fd: self.has_external_fence_fd,
-        })
+                .prepare_present(&mut pool_backend, slot_idx, queue_family, queue, false)
+        else {
+            return (None, retired_pools);
+        };
+        let Some(slot) = self.slots.get(slot_idx) else {
+            return (None, retired_pools);
+        };
+        (
+            Some(PresentPrep {
+                plan,
+                done_semaphore: slot.done_semaphore,
+                export_fence: slot.export_fence,
+                has_external_fence_fd: self.has_external_fence_fd,
+            }),
+            retired_pools,
+        )
     }
 
     /// Completes a virtual present after `record_and_submit_present` finishes: clears
@@ -564,6 +605,7 @@ impl VirtualSwapchain {
             device,
             funcs,
             wait_idle_on_destroy: true,
+            deferred_pools: None,
         };
         let mut slots = std::mem::take(&mut self.slots);
         self.core.destroy_with(&mut pool_backend, |_| {
@@ -1223,7 +1265,9 @@ mod tests {
             let idx = vsc.try_acquire_slot(dev, &funcs).expect("slot free");
             assert_eq!(idx, expected_idx);
 
-            let prep = unsafe { vsc.prepare_present(dev, &funcs, idx, 0, queue) }.expect("prep");
+            let (prep, retired) = unsafe { vsc.prepare_present(dev, &funcs, idx, 0, queue) };
+            assert!(retired.is_empty());
+            let prep = prep.expect("prep");
             let submit_res = unsafe {
                 record_and_submit_present(dev, queue, &funcs, &prep, ptr::null(), 0, false)
             };
@@ -1369,7 +1413,9 @@ mod tests {
         .expect("concurrent virtual swapchain created");
 
         let idx = vsc.try_acquire_slot(dev, &funcs).expect("slot");
-        let prep = unsafe { vsc.prepare_present(dev, &funcs, idx, 2, queue) }.expect("prep");
+        let (prep, retired) = unsafe { vsc.prepare_present(dev, &funcs, idx, 2, queue) };
+        assert!(retired.is_empty());
+        let prep = prep.expect("prep");
         assert!(prep.plan.is_concurrent);
         assert!(
             unsafe { record_and_submit_present(dev, queue, &funcs, &prep, ptr::null(), 0, false) }
@@ -1420,6 +1466,54 @@ mod tests {
             }
         );
         assert!(!vsc.force_linear());
+
+        unsafe { vsc.destroy(dev, &funcs) };
+    }
+
+    #[test]
+    fn prepare_present_defers_retired_cmd_pool_on_queue_family_switch() {
+        let _mock = MockVkGuard::new();
+        let (client_stream, _host_stream) = UnixStream::pair().expect("pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        let funcs = mock_funcs();
+        let mem_props = mock_mem_props();
+        let info = sample_create_info();
+        let dev = 0x1000 as vk::VkDevice;
+        let queue = 0x2000 as vk::VkQueue;
+
+        let mut vsc = unsafe {
+            VirtualSwapchain::new(
+                dev,
+                &funcs,
+                &mem_props,
+                &info,
+                13,
+                false,
+                true,
+                None,
+                false,
+                &mut client,
+            )
+        }
+        .expect("virtual swapchain created");
+
+        // First present allocates a command pool for queue family 0 (no retired pools).
+        let idx0 = vsc.try_acquire_slot(dev, &funcs).expect("slot 0");
+        let (prep0, retired0) = unsafe { vsc.prepare_present(dev, &funcs, idx0, 0, queue) };
+        assert!(prep0.is_some());
+        assert!(retired0.is_empty());
+        vsc.cancel_acquired(idx0);
+
+        // Switching to queue family 1 must defer the old pool rather than calling
+        // vkDeviceWaitIdle inline inside prepare_present.
+        let idx1 = vsc.try_acquire_slot(dev, &funcs).expect("slot 1");
+        let (prep1, retired1) = unsafe { vsc.prepare_present(dev, &funcs, idx1, 1, queue) };
+        assert!(prep1.is_some());
+        assert_eq!(retired1.len(), 1);
+        assert_ne!(retired1[0], 0);
+        unsafe { destroy_retired_cmd_pools(dev, &funcs, &retired1) };
+        vsc.cancel_acquired(idx1);
 
         unsafe { vsc.destroy(dev, &funcs) };
     }

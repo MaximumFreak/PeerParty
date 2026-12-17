@@ -25,7 +25,8 @@ use crate::ipc::DmabufClient;
 use crate::pace::PaceRing;
 
 use crate::virtual_swapchain::{
-    DrainOutcome, VirtualSwapchain, is_virtual_swapchain_eligible, record_and_submit_present,
+    DrainOutcome, VirtualSwapchain, destroy_retired_cmd_pools, is_virtual_swapchain_eligible,
+    record_and_submit_present,
 };
 use crate::vk;
 
@@ -43,13 +44,10 @@ pub(super) fn refresh_has_virtual_swapchain(state: &DeviceState, inner: &DeviceI
 }
 
 /// Drains the shared device-level `DmabufClient` and dispatches `Release` and
-/// `SurfaceReject` messages to every matching virtual swapchain so messages for
-/// one swapchain are never silently dropped while another drains the socket.
-pub(super) fn drain_device_messages(
-    inner: &mut DeviceInner,
-    local_mods: Option<&LocalModifierSupport>,
-    target_sc: vk::VkSwapchainKHR,
-) -> DrainOutcome {
+/// `SurfaceReject` messages to every matching swapchain (virtual and real) so replies
+/// for one swapchain are never silently dropped while another drains the socket.
+/// Returns `false` if the client is absent or disconnected.
+pub(super) fn drain_all_device_messages(inner: &mut DeviceInner) -> bool {
     let DeviceInner {
         swapchains,
         surface_force_linear,
@@ -57,7 +55,7 @@ pub(super) fn drain_device_messages(
         ..
     } = inner;
     let Some(client_ref) = client.as_mut() else {
-        return DrainOutcome::SocketDead;
+        return false;
     };
     let mut releases = Vec::new();
     let mut rejects = Vec::new();
@@ -67,31 +65,60 @@ pub(super) fn drain_device_messages(
         || client_ref.is_dead()
     {
         *client = None;
-        return DrainOutcome::SocketDead;
+        return false;
     }
     for rel in releases {
         for entry in swapchains.values_mut() {
-            if let SwapchainEntry::Virtual(vsc) = entry
-                && vsc.generation() == rel.generation
-            {
-                vsc.on_release(rel.slot);
+            match entry {
+                SwapchainEntry::Virtual(vsc) if vsc.generation() == rel.generation => {
+                    vsc.on_release(rel.slot);
+                }
+                SwapchainEntry::Real(real) => {
+                    if let Some(cap) = real.capture.as_mut()
+                        && cap.generation() == rel.generation
+                    {
+                        cap.on_release(rel.slot);
+                    }
+                }
+                _ => {}
             }
         }
     }
     for rej in rejects {
         for entry in swapchains.values_mut() {
-            if let SwapchainEntry::Virtual(vsc) = entry
-                && vsc.generation() == rej.generation
-            {
-                vsc.on_surface_reject(rej.force_linear);
-                if rej.force_linear {
-                    surface_force_linear.insert(vsc.surface(), true);
+            match entry {
+                SwapchainEntry::Virtual(vsc) if vsc.generation() == rej.generation => {
+                    vsc.on_surface_reject(rej.force_linear);
+                    if rej.force_linear {
+                        surface_force_linear.insert(vsc.surface(), true);
+                    }
                 }
+                SwapchainEntry::Real(real) => {
+                    if let Some(cap) = real.capture.as_mut()
+                        && cap.generation() == rej.generation
+                    {
+                        cap.on_surface_reject(rej.force_linear);
+                    }
+                }
+                _ => {}
             }
         }
     }
-    let host_caps = client.as_ref().and_then(DmabufClient::host_caps);
-    let Some(SwapchainEntry::Virtual(vsc)) = swapchains.get_mut(&target_sc) else {
+    true
+}
+
+/// Drains the shared device-level `DmabufClient` and evaluates `target_sc`'s virtual
+/// swapchain status.
+pub(super) fn drain_device_messages(
+    inner: &mut DeviceInner,
+    local_mods: Option<&LocalModifierSupport>,
+    target_sc: vk::VkSwapchainKHR,
+) -> DrainOutcome {
+    if !drain_all_device_messages(inner) {
+        return DrainOutcome::SocketDead;
+    }
+    let host_caps = inner.client.as_ref().and_then(DmabufClient::host_caps);
+    let Some(SwapchainEntry::Virtual(vsc)) = inner.swapchains.get_mut(&target_sc) else {
         return DrainOutcome::OutOfDate {
             force_linear: false,
         };
@@ -389,7 +416,7 @@ ffi_fn! {
                     if let Some(mut cap) = real.capture.take()
                         && let Some(funcs) = state.capture_funcs.as_ref()
                     {
-                        cap.destroy(device, funcs);
+                        state.with_all_queues_locked(|| cap.destroy(device, funcs));
                     }
                     if let Some(destroy) = state.destroy_swapchain {
                         destroy(device, swapchain, p_allocator);
@@ -915,7 +942,10 @@ unsafe fn capture_real_swapchain_locked(
         inner.client = DmabufClient::connect();
     }
     let mut socket_dead = false;
-    {
+    if inner.client.is_some() && !drain_all_device_messages(inner) {
+        socket_dead = true;
+    }
+    if !socket_dead {
         let DeviceInner {
             swapchains,
             client,
@@ -1029,8 +1059,12 @@ unsafe fn finish_real_present(
     } else {
         call_next_present(p_present_info)
     };
-    for mut cap in capture.dead_captures {
-        unsafe { cap.destroy(state.device(), funcs) };
+    if !capture.dead_captures.is_empty() {
+        state.with_all_queues_locked(|| {
+            for mut cap in capture.dead_captures {
+                unsafe { cap.destroy(state.device(), funcs) };
+            }
+        });
     }
     pace_if_present(state, capture.pace_ring);
     res
@@ -1626,38 +1660,53 @@ unsafe fn queue_present_single(
             .then(|| state.queue_lock(queue));
 
         enum SingleOutcome {
-            Virtual(Option<crate::virtual_swapchain::PresentPrep>),
+            Virtual {
+                prep: Option<crate::virtual_swapchain::PresentPrep>,
+                retired_pools: Vec<vk::VkCommandPool>,
+            },
             Real(RealCaptureResult),
         }
 
-        let outcome =
-            {
-                let mut inner = state.inner.lock();
-                let queue_family = inner
-                    .queue_families
-                    .get(&(queue as usize))
-                    .copied()
-                    .unwrap_or(0);
-                match inner.swapchains.get_mut(&sc) {
-                    Some(SwapchainEntry::Virtual(vsc)) => SingleOutcome::Virtual(
-                        vsc.prepare_present(state.device(), funcs, img_idx, queue_family, queue),
-                    ),
-                    Some(SwapchainEntry::Real(_)) => {
-                        SingleOutcome::Real(capture_real_swapchain_locked(
-                            state,
-                            &mut inner,
-                            funcs,
-                            (queue, queue_family, submit_qlock.as_ref()),
-                            (sc, img_idx),
-                            present_info,
-                        ))
+        let outcome = {
+            let mut inner = state.inner.lock();
+            let queue_family = inner
+                .queue_families
+                .get(&(queue as usize))
+                .copied()
+                .unwrap_or(0);
+            match inner.swapchains.get_mut(&sc) {
+                Some(SwapchainEntry::Virtual(vsc)) => {
+                    let (prep, retired_pools) =
+                        vsc.prepare_present(state.device(), funcs, img_idx, queue_family, queue);
+                    SingleOutcome::Virtual {
+                        prep,
+                        retired_pools,
                     }
-                    None => SingleOutcome::Real(RealCaptureResult::empty()),
                 }
-            };
+                Some(SwapchainEntry::Real(_)) => {
+                    SingleOutcome::Real(capture_real_swapchain_locked(
+                        state,
+                        &mut inner,
+                        funcs,
+                        (queue, queue_family, submit_qlock.as_ref()),
+                        (sc, img_idx),
+                        present_info,
+                    ))
+                }
+                None => SingleOutcome::Real(RealCaptureResult::empty()),
+            }
+        };
 
         match outcome {
-            SingleOutcome::Virtual(prep) => {
+            SingleOutcome::Virtual {
+                prep,
+                retired_pools,
+            } => {
+                if !retired_pools.is_empty() {
+                    state.with_all_queues_locked(|| {
+                        destroy_retired_cmd_pools(state.device(), funcs, &retired_pools);
+                    });
+                }
                 let present_fence = extract_present_fence(present_info.p_next, 0);
                 let qlock = submit_qlock.unwrap_or_else(|| state.queue_lock(queue));
                 let (item_res, pace_ring) = if let Some(prep) = prep {
@@ -1848,7 +1897,7 @@ ffi_fn! {
                     let present_fence = unsafe {
                         extract_present_fence(self.present_info.p_next, item.batch_index)
                     };
-                    let prep = {
+                    let (prep, retired_pools) = {
                         let mut inner = self.state.inner.lock();
                         if let Some(SwapchainEntry::Virtual(vsc)) =
                             inner.swapchains.get_mut(&item.swapchain)
@@ -1863,9 +1912,18 @@ ffi_fn! {
                                 )
                             }
                         } else {
-                            None
+                            (None, Vec::new())
                         }
                     };
+                    if !retired_pools.is_empty() {
+                        self.state.with_all_queues_locked(|| unsafe {
+                            destroy_retired_cmd_pools(
+                                self.state.device(),
+                                self.funcs,
+                                &retired_pools,
+                            );
+                        });
+                    }
                     if let Some(prep) = prep {
                         let (submit_res, consumed_waits) = {
                             let _qguard = self.qlock.lock();

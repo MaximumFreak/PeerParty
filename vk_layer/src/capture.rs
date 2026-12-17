@@ -618,6 +618,7 @@ pub(crate) struct SwapchainCapture {
     queue_family: u32,
     can_drm_mod: bool,
     negotiated_with_caps: bool,
+    pending_linear_rebuild: bool,
     has_external_fence_fd: bool,
     cmd_pool: vk::VkCommandPool,
     slots: Vec<CaptureSlot>,
@@ -625,8 +626,8 @@ pub(crate) struct SwapchainCapture {
 }
 
 pub(crate) fn close_fds(fds: &[RawFd]) {
-    for &fd in fds {
-        if fd >= 0 {
+    for (i, &fd) in fds.iter().enumerate() {
+        if fd >= 0 && !fds[..i].contains(&fd) {
             unsafe { libc::close(fd) };
         }
     }
@@ -810,6 +811,7 @@ impl SwapchainCapture {
             queue_family,
             can_drm_mod,
             negotiated_with_caps,
+            pending_linear_rebuild: false,
             has_external_fence_fd: use_fence_fd,
             cmd_pool,
             slots,
@@ -839,6 +841,22 @@ impl SwapchainCapture {
         }
     }
 
+    pub(crate) fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    pub(crate) fn on_release(&mut self, slot: u8) {
+        if let Some(slot) = self.slots.get_mut(usize::from(slot)) {
+            slot.host_busy = false;
+        }
+    }
+
+    pub(crate) fn on_surface_reject(&mut self, force_linear: bool) {
+        if force_linear {
+            self.pending_linear_rebuild = true;
+        }
+    }
+
     fn is_slot_ready(&mut self, device: vk::VkDevice, funcs: &CaptureFuncs, idx: usize) -> bool {
         let slot = &mut self.slots[idx];
         if slot.host_busy {
@@ -848,6 +866,10 @@ impl SwapchainCapture {
     }
 
     /// Records and submits a GPU-only copy of `swapchain_image` into the next free slot.
+    ///
+    /// Caller must drain the shared device-level `DmabufClient` before calling so
+    /// `on_release`/`on_surface_reject` and `client.host_caps()` are up to date without
+    /// dropping messages belonging to sibling swapchains.
     ///
     /// Returns `(Some(done_semaphore), PresentAction::Keep)` when our submission consumed
     /// `present_info.p_wait_semaphores`, telling the caller to pass `done_semaphore` as
@@ -865,29 +887,11 @@ impl SwapchainCapture {
         client: &mut DmabufClient,
         submit_queue: impl FnOnce(&vk::VkSubmitInfo, vk::VkFence) -> vk::VkResult,
     ) -> (Option<vk::VkSemaphore>, PresentAction) {
-        // Drain any Release / HostCaps / SurfaceReject replies without blocking.
-        let mut rejected_linear = false;
-        let gen_id = self.generation;
-        if client
-            .try_recv_messages(
-                |rel| {
-                    if rel.generation == gen_id
-                        && let Some(slot) = self.slots.get_mut(usize::from(rel.slot))
-                    {
-                        slot.host_busy = false;
-                    }
-                },
-                |rej| {
-                    if rej.generation == gen_id && rej.force_linear {
-                        rejected_linear = true;
-                    }
-                },
-            )
-            .is_err()
-        {
+        if client.is_dead() {
             return (None, PresentAction::Keep);
         }
-        if rejected_linear {
+        if self.pending_linear_rebuild {
+            self.pending_linear_rebuild = false;
             return (None, PresentAction::RebuildLinear);
         }
         if !self.negotiated_with_caps && client.host_caps().is_some() {
@@ -1176,5 +1180,17 @@ mod tests {
             Some(&other_gpu),
             44
         ));
+    }
+
+    #[test]
+    fn close_fds_deduplicates_identical_raw_fds() {
+        let mut fds = [-1 as c_int; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let r = fds[0];
+        let w = fds[1];
+        // Duplicate entries and negative placeholders must close each unique fd once.
+        close_fds(&[r, r, -1, w, w]);
+        assert_eq!(unsafe { libc::fcntl(r, libc::F_GETFD) }, -1);
+        assert_eq!(unsafe { libc::fcntl(w, libc::F_GETFD) }, -1);
     }
 }
