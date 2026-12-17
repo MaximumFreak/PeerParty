@@ -12,10 +12,13 @@ use super::lifecycle::{
 };
 use super::swapchain::{
     acquire_next_image_khr, acquire_next_image2_khr, create_swapchain_khr, destroy_swapchain_khr,
-    get_latency_timings_nv, get_swapchain_images_khr, latency_sleep_nv, queue_present_khr,
-    queue_submit, queue_submit2, queue_submit2_khr, release_swapchain_images_ext,
-    release_swapchain_images_khr, set_latency_marker_nv, set_latency_sleep_mode_nv,
-    set_swapchain_present_timing_queue_size_ext, wait_for_present_khr, wait_for_present2_khr,
+    get_calibrated_timestamps_ext, get_calibrated_timestamps_khr, get_latency_timings_nv,
+    get_past_presentation_timing_ext, get_swapchain_images_khr,
+    get_swapchain_time_domain_properties_ext, get_swapchain_timing_properties_ext,
+    latency_sleep_nv, queue_present_khr, queue_submit, queue_submit2, queue_submit2_khr,
+    release_swapchain_images_ext, release_swapchain_images_khr, set_hdr_metadata_ext,
+    set_latency_marker_nv, set_latency_sleep_mode_nv, set_swapchain_present_timing_queue_size_ext,
+    wait_for_present_khr, wait_for_present2_khr,
 };
 use super::{DeviceState, as_void_fn, devices, dispatch_key, instances};
 
@@ -74,6 +77,34 @@ pub(super) fn intercepted_device_proc(
         && state.is_none_or(|s| s.set_swapchain_present_timing_queue_size_ext.is_some())
     {
         return as_void_fn(set_swapchain_present_timing_queue_size_ext as *const ());
+    }
+    if name == c"vkGetSwapchainTimingPropertiesEXT"
+        && state.is_none_or(|s| s.get_swapchain_timing_properties_ext.is_some())
+    {
+        return as_void_fn(get_swapchain_timing_properties_ext as *const ());
+    }
+    if name == c"vkGetSwapchainTimeDomainPropertiesEXT"
+        && state.is_none_or(|s| s.get_swapchain_time_domain_properties_ext.is_some())
+    {
+        return as_void_fn(get_swapchain_time_domain_properties_ext as *const ());
+    }
+    if name == c"vkGetPastPresentationTimingEXT"
+        && state.is_none_or(|s| s.get_past_presentation_timing_ext.is_some())
+    {
+        return as_void_fn(get_past_presentation_timing_ext as *const ());
+    }
+    if name == c"vkGetCalibratedTimestampsKHR"
+        && state.is_none_or(|s| s.get_calibrated_timestamps_khr.is_some())
+    {
+        return as_void_fn(get_calibrated_timestamps_khr as *const ());
+    }
+    if name == c"vkGetCalibratedTimestampsEXT"
+        && state.is_none_or(|s| s.get_calibrated_timestamps_ext.is_some())
+    {
+        return as_void_fn(get_calibrated_timestamps_ext as *const ());
+    }
+    if name == c"vkSetHdrMetadataEXT" && state.is_none_or(|s| s.set_hdr_metadata_ext.is_some()) {
+        return as_void_fn(set_hdr_metadata_ext as *const ());
     }
     if name == c"vkSetLatencySleepModeNV"
         && state.is_none_or(|s| s.set_latency_sleep_mode_nv.is_some())

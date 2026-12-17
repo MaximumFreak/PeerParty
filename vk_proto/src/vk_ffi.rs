@@ -112,6 +112,10 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: VkStruc
 pub const VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO: VkStructureType = 1_000_207_002;
 pub const VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO: VkStructureType = 1000207003;
 pub const VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO: VkStructureType = 1000207004;
+pub const VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO: VkStructureType = 1_000_207_005;
+pub const VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT: VkStructureType = 1_000_208_003;
+pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT: VkStructureType =
+    1_000_208_009;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT: VkStructureType =
     1_000_237_000;
 pub const VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR: VkStructureType = 1_000_060_011;
@@ -134,6 +138,9 @@ pub const VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT: VkFlags = 0x0000_0008;
 pub const VK_SWAPCHAIN_CREATE_SPLIT_INSTANCE_BIND_REGIONS_BIT_KHR: VkFlags = 0x0000_0001;
 pub const VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR: VkFlags = 0x0000_0002;
 pub const VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR: VkFlags = 0x0000_0004;
+pub const VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR: VkFlags = 0x0000_0040;
+pub const VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR: VkFlags = 0x0000_0080;
+pub const VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT: VkFlags = 0x0000_0200;
 
 pub const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: VkFlags = 0x0000_0001;
 pub const VK_IMAGE_USAGE_TRANSFER_DST_BIT: VkFlags = 0x0000_0002;
@@ -287,13 +294,41 @@ pub type PfnVkWaitForPresent2KHR =
     unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void) -> VkResult;
 pub type PfnVkSetSwapchainPresentTimingQueueSizeEXT =
     unsafe extern "C" fn(VkDevice, VkSwapchainKHR, u32) -> VkResult;
+pub type PfnVkGetSwapchainTimingPropertiesEXT = unsafe extern "C" fn(
+    VkDevice,
+    VkSwapchainKHR,
+    *mut VkSwapchainTimingPropertiesEXT,
+    *mut u64,
+) -> VkResult;
+pub type PfnVkGetSwapchainTimeDomainPropertiesEXT = unsafe extern "C" fn(
+    VkDevice,
+    VkSwapchainKHR,
+    *mut VkSwapchainTimeDomainPropertiesEXT,
+    *mut u64,
+) -> VkResult;
+pub type PfnVkGetPastPresentationTimingEXT = unsafe extern "C" fn(
+    VkDevice,
+    *const VkPastPresentationTimingInfoEXT,
+    *mut VkPastPresentationTimingPropertiesEXT,
+) -> VkResult;
+pub type PfnVkGetCalibratedTimestampsKHR = unsafe extern "C" fn(
+    VkDevice,
+    u32,
+    *const VkCalibratedTimestampInfoKHR,
+    *mut u64,
+    *mut u64,
+) -> VkResult;
+pub type PfnVkSetHdrMetadataEXT =
+    unsafe extern "C" fn(VkDevice, u32, *const VkSwapchainKHR, *const VkHdrMetadataEXT);
 pub type PfnVkSetLatencySleepModeNV =
     unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void) -> VkResult;
 pub type PfnVkSetLatencyMarkerNV = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void);
 pub type PfnVkLatencySleepNV =
-    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut c_void) -> VkResult;
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut VkLatencySleepInfoNV) -> VkResult;
 pub type PfnVkGetLatencyTimingsNV =
     unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut VkGetLatencyMarkerInfoNV);
+pub type PfnVkSignalSemaphore =
+    unsafe extern "C" fn(VkDevice, *const VkSemaphoreSignalInfo) -> VkResult;
 pub type PfnVkQueuePresentKHR = unsafe extern "C" fn(VkQueue, *const VkPresentInfoKHR) -> VkResult;
 pub type PfnVkQueueSubmit2 = unsafe extern "C" fn(VkQueue, u32, *const c_void, VkFence) -> VkResult;
 
@@ -559,6 +594,103 @@ pub struct VkGetLatencyMarkerInfoNV {
     pub p_next: *const c_void,
     pub timing_count: u32,
     pub p_timings: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkLatencySleepInfoNV {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub signal_semaphore: VkSemaphore,
+    pub value: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSemaphoreSignalInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub semaphore: VkSemaphore,
+    pub value: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkXYColorEXT {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkHdrMetadataEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub display_primary_red: VkXYColorEXT,
+    pub display_primary_green: VkXYColorEXT,
+    pub display_primary_blue: VkXYColorEXT,
+    pub white_point: VkXYColorEXT,
+    pub max_luminance: f32,
+    pub min_luminance: f32,
+    pub max_content_light_level: f32,
+    pub max_frame_average_light_level: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSwapchainTimingPropertiesEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub refresh_duration: u64,
+    pub refresh_interval: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSwapchainTimeDomainPropertiesEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub time_domain_count: u32,
+    pub p_time_domains: *mut u32,
+    pub p_time_domain_ids: *mut u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPastPresentationTimingInfoEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub swapchain: VkSwapchainKHR,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPastPresentationTimingPropertiesEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub timing_properties_counter: u64,
+    pub time_domains_counter: u64,
+    pub presentation_timing_count: u32,
+    pub p_presentation_timings: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkCalibratedTimestampInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub time_domain: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSwapchainCalibratedTimestampInfoEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub swapchain: VkSwapchainKHR,
+    pub present_stage: VkFlags,
+    pub time_domain_id: u64,
 }
 
 #[repr(C)]

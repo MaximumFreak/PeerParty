@@ -25,13 +25,17 @@ use crate::vk_ffi::{
     VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR, VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
     VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR, VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
-    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
+    VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT, VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT,
+    VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
     VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT, VK_SUCCESS,
-    VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VkBaseInStructure, VkExtent3D, VkFence, VkFlags,
-    VkFormat, VkImage, VkImageCopy, VkImageFormatListCreateInfo, VkImageMemoryBarrier,
-    VkImageSubresourceLayers, VkImageSubresourceRange, VkOffset3D,
-    VkPhysicalDeviceMemoryProperties, VkPresentIdKHR, VkResult, VkSemaphore, VkSubmitInfo,
-    VkSwapchainKHR, VkSwapchainPresentFenceInfoEXT, VkSwapchainPresentModeInfoEXT, raw,
+    VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR,
+    VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT, VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR,
+    VkBaseInStructure, VkExtent3D, VkFence, VkFlags, VkFormat, VkImage, VkImageCopy,
+    VkImageFormatListCreateInfo, VkImageMemoryBarrier, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkOffset3D, VkPhysicalDeviceMemoryProperties, VkPresentIdKHR,
+    VkResult, VkSemaphore, VkSubmitInfo, VkSwapchainCalibratedTimestampInfoEXT, VkSwapchainKHR,
+    VkSwapchainPresentFenceInfoEXT, VkSwapchainPresentModeInfoEXT, raw,
 };
 
 /// Base value for synthetic non-null `VkSwapchainKHR` handles owned by PeerParty (`"PPVS"`).
@@ -80,8 +84,11 @@ pub const fn sanitize_old_swapchain_handle(
 /// Maximum width or height supported by a virtual swapchain image.
 pub const MAX_VIRTUAL_SWAPCHAIN_DIMENSION: u32 = 16_384;
 
-/// Swapchain create flags supported by virtual swapchains (`MUTABLE_FORMAT_BIT_KHR` only).
-pub const ALLOWED_VIRTUAL_SWAPCHAIN_FLAGS: VkFlags = VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
+/// Swapchain create flags supported by virtual swapchains.
+pub const ALLOWED_VIRTUAL_SWAPCHAIN_FLAGS: VkFlags = VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR
+    | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR
+    | VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR
+    | VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT;
 
 /// Maximum `pNext` chain hops inspected when searching for `VkImageFormatListCreateInfo`.
 const MAX_PNEXT_CHAIN_DEPTH: usize = 64;
@@ -836,6 +843,27 @@ pub unsafe fn extract_present_fence(p_next: *const c_void, batch_index: usize) -
     None
 }
 
+/// Extracts the `VkSwapchainKHR` from a chained `VkSwapchainCalibratedTimestampInfoEXT`
+/// in `VkCalibratedTimestampInfoKHR::pNext`, if present.
+///
+/// # Safety
+/// Every non-null node reachable from `p_next` must be a valid `VkBaseInStructure`.
+pub unsafe fn calibrated_timestamp_swapchain(p_next: *const c_void) -> Option<VkSwapchainKHR> {
+    let mut cur = p_next.cast::<VkBaseInStructure>();
+    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
+        if cur.is_null() {
+            return None;
+        }
+        if unsafe { (*cur).s_type } == VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT {
+            let info = cur.cast::<VkSwapchainCalibratedTimestampInfoEXT>();
+            let sc = unsafe { (*info).swapchain };
+            return (sc != 0).then_some(sc);
+        }
+        cur = unsafe { (*cur).p_next };
+    }
+    None
+}
+
 fn is_per_swapchain_present_pnext(s_type: u32) -> bool {
     matches!(
         s_type,
@@ -845,6 +873,7 @@ fn is_per_swapchain_present_pnext(s_type: u32) -> bool {
             | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
             | VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR
             | VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE
+            | VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT
             | VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR
     )
 }
@@ -1832,5 +1861,70 @@ mod tests {
             }
             assert!(seen_fence && seen_mode && seen_id && seen_trailing);
         }
+    }
+
+    #[test]
+    fn virtual_swapchain_allows_present_wait2_and_present_timing_flags() {
+        let geom = VirtualSwapchainGeometry {
+            width: 1920,
+            height: 1080,
+            array_layers: 1,
+            min_image_count: SLOTS as u32,
+            image_usage: VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            flags: VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR
+                | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR
+                | VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR
+                | VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT,
+            sharing_mode: VK_SHARING_MODE_EXCLUSIVE,
+            queue_family_index_count: 0,
+            has_queue_family_indices: false,
+        };
+        assert!(is_virtual_swapchain_geometry_eligible(geom));
+
+        let mut protected = geom;
+        protected.flags |= crate::vk_ffi::VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR;
+        assert!(!is_virtual_swapchain_geometry_eligible(protected));
+    }
+
+    #[test]
+    fn present_pnext_slice_drops_present_timings_info_ext() {
+        let trailing = VkBaseInStructure {
+            s_type: 99999,
+            p_next: std::ptr::null(),
+        };
+        let timings = VkBaseInStructure {
+            s_type: VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT,
+            p_next: &raw const trailing,
+        };
+        let slice = unsafe { PresentPNextSlice::new((&raw const timings).cast(), &[1]) };
+        let head = slice.as_ptr().cast::<VkBaseInStructure>();
+        assert!(!head.is_null());
+        unsafe {
+            assert_eq!((*head).s_type, 99999);
+            assert!((*head).p_next.is_null());
+        }
+    }
+
+    #[test]
+    fn calibrated_timestamp_swapchain_extracts_handle() {
+        let sc_info = VkSwapchainCalibratedTimestampInfoEXT {
+            s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT,
+            p_next: std::ptr::null(),
+            swapchain: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+            present_stage: 1,
+            time_domain_id: 42,
+        };
+        let outer = VkBaseInStructure {
+            s_type: 12345,
+            p_next: (&raw const sc_info).cast(),
+        };
+        assert_eq!(
+            unsafe { calibrated_timestamp_swapchain((&raw const outer).cast()) },
+            Some(VIRTUAL_SWAPCHAIN_HANDLE_BASE)
+        );
+        assert_eq!(
+            unsafe { calibrated_timestamp_swapchain(std::ptr::null()) },
+            None
+        );
     }
 }
