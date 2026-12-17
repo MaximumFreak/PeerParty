@@ -1446,3 +1446,366 @@ fn retired_swapchain_present_returns_out_of_date_and_preserves_replacement() {
     }
     assert!(!state.has_virtual_swapchain.load(Ordering::Acquire));
 }
+
+#[test]
+fn dxvk_swapchain_extension_hooks_short_circuit_virtual_and_forward_real() {
+    static WAIT_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static WAIT2_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TIMING_QUEUE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static SLEEP_MODE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static MARKER_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static SLEEP_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TIMINGS_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn mock_wait(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: u64,
+        _: u64,
+    ) -> vk::VkResult {
+        WAIT_CALLS.fetch_add(1, Ordering::SeqCst);
+        vk::VK_SUBOPTIMAL_KHR
+    }
+    unsafe extern "C" fn mock_wait2(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: *const c_void,
+    ) -> vk::VkResult {
+        WAIT2_CALLS.fetch_add(1, Ordering::SeqCst);
+        vk::VK_SUBOPTIMAL_KHR
+    }
+    unsafe extern "C" fn mock_timing_queue(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: u32,
+    ) -> vk::VkResult {
+        TIMING_QUEUE_CALLS.fetch_add(1, Ordering::SeqCst);
+        vk::VK_SUBOPTIMAL_KHR
+    }
+    unsafe extern "C" fn mock_sleep_mode(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: *const c_void,
+    ) -> vk::VkResult {
+        SLEEP_MODE_CALLS.fetch_add(1, Ordering::SeqCst);
+        vk::VK_SUBOPTIMAL_KHR
+    }
+    unsafe extern "C" fn mock_marker(_: vk::VkDevice, _: vk::VkSwapchainKHR, _: *const c_void) {
+        MARKER_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn mock_sleep(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: *mut c_void,
+    ) -> vk::VkResult {
+        SLEEP_CALLS.fetch_add(1, Ordering::SeqCst);
+        vk::VK_SUBOPTIMAL_KHR
+    }
+    unsafe extern "C" fn mock_timings(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        info: *mut vk::VkGetLatencyMarkerInfoNV,
+    ) {
+        TIMINGS_CALLS.fetch_add(1, Ordering::SeqCst);
+        if !info.is_null() {
+            unsafe { (*info).timing_count = 7 };
+        }
+    }
+
+    let mut env = VirtualHookTestGuard::new();
+    WAIT_CALLS.store(0, Ordering::SeqCst);
+    WAIT2_CALLS.store(0, Ordering::SeqCst);
+    TIMING_QUEUE_CALLS.store(0, Ordering::SeqCst);
+    SLEEP_MODE_CALLS.store(0, Ordering::SeqCst);
+    MARKER_CALLS.store(0, Ordering::SeqCst);
+    SLEEP_CALLS.store(0, Ordering::SeqCst);
+    TIMINGS_CALLS.store(0, Ordering::SeqCst);
+
+    let (client_stream, _host_stream) = UnixStream::pair().expect("pair");
+    client_stream.set_nonblocking(true).expect("nonblocking");
+
+    let dispatch_key_val: usize = 0xDEAD_BEEF_6666_0001;
+    let mut fake_dev_obj: usize = dispatch_key_val;
+    let mut fake_queue_obj: usize = dispatch_key_val;
+    let fake_dev = (&mut fake_dev_obj as *mut usize).cast::<c_void>();
+    let fake_queue = (&mut fake_queue_obj as *mut usize).cast::<c_void>();
+
+    let mut mem_props = vk::VkPhysicalDeviceMemoryProperties {
+        memory_type_count: 1,
+        ..Default::default()
+    };
+    mem_props.memory_types[0].property_flags = vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+
+    let mut inner = DeviceInner {
+        queue_families: HashMap::new(),
+        default_queue: Some((fake_queue, 0)),
+        swapchains: HashMap::new(),
+        surface_force_linear: HashMap::new(),
+        client: Some(DmabufClient::from_stream(client_stream)),
+        client_attempted: true,
+        next_generation: 1,
+        next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+    };
+    inner.queue_families.insert(fake_queue as usize, 0);
+
+    let state = Arc::new(DeviceState {
+        device_handle: fake_dev as usize,
+        dispatch_key: dispatch_key_val,
+        next_gdpa: mock_gdpa,
+        destroy_device: None,
+        get_device_queue: None,
+        get_device_queue2: None,
+        create_swapchain: Some(mock_next_create),
+        destroy_swapchain: Some(mock_next_destroy),
+        get_swapchain_images: None,
+        acquire_next_image: None,
+        acquire_next_image2: None,
+        release_swapchain_images_ext: None,
+        release_swapchain_images_khr: None,
+        wait_for_present_khr: Some(mock_wait),
+        wait_for_present2_khr: Some(mock_wait2),
+        set_swapchain_present_timing_queue_size_ext: Some(mock_timing_queue),
+        set_latency_sleep_mode_nv: Some(mock_sleep_mode),
+        set_latency_marker_nv: Some(mock_marker),
+        latency_sleep_nv: Some(mock_sleep),
+        get_latency_timings_nv: Some(mock_timings),
+        queue_present: Some(mock_next_present),
+        queue_submit: Some(mock_queue_submit),
+        queue_submit2: None,
+        queue_submit2_khr: None,
+        capture_funcs: Some(mock_capture_funcs()),
+        mem_props,
+        queue_locks: Mutex::new(HashMap::new()),
+        has_virtual_swapchain: AtomicBool::new(false),
+        inner: Mutex::new(inner),
+    });
+    env.register_device(dispatch_key_val, Arc::clone(&state));
+
+    let sc_info = vk::VkSwapchainCreateInfoKHR {
+        s_type: vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        p_next: ptr::null(),
+        flags: 0,
+        surface: 0x8888,
+        min_image_count: SLOTS as u32,
+        image_format: vk::VK_FORMAT_B8G8R8A8_UNORM,
+        image_color_space: 0,
+        image_extent: vk::VkExtent2D {
+            width: 1280,
+            height: 720,
+        },
+        image_array_layers: 1,
+        image_usage: vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        image_sharing_mode: 0,
+        queue_family_index_count: 0,
+        p_queue_family_indices: ptr::null(),
+        pre_transform: 0,
+        composite_alpha: 0,
+        present_mode: 0,
+        clipped: 1,
+        old_swapchain: 0,
+    };
+    let mut vsc: vk::VkSwapchainKHR = 0;
+    assert_eq!(
+        unsafe { create_swapchain_khr(fake_dev, &sc_info, ptr::null(), &mut vsc) },
+        vk::VK_SUCCESS
+    );
+
+    // Virtual swapchain: all 7 hooks short-circuit without calling the ICD,
+    // and get_latency_timings_nv zeroes timing_count (and tolerates null).
+    assert_eq!(
+        unsafe { wait_for_present_khr(fake_dev, vsc, 1, 0) },
+        vk::VK_SUCCESS
+    );
+    assert_eq!(
+        unsafe { wait_for_present2_khr(fake_dev, vsc, ptr::null()) },
+        vk::VK_SUCCESS
+    );
+    assert_eq!(
+        unsafe { set_swapchain_present_timing_queue_size_ext(fake_dev, vsc, 4) },
+        vk::VK_SUCCESS
+    );
+    assert_eq!(
+        unsafe { set_latency_sleep_mode_nv(fake_dev, vsc, ptr::null()) },
+        vk::VK_SUCCESS
+    );
+    unsafe { set_latency_marker_nv(fake_dev, vsc, ptr::null()) };
+    assert_eq!(
+        unsafe { latency_sleep_nv(fake_dev, vsc, ptr::null_mut()) },
+        vk::VK_SUCCESS
+    );
+    let mut timings = vk::VkGetLatencyMarkerInfoNV {
+        s_type: 0,
+        p_next: ptr::null(),
+        timing_count: 42,
+        p_timings: ptr::null_mut(),
+    };
+    unsafe { get_latency_timings_nv(fake_dev, vsc, &mut timings) };
+    assert_eq!(timings.timing_count, 0);
+    unsafe { get_latency_timings_nv(fake_dev, vsc, ptr::null_mut()) };
+
+    assert_eq!(WAIT_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(WAIT2_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(TIMING_QUEUE_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(SLEEP_MODE_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(MARKER_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(SLEEP_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(TIMINGS_CALLS.load(Ordering::SeqCst), 0);
+
+    // Real swapchain: all 7 hooks forward to the underlying ICD pointers.
+    let real_sc: vk::VkSwapchainKHR = 0x9999;
+    assert_eq!(
+        unsafe { wait_for_present_khr(fake_dev, real_sc, 1, 0) },
+        vk::VK_SUBOPTIMAL_KHR
+    );
+    assert_eq!(
+        unsafe { wait_for_present2_khr(fake_dev, real_sc, ptr::null()) },
+        vk::VK_SUBOPTIMAL_KHR
+    );
+    assert_eq!(
+        unsafe { set_swapchain_present_timing_queue_size_ext(fake_dev, real_sc, 4) },
+        vk::VK_SUBOPTIMAL_KHR
+    );
+    assert_eq!(
+        unsafe { set_latency_sleep_mode_nv(fake_dev, real_sc, ptr::null()) },
+        vk::VK_SUBOPTIMAL_KHR
+    );
+    unsafe { set_latency_marker_nv(fake_dev, real_sc, ptr::null()) };
+    assert_eq!(
+        unsafe { latency_sleep_nv(fake_dev, real_sc, ptr::null_mut()) },
+        vk::VK_SUBOPTIMAL_KHR
+    );
+    unsafe { get_latency_timings_nv(fake_dev, real_sc, &mut timings) };
+    assert_eq!(timings.timing_count, 7);
+
+    assert_eq!(WAIT_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(WAIT2_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(TIMING_QUEUE_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(SLEEP_MODE_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(MARKER_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(SLEEP_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(TIMINGS_CALLS.load(Ordering::SeqCst), 1);
+
+    unsafe { destroy_swapchain_khr(fake_dev, vsc, ptr::null()) };
+}
+
+#[test]
+fn intercepted_device_proc_gates_optional_swapchain_hooks() {
+    use super::dispatch::intercepted_device_proc;
+
+    unsafe extern "C" fn stub_wait(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: u64,
+        _: u64,
+    ) -> vk::VkResult {
+        vk::VK_SUCCESS
+    }
+    unsafe extern "C" fn stub_wait2(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: *const c_void,
+    ) -> vk::VkResult {
+        vk::VK_SUCCESS
+    }
+    unsafe extern "C" fn stub_timing_queue(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: u32,
+    ) -> vk::VkResult {
+        vk::VK_SUCCESS
+    }
+    unsafe extern "C" fn stub_sleep_mode(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: *const c_void,
+    ) -> vk::VkResult {
+        vk::VK_SUCCESS
+    }
+    unsafe extern "C" fn stub_marker(_: vk::VkDevice, _: vk::VkSwapchainKHR, _: *const c_void) {}
+    unsafe extern "C" fn stub_sleep(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: *mut c_void,
+    ) -> vk::VkResult {
+        vk::VK_SUCCESS
+    }
+    unsafe extern "C" fn stub_timings(
+        _: vk::VkDevice,
+        _: vk::VkSwapchainKHR,
+        _: *mut vk::VkGetLatencyMarkerInfoNV,
+    ) {
+    }
+
+    let hooks = [
+        c"vkWaitForPresentKHR",
+        c"vkWaitForPresent2KHR",
+        c"vkSetSwapchainPresentTimingQueueSizeEXT",
+        c"vkSetLatencySleepModeNV",
+        c"vkSetLatencyMarkerNV",
+        c"vkLatencySleepNV",
+        c"vkGetLatencyTimingsNV",
+    ];
+
+    let empty_state = make_submit_test_device(0x1000, 0x1000);
+    for name in hooks {
+        assert!(
+            intercepted_device_proc(name, false, None).is_none(),
+            "{name:?} must not be intercepted when capture is disabled"
+        );
+        assert!(
+            intercepted_device_proc(name, true, None).is_some(),
+            "{name:?} must be returned when state is None (instance-level lookup)"
+        );
+        assert!(
+            intercepted_device_proc(name, true, Some(&empty_state)).is_none(),
+            "{name:?} must be gated off when ICD did not expose it"
+        );
+    }
+
+    let populated_state = DeviceState {
+        device_handle: 0x2000,
+        dispatch_key: 0x2000,
+        next_gdpa: mock_gdpa,
+        destroy_device: None,
+        get_device_queue: None,
+        get_device_queue2: None,
+        create_swapchain: None,
+        destroy_swapchain: None,
+        get_swapchain_images: None,
+        acquire_next_image: None,
+        acquire_next_image2: None,
+        release_swapchain_images_ext: None,
+        release_swapchain_images_khr: None,
+        wait_for_present_khr: Some(stub_wait),
+        wait_for_present2_khr: Some(stub_wait2),
+        set_swapchain_present_timing_queue_size_ext: Some(stub_timing_queue),
+        set_latency_sleep_mode_nv: Some(stub_sleep_mode),
+        set_latency_marker_nv: Some(stub_marker),
+        latency_sleep_nv: Some(stub_sleep),
+        get_latency_timings_nv: Some(stub_timings),
+        queue_present: None,
+        queue_submit: None,
+        queue_submit2: None,
+        queue_submit2_khr: None,
+        capture_funcs: None,
+        mem_props: vk::VkPhysicalDeviceMemoryProperties::default(),
+        queue_locks: Mutex::new(HashMap::new()),
+        has_virtual_swapchain: AtomicBool::new(false),
+        inner: Mutex::new(DeviceInner {
+            queue_families: HashMap::new(),
+            default_queue: None,
+            swapchains: HashMap::new(),
+            surface_force_linear: HashMap::new(),
+            client: None,
+            client_attempted: true,
+            next_generation: 1,
+            next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+        }),
+    };
+    for name in hooks {
+        assert!(
+            intercepted_device_proc(name, true, Some(&populated_state)).is_some(),
+            "{name:?} must be intercepted when ICD exposes it"
+        );
+    }
+}

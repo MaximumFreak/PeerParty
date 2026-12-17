@@ -292,7 +292,8 @@ pub type PfnVkSetLatencySleepModeNV =
 pub type PfnVkSetLatencyMarkerNV = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void);
 pub type PfnVkLatencySleepNV =
     unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut c_void) -> VkResult;
-pub type PfnVkGetLatencyTimingsNV = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut c_void);
+pub type PfnVkGetLatencyTimingsNV =
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut VkGetLatencyMarkerInfoNV);
 pub type PfnVkQueuePresentKHR = unsafe extern "C" fn(VkQueue, *const VkPresentInfoKHR) -> VkResult;
 pub type PfnVkQueueSubmit2 = unsafe extern "C" fn(VkQueue, u32, *const c_void, VkFence) -> VkResult;
 
@@ -549,6 +550,15 @@ pub struct VkReleaseSwapchainImagesInfoEXT {
     pub swapchain: VkSwapchainKHR,
     pub image_index_count: u32,
     pub p_image_indices: *const u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkGetLatencyMarkerInfoNV {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub timing_count: u32,
+    pub p_timings: *mut c_void,
 }
 
 #[repr(C)]
