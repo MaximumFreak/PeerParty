@@ -588,6 +588,21 @@ impl Book {
         self.by_id.get(&id).copied()
     }
 
+    /// Every SteamID our game has known `peer` as (from `by_id` and current `seen`).
+    pub fn known_ids(&self, peer: PeerId) -> Vec<u64> {
+        let mut out: Vec<u64> = self
+            .by_id
+            .iter()
+            .filter_map(|(id, p)| (*p == peer).then_some(*id))
+            .collect();
+        if let Some(id) = self.shown(peer)
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+        out
+    }
+
     fn others(&self, but: PeerId) -> Vec<Seen> {
         self.seen
             .iter()

@@ -572,6 +572,15 @@ pub fn server_id_of(peer: PeerId) -> Option<u64> {
         .filter(|id| hosted_by(*id, peer))
 }
 
+/// Both deterministic game-server SteamIDs a peer can host (non-anonymous and anonymous).
+/// Works even after `Event::PeerLeft` has already removed the peer's presence.
+pub fn server_ids_of(peer: PeerId) -> [u64; 2] {
+    [
+        advert::new_server_id(peer, false),
+        advert::new_server_id(peer, true),
+    ]
+}
+
 /// Whether a SteamID is a game server on the LAN.
 pub fn is_server(id: u64) -> bool {
     // Account type 3 (game server) or 4 (anonymous game server).
