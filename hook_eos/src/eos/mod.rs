@@ -213,19 +213,43 @@ pub(crate) fn listener_registered(id: u64) -> bool {
     crate::sys::lock(&STATE.listeners).contains_key(&id)
 }
 
-/// (function, client data) for each listener of `kind` that wants `socket`.
-pub(crate) fn listeners(kind: Kind, socket: Option<&str>) -> Vec<(usize, usize)> {
-    STATE
-        .listeners
-        .lock()
-        .values()
-        .filter(|l| l.kind == kind)
-        .filter(|l| match (&l.socket, socket) {
+/// Snapshots matching listeners and invokes `notify(func, client_data)` for each one
+/// that is still registered at the moment of invocation (re-checking after each callback
+/// so a listener removed by an earlier callback in the same dispatch is never called with
+/// freed `ClientData`). Returns `true` if at least one listener was invoked.
+pub(crate) fn for_each_listener(
+    kind: Kind,
+    socket: Option<&str>,
+    mut notify: impl FnMut(usize, usize),
+) -> bool {
+    let snapshot: Vec<(u64, usize, usize)> = crate::sys::lock(&STATE.listeners)
+        .iter()
+        .filter(|(_, l)| l.kind == kind)
+        .filter(|(_, l)| match (&l.socket, socket) {
             (Some(want), Some(have)) => want == have,
             _ => true,
         })
-        .map(|l| (l.func, l.client_data))
-        .collect()
+        .map(|(id, l)| (*id, l.func, l.client_data))
+        .collect();
+    let mut called = false;
+    for (id, func, cd) in snapshot {
+        if listener_registered(id) {
+            called = true;
+            notify(func, cd);
+        }
+    }
+    called
+}
+
+/// Whether at least one listener of `kind` (matching `socket`, if any) is registered.
+pub(crate) fn has_listeners(kind: Kind, socket: Option<&str>) -> bool {
+    crate::sys::lock(&STATE.listeners)
+        .values()
+        .filter(|l| l.kind == kind)
+        .any(|l| match (&l.socket, socket) {
+            (Some(want), Some(have)) => want == have,
+            _ => true,
+        })
 }
 
 /// Calls an SDK-style callback with one info struct.
@@ -755,5 +779,23 @@ mod tests {
         ] {
             assert_ne!(resolve(name), Some(stop), "{name}");
         }
+    }
+
+    #[test]
+    fn for_each_listener_skips_listener_removed_mid_dispatch() {
+        let _guard = test_lock();
+        let room = "mid-dispatch-remove-room";
+        let id_a = add_listener(Kind::RtcData, 1, 10, Some(room.into()));
+        let id_b = add_listener(Kind::RtcData, 2, 20, Some(room.into()));
+        let mut called = Vec::new();
+        let any = for_each_listener(Kind::RtcData, Some(room), |f, cd| {
+            called.push((f, cd));
+            if f == 1 {
+                remove_listener(id_b);
+            }
+        });
+        remove_listener(id_a);
+        assert!(any);
+        assert_eq!(called, vec![(1, 10)]);
     }
 }

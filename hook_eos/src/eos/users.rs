@@ -14,8 +14,8 @@ use crate::log;
 use super::abi::{self, result::*};
 use super::ids::{self, Kind};
 use super::{
-    Kind as Listen, add_listener, call, hand_out, lan, later, listeners, owned_str, release,
-    remove_listener, trace,
+    Kind as Listen, add_listener, call, for_each_listener, hand_out, lan, later, owned_str,
+    release, remove_listener, trace,
 };
 
 /// Process-global EOS Connect/Auth login flags.
@@ -154,7 +154,7 @@ crate::sys::ffi::ffi_fn! {
             };
             unsafe { call(cb, &info) };
             if let (Some(me), false) = (me, was) {
-                for (f, cd) in listeners(Listen::ConnectLoginStatus, None) {
+                for_each_listener(Listen::ConnectLoginStatus, None, |f, cd| {
                     let status = abi::ConnectLoginStatusChangedInfo {
                         ClientData: cd,
                         LocalUserId: ids::puid(me),
@@ -162,7 +162,7 @@ crate::sys::ffi::ffi_fn! {
                         CurrentStatus: abi::LOGIN_STATUS_LOGGED_IN,
                     };
                     unsafe { call(f, &status) };
-                }
+                });
             }
         });
     }
@@ -507,7 +507,7 @@ crate::sys::ffi::ffi_fn! {
             };
             unsafe { call(cb, &info) };
             if me.is_some() && !was {
-                for (f, cd) in listeners(Listen::AuthLoginStatus, None) {
+                for_each_listener(Listen::AuthLoginStatus, None, |f, cd| {
                     let status = abi::AuthLoginStatusChangedInfo {
                         ClientData: cd,
                         LocalUserId: id,
@@ -515,7 +515,7 @@ crate::sys::ffi::ffi_fn! {
                         CurrentStatus: abi::LOGIN_STATUS_LOGGED_IN,
                     };
                     unsafe { call(f, &status) };
-                }
+                });
             }
         });
     }

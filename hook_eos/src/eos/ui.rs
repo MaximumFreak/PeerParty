@@ -9,7 +9,7 @@
 use super::abi::result::*;
 use super::abi::{CompletionId, CompletionTwoIds};
 use super::ids;
-use super::{Kind, add_listener, call, later, listeners, remove_listener};
+use super::{Kind, add_listener, call, for_each_listener, later, remove_listener};
 
 /// EOS_NotConfigured (31 is EOS_Invalid_Sandbox).
 const NOT_CONFIGURED: i32 = 14;
@@ -116,14 +116,14 @@ crate::sys::ffi::ffi_fn! {
 /// `DisplaySettingsUpdated` on the game's tick.
 pub(crate) fn overlay_visible(on: bool) {
     later(move || {
-        for (f, cd) in listeners(Kind::DisplaySettings, None) {
+        for_each_listener(Kind::DisplaySettings, None, |f, cd| {
             let info = DisplaySettingsInfo {
                 ClientData: cd,
                 bIsVisible: i32::from(on),
                 bIsExclusiveInput: i32::from(on),
             };
             unsafe { call(f, &info) };
-        }
+        });
     });
 }
 

@@ -20,7 +20,9 @@ use super::shared_handles::{
     AttrCopy, InviteQueue, NotifyRegistry, SearchStore, eos_count_fn, eos_fn, eos_notify_pair,
     eos_release, hand_out_details as insert_details, handle_key,
 };
-use super::{Kind, call, hand_out, lan, later, later_after, listeners, owned_str, release, trace};
+use super::{
+    Kind, call, for_each_listener, hand_out, lan, later, later_after, owned_str, release, trace,
+};
 
 pub(super) const NS: &str = "eos.lobby";
 
@@ -46,6 +48,12 @@ struct Handles {
     /// Lobby id -> (callback, client data) of each JoinLobby / JoinLobbyById waiting on
     /// the join in flight (a game may ask twice; every call is answered).
     joins: HashMap<String, Vec<(usize, usize)>>,
+    /// Join answers already received from the LAN and waiting out JOIN_LATENCY before
+    /// firing, keyed by a monotonic token so LeaveLobby/DestroyLobby can still cancel
+    /// them and prevent a stale timer from firing SUCCESS or draining a newer join's
+    /// held events.
+    next_delivery: u64,
+    delivering: HashMap<u64, (String, Vec<(usize, usize)>)>,
     /// Lobby id -> its notifications (updates, member changes) held back while its join
     /// is in flight or its answer waits out JOIN_LATENCY: a game hears of the lobby
     /// only once its join has been answered, as from Epic.
@@ -256,13 +264,22 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-/// A join in flight that the game gave up on (it left, or destroyed, the lobby first):
-/// the LAN won't answer it, so its calls are answered here, and nothing is held for it.
+/// A join in flight (or waiting out JOIN_LATENCY) that the game gave up on (it left,
+/// or destroyed, the lobby first): its calls are answered here, and nothing is held for it.
 fn drop_join(id: &str) {
     let waiting = {
         let mut h = super::lock_sdk(&H, "eos.lobby.h");
         h.held.remove(id);
-        h.joins.remove(id).unwrap_or_default()
+        let mut waiting = h.joins.remove(id).unwrap_or_default();
+        h.delivering.retain(|_, (lobby, w)| {
+            if lobby == id {
+                waiting.append(w);
+                false
+            } else {
+                true
+            }
+        });
+        waiting
     };
     for (cb, cd) in waiting {
         complete(cb, cd, NOT_FOUND, id);
@@ -441,15 +458,28 @@ fn notify(ev: &Event) {
             unsafe { call(done.0, &info) };
         }
         Event::JoinDone { lobby, result } => {
-            let Some(waiting) = super::lock_sdk(&H, "eos.lobby.h").joins.remove(lobby) else {
-                return;
+            let (token, count) = {
+                let mut h = super::lock_sdk(&H, "eos.lobby.h");
+                let Some(waiting) = h.joins.remove(lobby) else {
+                    return;
+                };
+                let count = waiting.len();
+                let token = h.next_delivery;
+                h.next_delivery = h.next_delivery.wrapping_add(1);
+                h.delivering.insert(token, (lobby.clone(), waiting));
+                (token, count)
             };
             trace("EOS_Lobby_JoinLobby(done)", || {
-                format!("{lobby} {result:?} ({} call(s))", waiting.len())
+                format!("{lobby} {result:?} ({count} call(s))")
             });
             let (code, id) = (join_result(*result), intern(lobby) as usize);
             let (lobby, joined) = (lobby.clone(), *result == JoinResult::Ok);
             later_after(JOIN_LATENCY, move || {
+                let Some((_, waiting)) =
+                    super::lock_sdk(&H, "eos.lobby.h").delivering.remove(&token)
+                else {
+                    return;
+                };
                 for (cb, cd) in waiting {
                     let info = abi::CompletionId {
                         ResultCode: code,
@@ -458,11 +488,18 @@ fn notify(ev: &Event) {
                     };
                     unsafe { call(cb, &info) };
                 }
-                // Then what happened in the lobby meanwhile, in order.
-                let held = super::lock_sdk(&H, "eos.lobby.h")
-                    .held
-                    .remove(&lobby)
-                    .unwrap_or_default();
+                // Then what happened in the lobby meanwhile, in order — unless a newer
+                // join for the same lobby is now in flight or delivering.
+                let held = {
+                    let mut h = super::lock_sdk(&H, "eos.lobby.h");
+                    let newer = h.joins.contains_key(&lobby)
+                        || h.delivering.values().any(|(l, _)| l == &lobby);
+                    if newer {
+                        Vec::new()
+                    } else {
+                        h.held.remove(&lobby).unwrap_or_default()
+                    }
+                };
                 if joined {
                     for ev in &held {
                         notify(ev);
@@ -471,23 +508,23 @@ fn notify(ev: &Event) {
             });
         }
         Event::LobbyUpdated { lobby } => {
-            for (f, cd) in listeners(Kind::LobbyUpdate, None) {
+            for_each_listener(Kind::LobbyUpdate, None, |f, cd| {
                 let info = abi::LobbyUpdateInfo {
                     ClientData: cd,
                     LobbyId: intern(lobby),
                 };
                 unsafe { call(f, &info) };
-            }
+            });
         }
         Event::MemberUpdated { lobby, member } => {
-            for (f, cd) in listeners(Kind::LobbyMemberUpdate, None) {
+            for_each_listener(Kind::LobbyMemberUpdate, None, |f, cd| {
                 let info = abi::LobbyMemberUpdateInfo {
                     ClientData: cd,
                     LobbyId: intern(lobby),
                     TargetUserId: ids::puid(*member),
                 };
                 unsafe { call(f, &info) };
-            }
+            });
         }
         Event::MemberStatus {
             lobby,
@@ -505,7 +542,7 @@ fn notify(ev: &Event) {
             trace("LobbyMemberStatus", || {
                 format!("{lobby} {member} {status:?}")
             });
-            for (f, cd) in listeners(Kind::LobbyMemberStatus, None) {
+            for_each_listener(Kind::LobbyMemberStatus, None, |f, cd| {
                 let info = abi::LobbyMemberStatusInfo {
                     ClientData: cd,
                     LobbyId: intern(lobby),
@@ -513,7 +550,7 @@ fn notify(ev: &Event) {
                     CurrentStatus: code,
                 };
                 unsafe { call(f, &info) };
-            }
+            });
         }
         Event::Invite {
             from,
@@ -543,43 +580,40 @@ fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
         format!("{invite_id} lobby={} from={from}", lobby.id)
     });
     let decision = crate::invite::decision(from, connect, Some(&lobby));
-    for (f, cd) in listeners(Kind::LobbyInviteReceived, None)
-        .into_iter()
-        .filter(|_| decision.received())
-    {
-        let info = abi::LobbyInviteReceivedInfo {
-            ClientData: cd,
-            InviteId: intern(&invite_id),
-            LocalUserId: local,
-            TargetUserId: sender,
-        };
-        unsafe { call(f, &info) };
-    }
-    if !decision.accept() {
-        return;
-    }
-    let accepted = listeners(Kind::LobbyInviteAccepted, None);
-    if !accepted.is_empty() {
-        for (f, cd) in accepted {
-            let info = abi::LobbyInviteAcceptedInfo {
+    if decision.received() {
+        for_each_listener(Kind::LobbyInviteReceived, None, |f, cd| {
+            let info = abi::LobbyInviteReceivedInfo {
                 ClientData: cd,
                 InviteId: intern(&invite_id),
                 LocalUserId: local,
                 TargetUserId: sender,
-                LobbyId: intern(&lobby.id),
             };
             unsafe { call(f, &info) };
-        }
+        });
+    }
+    if !decision.accept() {
         return;
     }
-    for (f, cd) in listeners(Kind::JoinLobbyAccepted, None) {
+    if for_each_listener(Kind::LobbyInviteAccepted, None, |f, cd| {
+        let info = abi::LobbyInviteAcceptedInfo {
+            ClientData: cd,
+            InviteId: intern(&invite_id),
+            LocalUserId: local,
+            TargetUserId: sender,
+            LobbyId: intern(&lobby.id),
+        };
+        unsafe { call(f, &info) };
+    }) {
+        return;
+    }
+    for_each_listener(Kind::JoinLobbyAccepted, None, |f, cd| {
         let info = abi::JoinLobbyAcceptedInfo {
             ClientData: cd,
             LocalUserId: local,
             UiEventId: ui_event,
         };
         unsafe { call(f, &info) };
-    }
+    });
 }
 
 fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
@@ -1901,5 +1935,37 @@ mod tests {
             NOT_FOUND
         );
         assert_eq!(missing, 0);
+    }
+
+    #[test]
+    fn drop_join_cancels_delivering_join_during_latency_window() {
+        let _guard = super::super::test_lock();
+        use std::sync::atomic::{AtomicI32, Ordering};
+
+        static RESULT: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_done(info: *const abi::CompletionId) {
+            RESULT.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+
+        let id = "delivering-cancel-lobby".to_string();
+        let token = {
+            let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+            let token = h.next_delivery;
+            h.next_delivery = h.next_delivery.wrapping_add(1);
+            h.delivering.insert(
+                token,
+                (id.clone(), vec![(on_done as *const () as usize, 7)]),
+            );
+            h.held
+                .insert(id.clone(), vec![Event::LobbyUpdated { lobby: id.clone() }]);
+            token
+        };
+
+        drop_join(&id);
+        super::super::run_later();
+        assert_eq!(RESULT.load(Ordering::SeqCst), NOT_FOUND);
+        let h = super::super::lock_sdk(&H, "eos.lobby.h");
+        assert!(!h.delivering.contains_key(&token));
+        assert!(!h.held.contains_key(&id));
     }
 }

@@ -17,8 +17,8 @@ use peerparty_core::{Event, Lan, PeerId};
 use super::abi::result::*;
 use super::ids::{self, text};
 use super::{
-    Kind, add_listener, call, hand_out, lan, later, listeners, owned_str, release, remove_listener,
-    trace,
+    Kind, add_listener, call, for_each_listener, hand_out, has_listeners, lan, later, owned_str,
+    release, remove_listener, trace,
 };
 
 const PREFIX: &str = "peerparty:eos:";
@@ -236,7 +236,7 @@ pub fn my_join_info() -> String {
 
 /// Whether the game takes a "join game" from presence.
 pub fn takes_joins() -> bool {
-    !listeners(Kind::JoinGameAccepted, None).is_empty()
+    has_listeners(Kind::JoinGameAccepted, None)
 }
 
 fn presence_of(peer: PeerId) -> Option<Mine> {
@@ -556,14 +556,14 @@ fn changed(peer: PeerId) {
     let Some(me) = lan().map(|l| l.me()) else {
         return;
     };
-    for (f, cd) in listeners(Kind::PresenceChanged, None) {
+    for_each_listener(Kind::PresenceChanged, None, |f, cd| {
         let info = ChangedInfo {
             ClientData: cd,
             LocalUserId: ids::epic(me),
             PresenceUserId: ids::epic(peer),
         };
         unsafe { call(f, &info) };
-    }
+    });
 }
 
 pub fn on_event(lan: &Lan, ev: &Event) {
@@ -591,7 +591,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             trace("JoinGameAccepted", || format!("from {from}: {connect}"));
             let c_join = std::ffi::CString::new(connect.replace('\0', "")).unwrap_or_default();
-            for (f, cd) in listeners(Kind::JoinGameAccepted, None) {
+            for_each_listener(Kind::JoinGameAccepted, None, |f, cd| {
                 let info = JoinGameAcceptedInfo {
                     ClientData: cd,
                     JoinInfo: c_join.as_ptr(),
@@ -600,7 +600,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     UiEventId: ui,
                 };
                 unsafe { call(f, &info) };
-            }
+            });
         }
         _ => {}
     }

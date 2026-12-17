@@ -515,7 +515,11 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
                         total,
                         last: (end == d.len()) as i32,
                         length: (end - at) as u32,
-                        data: d[at..].as_ptr(),
+                        data: if end == at {
+                            std::ptr::null()
+                        } else {
+                            d[at..].as_ptr()
+                        },
                     };
                     let answer = if data_cb == 0 {
                         READ_CONTINUE
