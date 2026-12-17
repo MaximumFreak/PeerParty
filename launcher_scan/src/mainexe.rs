@@ -302,29 +302,34 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
         .take(4096)
         .read_to_end(&mut head)
         .ok()?;
-    let rd16 = |o: usize| head.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let rd16 = |o: usize| {
+        o.checked_add(2)
+            .and_then(|end| head.get(o..end))
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
     let rd32 = |o: usize| {
-        head.get(o..o + 4)
+        o.checked_add(4)
+            .and_then(|end| head.get(o..end))
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     };
-    let nt = rd32(0x3c)? as usize;
+    let nt = usize::try_from(rd32(0x3c)?).ok()?;
     if rd16(0)? != 0x5a4d || rd32(nt)? != 0x4550 {
         return None;
     }
-    let opt = nt + 24;
+    let opt = nt.checked_add(24)?;
     let dirs = match rd16(opt)? {
-        0x20b => opt + 112,
-        0x10b => opt + 96,
+        0x20b => opt.checked_add(112)?,
+        0x10b => opt.checked_add(96)?,
         _ => return None,
     };
     // The fifth data directory names the certificate table by its file offset.
-    let certificate = rd32(dirs - 4)? > 4 && {
-        let (at, size) = (rd32(dirs + 32)?, rd32(dirs + 36)?);
+    let certificate = rd32(dirs.checked_sub(4)?)? > 4 && {
+        let (at, size) = (rd32(dirs.checked_add(32)?)?, rd32(dirs.checked_add(36)?)?);
         size > 0 && u64::from(at) + u64::from(size) <= len
     };
     Some(Build {
-        machine: rd16(nt + 4)?,
-        stamp: rd32(nt + 8)?,
+        machine: rd16(nt.checked_add(4)?)?,
+        stamp: rd32(nt.checked_add(8)?)?,
         certificate,
     })
 }
@@ -431,6 +436,9 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         let Ok(meta) = fs::metadata(exe) else {
             continue;
         };
+        if !meta.is_file() {
+            continue;
+        }
         let dir = exe.parent().unwrap_or(folder).to_path_buf();
         let stem = exe
             .file_stem()

@@ -493,30 +493,30 @@ impl GameSaves {
         else {
             return Vec::new();
         };
+        let matches = |name: &str| {
+            tokens.iter().any(|t| {
+                layout::remap_name(name, std::slice::from_ref(t), &["\u{1}".to_string()]).is_some()
+            })
+        };
         let mut out = Vec::new();
         for (sdk, kind) in STORES {
             let base = self.data.join(sdk).join(&game);
             // Entries keyed by id are at most two folders down (`<game>\<id>`,
-            // `<game>\<scope>\<id>.json`).
-            for e in std::fs::read_dir(&base)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .chain(
-                    std::fs::read_dir(&base)
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten()),
-                )
-            {
+            // `<game>\<scope>\<id>.json`). Skip descending into a directory that already
+            // matched so nested files containing the same id aren't double-counted or copied.
+            for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if tokens.iter().any(|t| {
-                    layout::remap_name(&name, std::slice::from_ref(t), &["\u{1}".to_string()])
-                        .is_some()
-                }) {
+                if matches(&name) {
                     out.push((e.path(), *kind));
+                    continue;
+                }
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    for child in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+                        let child_name = child.file_name().to_string_lossy().into_owned();
+                        if matches(&child_name) {
+                            out.push((child.path(), *kind));
+                        }
+                    }
                 }
             }
         }
@@ -1506,6 +1506,53 @@ mod reg {
         n
     }
 
+    /// Resolves `(full_registry_path, subtree)` pairs from a `registry.json` object under
+    /// `under`. When importing a sandbox root dump (`""`) into `HKCU\Software\`, unwraps
+    /// the root (and any value-less vendor container such as `Software\<Company>`) into
+    /// individual game keys so `replace` doesn't wipe sibling games and `game_registry_key`
+    /// validates each key.
+    fn entries_under<'a>(
+        all: &'a serde_json::Value,
+        under: &str,
+    ) -> Vec<(String, &'a serde_json::Value)> {
+        let valid_seg = |s: &str| !s.is_empty() && !s.contains(['\\', '\0']);
+        let mut out = Vec::new();
+        let is_software_root = under.eq_ignore_ascii_case("software\\");
+        for (rel, tree) in all.as_object().into_iter().flatten() {
+            if rel.is_empty() && is_software_root {
+                for (vendor, vtree) in tree["keys"].as_object().into_iter().flatten() {
+                    if !valid_seg(vendor) {
+                        continue;
+                    }
+                    let has_values = vtree["values"]
+                        .as_array()
+                        .is_some_and(|vals| !vals.is_empty());
+                    let subkeys = vtree["keys"].as_object();
+                    if !has_values
+                        && let Some(subs) = subkeys
+                        && !subs.is_empty()
+                    {
+                        for (product, ptree) in subs {
+                            if valid_seg(product) {
+                                out.push((format!("{under}{vendor}\\{product}"), ptree));
+                            }
+                        }
+                    } else {
+                        out.push((format!("{under}{vendor}"), vtree));
+                    }
+                }
+                continue;
+            }
+            let path = if rel.is_empty() {
+                under.trim_end_matches('\\').to_string()
+            } else {
+                format!("{under}{rel}")
+            };
+            out.push((path, tree));
+        }
+        out
+    }
+
     /// Puts `file`'s keys under `under` (each replaced first when `replace`). The keys
     /// written.
     pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveError> {
@@ -1517,12 +1564,7 @@ mod reg {
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut n = 0;
         #[cfg(windows)]
-        for (rel, tree) in all.as_object().into_iter().flatten() {
-            let path = if rel.is_empty() {
-                under.trim_end_matches('\\').to_string()
-            } else {
-                format!("{under}{rel}")
-            };
+        for (path, tree) in entries_under(&all, under) {
             // Only a game's own keys, never Windows' (a backup that names one is wrong).
             if layout::game_registry_key(&path).is_none()
                 && !path
@@ -1552,18 +1594,10 @@ mod reg {
         let Ok(all) = serde_json::from_str::<serde_json::Value>(&text) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        for (rel, _) in all.as_object().into_iter().flatten() {
-            let path = if rel.is_empty() {
-                under.trim_end_matches('\\').to_string()
-            } else {
-                format!("{under}{rel}")
-            };
-            if layout::game_registry_key(&path).is_some() {
-                out.push(path);
-            }
-        }
-        out
+        entries_under(&all, under)
+            .into_iter()
+            .filter_map(|(path, _)| layout::game_registry_key(&path).map(|_| path))
+            .collect()
     }
 
     /// Steam's folder (`HKCU\Software\Valve\Steam\SteamPath`).
@@ -1999,6 +2033,73 @@ mod tests {
             "current",
             "failed restore must roll back to pre-restore saves"
         );
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn sandbox_registry_dump_unwraps_game_keys_for_player_one() {
+        let b = base("reg-unwrap");
+        std::fs::create_dir_all(&b).unwrap();
+        let file = b.join("registry.json");
+        let dump = serde_json::json!({
+            "": {
+                "values": [],
+                "keys": {
+                    "Co": {
+                        "values": [],
+                        "keys": {
+                            "Game": {
+                                "values": [{"name": "Level", "type": 4, "data": "01000000"}],
+                                "keys": {}
+                            }
+                        }
+                    },
+                    "SoloGame": {
+                        "values": [{"name": "Volume", "type": 4, "data": "05000000"}],
+                        "keys": {}
+                    },
+                    "Microsoft": {
+                        "values": [],
+                        "keys": {
+                            "Windows": {"values": [], "keys": {}}
+                        }
+                    }
+                }
+            }
+        });
+        std::fs::write(&file, serde_json::to_string_pretty(&dump).unwrap()).unwrap();
+        let mut keys = reg::imported_keys(&file, "Software\\");
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "Software\\Co\\Game".to_string(),
+                "Software\\SoloGame".to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn store_entries_skips_nested_children_of_matched_dir() {
+        let b = base("store-dedup");
+        let g = game(&b);
+        let p2 = peerparty_core::Identity::ensure_slot(&g.identity, 1).unwrap();
+        let tok = layout::lan_steam_id(&p2.0).to_string();
+        let store = g.data.join("eos-storage").join("testgame");
+        let matched_dir = store.join(&tok);
+        let scope_dir = store.join("scope");
+        std::fs::create_dir_all(&matched_dir).unwrap();
+        std::fs::create_dir_all(&scope_dir).unwrap();
+        std::fs::write(matched_dir.join(format!("{tok}.json")), "{}").unwrap();
+        let scoped_file = scope_dir.join(format!("{tok}.json"));
+        std::fs::write(&scoped_file, "{}").unwrap();
+
+        let mut paths: Vec<PathBuf> = g.store_entries(1).into_iter().map(|(p, _)| p).collect();
+        paths.sort();
+        let mut expected = vec![matched_dir, scoped_file];
+        expected.sort();
+        assert_eq!(paths, expected);
         let _ = std::fs::remove_dir_all(&b);
     }
 }

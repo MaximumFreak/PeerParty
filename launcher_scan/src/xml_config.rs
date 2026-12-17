@@ -22,22 +22,37 @@ pub fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-/// Every start tag `<name ...` in `xml`, up to its `>`. The name ends at whitespace, `/`
-/// or `>` (configs break the line after it as often as they put a space), so `<Executable`
-/// isn't found in `<ExecutableList>`.
+/// Every start tag `<name ...` in `xml`, up to its `>`, skipping XML comments. The name
+/// ends at whitespace, `/` or `>` (configs break the line after it as often as they put a
+/// space), so `<Executable` isn't found in `<ExecutableList>`.
 pub fn tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
     let open = format!("<{name}");
     let mut found = Vec::new();
     let mut from = 0;
-    while let Some(i) = xml[from..].find(&open).map(|i| i + from) {
-        from = i + open.len();
-        if !xml[from..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
-            continue;
+    while from < xml.len() {
+        let rest = &xml[from..];
+        let next_tag = rest.find(&open).map(|i| from + i);
+        let next_comment = rest.find("<!--").map(|i| from + i);
+        match (next_tag, next_comment) {
+            (Some(t), Some(c)) if c < t => {
+                let Some(close) = xml[c + 4..].find("-->") else {
+                    break;
+                };
+                from = c + 4 + close + 3;
+            }
+            (Some(i), _) => {
+                from = i + open.len();
+                if !xml[from..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
+                    continue;
+                }
+                let Some(end) = xml[from..].find('>') else {
+                    break;
+                };
+                found.push(&xml[i..from + end]);
+                from += end + 1;
+            }
+            (None, _) => break,
         }
-        let Some(end) = xml[from..].find('>') else {
-            break;
-        };
-        found.push(&xml[i..from + end]);
     }
     found
 }
@@ -74,4 +89,36 @@ pub fn main_program(config: &str) -> Option<String> {
         .and_then(|m| programs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&m)))
         .or(programs.first())
         .map(|(n, _)| n.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_commented_out_tags() {
+        let xml = r#"
+<Game>
+  <ExecutableList>
+    <!-- <Executable Name="Old/Stub.exe" Id="Old" /> -->
+    <Executable Name="Bin/Real.exe" Id="Game" />
+  </ExecutableList>
+  <!-- <MultiplayerProtocol Executable="Old/Stub.exe" /> -->
+  <DesktopRegistration>
+    <MultiplayerProtocol Executable="Bin/Real.exe" />
+  </DesktopRegistration>
+</Game>
+"#;
+        assert_eq!(
+            executables(xml),
+            vec![("Bin\\Real.exe".to_string(), Some("Game".to_string()))]
+        );
+        assert_eq!(main_program(xml).as_deref(), Some("Bin\\Real.exe"));
+    }
+
+    #[test]
+    fn ignores_unterminated_comment() {
+        let xml = r#"<Game><!-- <Executable Name="Ghost.exe" />"#;
+        assert!(executables(xml).is_empty());
+    }
 }
