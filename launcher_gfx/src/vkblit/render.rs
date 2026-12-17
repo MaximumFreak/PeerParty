@@ -1205,6 +1205,14 @@ impl Blitter {
             signals: &signal,
         };
         let ok = unsafe { (self.fx.submit)(self.queue, 1, &si, fence) } == 0;
+        #[cfg(unix)]
+        if !ok {
+            // Submit failed so the GPU never consumed these temporary SYNC_FD semaphores;
+            // destroy rather than pool them because their temporary import state is indeterminate.
+            for sem in self.slot_temp_sems[s].drain(..) {
+                unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+            }
+        }
         self.in_flight[s] = ok;
         self.slot = (s + 1) % FRAMES;
         ok

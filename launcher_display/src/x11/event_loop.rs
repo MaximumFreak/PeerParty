@@ -524,7 +524,17 @@ fn init_vulkan(xwin: &X11Win) -> Option<(Blitter, u64, SwapFns)> {
             surface != 0 && unsafe { support(phys, family, surface, &mut yes) } == 0 && yes != 0
         },
     )?;
-    let fns = SwapFns::load(&b)?;
+    let Some(fns) = SwapFns::load(&b) else {
+        if surface != 0
+            && let Some(destroy_surface) = vkfn!(
+                b.vk.instance_fn(b.instance, c"vkDestroySurfaceKHR"),
+                unsafe extern "system" fn(usize, u64, usize)
+            )
+        {
+            unsafe { destroy_surface(b.instance, surface, 0) };
+        }
+        return None;
+    };
     Some((b, surface, fns))
 }
 
