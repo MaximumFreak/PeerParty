@@ -1057,16 +1057,25 @@ pub fn on_event(ev: &Event) {
         Event::PeerLeft(peer) => {
             crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").remove(peer);
             let remote = steam_id(*peer);
+            let server_remote = crate::steam::gs::server_id_of(*peer);
             {
                 let mut used = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
                 used.remove(&(false, remote));
                 used.remove(&(true, remote));
+                if let Some(sid) = server_remote {
+                    used.remove(&(false, sid));
+                    used.remove(&(true, sid));
+                }
             }
             {
                 let mut fail =
                     crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");
                 fail.remove(&(false, remote));
                 fail.remove(&(true, remote));
+                if let Some(sid) = server_remote {
+                    fail.remove(&(false, sid));
+                    fail.remove(&(true, sid));
+                }
             }
             let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
             ext.drop_peer(false, *peer, None);

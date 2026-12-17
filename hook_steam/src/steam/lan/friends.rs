@@ -362,6 +362,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// Tells the LAN our rich presence, our SteamID and the Steam lobby we're in.
 pub fn publish_presence() {
+    STATE.needs_publish.store(false, Ordering::Release);
     let mut kv: Vec<(String, String)> =
         crate::steam::lock_sdk(&STATE.my_presence, "steam.lan.my_presence")
             .iter()

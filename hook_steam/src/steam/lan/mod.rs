@@ -88,6 +88,9 @@ pub(super) struct LanState {
     pub(super) me: AtomicU64,
     /// Whether `steamown` has been checked against `steam_api`'s SteamID after `me` settled.
     pub(super) own_checked: AtomicBool,
+    /// Deferred presence republish requested from `steam_id_cached` while the caller held
+    /// a `LockLevel::SdkState` lock.
+    pub(super) needs_publish: AtomicBool,
 }
 
 impl LanState {
@@ -99,6 +102,7 @@ impl LanState {
             strings: LazyLock::new(init_strings),
             me: AtomicU64::new(0),
             own_checked: AtomicBool::new(false),
+            needs_publish: AtomicBool::new(false),
         }
     }
 }
@@ -417,6 +421,9 @@ pub fn pump() {
         return;
     }
     let _ = my_steam_id();
+    if STATE.needs_publish.swap(false, Ordering::AcqRel) {
+        publish_presence();
+    }
     crate::steam::mm::tick();
     crate::steam::gns::tick();
     crate::steam::gs::tick();

@@ -46,19 +46,32 @@ pub(super) fn lan_steam_id(peer: PeerId) -> u64 {
 }
 
 /// The SteamID book, worked out again when presence may have changed.
-pub(super) fn book() -> peerparty_core::sync::traced::MutexGuard<'static, crate::steam::ids::Book> {
+/// When `allow_publish` is false (callers holding `LockLevel::SdkState`), defers
+/// `publish_presence()` to `lan::pump()` via `LAN.needs_publish` so no nested
+/// `SdkState` lock is acquired.
+fn book_inner(
+    allow_publish: bool,
+) -> peerparty_core::sync::traced::MutexGuard<'static, crate::steam::ids::Book> {
     let mut b = crate::sys::lock(&LAN.book);
     if b.stale()
         && let Some(lan) = net::lan()
     {
         b.mine = LAN.me.load(Ordering::Relaxed);
         if b.refresh(lan).clashed_now {
-            drop(b);
-            publish_presence();
-            b = crate::sys::lock(&LAN.book);
+            if allow_publish {
+                drop(b);
+                publish_presence();
+                b = crate::sys::lock(&LAN.book);
+            } else {
+                LAN.needs_publish.store(true, Ordering::Release);
+            }
         }
     }
     b
+}
+
+pub(super) fn book() -> peerparty_core::sync::traced::MutexGuard<'static, crate::steam::ids::Book> {
+    book_inner(true)
 }
 
 /// Presence or players changed: work the SteamIDs out again on the next look.
@@ -75,14 +88,15 @@ pub(crate) fn cached_my_steam_id() -> u64 {
     LAN.me.load(Ordering::Acquire)
 }
 
-/// Like [`steam_id`], but uses [`cached_my_steam_id`] for our own peer so callers
-/// holding a `LockLevel::SdkState` lock never re-enter `SdkState` via `my_steam_id`.
+/// Like [`steam_id`], but uses [`cached_my_steam_id`] for our own peer and defers any
+/// clash-triggered `publish_presence()` so callers holding a `LockLevel::SdkState` lock
+/// never re-enter `SdkState`.
 pub(crate) fn steam_id_cached(peer: PeerId) -> u64 {
     let lan = net::lan();
     if lan.is_some_and(|l| l.me() == peer) {
         return cached_my_steam_id();
     }
-    let mut b = book();
+    let mut b = book_inner(false);
     if let Some(id) = b.shown(peer) {
         return id;
     }
