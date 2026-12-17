@@ -1443,50 +1443,50 @@ ffi_fn! {
                 return;
             };
             let count = swapchain_count as usize;
-            let mut virtual_count = 0usize;
-            {
-                let inner = state.inner.lock();
-                for i in 0..count {
-                    if matches!(
-                        inner.swapchains.get(&*p_swapchains.add(i)),
-                        Some(SwapchainEntry::Virtual(_))
-                    ) {
-                        virtual_count += 1;
-                    }
-                }
-            }
-            if virtual_count == count {
-                return;
-            }
-            let Some(f) = state.set_hdr_metadata_ext else {
-                return;
-            };
-            if virtual_count == 0 {
-                f(device, swapchain_count, p_swapchains, p_metadata);
-                return;
-            }
-            if p_metadata.is_null() {
-                return;
-            }
-            let mut real_scs = Vec::with_capacity(count - virtual_count);
-            let mut real_meta = Vec::with_capacity(count - virtual_count);
+            let mut real_scs: Option<Vec<vk::VkSwapchainKHR>> = None;
+            let mut real_meta: Option<Vec<vk::VkHdrMetadataEXT>> = None;
+            let mut saw_virtual = false;
             {
                 let inner = state.inner.lock();
                 for i in 0..count {
                     let sc = *p_swapchains.add(i);
-                    if !matches!(inner.swapchains.get(&sc), Some(SwapchainEntry::Virtual(_))) {
-                        real_scs.push(sc);
-                        real_meta.push(*p_metadata.add(i));
+                    let is_virtual =
+                        matches!(inner.swapchains.get(&sc), Some(SwapchainEntry::Virtual(_)));
+                    if is_virtual {
+                        if !saw_virtual {
+                            saw_virtual = true;
+                            if i > 0 && !p_metadata.is_null() {
+                                let mut scs = Vec::with_capacity(count - 1);
+                                let mut meta = Vec::with_capacity(count - 1);
+                                for j in 0..i {
+                                    scs.push(*p_swapchains.add(j));
+                                    meta.push(*p_metadata.add(j));
+                                }
+                                real_scs = Some(scs);
+                                real_meta = Some(meta);
+                            }
+                        }
+                    } else if saw_virtual && !p_metadata.is_null() {
+                        real_scs
+                            .get_or_insert_with(|| Vec::with_capacity(count - i))
+                            .push(sc);
+                        real_meta
+                            .get_or_insert_with(|| Vec::with_capacity(count - i))
+                            .push(*p_metadata.add(i));
                     }
                 }
             }
-            if !real_scs.is_empty() {
-                f(
-                    device,
-                    real_scs.len() as u32,
-                    real_scs.as_ptr(),
-                    real_meta.as_ptr(),
-                );
+            let Some(f) = state.set_hdr_metadata_ext else {
+                return;
+            };
+            if !saw_virtual {
+                f(device, swapchain_count, p_swapchains, p_metadata);
+                return;
+            }
+            if let (Some(scs), Some(meta)) = (real_scs, real_meta)
+                && !scs.is_empty()
+            {
+                f(device, scs.len() as u32, scs.as_ptr(), meta.as_ptr());
             }
         }
     }
