@@ -64,14 +64,21 @@ pub(super) fn open_board(game_key: &str) -> Option<BoardMapping> {
     Some(b)
 }
 
+struct BoardMutexGuard(HANDLE);
+
+impl Drop for BoardMutexGuard {
+    fn drop(&mut self) {
+        unsafe { ReleaseMutex(self.0) };
+    }
+}
+
 pub(super) fn with_board<R>(b: &BoardMapping, f: impl FnOnce(&mut VlanBoardShm) -> R) -> Option<R> {
     let w = unsafe { WaitForSingleObject(b.mutex, 200) };
     if w != WAIT_OBJECT_0 && w != WAIT_ABANDONED {
         return None;
     }
-    let res = f(unsafe { &mut *b.ptr });
-    unsafe { ReleaseMutex(b.mutex) };
-    Some(res)
+    let _guard = BoardMutexGuard(b.mutex);
+    Some(f(unsafe { &mut *b.ptr }))
 }
 
 pub(super) fn pid_alive(pid: u32) -> bool {
@@ -197,7 +204,7 @@ pub(super) fn board_port_op(st: &State, is_udp: bool, loopback: bool, port: u16,
         }
     });
     // Force next snapshot read to refresh.
-    st.snap.lock().0 = Instant::now() - Duration::from_secs(10);
+    st.snap.lock().0 = None;
 }
 
 pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) {
@@ -226,13 +233,13 @@ pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) 
             }
         }
     });
-    st.snap.lock().0 = Instant::now() - Duration::from_secs(10);
+    st.snap.lock().0 = None;
 }
 
 pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSnap]) -> R) -> R {
     {
         let g = crate::sys::lock(&st.snap);
-        if !force && g.0.elapsed() < SNAPSHOT_TTL && !g.1.is_empty() {
+        if !force && g.0.is_some_and(|t| t.elapsed() < SNAPSHOT_TTL) && !g.1.is_empty() {
             return f(&g.1);
         }
     }
@@ -288,7 +295,7 @@ pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSna
     })
     .unwrap_or_default();
     let mut g = crate::sys::lock(&st.snap);
-    g.0 = Instant::now();
+    g.0 = Some(Instant::now());
     g.1 = fresh;
     f(&g.1)
 }

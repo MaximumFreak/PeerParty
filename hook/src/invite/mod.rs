@@ -742,17 +742,22 @@ fn key(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Key {
 /// What to do with this invite (front ends call it once per delivery).
 pub fn decision(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Decision {
     let k = key(from, connect, lobby);
-    {
+    let was_joining = {
         let mut j = crate::sys::lock(&STATE.joining);
         if let Some(i) = j
             .iter()
             .position(|(p, t)| *p == from && t.elapsed() < JOIN_WAIT)
         {
             j.remove(i);
-            log!("join: {from} invited us as asked; accepted");
-            crate::sys::lock(&STATE.forced).push((k, Some(Instant::now())));
-            return Decision::Forced;
+            true
+        } else {
+            false
         }
+    };
+    if was_joining {
+        log!("join: {from} invited us as asked; accepted");
+        crate::sys::lock(&STATE.forced).push((k, Some(Instant::now())));
+        return Decision::Forced;
     }
     {
         let mut forced = crate::sys::lock(&STATE.forced);

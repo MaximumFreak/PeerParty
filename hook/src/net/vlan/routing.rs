@@ -966,6 +966,37 @@ pub(super) fn local_dns_ip_in(st: &State, host: &str) -> Option<String> {
     }
 }
 
+/// Size of WinSock's `INTERFACE_INFO` (`u32` flags + three 24-byte `sockaddr_gen`s).
+pub(super) const INTERFACE_INFO_SIZE: usize = 4 + 24 * 3;
+
+/// Rewrites the first active non-loopback IPv4 entry in a raw `INTERFACE_INFO` byte buffer
+/// without requiring struct alignment on the caller's `WSAIoctl` output buffer.
+pub(super) fn rewrite_interface_list_bytes(bytes: &mut [u8], virtual_ip: Ipv4Addr) {
+    let mut set_primary = false;
+    for chunk in bytes.chunks_exact_mut(INTERFACE_INFO_SIZE) {
+        let flags = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        if flags & IFF_LOOPBACK != 0 {
+            continue;
+        }
+        let fam = u16::from_le_bytes([chunk[4], chunk[5]]);
+        if fam != AF_INET {
+            continue;
+        }
+        if !set_primary && flags & IFF_UP != 0 {
+            // addr at offset 4 (sin_addr at +4 => 8..12)
+            chunk[8..12].copy_from_slice(&virtual_ip.octets());
+            // bcast at offset 28 (sin_addr at +4 => 32..36)
+            chunk[32..36].copy_from_slice(&VLAN_BROADCAST.octets());
+            // mask at offset 52 (sin_addr at +4 => 56..60)
+            chunk[56..60].copy_from_slice(&VLAN_MASK.octets());
+            set_primary = true;
+        } else if set_primary {
+            let down = flags & !IFF_UP;
+            chunk[0..4].copy_from_slice(&down.to_ne_bytes());
+        }
+    }
+}
+
 /// Handles `WSAIoctl(SIO_GET_INTERFACE_LIST)` after the real call succeeds, rewriting the
 /// first active non-loopback IPv4 interface to this slot's virtual LAN IP/mask/broadcast.
 pub unsafe fn fix_interface_list(code: u32, outbuf: *mut u8, returned: *mut u32) {
@@ -973,36 +1004,11 @@ pub unsafe fn fix_interface_list(code: u32, outbuf: *mut u8, returned: *mut u32)
         return;
     }
     let Some(st) = state() else { return };
-    #[repr(C)]
-    struct SockAddrGen {
-        bytes: [u8; 24],
-    }
-    #[repr(C)]
-    struct InterfaceInfo {
-        flags: u32,
-        addr: SockAddrGen,
-        bcast: SockAddrGen,
-        mask: SockAddrGen,
-    }
     let total = unsafe { *returned } as usize;
-    let count = total / size_of::<InterfaceInfo>();
-    let slice = unsafe { std::slice::from_raw_parts_mut(outbuf.cast::<InterfaceInfo>(), count) };
-    let mut set_primary = false;
-    for iface in slice {
-        if iface.flags & IFF_LOOPBACK != 0 {
-            continue;
-        }
-        let fam = u16::from_le_bytes([iface.addr.bytes[0], iface.addr.bytes[1]]);
-        if fam != AF_INET {
-            continue;
-        }
-        if !set_primary && iface.flags & IFF_UP != 0 {
-            iface.addr.bytes[4..8].copy_from_slice(&st.virtual_ip.octets());
-            iface.mask.bytes[4..8].copy_from_slice(&VLAN_MASK.octets());
-            iface.bcast.bytes[4..8].copy_from_slice(&VLAN_BROADCAST.octets());
-            set_primary = true;
-        } else if set_primary {
-            iface.flags &= !IFF_UP;
-        }
+    let count = total / INTERFACE_INFO_SIZE;
+    if count == 0 {
+        return;
     }
+    let bytes = unsafe { std::slice::from_raw_parts_mut(outbuf, count * INTERFACE_INFO_SIZE) };
+    rewrite_interface_list_bytes(bytes, st.virtual_ip);
 }

@@ -350,10 +350,7 @@ fn peer_and_vlan_ip_helpers_resolve_self_and_board_slots() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(b),
-        snap: traced::Mutex::new(
-            "vlan.test.snap",
-            (Instant::now() - Duration::from_secs(10), Vec::new()),
-        ),
+        snap: traced::Mutex::new("vlan.test.snap", (None, Vec::new())),
     };
 
     // Self lookup works directly from State.
@@ -406,10 +403,7 @@ fn own_socket_skips_vlan_udp_rewrite_for_local_slot_vlan_ip() {
         synthetic_hostname: None,
         real_ifaces: OnceLock::new(),
         board: Some(b),
-        snap: traced::Mutex::new(
-            "vlan.test.snap",
-            (Instant::now() - Duration::from_secs(10), Vec::new()),
-        ),
+        snap: traced::Mutex::new("vlan.test.snap", (None, Vec::new())),
     };
 
     let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -767,10 +761,7 @@ fn local_dns_ip_matches_empty_real_and_synthetic_hostnames() {
         synthetic_hostname: Some("player-000001".into()),
         real_ifaces: OnceLock::new(),
         board: None,
-        snap: traced::Mutex::new(
-            "vlan.test.dns_snap",
-            (Instant::now() - Duration::from_secs(10), Vec::new()),
-        ),
+        snap: traced::Mutex::new("vlan.test.dns_snap", (None, Vec::new())),
     };
 
     assert_eq!(local_dns_ip_in(&st, ""), Some(vip.to_string()));
@@ -788,4 +779,31 @@ fn local_dns_ip_matches_empty_real_and_synthetic_hostnames() {
     assert_eq!(local_dns_ip_in(&st, "-"), None);
     assert_eq!(local_dns_ip_in(&st, "."), None);
     assert_eq!(local_dns_ip_in(&st, "example.com"), None);
+}
+
+#[test]
+fn rewrite_interface_list_handles_unaligned_buffer() {
+    use super::routing::{INTERFACE_INFO_SIZE, rewrite_interface_list_bytes};
+
+    // Shift by +1 byte so the slice is intentionally unaligned for u32.
+    let mut backing = vec![0u8; 1 + INTERFACE_INFO_SIZE * 2];
+    let buf = &mut backing[1..];
+    // Entry 0: active non-loopback IPv4 interface.
+    buf[0..4].copy_from_slice(&IFF_UP.to_ne_bytes());
+    buf[4..6].copy_from_slice(&AF_INET.to_le_bytes());
+    buf[8..12].copy_from_slice(&[192, 168, 1, 10]);
+    // Entry 1: second active non-loopback IPv4 interface (should be marked down).
+    let e1 = INTERFACE_INFO_SIZE;
+    buf[e1..e1 + 4].copy_from_slice(&IFF_UP.to_ne_bytes());
+    buf[e1 + 4..e1 + 6].copy_from_slice(&AF_INET.to_le_bytes());
+    buf[e1 + 8..e1 + 12].copy_from_slice(&[192, 168, 1, 11]);
+
+    let vip = Ipv4Addr::new(10, 240, 12, 34);
+    rewrite_interface_list_bytes(buf, vip);
+
+    assert_eq!(&buf[8..12], &vip.octets());
+    assert_eq!(&buf[32..36], &VLAN_BROADCAST.octets());
+    assert_eq!(&buf[56..60], &VLAN_MASK.octets());
+    let flags1 = u32::from_ne_bytes([buf[e1], buf[e1 + 1], buf[e1 + 2], buf[e1 + 3]]);
+    assert_eq!(flags1 & IFF_UP, 0);
 }
