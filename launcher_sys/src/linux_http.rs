@@ -135,14 +135,15 @@ pub fn download_to_file(
             err_buf
         })
     });
-    let file = match {
+    let file_res = {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(dest)
-    } {
+    };
+    let file = match file_res {
         Ok(file) => file,
         Err(e) => {
             let _ = child.kill();
