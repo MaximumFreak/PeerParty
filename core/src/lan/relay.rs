@@ -451,21 +451,28 @@ fn unregister(inner: &Inner, mesh: SocketAddr) {
 /// Our side of a relayed connection we started: the mesh dials our listener, and what it
 /// says goes to the player in between.
 pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
+    let key = st.key;
     let Ok(addr) = st.listener.local_addr() else {
+        closed(&this, key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
         return;
     };
     // Only our own mesh may come to this listener (see `own`).
     let own = crate::own::tcp(addr.port());
     mesh.dial_local(addr.port(), st.far);
-    let _ = thread::Builder::new()
+    let this_spawn = this.clone();
+    if thread::Builder::new()
         .name("peerparty-relay".into())
         .spawn(move || {
             let _own = own;
             match crate::accept_with_deadline(&st.listener, RELAY_TRY) {
-                Some(tcp) => pump(this, st.key, addr, tcp, st.rx),
-                None => closed(&this, st.key, addr),
+                Some(tcp) => pump(this_spawn, key, addr, tcp, st.rx),
+                None => closed(&this_spawn, key, addr),
             }
-        });
+        })
+        .is_err()
+    {
+        closed(&this, key, addr);
+    }
 }
 
 /// The far end of a relayed connection reached us: our mesh takes it as it takes an
@@ -478,11 +485,17 @@ fn answer(
     name: String,
     rx: Receiver<Vec<u8>>,
 ) {
-    let _ = thread::Builder::new()
+    let this_spawn = this.clone();
+    if thread::Builder::new()
         .name("peerparty-relay".into())
         .spawn(move || {
-            let Some(inner) = this.upgrade() else { return };
+            let unreg = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            let Some(inner) = this_spawn.upgrade() else {
+                return;
+            };
             let Some(port) = inner.mesh_port.get().copied() else {
+                drop(inner);
+                closed(&this_spawn, key, unreg);
                 return;
             };
             let tcp = TcpStream::connect_timeout(
@@ -490,34 +503,52 @@ fn answer(
                 Duration::from_secs(2),
             );
             let Ok(tcp) = tcp else {
-                closed(&this, key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+                drop(inner);
+                closed(&this_spawn, key, unreg);
                 return;
             };
-            let Ok(addr) = tcp.local_addr() else { return };
+            let Ok(addr) = tcp.local_addr() else {
+                drop(inner);
+                closed(&this_spawn, key, unreg);
+                return;
+            };
             register(&inner, addr, key.1, name, trust, fp);
             drop(inner);
-            pump(this, key, addr, tcp, rx);
-        });
+            pump(this_spawn, key, addr, tcp, rx);
+        })
+        .is_err()
+    {
+        closed(&this, key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    }
 }
 
 /// Carries a relayed connection between our mesh's loopback socket and the player in
 /// between, until either side ends.
 fn pump(this: Weak<Inner>, key: EndKey, addr: SocketAddr, tcp: TcpStream, rx: Receiver<Vec<u8>>) {
     let _ = tcp.set_nodelay(true);
-    if let Ok(mut writer) = tcp.try_clone() {
-        let _ = thread::Builder::new()
-            .name("peerparty-relay-in".into())
-            .spawn(move || {
-                let mut first = HelloRewriter::default();
-                while let Ok(data) = rx.recv() {
-                    let Ok(out) = first.no_udp(&data) else { break };
-                    if writer.write_all(out.as_deref().unwrap_or(&data)).is_err() {
-                        break;
-                    }
+    let Ok(mut writer) = tcp.try_clone() else {
+        let _ = tcp.shutdown(std::net::Shutdown::Both);
+        closed(&this, key, addr);
+        return;
+    };
+    if thread::Builder::new()
+        .name("peerparty-relay-in".into())
+        .spawn(move || {
+            let mut first = HelloRewriter::default();
+            while let Ok(data) = rx.recv() {
+                let Ok(out) = first.no_udp(&data) else { break };
+                if writer.write_all(out.as_deref().unwrap_or(&data)).is_err() {
+                    break;
                 }
-                // Ended (or refused) from the far side: our mesh sees the connection close.
-                let _ = writer.shutdown(std::net::Shutdown::Both);
-            });
+            }
+            // Ended (or refused) from the far side: our mesh sees the connection close.
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        })
+        .is_err()
+    {
+        let _ = tcp.shutdown(std::net::Shutdown::Both);
+        closed(&this, key, addr);
+        return;
     }
     let mut reader = tcp;
     let mut buf = vec![0u8; CHUNK];

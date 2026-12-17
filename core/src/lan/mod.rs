@@ -734,6 +734,7 @@ impl Lan {
             .collect();
         for id in late {
             s.joins.remove(&id);
+            s.join_secrets.remove(&id);
             // The owner may have let us in and its answer be lost or late: it hears
             // that we aren't coming, or it keeps a member who never arrived.
             if let Some(held) = s.lobbies.remove(&id) {
