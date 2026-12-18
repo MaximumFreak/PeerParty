@@ -16,9 +16,16 @@ pub(crate) mod presence;
 pub(crate) mod push_ws;
 pub(crate) mod storage;
 
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::config::HookConfig;
 use crate::https::{HttpsService, Request, server};
 use crate::net::dns::DnsService;
+
+/// Default PROS / Hydra Global Endpoint Dispatcher (EDS) TLS port.
+const EDS_PORT: u16 = 11702;
 
 /// PeerParty LAN lobby namespaces for PROS game sessions and parties.
 pub const SESSION_NS: &str = "pros.session";
@@ -77,7 +84,38 @@ pub fn wanted() -> bool {
     }
 }
 
-/// Redirects PROS / Hydra hosts to PeerParty's local loopback HTTPS/WSS server.
+/// Ensures a listener on `<ip>:11702` (PROS Global Endpoint Dispatcher port) is bound once,
+/// auto-detecting TLS vs plain HTTP and registered with `peerparty_core::own::tcp`.
+fn ensure_eds_port(ip: Ipv4Addr) {
+    static BOUND: OnceLock<()> = OnceLock::new();
+    BOUND.get_or_init(
+        || match TcpListener::bind(SocketAddrV4::new(ip, EDS_PORT)) {
+            Ok(listener) => {
+                if crate::https::spawn_accept_loop(
+                    listener,
+                    "peerparty-pros-eds-accept",
+                    "peerparty-pros-eds-conn",
+                    crate::https::server::serve_auto,
+                ) {
+                    peerparty_core::own::tcp(EDS_PORT).forever();
+                    crate::log!("pros eds service on {ip}:{EDS_PORT} (HTTPS/HTTP)");
+                }
+            }
+            Err(e) => {
+                crate::log!("pros eds service could not listen on {ip}:{EDS_PORT}: {e}");
+            }
+        },
+    );
+}
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the PROS stand-in has redirected a host in this process.
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Redirects PROS / Hydra hosts to PeerParty's local loopback HTTPS/WSS/11702 server.
 pub fn redirect(host: &str) -> Option<String> {
     if !crate::net::enabled()
         || crate::net::skip("pros")
@@ -88,6 +126,8 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
+    ACTIVE.store(true, Ordering::Relaxed);
+    ensure_eds_port(ip);
     push_ws::ensure_pump();
     Some(ip.to_string())
 }
@@ -103,24 +143,24 @@ fn split_grpc_path(path: &str) -> Option<(&str, &str)> {
 }
 
 /// Dispatches an unframed Protobuf payload for `(service, method)` and returns the
-/// serialized Protobuf response.
+/// serialized Protobuf response. Matches on the trailing gRPC service interface name so
+/// both `Pros.Global.Api.*`, `Pros.Api.*`, and `Hydra.Api.*` namespace prefixes route cleanly.
 fn dispatch_rpc(service: &str, method: &str, body: &[u8]) -> Vec<u8> {
-    match service {
-        "Hydra.Api.GlobalEndpointDispatcher.GlobalEndpointDispatcherApi" => {
-            auth::handle_get_environment_info(body)
-        }
-        "Hydra.Api.Authorization.AuthorizationApi" => auth::handle_authorization(method, body),
-        "Pros.Api.Configuration.ProsSdkConfigurationApi"
-        | "Hydra.Api.Configuration.HydraSdkConfigurationApi" => {
-            auth::handle_get_configuration(body)
-        }
-        "Hydra.Api.AbstractData.AbstractDataApi" => storage::handle_abstract_data(method, body),
-        "Pros.Api.Leaderboards.ProsLeaderboardsApi" | "Hydra.Api.Rating.RatingApi" => {
-            storage::handle_leaderboards_or_rating(method, body)
-        }
-        "Hydra.Api.Presence.PresenceApi" => presence::handle_presence(method, body),
-        "Hydra.Api.Friends.FriendServiceApi" => presence::handle_friends(method, body),
-        "Hydra.Api.Messaging.AsyncMessagingApi" => presence::handle_messaging(method, body),
+    let iface = service.rsplit('.').next().unwrap_or(service);
+    match iface {
+        "GlobalEndpointDispatcherApi" => auth::handle_get_environment_info(body),
+        "AuthorizationApi" => auth::handle_authorization(method, body),
+        "ProsSdkConfigurationApi" | "HydraSdkConfigurationApi" => match method {
+            "GetMaintenanceInfo" | "GetServerMaintenanceInfo" => {
+                auth::handle_get_maintenance_info()
+            }
+            _ => auth::handle_get_configuration(body),
+        },
+        "AbstractDataApi" => storage::handle_abstract_data(method, body),
+        "ProsLeaderboardsApi" | "RatingApi" => storage::handle_leaderboards_or_rating(method, body),
+        "PresenceApi" => presence::handle_presence(method, body),
+        "FriendServiceApi" => presence::handle_friends(method, body),
+        "AsyncMessagingApi" => presence::handle_messaging(method, body),
         _ => auth::handle_auxiliary(service, method, body),
     }
 }
@@ -171,6 +211,14 @@ pub fn handle(req: &Request) -> (u16, String) {
     };
     let resp_pb = dispatch_rpc(service, method, payload);
     let framed = pb::grpc_frame(&resp_pb);
+    crate::log::throttled_key(("pros rpc", service, method), 2, |n| {
+        crate::log!(
+            "pros rpc {service}/{method} n={n} host={} in={} out={}",
+            req.header("Host").unwrap_or("-"),
+            payload.len(),
+            resp_pb.len()
+        );
+    });
     server::set_binary_body("application/grpc", framed);
     server::add_header("grpc-status", "0");
     (200, String::new())
@@ -217,6 +265,33 @@ mod tests {
             pb::grpc_frame(&[]),
         ));
         assert_eq!(code2, 200);
+
+        // Pros.Global.Api.* and Pros.Api.SdkConfiguration.* namespace variants route cleanly.
+        let env_resp = dispatch_rpc(
+            "Pros.Global.Api.GlobalEndpointDispatcher.GlobalEndpointDispatcherApi",
+            "GetEnvironmentInfo",
+            &[],
+        );
+        assert!(!env_resp.is_empty());
+
+        let auth_resp = dispatch_rpc("Pros.Global.Api.Auth.AuthorizationApi", "SignInSteam", &[]);
+        assert!(!auth_resp.is_empty());
+
+        let maint_resp = dispatch_rpc(
+            "Pros.Api.SdkConfiguration.ProsSdkConfigurationApi",
+            "GetMaintenanceInfo",
+            &[],
+        );
+        let mut r = pb::PbReader::new(&maint_resp);
+        let mut refresh = 0i32;
+        while let Some((f, wire)) = r.next_tag() {
+            if f == 1 && wire == pb::WIRE_VARINT {
+                refresh = r.read_i32().unwrap();
+            } else {
+                r.skip(wire);
+            }
+        }
+        assert_eq!(refresh, 3600);
     }
 
     #[test]

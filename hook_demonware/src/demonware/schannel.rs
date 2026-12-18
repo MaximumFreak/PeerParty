@@ -89,6 +89,7 @@ static ISC_W: DetourSlot<IscW> = DetourSlot::new();
 
 const SECPKG_CRED_OUTBOUND: u32 = 2;
 const SCHANNEL_CRED_VERSION: u32 = 4;
+const SCH_CREDENTIALS_VERSION: u32 = 5;
 const SCH_CRED_MANUAL_CRED_VALIDATION: u32 = 0x8;
 const SCH_CRED_AUTO_CRED_VALIDATION: u32 = 0x20;
 const SCH_CRED_REVOCATION_CHECK_END_CERT: u32 = 0x100;
@@ -96,6 +97,37 @@ const SCH_CRED_REVOCATION_CHECK_CHAIN: u32 = 0x200;
 const SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT: u32 = 0x400;
 const SCH_CRED_IGNORE_NO_REVOCATION_CHECK: u32 = 0x800;
 const SCH_CRED_IGNORE_REVOCATION_OFFLINE: u32 = 0x1000;
+
+/// Windows `SCH_CREDENTIALS` (version 5, introduced in Windows 10 1809; used by modern
+/// libcurl SChannel backends). Layout matches `<schannel.h>`.
+#[repr(C)]
+struct SchCredentials {
+    dw_version: u32,
+    dw_cred_format: u32,
+    c_creds: u32,
+    pa_cred: *mut *const c_void,
+    h_root_store: *mut c_void,
+    c_mappers: u32,
+    aph_mappers: *mut *mut c_void,
+    dw_session_lifespan: u32,
+    dw_flags: u32,
+    c_tls_parameters: u32,
+    p_tls_parameters: *mut c_void,
+}
+
+enum TwinAuth {
+    V4(SCHANNEL_CRED),
+    V5(SchCredentials),
+}
+
+impl TwinAuth {
+    fn as_ptr(&self) -> *const c_void {
+        match self {
+            Self::V4(sc) => sc as *const SCHANNEL_CRED as *const c_void,
+            Self::V5(sc) => sc as *const SchCredentials as *const c_void,
+        }
+    }
+}
 
 pub(crate) type Handle = (usize, usize);
 
@@ -181,20 +213,28 @@ fn is_target_host(target: &str) -> bool {
     (super::active() && super::is_host(target)) || crate::https::schannel_host(target)
 }
 
-/// The twin's SCHANNEL_CRED for `auth`, if it's an outbound one with automatic validation.
-fn twin_cred(use_: u32, auth: *const c_void) -> Option<SCHANNEL_CRED> {
+/// The twin's `SCHANNEL_CRED` (v4) or `SCH_CREDENTIALS` (v5) for `auth`, if it's an
+/// outbound credential with automatic validation.
+fn twin_cred(use_: u32, auth: *const c_void) -> Option<TwinAuth> {
     if use_ & SECPKG_CRED_OUTBOUND == 0 || auth.is_null() || !is_target_active() {
         return None;
     }
-    // Check dwVersion before reading the full SCHANNEL_CRED: newer clients pass
-    // SCH_CREDENTIALS (version 5, smaller than SCHANNEL_CRED on x64).
     let version = unsafe { std::ptr::read_unaligned(auth as *const u32) };
-    if version != SCHANNEL_CRED_VERSION {
-        return None;
+    match version {
+        SCHANNEL_CRED_VERSION => {
+            let mut sc: SCHANNEL_CRED =
+                unsafe { std::ptr::read_unaligned(auth as *const SCHANNEL_CRED) };
+            sc.dwFlags = twin_flags(sc.dwFlags)?;
+            Some(TwinAuth::V4(sc))
+        }
+        SCH_CREDENTIALS_VERSION => {
+            let mut sc: SchCredentials =
+                unsafe { std::ptr::read_unaligned(auth as *const SchCredentials) };
+            sc.dw_flags = twin_flags(sc.dw_flags)?;
+            Some(TwinAuth::V5(sc))
+        }
+        _ => None,
     }
-    let mut sc: SCHANNEL_CRED = unsafe { std::ptr::read_unaligned(auth as *const SCHANNEL_CRED) };
-    sc.dwFlags = twin_flags(sc.dwFlags)?;
-    Some(sc)
 }
 
 fn remember_twin(real: *const SecHandle, twin: SecHandle) {
@@ -262,7 +302,7 @@ crate::sys::ffi::ffi_fn! {
                     package,
                     use_,
                     logon,
-                    &sc as *const _ as *const c_void,
+                    sc.as_ptr(),
                     get_key,
                     arg,
                     &mut twin,
@@ -306,7 +346,7 @@ crate::sys::ffi::ffi_fn! {
                     package,
                     use_,
                     logon,
-                    &sc as *const _ as *const c_void,
+                    sc.as_ptr(),
                     get_key,
                     arg,
                     &mut twin,
@@ -547,10 +587,22 @@ mod tests {
     }
 
     #[test]
-    fn twin_cred_rejects_other_versions_without_overreading() {
+    fn twin_cred_supports_v5_and_rejects_unknown_versions() {
         crate::demonware::set_active();
-        // Only a 4-byte dwVersion field (e.g. SCH_CREDENTIALS = 5), smaller than SCHANNEL_CRED.
-        let version: u32 = 5;
+        // Unknown version (e.g. 6) is rejected without over-reading past dwVersion.
+        let version: u32 = 6;
         assert!(twin_cred(SECPKG_CRED_OUTBOUND, (&raw const version).cast()).is_none());
+
+        // SCH_CREDENTIALS (version 5) with auto validation produces a manual-validation v5 twin.
+        let mut v5: SchCredentials = unsafe { std::mem::zeroed() };
+        v5.dw_version = SCH_CREDENTIALS_VERSION;
+        v5.dw_flags = SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_REVOCATION_CHECK_CHAIN;
+        let Some(TwinAuth::V5(twin)) = twin_cred(SECPKG_CRED_OUTBOUND, (&raw const v5).cast())
+        else {
+            panic!("expected V5 twin");
+        };
+        assert_eq!(twin.dw_version, SCH_CREDENTIALS_VERSION);
+        assert_eq!(twin.dw_flags & SCH_CRED_AUTO_CRED_VALIDATION, 0);
+        assert_ne!(twin.dw_flags & SCH_CRED_MANUAL_CRED_VALIDATION, 0);
     }
 }

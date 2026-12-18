@@ -421,8 +421,16 @@ pub fn handle_authorization(method: &str, body: &[u8]) -> Vec<u8> {
     outer.into_bytes()
 }
 
-/// Handles `Pros.Api.Configuration.ProsSdkConfigurationApi/GetConfiguration` and
-/// `Hydra.Api.Configuration.HydraSdkConfigurationApi/GetConfiguration`.
+/// Handles `Pros.Api.SdkConfiguration.ProsSdkConfigurationApi/GetMaintenanceInfo` and
+/// `GetServerMaintenanceInfo` (`1: int32 refresh_after_seconds; 2: repeated MaintenanceInfo`).
+pub fn handle_get_maintenance_info() -> Vec<u8> {
+    let mut resp = PbWriter::new();
+    resp.write_i32(1, REFRESH_AFTER_SECS);
+    resp.into_bytes()
+}
+
+/// Handles `Pros.Api.SdkConfiguration.ProsSdkConfigurationApi/GetConfiguration` and
+/// `Hydra.Api.SdkConfiguration.HydraSdkConfigurationApi/GetConfiguration`.
 pub fn handle_get_configuration(body: &[u8]) -> Vec<u8> {
     let mut versions: Vec<ServiceIdentity> = Vec::new();
     let mut r = PbReader::new(body);
