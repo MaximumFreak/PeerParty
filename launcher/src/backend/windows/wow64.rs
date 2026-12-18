@@ -48,6 +48,20 @@ use super::{os_error, wide_bytes};
 /// How long the loader may take to reach the entry point (antivirus scans included).
 const LOADER_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Returns whether a PE32 optional header of `opt_size` bytes with `num_dirs` data
+/// directories contains `DataDirectory[dir_index]` without reading past the header.
+fn pe32_has_data_dir(opt_size: u16, num_dirs: u32, dir_index: u32) -> bool {
+    const PE32_DATA_DIRS_OFF: usize = 96;
+    let Some(end) = (dir_index as usize)
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(8))
+        .and_then(|bytes| PE32_DATA_DIRS_OFF.checked_add(bytes))
+    else {
+        return false;
+    };
+    dir_index < num_dirs && usize::from(opt_size) >= end
+}
+
 pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> Result<(), String> {
     unsafe {
         let h = pi.hProcess;
@@ -59,11 +73,25 @@ pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> 
         }
         let base = read_u32(h, ctx.Ebx + 8)?;
         let lfanew = read_u32(h, base + 0x3c)?;
+        let coff = base
+            .checked_add(lfanew)
+            .and_then(|a| a.checked_add(4))
+            .ok_or("PE header overflow")?;
+        let opt_size = read_u16(h, coff + 16)?;
+        let opt = coff.checked_add(20).ok_or("PE header overflow")?;
         // AddressOfEntryPoint: signature (4) + file header (20) + 16.
-        let entry = base + read_u32(h, base + lfanew + 0x28)?;
+        let entry = base
+            .checked_add(read_u32(h, opt + 16)?)
+            .ok_or("PE entry point overflow")?;
         // PE32 data directories start 96 bytes into the optional header (24 bytes in);
-        // the CLR header is the 15th.
-        let managed = read_u32(h, base + lfanew + 24 + 96 + 14 * 8)? != 0;
+        // the CLR header is the 15th (index 14). Check SizeOfOptionalHeader and
+        // NumberOfRvaAndSizes so minimal PE32 binaries don't read section headers as CLR.
+        let managed = if opt_size >= 96 && read_u16(h, opt)? == 0x10b {
+            let num_dirs = read_u32(h, opt + 92)?;
+            pe32_has_data_dir(opt_size, num_dirs, 14) && read_u32(h, opt + 96 + 14 * 8)? != 0
+        } else {
+            false
+        };
 
         // When xlive.dll is absent from disk, hide its static import descriptor while
         // the loader maps the remaining imports so it doesn't abort with 0xC0000135,
@@ -311,31 +339,61 @@ unsafe fn find_load_library(h: HANDLE) -> Result<u32, String> {
 /// forwarder or a missing name.
 unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, String> {
     unsafe {
-        let opt = base + read_u32(h, base + 0x3c)? + 24;
-        if read_u16(h, opt)? != 0x10b {
+        let lfanew = read_u32(h, base + 0x3c)?;
+        let coff = base
+            .checked_add(lfanew)
+            .and_then(|a| a.checked_add(4))
+            .ok_or("PE header overflow")?;
+        let opt_size = read_u16(h, coff + 16)?;
+        let opt = coff.checked_add(20).ok_or("PE header overflow")?;
+        if opt_size < 96 || read_u16(h, opt)? != 0x10b {
             return Err("32-bit kernel32 isn't PE32".into());
+        }
+        let num_dirs = read_u32(h, opt + 92)?;
+        if !pe32_has_data_dir(opt_size, num_dirs, 0) {
+            return Ok(None);
         }
         // PE32 data directories start at +96; the export directory is the first.
         let export_rva = read_u32(h, opt + 96)?;
         let export_size = read_u32(h, opt + 100)?;
-        let dir = base + export_rva;
+        if export_rva == 0 {
+            return Ok(None);
+        }
+        let dir = base
+            .checked_add(export_rva)
+            .ok_or("export directory overflow")?;
+        let n_funcs = read_u32(h, dir + 20)?;
         let n_names = read_u32(h, dir + 24)?;
-        let funcs = base + read_u32(h, dir + 28)?;
-        let names = base + read_u32(h, dir + 32)?;
-        let ords = base + read_u32(h, dir + 36)?;
+        let funcs = base
+            .checked_add(read_u32(h, dir + 28)?)
+            .ok_or("export table overflow")?;
+        let names = base
+            .checked_add(read_u32(h, dir + 32)?)
+            .ok_or("export table overflow")?;
+        let ords = base
+            .checked_add(read_u32(h, dir + 36)?)
+            .ok_or("export table overflow")?;
         // Export names are sorted, so binary search.
         let (mut lo, mut hi) = (0u32, n_names);
         while lo < hi {
-            let mid = (lo + hi) / 2;
-            let here = read_cstr(h, base + read_u32(h, names + mid * 4)?)?;
+            let mid = lo + (hi - lo) / 2;
+            let name_rva = read_u32(h, names + mid * 4)?;
+            let name_addr = base
+                .checked_add(name_rva)
+                .ok_or("export name RVA overflow")?;
+            let here = read_cstr(h, name_addr)?;
             match here.as_str().cmp(name) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => {
                     let ord = read_u16(h, ords + mid * 2)? as u32;
+                    if ord >= n_funcs {
+                        return Ok(None);
+                    }
                     let rva = read_u32(h, funcs + ord * 4)?;
-                    let forwarder = rva >= export_rva && rva < export_rva + export_size;
-                    return Ok((!forwarder).then_some(base + rva));
+                    let forwarder =
+                        rva >= export_rva && rva < export_rva.saturating_add(export_size);
+                    return Ok((!forwarder).then(|| base.checked_add(rva)).flatten());
                 }
             }
         }
@@ -396,15 +454,17 @@ unsafe fn hide_import(
     dll_name: &str,
 ) -> Result<Option<HiddenImport>, String> {
     unsafe {
-        let opt = base
+        let coff = base
             .checked_add(lfanew)
-            .and_then(|a| a.checked_add(24))
+            .and_then(|a| a.checked_add(4))
             .ok_or("PE header overflow")?;
-        if read_u16(h, opt)? != 0x10b {
+        let opt_size = read_u16(h, coff + 16)?;
+        let opt = coff.checked_add(20).ok_or("PE header overflow")?;
+        if opt_size < 96 || read_u16(h, opt)? != 0x10b {
             return Ok(None);
         }
         let num_dirs = read_u32(h, opt + 92)?;
-        if num_dirs <= 1 {
+        if !pe32_has_data_dir(opt_size, num_dirs, 1) {
             return Ok(None);
         }
         let imp_rva = read_u32(h, opt + 96 + 8)?;
@@ -472,7 +532,7 @@ unsafe fn hide_import(
         // Temporarily clear BOUND_IMPORT (directory 11) if present so stale bound timestamps
         // don't interfere while the import array is shifted.
         let mut bound_dir = None;
-        if num_dirs > 11 {
+        if pe32_has_data_dir(opt_size, num_dirs, 11) {
             let b_addr = opt + 96 + 11 * 8;
             let b_bytes = read_bytes::<8>(h, b_addr)?;
             if b_bytes != [0u8; 8] {
@@ -573,5 +633,36 @@ unsafe fn write_code(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
         }
         FlushInstructionCache(h, p, bytes.len());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pe32_has_data_dir;
+
+    #[test]
+    fn pe32_data_dir_bounds_reject_short_or_truncated_headers() {
+        // Standard PE32 optional header (224 bytes = 96 + 16 * 8) with 16 data directories.
+        assert!(pe32_has_data_dir(224, 16, 0));
+        assert!(pe32_has_data_dir(224, 16, 1));
+        assert!(pe32_has_data_dir(224, 16, 11));
+        assert!(pe32_has_data_dir(224, 16, 14));
+        assert!(!pe32_has_data_dir(224, 16, 16));
+
+        // Minimal native PE32 with only Export + Import directories (NumberOfRvaAndSizes = 2)
+        // must not read directory 14 (CLR header) past the end of the optional header.
+        assert!(pe32_has_data_dir(112, 2, 0));
+        assert!(pe32_has_data_dir(112, 2, 1));
+        assert!(!pe32_has_data_dir(112, 2, 11));
+        assert!(!pe32_has_data_dir(112, 2, 14));
+
+        // Inflated NumberOfRvaAndSizes with a smaller SizeOfOptionalHeader must still be rejected.
+        assert!(!pe32_has_data_dir(96, 16, 0));
+        assert!(!pe32_has_data_dir(112, 16, 14));
+        assert!(!pe32_has_data_dir(215, 16, 14));
+        assert!(pe32_has_data_dir(216, 16, 14));
+
+        // Overflow safety on extreme directory indices.
+        assert!(!pe32_has_data_dir(u16::MAX, u32::MAX, u32::MAX));
     }
 }
