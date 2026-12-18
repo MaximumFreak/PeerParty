@@ -19,7 +19,7 @@ use crate::util::encoding::random_text;
 use crate::util::json::Json;
 
 use super::ROOM_NS;
-use super::protocol::error_json;
+use super::protocol::{error_json, percent_decode_path};
 
 /// Process identifier returned in Colyseus seat reservations.
 pub const PROCESS_ID: &str = "local";
@@ -75,7 +75,7 @@ fn gen_id(len: usize) -> String {
 fn parse_max_clients(req: &Json) -> usize {
     req.get_u64("maxClients")
         .or_else(|| req.get_u64("max_clients"))
-        .map(|n| (n as usize).clamp(1, MAX_SEATS_PER_ROOM))
+        .map(|n| n.clamp(1, MAX_SEATS_PER_ROOM as u64) as usize)
         .unwrap_or(DEFAULT_MAX_CLIENTS)
 }
 
@@ -156,16 +156,24 @@ fn publish_room_to_lan(room: &mut RoomRecord) {
     }
 }
 
-fn sync_remote_rooms(st: &mut RoomsState) {
+/// Queries LAN peers for published Colyseus rooms.
+///
+/// Must be called *without* holding `colyseus.rooms` so `ws::register_search_waiter`
+/// (which acquires `colyseus.ws` at `LockLevel::SdkState`) never nests locks at the
+/// same rank or holds `colyseus.rooms` across the search timeout.
+fn fetch_remote_rooms() -> Vec<Lobby> {
     let Some(lan) = crate::net::lan_if_started() else {
-        return;
+        return Vec::new();
     };
     super::ws::ensure_pump();
     let sid = lan.search(Query::new(ROOM_NS));
     let waiter = super::ws::register_search_waiter(sid);
-    let Ok(lobbies) = waiter.recv_timeout(Duration::from_millis(250)) else {
-        return;
-    };
+    waiter
+        .recv_timeout(Duration::from_millis(250))
+        .unwrap_or_default()
+}
+
+fn merge_remote_rooms(st: &mut RoomsState, lobbies: Vec<Lobby>) {
     for lobby in lobbies {
         let Some(rid) = lobby_str(&lobby, "roomId") else {
             continue;
@@ -248,32 +256,42 @@ fn reserve_seat_locked(room: &mut RoomRecord) -> Result<(String, String), (u16, 
 }
 
 /// Validates (or registers for local convenience) a WebSocket room join and returns
-/// the `reconnection_token` to send in `Protocol.JOIN_ROOM`.
+/// `(session_id, reconnection_token)` to track the connection and send in `Protocol.JOIN_ROOM`.
 pub fn claim_ws_seat(
     room_id: &str,
     session_id: &str,
     provided_token: Option<&str>,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let rid = clamp_id(room_id);
     if rid.is_empty() {
         return None;
     }
     let sid = clamp_id(session_id);
+    let remote = fetch_remote_rooms();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
-    sync_remote_rooms(&mut st);
+    merge_remote_rooms(&mut st, remote);
 
-    let room = st.rooms.entry(rid.clone()).or_insert_with(|| RoomRecord {
-        room_id: rid,
-        name: "default".to_string(),
-        max_clients: DEFAULT_MAX_CLIENTS,
-        locked: false,
-        private: false,
-        unlisted: false,
-        metadata_json: "{}".to_string(),
-        lan_lobby_id: None,
-        seats: HashMap::new(),
-        active_sessions: HashSet::new(),
-    });
+    if !st.rooms.contains_key(&rid) {
+        if st.rooms.len() >= MAX_ROOMS {
+            return None;
+        }
+        st.rooms.insert(
+            rid.clone(),
+            RoomRecord {
+                room_id: rid.clone(),
+                name: "default".to_string(),
+                max_clients: DEFAULT_MAX_CLIENTS,
+                locked: false,
+                private: false,
+                unlisted: false,
+                metadata_json: "{}".to_string(),
+                lan_lobby_id: None,
+                seats: HashMap::new(),
+                active_sessions: HashSet::new(),
+            },
+        );
+    }
+    let room = st.rooms.get_mut(&rid)?;
 
     if !sid.is_empty()
         && let Some(expected) = room.seats.get(&sid)
@@ -285,11 +303,12 @@ pub fn claim_ws_seat(
             return None;
         }
         let tok = expected.clone();
-        room.active_sessions.insert(sid);
-        return Some(tok);
+        room.active_sessions.insert(sid.clone());
+        return Some((sid, tok));
     }
 
-    if room.seats.len() >= MAX_SEATS_PER_ROOM {
+    if room.locked || room.seats.len() >= room.max_clients || room.seats.len() >= MAX_SEATS_PER_ROOM
+    {
         return None;
     }
     let final_sid = if sid.is_empty() { gen_id(9) } else { sid };
@@ -298,15 +317,42 @@ pub fn claim_ws_seat(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| gen_id(16));
     room.seats.insert(final_sid.clone(), tok.clone());
-    room.active_sessions.insert(final_sid);
-    Some(tok)
+    room.active_sessions.insert(final_sid.clone());
+    Some((final_sid, tok))
 }
 
 /// Marks a WebSocket session as disconnected from `room_id`.
-pub fn release_ws_seat(room_id: &str, session_id: &str) {
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
-    if let Some(room) = st.rooms.get_mut(room_id) {
-        room.active_sessions.remove(session_id);
+///
+/// When `consented` is true (client sent `Protocol.LEAVE_ROOM`), the seat reservation
+/// is freed and an empty room is removed; when false (network drop), the seat stays
+/// reserved so `/matchmake/reconnect/{roomId}` can reclaim it.
+pub fn release_ws_seat(room_id: &str, session_id: &str, consented: bool) {
+    let rid = clamp_id(room_id);
+    let sid = clamp_id(session_id);
+    if rid.is_empty() || sid.is_empty() {
+        return;
+    }
+    let leave_lobby = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+        let remove_room = if let Some(room) = st.rooms.get_mut(&rid) {
+            room.active_sessions.remove(&sid);
+            if consented {
+                room.seats.remove(&sid);
+            }
+            consented && room.active_sessions.is_empty() && room.seats.is_empty()
+        } else {
+            false
+        };
+        if remove_room {
+            st.rooms.remove(&rid).and_then(|r| r.lan_lobby_id)
+        } else {
+            None
+        }
+    };
+    if let Some(lobby_id) = leave_lobby
+        && let Some(lan) = crate::net::lan_if_started()
+    {
+        let _ = lan.leave(&lobby_id);
     }
 }
 
@@ -325,9 +371,13 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
                 Json::obj(vec![("status", Json::str("ok"))]).to_string(),
             );
         }
-        let filter_name = parts.first().map(|s| clamp_id(s)).filter(|s| !s.is_empty());
+        let filter_name = parts
+            .first()
+            .map(|s| clamp_id(&percent_decode_path(s)))
+            .filter(|s| !s.is_empty());
+        let remote = fetch_remote_rooms();
         let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
-        sync_remote_rooms(&mut st);
+        merge_remote_rooms(&mut st, remote);
         let mut keys: Vec<String> = st.rooms.keys().cloned().collect();
         keys.sort_unstable();
         let arr: Vec<Json> = keys
@@ -348,7 +398,11 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
     }
 
     let action = parts.first().copied().unwrap_or("");
-    let target = parts.get(1).copied().map(clamp_id).unwrap_or_default();
+    let target = parts
+        .get(1)
+        .copied()
+        .map(|s| clamp_id(&percent_decode_path(s)))
+        .unwrap_or_default();
     if target.is_empty() {
         return (
             400,
@@ -357,8 +411,13 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
     }
     let req = Json::parse(body).unwrap_or_else(|| Json::obj(Vec::new()));
 
+    let remote = if action == "create" {
+        Vec::new()
+    } else {
+        fetch_remote_rooms()
+    };
     let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
-    sync_remote_rooms(&mut st);
+    merge_remote_rooms(&mut st, remote);
 
     match action {
         "create" => {
@@ -469,5 +528,59 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
             404,
             error_json(ERR_MATCHMAKE_NO_HANDLER, "unknown matchmaking action"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_max_clients_clamps_large_u64_without_truncation() {
+        let huge = Json::parse(r#"{"maxClients":4294967296}"#).expect("json");
+        assert_eq!(parse_max_clients(&huge), MAX_SEATS_PER_ROOM);
+        let zero = Json::parse(r#"{"maxClients":0}"#).expect("json");
+        assert_eq!(parse_max_clients(&zero), 1);
+    }
+
+    #[test]
+    fn ws_seat_enforces_max_clients_and_consented_leave_frees_room() {
+        let (code, body) = handle_matchmake(
+            "POST",
+            "/matchmake/create/cap%20room",
+            r#"{"maxClients":1}"#,
+        );
+        assert_eq!(code, 200);
+        let seat = Json::parse(&body).expect("seat json");
+        assert_eq!(seat.get_str("name"), Some("cap room"));
+        let rid = seat.get_str("roomId").expect("roomId").to_string();
+        let sid = seat.get_str("sessionId").expect("sessionId").to_string();
+        let tok = seat
+            .get_str("reconnectionToken")
+            .expect("reconnectionToken")
+            .to_string();
+
+        // A second ad-hoc WS client must be rejected because maxClients == 1.
+        assert!(claim_ws_seat(&rid, "intruder", None).is_none());
+
+        // The reserved session can claim its seat and survive an unconsented drop.
+        let claimed = claim_ws_seat(&rid, &sid, Some(&tok)).expect("reserved seat");
+        assert_eq!(claimed, (sid.clone(), tok.clone()));
+        release_ws_seat(&rid, &sid, false);
+        let (rc, _) = handle_matchmake(
+            "POST",
+            &format!("/matchmake/reconnect/{rid}"),
+            &format!(r#"{{"reconnectionToken":"{tok}"}}"#),
+        );
+        assert_eq!(rc, 200);
+
+        // Consented leave frees the seat and removes the empty room.
+        release_ws_seat(&rid, &sid, true);
+        let (rc2, _) = handle_matchmake(
+            "POST",
+            &format!("/matchmake/reconnect/{rid}"),
+            &format!(r#"{{"reconnectionToken":"{tok}"}}"#),
+        );
+        assert_eq!(rc2, 404);
     }
 }

@@ -25,25 +25,27 @@ pub const ROOM_DATA_BYTES: u8 = 17;
 /// Standard Colyseus error code for refused/unauthorized operations.
 pub const ERR_MATCHMAKE_UNAUTHORIZED: i32 = 4215;
 
-/// Path fragments belonging to billing, store, purchase, currency, wallet,
+/// Path segments belonging to billing, store, purchase, currency, wallet,
 /// entitlement, or admin APIs that must be refused in local play (`LEGAL.md`).
-const REFUSED_FRAGMENTS: &[&str] = &[
-    "/admin",
-    "/billing",
-    "/catalog",
-    "/checkout",
-    "/currency",
-    "/currencies",
-    "/entitlement",
-    "/iap",
-    "/order",
-    "/payment",
-    "/purchase",
-    "/receipt",
-    "/redeem",
-    "/store",
-    "/subscription",
-    "/wallet",
+const REFUSED_SEGMENTS: &[&str] = &[
+    "admin",
+    "billing",
+    "catalog",
+    "checkout",
+    "commerce",
+    "currency",
+    "currencies",
+    "entitlement",
+    "iap",
+    "invoice",
+    "order",
+    "payment",
+    "purchase",
+    "receipt",
+    "redeem",
+    "store",
+    "subscription",
+    "wallet",
 ];
 
 fn from_hex_digit(b: u8) -> Option<u8> {
@@ -55,8 +57,7 @@ fn from_hex_digit(b: u8) -> Option<u8> {
     }
 }
 
-/// Percent-decodes a URL path or query component safely (lossy UTF-8).
-pub fn percent_decode(s: &str) -> String {
+fn percent_decode_inner(s: &str, plus_as_space: bool) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -70,7 +71,7 @@ pub fn percent_decode(s: &str) -> String {
             i += 3;
             continue;
         }
-        if bytes[i] == b'+' {
+        if plus_as_space && bytes[i] == b'+' {
             out.push(b' ');
         } else {
             out.push(bytes[i]);
@@ -80,12 +81,49 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Percent-decodes a URL query component safely (`+` becomes space, lossy UTF-8).
+pub fn percent_decode(s: &str) -> String {
+    percent_decode_inner(s, true)
+}
+
+/// Percent-decodes a URL path component safely (preserves literal `+`, lossy UTF-8).
+pub fn percent_decode_path(s: &str) -> String {
+    percent_decode_inner(s, false)
+}
+
+/// Largest UTF-8 character boundary `<= max_bytes` within `s`.
+fn floor_utf8_boundary(s: &str, max_bytes: usize) -> usize {
+    let mut len = s.len().min(max_bytes);
+    while len > 0 && !s.is_char_boundary(len) {
+        len -= 1;
+    }
+    len
+}
+
 /// Whether `path` targets a store, billing, purchase, entitlement, or admin route
 /// that must be refused with `403`.
 pub fn is_refused_path(raw_path: &str) -> bool {
     let clean = raw_path.split('?').next().unwrap_or(raw_path);
-    let lower = percent_decode(clean).to_ascii_lowercase();
-    REFUSED_FRAGMENTS.iter().any(|frag| lower.contains(frag))
+    let mut decoded = clean.to_string();
+    for _ in 0..3 {
+        let next = percent_decode_path(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let normalized = decoded
+        .replace('\0', "")
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    normalized
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .any(|seg| {
+            REFUSED_SEGMENTS
+                .iter()
+                .any(|prefix| seg.starts_with(prefix))
+        })
 }
 
 /// Builds a Colyseus JSON error payload (`{"code": ..., "error": ...}`).
@@ -100,16 +138,14 @@ pub fn error_json(code: i32, message: &str) -> String {
 /// Encodes a Colyseus `JOIN_ROOM` server frame:
 /// `[JOIN_ROOM][u8 len][reconnection_token][u8 len][serializer_id]`.
 pub fn encode_join_room(reconnection_token: &str, serializer_id: &str) -> Vec<u8> {
-    let tok_bytes = reconnection_token.as_bytes();
-    let ser_bytes = serializer_id.as_bytes();
-    let tok_len = tok_bytes.len().min(255);
-    let ser_len = ser_bytes.len().min(255);
+    let tok_len = floor_utf8_boundary(reconnection_token, 255);
+    let ser_len = floor_utf8_boundary(serializer_id, 255);
     let mut out = Vec::with_capacity(3 + tok_len + ser_len);
     out.push(JOIN_ROOM);
     out.push(tok_len as u8);
-    out.extend_from_slice(&tok_bytes[..tok_len]);
+    out.extend_from_slice(&reconnection_token.as_bytes()[..tok_len]);
     out.push(ser_len as u8);
-    out.extend_from_slice(&ser_bytes[..ser_len]);
+    out.extend_from_slice(&serializer_id.as_bytes()[..ser_len]);
     out
 }
 
@@ -219,11 +255,10 @@ pub fn parse_client_frame(data: &[u8]) -> Option<ClientFrame<'_>> {
 /// Encodes a LAN relay envelope carrying `(room_id, raw_colyseus_frame)`.
 /// Format: `[u16 LE room_id_len][room_id UTF-8][raw_colyseus_frame]`.
 pub fn encode_lan_relay(room_id: &str, frame: &[u8]) -> Vec<u8> {
-    let rid = room_id.as_bytes();
-    let rid_len = rid.len().min(255);
+    let rid_len = floor_utf8_boundary(room_id, u16::MAX as usize);
     let mut out = Vec::with_capacity(2 + rid_len + frame.len());
     out.extend_from_slice(&(rid_len as u16).to_le_bytes());
-    out.extend_from_slice(&rid[..rid_len]);
+    out.extend_from_slice(&room_id.as_bytes()[..rid_len]);
     out.extend_from_slice(frame);
     out
 }
@@ -261,6 +296,22 @@ mod tests {
     }
 
     #[test]
+    fn utf8_truncation_preserves_valid_char_boundaries() {
+        // 100 3-byte chars = 300 bytes (> 255); must truncate cleanly on a char boundary.
+        let long_utf8 = "★".repeat(100);
+        let join = encode_join_room(&long_utf8, &long_utf8);
+        let (tok, ser) = decode_join_room(&join).expect("valid utf8 after truncation");
+        assert!(tok.len() <= 255);
+        assert_eq!(tok.len() % 3, 0);
+        assert_eq!(ser, tok);
+
+        let relay = encode_lan_relay(&long_utf8, &[ROOM_DATA, 0x01]);
+        let (rid, payload) = decode_lan_relay(&relay).expect("valid utf8 relay");
+        assert_eq!(rid, long_utf8);
+        assert_eq!(payload, &[ROOM_DATA, 0x01]);
+    }
+
+    #[test]
     fn error_frame_and_client_classification() {
         let err = encode_error(4000, "room full");
         assert_eq!(err[0], ERROR);
@@ -286,16 +337,25 @@ mod tests {
     fn refuses_commerce_and_admin_paths() {
         for p in [
             "/admin/users",
+            "admin/users",
+            r"\admin\users",
+            "/ad%00min/users",
             "/billing/checkout",
             "/store/items",
+            "store/items",
             "/%73tore/items",
+            "/%2573tore/items",
             "/api/purchases",
             "/wallet/balance",
             "/entitlements",
+            "/commerce/offers",
+            "/invoices/1",
         ] {
             assert!(is_refused_path(p), "expected refused for {p}");
         }
         assert!(!is_refused_path("/matchmake/joinOrCreate/battle"));
         assert!(!is_refused_path("/local/room123"));
+        assert_eq!(percent_decode_path("room+1%20test"), "room+1 test");
+        assert_eq!(percent_decode("room+1%20test"), "room 1 test");
     }
 }
