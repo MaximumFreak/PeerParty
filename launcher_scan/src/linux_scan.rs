@@ -14,7 +14,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::mainexe;
+use crate::heroic::{self, Installed};
 use crate::scan::{Game, Source, acf_value, clean_name, steam_games};
 use peerparty_launcher_rt::os::linux::{home, xdg_dir};
 
@@ -104,146 +104,6 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
     libs
 }
 
-/// One of legendary's `installed.json` entries (Heroic's Epic games).
-#[derive(Debug, PartialEq)]
-pub struct Installed {
-    pub title: String,
-    pub dir: PathBuf,
-    /// The program, relative to `dir` (may be empty: found by mainexe.rs then).
-    pub exe: String,
-}
-
-/// legendary's `installed.json`: `{ "<app>": { "title", "install_path", "executable",
-/// "is_dlc", ... } }`. DLC isn't a game of its own.
-pub fn legendary_installed(text: &str) -> Vec<Installed> {
-    let Ok(serde_json::Value::Object(apps)) = serde_json::from_str::<serde_json::Value>(text)
-    else {
-        return Vec::new();
-    };
-    let mut out: Vec<Installed> = apps
-        .values()
-        .filter(|a| a.get("is_dlc").and_then(|v| v.as_bool()) != Some(true))
-        .filter_map(|a| {
-            let s = |k: &str| {
-                a.get(k)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string()
-            };
-            let (title, dir) = (s("title"), s("install_path"));
-            (!title.is_empty() && !dir.is_empty()).then(|| Installed {
-                title,
-                dir: PathBuf::from(dir),
-                exe: s("executable"),
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| a.title.cmp(&b.title));
-    out
-}
-
-/// Heroic's `gog_store/installed.json`: `{ "installed": [ { "appName", "install_path",
-/// "platform", ... } ] }`, Windows builds only (the ones PeerParty can start). The title
-/// is the folder's: the file has none.
-pub fn heroic_gog_installed(text: &str) -> Vec<Installed> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
-    };
-    let Some(list) = v.get("installed").and_then(|l| l.as_array()) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter(|g| {
-            g.get("platform")
-                .and_then(|p| p.as_str())
-                .is_none_or(|p| p.eq_ignore_ascii_case("windows"))
-        })
-        .filter_map(|g| {
-            let dir = PathBuf::from(g.get("install_path")?.as_str()?);
-            let title = clean_name(&dir.file_name()?.to_string_lossy());
-            Some(Installed {
-                title,
-                dir,
-                exe: String::new(),
-            })
-        })
-        .collect()
-}
-
-/// Heroic's `nile_config/nile/installed.json` (Amazon Games): `[ { "id", "path", ... } ]`.
-pub fn heroic_nile_installed(text: &str) -> Vec<Installed> {
-    let Ok(serde_json::Value::Array(list)) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|g| {
-            let dir = PathBuf::from(g.get("path")?.as_str()?);
-            let title = clean_name(&dir.file_name()?.to_string_lossy());
-            (!title.is_empty()).then_some(Installed {
-                title,
-                dir,
-                exe: String::new(),
-            })
-        })
-        .collect()
-}
-
-/// Heroic's `sideload_apps/library.json`: `{ "games": [ { "title", "install": {
-/// "executable", "platform" }, "folder_name", "is_installed" } ] }`, Windows builds only.
-pub fn heroic_sideload_installed(text: &str) -> Vec<Installed> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
-    };
-    let Some(list) = v.get("games").and_then(|l| l.as_array()) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter(|g| g.get("is_installed").and_then(|b| b.as_bool()) != Some(false))
-        .filter(|g| {
-            g.get("install")
-                .and_then(|i| i.get("platform"))
-                .and_then(|p| p.as_str())
-                .is_none_or(|p| p.eq_ignore_ascii_case("windows"))
-        })
-        .filter_map(|g| {
-            let exe = g.get("install")?.get("executable")?.as_str()?.trim();
-            if exe.is_empty() {
-                return None;
-            }
-            let is_abs = |p: &str| p.starts_with('/') || Path::new(p).is_absolute();
-            let exe_path = Path::new(exe);
-            let dir = g
-                .get("folder_name")
-                .and_then(|f| f.as_str())
-                .map(str::trim)
-                .filter(|f| !f.is_empty() && is_abs(f))
-                .map(PathBuf::from)
-                .or_else(|| {
-                    is_abs(exe)
-                        .then(|| exe_path.parent())
-                        .flatten()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .map(Path::to_path_buf)
-                })?;
-            if !is_abs(exe) && !is_abs(&dir.to_string_lossy()) {
-                return None;
-            }
-            let title = g
-                .get("title")
-                .and_then(|t| t.as_str())
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-                .or_else(|| dir.file_name().map(|n| clean_name(&n.to_string_lossy())))?;
-            Some(Installed {
-                title,
-                dir,
-                exe: exe.to_string(),
-            })
-        })
-        .collect()
-}
-
 /// A Lutris game's configuration (YAML): the `exe` in its `game:` section, without its
 /// quotes. Only that one value is needed, so this reads just that shape.
 pub fn lutris_exe(yml: &str) -> Option<String> {
@@ -302,62 +162,45 @@ pub fn scan_installed_games(send: &dyn Fn(Game)) {
 
 fn config_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(c) = xdg_dir("XDG_CONFIG_HOME", ".config") {
-        out.push(c);
+    let mut push_unique = |dir: PathBuf| {
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    };
+    if let Some(c) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        push_unique(c);
     }
     if let Some(h) = home() {
-        out.push(h.join(".var/app/com.heroicgameslauncher.hgl/config"));
+        push_unique(h.join(".config"));
+        push_unique(h.join(".var/app/com.heroicgameslauncher.hgl/config"));
     }
     out
 }
 
 fn heroic(send: &dyn Fn(Game)) {
-    let mut seen: Vec<PathBuf> = Vec::new();
-    let mut seen_dirs: Vec<PathBuf> = Vec::new();
+    let home_dir = home();
+    let mut seen = heroic::Seen::default();
     for config in config_dirs() {
-        let epic = [
-            config.join("heroic/legendaryConfig/legendary/installed.json"),
-            config.join("legendary/installed.json"),
-        ];
-        for file in epic {
-            for g in legendary_installed(&fs::read_to_string(&file).unwrap_or_default()) {
-                found(g, Source::Epic, &mut seen, &mut seen_dirs, send);
-            }
-        }
-        for g in heroic_gog_installed(
-            &fs::read_to_string(config.join("heroic/gog_store/installed.json")).unwrap_or_default(),
+        heroic::scan_heroic_dir(&config.join("heroic"), home_dir.as_deref(), &mut seen, send);
+        let standalone_legendary = config.join("legendary/installed.json");
+        for g in heroic::legendary_installed(
+            &fs::read_to_string(&standalone_legendary).unwrap_or_default(),
         ) {
-            found(g, Source::Gog, &mut seen, &mut seen_dirs, send);
-        }
-        for g in heroic_nile_installed(
-            &fs::read_to_string(config.join("heroic/nile_config/nile/installed.json"))
-                .unwrap_or_default(),
-        ) {
-            found(g, Source::Folder, &mut seen, &mut seen_dirs, send);
-        }
-        for file in [
-            config.join("heroic/sideload_apps/library.json"),
-            config.join("heroic/store/sideload_apps/library.json"),
-        ] {
-            for g in heroic_sideload_installed(&fs::read_to_string(&file).unwrap_or_default()) {
-                found(g, Source::Folder, &mut seen, &mut seen_dirs, send);
-            }
+            heroic::emit_installed(g, Source::Epic, None, home_dir.as_deref(), &mut seen, send);
         }
     }
-    if let Some(h) = home() {
-        heroic_games_folder(&h.join("Games/Heroic"), &mut seen, &mut seen_dirs, send);
+    if let Some(h) = home_dir {
+        heroic_games_folder(&h.join("Games/Heroic"), &mut seen, send);
     }
 }
 
 /// Scans Heroic's default games directory (`~/Games/Heroic/<Game>`) for any game
 /// subfolders not already discovered through Heroic's store manifests, skipping
 /// `Prefixes` and other non-game folders.
-fn heroic_games_folder(
-    root: &Path,
-    seen: &mut Vec<PathBuf>,
-    seen_dirs: &mut Vec<PathBuf>,
-    send: &dyn Fn(Game),
-) {
+fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -376,57 +219,23 @@ fn heroic_games_folder(
         if crate::scan::is_not_game_folder(&name) {
             continue;
         }
-        let real = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        if seen_dirs
-            .iter()
-            .any(|d| d == &dir || d == &real || d.starts_with(&real))
-        {
+        if seen.has_dir_or_child(&dir) {
             continue;
         }
-        found(
+        heroic::emit_installed(
             Installed {
+                app_name: None,
                 title: clean_name(&name),
                 dir,
                 exe: String::new(),
             },
             Source::Folder,
+            None,
+            None,
             seen,
-            seen_dirs,
             send,
         );
     }
-}
-
-/// Sends an installed game whose program is there (named, or found in its folder).
-fn found(
-    g: Installed,
-    source: Source,
-    seen: &mut Vec<PathBuf>,
-    seen_dirs: &mut Vec<PathBuf>,
-    send: &dyn Fn(Game),
-) {
-    let named = (!g.exe.is_empty())
-        .then(|| g.dir.join(&g.exe))
-        .filter(|e| e.is_file());
-    let Some(exe) = named.or_else(|| mainexe::find(&g.dir)) else {
-        return;
-    };
-    let real_exe = fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
-    if seen.iter().any(|s| s == &exe || s == &real_exe) {
-        return;
-    }
-    seen.push(real_exe);
-    seen_dirs.push(fs::canonicalize(&g.dir).unwrap_or_else(|_| g.dir.clone()));
-    let icon = g.dir.join("icon.png");
-    let art = (source == Source::Folder && icon.is_file()).then_some(icon);
-    send(Game {
-        name: g.title,
-        exe,
-        dir: g.dir,
-        source,
-        cover: None,
-        art,
-    });
 }
 
 fn lutris(send: &dyn Fn(Game)) {
@@ -434,8 +243,7 @@ fn lutris(send: &dyn Fn(Game)) {
         xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("lutris/games")),
         xdg_dir("XDG_CONFIG_HOME", ".config").map(|d| d.join("lutris/games")),
     ];
-    let mut seen: Vec<PathBuf> = Vec::new();
-    let mut seen_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen = heroic::Seen::default();
     for dir in dirs.into_iter().flatten() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
@@ -462,15 +270,17 @@ fn lutris(send: &dyn Fn(Game)) {
                 .unwrap_or_default();
             let dir = exe.parent().unwrap_or(Path::new("/")).to_path_buf();
             // Lutris keeps no store of its own here: its games show among the folders'.
-            found(
+            heroic::emit_installed(
                 Installed {
+                    app_name: None,
                     title: lutris_name(&stem),
                     dir,
                     exe: exe.to_string_lossy().into_owned(),
                 },
                 Source::Folder,
+                None,
+                None,
                 &mut seen,
-                &mut seen_dirs,
                 send,
             );
         }
@@ -534,71 +344,6 @@ mod tests {
     }
 
     #[test]
-    fn heroics_epic_games_are_read() {
-        let json = r#"{
-            "Moss": {"app_name": "Moss", "title": "Moss and Mortar", "install_path": "/home/player/Games/Heroic/MossAndMortar", "executable": "Binaries/Win64/Moss.exe", "is_dlc": false},
-            "MossDLC": {"title": "Moss and Mortar: More Moss", "install_path": "/home/player/Games/Heroic/MossAndMortar", "is_dlc": true},
-            "Broken": {"title": "", "install_path": "/x"}
-        }"#;
-        assert_eq!(
-            legendary_installed(json),
-            [Installed {
-                title: "Moss and Mortar".into(),
-                dir: "/home/player/Games/Heroic/MossAndMortar".into(),
-                exe: "Binaries/Win64/Moss.exe".into()
-            }]
-        );
-        assert!(legendary_installed("not json").is_empty());
-        assert!(legendary_installed("[]").is_empty());
-    }
-
-    #[test]
-    fn heroics_gog_games_are_read() {
-        let json = r#"{"installed": [
-            {"appName": "1", "platform": "windows", "install_path": "/home/player/Games/Heroic/Paper Comets (v1.2)"},
-            {"appName": "2", "platform": "linux", "install_path": "/home/player/Games/Heroic/Native One"}
-        ]}"#;
-        assert_eq!(
-            heroic_gog_installed(json),
-            [Installed {
-                title: "Paper Comets".into(),
-                dir: "/home/player/Games/Heroic/Paper Comets (v1.2)".into(),
-                exe: String::new()
-            }]
-        );
-        assert!(heroic_gog_installed("{}").is_empty());
-    }
-
-    #[test]
-    fn heroics_nile_and_sideload_games_are_read() {
-        let nile = r#"[{"id": "amzn1", "path": "/home/player/Games/Heroic/Cloud Drifters (v2)"}]"#;
-        assert_eq!(
-            heroic_nile_installed(nile),
-            [Installed {
-                title: "Cloud Drifters".into(),
-                dir: "/home/player/Games/Heroic/Cloud Drifters (v2)".into(),
-                exe: String::new()
-            }]
-        );
-        assert!(heroic_nile_installed("{}").is_empty());
-
-        let sideload = r#"{"games": [
-            {"title": "Tide Runners", "is_installed": true, "folder_name": "/home/player/Games/Heroic/TideRunners", "install": {"executable": "/home/player/Games/Heroic/TideRunners/Tide.exe", "platform": "Windows"}},
-            {"title": "Linux Tool", "is_installed": true, "folder_name": "/opt/tool", "install": {"executable": "/opt/tool/run.sh", "platform": "linux"}},
-            {"title": "Removed", "is_installed": false, "folder_name": "/x", "install": {"executable": "/x/a.exe", "platform": "Windows"}}
-        ]}"#;
-        assert_eq!(
-            heroic_sideload_installed(sideload),
-            [Installed {
-                title: "Tide Runners".into(),
-                dir: "/home/player/Games/Heroic/TideRunners".into(),
-                exe: "/home/player/Games/Heroic/TideRunners/Tide.exe".into(),
-            }]
-        );
-        assert!(heroic_sideload_installed("{}").is_empty());
-    }
-
-    #[test]
     fn heroics_games_folder_scans_subfolders_and_skips_prefixes_and_seen() {
         let root =
             std::env::temp_dir().join(format!("peerparty-heroic-dir-{}", std::process::id()));
@@ -610,12 +355,10 @@ mod tests {
         fs::write(root.join("AlreadySeen/Seen.exe"), "MZ").unwrap();
         fs::write(root.join("Prefixes/default/drive_c/Tool.exe"), "MZ").unwrap();
 
-        let mut seen = Vec::new();
-        let mut seen_dirs = vec![fs::canonicalize(root.join("AlreadySeen")).unwrap()];
+        let mut seen = heroic::Seen::default();
+        seen.record_dir(&root.join("AlreadySeen"));
         let out = std::cell::RefCell::new(Vec::new());
-        heroic_games_folder(&root, &mut seen, &mut seen_dirs, &|g| {
-            out.borrow_mut().push(g)
-        });
+        heroic_games_folder(&root, &mut seen, &|g| out.borrow_mut().push(g));
         let names: Vec<String> = out.into_inner().into_iter().map(|g| g.name).collect();
         assert_eq!(names, ["Starlight"]);
         let _ = fs::remove_dir_all(&root);

@@ -3,6 +3,7 @@
 //! extracted from `launcher`.
 
 pub mod compat;
+pub mod heroic;
 #[cfg_attr(not(unix), allow(dead_code))]
 pub mod linux_scan;
 pub mod lnk;
