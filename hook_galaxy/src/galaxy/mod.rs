@@ -619,7 +619,7 @@ struct State {
     searches: HashMap<u64, Search>,
     results: Vec<u64>,
     known: HashMap<u64, Lobby>,
-    joins: HashMap<String, usize>,
+    joins: HashMap<String, Vec<usize>>,
     data_requests: HashMap<u64, (u64, usize)>,
     owners: HashMap<u64, PeerId>,
     /// Lobby messages for the game to read: (sender's GalaxyID, body) by lobby.

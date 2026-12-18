@@ -206,10 +206,51 @@ pub(super) fn migrates(topology: u32) -> bool {
     !matches!(topology, 1 | 2)
 }
 
+/// Builds the deduplicated `LOBBY_ENTERED` listener list for one or more in-flight join
+/// calls (call-specific listeners first, followed by registered global listeners).
+pub(super) fn join_targets(st: &State, listeners: &[usize]) -> Vec<usize> {
+    let mut to = Vec::new();
+    for &l in listeners {
+        if l != 0 && !to.contains(&l) {
+            to.push(l);
+        }
+    }
+    for l in targets_locked(st, LOBBY_ENTERED, 0) {
+        if !to.contains(&l) {
+            to.push(l);
+        }
+    }
+    to
+}
+
+/// Completes any in-flight `JoinLobby` listeners for `lobby` with `LOBBY_ENTER_RESULT_ERROR`.
+pub(super) fn cancel_pending_joins(st: &mut State, lobby: &str, id: u64) {
+    let Some(listeners) = st.joins.remove(lobby) else {
+        return;
+    };
+    let to = join_targets(st, &listeners);
+    st.queue.push_back(Box::new(move || {
+        for l in to {
+            // LOBBY_ENTER_RESULT_ERROR
+            virt!(l, 1, fn(*const u64, u32), &id, 3);
+        }
+    }));
+}
+
 vmethod! {
     fn create_lobby(_this: usize, kind: u32, max: u32, joinable: bool, topology: u32, created: usize, entered: usize) {
         ours();
-        let Some(lan) = lan() else { return };
+        let Some(lan) = lan() else {
+            let c = targets(LOBBY_CREATED, created);
+            later(move || {
+                let lobby = 0u64;
+                for l in c {
+                    // LOBBY_CREATE_RESULT_ERROR
+                    virt!(l, 1, fn(*const u64, u32), &lobby, 1);
+                }
+            });
+            return;
+        };
         let id = new_lobby_id();
         let mut l = Lobby::new(NS);
         l.id = core_id(id);
@@ -243,7 +284,16 @@ vmethod! {
 vmethod! {
     fn request_lobby_list(_this: usize, allow_full: bool, listener: usize) {
         ours();
-        let Some(lan) = lan() else { return };
+        let Some(lan) = lan() else {
+            let to = targets(LOBBY_LIST, listener);
+            later(move || {
+                for l in to {
+                    // LOBBY_LIST_RESULT_ERROR
+                    virt!(l, 1, fn(u32, u32), 0, 1);
+                }
+            });
+            return;
+        };
         let mut q = Query::new(NS);
         q.max_results = 500;
         let search = lan.search(q);
@@ -324,8 +374,26 @@ vmethod! {
     fn join_lobby(_this: usize, lobby: Gid, listener: usize) {
         ours();
         let id = gid(lobby);
-        let Some(lan) = lan() else { return };
+        let Some(lan) = lan() else {
+            let to = targets(LOBBY_ENTERED, listener);
+            later(move || {
+                for l in to {
+                    // LOBBY_ENTER_RESULT_ERROR
+                    virt!(l, 1, fn(*const u64, u32), &id, 3);
+                }
+            });
+            return;
+        };
         let core = core_id(id);
+        // Live from now; one unregistered before the join is done stays gone.
+        listener_live(listener);
+        {
+            let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+            if let Some(waiting) = st.joins.get_mut(&core) {
+                waiting.push(listener);
+                return;
+            }
+        }
         let known = crate::galaxy::lock_sdk(&S, "galaxy.s").known.get(&id).cloned();
         let r = match &known {
             Some(l) => lan.join(l),
@@ -334,9 +402,11 @@ vmethod! {
         log!("galaxy JoinLobby {id}: {r:?}");
         match r {
             Ok(()) => {
-                // Live from now; one unregistered before the join is done stays gone.
-                listener_live(listener);
-                crate::galaxy::lock_sdk(&S, "galaxy.s").joins.insert(core, listener);
+                crate::galaxy::lock_sdk(&S, "galaxy.s")
+                    .joins
+                    .entry(core)
+                    .or_default()
+                    .push(listener);
             }
             Err(e) => {
                 // Already in it counts as entered.
@@ -363,7 +433,7 @@ vmethod! {
         {
             let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
             st.owners.remove(&id);
-            st.joins.remove(&core);
+            cancel_pending_joins(&mut st, &core, id);
             st.messages.forget(id);
         }
         log!("galaxy LeaveLobby {id}");
@@ -437,7 +507,16 @@ vmethod! {
     fn request_lobby_data(_this: usize, lobby: Gid, listener: usize) {
         ours();
         let id = gid(lobby);
-        let Some(lan) = lan() else { return };
+        let Some(lan) = lan() else {
+            let to = targets(LOBBY_DATA_RETRIEVE, listener);
+            later(move || {
+                for l in to {
+                    // FAILURE_REASON_LOBBY_DOES_NOT_EXIST
+                    virt!(l, 2, fn(*const u64, u32), &id, 1);
+                }
+            });
+            return;
+        };
         if lan.lobby(&core_id(id)).is_some() {
             let to = targets(LOBBY_DATA_RETRIEVE, listener);
             later(move || {
@@ -478,6 +557,7 @@ vmethod! {
         let id = gid(lobby);
         let (k, v) = (s(key), s(value));
         if k.is_empty() || is_hidden(&k) {
+            data_updated(id, false, listener);
             return;
         }
         let ok = edit(id, |l| {
@@ -511,6 +591,7 @@ vmethod! {
         let id = gid(lobby);
         let k = s(key);
         if is_hidden(&k) {
+            data_updated(id, false, listener);
             return;
         }
         let ok = edit(id, |l| {
@@ -587,6 +668,7 @@ vmethod! {
         let id = gid(lobby);
         let (k, v) = (s(key), s(value));
         if k.is_empty() || is_hidden(&k) {
+            member_data_updated(id, false, listener);
             return;
         }
         let ok = lan().is_some_and(|lan| {
@@ -633,6 +715,7 @@ vmethod! {
         let id = gid(lobby);
         let k = s(key);
         if is_hidden(&k) {
+            member_data_updated(id, false, listener);
             return;
         }
         let ok = lan().is_some_and(|lan| lan.update(&core_id(id), None, &[], std::slice::from_ref(&k)).is_ok());

@@ -207,10 +207,10 @@ pub(super) fn on_event(ev: &Event) {
         Event::SearchDone { search, results } => search_done(*search, results),
         Event::JoinDone { lobby, result } => {
             let Some(id) = lobby_of(lobby) else { return };
-            let listener = crate::galaxy::lock_sdk(&S, "galaxy.s")
-                .joins
-                .remove(lobby)
-                .unwrap_or(0);
+            let Some(listeners) = crate::galaxy::lock_sdk(&S, "galaxy.s").joins.remove(lobby)
+            else {
+                return;
+            };
             // LOBBY_ENTER_RESULT_SUCCESS, DOES_NOT_EXIST, IS_FULL, ERROR.
             let code = match result {
                 JoinResult::Ok => 0,
@@ -226,11 +226,7 @@ pub(super) fn on_event(ev: &Event) {
                     .insert(id, l.owner);
             }
             log!("galaxy lobby {id} entered: {result:?}");
-            let to = targets_locked(
-                &crate::galaxy::lock_sdk(&S, "galaxy.s"),
-                LOBBY_ENTERED,
-                listener,
-            );
+            let to = join_targets(&crate::galaxy::lock_sdk(&S, "galaxy.s"), &listeners);
             later(move || {
                 for l in to {
                     virt!(l, 1, fn(*const u64, u32), &id, code);
@@ -285,7 +281,7 @@ pub(super) fn on_event(ev: &Event) {
                 {
                     let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
                     st.owners.remove(&id);
-                    st.joins.remove(lobby);
+                    cancel_pending_joins(&mut st, lobby, id);
                     st.messages.forget(id);
                 }
                 let to = targets(LOBBY_LEFT, 0);
@@ -486,13 +482,10 @@ pub(super) fn targets_locked(st: &State, kind: &str, specific: usize) -> Vec<usi
 /// Runs from the game's ProcessData: LAN events, lobby messages and packets become
 /// listener calls, made here on the game's thread.
 pub(super) fn pump() {
-    if lan().is_none() {
-        return;
-    }
-    for ev in net::take(Front::Galaxy) {
-        on_event(&ev);
-    }
     if let Some(lan) = lan() {
+        for ev in net::take(Front::Galaxy) {
+            on_event(&ev);
+        }
         let mut fresh = Vec::new();
         while let Some(p) = lan.receive_where(None, |s| s == CHAT) {
             if p.data.len() >= 8 {
@@ -516,19 +509,19 @@ pub(super) fn pump() {
         for (lobby, who, body) in heard {
             received_message(lobby, galaxy_id(who), body);
         }
-    }
-    ext::pump();
-    take_packets();
-    let fresh = std::mem::take(&mut crate::galaxy::lock_sdk(&S, "galaxy.s").unannounced);
-    if !fresh.is_empty() {
-        let to = targets(NETWORKING, 0);
-        later(move || {
-            for (channel, size) in fresh {
-                for l in &to {
-                    virt!(*l, 1, fn(u32, u8), size, channel);
+        ext::pump();
+        take_packets();
+        let fresh = std::mem::take(&mut crate::galaxy::lock_sdk(&S, "galaxy.s").unannounced);
+        if !fresh.is_empty() {
+            let to = targets(NETWORKING, 0);
+            later(move || {
+                for (channel, size) in fresh {
+                    for l in &to {
+                        virt!(*l, 1, fn(u32, u8), size, channel);
+                    }
                 }
-            }
-        });
+            });
+        }
     }
     drain_queue();
 }
