@@ -2476,3 +2476,92 @@ fn quantum_plugin_logs_diagnostic_gap_hint() {
     );
     host.stop();
 }
+
+/// WebRpc (op 219) succeeds cleanly on both Master and Game servers over v16 and v18.
+#[test]
+fn web_rpc_succeeds_on_master_and_game_over_v16_and_v18() {
+    let (host, logs) = start();
+    let ns = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host.ports[0][0]);
+
+    for (proto, tag) in [(Proto::V16, "v16"), (Proto::V18, "v18")] {
+        let mut m = auth_to_master("W", ns, &format!("user-{tag}"), proto);
+        let r_master = m.ok(
+            op::WEB_RPC,
+            vec![(key::URI_PATH, Value::Str(format!("MasterRpc/{tag}")))],
+        );
+        assert_eq!(
+            param(&r_master.params, key::URI_PATH),
+            Some(&Value::Str(format!("MasterRpc/{tag}")))
+        );
+        assert_eq!(
+            param(&r_master.params, key::WEB_RPC_RETURN_CODE),
+            Some(&Value::Byte(0))
+        );
+        assert_eq!(
+            param(&r_master.params, key::WEB_RPC_RETURN_MESSAGE),
+            Some(&Value::Str(String::new()))
+        );
+        assert_eq!(
+            param(&r_master.params, key::WEB_RPC_PARAMETERS),
+            Some(&Value::Dict(
+                DictTy {
+                    key: Ty::Str,
+                    val: Ty::Any,
+                },
+                vec![],
+            ))
+        );
+
+        let room = format!("webrpc-{tag}");
+        let cr = m.ok(
+            op::CREATE_GAME,
+            vec![(key::GAME_ID, Value::Str(room.clone()))],
+        );
+        let (gs, tok) = (
+            addr(&str_param(&cr, key::ADDRESS)),
+            str_param(&cr, key::TOKEN),
+        );
+        m.leave();
+
+        let mut g = Client::connect("W-gs", gs, proto, None);
+        g.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok))]);
+        g.ok(op::CREATE_GAME, vec![(key::GAME_ID, Value::Str(room))]);
+
+        let r_game = g.ok(
+            op::WEB_RPC,
+            vec![(key::URI_PATH, Value::Str(format!("GameRpc/{tag}")))],
+        );
+        assert_eq!(
+            param(&r_game.params, key::URI_PATH),
+            Some(&Value::Str(format!("GameRpc/{tag}")))
+        );
+        assert_eq!(
+            param(&r_game.params, key::WEB_RPC_RETURN_CODE),
+            Some(&Value::Byte(0))
+        );
+        assert_eq!(
+            param(&r_game.params, key::WEB_RPC_RETURN_MESSAGE),
+            Some(&Value::Str(String::new()))
+        );
+        assert_eq!(
+            param(&r_game.params, key::WEB_RPC_PARAMETERS),
+            Some(&Value::Dict(
+                DictTy {
+                    key: Ty::Str,
+                    val: Ty::Any,
+                },
+                vec![],
+            ))
+        );
+        g.leave();
+    }
+
+    std::thread::sleep(Duration::from_millis(50));
+    let logs = logs.lock().join("\n");
+    assert!(
+        logs.contains("photon: WebRpc 'MasterRpc/v16' from")
+            && logs.contains("photon: WebRpc 'GameRpc/v18' from"),
+        "{logs}"
+    );
+    host.stop();
+}

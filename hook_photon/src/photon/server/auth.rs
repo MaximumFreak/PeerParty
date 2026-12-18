@@ -209,6 +209,7 @@ impl Server {
                 }
                 (Role::Master, op::FIND_FRIENDS) => return self.on_find_friends(id, &req),
                 (Role::Master, op::GET_GAME_LIST) => return self.on_get_game_list(id, &req),
+                (Role::Master | Role::Game, op::WEB_RPC) => return self.on_web_rpc(id, &req),
                 (Role::Master | Role::Game, op::SETTINGS) => {
                     self.respond(id, resp(op::SETTINGS, err::OK, None, vec![]), 0, false);
                     if role == Role::Master
@@ -284,6 +285,41 @@ impl Server {
         if channel == 0 {
             self.respond(id, resp(req.code, ret, None, vec![]), 0, false);
         }
+    }
+
+    pub(super) fn on_web_rpc(&mut self, id: u64, req: &Request) {
+        let Some(addr) = self.conns.get(&id).map(|c| c.addr) else {
+            return;
+        };
+        let uri = param(&req.params, key::URI_PATH)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        self.web_rpc_logs = self.web_rpc_logs.saturating_add(1);
+        if self.web_rpc_logs <= 16 || self.web_rpc_logs.is_power_of_two() {
+            self.log(&format!("photon: WebRpc '{uri}' from {addr}"));
+        }
+        let r = resp(
+            op::WEB_RPC,
+            err::OK,
+            None,
+            vec![
+                (key::URI_PATH, Value::Str(uri)),
+                (key::WEB_RPC_RETURN_CODE, Value::Byte(0)),
+                (key::WEB_RPC_RETURN_MESSAGE, Value::Str(String::new())),
+                (
+                    key::WEB_RPC_PARAMETERS,
+                    Value::Dict(
+                        DictTy {
+                            key: Ty::Str,
+                            val: Ty::Any,
+                        },
+                        vec![],
+                    ),
+                ),
+            ],
+        );
+        self.respond(id, r, 0, false);
     }
 
     pub(super) fn on_get_regions(&mut self, id: u64) {

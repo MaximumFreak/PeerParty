@@ -139,18 +139,33 @@ pub fn is_wss_target(dest: SocketAddrV4) -> bool {
     PORTS.contains(&dest.port()) && super::gave(*dest.ip())
 }
 
-/// Where a TCP connection to `dest` goes instead: the local HTTPS server, when `dest`
-/// is a Photon `wss://` port at an address a Photon lookup was given.
+/// Whether `dest` is a legacy cleartext Photon `ws://` port 80 at an address a Photon
+/// lookup was given.
+pub fn is_plain_ws_target(dest: SocketAddrV4) -> bool {
+    dest.port() == super::server::WS_NAME_PORT_OLD && super::gave(*dest.ip())
+}
+
+/// Where a TCP connection to `dest` goes instead: the local HTTPS/HTTP server, when
+/// `dest` is a Photon `wss://` port (routed to port 443) or legacy cleartext `ws://`
+/// port 80 (routed to port 80) at an address a Photon lookup was given.
 pub fn tcp_target(dest: SocketAddrV4) -> Option<SocketAddrV4> {
-    if !is_wss_target(dest) {
-        return None;
+    if is_wss_target(dest) {
+        let ip = crate::https::server()?;
+        crate::log_throttled!(4, |n| log!(
+            "photon: a wss:// connection to port {} is served by peerparty (n={n})",
+            dest.port()
+        ));
+        return Some(SocketAddrV4::new(ip, 443));
     }
-    let ip = crate::https::server()?;
-    crate::log_throttled!(4, |n| log!(
-        "photon: a wss:// connection to port {} is served by peerparty (n={n})",
-        dest.port()
-    ));
-    Some(SocketAddrV4::new(ip, 443))
+    if is_plain_ws_target(dest) {
+        let ip = crate::https::server()?;
+        crate::log_throttled!(4, |n| log!(
+            "photon: a ws:// connection to port {} is served by peerparty (n={n})",
+            dest.port()
+        ));
+        return Some(SocketAddrV4::new(ip, super::server::WS_NAME_PORT_OLD));
+    }
+    None
 }
 
 /// The plain WebSocket port of the server a `wss://` request was for, from its `Host`
@@ -185,6 +200,30 @@ pub fn request_bytes(
     out
 }
 
+/// Builds the forwarded WebSocket upgrade request + trailing bytes for the upstream
+/// Photon WebSocket listener, stripping any client-supplied [`INTERNAL_WSS_HEADER`] and
+/// injecting it only when `wss` is true.
+pub fn forward_request_bytes(
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    pending: &[u8],
+    wss: bool,
+) -> Vec<u8> {
+    let mut fwd_headers: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case(INTERNAL_WSS_HEADER))
+        .cloned()
+        .collect();
+    if wss {
+        fwd_headers.push((INTERNAL_WSS_HEADER.to_string(), "1".to_string()));
+    }
+    let mut first = request_bytes(method, path, &fwd_headers, body);
+    first.extend_from_slice(pending);
+    first
+}
+
 /// Connects to the Photon host's plain WebSocket port and forwards the upgrade request +
 /// any already-buffered bytes, returning the upstream socket ready for `splice`.
 pub fn connect_upstream(
@@ -195,8 +234,34 @@ pub fn connect_upstream(
     body: &[u8],
     pending: &[u8],
 ) -> Option<TcpStream> {
+    connect_upstream_mode(host, method, path, headers, body, pending, true)
+}
+
+/// Connects to the Photon host's plain WebSocket port for a cleartext `ws://` upgrade
+/// (e.g. legacy port 80), forwarding the upgrade request without marking it as `wss://`.
+pub fn connect_upstream_plain(
+    host: Option<&str>,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    pending: &[u8],
+) -> Option<TcpStream> {
+    connect_upstream_mode(host, method, path, headers, body, pending, false)
+}
+
+fn connect_upstream_mode(
+    host: Option<&str>,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    pending: &[u8],
+    wss: bool,
+) -> Option<TcpStream> {
+    let scheme = if wss { "wss://" } else { "ws://" };
     let Some((ip, _)) = super::target() else {
-        log!("photon: no Photon server for a wss:// connection");
+        log!("photon: no Photon server for a {scheme} connection");
         return None;
     };
     if let IpAddr::V4(v4) = ip {
@@ -208,7 +273,7 @@ pub fn connect_upstream(
         Ok(s) => s,
         Err(e) => {
             log!(
-                "photon: a wss:// connection couldn't reach {} port {}: {e}",
+                "photon: a {scheme} connection couldn't reach {} port {}: {e}",
                 redact(ip),
                 to.port()
             );
@@ -217,14 +282,7 @@ pub fn connect_upstream(
     };
     let _ = up.set_nodelay(true);
     let _ = up.set_write_timeout(Some(Duration::from_secs(5)));
-    let mut fwd_headers: Vec<(String, String)> = headers
-        .iter()
-        .filter(|(k, _)| !k.eq_ignore_ascii_case(INTERNAL_WSS_HEADER))
-        .cloned()
-        .collect();
-    fwd_headers.push((INTERNAL_WSS_HEADER.to_string(), "1".to_string()));
-    let mut first = request_bytes(method, path, &fwd_headers, body);
-    first.extend_from_slice(pending);
+    let first = forward_request_bytes(method, path, headers, body, pending, wss);
     if (&up).write_all(&first).is_err() {
         return None;
     }
@@ -892,5 +950,53 @@ mod tests {
         server.join().unwrap();
         drop(client_read);
         bridge.join().unwrap();
+    }
+
+    #[test]
+    fn plain_ws_port_80_routing_strips_wss_header_and_maps_to_name_server() {
+        for h in [
+            "ns.photonengine.io:80",
+            "ns.exitgames.com:80",
+            "ns.photonengine.com:80",
+        ] {
+            assert!(is_wss_host(h), "{h}");
+            assert_eq!(ws_port(Some(h)), WS_PORTS[0], "{h}");
+        }
+        assert!(!is_wss_host("127.0.0.1:80"));
+
+        let ip = std::net::Ipv4Addr::new(10, 9, 8, 7);
+        assert!(!is_plain_ws_target(SocketAddrV4::new(ip, 80)));
+        super::super::note_given(ip);
+        assert!(is_plain_ws_target(SocketAddrV4::new(ip, 80)));
+        assert!(!is_plain_ws_target(SocketAddrV4::new(ip, 443)));
+        assert!(!is_plain_ws_target(SocketAddrV4::new(ip, 9093)));
+
+        let headers = vec![
+            ("Host".into(), "ns.photonengine.io:80".into()),
+            ("Upgrade".into(), "websocket".into()),
+            ("X-PeerParty-Wss".into(), "1".into()),
+        ];
+        let plain = String::from_utf8(forward_request_bytes(
+            "GET",
+            "/?libversion=4.1.6.10&sid=10&app=myapp",
+            &headers,
+            &[],
+            b"tail",
+            false,
+        ))
+        .unwrap();
+        assert!(!plain.contains(INTERNAL_WSS_HEADER), "{plain}");
+        assert!(plain.ends_with("\r\n\r\ntail"), "{plain}");
+
+        let tls = String::from_utf8(forward_request_bytes(
+            "GET",
+            "/?libversion=5.1.16.0&sid=30&app=myapp",
+            &headers,
+            &[],
+            &[],
+            true,
+        ))
+        .unwrap();
+        assert_eq!(tls.matches("X-PeerParty-Wss: 1\r\n").count(), 1, "{tls}");
     }
 }
