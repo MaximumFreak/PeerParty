@@ -783,3 +783,13 @@ fn non_gamepad_v4_reading_detects_button_and_switch_activity() {
     r.sw_pos = 1;
     assert!(controller_has_input(std::ptr::from_ref(&r) as usize));
 }
+
+#[test]
+fn gameinput_rumble_params_zeroed_when_blocked() {
+    use super::hooks::effective_rumble_params;
+
+    let dummy = [1u8; 16];
+    let ptr = dummy.as_ptr();
+    assert_eq!(effective_rumble_params(ptr, false), ptr);
+    assert!(effective_rumble_params(ptr, true).is_null());
+}

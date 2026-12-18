@@ -611,3 +611,32 @@ fn wgi_poll_state_prevents_lost_hotplug_across_settle_exit() {
     poll.clear_busy();
     assert!(!poll.is_busy());
 }
+
+#[test]
+fn put_vibration_helpers_block_overlay_and_guard_unlearnt_owner() {
+    use super::abi::Vibration;
+    use super::gamepad::{allow_unlearnt_vibration, effective_vibration};
+
+    let active = Vibration {
+        left: 0.75,
+        right: 0.5,
+        left_trigger: 0.25,
+        right_trigger: 0.1,
+    };
+    let live = effective_vibration(active, false);
+    assert_eq!(live.left, 0.75);
+    assert_eq!(live.right, 0.5);
+    assert_eq!(live.left_trigger, 0.25);
+    assert_eq!(live.right_trigger, 0.1);
+
+    let blocked = effective_vibration(active, true);
+    assert_eq!(blocked.left, 0.0);
+    assert_eq!(blocked.right, 0.0);
+    assert_eq!(blocked.left_trigger, 0.0);
+    assert_eq!(blocked.right_trigger, 0.0);
+
+    // Unlearnt gamepad may fall back only if no other gamepad claimed `STATE.one`.
+    assert!(allow_unlearnt_vibration(0x1000, None));
+    assert!(allow_unlearnt_vibration(0x1000, Some(0x1000)));
+    assert!(!allow_unlearnt_vibration(0x2000, Some(0x1000)));
+}

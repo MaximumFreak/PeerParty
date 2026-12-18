@@ -151,6 +151,7 @@ pub fn policy() -> Policy {
     }
     if pads_held_back() {
         sync_seat_from_shm(true);
+        xinput::stop_all_rumble();
         return Policy::BlockAll;
     }
     if shm::attached()
@@ -161,7 +162,10 @@ pub fn policy() -> Policy {
                 set_seat_status(SeatStatus::Unknown);
                 Policy::PassThrough
             }
-            InputMode::BlockAll => Policy::BlockAll,
+            InputMode::BlockAll => {
+                xinput::stop_all_rumble();
+                Policy::BlockAll
+            }
             InputMode::Virtual => virtual_policy(snap),
         };
     }
@@ -418,6 +422,7 @@ fn reset_transient_components() {
     kbm::KBM_STATE.reset_transient();
     cursor::reset_anchor_base();
     SEAT.reset_transient();
+    xinput::stop_all_rumble();
     reset_xinput_shm_fallback();
     GLOBALS.xinput.reset_transient();
     device::set_standby_anchor(None);
@@ -528,6 +533,9 @@ fn classify_seat_change(prev: (bool, u32, u64), now: (bool, u32, u64)) -> (bool,
 pub fn devices_changed() -> DeviceChange {
     reset_xinput_shm_fallback();
     sync_seat_from_shm(pads_held_back());
+    if let Policy::Virtual(snap) = topology() {
+        xinput::stop_unowned_rumble(Some(&snap));
+    }
     let change = if shm::attached() {
         let mut now = [(false, 0u32, 0u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
         if let Some((pads, count)) = *lock_state(&SEAT.pads, "input.seat.pads") {

@@ -371,6 +371,9 @@ pub(super) struct XInputRuntimeState {
     pub(super) real_pkt: [AtomicU32; 4],
     /// Offset added to SHM's `packet_number` once `use_shm[port]` latches.
     pub(super) shm_pkt_offset: [AtomicU32; 4],
+    /// Bitmask of physical XInput slots (`0..4`) that this process last set to non-zero
+    /// vibration, so motors can be stopped cleanly on seat change, disconnect, or overlay open.
+    pub(super) rumble_active: AtomicU8,
 }
 
 impl XInputRuntimeState {
@@ -394,6 +397,7 @@ impl XInputRuntimeState {
             dead_since_ms: [const { AtomicU64::new(0) }; 4],
             real_pkt: [const { AtomicU32::new(0) }; 4],
             shm_pkt_offset: [const { AtomicU32::new(0) }; 4],
+            rumble_active: AtomicU8::new(0),
         }
     }
 
@@ -432,6 +436,7 @@ impl XInputRuntimeState {
         for off in &self.block_all_pkt_offset {
             off.store(0, Ordering::Relaxed);
         }
+        self.rumble_active.store(0, Ordering::Relaxed);
     }
 }
 

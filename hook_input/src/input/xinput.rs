@@ -783,6 +783,56 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     res
 }
 
+fn note_rumble_state(slot: u32, active: bool) {
+    if slot < 4 {
+        let bit = 1u8 << slot;
+        if active {
+            GLOBALS
+                .xinput
+                .rumble_active
+                .fetch_or(bit, Ordering::Relaxed);
+        } else {
+            GLOBALS
+                .xinput
+                .rumble_active
+                .fetch_and(!bit, Ordering::Relaxed);
+        }
+    }
+}
+
+unsafe fn vibration_is_active(v: *const u8) -> bool {
+    if v.is_null() {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(v, 4) };
+    bytes.iter().any(|&b| b != 0)
+}
+
+/// Bitmask of physical XInput slots (`0..4`) currently owned by this copy in `snap`.
+pub(super) fn owned_xinput_mask(snap: Option<&InputSnapshot>) -> u8 {
+    let Some(snap) = snap else {
+        return 0;
+    };
+    let mut owned = 0u8;
+    let count = snap.effective_pad_count().min(4);
+    for port in 0..count {
+        if let Some(vp) = snap.pad_at(port)
+            && vp.connected
+            && let Some(k) = vp.xinput_slot
+            && k < 4
+        {
+            owned |= 1u8 << k;
+        }
+    }
+    owned
+}
+
+/// Physical XInput slots that are currently vibrating (`active_mask`) but no longer
+/// owned by this copy (`owned_mask`).
+pub(super) fn unowned_rumble_mask(active_mask: u8, owned_mask: u8) -> u8 {
+    (active_mask & 0x0F) & !owned_mask
+}
+
 /// Shakes XInput slot `slot`'s motors (`XINPUT_VIBRATION`), through the detour's own way
 /// to the real call.
 pub(super) fn real_xinput_vibrate(slot: u32, left: u16, right: u16) {
@@ -800,7 +850,47 @@ pub(super) fn real_xinput_vibrate(slot: u32, left: u16, right: u16) {
     v[0..2].copy_from_slice(&left.to_le_bytes());
     v[2..4].copy_from_slice(&right.to_le_bytes());
     let _g = XInputCall::enter();
-    unsafe { h.call(slot, v.as_mut_ptr()) };
+    let rc = unsafe { h.call(slot, v.as_mut_ptr()) };
+    note_rumble_state(slot, rc == 0 && (left | right) != 0);
+}
+
+/// Stops active vibration on physical XInput `slot` (`0..4`) if this process last set it
+/// to non-zero rumble.
+pub(super) fn stop_rumble_slot(slot: u32) {
+    if slot >= 4 || in_xinput() || crate::watch::in_loader() {
+        return;
+    }
+    if GLOBALS.xinput.rumble_active.load(Ordering::Relaxed) & (1u8 << slot) != 0 {
+        real_xinput_vibrate(slot, 0, 0);
+    }
+}
+
+/// Stops active vibration on every physical XInput slot (`0..4`) this process last shook.
+pub(super) fn stop_all_rumble() {
+    let mask = GLOBALS.xinput.rumble_active.load(Ordering::Relaxed) & 0x0F;
+    if mask == 0 || in_xinput() || crate::watch::in_loader() {
+        return;
+    }
+    for slot in 0..4u32 {
+        if mask & (1u8 << slot) != 0 {
+            real_xinput_vibrate(slot, 0, 0);
+        }
+    }
+}
+
+/// Stops active vibration on physical XInput slots that are no longer assigned to this
+/// copy (e.g. after a seat swap, unseat to Standby, switch to KBM, or controller unplug).
+pub(super) fn stop_unowned_rumble(snap: Option<&InputSnapshot>) {
+    let active = GLOBALS.xinput.rumble_active.load(Ordering::Relaxed);
+    let to_stop = unowned_rumble_mask(active, owned_xinput_mask(snap));
+    if to_stop == 0 || in_xinput() || crate::watch::in_loader() {
+        return;
+    }
+    for slot in 0..4u32 {
+        if to_stop & (1u8 << slot) != 0 {
+            real_xinput_vibrate(slot, 0, 0);
+        }
+    }
 }
 
 /// `XINPUT_STATE`'s bytes as a virtual pad on slot `slot`.
@@ -919,7 +1009,9 @@ pub(super) fn route_with(pad: u32, snap: &InputSnapshot, own_hid: u64) -> Route 
 }
 
 /// Vibration: a split-screen copy's goes to its own controller (none for a virtual pad:
-/// it would shake another player's).
+/// it would shake another player's). Suppresses rumble and stops active motors while
+/// `Policy::BlockAll` (overlay open), and tracks active slots so motors stop on seat swap
+/// or disconnect.
 pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
     let Some(h) = GLOBALS.detours.xinput.set_states.hooks[i].get() else {
         return ERROR_DEVICE_NOT_CONNECTED;
@@ -927,20 +1019,27 @@ pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
     if in_xinput() {
         return unsafe { h.call(pad, v) };
     }
-    match topology() {
+    let blocked = policy() == Policy::BlockAll;
+    let slot = match topology() {
         Policy::Virtual(snap) => match route(pad, &snap) {
-            Route::Real(k) => {
-                let _g = XInputCall::enter();
-                unsafe { h.call(k, v) }
-            }
-            Route::Virtual | Route::Standby => 0,
-            Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
+            Route::Real(k) => k,
+            Route::Virtual | Route::Standby => return 0,
+            Route::Absent => return ERROR_DEVICE_NOT_CONNECTED,
         },
-        _ => {
-            let _g = XInputCall::enter();
-            unsafe { h.call(pad, v) }
+        _ => pad,
+    };
+    if blocked {
+        if slot >= 4 {
+            return ERROR_DEVICE_NOT_CONNECTED;
         }
+        stop_rumble_slot(slot);
+        return 0;
     }
+    let active = unsafe { vibration_is_active(v) };
+    let _g = XInputCall::enter();
+    let rc = unsafe { h.call(slot, v) };
+    note_rumble_state(slot, rc == 0 && active);
+    rc
 }
 
 /// `XINPUT_CAPABILITIES` for a virtual pad: a gamepad with every button, both triggers
