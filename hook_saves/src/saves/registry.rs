@@ -463,7 +463,8 @@ pub fn attach_kernelbase(kb: &[Export]) -> usize {
         + arm(l, "RegCloseKey", &CLOSE, close as Close)
         + arm(l, "RegGetValueA", &GET_VALUE_A, get_value_a as GetValueA);
     // A pane's copy has RegGetValueW hooked already for its screen settings, which then
-    // asks `subkey_w` here (screen_prefs.rs): one detour on it, not two.
+    // delegates routing and read-through to `get_value_w_with` here (screen_prefs.rs):
+    // one detour on it, not two.
     if !crate::screen_prefs::get_value_hooked() {
         n += arm(l, "RegGetValueW", &GET_VALUE_W, get_value_w as GetValueW);
     }
@@ -480,13 +481,16 @@ pub fn arm_now() {
     log!("saves registry hooks {n}");
 }
 
-/// For RegGetValueW's other detour (screen_prefs.rs): the routed key and subkey.
-pub fn subkey_w(key: isize, sub: *const u16) -> Option<(isize, Vec<u16>)> {
-    if sub.is_null() {
-        None
-    } else {
-        own_reg(key, sub, false)
-    }
+/// For RegGetValueW's other detour (screen_prefs.rs): routes the subkey to the player's
+/// own registry tree and falls back to the real key when the player does not own the
+/// subkey and player 1 was never seen writing it. Returns `(rc, effective_key,
+/// routed_subkey)` so the caller sees which key actually answered.
+pub fn get_value_w_with(
+    key: isize,
+    sub: *const u16,
+    call: impl FnMut(isize, *const u16) -> i32,
+) -> (i32, isize, Option<Vec<u16>>) {
+    get_value_impl(key, sub, call)
 }
 
 /// A later player's game keys start with the engine's record of the build's screen
@@ -724,11 +728,11 @@ fn subkey_write_impl<C: RegChar>(
 fn get_value_impl<C: RegChar>(
     key: isize,
     sub: *const C,
-    call: impl Fn(isize, *const C) -> i32,
-) -> i32 {
+    mut call: impl FnMut(isize, *const C) -> i32,
+) -> (i32, isize, Option<Vec<C>>) {
     const ERROR_FILE_NOT_FOUND: i32 = 2;
     if sub.is_null() {
-        return call(key, sub);
+        return (call(key, sub), key, None);
     }
     let (k0, s0) = (key, sub);
     own!(key, sub, false, keep);
@@ -736,14 +740,16 @@ fn get_value_impl<C: RegChar>(
     // RegGetValue returns ERROR_FILE_NOT_FOUND for both a missing subkey and a missing
     // value inside an existing subkey. Only read through when the player does not own
     // the subkey itself, so an absent or deleted value never leaks player 1's value.
-    if keep.is_some()
-        && rc == ERROR_FILE_NOT_FOUND
-        && !C::key_exists(key, sub)
-        && read_through(k0, &C::read(s0).unwrap_or_default(), rc)
-    {
-        return call(k0, s0);
+    if keep.is_some() && rc == ERROR_FILE_NOT_FOUND {
+        let fallback = {
+            let _err = LastErrorGuard::new();
+            !C::key_exists(key, sub) && read_through(k0, &C::read(s0).unwrap_or_default(), rc)
+        };
+        if fallback {
+            return (call(k0, s0), k0, None);
+        }
     }
-    rc
+    (rc, key, keep.map(|(_, s)| s))
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -878,7 +884,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = GET_VALUE_W.get() else {
             return ERROR_GEN_FAILURE;
         };
-        get_value_impl(key, sub, |k, s| unsafe { real.call(k, s, value, flags, kind, data, len) })
+        get_value_impl(key, sub, |k, s| unsafe { real.call(k, s, value, flags, kind, data, len) }).0
     }
 }
 
@@ -887,7 +893,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = GET_VALUE_A.get() else {
             return ERROR_GEN_FAILURE;
         };
-        get_value_impl(key, sub, |k, s| unsafe { real.call(k, s, value, flags, kind, data, len) })
+        get_value_impl(key, sub, |k, s| unsafe { real.call(k, s, value, flags, kind, data, len) }).0
     }
 }
 
@@ -1311,6 +1317,65 @@ mod tests {
             )
         };
         assert_eq!((rc_missing, inst), (0, 42));
+
+        // Verify `get_value_w_with` (used by screen_prefs::get_w in split-screen panes)
+        // preserves identical routing and read-through behavior.
+        let real = GET_VALUE_W.get().expect("RegGetValueW hooked");
+        let mut p2_val = 0u32;
+        let mut p2_len = 4u32;
+        let p2_name = w("Player2Val");
+        let (rc_p2, eff_k, eff_s) = get_value_w_with(HKCU, w(&owned_sub).as_ptr(), |k, s| unsafe {
+            real.call(
+                k,
+                s,
+                p2_name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut p2_val as *mut u32).cast(),
+                &mut p2_len,
+            )
+        });
+        assert_eq!((rc_p2, p2_val, eff_k), (0, 7, HKCU));
+        assert!(eff_s.is_some(), "owned key must stay routed");
+
+        let mut p1_val = 0u32;
+        let mut p1_len = 4u32;
+        let p1_name = w("Player1Only");
+        let (rc_p1, _, eff_s_owned) =
+            get_value_w_with(HKCU, w(&owned_sub).as_ptr(), |k, s| unsafe {
+                real.call(
+                    k,
+                    s,
+                    p1_name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    std::ptr::null_mut(),
+                    (&mut p1_val as *mut u32).cast(),
+                    &mut p1_len,
+                )
+            });
+        assert_eq!(rc_p1, 2);
+        assert!(eff_s_owned.is_some());
+
+        let mut fb_val = 0u32;
+        let mut fb_len = 4u32;
+        let fb_name = w("InstallFlag");
+        let (rc_fb, eff_k_fb, eff_s_fb) =
+            get_value_w_with(HKCU, w(&missing_sub).as_ptr(), |k, s| unsafe {
+                real.call(
+                    k,
+                    s,
+                    fb_name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    std::ptr::null_mut(),
+                    (&mut fb_val as *mut u32).cast(),
+                    &mut fb_len,
+                )
+            });
+        assert_eq!((rc_fb, fb_val, eff_k_fb), (0, 42, HKCU));
+        assert!(
+            eff_s_fb.is_none(),
+            "read-through fallback must report the real subkey"
+        );
 
         vfs::tests::uninstall();
         unsafe {

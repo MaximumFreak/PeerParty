@@ -366,17 +366,16 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_w(key: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        // A later player's own key, when the subkey names a game's (saves/registry.rs).
-        let routed = {
-            let _err = LastErrorGuard::new();
-            crate::saves::registry::subkey_w(key, sub)
-        };
-        let (key, sub) = routed.as_ref().map_or((key, sub), |(k, s)| (*k, s.as_ptr()));
-        let rc = HOOKS.get_w.call_or(2, |real| unsafe { real.call(key, sub, name, flags, kind, data, len) });
+        // Route to the player's own key (with read-through fallback for unowned
+        // installer keys that player 1 never wrote) via saves/registry.rs.
+        let (rc, eff_key, eff_sub) = crate::saves::registry::get_value_w_with(key, sub, |k, s| {
+            HOOKS.get_w.call_or(2, |real| unsafe { real.call(k, s, name, flags, kind, data, len) })
+        });
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
+            let sub_ptr = eff_sub.as_ref().map_or(sub, Vec::as_ptr);
             patch(name_w(name), kind, data, len);
-            crate::saves::screen_learn::reg_read(key, name_w(sub), name_w(name), kind, data, len);
+            crate::saves::screen_learn::reg_read(eff_key, name_w(sub_ptr), name_w(name), kind, data, len);
         }
         missing(name_w(name), kind, data, len, rc)
     }

@@ -96,6 +96,40 @@ pub fn wine_paths(vars: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<
         .collect()
 }
 
+/// Translates semicolon-separated path lists (`PEERPARTY_SAVE_PATHS`,
+/// `PEERPARTY_SHARED_SAVE_PATHS`) from absolute Unix paths to Wine `Z:\...` paths,
+/// preserving already-Windows/Wine entries and omitting variables that need no change.
+pub fn wine_path_lists(
+    vars: &[&str],
+    get: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(String, String)> {
+    vars.iter()
+        .filter_map(|k| {
+            let raw = get(k)?;
+            let raw_str = raw.to_string_lossy();
+            let mut changed = false;
+            let mut out = Vec::new();
+            for part in raw_str.split(';') {
+                let trimmed = part.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let p = Path::new(trimmed);
+                if p.is_absolute() {
+                    let wine = linux_to_wine_path(p);
+                    if wine.starts_with("Z:") {
+                        changed = true;
+                        out.push(wine);
+                        continue;
+                    }
+                }
+                out.push(trimmed.to_string());
+            }
+            changed.then(|| (k.to_string(), out.join(";")))
+        })
+        .collect()
+}
+
 /// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
 /// process names that contain spaces or nested parentheses.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -291,7 +325,7 @@ mod run {
 
     use super::{
         WINDOWS_EXE_VAR, WINE_VAR, game_exe_in, inject_via, is_windows_program, linux_to_wine_path,
-        wine_paths,
+        wine_path_lists, wine_paths,
     };
     use crate::backend::linux::control;
     use crate::host::{self, SessionLaunch};
@@ -383,6 +417,10 @@ mod run {
         for (k, v) in wine_paths(&[penv::LOG_DIR, penv::GAME_ROOT, penv::DATA_DIR], |k| {
             env.get(k)
         }) {
+            env.set(&k, v);
+        }
+        for (k, v) in wine_path_lists(&[penv::SAVE_PATHS, penv::SHARED_SAVE_PATHS], |k| env.get(k))
+        {
             env.set(&k, v);
         }
         // This program's path means nothing inside Wine; peerparty.exe's does (the hook
@@ -1551,6 +1589,33 @@ mod tests {
                 vec![(
                     "PEERPARTY_LOG_DIR".to_string(),
                     r"Z:\tmp\peerparty\logs".to_string(),
+                )]
+            } else {
+                vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn the_hooks_path_lists_are_wines() {
+        let get = |k: &str| match k {
+            "PEERPARTY_SAVE_PATHS" => Some(OsString::from(r"/home/deck/Saves; C:\Games\Save;")),
+            "PEERPARTY_SHARED_SAVE_PATHS" => Some(OsString::from(r"C:\Shared;relative/dir")),
+            _ => None,
+        };
+        assert_eq!(
+            wine_path_lists(
+                &[
+                    "PEERPARTY_SAVE_PATHS",
+                    "PEERPARTY_SHARED_SAVE_PATHS",
+                    "PEERPARTY_OTHER"
+                ],
+                get
+            ),
+            if cfg!(unix) {
+                vec![(
+                    "PEERPARTY_SAVE_PATHS".to_string(),
+                    r"Z:\home\deck\Saves;C:\Games\Save".to_string(),
                 )]
             } else {
                 vec![]
