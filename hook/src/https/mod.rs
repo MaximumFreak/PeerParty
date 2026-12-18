@@ -158,19 +158,32 @@ pub fn server() -> Option<Ipv4Addr> {
             }
             return None;
         };
+        if !spawn_accept_loop(
+            listener,
+            "peerparty-https-accept",
+            "peerparty-https-conn",
+            server::serve,
+        ) {
+            return None;
+        }
         // This game's alone: it answers as the player's own web services (their saved
         // data too), so the typed-IP forwarder never brings another player's connection
         // to it.
         peerparty_core::own::tcp(443).forever();
         log!("https service on https://{ip}:443 (the stand-ins' hosts resolve here)");
-        spawn_accept_loop(listener, "peerparty-https-conn", server::serve);
         // Also answer plain HTTP on port 80 on this process's loopback address for
         // cleartext service/CDN checks that hit a redirected hostname over HTTP.
         match TcpListener::bind(SocketAddrV4::new(ip, 80)) {
             Ok(http_listener) => {
-                peerparty_core::own::tcp(80).forever();
-                log!("http service on http://{ip}:80 (cleartext stand-in calls)");
-                spawn_accept_loop(http_listener, "peerparty-http-conn", server::serve_plain);
+                if spawn_accept_loop(
+                    http_listener,
+                    "peerparty-http-accept",
+                    "peerparty-http-conn",
+                    server::serve_plain,
+                ) {
+                    peerparty_core::own::tcp(80).forever();
+                    log!("http service on http://{ip}:80 (cleartext stand-in calls)");
+                }
             }
             Err(e) => {
                 log!("http service could not listen on {ip}:80: {e}");
@@ -182,30 +195,38 @@ pub fn server() -> Option<Ipv4Addr> {
 
 fn spawn_accept_loop(
     listener: TcpListener,
-    thread_name: &'static str,
+    accept_name: &'static str,
+    conn_name: &'static str,
     handler: fn(std::net::TcpStream),
-) {
-    std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            let Ok(conn) = conn else { continue };
-            STATE.acquire_connection_slot(MAX_CONNECTIONS);
-            let started = std::thread::Builder::new()
-                .name(thread_name.into())
-                .spawn(move || {
-                    struct Done;
-                    impl Drop for Done {
-                        fn drop(&mut self) {
-                            STATE.release_connection_slot();
+) -> bool {
+    let res = std::thread::Builder::new()
+        .name(accept_name.into())
+        .spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else { continue };
+                STATE.acquire_connection_slot(MAX_CONNECTIONS);
+                let started = std::thread::Builder::new()
+                    .name(conn_name.into())
+                    .spawn(move || {
+                        struct Done;
+                        impl Drop for Done {
+                            fn drop(&mut self) {
+                                STATE.release_connection_slot();
+                            }
                         }
-                    }
-                    let _done = Done;
-                    handler(conn)
-                });
-            if started.is_err() {
-                STATE.release_connection_slot();
+                        let _done = Done;
+                        handler(conn)
+                    });
+                if started.is_err() {
+                    STATE.release_connection_slot();
+                }
             }
-        }
-    });
+        });
+    if let Err(e) = res {
+        log!("{accept_name}: could not start accept thread: {e}");
+        return false;
+    }
+    true
 }
 
 /// crypt32 loaded: its certificate check is noted, to hook when the server starts; and
