@@ -168,18 +168,27 @@ pub struct WakePipe {
 impl WakePipe {
     pub(super) fn new() -> Option<WakePipe> {
         let mut fds = [-1 as c_int; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return None;
+        #[cfg(target_os = "linux")]
+        {
+            if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+                return None;
+            }
         }
-        for &fd in &fds {
-            unsafe {
-                let fl = libc::fcntl(fd, libc::F_GETFL);
-                if fl >= 0 {
-                    let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
-                }
-                let fdfl = libc::fcntl(fd, libc::F_GETFD);
-                if fdfl >= 0 {
-                    let _ = libc::fcntl(fd, libc::F_SETFD, fdfl | libc::FD_CLOEXEC);
+        #[cfg(not(target_os = "linux"))]
+        {
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                return None;
+            }
+            for &fd in &fds {
+                unsafe {
+                    let fl = libc::fcntl(fd, libc::F_GETFL);
+                    if fl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                    }
+                    let fdfl = libc::fcntl(fd, libc::F_GETFD);
+                    if fdfl >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, fdfl | libc::FD_CLOEXEC);
+                    }
                 }
             }
         }
@@ -207,6 +216,32 @@ impl Drop for WakePipe {
         unsafe {
             libc::close(self.read_fd);
             libc::close(self.write_fd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WakePipe;
+
+    #[test]
+    fn wake_pipe_sets_cloexec_and_nonblock() {
+        let pipe = WakePipe::new().expect("WakePipe::new");
+        for fd in [pipe.read_fd, pipe.write_fd] {
+            let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert_ne!(fd_flags, -1);
+            assert_ne!(
+                fd_flags & libc::FD_CLOEXEC,
+                0,
+                "WakePipe fd must have FD_CLOEXEC set"
+            );
+            let status_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            assert_ne!(status_flags, -1);
+            assert_ne!(
+                status_flags & libc::O_NONBLOCK,
+                0,
+                "WakePipe fd must have O_NONBLOCK set"
+            );
         }
     }
 }

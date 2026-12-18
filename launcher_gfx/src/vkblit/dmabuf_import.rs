@@ -1,7 +1,7 @@
 //! Linux zero-copy Vulkan DMA-BUF import, sync-fd wait semaphores, and slot tracking.
 
 use std::ffi::c_void;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use std::ptr;
 
 use peerparty_vk_proto::dmabuf::{
@@ -384,11 +384,11 @@ impl Blitter {
             slots: Vec::with_capacity(set.fds.len()),
         };
         for fd in &set.fds {
-            let dup_raw = unsafe { libc::dup(fd.as_raw_fd()) };
-            if dup_raw < 0 {
+            // Duplicate atomically with FD_CLOEXEC so concurrent child spawns cannot
+            // inherit and pin the GPU DMA-BUF FD across exec().
+            let Ok(dup_fd) = fd.try_clone() else {
                 return None;
-            }
-            let dup_fd = unsafe { OwnedFd::from_raw_fd(dup_raw) };
+            };
 
             let mod_info = VkImageDrmFormatModifierExplicitCreateInfoEXT {
                 s_type: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,

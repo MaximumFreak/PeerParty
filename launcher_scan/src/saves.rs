@@ -25,10 +25,43 @@
 //! Player 1's Steam Cloud files are Steam's: they are copied to other players, never
 //! written.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
+
+/// Writes `bytes` to `path` via a unique sibling temp file + atomic rename so a crash
+/// mid-write never leaves a truncated metadata file behind.
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = path.with_file_name(name);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
 
 /// Backups kept per player.
 pub const KEEP_BACKUPS: usize = 5;
@@ -316,7 +349,8 @@ impl GameSaves {
         let dir = self.player_dir(0);
         std::fs::create_dir_all(&dir).map_err(|e| io("making", &dir, e))?;
         let text: String = all.iter().map(|d| d.to_line() + "\r\n").collect();
-        std::fs::write(dir.join(layout::DISCOVERED), text).map_err(|e| io("writing", &dir, e))
+        atomic_write(&dir.join(layout::DISCOVERED), text.as_bytes())
+            .map_err(|e| io("writing", &dir, e))
     }
 
     // ---- who's running ----
@@ -609,7 +643,8 @@ impl GameSaves {
             )?;
         }
         lines.insert(0, format!("player\t{}", slot + 1));
-        std::fs::write(into.join("snapshot.txt"), lines.join("\r\n") + "\r\n")
+        let text = lines.join("\r\n") + "\r\n";
+        atomic_write(&into.join("snapshot.txt"), text.as_bytes())
             .map_err(|e| io("writing", into, e))
     }
 
@@ -698,7 +733,7 @@ impl GameSaves {
                 let dir = self.player_dir(0);
                 std::fs::create_dir_all(&dir).map_err(|e| io("making", &dir, e))?;
                 let text: String = known.iter().map(|d| d.to_line() + "\r\n").collect();
-                std::fs::write(dir.join(layout::DISCOVERED), text)
+                atomic_write(&dir.join(layout::DISCOVERED), text.as_bytes())
                     .map_err(|e| io("writing", &dir, e))?;
             }
             if snap.join(layout::STEAM_REMOTE).exists() {
@@ -1033,7 +1068,7 @@ impl Manifest {
         if std::fs::create_dir_all(dir).is_ok()
             && let Ok(text) = serde_json::to_string_pretty(self)
         {
-            let _ = std::fs::write(dir.join(layout::MANIFEST), text);
+            let _ = atomic_write(&dir.join(layout::MANIFEST), text.as_bytes());
         }
     }
 }
@@ -1459,7 +1494,7 @@ mod reg {
         }
         let text = serde_json::to_string_pretty(&serde_json::Value::Object(out))
             .map_err(|e| SaveError::Io(e.to_string()))?;
-        std::fs::write(file, text).map_err(|e| io("writing", file, e))?;
+        super::atomic_write(file, text.as_bytes()).map_err(|e| io("writing", file, e))?;
         Ok(count)
     }
 
@@ -2129,6 +2164,24 @@ mod tests {
         let a = g.staging("copy");
         let c = g.staging("copy");
         assert_ne!(a, c);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn atomic_write_replaces_content_without_leftover_temps() {
+        let b = base("atomic-write");
+        std::fs::create_dir_all(&b).unwrap();
+        let path = b.join("manifest.json");
+        atomic_write(&path, b"{\"v\":1}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"v\":1}");
+        atomic_write(&path, b"{\"v\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"v\":2}");
+        let leftovers: Vec<_> = std::fs::read_dir(&b)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "atomic_write left temp files behind");
         let _ = std::fs::remove_dir_all(&b);
     }
 }
