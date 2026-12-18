@@ -252,10 +252,7 @@ pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
                 }
             }
             Act::Ban(addr) => {
-                sh.disc
-                    .lock()
-                    .banned
-                    .insert(addr, Instant::now() + Duration::from_secs(600));
+                sh.disc.lock().ban(addr, Instant::now());
             }
             Act::RememberPin(id, key) => {
                 if let Some(p) = &sh.pubs {

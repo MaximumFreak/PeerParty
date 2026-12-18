@@ -228,6 +228,9 @@ pub(super) struct Disc {
     pub(super) relay_peers: HashMap<[u8; 16], Instant>,
 }
 
+const MAX_BANNED: usize = 4096;
+const BAN_FOR: Duration = Duration::from_secs(600);
+
 impl Disc {
     /// Replaces the tracked relay peer set with the latest snapshot from the relay,
     /// preserving first-seen timestamps for active peers and evicting departed ones so
@@ -238,6 +241,18 @@ impl Disc {
             if t != me && self.relay_peers.len() < relay::MAX_PEERS_LIST {
                 self.relay_peers.entry(t).or_insert(now);
             }
+        }
+    }
+
+    /// Temporarily bans `addr` from outbound punches, bounded at `MAX_BANNED` entries
+    /// (pruning expired entries first) so remote public-session rejections cannot grow
+    /// the table without bound.
+    pub(super) fn ban(&mut self, addr: SocketAddr, now: Instant) {
+        if !self.banned.contains_key(&addr) && self.banned.len() >= MAX_BANNED {
+            self.banned.retain(|_, until| *until > now);
+        }
+        if self.banned.contains_key(&addr) || self.banned.len() < MAX_BANNED {
+            self.banned.insert(addr, now + BAN_FOR);
         }
     }
 }
@@ -326,12 +341,17 @@ pub(super) fn punch(sh: &Arc<Shared>, addr: SocketAddr, punch_for: Duration) -> 
         return false;
     }
     let mut tx = TxBatch::default();
+    let addr_key = public::limit_key(addr.ip());
     let inserted = {
         let mut ss = sh.sessions.write();
         if ss.contains_key(&addr)
             || ss.len() >= sh.max_sessions
             || (sh.mode() == Mode::Public
-                && ss.keys().filter(|k| k.ip() == addr.ip()).count() >= PUBLIC_PER_IP)
+                && ss
+                    .keys()
+                    .filter(|k| public::limit_key(k.ip()) == addr_key)
+                    .count()
+                    >= PUBLIC_PER_IP)
         {
             false
         } else {

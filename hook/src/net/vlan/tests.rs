@@ -918,3 +918,29 @@ fn dedicated_server_claims_high_vlan_slot_and_server_peer_id() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_sa_and_write_sa_preserve_ipv6_unspecified_wildcard() {
+    let (buf, len) = build_sa(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0), true);
+    assert_eq!(len, 28);
+    assert_eq!(u16::from_le_bytes([buf[0], buf[1]]), AF_INET6);
+    assert_eq!(&buf[8..24], &[0u8; 16]);
+
+    let (mapped, _) = build_sa(SocketAddrV4::new(Ipv4Addr::new(127, 100, 0, 1), 7777), true);
+    assert_eq!(
+        &mapped[8..24],
+        &Ipv4Addr::new(127, 100, 0, 1).to_ipv6_mapped().octets()
+    );
+
+    let mut overwritten = mapped;
+    unsafe {
+        write_sa(
+            overwritten.as_mut_ptr(),
+            SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
+            true,
+            28,
+        )
+    };
+    assert_eq!(&overwritten[8..24], &[0u8; 16]);
+    assert_eq!(&overwritten[2..4], &[0, 0]);
+}
