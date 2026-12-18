@@ -59,6 +59,23 @@ pub mod wss {
             peerparty_hook_photon::wss::splice(&mut tls, up);
         }
     }
+
+    pub fn serve_plain(
+        mut conn: std::net::TcpStream,
+        req: &crate::https::Request,
+        pending: Vec<u8>,
+    ) {
+        if let Some(up) = peerparty_hook_photon::wss::connect_upstream_plain(
+            req.header("Host"),
+            &req.method,
+            &req.path,
+            &req.headers,
+            &req.body,
+            &pending,
+        ) {
+            peerparty_hook_photon::wss::splice(&mut conn, up);
+        }
+    }
 }
 
 /// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.

@@ -107,6 +107,10 @@ pub fn serve_plain(mut conn: TcpStream) {
                 crate::colyseus::ws::serve_plain(conn, &req, pending);
                 return;
             }
+            if service.name == "photon" {
+                crate::photon::wss::serve_plain(conn, &req, pending);
+                return;
+            }
         }
         if !dispatch_request(&mut conn, service, &req, close) {
             return;
@@ -615,5 +619,61 @@ mod tests {
         assert_eq!(second.method, "GET");
         assert_eq!(second.path, "/second");
         assert!(second.body.is_empty());
+    }
+
+    #[test]
+    fn serve_plain_routes_photon_cleartext_websocket_upgrade() {
+        assert_eq!(
+            super::super::service_for(Some("ns.photonengine.io:80")).name,
+            "photon"
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            let (sock, _) = listener.accept().expect("accept");
+            serve_plain(sock);
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set timeout");
+        client
+            .write_all(
+                concat!(
+                    "GET /?libversion=4.1.6.10&sid=10&app=testapp HTTP/1.1\r\n",
+                    "Host: ns.photonengine.io:80\r\n",
+                    "Upgrade: websocket\r\n",
+                    "Connection: Upgrade\r\n",
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+                    "Sec-WebSocket-Protocol: GpBinaryV18\r\n",
+                    "Sec-WebSocket-Version: 13\r\n",
+                    "\r\n",
+                )
+                .as_bytes(),
+            )
+            .expect("write");
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if client.read_exact(&mut b).is_err() {
+                break;
+            }
+            head.push(b[0]);
+        }
+        let text = String::from_utf8_lossy(&head);
+        assert!(
+            text.starts_with("HTTP/1.1 101"),
+            "expected Photon WS 101 upgrade on port 80, got: {text}"
+        );
+        assert!(
+            text.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"),
+            "got: {text}"
+        );
+        assert!(
+            text.contains("Sec-WebSocket-Protocol: GpBinaryV18\r\n"),
+            "got: {text}"
+        );
+        drop(client);
+        server.join().expect("server thread");
     }
 }

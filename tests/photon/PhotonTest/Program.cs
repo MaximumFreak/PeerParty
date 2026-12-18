@@ -91,6 +91,31 @@ static class Program
 
     static void Check(bool ok, string what) { if (!ok) throw new Exception("check failed: " + what); Console.WriteLine("ok: " + what); }
 
+    static void CheckWebRpc(LoadBalancingClient client, string uri)
+    {
+        OperationResponse got = null;
+        Action<OperationResponse> handler = r => { if (r.OperationCode == 219) got = r; };
+        client.OpResponseReceived += handler;
+        try
+        {
+            var sent = client.LoadBalancingPeer.SendOperation(
+                219,
+                new Dictionary<byte, object> { { 209, uri } },
+                SendOptions.SendReliable);
+            Check(sent, $"WebRpc '{uri}' sent");
+            Pump(() => got != null, $"WebRpc '{uri}' response");
+            Check(got.ReturnCode == 0, $"WebRpc '{uri}' returned OK");
+            Check(got.Parameters != null && got.Parameters.TryGetValue(209, out var pUri) && (string)pUri == uri, $"WebRpc '{uri}' echoed UriPath");
+            Check(got.Parameters.TryGetValue(207, out var pCode) && pCode is byte code && code == 0, $"WebRpc '{uri}' returned code 0");
+            Check(got.Parameters.TryGetValue(206, out var pMsg) && pMsg is string msg && msg == "", $"WebRpc '{uri}' returned empty message");
+            Check(got.Parameters.TryGetValue(208, out var pData) && pData is Dictionary<string, object> dict && dict.Count == 0, $"WebRpc '{uri}' returned empty Dictionary<string, object>");
+        }
+        finally
+        {
+            client.OpResponseReceived -= handler;
+        }
+    }
+
     static (LoadBalancingClient, Cb) Connect(string name, string user, SerializationProtocol proto, AuthModeOption auth, ConnectionProtocol transport = ConnectionProtocol.Udp, EncryptionMode? encMode = null)
     {
         var c = new LoadBalancingClient();
@@ -122,10 +147,12 @@ static class Program
         try
         {
             var (a, ca) = Connect("A", "alice", SerializationProtocol.GpBinaryV16, AuthModeOption.Auth);
+            CheckWebRpc(a, "MasterCheck");
             var opts = new RoomOptions { MaxPlayers = 4, PublishUserId = true, CustomRoomProperties = new Hashtable { { "map", "forest" } }, CustomRoomPropertiesForLobby = new[] { "map" } };
             Check(a.OpCreateRoom(new EnterRoomParams { RoomName = "pproom", RoomOptions = opts }), "A sends CreateRoom");
             Pump(() => ca.Joined || ca.Failed != null, "A in room");
             Check(ca.Joined && a.LocalPlayer.ActorNumber == 1 && a.LocalPlayer.IsMasterClient, "A created pproom as actor 1, master client");
+            CheckWebRpc(a, "GameCheck");
 
             var (b, cbb) = Connect("B", "bob", SerializationProtocol.GpBinaryV18, AuthModeOption.AuthOnce);
             Check(b.OpJoinLobby(TypedLobby.Default), "B sends JoinLobby");

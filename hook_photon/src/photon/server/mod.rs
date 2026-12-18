@@ -145,6 +145,7 @@ pub struct Server {
     chat: super::chat::Chat,
     last_list: i64,
     last_stats: i64,
+    web_rpc_logs: u32,
     out: Vec<Out>,
 }
 
@@ -162,6 +163,7 @@ impl Server {
             chat: super::chat::Chat::default(),
             last_list: 0,
             last_stats: 0,
+            web_rpc_logs: 0,
             out: Vec::new(),
         }
     }
@@ -1299,5 +1301,90 @@ mod tests {
         assert_eq!(dgs[0][2], 1, "InitResponse datagram must be encrypted");
         let (_, cmds) = conn.enet.parse_datagram(&dgs[0]).unwrap();
         assert!(cmds.iter().any(|cmd| cmd.seq == enc[0] as u32 + 1));
+    }
+
+    #[test]
+    fn web_rpc_succeeds_on_master_and_game_servers_with_expected_schema() {
+        let mut srv = test_server();
+        let master_sock = socket_index(Role::Master, false);
+        let game_sock = socket_index(Role::Game, false);
+        let name_sock = socket_index(Role::Name, false);
+
+        srv.conns
+            .insert(1, dummy_conn(master_sock, 48201, "app", "alice"));
+        srv.conns
+            .insert(2, dummy_conn(game_sock, 48202, "app", "alice"));
+        srv.conns
+            .insert(3, dummy_conn(name_sock, 48203, "app", "alice"));
+
+        for (id, uri_param, expected_uri) in [
+            (1u64, Some("GetData"), "GetData"),
+            (1u64, None, ""),
+            (2u64, Some("SaveProgress"), "SaveProgress"),
+            (2u64, None, ""),
+        ] {
+            let mut params = Vec::new();
+            if let Some(uri) = uri_param {
+                params.push((key::URI_PATH, Value::Str(uri.into())));
+            }
+            srv.on_op(
+                id,
+                Request {
+                    code: op::WEB_RPC,
+                    params,
+                },
+                0,
+                true,
+                false,
+                0,
+            );
+            let msgs = decode_msgs(srv.conns.get_mut(&id).unwrap());
+            let Some(Msg::Response(r)) = msgs.first() else {
+                panic!("expected WebRpc response for id={id}");
+            };
+            assert_eq!(r.code, op::WEB_RPC);
+            assert_eq!(r.ret, err::OK);
+            assert_eq!(
+                param(&r.params, key::URI_PATH),
+                Some(&Value::Str(expected_uri.into()))
+            );
+            assert_eq!(
+                param(&r.params, key::WEB_RPC_RETURN_CODE),
+                Some(&Value::Byte(0))
+            );
+            assert_eq!(
+                param(&r.params, key::WEB_RPC_RETURN_MESSAGE),
+                Some(&Value::Str(String::new()))
+            );
+            assert_eq!(
+                param(&r.params, key::WEB_RPC_PARAMETERS),
+                Some(&Value::Dict(
+                    DictTy {
+                        key: Ty::Str,
+                        val: Ty::Any,
+                    },
+                    vec![],
+                ))
+            );
+        }
+
+        // Name server does not accept WebRpc.
+        srv.on_op(
+            3,
+            Request {
+                code: op::WEB_RPC,
+                params: vec![(key::URI_PATH, Value::Str("Nope".into()))],
+            },
+            0,
+            true,
+            false,
+            0,
+        );
+        let msgs = decode_msgs(srv.conns.get_mut(&3).unwrap());
+        let Some(Msg::Response(r)) = msgs.first() else {
+            panic!("expected error response on name server");
+        };
+        assert_eq!(r.code, op::WEB_RPC);
+        assert_eq!(r.ret, err::OPERATION_INVALID);
     }
 }

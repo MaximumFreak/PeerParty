@@ -18,6 +18,7 @@ pub mod op {
     pub const FIND_FRIENDS: u8 = 222;
     pub const LOBBY_STATS: u8 = 221;
     pub const GET_REGIONS: u8 = 220;
+    pub const WEB_RPC: u8 = 219;
     pub const SETTINGS: u8 = 218;
     pub const GET_GAME_LIST: u8 = 217;
 }
@@ -73,6 +74,10 @@ pub mod key {
     pub const LOBBY_TYPE: u8 = 212;
     pub const LOBBY_STATS: u8 = 211;
     pub const REGION: u8 = 210;
+    pub const URI_PATH: u8 = 209;
+    pub const WEB_RPC_PARAMETERS: u8 = 208;
+    pub const WEB_RPC_RETURN_CODE: u8 = 207;
+    pub const WEB_RPC_RETURN_MESSAGE: u8 = 206;
     pub const CACHE_SLICE_INDEX: u8 = 205;
     pub const PLUGINS: u8 = 204;
     pub const MASTER_CLIENT_ID: u8 = 203;
