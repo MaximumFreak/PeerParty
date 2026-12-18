@@ -112,7 +112,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Whether the PROS stand-in has redirected a host in this process.
 pub fn active() -> bool {
-    ACTIVE.load(Ordering::Relaxed)
+    ACTIVE.load(Ordering::Acquire)
 }
 
 /// Redirects PROS / Hydra hosts to PeerParty's local loopback HTTPS/WSS/11702 server.
@@ -126,7 +126,7 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
-    ACTIVE.store(true, Ordering::Relaxed);
+    ACTIVE.store(true, Ordering::Release);
     ensure_eds_port(ip);
     push_ws::ensure_pump();
     Some(ip.to_string())
