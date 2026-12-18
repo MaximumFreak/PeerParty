@@ -38,6 +38,7 @@ mod demonware;
 mod discord;
 mod eos;
 mod galaxy;
+mod gamespy;
 mod gfwl;
 mod nakama;
 mod photon;

@@ -220,6 +220,11 @@ pub const SDKS: &[SdkEntry] = &[
             },
         )
     },
+    SdkEntry {
+        layer: Some("gamespy"),
+        uses_https: true,
+        ..sdk("gamespy", "GameSpy", env::MODE_GAMESPY, AutoProbe::None)
+    },
     // Its Web API host's liveness check is answered on the HTTPS server (hook/src/steam/web.rs).
     SdkEntry {
         layer: Some("steam"),
@@ -371,6 +376,10 @@ pub const LAYERS: &[LayerEntry] = &[
     LayerEntry {
         on_game_page: false,
         ..service("ubisoft", true)
+    },
+    LayerEntry {
+        on_game_page: false,
+        ..service("gamespy", true)
     },
     LayerEntry {
         on_game_page: false,
@@ -600,6 +609,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "GameSpy",
+        label: "GameSpy",
+        layer: "gamespy",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "XboxLive",
         label: "Xbox Live",
         layer: "xboxlive",
@@ -679,6 +694,7 @@ mod tests {
                 "shift",
                 "blaze",
                 "ubisoft",
+                "gamespy",
                 "steam",
                 "galaxy",
                 "discord",
@@ -698,6 +714,7 @@ mod tests {
                 "shift",
                 "blaze",
                 "ubisoft",
+                "gamespy",
                 "steam",
                 "xboxlive"
             ]
@@ -715,6 +732,7 @@ mod tests {
                 "shift",
                 "blaze",
                 "ubisoft",
+                "gamespy",
                 "steam",
                 "xboxlive"
             ]
@@ -836,6 +854,7 @@ mod tests {
                 "discord",
                 "eos",
                 "galaxy",
+                "gamespy",
                 "nakama",
                 "party",
                 "pfmp",
