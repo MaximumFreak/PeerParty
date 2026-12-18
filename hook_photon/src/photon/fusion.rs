@@ -10,8 +10,11 @@
 //! - each side's `ReflexiveInfo` (public and private address, from STUN) goes to the
 //!   other, so a client connects straight to the host's LAN address, or else relays
 //!   through the room (event 101, which the game server forwards like any event),
-//! - the host's host-migration snapshots are confirmed (they're not kept: a host that
-//!   leaves ends the session, as Fusion does without migration).
+//! - the host's host-migration snapshots (`SnapshotType::Data`) are stored (bounded) and
+//!   confirmed (`SnapshotType::Confirmation`); if the host leaves while a snapshot and
+//!   remaining clients exist, the lowest remaining actor is elected new host and receives
+//!   `HostMigration(Server)` + `Snapshot(Data)` while other clients receive
+//!   `HostMigration(Client)`. Without a snapshot, leaving ends the session.
 //!
 //! Shared mode: there the plugin itself is the game's server. Every Shared peer is
 //! confirmed (the first one asked for its network config, for the tick rate) and told
@@ -228,6 +231,16 @@ pub mod start_requests {
     pub const CONNECT_TO_SHARED: u32 = 2;
     pub const WAIT_FOR_REFLEXIVE_INFO: u32 = 4;
 }
+
+/// SnapshotType values (`Fusion.Protocol.SnapshotType`).
+pub mod snapshot_kind {
+    pub const DATA: u8 = 1;
+    pub const CONFIRMATION: u8 = 2;
+    pub const CLEAR: u8 = 4;
+}
+
+/// Maximum stored host-migration snapshot payload size (matches `BitStream`'s u16 array length).
+pub const MAX_SNAPSHOT_BYTES: usize = u16::MAX as usize;
 
 /// Event code of Fusion's relayed connection packets.
 pub const RELAY_EVENT: u8 = 101;
@@ -637,21 +650,36 @@ struct Peer {
     reflexive: Option<Body>,
     /// This client still waits for the host's addresses.
     wants_host_info: bool,
+    /// Waiting for this peer's post-host-migration `Join` before sending `Start` or mappings.
+    awaiting_rejoin: bool,
     /// Shared mode: the player index given in its Join.
     player: Option<usize>,
 }
 
+/// Latest host-migration snapshot uploaded by the active host.
+#[derive(Clone, Debug, PartialEq)]
+struct StoredSnapshot {
+    tick: i32,
+    network_id: u32,
+    size: i32,
+    crc: u64,
+    data: Vec<u8>,
+}
+
 /// Room topology for a Fusion session: unassigned until the first peer joins, then
-/// either Client-Server (with an active or departed host) or Shared mode.
+/// either Client-Server (with an active, migrating, or departed host) or Shared mode.
 #[derive(Default)]
 enum RoomTopology {
     #[default]
     Unassigned,
     /// Client-server room with an active host actor.
     Host(i32),
-    /// The host's actor once it left: the session ended with it (Fusion without host
-    /// migration), so no other peer may claim to be its host; the same actor coming
-    /// back (a rejoin within PlayerTTL) may.
+    /// Host left with a stored snapshot and remaining clients: `new_host` was sent
+    /// `HostMigration(Server)` + `Snapshot(Data)` and other clients received
+    /// `HostMigration(Client)`. Promotes to `Host(new_host)` when `new_host` joins as server.
+    Migrating { new_host: i32 },
+    /// The host's actor once it left without host migration: no other peer may claim to
+    /// be its host; the same actor coming back (a rejoin within PlayerTTL) may.
     HostLeft(i32),
     /// Shared mode: PeerParty's Fusion server, spawned lazily from the first relayed packet on.
     Shared { server: Option<Box<SharedServer>> },
@@ -693,6 +721,8 @@ pub struct Plugin {
     player_counter: i32,
     /// The host's network config, as it sent it (Shared mode: the first peer's).
     config: Option<String>,
+    /// Latest host-migration snapshot uploaded by the current host (bounded by `MAX_SNAPSHOT_BYTES`).
+    snapshot: Option<StoredSnapshot>,
     /// Fusion 2 Shared: the session's relayed packets, whole (capture.rs below).
     capture: Option<Capture>,
     /// The plugin name the room asked for (None = `PLUGIN_NAME`).
@@ -938,6 +968,7 @@ impl Plugin {
                             started: true,
                             reflexive: None,
                             wants_host_info: false,
+                            awaiting_rejoin: false,
                             player: Some(player),
                         },
                     );
@@ -1015,6 +1046,22 @@ impl Plugin {
                     ));
                     return;
                 }
+                if server
+                    && let RoomTopology::Migrating { new_host } = self.topology
+                    && new_host != sender
+                {
+                    log.push(format!("photon: Fusion host migration elected actor {new_host}; refusing actor {sender} as host"));
+                    out.push((
+                        sender,
+                        encode(&Message::new(
+                            shared_v,
+                            Body::Disconnect {
+                                reason: SERVER_ALREADY_IN_ROOM,
+                            },
+                        )),
+                    ));
+                    return;
+                }
                 let id = unique();
                 let mut asks = join_requests::REFLEXIVE_INFO;
                 if server {
@@ -1037,6 +1084,7 @@ impl Plugin {
                         started: false,
                         reflexive: None,
                         wants_host_info: false,
+                        awaiting_rejoin: false,
                         player,
                     },
                 );
@@ -1063,7 +1111,9 @@ impl Plugin {
                     let mapped: Vec<i32> = self
                         .peers
                         .iter()
-                        .filter(|(a, p)| **a != sender && !p.server && p.player.is_some())
+                        .filter(|(a, p)| {
+                            **a != sender && !p.server && !p.awaiting_rejoin && p.player.is_some()
+                        })
                         .map(|(a, _)| *a)
                         .collect();
                     for a in mapped {
@@ -1075,7 +1125,7 @@ impl Plugin {
                     let waiting: Vec<i32> = self
                         .peers
                         .iter()
-                        .filter(|(_, p)| !p.server && !p.started)
+                        .filter(|(_, p)| !p.server && !p.awaiting_rejoin && !p.started)
                         .map(|(a, _)| *a)
                         .collect();
                     for a in waiting {
@@ -1084,7 +1134,7 @@ impl Plugin {
                     for info in self
                         .peers
                         .values()
-                        .filter(|p| !p.server)
+                        .filter(|p| !p.server && !p.awaiting_rejoin)
                         .filter_map(|p| p.reflexive.clone())
                     {
                         out.push((sender, encode(&Message::new(v, info))));
@@ -1158,19 +1208,53 @@ impl Plugin {
             Body::Snapshot {
                 tick,
                 network_id,
-                kind: 1,
-                ..
-            } if self.topology.host() == Some(sender) => {
-                let sv = self.peers.get(&sender).map_or(shared_v, |p| p.version);
-                let confirm = Body::Snapshot {
-                    tick,
-                    network_id,
-                    kind: 2,
-                    size: 0,
-                    crc: 0,
-                    data: None,
-                };
-                out.push((sender, encode(&Message::new(sv, confirm))));
+                kind,
+                size,
+                crc,
+                data,
+            } => {
+                if self.topology.host() != Some(sender) {
+                    return;
+                }
+                match kind {
+                    snapshot_kind::DATA => {
+                        if let Some(bytes) = data {
+                            if bytes.len() > MAX_SNAPSHOT_BYTES {
+                                log.push(format!(
+                                    "photon: Fusion host snapshot at tick {tick} exceeds {MAX_SNAPSHOT_BYTES} bytes ({}), ignoring",
+                                    bytes.len()
+                                ));
+                            } else if !bytes.is_empty()
+                                && self.snapshot.as_ref().is_none_or(|prev| tick >= prev.tick)
+                            {
+                                self.snapshot = Some(StoredSnapshot {
+                                    tick,
+                                    network_id,
+                                    size,
+                                    crc,
+                                    data: bytes,
+                                });
+                            }
+                        }
+                        let sv = self.peers.get(&sender).map_or(shared_v, |p| p.version);
+                        let confirm = Body::Snapshot {
+                            tick,
+                            network_id,
+                            kind: snapshot_kind::CONFIRMATION,
+                            size: 0,
+                            crc: 0,
+                            data: None,
+                        };
+                        out.push((sender, encode(&Message::new(sv, confirm))));
+                    }
+                    snapshot_kind::CLEAR => {
+                        self.snapshot = None;
+                        log.push(format!(
+                            "photon: Fusion host (actor {sender}) cleared host-migration snapshot"
+                        ));
+                    }
+                    _ => {}
+                }
             }
             Body::ChangeMasterClient { candidate } if self.topology.is_shared() => {
                 log.push(format!("photon: Fusion Shared actor {sender} asks for actor {candidate} as the master client"));
@@ -1392,16 +1476,86 @@ impl Plugin {
             .map(|s| s.next_tick(now))
     }
 
-    /// An actor left the room.
-    pub fn left(&mut self, actor: i32) {
+    /// An actor left the room. Returns any protocol event 100 messages to deliver
+    /// (for example, `HostMigration` + `Snapshot` when the host drops with a stored snapshot).
+    pub fn left(&mut self, actor: i32, log: &mut Vec<String>) -> Out {
         if let Some(s) = self.topology.shared_server_mut() {
             s.left(actor);
         }
         self.peers.remove(&actor);
         if self.topology.host() == Some(actor) {
             self.config = None;
+            let mut remaining: Vec<i32> = self
+                .peers
+                .iter()
+                .filter(|(_, p)| !p.server)
+                .map(|(a, _)| *a)
+                .collect();
+            remaining.sort_unstable();
+            if let Some(snap) = self.snapshot.take()
+                && !remaining.is_empty()
+            {
+                let new_host = remaining[0];
+                self.topology = RoomTopology::Migrating { new_host };
+                for p in self.peers.values_mut() {
+                    p.started = false;
+                    p.reflexive = None;
+                    p.wants_host_info = false;
+                    p.awaiting_rejoin = true;
+                }
+                let mut out = Out::new();
+                let other_clients = remaining.len() - 1;
+                let snap_tick = snap.tick;
+                if let Some(v) = self.peers.get(&new_host).map(|p| p.version) {
+                    out.push((
+                        new_host,
+                        encode(&Message::new(
+                            v,
+                            Body::HostMigration {
+                                peer_mode: PEER_SERVER,
+                            },
+                        )),
+                    ));
+                    out.push((
+                        new_host,
+                        encode(&Message::new(
+                            v,
+                            Body::Snapshot {
+                                tick: snap.tick,
+                                network_id: snap.network_id,
+                                kind: snapshot_kind::DATA,
+                                size: snap.size,
+                                crc: snap.crc,
+                                data: Some(snap.data),
+                            },
+                        )),
+                    ));
+                }
+                for &client in &remaining[1..] {
+                    if let Some(v) = self.peers.get(&client).map(|p| p.version) {
+                        out.push((
+                            client,
+                            encode(&Message::new(
+                                v,
+                                Body::HostMigration {
+                                    peer_mode: PEER_CLIENT,
+                                },
+                            )),
+                        ));
+                    }
+                }
+                log.push(format!(
+                    "photon: Fusion host (actor {actor}) left; migrating to actor {new_host} with snapshot at tick {snap_tick} ({other_clients} other client(s))"
+                ));
+                return out;
+            }
+            self.snapshot = None;
+            self.topology = RoomTopology::HostLeft(actor);
+        } else if matches!(self.topology, RoomTopology::Migrating { new_host } if new_host == actor)
+        {
             self.topology = RoomTopology::HostLeft(actor);
         }
+        Out::new()
     }
 }
 
@@ -1892,7 +2046,7 @@ mod tests {
         ));
         // The host leaves: the session ended with it, nobody else takes it over; the
         // same actor rejoining does.
-        p.left(1);
+        assert!(p.left(1, &mut log).is_empty());
         let out = p.handle(3, &join(PEER_SERVER, CLIENT_SERVER), || [3; 8], &mut log);
         assert!(matches!(
             bodies(&out, 3)[..],
@@ -2267,7 +2421,7 @@ mod tests {
         let mut p = Plugin::with_name("FusionPlugin21".into());
         let _ = p.handle(1, &join21(PEER_CLIENT, SHARED), || [1; 8], &mut log);
         let _ = p.handle(2, &join21(PEER_CLIENT, SHARED), || [2; 8], &mut log);
-        p.left(2);
+        p.left(2, &mut log);
         let out = p.handle(3, &join21(PEER_CLIENT, SHARED), || [3; 8], &mut log);
         assert!(matches!(
             bodies(&out, 3)[0],
@@ -2278,8 +2432,8 @@ mod tests {
                 ..
             }
         ));
-        p.left(2);
-        p.left(3);
+        p.left(2, &mut log);
+        p.left(3, &mut log);
         let out = p.handle(4, &join21(PEER_CLIENT, SHARED), || [4; 8], &mut log);
         assert!(matches!(
             bodies(&out, 4)[0],
@@ -2324,5 +2478,327 @@ mod tests {
 
         // 4. Capture::open stays disabled when photon_trace is false (default).
         assert!(Capture::open(0, &mut log).is_none());
+    }
+
+    fn snapshot_msg(
+        v: Version,
+        tick: i32,
+        network_id: u32,
+        kind: u8,
+        size: i32,
+        crc: u64,
+        data: Option<Vec<u8>>,
+    ) -> Vec<u8> {
+        encode(&Message::new(
+            v,
+            Body::Snapshot {
+                tick,
+                network_id,
+                kind,
+                size,
+                crc,
+                data,
+            },
+        ))
+    }
+
+    #[test]
+    fn host_migration_full_sequence_and_promotion() {
+        let mut p = Plugin::with_name("FusionPlugin21".into());
+        let mut log = Vec::new();
+        // Host (actor 1) + two clients (actors 2 and 3) join in Fusion 2.1 protocol 12.
+        p.handle(1, &join21(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        p.handle(2, &join21(PEER_CLIENT, CLIENT_SERVER), || [2; 8], &mut log);
+        p.handle(3, &join21(PEER_CLIENT, CLIENT_SERVER), || [3; 8], &mut log);
+
+        // Host uploads a snapshot -> confirmed with kind=2.
+        let payload = vec![0xAB; 64];
+        let out = p.handle(
+            1,
+            &snapshot_msg(
+                V21,
+                120,
+                42,
+                snapshot_kind::DATA,
+                0,
+                0xDEAD_BEEF,
+                Some(payload.clone()),
+            ),
+            || [1; 8],
+            &mut log,
+        );
+        assert!(matches!(
+            bodies(&out, 1)[..],
+            [Body::Snapshot {
+                tick: 120,
+                network_id: 42,
+                kind: snapshot_kind::CONFIRMATION,
+                ..
+            }]
+        ));
+
+        // Host drops -> actor 2 (lowest remaining) gets HostMigration(Server) + Snapshot(Data);
+        // actor 3 gets HostMigration(Client) only.
+        let mig = p.left(1, &mut log);
+        let to_host: Vec<Message> = mig
+            .iter()
+            .filter(|(a, _)| *a == 2)
+            .flat_map(|(_, d)| decode(d))
+            .collect();
+        assert_eq!(to_host.len(), 2);
+        assert_eq!(to_host[0].version.protocol, 12);
+        assert_eq!(
+            to_host[0].body,
+            Body::HostMigration {
+                peer_mode: PEER_SERVER
+            }
+        );
+        assert_eq!(
+            to_host[1].body,
+            Body::Snapshot {
+                tick: 120,
+                network_id: 42,
+                kind: snapshot_kind::DATA,
+                size: 0,
+                crc: 0xDEAD_BEEF,
+                data: Some(payload),
+            }
+        );
+        assert_eq!(
+            bodies(&mig, 3),
+            vec![Body::HostMigration {
+                peer_mode: PEER_CLIENT
+            }]
+        );
+
+        // Non-elected actor 3 cannot hijack host role during migration.
+        let out = p.handle(3, &join21(PEER_SERVER, CLIENT_SERVER), || [3; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 3)[..],
+            [Body::Disconnect {
+                reason: SERVER_ALREADY_IN_ROOM
+            }]
+        ));
+
+        // Elected new host (actor 2) joins as Server -> promoted, gets Join + Start;
+        // actor 3 has not sent its post-migration Join yet, so it must NOT get Start prematurely.
+        let out = p.handle(2, &join21(PEER_SERVER, CLIENT_SERVER), || [22; 8], &mut log);
+        let h_bodies = bodies(&out, 2);
+        assert!(matches!(
+            h_bodies[0],
+            Body::Join {
+                kind: 2,
+                peer_mode: PEER_SERVER,
+                requests,
+                ..
+            } if requests & join_requests::NETWORK_CONFIG != 0
+        ));
+        assert!(h_bodies.iter().any(|b| matches!(
+            b,
+            Body::Start {
+                remote_server: 2,
+                requests: 0
+            }
+        )));
+        assert!(
+            bodies(&out, 3).is_empty(),
+            "client awaiting post-migration Join must not receive premature Start"
+        );
+
+        // Actor 3 sends its post-migration Join(Client) -> gets Join + Start pointing at actor 2,
+        // and new host actor 2 gets PlayerRefMapping for actor 3.
+        let out = p.handle(3, &join21(PEER_CLIENT, CLIENT_SERVER), || [33; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 3)[..],
+            [
+                Body::Join {
+                    kind: 2,
+                    peer_mode: PEER_CLIENT,
+                    ..
+                },
+                Body::Start {
+                    remote_server: 2,
+                    requests: start_requests::WAIT_FOR_REFLEXIVE_INFO
+                }
+            ]
+        ));
+        assert!(matches!(
+            bodies(&out, 2)[..],
+            [Body::PlayerRefMapping { actor: 3, .. }]
+        ));
+
+        // Post-migration ReflexiveInfo exchange connects actor 3 to new host actor 2.
+        let out = p.handle(3, &reflexive(3, 0x3333), || [33; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 2)[..],
+            [Body::ReflexiveInfo {
+                actor: 3,
+                private: [0x3333, 0, 0],
+                ..
+            }]
+        ));
+        let out = p.handle(2, &reflexive(2, 0x2222), || [22; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 3)[..],
+            [Body::ReflexiveInfo {
+                actor: 2,
+                private: [0x2222, 0, 0],
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn host_migration_client_rejoins_before_new_host() {
+        let mut p = Plugin::default();
+        let mut log = Vec::new();
+        p.handle(1, &join(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        p.handle(2, &join(PEER_CLIENT, CLIENT_SERVER), || [2; 8], &mut log);
+        p.handle(3, &join(PEER_CLIENT, CLIENT_SERVER), || [3; 8], &mut log);
+        p.handle(
+            1,
+            &snapshot_msg(V, 10, 1, snapshot_kind::DATA, 16, 99, Some(vec![7; 16])),
+            || [1; 8],
+            &mut log,
+        );
+        let mig = p.left(1, &mut log);
+        assert_eq!(bodies(&mig, 2).len(), 2);
+        assert_eq!(bodies(&mig, 3).len(), 1);
+
+        // Client 3 re-joins BEFORE elected host 2: gets Join confirmation only (waits for Start).
+        let out = p.handle(3, &join(PEER_CLIENT, CLIENT_SERVER), || [33; 8], &mut log);
+        assert!(matches!(bodies(&out, 3)[..], [Body::Join { kind: 2, .. }]));
+
+        // Elected host 2 joins as Server: both host 2 and waiting client 3 now receive Start.
+        let out = p.handle(2, &join(PEER_SERVER, CLIENT_SERVER), || [22; 8], &mut log);
+        assert!(bodies(&out, 2).iter().any(|b| matches!(
+            b,
+            Body::Start {
+                remote_server: 2,
+                requests: 0
+            }
+        )));
+        assert!(matches!(
+            bodies(&out, 3)[..],
+            [Body::Start {
+                remote_server: 2,
+                requests: start_requests::WAIT_FOR_REFLEXIVE_INFO
+            }]
+        ));
+    }
+
+    #[test]
+    fn host_migration_edge_cases_and_snapshot_bounds() {
+        let mut p = Plugin::default();
+        let mut log = Vec::new();
+        p.handle(1, &join(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        p.handle(2, &join(PEER_CLIENT, CLIENT_SERVER), || [2; 8], &mut log);
+
+        // Non-host snapshot upload and clear are ignored (no confirmation, nothing stored).
+        let out = p.handle(
+            2,
+            &snapshot_msg(V, 50, 5, snapshot_kind::DATA, 4, 1, Some(vec![9; 4])),
+            || [2; 8],
+            &mut log,
+        );
+        assert!(out.is_empty());
+        assert!(p.snapshot.is_none());
+
+        // Newer tick replaces older tick; stale older tick does NOT overwrite newer tick.
+        p.handle(
+            1,
+            &snapshot_msg(V, 100, 10, snapshot_kind::DATA, 4, 111, Some(vec![1; 4])),
+            || [1; 8],
+            &mut log,
+        );
+        p.handle(
+            1,
+            &snapshot_msg(V, 80, 8, snapshot_kind::DATA, 4, 222, Some(vec![2; 4])),
+            || [1; 8],
+            &mut log,
+        );
+        assert_eq!(p.snapshot.as_ref().map(|s| s.tick), Some(100));
+        p.handle(
+            1,
+            &snapshot_msg(V, 150, 15, snapshot_kind::DATA, 4, 333, Some(vec![3; 4])),
+            || [1; 8],
+            &mut log,
+        );
+        assert_eq!(
+            p.snapshot.as_ref().map(|s| (s.tick, s.crc)),
+            Some((150, 333))
+        );
+
+        // Non-host cannot clear host's snapshot.
+        let out = p.handle(
+            2,
+            &snapshot_msg(V, 0, 0, snapshot_kind::CLEAR, 0, 0, None),
+            || [2; 8],
+            &mut log,
+        );
+        assert!(out.is_empty());
+        assert!(p.snapshot.is_some());
+
+        // Host Clear removes stored snapshot -> host leaving produces no migration.
+        let out = p.handle(
+            1,
+            &snapshot_msg(V, 0, 0, snapshot_kind::CLEAR, 0, 0, None),
+            || [1; 8],
+            &mut log,
+        );
+        assert!(out.is_empty());
+        assert!(p.snapshot.is_none());
+        let mig = p.left(1, &mut log);
+        assert!(mig.is_empty());
+
+        // Oversized snapshot (> MAX_SNAPSHOT_BYTES) is not stored.
+        let mut p2 = Plugin::default();
+        p2.handle(1, &join(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        p2.handle(2, &join(PEER_CLIENT, CLIENT_SERVER), || [2; 8], &mut log);
+        let mut out = Out::new();
+        p2.message(
+            1,
+            Message::new(
+                V,
+                Body::Snapshot {
+                    tick: 200,
+                    network_id: 20,
+                    kind: snapshot_kind::DATA,
+                    size: 0,
+                    crc: 0,
+                    data: Some(vec![0u8; MAX_SNAPSHOT_BYTES + 1]),
+                },
+            ),
+            &|| [1; 8],
+            &mut out,
+            &mut log,
+        );
+        assert!(p2.snapshot.is_none());
+        assert!(matches!(
+            bodies(&out, 1)[..],
+            [Body::Snapshot {
+                tick: 200,
+                kind: snapshot_kind::CONFIRMATION,
+                ..
+            }]
+        ));
+
+        // Elected new host leaving before re-joining falls back cleanly to HostLeft.
+        p2.handle(
+            1,
+            &snapshot_msg(V, 210, 21, snapshot_kind::DATA, 4, 444, Some(vec![4; 4])),
+            || [1; 8],
+            &mut log,
+        );
+        let mig = p2.left(1, &mut log);
+        assert_eq!(bodies(&mig, 2).len(), 2);
+        assert!(p2.left(2, &mut log).is_empty());
+        let out = p2.handle(3, &join(PEER_SERVER, CLIENT_SERVER), || [3; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 3)[..],
+            [Body::Disconnect {
+                reason: SERVER_ALREADY_IN_ROOM
+            }]
+        ));
     }
 }

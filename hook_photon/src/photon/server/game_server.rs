@@ -274,13 +274,19 @@ impl Server {
         };
         a.conn = 0;
         a.inactive_until = Some(if ttl < 0 { i64::MAX } else { now + ttl as i64 });
-        if let Some(f) = g.fusion.as_mut() {
-            f.left(nr);
-        }
+        let mut fusion_lines = Vec::new();
+        let fusion_out = g
+            .fusion
+            .as_mut()
+            .map(|f| f.left(nr, &mut fusion_lines))
+            .unwrap_or_default();
         if !g.has_active_actors() {
             g.keep_until = now + g.empty_ttl.max(0) as i64;
         }
         super::super::left(&gk.1, nr);
+        for l in fusion_lines {
+            (self.cfg.log)(&l);
+        }
         (self.cfg.log)(&format!(
             "photon: actor {nr} in room '{}' is inactive ({})",
             gk.1,
@@ -324,6 +330,7 @@ impl Server {
                 true,
             );
         }
+        self.send_fusion_protocol(gk, fusion_out);
         self.list_changed(gk);
     }
 
@@ -337,14 +344,20 @@ impl Server {
         };
         let was_active = g.actors[pos].inactive_until.is_none();
         g.actors.remove(pos);
-        if let Some(f) = g.fusion.as_mut() {
-            f.left(nr);
-        }
+        let mut fusion_lines = Vec::new();
+        let fusion_out = g
+            .fusion
+            .as_mut()
+            .map(|f| f.left(nr, &mut fusion_lines))
+            .unwrap_or_default();
         if g.flags & flag::DELETE_CACHE_ON_LEAVE != 0 {
             g.cache.retain(|e| e.sender != nr);
         }
         let left = g.actors.len();
         super::super::left(&gk.1, nr);
+        for l in fusion_lines {
+            (self.cfg.log)(&l);
+        }
         (self.cfg.log)(&format!(
             "photon: actor {nr} left room '{}' ({left} left)",
             gk.1
@@ -390,7 +403,21 @@ impl Server {
                 true,
             );
         }
+        self.send_fusion_protocol(gk, fusion_out);
         self.list_changed(gk);
+    }
+
+    fn send_fusion_protocol(&mut self, gk: &GameKey, out: super::super::fusion::Out) {
+        for (to, msg) in out {
+            if fusion_trace() {
+                self.log(&format!("photon-trace protocol 0 -> {to}: {}", head(&msg)));
+            }
+            let e = EventMsg {
+                code: super::super::fusion::PROTOCOL_EVENT,
+                params: vec![(key::DATA, Value::Bytes(msg))],
+            };
+            self.deliver(gk, 0, Receivers::Actors(vec![to]), &e, 1, true);
+        }
     }
 
     /// Luxon `GameServer::handle_set_properties`.
@@ -771,16 +798,7 @@ impl Server {
                 for l in lines {
                     self.log(&l);
                 }
-                for (to, msg) in out {
-                    if fusion_trace() {
-                        self.log(&format!("photon-trace protocol 0 -> {to}: {}", head(&msg)));
-                    }
-                    let e = EventMsg {
-                        code: super::super::fusion::PROTOCOL_EVENT,
-                        params: vec![(key::DATA, Value::Bytes(msg))],
-                    };
-                    self.deliver(&gk, 0, Receivers::Actors(vec![to]), &e, 1, true);
-                }
+                self.send_fusion_protocol(&gk, out);
                 if let Some(nr) = master_request {
                     self.set_master(&gk, nr);
                 }

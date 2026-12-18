@@ -651,7 +651,7 @@ fn fuzz_fusion_messages_and_plugin() {
             let _ = plugin.tick(i as i64, &mut log);
         }
         if i % 400 == 399 {
-            plugin.left(actor);
+            let _ = plugin.left(actor, &mut log);
         }
         log.clear();
     }
