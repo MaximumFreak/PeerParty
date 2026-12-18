@@ -478,11 +478,12 @@ pub(in crate::inet) fn on_packet_relayed_into(
                         // Half-open counts only handshakes it started: our own punches to
                         // its other ports (an earlier run's, found on the DHT) mustn't
                         // lock its live port out.
+                        let from_key = public::limit_key(from.ip());
                         let mut same_ip = 0usize;
                         let mut half_open_ip = 0usize;
                         let mut half_open_total = 0usize;
                         for (a, slot) in reg.snapshot() {
-                            let is_same = a.ip() == from.ip();
+                            let is_same = public::limit_key(a.ip()) == from_key;
                             if is_same {
                                 same_ip += 1;
                             }

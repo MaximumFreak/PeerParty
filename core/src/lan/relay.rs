@@ -27,8 +27,9 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::Weak;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -82,6 +83,8 @@ const ANSWER_LEN: usize = 1 + 48 + 64;
 struct End {
     /// What goes to our mesh's side of it.
     tx: Sender<Vec<u8>>,
+    /// Plaintext bytes currently queued in `tx`, bounded at `HOP_QUEUE_MAX`.
+    queued: Arc<AtomicUsize>,
     crypt: Crypt,
 }
 
@@ -217,6 +220,7 @@ pub(super) struct Start {
     pub key: EndKey,
     pub listener: TcpListener,
     pub rx: Receiver<Vec<u8>>,
+    pub queued: Arc<AtomicUsize>,
 }
 
 fn hop_key(a: PeerId, b: PeerId, stream: u64) -> (PeerId, PeerId, u64) {
@@ -369,6 +373,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         };
         let key = (hop, far, stream);
         let (tx, rx) = mpsc::channel();
+        let queued = Arc::new(AtomicUsize::new(0));
         // Our half of the key exchange, and the connection we lost (both handshake
         // numbers, ours first): the far end's answer keys the connection.
         let mine = Ephemeral::new();
@@ -400,6 +405,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             key,
             End {
                 tx,
+                queued: queued.clone(),
                 crypt: Crypt::Offered(mine),
             },
         );
@@ -415,6 +421,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             key,
             listener,
             rx,
+            queued,
         });
     }
     starts
@@ -465,7 +472,7 @@ pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
         .spawn(move || {
             let _own = own;
             match crate::accept_with_deadline(&st.listener, RELAY_TRY) {
-                Some(tcp) => pump(this_spawn, key, addr, tcp, st.rx),
+                Some(tcp) => pump(this_spawn, key, addr, tcp, st.rx, st.queued),
                 None => closed(&this_spawn, key, addr),
             }
         })
@@ -486,6 +493,7 @@ fn answer(
     fp: Option<String>,
     name: String,
     rx: Receiver<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
 ) -> bool {
     thread::Builder::new()
         .name("peerparty-relay".into())
@@ -515,14 +523,21 @@ fn answer(
             };
             register(&inner, addr, key.1, name, trust, fp);
             drop(inner);
-            pump(this, key, addr, tcp, rx);
+            pump(this, key, addr, tcp, rx, queued);
         })
         .is_ok()
 }
 
 /// Carries a relayed connection between our mesh's loopback socket and the player in
 /// between, until either side ends.
-fn pump(this: Weak<Inner>, key: EndKey, addr: SocketAddr, tcp: TcpStream, rx: Receiver<Vec<u8>>) {
+fn pump(
+    this: Weak<Inner>,
+    key: EndKey,
+    addr: SocketAddr,
+    tcp: TcpStream,
+    rx: Receiver<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+) {
     let _ = tcp.set_nodelay(true);
     let Ok(mut writer) = tcp.try_clone() else {
         let _ = tcp.shutdown(std::net::Shutdown::Both);
@@ -534,6 +549,7 @@ fn pump(this: Weak<Inner>, key: EndKey, addr: SocketAddr, tcp: TcpStream, rx: Re
         .spawn(move || {
             let mut first = HelloRewriter::default();
             while let Ok(data) = rx.recv() {
+                queued.fetch_sub(data.len(), Ordering::Relaxed);
                 let Ok(out) = first.no_udp(&data) else { break };
                 if writer.write_all(out.as_deref().unwrap_or(&data)).is_err() {
                     break;
@@ -672,7 +688,8 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
     let Some(end) = s.relay.ends.get_mut(&key) else {
         return;
     };
-    let ok = match &mut end.crypt {
+    let End { tx, queued, crypt } = end;
+    let ok = match crypt {
         Crypt::Offered(mine) => {
             let keys = parse_answer(&data)
                 .zip(far_key)
@@ -686,7 +703,7 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
                 .and_then(|((blob, _), _)| Keys::derive(&psk(me, far, stream), mine, &blob));
             match keys {
                 Some(keys) => {
-                    end.crypt = Crypt::Keyed {
+                    *crypt = Crypt::Keyed {
                         keys,
                         sent: 0,
                         got: 0,
@@ -703,11 +720,16 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
                 match keys.open_in_place_slice(*got, &stream.to_le_bytes(), sealed) {
                     Some(plain) => {
                         let plain_len = plain.len();
-                        data.copy_within(1..1 + plain_len, 0);
-                        data.truncate(plain_len);
-                        *got += 1;
-                        let _ = end.tx.send(data);
-                        true
+                        let prev = queued.fetch_add(plain_len, Ordering::Relaxed);
+                        if prev.saturating_add(plain_len) > HOP_QUEUE_MAX {
+                            queued.fetch_sub(plain_len, Ordering::Relaxed);
+                            false
+                        } else {
+                            data.copy_within(1..1 + plain_len, 0);
+                            data.truncate(plain_len);
+                            *got += 1;
+                            tx.send(data).is_ok()
+                        }
                     }
                     None => false,
                 }
@@ -838,10 +860,12 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
         },
     );
     let (tx, rx) = mpsc::channel();
+    let queued = Arc::new(AtomicUsize::new(0));
     s.relay.ends.insert(
         key,
         End {
             tx,
+            queued: queued.clone(),
             crypt: Crypt::Keyed {
                 keys,
                 sent: 0,
@@ -869,7 +893,7 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
         refuse(s);
         return;
     };
-    if !answer(this, key, trust, fp, s.peers[&far].name.clone(), rx) {
+    if !answer(this, key, trust, fp, s.peers[&far].name.clone(), rx, queued) {
         s.relay.ends.remove(&key);
         refuse(s);
     }

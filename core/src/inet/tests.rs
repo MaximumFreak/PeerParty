@@ -382,6 +382,50 @@ fn relay_peers_evicts_departed_tokens_and_preserves_first_seen() {
 }
 
 #[test]
+fn disc_ban_table_is_bounded_and_prunes_expired() {
+    let t0 = Instant::now();
+    let mut d = Disc {
+        dht: None,
+        next_lookup: t0,
+        started: t0,
+        stun_servers: Vec::new(),
+        stun_tx: HashMap::new(),
+        stun_mapped: HashMap::new(),
+        next_stun: t0,
+        cands: HashMap::new(),
+        statics: Vec::new(),
+        selves: HashSet::new(),
+        banned: HashMap::new(),
+        given_up: HashMap::new(),
+        next_resolve: t0,
+        next_save: t0,
+        relay: RelayState::Unconfigured,
+        relay_peers: HashMap::new(),
+    };
+
+    for i in 0..4096u32 {
+        let a = SocketAddr::from((
+            Ipv4Addr::from(0xC633_6400 | (i >> 8)),
+            10000 + (i & 0xFF) as u16,
+        ));
+        d.ban(a, t0);
+    }
+    assert_eq!(d.banned.len(), 4096);
+
+    // At capacity while active, new addresses are not added past the cap.
+    let overflow = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 99), 42000));
+    d.ban(overflow, t0 + Duration::from_secs(1));
+    assert_eq!(d.banned.len(), 4096);
+    assert!(!d.banned.contains_key(&overflow));
+
+    // Once existing bans expire, inserting a new ban prunes expired entries and succeeds.
+    let later = t0 + Duration::from_secs(601);
+    d.ban(overflow, later);
+    assert_eq!(d.banned.len(), 1);
+    assert!(d.banned.contains_key(&overflow));
+}
+
+#[test]
 fn recv_batch_nonblocking_drains_burst_up_to_cap_without_blocking() {
     let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

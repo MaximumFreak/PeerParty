@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::crypto;
 use crate::id::PeerId;
-use crate::inet::public::RateLimit;
+use crate::inet::public::{RateLimit, limit_key};
 use crate::own;
 
 pub const RELAY_MAGIC: [u8; 2] = [0x50, 0x52]; // "PR"
@@ -355,10 +355,11 @@ impl RelayServer {
                     if self.regs.len() >= MAX_REGISTRATIONS {
                         return out;
                     }
+                    let from_key = limit_key(from.ip());
                     let per_ip = self
                         .regs
                         .values()
-                        .filter(|e| e.addr.ip() == from.ip())
+                        .filter(|e| limit_key(e.addr.ip()) == from_key)
                         .count();
                     if per_ip >= MAX_PER_IP {
                         return out;
@@ -729,6 +730,48 @@ mod tests {
             "peers did not establish relayed tunnel within timeout: sa={sa:?} sb={sb:?} ups=({}, {})",
             ha.ups.load(Ordering::Relaxed),
             hb.ups.load(Ordering::Relaxed)
+        );
+    }
+
+    #[test]
+    fn relay_per_ip_limit_groups_ipv6_slash_64() {
+        let mut srv = RelayServer::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let mut now = Instant::now();
+        let room = [0xAAu8; 16];
+
+        let mut register_from = |srv: &mut RelayServer, ip: &str, tok_byte: u8| -> bool {
+            now += Duration::from_millis(500);
+            let from: SocketAddr = format!("[{ip}]:40000").parse().unwrap();
+            let nonce = [tok_byte; 8];
+            let replies = srv.handle_packet(from, &encode_challenge_req(&nonce), now);
+            assert_eq!(replies.len(), 1);
+            let Some(Frame::ChallengeAck { cookie, .. }) = decode(&replies[0].1) else {
+                panic!("expected ChallengeAck");
+            };
+            let mut token = [0u8; 16];
+            token[0] = tok_byte;
+            let reg = encode_register(&room, &token, &nonce, &cookie);
+            let reg_replies = srv.handle_packet(from, &reg, now);
+            reg_replies.len() == 1
+                && matches!(decode(&reg_replies[0].1), Some(Frame::Registered { .. }))
+        };
+
+        // Fill MAX_PER_IP registrations from distinct addresses in the same IPv6 /64.
+        for i in 1..=MAX_PER_IP {
+            assert!(
+                register_from(&mut srv, &format!("2001:db8:1:2::{i:x}"), i as u8),
+                "registration {i} within /64 should succeed"
+            );
+        }
+        // Another address in the same /64 must be refused by MAX_PER_IP.
+        assert!(
+            !register_from(&mut srv, "2001:db8:1:2::ff", 0xFF),
+            "exceeding MAX_PER_IP within the same IPv6 /64 must be refused"
+        );
+        // A different /64 is still allowed.
+        assert!(
+            register_from(&mut srv, "2001:db8:1:3::1", 0xFE),
+            "a different IPv6 /64 should still be allowed"
         );
     }
 }
