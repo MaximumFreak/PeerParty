@@ -820,15 +820,15 @@ impl Forwarder {
         if thread::Builder::new()
             .name("peerparty-ipfwd".into())
             .spawn(move || {
-                let mut last_tick = Instant::now() - Duration::from_secs(1);
+                let mut last_tick: Option<Instant> = None;
                 let mut batch = Vec::with_capacity(PUMP_BATCH);
                 // One pass at a time with the forwarder in hand, let go before the sleep: a
                 // forwarder nobody else holds is dropped, and the pump ends.
                 while !pump.stop.load(Ordering::Acquire) {
                     let Some(me) = weak.upgrade() else { break };
                     let mut events = Vec::new();
-                    if last_tick.elapsed() >= Duration::from_millis(5) {
-                        last_tick = Instant::now();
+                    if last_tick.is_none_or(|t| t.elapsed() >= Duration::from_millis(5)) {
+                        last_tick = Some(Instant::now());
                         match me.tick {
                             Some(f) => f(),
                             None => {
@@ -863,9 +863,11 @@ impl Forwarder {
                     // of 1 ms is 15.6 on the default timer, and each forwarded datagram
                     // waited for it. At most until the next tick is due.
                     if !busy {
-                        let due = Duration::from_millis(5)
-                            .saturating_sub(last_tick.elapsed())
-                            .max(Duration::from_millis(1));
+                        let due = last_tick.map_or(Duration::from_millis(1), |t| {
+                            Duration::from_millis(5)
+                                .saturating_sub(t.elapsed())
+                                .max(Duration::from_millis(1))
+                        });
                         lan.wait_for_packet(due, |s| s.starts_with(PREFIX));
                     }
                 }
