@@ -439,14 +439,13 @@ struct Candidate {
     public: bool,
 }
 
-/// The host chosen: who, where games reach it, its name, whether it is on the LAN,
-/// and whether it's a public player.
+/// The host chosen: who, where games reach it, its name, and whether it's a public
+/// player.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ChosenHost {
     id: PeerId,
     ip: IpAddr,
     name: String,
-    is_lan: bool,
     public: bool,
 }
 
@@ -472,7 +471,6 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<ChosenHost> {
                 id: c.id,
                 ip,
                 name: c.name.clone(),
-                is_lan: true,
                 public: false,
             })
         })
@@ -489,7 +487,6 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<ChosenHost> {
                     id: c.id,
                     ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)),
                     name: c.name.clone(),
-                    is_lan: false,
                     public: c.public,
                 }),
                 _ => None,
@@ -499,10 +496,11 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<ChosenHost> {
 }
 
 /// Whether a locally running Photon host (`me`) should yield to `chosen` from
-/// `peer_host()`. Mirrors `pick_host`: a LAN host never yields to an internet or
-/// public peer, and yields only to a LAN peer with a lower `PeerId`.
+/// `peer_host()`. Yields to any non-public (LAN or room) peer with a lower `PeerId`,
+/// and never yields to a public stranger. Clearing our `photon=host` presence when
+/// yielding ensures LAN peers converge on the same lower-id host too.
 fn should_yield_to(me: PeerId, chosen: &ChosenHost) -> bool {
-    chosen.is_lan && !chosen.public && chosen.id < me
+    !chosen.public && chosen.id < me
 }
 
 /// Whether the local Photon primary UDP port is currently free to bind.
@@ -557,10 +555,9 @@ fn target() -> Option<(IpAddr, String)> {
         }
     }
     if let Some(chosen) = peer_host() {
-        // A LAN peer with a lower id hosts too (both started at once): its rooms win
-        // for new connections, and we clear our `photon=host` presence so other peers
-        // don't split-brain between us. Never yield to an internet or public peer while
-        // we host on the LAN, matching `pick_host`.
+        // A non-public peer with a lower id hosts too (both started at once): its rooms
+        // win for new connections, and we clear our `photon=host` presence so other peers
+        // don't split-brain between us. Never yield to a public stranger while we host.
         let running = matches!(st.host, HostState::Running(_));
         let yield_to_peer = !running || lan.is_some_and(|l| should_yield_to(l.me(), &chosen));
         if yield_to_peer {
@@ -568,7 +565,7 @@ fn target() -> Option<(IpAddr, String)> {
                 st.advertising = false;
                 crate::net::set_presence(PRESENCE, vec![]);
                 log!(
-                    "photon: yielding host presence to lower-id LAN peer {}",
+                    "photon: yielding host presence to lower-id peer {}",
                     chosen.name
                 );
             }
@@ -778,12 +775,12 @@ mod glue_tests {
         );
         // Reached at its RFC 1918 virtual LAN address while the forwarder runs, else directly.
         assert_eq!(
-            pick_host(hosts.clone(), true).map(|h| (h.ip, h.is_lan)),
-            Some((at_vlan(ids[2]), true))
+            pick_host(hosts.clone(), true).map(|h| h.ip),
+            Some(at_vlan(ids[2]))
         );
         assert_eq!(
-            pick_host(hosts.clone(), false).map(|h| (h.ip, h.is_lan)),
-            Some(("192.168.1.9".parse().unwrap(), true))
+            pick_host(hosts.clone(), false).map(|h| h.ip),
+            Some("192.168.1.9".parse().unwrap())
         );
         let only_far = vec![far(ids[1], "far1"), far(ids[0], "far0")];
         assert_eq!(
@@ -792,7 +789,6 @@ mod glue_tests {
                 id: ids[0],
                 ip: at_vlan(ids[0]),
                 name: "far0".into(),
-                is_lan: false,
                 public: false,
             })
         );
@@ -822,48 +818,36 @@ mod glue_tests {
                 id: ids[0],
                 ip: at_vlan(ids[0]),
                 name: "stranger".into(),
-                is_lan: false,
                 public: true,
             })
         );
     }
 
     #[test]
-    fn host_election_agrees_with_pick_host_on_lan_vs_internet() {
+    fn host_election_yields_to_lower_non_public_peer_only() {
         let mut ids = [PeerId::random(), PeerId::random(), PeerId::random()];
         ids.sort();
         let me = ids[1];
-        let lower_lan = ChosenHost {
+        let lower_friend = ChosenHost {
             id: ids[0],
             ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(ids[0])),
-            name: "lan0".into(),
-            is_lan: true,
+            name: "friend0".into(),
             public: false,
         };
-        let higher_lan = ChosenHost {
+        let higher_friend = ChosenHost {
             id: ids[2],
             ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(ids[2])),
-            name: "lan2".into(),
-            is_lan: true,
-            public: false,
-        };
-        let lower_internet = ChosenHost {
-            id: ids[0],
-            ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(ids[0])),
-            name: "inet0".into(),
-            is_lan: false,
+            name: "friend2".into(),
             public: false,
         };
         let lower_public = ChosenHost {
             id: ids[0],
             ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(ids[0])),
             name: "pub0".into(),
-            is_lan: false,
             public: true,
         };
-        assert!(should_yield_to(me, &lower_lan));
-        assert!(!should_yield_to(me, &higher_lan));
-        assert!(!should_yield_to(me, &lower_internet));
+        assert!(should_yield_to(me, &lower_friend));
+        assert!(!should_yield_to(me, &higher_friend));
         assert!(!should_yield_to(me, &lower_public));
     }
 

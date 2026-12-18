@@ -45,9 +45,9 @@ pub mod ev {
     pub const STATUS_UPDATE: u8 = 4;
     pub const SUBSCRIBE: u8 = 5;
     pub const UNSUBSCRIBE: u8 = 6;
+    pub const PROPERTIES_CHANGED: u8 = 7;
     pub const USER_SUBSCRIBED: u8 = 8;
     pub const USER_UNSUBSCRIBED: u8 = 9;
-    pub const PROPERTIES_CHANGED: u8 = 10;
 }
 
 pub mod key {
@@ -1198,6 +1198,7 @@ mod tests {
             ),
         );
         assert_eq!(r, 0);
+        assert_eq!(ev::PROPERTIES_CHANGED, 7);
         assert_eq!(codes(&e, 1), vec![ev::PROPERTIES_CHANGED]);
         assert_eq!(codes(&e, 2), vec![ev::PROPERTIES_CHANGED]);
         assert_eq!(
