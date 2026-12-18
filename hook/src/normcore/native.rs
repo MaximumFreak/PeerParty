@@ -405,21 +405,18 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            let Some(msg) = client::take_persistence_data(h) else {
-                return 0;
-            };
-            if data_len < 0 || (data_len as usize) < msg.len() {
+            if data_len < 0 {
                 return 0;
             }
+            let cap = data_len as usize;
+            let Some(msg) = client::take_persistence_data_if_fits(h, cap, !data.is_null()) else {
+                return 0;
+            };
             if !msg.is_empty() {
-                if data.is_null() {
-                    return 0;
-                }
                 unsafe {
                     std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
                 }
             }
-            let cap = data_len as usize;
             if cap > msg.len() && !data.is_null() {
                 unsafe {
                     std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
@@ -492,21 +489,18 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            let Some(msg) = client::take_rpc_data(h) else {
-                return 0;
-            };
-            if data_len < 0 || (data_len as usize) < msg.len() {
+            if data_len < 0 {
                 return 0;
             }
+            let cap = data_len as usize;
+            let Some(msg) = client::take_rpc_data_if_fits(h, cap, !data.is_null()) else {
+                return 0;
+            };
             if !msg.is_empty() {
-                if data.is_null() {
-                    return 0;
-                }
                 unsafe {
                     std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
                 }
             }
-            let cap = data_len as usize;
             if cap > msg.len() && !data.is_null() {
                 unsafe {
                     std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
