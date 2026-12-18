@@ -216,12 +216,13 @@ fn is_entitlement_path(lower: &str) -> bool {
         "/reward",
         "/unlock",
         "/dlc",
-        "/licenses",
+        "/license",
         "/actions",
         "/club/",
     ]
     .iter()
     .any(|seg| lower.contains(seg))
+        || lower.ends_with("/club")
 }
 
 fn build_session_json(req: &Request, server_ip: Ipv4Addr) -> String {
@@ -287,6 +288,16 @@ fn build_friends_json() -> String {
     format!(r#"{{"friends":[{}]}}"#, entries.join(","))
 }
 
+fn extract_session_id(path: &str) -> Option<u32> {
+    let mut segs = path.trim_end_matches('/').split('/');
+    while let Some(seg) = segs.next() {
+        if seg.eq_ignore_ascii_case("sessions") {
+            return segs.next().and_then(|id| id.parse::<u32>().ok());
+        }
+    }
+    None
+}
+
 fn handle_storm_sessions(
     method: &str,
     path: &str,
@@ -296,12 +307,8 @@ fn handle_storm_sessions(
 ) -> (u16, String) {
     let default_url = format!("udp:/address={server_ip};port={storm_port}");
 
-    // Extract trailing session ID if path ends with `/sessions/<id>`.
-    let trailing_id = path
-        .rsplit('/')
-        .next()
-        .filter(|seg| !seg.eq_ignore_ascii_case("sessions") && !seg.is_empty())
-        .and_then(|seg| seg.parse::<u32>().ok());
+    // Extract session ID from `/sessions/<id>`, `/sessions/<id>/`, or `/sessions/<id>/<subroute>`.
+    let trailing_id = extract_session_id(path);
 
     match method {
         "POST" => {

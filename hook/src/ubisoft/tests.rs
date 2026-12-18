@@ -58,6 +58,11 @@ fn host_matching_includes_multiplayer_and_excludes_account_store_telemetry() {
         "api.ubisoftconnect.com",
         "telemetry.ubi.com",
         "metrics.telemetry.ubi.com",
+        "store.ubiservices.ubi.com",
+        "telemetry.ubiservices.ubi.com",
+        "account.ubiservices.ubi.com",
+        "login.ubiservices.ubi.com",
+        "drm.ubiservices.ubi.com",
         "www.example.com",
     ] {
         assert!(!super::is_host(excluded), "must NOT intercept: {excluded}");
@@ -221,6 +226,7 @@ fn quazal_udp_handshake_login_session_and_privileges_flow() {
     let syn_ack = PrudpPacket::parse(&syn_replies[0]).expect("syn ack");
     assert_eq!(syn_ack.pkt_type, TYPE_SYN);
     assert_ne!(syn_ack.flags & prudp::FLAG_ACK, 0);
+    assert_eq!(syn_ack.conn_sig.len(), 16);
 
     // 2. CONNECT -> ACK
     let conn = PrudpPacket {
@@ -230,6 +236,8 @@ fn quazal_udp_handshake_login_session_and_privileges_flow() {
     };
     let conn_replies = ep.handle_datagram(&conn.encode(0), peer);
     assert_eq!(conn_replies.len(), 1);
+    let conn_ack = PrudpPacket::parse(&conn_replies[0]).expect("conn ack");
+    assert_eq!(conn_ack.conn_sig.len(), 16);
 
     // 3. TicketGranting::Login (encrypted with default RC4 key)
     let mut login_rmc = rmc::encode_rmc_request(PROTO_TICKET_GRANTING, 1, 1, &[]);
@@ -420,6 +428,8 @@ fn ubisoft_services_rest_and_storm_udp_enforce_legal_boundaries() {
         "/v1/profiles/me/inventory",
         "/v1/spaces/1/rewards",
         "/v1/profiles/me/unlocks",
+        "/v1/profiles/me/club",
+        "/v1/profiles/me/license",
     ] {
         let (code, body) = storm::handle_http(
             &Request {
@@ -457,10 +467,25 @@ fn ubisoft_services_rest_and_storm_udp_enforce_legal_boundaries() {
     let sid = created.get("sessionId").as_u64().expect("sessionId");
     assert_eq!(created.get("name").as_str(), Some("Storm Test"));
 
+    let (code, join_body) = storm::handle_http(
+        &Request {
+            method: "POST".into(),
+            path: format!("/v1/spaces/test-space/sessions/{sid}/players"),
+            headers: vec![("Host".into(), "public-ubiservices.ubi.com".into())],
+            body: Vec::new(),
+        },
+        ip,
+        21035,
+        21037,
+    );
+    assert_eq!(code, 200);
+    let joined = Json::parse(&join_body).expect("joined session");
+    assert_eq!(joined.get("sessionId").as_u64(), Some(sid));
+
     let (code, del_body) = storm::handle_http(
         &Request {
             method: "DELETE".into(),
-            path: format!("/v1/spaces/test-space/sessions/{sid}"),
+            path: format!("/v1/spaces/test-space/sessions/{sid}/"),
             headers: vec![("Host".into(), "public-ubiservices.ubi.com".into())],
             body: Vec::new(),
         },
@@ -486,4 +511,104 @@ fn ubisoft_services_rest_and_storm_udp_enforce_legal_boundaries() {
     let text = String::from_utf8_lossy(&buf[..n]);
     assert!(text.starts_with("udp:/address=127.0.0.1;port="), "{text}");
     assert!(super::quazal::secure_port() > 0);
+}
+
+#[test]
+fn quazal_v0_nex_nonzero_checksum_and_rc4_resilience() {
+    let peer: SocketAddr = "127.0.0.1:46666".parse().unwrap();
+    let mut ep = QuazalEndpoint::new(true, Ipv4Addr::LOCALHOST, 21036);
+    let csum_key = 0x7Bu8;
+
+    // V0 NEX SYN with non-zero checksum base is auto-detected by PrudpPacket::parse
+    // and answered in V0 NEX framing with the same checksum base.
+    let syn = PrudpPacket {
+        version: PrudpVersion::V0Nex,
+        src: VPort {
+            stream_type: STREAM_GAME,
+            port: 1,
+        },
+        dst: VPort {
+            stream_type: STREAM_GAME,
+            port: 1,
+        },
+        pkt_type: TYPE_SYN,
+        flags: FLAG_RELIABLE,
+        session_id: 0,
+        signature: vec![0; 4],
+        seq_id: 0,
+        conn_sig: vec![1, 2, 3, 4],
+        fragment_id: 0,
+        payload: Vec::new(),
+    };
+    let syn_wire = syn.encode(csum_key);
+    let parsed_syn = PrudpPacket::parse(&syn_wire).expect("auto-detect v0 nex syn");
+    assert_eq!(parsed_syn.version, PrudpVersion::V0Nex);
+    assert_eq!(parsed_syn.infer_v0_checksum_key(&syn_wire), Some(csum_key));
+
+    let syn_replies = ep.handle_datagram(&syn_wire, peer);
+    assert_eq!(syn_replies.len(), 1);
+    let syn_ack = PrudpPacket::parse_nex(&syn_replies[0]).expect("v0 nex syn ack");
+    assert_eq!(syn_ack.version, PrudpVersion::V0Nex);
+    assert_eq!(
+        syn_ack.infer_v0_checksum_key(&syn_replies[0]),
+        Some(csum_key)
+    );
+
+    // CONNECT without FLAG_HAS_SIZE stays V0 NEX via peer version hint.
+    let conn = PrudpPacket {
+        pkt_type: TYPE_CONNECT,
+        flags: FLAG_RELIABLE,
+        seq_id: 1,
+        ..syn.clone()
+    };
+    let conn_replies = ep.handle_datagram(&conn.encode(csum_key), peer);
+    assert_eq!(conn_replies.len(), 1);
+    let conn_ack = PrudpPacket::parse_nex(&conn_replies[0]).expect("v0 nex conn ack");
+    assert_eq!(
+        conn_ack.infer_v0_checksum_key(&conn_replies[0]),
+        Some(csum_key)
+    );
+
+    // A malformed / non-RMC DATA packet must NOT desynchronize rc4_in.
+    let bad_data = PrudpPacket {
+        pkt_type: TYPE_DATA,
+        flags: FLAG_RELIABLE | FLAG_NEED_ACK | FLAG_HAS_SIZE,
+        seq_id: 2,
+        conn_sig: Vec::new(),
+        payload: vec![0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02],
+        ..syn.clone()
+    };
+    let bad_replies = ep.handle_datagram(&bad_data.encode(csum_key), peer);
+    assert_eq!(bad_replies.len(), 1);
+
+    // Subsequent encrypted RMC request still decrypts cleanly and replies with csum_key.
+    let mut priv_rmc = rmc::encode_rmc_request(PROTO_PRIVILEGES, 9, 1, &[]);
+    let mut c_out = Rc4::new(DEFAULT_RC4_KEY);
+    let mut c_in = Rc4::new(DEFAULT_RC4_KEY);
+    c_out.apply(&mut priv_rmc);
+    let good_data = PrudpPacket {
+        pkt_type: TYPE_DATA,
+        flags: FLAG_RELIABLE | FLAG_NEED_ACK | FLAG_HAS_SIZE,
+        seq_id: 3,
+        conn_sig: Vec::new(),
+        payload: priv_rmc,
+        ..syn
+    };
+    let good_replies = ep.handle_datagram(&good_data.encode(csum_key), peer);
+    assert_eq!(good_replies.len(), 2);
+    let mut resp_pkt = PrudpPacket::parse_nex(&good_replies[1]).expect("v0 nex data reply");
+    assert_eq!(
+        resp_pkt.infer_v0_checksum_key(&good_replies[1]),
+        Some(csum_key)
+    );
+    c_in.apply(&mut resp_pkt.payload);
+    assert!(matches!(
+        rmc::parse_rmc_response(&resp_pkt.payload),
+        Some(RmcResponse::Ok {
+            protocol_id: PROTO_PRIVILEGES,
+            call_id: 9,
+            method_id: 1,
+            ..
+        })
+    ));
 }

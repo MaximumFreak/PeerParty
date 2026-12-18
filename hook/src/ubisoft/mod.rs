@@ -103,6 +103,12 @@ pub fn is_host(host: &str) -> bool {
             | "telemetry.ubi.com"
     ) || bare.ends_with(".ubisoftconnect.com")
         || bare.ends_with(".telemetry.ubi.com")
+        || bare.starts_with("store.")
+        || bare.starts_with("account.")
+        || bare.starts_with("accounts.")
+        || bare.starts_with("login.")
+        || bare.starts_with("telemetry.")
+        || bare.starts_with("drm.")
     {
         return false;
     }
@@ -160,7 +166,12 @@ pub fn redirect(host: &str) -> Option<String> {
 
 /// Dispatches HTTP / HTTPS requests routed to the Ubisoft Connect / Storm stand-in.
 pub fn handle(req: &Request) -> (u16, String) {
-    let ip = BOUND_IP.get().copied().unwrap_or(Ipv4Addr::LOCALHOST);
+    let ip = BOUND_IP
+        .get()
+        .copied()
+        .or_else(crate::https::server)
+        .unwrap_or(Ipv4Addr::LOCALHOST);
+    ensure_servers(ip);
     let auth_port = quazal::auth_port();
     let storm_port = storm::storm_udp_port();
     storm::handle_http(req, ip, auth_port, storm_port)
