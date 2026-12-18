@@ -1,0 +1,624 @@
+//! Authentication, sessions (Guest, Platform, White-Label, Remote), connected
+//! accounts, player profile/lookup, and strict store/commerce refusal for the
+//! LootLocker local LAN stand-in.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use peerparty_core::PeerId;
+use peerparty_core::sync::traced::Mutex;
+
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::encoding::random_text;
+use crate::util::json::Json;
+use crate::util::time::{now_iso, unix_now};
+
+/// Crockford Base32 alphabet used for LootLocker ULIDs and public UIDs.
+const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// Maximum length of a player display name, email, or identifier field.
+const MAX_FIELD_LEN: usize = 128;
+/// Maximum number of connected account providers tracked per session.
+const MAX_CONNECTED: usize = 16;
+/// Maximum number of white-label emails tracked in memory.
+const MAX_WHITE_LABEL: usize = 32;
+
+/// Path fragments belonging to store, catalog, purchase, currency, wallet,
+/// entitlement, grant, loot-box, receipt verification, or server/admin APIs
+/// that must be refused in local play (`LEGAL.md`).
+const REFUSED_FRAGMENTS: &[&str] = &[
+    "/admin/",
+    "/apple",
+    "/balances",
+    "/billing",
+    "/catalog",
+    "/checkout",
+    "/currencies",
+    "/drop-table",
+    "/entitlement",
+    "/google-play",
+    "/grant",
+    "/iap",
+    "/loot-box",
+    "/order",
+    "/payment",
+    "/purchase",
+    "/receipt",
+    "/redeem",
+    "/server/",
+    "/steam/verify",
+    "/store",
+    "/subscription",
+    "/wallet",
+];
+
+#[derive(Clone, Debug)]
+pub struct PlayerIdentity {
+    pub player_id: u64,
+    pub player_ulid: String,
+    pub public_uid: String,
+    pub player_identifier: String,
+    pub player_name: String,
+}
+
+#[derive(Default)]
+struct AuthState {
+    session_token: String,
+    player_identifier: String,
+    player_name: String,
+    created_at: String,
+    seen_before: bool,
+    is_public: bool,
+    connected_accounts: HashSet<String>,
+    white_label_tokens: HashMap<String, String>,
+    remote_lease_code: String,
+    remote_lease_nonce: String,
+}
+
+fn state() -> &'static Mutex<AuthState> {
+    static STATE: OnceLock<Mutex<AuthState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new("lootlocker.auth", AuthState::default()))
+}
+
+/// Deterministic positive numeric `player_id` derived from a `PeerId`.
+pub fn player_id_of(peer: PeerId) -> u64 {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&peer.0[..8]);
+    let raw = u64::from_le_bytes(b) & 0x7FFF_FFFF_FFFF_FFFF;
+    if raw == 0 { 1 } else { raw }
+}
+
+/// Deterministic 26-character Crockford Base32 ULID derived from a `PeerId`.
+pub fn ulid_of(peer: PeerId) -> String {
+    let mut out = String::with_capacity(26);
+    out.push_str("01PP");
+    let mut acc: u128 = u128::from_be_bytes(peer.0);
+    for _ in 0..22 {
+        let idx = (acc & 0x1F) as usize;
+        out.push(CROCKFORD[idx] as char);
+        acc >>= 5;
+    }
+    out
+}
+
+/// Deterministic 8-character uppercase `public_uid` derived from a `PeerId`.
+pub fn public_uid_of(peer: PeerId) -> String {
+    let mut out = String::with_capacity(8);
+    let mut acc = u64::from_le_bytes([
+        peer.0[8], peer.0[9], peer.0[10], peer.0[11], peer.0[12], peer.0[13], peer.0[14],
+        peer.0[15],
+    ]);
+    for _ in 0..8 {
+        let idx = (acc & 0x1F) as usize;
+        out.push(CROCKFORD[idx] as char);
+        acc >>= 5;
+    }
+    out
+}
+
+fn fallback_peer() -> PeerId {
+    static FALLBACK: OnceLock<PeerId> = OnceLock::new();
+    *FALLBACK.get_or_init(|| {
+        let mut raw = [0u8; 16];
+        let pid_bytes = std::process::id().to_le_bytes();
+        raw[..4].copy_from_slice(&pid_bytes);
+        raw[4..12].copy_from_slice(&0x6C6F_6F74_6C6F_636Bu64.to_le_bytes());
+        raw[12..16].copy_from_slice(&pid_bytes);
+        PeerId(raw)
+    })
+}
+
+/// Returns the local player's deterministic LootLocker identity.
+pub fn local_identity() -> PlayerIdentity {
+    let (peer, lan_name) = if let Some(lan) = crate::net::lan_if_started() {
+        (lan.me(), lan.name().to_string())
+    } else {
+        (fallback_peer(), "Player".to_string())
+    };
+    let ulid = ulid_of(peer);
+    let st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+    let player_name = if !st.player_name.is_empty() {
+        st.player_name.clone()
+    } else {
+        lan_name
+    };
+    let player_identifier = if !st.player_identifier.is_empty() {
+        st.player_identifier.clone()
+    } else {
+        ulid.clone()
+    };
+    PlayerIdentity {
+        player_id: player_id_of(peer),
+        player_ulid: ulid,
+        public_uid: public_uid_of(peer),
+        player_identifier,
+        player_name,
+    }
+}
+
+/// Lists local player + currently connected LAN peers as LootLocker identities.
+pub fn all_known_players() -> Vec<PlayerIdentity> {
+    let mut out = vec![local_identity()];
+    if let Some(lan) = crate::net::lan_if_started() {
+        let me = lan.me();
+        for (peer_id, peer_name) in lan.peers() {
+            if peer_id == me {
+                continue;
+            }
+            let ulid = ulid_of(peer_id);
+            out.push(PlayerIdentity {
+                player_id: player_id_of(peer_id),
+                player_ulid: ulid.clone(),
+                public_uid: public_uid_of(peer_id),
+                player_identifier: ulid,
+                player_name: peer_name,
+            });
+        }
+    }
+    out
+}
+
+/// Whether `path` targets a store, catalog, purchase, currency, wallet,
+/// entitlement, grant, or server/admin endpoint that must be refused.
+pub fn is_refused_path(path: &str) -> bool {
+    let clean = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
+    if clean == "/admin" || clean == "/server" {
+        return true;
+    }
+    REFUSED_FRAGMENTS.iter().any(|frag| clean.contains(frag))
+}
+
+/// Standard LootLocker error JSON body.
+pub fn error_json(message: &str) -> String {
+    let trace_id = random_text(16, b"0123456789abcdef");
+    Json::obj(vec![
+        ("error", Json::str(message)),
+        ("message", Json::str(message)),
+        ("trace_id", Json::str(trace_id)),
+    ])
+    .to_string()
+}
+
+fn clamp_str(s: &str) -> String {
+    s.trim().chars().take(MAX_FIELD_LEN).collect()
+}
+
+fn parse_query_params(raw_path: &str) -> Vec<(String, String)> {
+    let Some((_, query)) = raw_path.split_once('?') else {
+        return Vec::new();
+    };
+    query
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.split_once('=') {
+            Some((k, v)) => (percent_decode(k), percent_decode(v)),
+            None => (percent_decode(part), String::new()),
+        })
+        .collect()
+}
+
+pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
+    parse_query_params(raw_path)
+        .into_iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v)
+}
+
+pub fn query_params_all(raw_path: &str, key: &str) -> Vec<String> {
+    parse_query_params(raw_path)
+        .into_iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case(key) || k.eq_ignore_ascii_case(&format!("{key}[]")))
+        .flat_map(|(_, v)| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn from_hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) =
+                (from_hex_digit(bytes[i + 1]), from_hex_digit(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Handles `POST /game/v2/session/*`, `POST /game/session/*`, and legacy `POST /game/v1/session`.
+pub fn handle_session_start(provider: &str, body: &str) -> (u16, String) {
+    let req = Json::parse(body).unwrap_or(Json::Null);
+    let requested_id = req
+        .get_str("player_identifier")
+        .or_else(|| req.get_str("steam_id"))
+        .or_else(|| req.get_str("email"))
+        .map(clamp_str)
+        .unwrap_or_default();
+
+    let (peer, lan_name) = if let Some(lan) = crate::net::lan_if_started() {
+        (lan.me(), lan.name().to_string())
+    } else {
+        (fallback_peer(), "Player".to_string())
+    };
+    let player_id = player_id_of(peer);
+    let ulid = ulid_of(peer);
+    let public_uid = public_uid_of(peer);
+
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+    if st.created_at.is_empty() {
+        st.created_at = now_iso();
+    }
+    if !requested_id.is_empty() {
+        st.player_identifier = requested_id;
+    } else if st.player_identifier.is_empty() {
+        st.player_identifier = ulid.clone();
+    }
+    if st.player_name.is_empty() {
+        st.player_name = lan_name;
+    }
+    let suffix = random_text(24, b"abcdefghijklmnopqrstuvwxyz0123456789");
+    st.session_token = format!("pp-ll-{public_uid}-{suffix}");
+    let prov = clamp_str(provider);
+    if !prov.is_empty() && prov != "guest" && st.connected_accounts.len() < MAX_CONNECTED {
+        st.connected_accounts.insert(prov);
+    }
+    let seen = st.seen_before;
+    st.seen_before = true;
+
+    (
+        200,
+        Json::obj(vec![
+            ("success", Json::Bool(true)),
+            ("session_token", Json::str(&st.session_token)),
+            ("player_identifier", Json::str(&st.player_identifier)),
+            ("player_id", Json::u64(player_id)),
+            ("player_name", Json::str(&st.player_name)),
+            ("player_ulid", Json::str(&ulid)),
+            ("player_created_at", Json::str(&st.created_at)),
+            ("public_uid", Json::str(&public_uid)),
+            ("seen_before", Json::Bool(seen)),
+            ("check_grant_notifications", Json::Bool(false)),
+            ("check_deactivation_notifications", Json::Bool(false)),
+        ])
+        .to_string(),
+    )
+}
+
+/// Handles `POST /game/session/remote/lease`.
+pub fn handle_remote_lease() -> (u16, String) {
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+    if st.remote_lease_code.is_empty() {
+        st.remote_lease_code = random_text(6, b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789");
+        st.remote_lease_nonce = random_text(16, b"abcdefghijklmnopqrstuvwxyz0123456789");
+    }
+    (
+        200,
+        Json::obj(vec![
+            ("code", Json::str(&st.remote_lease_code)),
+            ("nonce", Json::str(&st.remote_lease_nonce)),
+            ("qr_url", Json::str("https://api.lootlocker.io/remote")),
+            ("lease_status", Json::str("authorized")),
+        ])
+        .to_string(),
+    )
+}
+
+/// Handles `GET /game/v1/session/check` and `DELETE /game/v1/session`.
+pub fn handle_session_manage(method: &str) -> (u16, String) {
+    match method {
+        "GET" => (
+            200,
+            Json::obj(vec![
+                ("success", Json::Bool(true)),
+                ("valid", Json::Bool(true)),
+            ])
+            .to_string(),
+        ),
+        "DELETE" => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+            st.session_token.clear();
+            (204, String::new())
+        }
+        _ => (405, error_json("method not allowed")),
+    }
+}
+
+/// Handles `/white-label-login/*` endpoints.
+pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, String) {
+    if method != "POST" {
+        return (405, error_json("method not allowed"));
+    }
+    let req = Json::parse(body).unwrap_or(Json::Null);
+    let email = req
+        .get_str("email")
+        .map(clamp_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "player@local.lan".to_string());
+    let id = local_identity().player_id;
+    let now = now_iso();
+
+    match clean_path {
+        "/white-label-login/sign-up" => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+            if st.white_label_tokens.len() < MAX_WHITE_LABEL {
+                let tok = format!(
+                    "pp-wl-{}",
+                    random_text(24, b"abcdefghijklmnopqrstuvwxyz0123456789")
+                );
+                st.white_label_tokens.entry(email.clone()).or_insert(tok);
+            }
+            (
+                200,
+                Json::obj(vec![
+                    ("id", Json::u64(id)),
+                    ("game_id", Json::int(1)),
+                    ("email", Json::str(email)),
+                    ("created_at", Json::str(&now)),
+                    ("updated_at", Json::str(&now)),
+                    ("deleted_at", Json::Null),
+                    ("validated_at", Json::str(&now)),
+                ])
+                .to_string(),
+            )
+        }
+        "/white-label-login/login" => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+            let tok = if let Some(existing) = st.white_label_tokens.get(&email) {
+                existing.clone()
+            } else {
+                let fresh = format!(
+                    "pp-wl-{}",
+                    random_text(24, b"abcdefghijklmnopqrstuvwxyz0123456789")
+                );
+                if st.white_label_tokens.len() < MAX_WHITE_LABEL {
+                    st.white_label_tokens.insert(email.clone(), fresh.clone());
+                }
+                fresh
+            };
+            (
+                200,
+                Json::obj(vec![
+                    ("id", Json::u64(id)),
+                    ("game_id", Json::int(1)),
+                    ("email", Json::str(email)),
+                    ("created_at", Json::str(&now)),
+                    ("updated_at", Json::str(&now)),
+                    ("deleted_at", Json::Null),
+                    ("validated_at", Json::str(&now)),
+                    ("session_token", Json::str(tok)),
+                ])
+                .to_string(),
+            )
+        }
+        "/white-label-login/verify-session" => (
+            200,
+            Json::obj(vec![
+                ("email", Json::str(email)),
+                ("status", Json::Bool(true)),
+            ])
+            .to_string(),
+        ),
+        "/white-label-login/request-verification" | "/white-label-login/request-reset-password" => {
+            (204, String::new())
+        }
+        _ => (404, error_json("white-label endpoint not found")),
+    }
+}
+
+/// Handles `/game/v1/connected-accounts` and `/game/v1/connected-accounts/{provider}`.
+pub fn handle_connected_accounts(method: &str, clean_path: &str) -> (u16, String) {
+    let provider = clean_path
+        .strip_prefix("/game/v1/connected-accounts/")
+        .or_else(|| clean_path.strip_prefix("/game/connected-accounts/"))
+        .map(clamp_str);
+    let me = local_identity();
+
+    match (method, provider) {
+        ("GET", None) => {
+            let st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+            let mut items: Vec<String> = st.connected_accounts.iter().cloned().collect();
+            items.sort_unstable();
+            let arr: Vec<Json> = items
+                .into_iter()
+                .map(|p| {
+                    Json::obj(vec![
+                        ("provider", Json::str(p)),
+                        ("platform_id", Json::str(&me.player_identifier)),
+                        ("player_ulid", Json::str(&me.player_ulid)),
+                    ])
+                })
+                .collect();
+            (
+                200,
+                Json::obj(vec![("connected_accounts", Json::Arr(arr))]).to_string(),
+            )
+        }
+        ("PUT" | "POST", Some(prov)) if !prov.is_empty() => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+            if st.connected_accounts.len() < MAX_CONNECTED {
+                st.connected_accounts.insert(prov.clone());
+            }
+            (
+                200,
+                Json::obj(vec![
+                    ("provider", Json::str(prov)),
+                    ("platform_id", Json::str(&me.player_identifier)),
+                    ("player_ulid", Json::str(&me.player_ulid)),
+                ])
+                .to_string(),
+            )
+        }
+        ("DELETE", Some(prov)) if !prov.is_empty() => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+            st.connected_accounts.remove(&prov);
+            (204, String::new())
+        }
+        _ => (404, error_json("connected accounts endpoint not found")),
+    }
+}
+
+/// Handles `GET /game/ping`.
+pub fn handle_ping() -> (u16, String) {
+    (
+        200,
+        Json::obj(vec![
+            ("date", Json::str(now_iso())),
+            ("timestamp", Json::int(unix_now())),
+        ])
+        .to_string(),
+    )
+}
+
+/// Handles `GET`/`PATCH` `/game/player/name` (and `/game/v1/player/name`).
+pub fn handle_player_name(method: &str, body: &str) -> (u16, String) {
+    match method {
+        "GET" => {
+            let me = local_identity();
+            (
+                200,
+                Json::obj(vec![("name", Json::str(me.player_name))]).to_string(),
+            )
+        }
+        "PATCH" | "POST" | "PUT" => {
+            let req = Json::parse(body).unwrap_or(Json::Null);
+            let name = req.get_str("name").map(clamp_str).unwrap_or_default();
+            if name.is_empty() {
+                return (400, error_json("name must not be empty"));
+            }
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+            st.player_name = name.clone();
+            (200, Json::obj(vec![("name", Json::str(name))]).to_string())
+        }
+        _ => (405, error_json("method not allowed")),
+    }
+}
+
+/// Handles `GET /game/v1/player/info` (and `/game/player/info`).
+pub fn handle_player_info() -> (u16, String) {
+    let me = local_identity();
+    let is_public = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth").is_public;
+    (
+        200,
+        Json::obj(vec![
+            ("success", Json::Bool(true)),
+            ("player_id", Json::u64(me.player_id)),
+            ("player_ulid", Json::str(me.player_ulid)),
+            ("public_uid", Json::str(me.public_uid)),
+            ("name", Json::str(me.player_name)),
+            ("is_public", Json::Bool(is_public)),
+            ("xp", Json::int(0)),
+            ("level", Json::int(1)),
+            (
+                "level_thresholds",
+                Json::obj(vec![("current", Json::int(0)), ("next", Json::int(100))]),
+            ),
+            ("account_balance", Json::str("0")),
+        ])
+        .to_string(),
+    )
+}
+
+/// Handles `POST /game/player/profile/public` and `/game/player/profile/private`.
+pub fn handle_profile_visibility(public: bool) -> (u16, String) {
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+    st.is_public = public;
+    (
+        200,
+        Json::obj(vec![
+            ("success", Json::Bool(true)),
+            ("is_public", Json::Bool(public)),
+        ])
+        .to_string(),
+    )
+}
+
+/// Handles `/game/player/lookup/name`, `/game/player/lookup/ids`, and `/game/player/lookup/ulids`.
+pub fn handle_player_lookup(raw_path: &str) -> (u16, String) {
+    let id_filters = query_params_all(raw_path, "player_id");
+    let ulid_filters = query_params_all(raw_path, "player_ulid");
+    let uid_filters = query_params_all(raw_path, "player_public_uid");
+    let name_filters = query_params_all(raw_path, "player_name");
+    let has_filter = !id_filters.is_empty()
+        || !ulid_filters.is_empty()
+        || !uid_filters.is_empty()
+        || !name_filters.is_empty();
+
+    let players: Vec<Json> = all_known_players()
+        .into_iter()
+        .filter(|p| {
+            if !has_filter {
+                return true;
+            }
+            let id_str = p.player_id.to_string();
+            id_filters.iter().any(|f| f == &id_str)
+                || ulid_filters
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&p.player_ulid))
+                || uid_filters
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&p.public_uid))
+                || name_filters
+                    .iter()
+                    .any(|f| p.player_name.eq_ignore_ascii_case(f))
+        })
+        .map(|p| {
+            Json::obj(vec![
+                ("player_id", Json::u64(p.player_id)),
+                ("player_ulid", Json::str(p.player_ulid)),
+                ("public_uid", Json::str(p.public_uid)),
+                ("player_public_uid", Json::str(p.player_identifier)),
+                ("name", Json::str(p.player_name)),
+                ("last_active_platform", Json::str("steam")),
+            ])
+        })
+        .collect();
+
+    (
+        200,
+        Json::obj(vec![("players", Json::Arr(players))]).to_string(),
+    )
+}
