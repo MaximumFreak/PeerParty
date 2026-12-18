@@ -440,6 +440,35 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
     );
     assert_eq!(handle_v1, MP_HANDLE);
 
+    // read_init_title safely handles both struct and C-string forms even if unified flag mismatches.
+    assert_eq!(
+        crate::playfab::read_init_title(&cfg as *const MpInitConfig as usize, true),
+        "5678"
+    );
+    assert_eq!(
+        crate::playfab::read_init_title(c"1234".as_ptr() as usize, false),
+        "1234"
+    );
+    assert_eq!(
+        crate::playfab::read_init_title(c"1234".as_ptr() as usize, true),
+        "1234"
+    );
+    assert_eq!(
+        crate::playfab::read_init_title(&cfg as *const MpInitConfig as usize, false),
+        "5678"
+    );
+
+    // Undersized PFEntityGetEntityKeySize result is rejected cleanly.
+    unsafe extern "system" fn mock_tiny_size(_handle: usize, size: *mut usize) -> i32 {
+        unsafe { *size = 4 };
+        0
+    }
+    crate::playfab::set_entity_key_fns_for_test(
+        mock_tiny_size as *const () as usize,
+        mock_key as *const () as usize,
+    );
+    assert_eq!(crate::playfab::resolve_entity_handle(0xBEEF), None);
+
     let _ = exports::mp_uninitialize(handle_v1);
     crate::playfab::set_entity_key_fns_for_test(0, 0);
 }

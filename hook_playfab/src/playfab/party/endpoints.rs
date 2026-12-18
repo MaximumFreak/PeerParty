@@ -690,10 +690,14 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_endpoint_get_entity_type(ep: usize, out: *mut *const c_char) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
-        if !s.endpoints.contains_key(&ep) {
+        let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
-        }
-        unsafe { put(out, c"title_player_account".as_ptr()) };
+        };
+        let ty = s
+            .users
+            .get(&e.user)
+            .map_or(c"title_player_account".as_ptr(), |u| u.entity_type.as_ptr());
+        unsafe { put(out, ty) };
         OK
     }
 }

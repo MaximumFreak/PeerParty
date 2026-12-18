@@ -126,6 +126,7 @@ const TICKET_COMPLETED: u32 = 1;
 
 // ---- the library's structs ----
 
+#[cfg(test)]
 #[repr(C)]
 struct MpInitConfig {
     title_id: *const c_char,

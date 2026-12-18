@@ -231,15 +231,11 @@ pf_getter! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_initialize(first: usize, out: *mut usize) -> u32 {
-        let title = if UNIFIED.load(Ordering::Relaxed) {
-            if first == 0 {
-                return E_BAD_ARG;
-            }
-            let cfg = unsafe { &*(first as *const PartyInitConfig) };
-            unsafe { text(cfg.title_id) }
-        } else {
-            unsafe { text(first as *const c_char) }
-        };
+        let unified = UNIFIED.load(Ordering::Relaxed);
+        if unified && first == 0 {
+            return E_BAD_ARG;
+        }
+        let title = crate::playfab::read_init_title(first, unified);
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.initialized {
             return E_BAD_ARG;
@@ -260,7 +256,7 @@ crate::sys::ffi::ffi_fn! {
         drop(s);
         unsafe { put(out, PARTY_HANDLE) };
         let lan = net::lan().is_some();
-        log!("party-lan PartyInitialize title={title} lan={lan}");
+        log!("party-lan PartyInitialize title={title} unified={unified} lan={lan}");
         OK
     }
 }
@@ -380,6 +376,9 @@ crate::sys::ffi::ffi_fn! {
             let entity = unsafe { text(arg1 as *const c_char) };
             (entity, "title_player_account".to_string(), arg3)
         };
+        if out.is_null() {
+            return E_BAD_ARG;
+        }
         let h = handle();
         crate::playfab::lock_sdk(&STATE, "playfab.party.state").users.insert(
             h,
@@ -402,6 +401,9 @@ crate::sys::ffi::ffi_fn! {
         _token: *const c_char,
         out: *mut usize,
     ) -> u32 {
+        if out.is_null() {
+            return E_BAD_ARG;
+        }
         let entity = unsafe { text(entity) };
         let ty = unsafe { text(entity_type) };
         let ty = if ty.is_empty() {

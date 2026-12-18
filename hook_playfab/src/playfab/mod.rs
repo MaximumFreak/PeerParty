@@ -226,6 +226,7 @@ static ENTITY_KEY_SIZE_FN: AtomicUsize = AtomicUsize::new(0);
 static ENTITY_KEY_FN: AtomicUsize = AtomicUsize::new(0);
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct CoreEntityKey {
     id: *const std::ffi::c_char,
     ty: *const std::ffi::c_char,
@@ -276,6 +277,31 @@ pub(crate) fn imports_playfab_core(base: usize) -> bool {
         .any(|imp| imp.dll.to_ascii_lowercase().starts_with("playfabcore"))
 }
 
+/// Reads the title ID from `PartyInitialize` / `PFMultiplayerInitialize`'s first argument.
+///
+/// Standalone SDK v1 passes `const char* titleId`; Unified SDK v2 passes a pointer to
+/// `PartyInitializationConfiguration` / `MultiplayerInitializationConfiguration` whose
+/// first field is `const char* titleId`. Uses safe readability checks and unaligned reads
+/// with fallback so a mismatched ABI flag cannot cause alignment UB or a page fault.
+pub(crate) fn read_init_title(first: usize, unified: bool) -> String {
+    if first == 0 {
+        return String::new();
+    }
+    let from_struct = || {
+        if !crate::sys::read::readable(first, std::mem::size_of::<usize>()) {
+            return None;
+        }
+        let ptr = unsafe { (first as *const usize).read_unaligned() };
+        crate::sys::read::cstr(ptr).filter(|s| !s.is_empty())
+    };
+    let from_cstr = || crate::sys::read::cstr(first).filter(|s| !s.is_empty());
+    if unified {
+        from_struct().or_else(from_cstr).unwrap_or_default()
+    } else {
+        from_cstr().or_else(from_struct).unwrap_or_default()
+    }
+}
+
 /// Resolves a PlayFab Unified SDK v2 `PFEntityHandle` into `(entity_id, entity_type)`.
 ///
 /// When `PlayFabCore.dll` is loaded, queries `PFEntityGetEntityKeySize` /
@@ -293,24 +319,29 @@ pub(crate) fn resolve_entity_handle(entity_handle: usize) -> Option<(String, Str
         let get_key = unsafe { std::mem::transmute::<usize, EntityKeyFn>(key_addr) };
         let mut size: usize = 0;
         let hr = unsafe { get_size(entity_handle, &mut size) };
-        if hr < 0 || size == 0 || size > 4096 {
+        let min_size = std::mem::size_of::<CoreEntityKey>();
+        if hr < 0 || size < min_size || size > 4096 {
             return None;
         }
-        let mut buf = vec![0u8; size];
+        let words = size.div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
         let mut key_ptr: *const CoreEntityKey = std::ptr::null();
         let hr = unsafe {
             get_key(
                 entity_handle,
-                buf.len(),
+                buf.len() * std::mem::size_of::<usize>(),
                 buf.as_mut_ptr().cast(),
                 &mut key_ptr,
                 std::ptr::null_mut(),
             )
         };
-        if hr < 0 || key_ptr.is_null() {
+        if hr < 0
+            || key_ptr.is_null()
+            || !crate::sys::read::readable(key_ptr as usize, std::mem::size_of::<CoreEntityKey>())
+        {
             return None;
         }
-        let k = unsafe { &*key_ptr };
+        let k = unsafe { std::ptr::read_unaligned(key_ptr) };
         let id = if k.id.is_null() {
             String::new()
         } else {

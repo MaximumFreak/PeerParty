@@ -1167,6 +1167,12 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
         E_BAD_ARG
     );
 
+    // Null out pointer rejected without leaking a user handle.
+    assert_eq!(
+        unsafe { party_create_local_user(handle, 0xCAFE, 0, std::ptr::null_mut()) },
+        E_BAD_ARG
+    );
+
     // Standalone SDK v1: PartyInitialize takes *const c_char, PartyCreateLocalUser takes 4 args.
     assert_eq!(party_cleanup(handle), OK);
     UNIFIED.store(false, Ordering::Relaxed);
@@ -1174,6 +1180,17 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
     assert_eq!(
         unsafe { party_initialize(c"EF01".as_ptr() as usize, &mut handle_v1) },
         OK
+    );
+    assert_eq!(
+        unsafe {
+            party_create_local_user(
+                handle_v1,
+                c"LEGACY-USER-1".as_ptr() as usize,
+                c"tok".as_ptr() as usize,
+                std::ptr::null_mut(),
+            )
+        },
+        E_BAD_ARG
     );
     let mut user_v1: usize = 0;
     assert_eq!(
@@ -1193,7 +1210,19 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
     );
     assert_eq!(unsafe { text(id_ptr) }, "LEGACY-USER-1");
 
-    // PartyCreateLocalUserWithEntityType sets custom entity type.
+    // PartyCreateLocalUserWithEntityType rejects null out and sets custom entity type.
+    assert_eq!(
+        unsafe {
+            party_create_local_user_with_entity_type(
+                handle_v1,
+                c"TYPED-USER".as_ptr(),
+                c"master_player_account".as_ptr(),
+                c"tok".as_ptr(),
+                std::ptr::null_mut(),
+            )
+        },
+        E_BAD_ARG
+    );
     let mut user_typed: usize = 0;
     assert_eq!(
         unsafe {
@@ -1213,7 +1242,7 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
     );
     assert_eq!(unsafe { text(ty_ptr) }, "master_player_account");
 
-    // Endpoint entity type returns title_player_account.
+    // Endpoint entity type returns the local user's entity_type when present, else title_player_account.
     {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         s.endpoints.insert(
@@ -1224,7 +1253,18 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
                 entity: cstring("EP-1"),
                 uid: 1,
                 device: 0,
-                user: user_v2,
+                user: user_typed,
+            },
+        );
+        s.endpoints.insert(
+            0x9991,
+            Endpoint {
+                network: NET,
+                peer: None,
+                entity: cstring("EP-2"),
+                uid: 2,
+                device: 0,
+                user: 0,
             },
         );
     }
@@ -1233,9 +1273,35 @@ fn unified_sdk_v2_party_init_and_entity_handles() {
         unsafe { party_endpoint_get_entity_type(0x9990, &mut ep_ty) },
         OK
     );
+    assert_eq!(unsafe { text(ep_ty) }, "master_player_account");
+    assert_eq!(
+        unsafe { party_endpoint_get_entity_type(0x9991, &mut ep_ty) },
+        OK
+    );
     assert_eq!(unsafe { text(ep_ty) }, "title_player_account");
 
     // Clean up global state.
     let _ = party_cleanup(handle_v1);
     crate::playfab::set_entity_key_fns_for_test(0, 0);
+}
+
+#[test]
+fn detect_unified_does_not_misclassify_legacy_v1_party_dll() {
+    let exp = |name: &str| Export {
+        name: name.to_string(),
+        addr: std::ptr::null(),
+    };
+    // Older Standalone v1 Party DLL: predates PartyCreateLocalUserWithEntityType,
+    // but still exports PartyLocalUserUpdateEntityToken.
+    let legacy_v1 = [
+        exp("PartyInitialize"),
+        exp("PartyCreateLocalUser"),
+        exp("PartyLocalUserUpdateEntityToken"),
+    ];
+    assert!(!detect_unified(0, &legacy_v1, true));
+
+    // Unified SDK v2 Party DLL: neither v1-only export is present.
+    let unified_v2 = [exp("PartyInitialize"), exp("PartyCreateLocalUser")];
+    assert!(detect_unified(0, &unified_v2, true));
+    assert!(!detect_unified(0, &unified_v2, false));
 }

@@ -384,6 +384,7 @@ struct InvitationDestroyed {
 
 // ---- PeerParty's objects ----
 
+#[cfg(test)]
 #[repr(C)]
 struct PartyInitConfig {
     title_id: *const c_char,
@@ -610,6 +611,15 @@ pub fn loaded() -> bool {
     LOADED.load(Ordering::Relaxed)
 }
 
+pub(super) fn detect_unified(base: usize, exports: &[Export], core_loaded: bool) -> bool {
+    crate::playfab::imports_playfab_core(base)
+        || (core_loaded
+            && !exports.iter().any(|e| {
+                e.name == "PartyCreateLocalUserWithEntityType"
+                    || e.name == "PartyLocalUserUpdateEntityToken"
+            }))
+}
+
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
     // The generic answers (one body for any number of arguments) are only right where
     // the caller cleans the stack (x64); in a 32-bit game's stdcall they would unbalance
@@ -620,11 +630,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         );
         return HashSet::new();
     }
-    let unified = crate::playfab::imports_playfab_core(base)
-        || (crate::playfab::core_is_loaded()
-            && !exports
-                .iter()
-                .any(|e| e.name == "PartyCreateLocalUserWithEntityType"));
+    let unified = detect_unified(base, exports, crate::playfab::core_is_loaded());
     UNIFIED.store(unified, Ordering::Relaxed);
     crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::Party);
