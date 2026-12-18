@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, Lan, Lobby};
+use peerparty_core::{Event, Lan, Lobby, PeerId};
 
 use crate::https::Request;
 use crate::https::tls::TlsStream;
@@ -119,7 +119,7 @@ fn pump_loop() {
     crate::net::subscribe(Front::Normcore);
     loop {
         let mut had_work = false;
-        if let Some(lan) = crate::net::lan_if_started() {
+        if let Some(lan) = crate::net::lan() {
             for ev in crate::net::take(Front::Normcore) {
                 had_work = true;
                 handle_lan_event(lan, ev);
@@ -128,7 +128,7 @@ fn pump_loop() {
                 lan.receive_where(None, |s| s == SIG_SOCK || s == DATA_SOCK || s == AUDIO_SOCK)
             {
                 had_work = true;
-                handle_lan_packet(&pkt.socket, &pkt.data);
+                handle_lan_packet(pkt.peer, &pkt.socket, &pkt.data);
             }
         }
         if !had_work {
@@ -179,8 +179,10 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
     }
 }
 
-fn handle_lan_packet(socket: &str, data: &[u8]) {
-    if socket == SIG_SOCK
+fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
+    if socket == DATA_SOCK {
+        super::client::on_lan_packet(from, data);
+    } else if socket == SIG_SOCK
         && let Ok(text) = std::str::from_utf8(data)
     {
         broadcast(text);
