@@ -140,6 +140,20 @@ impl PartyRec {
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(1);
         let ext = attr_str(l, "pragma_ext").unwrap_or_else(|| "{}".to_string());
+        let preferred_zones = attr_str(l, "pragma_zones")
+            .and_then(|s| Json::parse(&s))
+            .map(|arr| {
+                arr.as_arr()
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|z| clamp_str(z, 64)))
+                    .filter(|z| !z.is_empty())
+                    .take(MAX_ZONES)
+                    .collect::<Vec<String>>()
+            })
+            .filter(|z| !z.is_empty())
+            .unwrap_or_else(|| vec!["local-lan".to_string()]);
+        let in_matchmaking =
+            attr_str(l, "pragma_in_matchmaking").is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let mut players = Vec::new();
         if let Some(pj) = attr_str(l, "pragma_players")
             && let Some(arr) = Json::parse(&pj)
@@ -150,23 +164,32 @@ impl PartyRec {
                 }
             }
         }
-        for m in &l.members {
-            let pid = player_id_of(m.id);
-            if !players.iter().any(|p| p.player_id == pid) {
-                let disc = discriminator_of(m.id);
-                let fallback = format!("Player{disc}");
-                let (name, _) = resolve_display_name(&pid, &fallback, &disc);
-                players.push(PartyPlayerRec {
-                    player_id: pid.clone(),
-                    social_id: pid,
-                    display_name: name,
-                    discriminator: disc,
-                    is_leader: players.is_empty(),
-                    is_ready: true,
-                    team_number: 0,
-                    ext: "{}".to_string(),
-                    zone_pings: BTreeMap::new(),
-                });
+        if !l.members.is_empty() {
+            let live_ids: Vec<String> = l.members.iter().map(|m| player_id_of(m.id)).collect();
+            players.retain(|p| live_ids.contains(&p.player_id));
+            for m in &l.members {
+                let pid = player_id_of(m.id);
+                if !players.iter().any(|p| p.player_id == pid) {
+                    let disc = discriminator_of(m.id);
+                    let fallback = format!("Player{disc}");
+                    let (name, _) = resolve_display_name(&pid, &fallback, &disc);
+                    players.push(PartyPlayerRec {
+                        player_id: pid.clone(),
+                        social_id: pid,
+                        display_name: name,
+                        discriminator: disc,
+                        is_leader: players.is_empty(),
+                        is_ready: true,
+                        team_number: 0,
+                        ext: "{}".to_string(),
+                        zone_pings: BTreeMap::new(),
+                    });
+                }
+            }
+            if !players.iter().any(|p| p.is_leader)
+                && let Some(first) = players.first_mut()
+            {
+                first.is_leader = true;
             }
         }
         Some(Self {
@@ -175,8 +198,8 @@ impl PartyRec {
             invite_code,
             version,
             ext,
-            preferred_zones: vec!["local-lan".to_string()],
-            in_matchmaking: false,
+            preferred_zones,
+            in_matchmaking,
             players,
         })
     }
@@ -356,6 +379,7 @@ fn publish_party_to_lan(rec: &mut PartyRec) {
     };
     let players_json =
         Json::Arr(rec.players.iter().map(PartyPlayerRec::to_json).collect()).to_string();
+    let zones_json = Json::Arr(rec.preferred_zones.iter().map(Json::str).collect()).to_string();
     let mut lob = Lobby::new(PARTY_NS);
     lob.id = rec.party_id.clone();
     lob.max_members = 16;
@@ -366,6 +390,11 @@ fn publish_party_to_lan(rec: &mut PartyRec) {
         pub_attr("pragma_version", &rec.version.to_string()),
         pub_attr("pragma_ext", &rec.ext),
         pub_attr("pragma_players", &players_json),
+        pub_attr("pragma_zones", &zones_json),
+        pub_attr(
+            "pragma_in_matchmaking",
+            if rec.in_matchmaking { "true" } else { "false" },
+        ),
     ];
     if let Some(lan_id) = rec.lan_id.as_deref() {
         if lan.is_owner(lan_id) {
@@ -373,6 +402,17 @@ fn publish_party_to_lan(rec: &mut PartyRec) {
         }
     } else if let Ok(created) = lan.create_lobby(lob) {
         rec.lan_id = Some(created.id);
+    }
+}
+
+fn sync_party_to_lan(rec: &mut PartyRec) {
+    let had_lan = rec.lan_id.is_some();
+    publish_party_to_lan(rec);
+    if !had_lan && let Some(lan_id) = rec.lan_id.clone() {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        if let Some(existing) = st.parties.get_mut(&rec.party_id) {
+            existing.lan_id = Some(lan_id);
+        }
     }
 }
 
@@ -397,6 +437,17 @@ fn publish_game_to_lan(rec: &mut GameInstanceRec) {
         }
     } else if let Ok(created) = lan.create_lobby(lob) {
         rec.lan_id = Some(created.id);
+    }
+}
+
+fn sync_game_to_lan(rec: &mut GameInstanceRec) {
+    let had_lan = rec.lan_id.is_some();
+    publish_game_to_lan(rec);
+    if !had_lan && let Some(lan_id) = rec.lan_id.clone() {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        if let Some(existing) = st.games.get_mut(&rec.game_instance_id) {
+            existing.lan_id = Some(lan_id);
+        }
     }
 }
 
@@ -485,31 +536,13 @@ pub fn on_lan_lobby_updated(lobby: &Lobby) {
     }
 }
 
-fn create_or_join_match_game_instance(
+fn create_game_instance(
     local_peer: PeerId,
     local_player_id: &str,
     port_override: Option<u16>,
     ext_json: &str,
 ) -> GameInstanceRec {
-    // Check if another LAN peer already advertised an open Pragma game instance.
-    for lob in search_lan_lobbies(GAME_NS) {
-        if let Some(mut game) = GameInstanceRec::from_lan_lobby(&lob) {
-            if !game.players.iter().any(|p| p == local_player_id) {
-                game.players.push(local_player_id.to_string());
-            }
-            if let Some(lan) = crate::net::lan_if_started() {
-                let _ = lan.join(&lob);
-            }
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-            if st.games.len() < MAX_GAMES || st.games.contains_key(&game.game_instance_id) {
-                st.games.insert(game.game_instance_id.clone(), game.clone());
-            }
-            st.current_game_id = Some(game.game_instance_id.clone());
-            return game;
-        }
-    }
-
-    // Otherwise elect the party leader (or local player) as host and create a LAN game instance.
+    // Elect the party leader (or local player) as host and create a LAN game instance.
     let (host_player_id, host_peer, players) = {
         let st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
         if let Some(pid) = st.current_party_id.as_deref()
@@ -555,6 +588,92 @@ fn create_or_join_match_game_instance(
     st.current_game_id = Some(game.game_instance_id.clone());
     st.games.insert(game.game_instance_id.clone(), game.clone());
     game
+}
+
+fn create_or_join_match_game_instance(
+    local_peer: PeerId,
+    local_player_id: &str,
+    port_override: Option<u16>,
+    ext_json: &str,
+) -> GameInstanceRec {
+    // Check if another LAN peer already advertised an open Pragma game instance.
+    for lob in search_lan_lobbies(GAME_NS) {
+        if let Some(mut game) = GameInstanceRec::from_lan_lobby(&lob) {
+            if !game.players.iter().any(|p| p == local_player_id) {
+                game.players.push(local_player_id.to_string());
+            }
+            if let Some(lan) = crate::net::lan_if_started() {
+                let _ = lan.join(&lob);
+            }
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+            if st.games.len() >= MAX_GAMES
+                && !st.games.contains_key(&game.game_instance_id)
+                && let Some(old_key) = st.games.keys().next().cloned()
+            {
+                st.games.remove(&old_key);
+            }
+            st.games.insert(game.game_instance_id.clone(), game.clone());
+            st.current_game_id = Some(game.game_instance_id.clone());
+            return game;
+        }
+    }
+
+    create_game_instance(local_peer, local_player_id, port_override, ext_json)
+}
+
+fn join_party_by_id(
+    pid: &str,
+    local_player_id: String,
+    local_social_id: String,
+    local_name: String,
+    local_disc: String,
+) -> Option<PartyRec> {
+    let mut found = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        st.parties.get(pid).cloned()
+    };
+    if found.is_none() {
+        for lob in search_lan_lobbies(PARTY_NS) {
+            if let Some(p) = PartyRec::from_lan_lobby(&lob)
+                && p.party_id == pid
+            {
+                if let Some(lan) = crate::net::lan_if_started() {
+                    let _ = lan.join(&lob);
+                }
+                found = Some(p);
+                break;
+            }
+        }
+    }
+    let mut party = found?;
+    if !party.players.iter().any(|p| p.player_id == local_player_id) {
+        party.players.push(PartyPlayerRec {
+            player_id: local_player_id,
+            social_id: local_social_id,
+            display_name: local_name,
+            discriminator: local_disc,
+            is_leader: false,
+            is_ready: false,
+            team_number: 0,
+            ext: "{}".to_string(),
+            zone_pings: BTreeMap::new(),
+        });
+        party.version += 1;
+    }
+    publish_party_to_lan(&mut party);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        if st.parties.len() >= MAX_PARTIES
+            && !st.parties.contains_key(&party.party_id)
+            && let Some(old_key) = st.parties.keys().next().cloned()
+        {
+            st.parties.remove(&old_key);
+        }
+        st.current_party_id = Some(party.party_id.clone());
+        st.parties.insert(party.party_id.clone(), party.clone());
+    }
+    broadcast_party_update(&party);
+    Some(party)
 }
 
 fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, String) {
@@ -682,6 +801,12 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
             publish_party_to_lan(&mut party);
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+                if st.parties.len() >= MAX_PARTIES
+                    && !st.parties.contains_key(&party.party_id)
+                    && let Some(old_key) = st.parties.keys().next().cloned()
+                {
+                    st.parties.remove(&old_key);
+                }
                 st.current_party_id = Some(party.party_id.clone());
                 st.parties.insert(party.party_id.clone(), party.clone());
             }
@@ -703,50 +828,18 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                     rpc_error(request_id, "ERROR_INVALID_PARTY_ID", "missing partyId"),
                 );
             }
-            let mut found = {
-                let st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-                st.parties.get(pid).cloned()
-            };
-            if found.is_none() {
-                for lob in search_lan_lobbies(PARTY_NS) {
-                    if let Some(p) = PartyRec::from_lan_lobby(&lob)
-                        && p.party_id == pid
-                    {
-                        if let Some(lan) = crate::net::lan_if_started() {
-                            let _ = lan.join(&lob);
-                        }
-                        found = Some(p);
-                        break;
-                    }
-                }
-            }
-            let Some(mut party) = found else {
+            let Some(party) = join_party_by_id(
+                pid,
+                local_player_id,
+                local_social_id,
+                local_name,
+                local_disc,
+            ) else {
                 return (
                     404,
                     rpc_error(request_id, "ERROR_PARTY_NOT_FOUND", "party not found"),
                 );
             };
-            if !party.players.iter().any(|p| p.player_id == local_player_id) {
-                party.players.push(PartyPlayerRec {
-                    player_id: local_player_id,
-                    social_id: local_social_id,
-                    display_name: local_name,
-                    discriminator: local_disc,
-                    is_leader: false,
-                    is_ready: false,
-                    team_number: 0,
-                    ext: "{}".to_string(),
-                    zone_pings: BTreeMap::new(),
-                });
-                party.version += 1;
-            }
-            publish_party_to_lan(&mut party);
-            {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-                st.current_party_id = Some(party.party_id.clone());
-                st.parties.insert(party.party_id.clone(), party.clone());
-            }
-            broadcast_party_update(&party);
             (
                 200,
                 rpc_response(
@@ -757,12 +850,13 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
             )
         }
         "PartyRpc.SendInviteV1Request" => {
-            let invitee_id = payload
-                .get_str("inviteeId")
-                .or_else(|| payload.get_str("playerId"))
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let invitee_id = clamp_str(
+                payload
+                    .get_str("inviteeId")
+                    .or_else(|| payload.get_str("playerId"))
+                    .unwrap_or(""),
+                64,
+            );
             let party = {
                 let st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
                 st.current_party_id
@@ -823,11 +917,25 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                 .invites
                 .remove(invite_id);
             if accept && let Some(inv) = invite {
-                let join_payload = Json::obj(vec![("partyId", Json::str(inv.party_id))]);
-                return handle_party_rpc(
-                    request_id,
-                    "PartyRpc.JoinWithPartyIdV1Request",
-                    &join_payload,
+                let Some(party) = join_party_by_id(
+                    &inv.party_id,
+                    local_player_id,
+                    local_social_id,
+                    local_name,
+                    local_disc,
+                ) else {
+                    return (
+                        404,
+                        rpc_error(request_id, "ERROR_PARTY_NOT_FOUND", "party not found"),
+                    );
+                };
+                return (
+                    200,
+                    rpc_response(
+                        request_id,
+                        &resp_type,
+                        Json::obj(vec![("party", party.to_json())]),
+                    ),
                 );
             }
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
@@ -854,7 +962,7 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                 })
             };
             if let Some(mut party) = updated {
-                publish_party_to_lan(&mut party);
+                sync_party_to_lan(&mut party);
                 broadcast_party_update(&party);
                 return (
                     200,
@@ -891,7 +999,7 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                 })
             };
             if let Some(mut party) = updated {
-                publish_party_to_lan(&mut party);
+                sync_party_to_lan(&mut party);
                 broadcast_party_update(&party);
                 return (
                     200,
@@ -923,7 +1031,7 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                 })
             };
             if let Some(mut party) = updated {
-                publish_party_to_lan(&mut party);
+                sync_party_to_lan(&mut party);
                 broadcast_party_update(&party);
             }
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
@@ -950,7 +1058,7 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                 })
             };
             if let Some(mut party) = updated {
-                publish_party_to_lan(&mut party);
+                sync_party_to_lan(&mut party);
                 broadcast_party_update(&party);
             }
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
@@ -979,7 +1087,7 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                 })
             };
             if let Some(mut party) = updated {
-                publish_party_to_lan(&mut party);
+                sync_party_to_lan(&mut party);
                 broadcast_party_update(&party);
             }
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
@@ -1001,7 +1109,7 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                 })
             };
             if let Some(mut party) = updated {
-                publish_party_to_lan(&mut party);
+                sync_party_to_lan(&mut party);
                 broadcast_party_update(&party);
             }
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
@@ -1042,20 +1150,36 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
         }
         "PartyRpc.KickV1Request" => {
             let target = payload.get_str("playerId").unwrap_or("").trim();
+            let kicked_self = target == local_player_id;
             let updated = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-                let cur = st.current_party_id.clone();
-                cur.as_deref().and_then(|pid| {
-                    let party = st.parties.get_mut(pid)?;
+                let cur = if kicked_self {
+                    st.current_party_id.take()
+                } else {
+                    st.current_party_id.clone()
+                };
+                cur.and_then(|pid| {
+                    let mut party = st.parties.remove(&pid)?;
                     party.players.retain(|p| p.player_id != target);
-                    party.version += 1;
-                    Some(party.clone())
+                    if !party.players.is_empty() {
+                        if !party.players.iter().any(|p| p.is_leader)
+                            && let Some(first) = party.players.first_mut()
+                        {
+                            first.is_leader = true;
+                        }
+                        party.version += 1;
+                        st.parties.insert(pid, party.clone());
+                    }
+                    Some(party)
                 })
             };
             if let Some(mut party) = updated {
-                publish_party_to_lan(&mut party);
-                broadcast_party_update(&party);
-                if target == local_player_id {
+                if kicked_self {
+                    if let Some(lan_id) = party.lan_id.as_deref()
+                        && let Some(lan) = crate::net::lan_if_started()
+                    {
+                        let _ = lan.leave(lan_id);
+                    }
                     ws::broadcast_notification(
                         "PartyRpc.RemovedV1Notification",
                         Json::obj(vec![
@@ -1063,6 +1187,9 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
                             ("removalReason", Json::str("KICKED")),
                         ]),
                     );
+                } else {
+                    sync_party_to_lan(&mut party);
+                    broadcast_party_update(&party);
                 }
             }
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
@@ -1070,16 +1197,20 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
         "PartyRpc.EnterMatchmakingV1Request" => {
             let ext = payload.get("ext").to_string();
             let mm_id = uuid();
-            {
+            let updated_party = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
                 st.matchmaking_id = Some(mm_id.clone());
                 let cur = st.current_party_id.clone();
-                if let Some(pid) = cur.as_deref()
-                    && let Some(party) = st.parties.get_mut(pid)
-                {
+                cur.as_deref().and_then(|pid| {
+                    let party = st.parties.get_mut(pid)?;
                     party.in_matchmaking = true;
                     party.version += 1;
-                }
+                    Some(party.clone())
+                })
+            };
+            if let Some(mut party) = updated_party {
+                sync_party_to_lan(&mut party);
+                broadcast_party_update(&party);
             }
             let game = create_or_join_match_game_instance(local_peer, &local_player_id, None, &ext);
             broadcast_game_ready(&game);
@@ -1090,14 +1221,20 @@ fn handle_party_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, St
             (200, rpc_response(request_id, &resp_type, body))
         }
         "PartyRpc.LeaveMatchmakingV1Request" => {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-            st.matchmaking_id = None;
-            let cur = st.current_party_id.clone();
-            if let Some(pid) = cur.as_deref()
-                && let Some(party) = st.parties.get_mut(pid)
-            {
-                party.in_matchmaking = false;
-                party.version += 1;
+            let updated_party = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+                st.matchmaking_id = None;
+                let cur = st.current_party_id.clone();
+                cur.as_deref().and_then(|pid| {
+                    let party = st.parties.get_mut(pid)?;
+                    party.in_matchmaking = false;
+                    party.version += 1;
+                    Some(party.clone())
+                })
+            };
+            if let Some(mut party) = updated_party {
+                sync_party_to_lan(&mut party);
+                broadcast_party_update(&party);
             }
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
         }
@@ -1155,7 +1292,7 @@ fn handle_game_instance_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> 
         "GameInstanceRpc.CreateV1Request" | "GameInstanceRpc.CreateAndLinkV1Request" => {
             let port = payload.get_u16("port");
             let ext = payload.get("ext").to_string();
-            let game = create_or_join_match_game_instance(local_peer, &local_player_id, port, &ext);
+            let game = create_game_instance(local_peer, &local_player_id, port, &ext);
             broadcast_game_ready(&game);
             let body = Json::obj(vec![
                 ("gameInstanceId", Json::str(&game.game_instance_id)),
@@ -1205,6 +1342,12 @@ fn handle_game_instance_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> 
             }
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+                if st.games.len() >= MAX_GAMES
+                    && !st.games.contains_key(&game.game_instance_id)
+                    && let Some(old_key) = st.games.keys().next().cloned()
+                {
+                    st.games.remove(&old_key);
+                }
                 st.current_game_id = Some(game.game_instance_id.clone());
                 st.games.insert(game.game_instance_id.clone(), game.clone());
             }
@@ -1245,7 +1388,7 @@ fn handle_game_instance_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> 
                 })
             };
             if let Some(mut g) = updated {
-                publish_game_to_lan(&mut g);
+                sync_game_to_lan(&mut g);
                 ws::broadcast_notification(
                     "GameInstanceRpc.GameInstanceUpdateV1Notification",
                     Json::obj(vec![("gameInstance", g.to_json())]),
@@ -1290,29 +1433,38 @@ fn handle_game_instance_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> 
         | "GameInstanceRpc.GameKeepAliveV1Request" => {
             let gid = payload.get_str("gameInstanceId").unwrap_or("").trim();
             if !gid.is_empty() {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-                if let Some(g) = st.games.get_mut(gid) {
-                    if rpc_type == "GameInstanceRpc.LinkV1Request" {
-                        g.linked = true;
-                    } else if rpc_type == "GameInstanceRpc.UnlinkV1Request" {
-                        g.linked = false;
-                    }
-                    if let Some(port) = payload.get_u16("port") {
-                        g.host_port = port;
-                    }
-                    if let Some(host_ip) = payload
-                        .get_str("hostname")
-                        .or_else(|| payload.get_str("hostName"))
-                        && !host_ip.trim().is_empty()
-                    {
-                        g.host_ip = clamp_str(host_ip, 128);
+                let mut host_changed = false;
+                let snapshot = {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+                    st.games.get_mut(gid).map(|g| {
+                        if rpc_type == "GameInstanceRpc.LinkV1Request" {
+                            g.linked = true;
+                        } else if rpc_type == "GameInstanceRpc.UnlinkV1Request" {
+                            g.linked = false;
+                        }
+                        if let Some(port) = payload.get_u16("port") {
+                            g.host_port = port;
+                            host_changed = true;
+                        }
+                        if let Some(host_ip) = payload
+                            .get_str("hostname")
+                            .or_else(|| payload.get_str("hostName"))
+                            && !host_ip.trim().is_empty()
+                        {
+                            g.host_ip = clamp_str(host_ip, 128);
+                            host_changed = true;
+                        }
+                        g.clone()
+                    })
+                };
+                if let Some(mut snap) = snapshot {
+                    if host_changed {
+                        sync_game_to_lan(&mut snap);
                     }
                     if rpc_type == "GameInstanceRpc.ConnectPlayersV1Request"
                         || rpc_type == "GameInstanceRpc.ConnectMorePlayersV1Request"
                     {
-                        let snapshot = g.clone();
-                        drop(st);
-                        broadcast_game_ready(&snapshot);
+                        broadcast_game_ready(&snap);
                     }
                 }
             }
@@ -1345,8 +1497,16 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
 mod tests {
     use super::*;
 
+    fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn party_create_invite_code_join_and_leave() {
+        let _g = test_guard();
         let (c1, b1) = handle_rpc(1, "PartyRpc.CreateV1Request", &Json::obj(vec![]));
         assert_eq!(c1, 200);
         let j1 = Json::parse(&b1).expect("json");
@@ -1399,5 +1559,160 @@ mod tests {
 
         let (c_leave, _) = handle_rpc(6, "PartyRpc.LeaveV1Request", &Json::obj(vec![]));
         assert_eq!(c_leave, 200);
+    }
+
+    #[test]
+    fn respond_to_invite_returns_respond_response_type_and_joins_party() {
+        let _g = test_guard();
+        let (c1, b1) = handle_rpc(10, "PartyRpc.CreateV1Request", &Json::obj(vec![]));
+        assert_eq!(c1, 200);
+        let party_id = Json::parse(&b1)
+            .expect("json")
+            .get("response")
+            .get("payload")
+            .get("party")
+            .get_str("partyId")
+            .expect("partyId")
+            .to_string();
+
+        let (c_inv, b_inv) = handle_rpc(
+            11,
+            "PartyRpc.SendInviteV1Request",
+            &Json::obj(vec![("inviteeId", Json::str("peer-2"))]),
+        );
+        assert_eq!(c_inv, 200);
+        let invite_id = Json::parse(&b_inv)
+            .expect("json")
+            .get("response")
+            .get("payload")
+            .get_str("inviteId")
+            .expect("inviteId")
+            .to_string();
+
+        let (c_resp, b_resp) = handle_rpc(
+            12,
+            "PartyRpc.RespondToInviteV1Request",
+            &Json::obj(vec![
+                ("inviteId", Json::str(invite_id)),
+                ("accept", Json::Bool(true)),
+            ]),
+        );
+        assert_eq!(c_resp, 200);
+        let j_resp = Json::parse(&b_resp).expect("json");
+        assert_eq!(
+            j_resp.get("response").get_str("type"),
+            Some("PartyRpc.RespondToInviteV1Response")
+        );
+        assert_eq!(
+            j_resp
+                .get("response")
+                .get("payload")
+                .get("party")
+                .get_str("partyId"),
+            Some(party_id.as_str())
+        );
+
+        let _ = handle_rpc(13, "PartyRpc.LeaveV1Request", &Json::obj(vec![]));
+    }
+
+    #[test]
+    fn kick_self_clears_current_party_and_create_game_honors_port() {
+        let _g = test_guard();
+        let (local_peer, _, _, _) = local_identity();
+        let local_pid = player_id_of(local_peer);
+
+        let (c1, _) = handle_rpc(20, "PartyRpc.CreateV1Request", &Json::obj(vec![]));
+        assert_eq!(c1, 200);
+
+        let (c_kick, _) = handle_rpc(
+            21,
+            "PartyRpc.KickV1Request",
+            &Json::obj(vec![("playerId", Json::str(local_pid))]),
+        );
+        assert_eq!(c_kick, 200);
+
+        let (c_sync, b_sync) = handle_rpc(22, "PartyRpc.SyncV1Request", &Json::obj(vec![]));
+        assert_eq!(c_sync, 200);
+        let j_sync = Json::parse(&b_sync).expect("json");
+        assert!(j_sync.get("response").get("payload").get("party").is_null());
+
+        let (c_gi, b_gi) = handle_rpc(
+            23,
+            "GameInstanceRpc.CreateV1Request",
+            &Json::obj(vec![
+                ("port", Json::int(9001)),
+                ("ext", Json::obj(vec![("mode", Json::str("coop"))])),
+            ]),
+        );
+        assert_eq!(c_gi, 200);
+        let j_gi = Json::parse(&b_gi).expect("json");
+        assert_eq!(
+            j_gi.get("response")
+                .get("payload")
+                .get("hostConnectionDetails")
+                .get("port")
+                .as_i64(),
+            Some(9001)
+        );
+    }
+
+    #[test]
+    fn from_lan_lobby_prunes_departed_members_promotes_leader_and_keeps_metadata() {
+        let peer_a = PeerId([0x11; 16]);
+        let peer_b = PeerId([0x22; 16]);
+        let pid_a = player_id_of(peer_a);
+        let pid_b = player_id_of(peer_b);
+
+        let players_json = Json::Arr(vec![
+            PartyPlayerRec {
+                player_id: pid_a.clone(),
+                social_id: pid_a,
+                display_name: "Alice".to_string(),
+                discriminator: "0001".to_string(),
+                is_leader: true,
+                is_ready: true,
+                team_number: 0,
+                ext: "{}".to_string(),
+                zone_pings: BTreeMap::new(),
+            }
+            .to_json(),
+            PartyPlayerRec {
+                player_id: pid_b.clone(),
+                social_id: pid_b.clone(),
+                display_name: "Bob".to_string(),
+                discriminator: "0002".to_string(),
+                is_leader: false,
+                is_ready: true,
+                team_number: 1,
+                ext: "{}".to_string(),
+                zone_pings: BTreeMap::new(),
+            }
+            .to_json(),
+        ])
+        .to_string();
+
+        let mut lob = Lobby::new(PARTY_NS);
+        lob.id = "lan-1".to_string();
+        lob.attrs = vec![
+            pub_attr("pragma_party_id", "party-1"),
+            pub_attr("pragma_invite_code", "ABCDEF"),
+            pub_attr("pragma_version", "3"),
+            pub_attr("pragma_ext", "{}"),
+            pub_attr("pragma_players", &players_json),
+            pub_attr("pragma_zones", r#"["us-east","eu-west"]"#),
+            pub_attr("pragma_in_matchmaking", "true"),
+        ];
+        // Only peer_b remains in the LAN lobby; former leader peer_a departed.
+        lob.members = vec![peerparty_core::Member {
+            id: peer_b,
+            attrs: Vec::new(),
+        }];
+
+        let rec = PartyRec::from_lan_lobby(&lob).expect("party");
+        assert_eq!(rec.players.len(), 1);
+        assert_eq!(rec.players[0].player_id, pid_b);
+        assert!(rec.players[0].is_leader);
+        assert_eq!(rec.preferred_zones, vec!["us-east", "eu-west"]);
+        assert!(rec.in_matchmaking);
     }
 }

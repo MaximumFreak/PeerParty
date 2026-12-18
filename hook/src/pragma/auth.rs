@@ -62,7 +62,14 @@ const REFUSED_HTTP_SEGMENTS: &[&str] = &[
 ];
 
 /// Refused RPC service prefixes (`LEGAL.md`).
-const REFUSED_RPC_SERVICES: &[&str] = &["orderrpc", "paymentrpc", "storerpc"];
+const REFUSED_RPC_SERVICES: &[&str] = &[
+    "orderrpc",
+    "paymentrpc",
+    "storerpc",
+    "entitlementrpc",
+    "purchaserpc",
+    "billingrpc",
+];
 
 /// Inventory RPC method prefixes permitted as read-only empty views.
 /// All other `InventoryRpc.*` calls (purchase/grant/craft/entitlement mutations) are refused.
@@ -123,6 +130,27 @@ pub fn rpc_error(request_id: u64, status: &str, error: &str) -> String {
         ),
     ])
     .to_string()
+}
+
+/// Extracts `(request_id, rpc_type, payload)` from either a flat Pragma JSON-RPC
+/// envelope (`{"requestId", "type", "payload"}`) or a nested envelope
+/// (`{"request": {"requestId", "type", "payload"}}`).
+pub fn extract_rpc_envelope(envelope: &Json) -> (u64, Option<&str>, &Json) {
+    let inner = if envelope.get_str("type").is_some() {
+        envelope
+    } else if !envelope.get("request").is_null() {
+        envelope.get("request")
+    } else {
+        envelope
+    };
+    let request_id = inner
+        .get("requestId")
+        .as_u64()
+        .or_else(|| envelope.get("requestId").as_u64())
+        .unwrap_or(0);
+    let rpc_type = inner.get_str("type");
+    let payload = inner.get("payload");
+    (request_id, rpc_type, payload)
 }
 
 /// Derives the response type name from a request type name (e.g.
@@ -661,6 +689,9 @@ mod tests {
         assert!(is_refused_rpc_type("OrderRpc.CreateOrderV1Request"));
         assert!(is_refused_rpc_type("PaymentRpc.CompletePurchaseV1Request"));
         assert!(is_refused_rpc_type("StoreRpc.PurchaseV1Request"));
+        assert!(is_refused_rpc_type("EntitlementRpc.FulfillV1Request"));
+        assert!(is_refused_rpc_type("PurchaseRpc.CheckoutV1Request"));
+        assert!(is_refused_rpc_type("BillingRpc.ChargeV1Request"));
         assert!(is_refused_rpc_type("InventoryRpc.StorePurchaseV4Request"));
         assert!(is_refused_rpc_type(
             "InventoryRpc.GrantItemsPartnerV1Request"

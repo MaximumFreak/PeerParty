@@ -21,7 +21,9 @@ use crate::util::ws::{
     OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
 };
 
-use super::auth::{rpc_error, rpc_notification, social_id_of};
+use super::auth::{
+    extract_rpc_envelope, is_refused_http_path, rpc_error, rpc_notification, social_id_of,
+};
 use super::{INVITE_SOCK, multiplayer, social};
 
 const POLL: Duration = Duration::from_millis(25);
@@ -211,15 +213,14 @@ pub fn handle_ws_text_frame(text: &str, host: &str) -> String {
     let Some(envelope) = Json::parse(text) else {
         return rpc_error(0, "ERROR_INVALID_REQUEST", "malformed json-rpc frame");
     };
-    let request_id = envelope.get("requestId").as_u64().unwrap_or(0);
-    let Some(rpc_type) = envelope.get_str("type") else {
+    let (request_id, rpc_type_opt, payload) = extract_rpc_envelope(&envelope);
+    let Some(rpc_type) = rpc_type_opt else {
         return rpc_error(
             request_id,
             "ERROR_INVALID_REQUEST",
             "missing rpc type field",
         );
     };
-    let payload = envelope.get("payload");
     let (_, resp) = super::dispatch_rpc(request_id, rpc_type, payload, host);
     resp
 }
@@ -247,6 +248,12 @@ fn serve_stream<S: Read + Write>(
     set_timeout: impl Fn(&S, Option<Duration>),
 ) {
     ensure_pump();
+
+    if is_refused_http_path(&req.path) {
+        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        let _ = stream.flush();
+        return;
+    }
 
     let Some(ws_key) = req.header("sec-websocket-key") else {
         let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
@@ -281,6 +288,7 @@ fn serve_stream<S: Read + Write>(
     };
     if !registered {
         let _ = stream.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
+        let _ = stream.flush();
         return;
     }
 
@@ -321,6 +329,7 @@ fn serve_stream<S: Read + Write>(
             }
             if frag_buf.len().saturating_add(payload.len()) > MESSAGE_MAX {
                 let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
+                let _ = stream.flush();
                 break 'conn;
             }
             frag_buf.extend_from_slice(&payload);
@@ -393,6 +402,17 @@ mod tests {
         assert_eq!(j_ok.get("response").get("requestId").as_u64(), Some(42));
         assert_eq!(
             j_ok.get("response").get_str("type"),
+            Some("PlayerSessionRpc.HeartbeatV1Response")
+        );
+
+        let nested = handle_ws_text_frame(
+            r#"{"sequenceNumber":5,"request":{"requestId":43,"type":"PlayerSessionRpc.HeartbeatV1Request","payload":{}}}"#,
+            "api.pragma.gg",
+        );
+        let j_nested = Json::parse(&nested).expect("json");
+        assert_eq!(j_nested.get("response").get("requestId").as_u64(), Some(43));
+        assert_eq!(
+            j_nested.get("response").get_str("type"),
             Some("PlayerSessionRpc.HeartbeatV1Response")
         );
 
