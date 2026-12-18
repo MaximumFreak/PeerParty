@@ -292,6 +292,36 @@ fn focus_spoofing_preserves_own_window_and_masks_loss() {
     assert!(should_suppress_focus_loss(WM_CANCELMODE, 0, true));
     assert!(!should_suppress_focus_loss(WM_CANCELMODE, 0, false));
     assert!(!should_suppress_focus_loss(WM_KILLFOCUS, 0, false));
+    assert!(focus::should_suppress_focus_click_buttons(
+        WM_ACTIVATE,
+        1,
+        true
+    ));
+    assert!(!focus::should_suppress_focus_click_buttons(
+        WM_ACTIVATE,
+        0,
+        true
+    ));
+    assert!(focus::should_suppress_focus_click_buttons(
+        WM_SETFOCUS,
+        0,
+        true
+    ));
+    assert!(focus::should_suppress_focus_click_buttons(
+        WM_NCACTIVATE,
+        1,
+        true
+    ));
+    assert!(!focus::should_suppress_focus_click_buttons(
+        WM_NCACTIVATE,
+        0,
+        true
+    ));
+    assert!(!focus::should_suppress_focus_click_buttons(
+        WM_NCACTIVATE,
+        1,
+        false
+    ));
     assert!(should_suppress_capture_changed(
         WM_CAPTURECHANGED,
         0x100,

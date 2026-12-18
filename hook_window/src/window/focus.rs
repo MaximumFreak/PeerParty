@@ -571,7 +571,8 @@ crate::sys::ffi::ffi_fn! {
                 log!("window: the game's window 0x{:x} is told it's the active program (WM_ACTIVATEAPP)", h as usize);
             });
         }
-        let _focus_gain = (spoof && ((m == WM_ACTIVATE && (w & 0xffff) != 0) || m == WM_SETFOCUS)).then(crate::input::suppress_focus_click_buttons);
+        let _focus_gain = should_suppress_focus_click_buttons(m, w, spoof)
+            .then(crate::input::suppress_focus_click_buttons);
         let rc = call(m, w, l);
         if me.is_some_and(|x| x.owed_active) {
             tell_active_owed(h as usize);
@@ -705,6 +706,20 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
             changed.len()
         );
     }
+}
+
+/// Pure helper: whether a focus-gain window message should suppress mouse-button reads
+/// while dispatched so engines polling `GetAsyncKeyState` during activation don't treat
+/// a pane-focus click as an in-game press.
+pub(super) fn should_suppress_focus_click_buttons(
+    msg: u32,
+    wparam: usize,
+    focus_spoof: bool,
+) -> bool {
+    focus_spoof
+        && ((msg == WM_ACTIVATE && (wparam & 0xffff) != 0)
+            || msg == WM_SETFOCUS
+            || (msg == WM_NCACTIVATE && wparam != 0))
 }
 
 pub fn should_suppress_focus_loss(msg: u32, wparam: usize, focus_spoof: bool) -> bool {

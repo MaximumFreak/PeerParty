@@ -662,10 +662,15 @@ mod run {
                 env.set_default(penv::VRAM_SHARE, self.count.to_string());
             }
             if self.count >= 2 {
-                // Keep SDL2/SDL3 split-screen instances polling gamepads and staying
-                // unminimized when another pane holds OS focus.
+                // Keep SDL2/SDL3 split-screen instances polling gamepads, staying unminimized
+                // when another pane holds OS focus, accepting focus clicks without swallowing
+                // them, routing controllers through DirectInput/XInput instead of RawInput,
+                // and avoiding OS activation steals when windows are shown.
                 env.set_default("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
                 env.set_default("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
+                env.set_default("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+                env.set_default("SDL_JOYSTICK_RAWINPUT", "0");
+                env.set_default("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");
             }
             if let Some(cores) = self.cpu_cores {
                 env.set_default(penv::CPU_CORES, cores.to_string());
