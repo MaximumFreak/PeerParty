@@ -291,6 +291,12 @@ mod tests {
             "colyseus"
         );
         assert_eq!(service_for(Some("demo.colyseus.dev:443")).name, "colyseus");
+        assert_eq!(service_for(Some("api.pragma.gg")).name, "pragma");
+        assert_eq!(service_for(Some("pragma.gg:443")).name, "pragma");
+        assert_eq!(
+            service_for(Some("game.pragmaplatform.com:10000")).name,
+            "pragma"
+        );
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");

@@ -139,6 +139,8 @@ pub struct SdkConfig {
     pub colyseus: Option<bool>,
     /// `PEERPARTY_COLYSEUS_HOSTS`: custom Colyseus hosts, as written (empty when unset).
     pub colyseus_hosts: Vec<String>,
+    pub pragma: Option<bool>,
+    pub pragma_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -168,6 +170,7 @@ pub struct SdkConfig {
     pub beamable_dir: Option<PathBuf>,
     pub normcore_dir: Option<PathBuf>,
     pub colyseus_dir: Option<PathBuf>,
+    pub pragma_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -366,6 +369,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                pragma: switch(env::PRAGMA),
+                pragma_hosts: env::parse_list(&get(env::PRAGMA_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -391,6 +399,7 @@ impl HookConfig {
                 beamable_dir: dir(env::BEAMABLE_DIR),
                 normcore_dir: dir(env::NORMCORE_DIR),
                 colyseus_dir: dir(env::COLYSEUS_DIR),
+                pragma_dir: dir(env::PRAGMA_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -522,6 +531,10 @@ impl HookConfig {
         Self::live_dir(env::COLYSEUS_DIR, self.sdk.colyseus_dir.as_ref())
     }
 
+    pub fn pragma_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::PRAGMA_DIR, self.sdk.pragma_dir.as_ref())
+    }
+
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
@@ -648,6 +661,12 @@ mod tests {
                 "colyseus.example.test, *.colyseus.test",
             ),
             ("PEERPARTY_COLYSEUS_DIR", r"C:\colyseus"),
+            ("PEERPARTY_PRAGMA", "1"),
+            (
+                "PEERPARTY_PRAGMA_HOSTS",
+                "pragma.example.test, *.pragma.test",
+            ),
+            ("PEERPARTY_PRAGMA_DIR", r"C:\pragma"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
             ("PEERPARTY_SHIFT", "1"),
@@ -709,6 +728,9 @@ mod tests {
             ["colyseus.example.test", "*.colyseus.test"]
         );
         assert_eq!(c.sdk.colyseus_dir, Some(PathBuf::from(r"C:\colyseus")));
+        assert_eq!(c.sdk.pragma, Some(true));
+        assert_eq!(c.sdk.pragma_hosts, ["pragma.example.test", "*.pragma.test"]);
+        assert_eq!(c.sdk.pragma_dir, Some(PathBuf::from(r"C:\pragma")));
         assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);

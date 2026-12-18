@@ -33,6 +33,7 @@ pub static DNS: &[&DnsService] = &[
     &crate::beamable::DNS,
     &crate::normcore::DNS,
     &crate::colyseus::DNS,
+    &crate::pragma::DNS,
     &crate::xboxlive::DNS,
     &crate::photon::DNS,
     &crate::demonware::DNS,
@@ -62,6 +63,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::beamable::HTTPS,
     &crate::normcore::HTTPS,
     &crate::colyseus::HTTPS,
+    &crate::pragma::HTTPS,
     &crate::playfab::HTTPS,
 ];
 
@@ -91,6 +93,8 @@ pub static OTHER_LOBBIES: &[&str] = &[
     crate::beamable::PARTY_NS,
     crate::normcore::ROOM_NS,
     crate::colyseus::ROOM_NS,
+    crate::pragma::PARTY_NS,
+    crate::pragma::GAME_NS,
     crate::shift::session::NS,
     crate::blaze::NS,
     crate::ubisoft::NS,
@@ -153,6 +157,8 @@ mod tests {
             ("normcore-matcher.normcore.io", "normcore"),
             ("us-nyc-12345.colyseus.cloud", "colyseus"),
             ("demo.colyseus.dev", "colyseus"),
+            ("api.pragma.gg", "pragma"),
+            ("social.pragmaplatform.com", "pragma"),
             ("social.xboxlive.com", "xboxlive"),
             ("ns.exitgames.com", "photon"),
             ("title-pc-auth3.prod.demonware.net", "demonware"),

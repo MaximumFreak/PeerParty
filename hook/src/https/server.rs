@@ -99,6 +99,10 @@ pub fn serve_plain(mut conn: TcpStream) {
                 crate::normcore::ws::serve_plain(conn, &req, pending);
                 return;
             }
+            if service.name == "pragma" {
+                crate::pragma::ws::serve_plain(conn, &req, pending);
+                return;
+            }
         }
         if !dispatch_request(&mut conn, service, &req, close) {
             return;

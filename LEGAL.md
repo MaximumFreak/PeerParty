@@ -91,6 +91,12 @@ players on one PC, directly with friends, and after its online services have clo
     room games with PeerParty's own room IDs, seat reservations, and reconnection tokens;
     billing, store, purchase, currency, wallet, entitlement, and admin endpoints are
     refused with `403` and never grant entitlements;
+  - Pragma Engine (`*.pragma.gg`, `*.pragmaplatform.com`, or configured custom
+    endpoints) backend info, login queue, account sign-in/session, parties,
+    matchmaking, game instances, friends, presence, player data, telemetry, and
+    WebSocket notifications run over the local LAN; order, payment, store, and
+    entitlement endpoints or inventory grant/purchase mutations are refused with
+    `403` / `ERROR_FORBIDDEN` and never grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -200,6 +206,7 @@ compatible with.
 - Beamable is a trademark of Beamable, Inc.
 - Normcore is a trademark of Normal VR, Inc.
 - Colyseus is a trademark of its respective owner.
+- Pragma and Pragma Engine are trademarks of Pragma Platform, Inc.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

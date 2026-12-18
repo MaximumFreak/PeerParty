@@ -48,6 +48,7 @@ mod nakama;
 mod normcore;
 mod photon;
 mod playfab;
+mod pragma;
 mod pros;
 mod rallyhere;
 mod shift;
