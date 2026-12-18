@@ -205,10 +205,14 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
         for line in vdf.lines() {
             if let Some(path) = acf_value(line, "path") {
                 let lib = PathBuf::from(path).join("steamapps");
-                if !libs
-                    .iter()
-                    .any(|l| l.as_os_str().eq_ignore_ascii_case(lib.as_os_str()))
-                {
+                let lib_canon = fs::canonicalize(&lib).ok();
+                let same = |l: &PathBuf| {
+                    l.as_os_str().eq_ignore_ascii_case(lib.as_os_str())
+                        || lib_canon
+                            .as_ref()
+                            .is_some_and(|c| fs::canonicalize(l).ok().as_ref() == Some(c))
+                };
+                if !libs.iter().any(same) {
                     libs.push(lib);
                 }
             }
@@ -270,6 +274,14 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
                 continue;
             };
             if id == STEAMWORKS_SAMPLE || STEAM_TOOLS.iter().any(|t| name.starts_with(t)) {
+                continue;
+            }
+            // Skip manifests that explicitly mark the app as not fully installed (e.g.
+            // queued/paused initial download) or currently uninstalling. Synthetic
+            // manifests that omit `StateFlags` are still accepted.
+            if let Some(flags) = acf_value(&text, "StateFlags").and_then(|v| v.parse::<u32>().ok())
+                && ((flags & 4) == 0 || (flags & 2048) != 0)
+            {
                 continue;
             }
             // A full path stays as it is (`join` replaces): a recording's library
@@ -517,6 +529,41 @@ mod tests {
             ["DirectGame", "Lantern"],
             "Heroic folder itself, Prefixes, and store-claimed games must not be emitted"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skips_uninstalled_and_uninstalling_steam_manifests() {
+        let root =
+            std::env::temp_dir().join(format!("peerparty-stateflags-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let apps = root.join("steamapps");
+        for dir in ["Installed", "UpdateQueued", "Downloading", "Uninstalling"] {
+            let d = apps.join("common").join(dir);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join(format!("{dir}.exe")), "MZ").unwrap();
+        }
+        // StateFlags 4 = FullyInstalled; 6 = FullyInstalled | UpdateRequired;
+        // 1026 = UpdateRequired | UpdateRunning (not installed); 2052 = FullyInstalled | Uninstalling.
+        for (id, name, flags) in [
+            ("101", "Installed", "4"),
+            ("102", "UpdateQueued", "6"),
+            ("103", "Downloading", "1026"),
+            ("104", "Uninstalling", "2052"),
+        ] {
+            fs::write(
+                apps.join(format!("appmanifest_{id}.acf")),
+                format!(
+                    "\"AppState\"\n{{\n\t\"appid\"\t\t\"{id}\"\n\t\"name\"\t\t\"{name}\"\n\t\"installdir\"\t\t\"{name}\"\n\t\"StateFlags\"\t\t\"{flags}\"\n}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let found = std::cell::RefCell::new(Vec::new());
+        steam_games(&root, &[apps], &|g| found.borrow_mut().push(g.name));
+        let mut names = found.into_inner();
+        names.sort();
+        assert_eq!(names, ["Installed", "UpdateQueued"]);
         let _ = fs::remove_dir_all(&root);
     }
 }

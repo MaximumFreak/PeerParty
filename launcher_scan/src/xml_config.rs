@@ -61,11 +61,38 @@ pub fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
     tags(xml, name).into_iter().next()
 }
 
+/// Reads a UTF-8 (with or without BOM) or UTF-16LE/BE (with BOM) XML file.
+pub fn read_xml(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (chunks, rem) = rest.as_chunks::<2>();
+        if !rem.is_empty() {
+            return None;
+        }
+        let units: Vec<u16> = chunks.iter().copied().map(u16::from_le_bytes).collect();
+        return String::from_utf16(&units).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (chunks, rem) = rest.as_chunks::<2>();
+        if !rem.is_empty() {
+            return None;
+        }
+        let units: Vec<u16> = chunks.iter().copied().map(u16::from_be_bytes).collect();
+        return String::from_utf16(&units).ok();
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(
+        text.strip_prefix('\u{feff}')
+            .map(str::to_string)
+            .unwrap_or(text),
+    )
+}
+
 /// The MicrosoftGame.config in a package's folder, if it has one.
 pub fn read_config(content: &Path) -> Option<String> {
     ["MicrosoftGame.config", "MicrosoftGame.Config"]
         .iter()
-        .find_map(|n| std::fs::read_to_string(content.join(n)).ok())
+        .find_map(|n| read_xml(&content.join(n)))
 }
 
 /// The programs a MicrosoftGame.config lists: each Executable's Name (a path in the
@@ -120,5 +147,46 @@ mod tests {
     fn ignores_unterminated_comment() {
         let xml = r#"<Game><!-- <Executable Name="Ghost.exe" />"#;
         assert!(executables(xml).is_empty());
+    }
+
+    #[test]
+    fn reads_utf8_bom_and_utf16_configs() {
+        let root = std::env::temp_dir().join(format!("peerparty-xml-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let body = r#"<Game><ExecutableList><Executable Name="Bin/App.exe" Id="App" /></ExecutableList></Game>"#;
+
+        // UTF-16LE with BOM
+        let mut le = vec![0xFFu8, 0xFE];
+        for u in body.encode_utf16() {
+            le.extend_from_slice(&u.to_le_bytes());
+        }
+        let le_path = root.join("le.xml");
+        std::fs::write(&le_path, &le).unwrap();
+        assert_eq!(
+            main_program(&read_xml(&le_path).unwrap()).as_deref(),
+            Some("Bin\\App.exe")
+        );
+
+        // UTF-16BE with BOM
+        let mut be = vec![0xFEu8, 0xFF];
+        for u in body.encode_utf16() {
+            be.extend_from_slice(&u.to_be_bytes());
+        }
+        let be_path = root.join("be.xml");
+        std::fs::write(&be_path, &be).unwrap();
+        assert_eq!(
+            main_program(&read_xml(&be_path).unwrap()).as_deref(),
+            Some("Bin\\App.exe")
+        );
+
+        // UTF-8 with BOM
+        let utf8_path = root.join("MicrosoftGame.config");
+        std::fs::write(&utf8_path, format!("\u{feff}{body}")).unwrap();
+        let cfg = read_config(&root).unwrap();
+        assert!(!cfg.starts_with('\u{feff}'));
+        assert_eq!(main_program(&cfg).as_deref(), Some("Bin\\App.exe"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

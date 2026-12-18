@@ -15,7 +15,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::scan::{acf_value, steam_dir, steam_libraries};
+#[cfg(unix)]
+use crate::linux_scan::steam_libraries;
+#[cfg(not(unix))]
+use crate::scan::steam_libraries;
+use crate::scan::{acf_value, steam_dir};
 
 /// What a look through the game's folder found.
 #[derive(Clone)]
