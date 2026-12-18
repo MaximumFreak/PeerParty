@@ -574,7 +574,9 @@ pub unsafe fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
         return None;
     }
     let proxy = unsafe { &*(this as *const Proxy) };
-    let i = stand_in_slot(proxy.version, name)?;
+    // Exact signature match only: `call_real!` callers hard-code the expected ABI, so
+    // they must never fall back to an older `~N`-suffixed slot with different arguments.
+    let i = slot(proxy.version, name)?;
     let vtable = unsafe { *(proxy.real as *const *const usize) };
     Some((proxy.real, unsafe { *vtable.add(i) }))
 }
@@ -874,6 +876,12 @@ fn flat_accessor(name: &str) -> Option<(String, bool)> {
         "NetworkingMessages" => ("SteamNetworkingMessages", false),
         "NetworkingUtils" => ("SteamNetworkingUtils", false),
         "Utils" => ("SteamUtils", false),
+        "RemoteStorage" => ("STEAMREMOTESTORAGE_INTERFACE_VERSION", false),
+        "Apps" => ("STEAMAPPS_INTERFACE_VERSION", false),
+        "UserStats" => ("STEAMUSERSTATS_INTERFACE_VERSION", false),
+        "UGC" => ("STEAMUGC_INTERFACE_VERSION", false),
+        "Input" => ("SteamInput", false),
+        "Controller" => ("SteamController", false),
         "GameServerUtils" => ("SteamUtils", true),
         "GameServer" => ("SteamGameServer", true),
         "GameServerNetworking" => ("SteamNetworking", true),
@@ -1202,10 +1210,11 @@ pub fn flat_swap(name: &str) -> Option<usize> {
 
 const FLAT_THUNK: usize = 112;
 
-/// Methods that return a class (a CSteamID, a SteamIPAddress_t). The C++ method returns
-/// it through a hidden pointer after `this`; the flat function in a register, or through
-/// a hidden pointer before `self`. A trampoline can't bridge that: PeerParty's own get
-/// adapters (`adapters`), the rest stay with steam_api's flat function.
+/// Methods that return a class or struct by value (a CSteamID, a SteamIPAddress_t, an
+/// Input*ActionData_t / InputMotionData_t). The C++ method returns it through a hidden
+/// pointer after `this`; the flat function in a register, or through a hidden pointer
+/// before `self`. A trampoline can't bridge that: PeerParty's own get adapters
+/// (`adapters`), the rest stay with steam_api's flat function.
 const RETURNS_CLASS: &[&str] = &[
     "GetSteamID",
     "GetFriendByIndex",
@@ -1220,6 +1229,10 @@ const RETURNS_CLASS: &[&str] = &[
     "GetLobbyOwner",
     "CreateUnauthenticatedUserConnection",
     "GetPublicIP",
+    "GetAppOwner",
+    "GetDigitalActionData",
+    "GetAnalogActionData",
+    "GetMotionData",
 ];
 
 /// "SteamAPI_ISteamUser_GetSteamID" -> ("SteamUser", "GetSteamID"), for the interfaces
@@ -1239,6 +1252,12 @@ fn flat_interface(name: &str) -> Option<(&str, &str)> {
             | "SteamGameServer"
             | "SteamClient"
             | "SteamUtils"
+            | "SteamRemoteStorage"
+            | "SteamApps"
+            | "SteamUserStats"
+            | "SteamUGC"
+            | "SteamInput"
+            | "SteamController"
     );
     (ours && !method.is_empty()).then_some((iface, method))
 }
@@ -1261,6 +1280,27 @@ unsafe fn member(this: usize, name: &str) -> Option<usize> {
     Some(unsafe { *proxy.vtable.add(i) })
 }
 
+/// Fallback for flat API calls into an older interface version whose vtable entry carries
+/// an arity suffix (`Method~N`) because a newer SDK later changed the signature. Matches
+/// only when there is a single `{name}~<digits>` slot so overloaded methods are never
+/// mis-dispatched.
+fn unique_suffixed_slot(version: &str, name: &str) -> Option<usize> {
+    let names = layout(version)?.1;
+    let mut matches = names.iter().enumerate().filter(|(_, entry)| {
+        entry
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('~'))
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let (idx, _) = matches.next()?;
+    matches.next().is_none().then_some(idx)
+}
+
+fn resolve_stand_in_slot(version: &str, name: &str) -> Option<usize> {
+    let find = |n: &str| slot(version, n).or_else(|| unique_suffixed_slot(version, n));
+    find(name).or_else(|| name.strip_suffix("_DEPRECATED").and_then(find))
+}
+
 /// `slot` for a stand-in's version (one of vt.rs's own strings), remembered: every flat
 /// API call through a stand-in asks, and `slot` searches the tables by name.
 fn stand_in_slot(version: &'static str, name: &str) -> Option<usize> {
@@ -1268,7 +1308,7 @@ fn stand_in_slot(version: &'static str, name: &str) -> Option<usize> {
     if let Some(&i) = STATE.slots.read().get(&key).and_then(|m| m.get(name)) {
         return i;
     }
-    let i = slot(version, name);
+    let i = resolve_stand_in_slot(version, name);
     STATE
         .slots
         .write()
@@ -2819,8 +2859,32 @@ mod tests {
             got("SteamAPI_SteamGameServerNetworkingMessages_SteamAPI_v002"),
             Some(("SteamNetworkingMessages002".into(), true))
         );
+        assert_eq!(
+            got("SteamAPI_SteamRemoteStorage_v016"),
+            Some(("STEAMREMOTESTORAGE_INTERFACE_VERSION016".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamApps_v009"),
+            Some(("STEAMAPPS_INTERFACE_VERSION009".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamUserStats_v013"),
+            Some(("STEAMUSERSTATS_INTERFACE_VERSION013".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamUGC_v021"),
+            Some(("STEAMUGC_INTERFACE_VERSION021".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamInput_v007"),
+            Some(("SteamInput007".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamController_v008"),
+            Some(("SteamController008".into(), false))
+        );
         // Not accessors, or interfaces PeerParty leaves alone.
-        assert_eq!(got("SteamAPI_SteamApps_v008"), None);
+        assert_eq!(got("SteamAPI_SteamVideo_v007"), None);
         assert_eq!(got("SteamAPI_ISteamUser_GetSteamID"), None);
         assert_eq!(got("SteamAPI_SteamUser_vX"), None);
         // Every client accessor names a version PeerParty has a layout for.
@@ -2830,9 +2894,128 @@ mod tests {
             "SteamMatchMaking009",
             "SteamNetworking006",
             "SteamUtils010",
+            "STEAMREMOTESTORAGE_INTERFACE_VERSION016",
+            "STEAMAPPS_INTERFACE_VERSION009",
+            "STEAMUSERSTATS_INTERFACE_VERSION013",
+            "STEAMUGC_INTERFACE_VERSION021",
+            "SteamInput007",
+            "SteamController008",
         ] {
             assert!(layout(v).is_some(), "{v}");
         }
+    }
+
+    #[test]
+    fn flat_interface_and_returns_class_cover_wrapped_interfaces() {
+        for (export, expected_method) in [
+            ("SteamAPI_ISteamRemoteStorage_FileWrite", Some("FileWrite")),
+            (
+                "SteamAPI_ISteamApps_GetLaunchCommandLine",
+                Some("GetLaunchCommandLine"),
+            ),
+            (
+                "SteamAPI_ISteamUserStats_RequestUserStats",
+                Some("RequestUserStats"),
+            ),
+            (
+                "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest",
+                Some("CreateQueryUserUGCRequest"),
+            ),
+            (
+                "SteamAPI_ISteamInput_GetConnectedControllers",
+                Some("GetConnectedControllers"),
+            ),
+            ("SteamAPI_ISteamController_RunFrame", Some("RunFrame")),
+            // Struct-by-value methods stay on steam_api's flat function (hidden sret ABI).
+            ("SteamAPI_ISteamApps_GetAppOwner", None),
+            ("SteamAPI_ISteamInput_GetDigitalActionData", None),
+            ("SteamAPI_ISteamInput_GetAnalogActionData", None),
+            ("SteamAPI_ISteamInput_GetMotionData", None),
+            ("SteamAPI_ISteamController_GetDigitalActionData", None),
+            ("SteamAPI_ISteamController_GetAnalogActionData", None),
+            ("SteamAPI_ISteamController_GetMotionData", None),
+        ] {
+            assert_eq!(flat_method(export), expected_method, "{export}");
+        }
+    }
+
+    #[test]
+    fn stand_in_slot_resolves_unique_suffixed_and_deprecated_names() {
+        // Unique `~N`-suffixed fallback on older interface versions, and exact match on newer.
+        assert_eq!(
+            stand_in_slot("SteamNetworkingSockets012", "SendMessages"),
+            slot("SteamNetworkingSockets012", "SendMessages~3")
+        );
+        assert_eq!(
+            stand_in_slot("SteamNetworkingSockets012", "SendMessages"),
+            Some(12)
+        );
+        assert_eq!(
+            stand_in_slot("SteamNetworkingSockets012", "CreateSocketPair"),
+            slot("SteamNetworkingSockets012", "CreateSocketPair~5")
+        );
+        assert_eq!(
+            stand_in_slot("SteamNetworkingSockets012", "CreateSocketPair"),
+            Some(19)
+        );
+        assert_eq!(
+            stand_in_slot("SteamNetworkingSockets013", "SendMessages"),
+            Some(12)
+        );
+        assert_eq!(
+            stand_in_slot("SteamNetworkingSockets013", "CreateSocketPair"),
+            Some(19)
+        );
+        // Ambiguous overloaded `~N` entries must not be mis-dispatched.
+        assert_eq!(
+            stand_in_slot("STEAMUSERSTATS_INTERFACE_VERSION013", "GetStat"),
+            None
+        );
+        assert_eq!(stand_in_slot("SteamFriends001", "SendMsgToFriend"), None);
+        // SAME_CALL aliases remain intact.
+        assert_eq!(
+            stand_in_slot("SteamFriends004", "GetFriendCount"),
+            slot("SteamFriends004", "GetFriendCount")
+        );
+        assert!(stand_in_slot("SteamFriends004", "GetFriendCount").is_some());
+        // `_DEPRECATED`-suffixed flat exports resolve to the base stand-in slot.
+        assert_eq!(
+            stand_in_slot(
+                "SteamGameServer015",
+                "SendUserConnectAndAuthenticate_DEPRECATED"
+            ),
+            slot("SteamGameServer015", "SendUserConnectAndAuthenticate")
+        );
+        assert_eq!(
+            stand_in_slot("SteamGameServer015", "SendUserDisconnect_DEPRECATED"),
+            slot("SteamGameServer015", "SendUserDisconnect")
+        );
+        assert_eq!(
+            stand_in_slot("SteamUser023", "InitiateGameConnection_DEPRECATED"),
+            slot("SteamUser023", "InitiateGameConnection")
+        );
+        assert_eq!(
+            stand_in_slot("SteamUser023", "TerminateGameConnection_DEPRECATED"),
+            slot("SteamUser023", "TerminateGameConnection")
+        );
+        // Literal `_DEPRECATED` entries in vt.rs still match directly.
+        assert_eq!(
+            stand_in_slot(
+                "SteamGameServer015",
+                "SetMasterServerHeartbeatInterval_DEPRECATED"
+            ),
+            slot(
+                "SteamGameServer015",
+                "SetMasterServerHeartbeatInterval_DEPRECATED"
+            )
+        );
+        assert!(
+            stand_in_slot(
+                "SteamGameServer015",
+                "SetMasterServerHeartbeatInterval_DEPRECATED"
+            )
+            .is_some()
+        );
     }
 
     #[test]

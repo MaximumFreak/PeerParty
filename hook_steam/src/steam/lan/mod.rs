@@ -210,8 +210,7 @@ pub fn rich_presence_join(from: PeerId, connect: &str) {
         friend: steam_id(from),
         connect: [0; 256],
     };
-    let n = connect.len().min(255);
-    msg.connect[..n].copy_from_slice(&connect.as_bytes()[..n]);
+    crate::sys::ffi::copy_cstr_slice(&mut msg.connect, connect);
     crate::steam::inject(GAME_RICH_PRESENCE_JOIN_REQUESTED, bytes(&msg));
 }
 

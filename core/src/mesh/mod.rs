@@ -514,7 +514,10 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                             shared = now_heard;
                         }
                         for (id, ip, tcp) in board.heard_by(&others) {
-                            if id != cfg.me && wanted(id, &cfg, &sink, &upgrades) {
+                            if id != cfg.me
+                                && !upgrades.backing_off(id)
+                                && wanted(id, &cfg, &sink, &upgrades)
+                            {
                                 dial(ip, tcp, id, true, &cfg, &sink, &dialing, &data, &upgrades);
                             }
                         }

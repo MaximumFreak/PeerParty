@@ -539,6 +539,135 @@ fn a_repeated_join_is_quiet() {
     assert_eq!(s.lobbies["x"].lobby, l);
 }
 
+/// When an already-joined member re-sends `Msg::Join` (e.g. after losing its initial
+/// `JoinReply` and `Msg::State`), the host sends both `JoinReply(Ok)` and `Msg::State`
+/// so the member's roster, attrs, and migration secret catch up without emitting a
+/// duplicate `MemberStatus::Joined` event.
+#[test]
+fn a_repeated_join_resends_state_to_requester() {
+    let port = crate::test_ports::claim(1);
+    let make = |name: &str| {
+        Lan::start(Options {
+            game: "test-repeated-join-state".into(),
+            identity: Identity::ephemeral(name),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start")
+    };
+    let host = make("host");
+    let guest = make("guest");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.peer_ip(guest.me()).is_none() || guest.peer_ip(host.me()).is_none() {
+        assert!(Instant::now() < deadline, "peers never connected");
+        host.tick();
+        guest.tick();
+        let _ = host.poll();
+        let _ = guest.poll();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut lobby = Lobby::new("steam.lobby");
+    lobby.host_migration = true;
+    lobby.attrs.push(Attr {
+        key: "mode".into(),
+        value: crate::lobby::Value::Str("coop".into()),
+        public: true,
+    });
+    let created = host.create_lobby(lobby).expect("create_lobby");
+    guest.join(&created).expect("initial join");
+
+    let mut joined = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !joined {
+        assert!(Instant::now() < deadline, "initial join timed out");
+        host.tick();
+        guest.tick();
+        let _ = host.poll();
+        for ev in guest.poll() {
+            if matches!(
+                ev,
+                Event::JoinDone {
+                    lobby,
+                    result: JoinResult::Ok
+                } if lobby == created.id
+            ) {
+                joined = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Drop the guest's local lobby state and re-join with an empty placeholder
+    // (as if the initial JoinReply + Msg::State were lost).
+    guest.inner.state.lock().lobbies.remove(&created.id);
+    let mut placeholder = Lobby::new("steam.lobby");
+    placeholder.id = created.id.clone();
+    placeholder.owner = host.me();
+    guest.join(&placeholder).expect("re-join");
+
+    let mut rejoined = false;
+    let mut host_dup_join = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rejoined
+        || guest
+            .lobby(&created.id)
+            .is_none_or(|l| l.member(guest.me()).is_none())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "re-join did not receive Msg::State (rejoined={rejoined}, lobby={:?})",
+            guest.lobby(&created.id)
+        );
+        host.tick();
+        guest.tick();
+        for ev in host.poll() {
+            if matches!(
+                ev,
+                Event::MemberStatus {
+                    lobby,
+                    member,
+                    status: MemberStatus::Joined
+                } if lobby == created.id && member == guest.me()
+            ) {
+                host_dup_join = true;
+            }
+        }
+        for ev in guest.poll() {
+            if matches!(
+                ev,
+                Event::JoinDone {
+                    lobby,
+                    result: JoinResult::Ok
+                } if lobby == created.id
+            ) {
+                rejoined = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert!(
+        !host_dup_join,
+        "host emitted duplicate MemberStatus::Joined"
+    );
+    let got = guest.lobby(&created.id).expect("guest lobby");
+    assert!(got.member(host.me()).is_some());
+    assert!(got.member(guest.me()).is_some());
+    assert!(got.attrs.iter().any(|a| a.key == "mode"));
+    assert!(
+        guest.inner.state.lock().lobbies[&created.id]
+            .secret
+            .is_some(),
+        "trusted member should receive migration secret on repeated join"
+    );
+}
+
 /// The owner's front end decides on the secret a join comes with; a refused joiner
 /// isn't added, an accepted one is.
 #[test]

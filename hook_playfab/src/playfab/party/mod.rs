@@ -634,9 +634,7 @@ fn trace(name: &str, detail: impl FnOnce() -> String) {
 
 fn fixed<const N: usize>(s: &str) -> [u8; N] {
     let mut out = [0u8; N];
-    let b = s.as_bytes();
-    let n = b.len().min(N - 1);
-    out[..n].copy_from_slice(&b[..n]);
+    crate::sys::ffi::copy_cstr_slice(&mut out, s);
     out
 }
 

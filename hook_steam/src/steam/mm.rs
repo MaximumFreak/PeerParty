@@ -633,15 +633,10 @@ fn enter_result(lobby: u64, call: u64, response: u32) {
     }
 }
 
-/// Copies `src` into a C buffer of `cap` bytes, always terminated.
+/// Copies `src` into a C buffer of `cap` bytes, always NUL-terminated at a UTF-8 boundary.
 fn copy_out(dst: *mut c_char, cap: i32, src: &str) {
-    if dst.is_null() || cap <= 0 {
-        return;
-    }
-    let n = src.len().min(cap as usize - 1);
-    unsafe {
-        std::ptr::copy_nonoverlapping(src.as_ptr(), dst as *mut u8, n);
-        *dst.add(n) = 0;
+    if cap > 0 {
+        unsafe { crate::sys::ffi::copy_cstr(dst.cast::<u8>(), cap as usize, src) };
     }
 }
 
@@ -1730,5 +1725,14 @@ mod tests {
             ),
             other_ip
         );
+    }
+
+    #[test]
+    fn copy_out_does_not_split_multibyte_utf8() {
+        let mut buf = [0x7Fi8; 6];
+        copy_out(buf.as_mut_ptr(), buf.len() as i32, "日本語");
+        let bytes: Vec<u8> = buf.iter().map(|&b| b as u8).collect();
+        let end = bytes.iter().position(|&b| b == 0).unwrap();
+        assert_eq!(std::str::from_utf8(&bytes[..end]), Ok("日"));
     }
 }

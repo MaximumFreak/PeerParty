@@ -38,7 +38,12 @@ pub(super) unsafe fn write_sa(sa: *mut u8, addr: SocketAddrV4, v6: bool, len: i3
     let b = unsafe { std::slice::from_raw_parts_mut(sa, n) };
     b[2..4].copy_from_slice(&addr.port().to_be_bytes());
     if v6 {
-        b[8..24].copy_from_slice(&addr.ip().to_ipv6_mapped().octets());
+        let octets = if addr.ip().is_unspecified() {
+            std::net::Ipv6Addr::UNSPECIFIED.octets()
+        } else {
+            addr.ip().to_ipv6_mapped().octets()
+        };
+        b[8..24].copy_from_slice(&octets);
         if n >= 28 {
             b[24..28].copy_from_slice(&0u32.to_ne_bytes());
         }
@@ -67,7 +72,9 @@ pub(super) fn build_sa(addr: SocketAddrV4, v6: bool) -> ([u8; 28], i32) {
     if v6 {
         buf[0..2].copy_from_slice(&AF_INET6.to_le_bytes());
         buf[2..4].copy_from_slice(&addr.port().to_be_bytes());
-        buf[8..24].copy_from_slice(&addr.ip().to_ipv6_mapped().octets());
+        if !addr.ip().is_unspecified() {
+            buf[8..24].copy_from_slice(&addr.ip().to_ipv6_mapped().octets());
+        }
         (buf, 28)
     } else {
         buf[0..2].copy_from_slice(&AF_INET.to_le_bytes());

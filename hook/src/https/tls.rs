@@ -687,17 +687,23 @@ fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi::c_void) -
             _ => return false,
         }
     } else {
-        // Named providers ("System", "SystemRegistry") take a wide store name.
+        // Named providers ("System", "SystemRegistry") take a wide store name; all other
+        // named providers ("File", "Reg", "PKCS7", etc.) pass non-string `pvPara` values
+        // (such as an OS `HANDLE` or `HKEY`) that must never be dereferenced as a string.
         let name = unsafe { std::ffi::CStr::from_ptr(provider as *const core::ffi::c_char) };
-        let name = name.to_bytes();
-        name.eq_ignore_ascii_case(b"System") || name.eq_ignore_ascii_case(b"SystemRegistry")
+        match name.to_bytes() {
+            n if n.eq_ignore_ascii_case(b"System") || n.eq_ignore_ascii_case(b"SystemRegistry") => {
+                true
+            }
+            _ => return false,
+        }
     };
     // At most 5 units: "ROOT" and its terminator.
     let mut text = [0u16; 5];
     for (i, slot) in text.iter_mut().enumerate() {
         let c = unsafe {
             if wide_name {
-                *(para as *const u16).add(i)
+                std::ptr::read_unaligned((para as *const u16).add(i))
             } else {
                 *(para as *const u8).add(i) as u16
             }
@@ -1459,6 +1465,21 @@ mod tests {
             wide("ROOTS").as_ptr() as *const _
         ));
         assert!(!opens_root(CERT_STORE_PROV_MEMORY as _, 0, ptr::null()));
+        assert!(!opens_root(
+            c"File".as_ptr().cast(),
+            0,
+            ptr::without_provenance(0x100)
+        ));
+        assert!(!opens_root(
+            c"Reg".as_ptr().cast(),
+            0,
+            ptr::without_provenance(0x8000_0001)
+        ));
+        assert!(!opens_root(
+            c"Filename_A".as_ptr().cast(),
+            0,
+            c"ROOT".as_ptr().cast()
+        ));
     }
 
     #[test]

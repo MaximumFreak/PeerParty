@@ -44,6 +44,28 @@ fn unsupported(script: &Path, n: usize, line: &str) -> String {
     )
 }
 
+/// Whether the token immediately following `start` (or `"start"`) begins with `"`.
+fn start_has_quoted_title(line: &str) -> bool {
+    let mut quoted = false;
+    let mut started = false;
+    let mut end = line.len();
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            ' ' | '\t' if !quoted && started => {
+                end = i;
+                break;
+            }
+            ' ' | '\t' if !quoted => {}
+            _ => started = true,
+        }
+    }
+    line[end..].trim_start().starts_with('"')
+}
+
 /// Splits a command line the way cmd and the C runtime do for simple cases: spaces
 /// separate, double quotes group (and are dropped).
 fn split(line: &str) -> Vec<String> {
@@ -173,7 +195,7 @@ pub fn parse(
                 {
                     words.remove(0);
                     // The window title: start's first quoted word.
-                    if line[5..].trim_start().starts_with('"') {
+                    if !words.is_empty() && start_has_quoted_title(&line) {
                         words.remove(0);
                     }
                     while words.first().is_some_and(|w| w.starts_with('/')) {
@@ -443,9 +465,15 @@ mod tests {
             "Game.exe > log.txt",
             "@echo off",
             "notes.txt",
+            "start\"",
+            "start \"\"",
+            "start \"unclosed",
         ] {
             let e = run(text, &[]).unwrap_err();
             assert!(e.contains(".exe instead"), "{text}: {e}");
         }
+        let w = run("\"start\" \"\" Game.exe -lan", &[]).unwrap();
+        assert_eq!(w.exe, Path::new(r"D:\Games\Some Game\Game.exe"));
+        assert_eq!(w.args, [OsString::from("-lan")]);
     }
 }

@@ -27,8 +27,9 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::Weak;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,9 @@ const BACKLOG: usize = 1 << 20;
 /// A player in between whose connection to the far end has this much not yet written
 /// ends the relayed connection rather than queue without end.
 const HOP_QUEUE_MAX: usize = 8 << 20;
+/// Per-message overhead charged against `HOP_QUEUE_MAX` for each queued `End::tx` chunk
+/// (`Vec<u8>` buffer + channel node) so tiny `DATA` frames cannot amplify heap usage.
+const END_QUEUE_OVERHEAD: usize = 64;
 /// How long a pump waiting for the player in between to catch up (BACKLOG) sleeps
 /// before it looks again, at most: nothing wakes it for that.
 const WAIT_AT_MOST: Duration = Duration::from_millis(10);
@@ -82,7 +86,28 @@ const ANSWER_LEN: usize = 1 + 48 + 64;
 struct End {
     /// What goes to our mesh's side of it.
     tx: Sender<Vec<u8>>,
+    /// Plaintext bytes plus per-message overhead currently queued in `tx`, bounded at
+    /// `HOP_QUEUE_MAX`.
+    queued: Arc<AtomicUsize>,
     crypt: Crypt,
+}
+
+fn end_queue_charge(plain_len: usize) -> usize {
+    plain_len.saturating_add(END_QUEUE_OVERHEAD)
+}
+
+fn enqueue_end(tx: &Sender<Vec<u8>>, queued: &AtomicUsize, data: Vec<u8>) -> bool {
+    let charge = end_queue_charge(data.len());
+    let prev = queued.fetch_add(charge, Ordering::Relaxed);
+    if prev.saturating_add(charge) > HOP_QUEUE_MAX {
+        queued.fetch_sub(charge, Ordering::Relaxed);
+        return false;
+    }
+    if tx.send(data).is_err() {
+        queued.fetch_sub(charge, Ordering::Relaxed);
+        return false;
+    }
+    true
 }
 
 enum Crypt {
@@ -217,6 +242,7 @@ pub(super) struct Start {
     pub key: EndKey,
     pub listener: TcpListener,
     pub rx: Receiver<Vec<u8>>,
+    pub queued: Arc<AtomicUsize>,
 }
 
 fn hop_key(a: PeerId, b: PeerId, stream: u64) -> (PeerId, PeerId, u64) {
@@ -369,6 +395,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         };
         let key = (hop, far, stream);
         let (tx, rx) = mpsc::channel();
+        let queued = Arc::new(AtomicUsize::new(0));
         // Our half of the key exchange, and the connection we lost (both handshake
         // numbers, ours first): the far end's answer keys the connection.
         let mine = Ephemeral::new();
@@ -400,6 +427,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             key,
             End {
                 tx,
+                queued: queued.clone(),
                 crypt: Crypt::Offered(mine),
             },
         );
@@ -415,6 +443,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             key,
             listener,
             rx,
+            queued,
         });
     }
     starts
@@ -465,7 +494,7 @@ pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
         .spawn(move || {
             let _own = own;
             match crate::accept_with_deadline(&st.listener, RELAY_TRY) {
-                Some(tcp) => pump(this_spawn, key, addr, tcp, st.rx),
+                Some(tcp) => pump(this_spawn, key, addr, tcp, st.rx, st.queued),
                 None => closed(&this_spawn, key, addr),
             }
         })
@@ -486,6 +515,7 @@ fn answer(
     fp: Option<String>,
     name: String,
     rx: Receiver<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
 ) -> bool {
     thread::Builder::new()
         .name("peerparty-relay".into())
@@ -515,14 +545,21 @@ fn answer(
             };
             register(&inner, addr, key.1, name, trust, fp);
             drop(inner);
-            pump(this, key, addr, tcp, rx);
+            pump(this, key, addr, tcp, rx, queued);
         })
         .is_ok()
 }
 
 /// Carries a relayed connection between our mesh's loopback socket and the player in
 /// between, until either side ends.
-fn pump(this: Weak<Inner>, key: EndKey, addr: SocketAddr, tcp: TcpStream, rx: Receiver<Vec<u8>>) {
+fn pump(
+    this: Weak<Inner>,
+    key: EndKey,
+    addr: SocketAddr,
+    tcp: TcpStream,
+    rx: Receiver<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+) {
     let _ = tcp.set_nodelay(true);
     let Ok(mut writer) = tcp.try_clone() else {
         let _ = tcp.shutdown(std::net::Shutdown::Both);
@@ -534,6 +571,7 @@ fn pump(this: Weak<Inner>, key: EndKey, addr: SocketAddr, tcp: TcpStream, rx: Re
         .spawn(move || {
             let mut first = HelloRewriter::default();
             while let Ok(data) = rx.recv() {
+                queued.fetch_sub(end_queue_charge(data.len()), Ordering::Relaxed);
                 let Ok(out) = first.no_udp(&data) else { break };
                 if writer.write_all(out.as_deref().unwrap_or(&data)).is_err() {
                     break;
@@ -672,7 +710,8 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
     let Some(end) = s.relay.ends.get_mut(&key) else {
         return;
     };
-    let ok = match &mut end.crypt {
+    let End { tx, queued, crypt } = end;
+    let ok = match crypt {
         Crypt::Offered(mine) => {
             let keys = parse_answer(&data)
                 .zip(far_key)
@@ -686,7 +725,7 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
                 .and_then(|((blob, _), _)| Keys::derive(&psk(me, far, stream), mine, &blob));
             match keys {
                 Some(keys) => {
-                    end.crypt = Crypt::Keyed {
+                    *crypt = Crypt::Keyed {
                         keys,
                         sent: 0,
                         got: 0,
@@ -703,11 +742,14 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
                 match keys.open_in_place_slice(*got, &stream.to_le_bytes(), sealed) {
                     Some(plain) => {
                         let plain_len = plain.len();
-                        data.copy_within(1..1 + plain_len, 0);
-                        data.truncate(plain_len);
                         *got += 1;
-                        let _ = end.tx.send(data);
-                        true
+                        if plain_len == 0 {
+                            true
+                        } else {
+                            data.copy_within(1..1 + plain_len, 0);
+                            data.truncate(plain_len);
+                            enqueue_end(tx, queued, data)
+                        }
                     }
                     None => false,
                 }
@@ -838,10 +880,12 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
         },
     );
     let (tx, rx) = mpsc::channel();
+    let queued = Arc::new(AtomicUsize::new(0));
     s.relay.ends.insert(
         key,
         End {
             tx,
+            queued: queued.clone(),
             crypt: Crypt::Keyed {
                 keys,
                 sent: 0,
@@ -869,7 +913,7 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
         refuse(s);
         return;
     };
-    if !answer(this, key, trust, fp, s.peers[&far].name.clone(), rx) {
+    if !answer(this, key, trust, fp, s.peers[&far].name.clone(), rx, queued) {
         s.relay.ends.remove(&key);
         refuse(s);
     }
@@ -981,6 +1025,17 @@ pub(super) fn peer_gone(s: &mut State, me: PeerId, peer: PeerId) {
     s.relay.tries.remove(&peer);
 }
 
+/// Drops all relay state on engine shutdown: dropping each `End::tx` closes the
+/// `peerparty-relay-in` thread and loopback socket, and clearing `ends` lets any
+/// `peerparty-relay` pump blocked in `Out::Wait` exit as soon as `Inner::wake` is
+/// signalled.
+pub(super) fn shutdown(s: &mut State) {
+    s.relay.ends.clear();
+    s.relay.hops.clear();
+    s.relay.tries.clear();
+    s.relay.inbox.clear();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1061,5 +1116,103 @@ mod tests {
             Some((offer_eph.blob, lost.0, lost.1, sig))
         );
         assert!(parse_offer(&offer[..OFFER_LEN - 1]).is_none() && parse_answer(&offer).is_none());
+    }
+
+    #[test]
+    fn enqueue_end_bounds_tiny_frames_and_rolls_back_on_overflow_or_close() {
+        let (tx, rx) = mpsc::channel();
+        let queued = AtomicUsize::new(0);
+
+        // Normal enqueue and dequeue charge/release the exact payload + overhead.
+        assert!(enqueue_end(&tx, &queued, vec![1u8; 100]));
+        assert_eq!(queued.load(Ordering::Relaxed), end_queue_charge(100));
+        let got = rx.recv().unwrap();
+        queued.fetch_sub(end_queue_charge(got.len()), Ordering::Relaxed);
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+
+        // Tiny (1-byte) frames still incur per-message overhead so they hit HOP_QUEUE_MAX
+        // well before millions of Vec/node allocations accumulate.
+        let one_byte_charge = end_queue_charge(1);
+        let max_tiny = HOP_QUEUE_MAX / one_byte_charge;
+        for _ in 0..max_tiny {
+            assert!(enqueue_end(&tx, &queued, vec![0u8; 1]));
+        }
+        let at_cap = queued.load(Ordering::Relaxed);
+        assert_eq!(at_cap, max_tiny * one_byte_charge);
+        assert!(!enqueue_end(&tx, &queued, vec![0u8; 1]));
+        assert_eq!(queued.load(Ordering::Relaxed), at_cap);
+
+        // Drain everything and verify queued returns to 0.
+        while let Ok(buf) = rx.try_recv() {
+            queued.fetch_sub(end_queue_charge(buf.len()), Ordering::Relaxed);
+        }
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+
+        // Receiver drop rolls back queued bytes cleanly.
+        drop(rx);
+        assert!(!enqueue_end(&tx, &queued, vec![2u8; 32]));
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn shutdown_wakes_and_stops_waiting_relay_pump_while_lan_stays_alive() {
+        let port = crate::test_ports::claim(1);
+        let lan = crate::lan::Lan::start(crate::lan::Options {
+            game: "test-relay-shutdown".into(),
+            identity: crate::id::Identity::ephemeral("host"),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: false,
+            public_voice: None,
+        })
+        .expect("start lan");
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("read timeout");
+
+        let key: EndKey = (PeerId([1; 16]), PeerId([2; 16]), 42);
+        let (tx, rx) = mpsc::channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        lan.inner.state.lock().relay.ends.insert(
+            key,
+            End {
+                tx,
+                queued: queued.clone(),
+                crypt: Crypt::Offered(Ephemeral::new()),
+            },
+        );
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let weak = Arc::downgrade(&lan.inner);
+        let handle = thread::spawn(move || {
+            pump(weak, key, addr, server, rx, queued);
+            let _ = done_tx.send(());
+        });
+
+        // Push data so `pump` reads it and parks in `Out::Wait` on `inner.wake`.
+        client.write_all(b"mesh-bytes").expect("write");
+        thread::sleep(Duration::from_millis(25));
+
+        // Keep `lan` alive (as `GLOBAL` does) while shutting it down.
+        lan.shutdown();
+
+        assert!(lan.inner.state.lock().relay.ends.is_empty());
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
+            "relay pump stayed stuck after Lan::shutdown()"
+        );
+        let mut buf = [0u8; 16];
+        let closed = matches!(client.read(&mut buf), Ok(0) | Err(_));
+        assert!(closed, "loopback relay socket stayed open after shutdown");
+        handle.join().expect("join relay pump");
+        drop(lan);
     }
 }

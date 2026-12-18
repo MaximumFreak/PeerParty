@@ -677,14 +677,7 @@ fn c_str(text: &str) -> *const c_char {
 }
 
 fn copy_out(text: &str, buf: *mut c_char, len: u32) {
-    if buf.is_null() || len == 0 {
-        return;
-    }
-    let n = text.len().min(len as usize - 1);
-    unsafe {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), buf as *mut u8, n);
-        *buf.add(n) = 0;
-    }
+    unsafe { crate::sys::ffi::copy_cstr(buf.cast::<u8>(), len as usize, text) };
 }
 
 fn later(f: impl FnOnce() + Send + 'static) {

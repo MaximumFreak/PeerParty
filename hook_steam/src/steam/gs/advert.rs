@@ -575,9 +575,7 @@ pub(super) fn num<T: std::str::FromStr + Default>(l: &Lobby, key: &str) -> T {
 }
 
 pub(super) fn copy(dst: &mut [u8], src: &str) {
-    let n = src.len().min(dst.len() - 1);
-    dst[..n].copy_from_slice(&src.as_bytes()[..n]);
-    dst[n] = 0;
+    crate::sys::ffi::copy_cstr_slice(dst, src);
 }
 
 pub(super) fn players_of(l: &Lobby) -> Vec<(u64, u32, String)> {
