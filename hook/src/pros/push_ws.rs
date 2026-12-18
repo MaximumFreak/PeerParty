@@ -600,6 +600,7 @@ pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
         let _ = tls.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
         return;
     }
+    crate::log!("pros push websocket connected id={conn_id}");
 
     let _ = tls.set_read_timeout(Some(POLL));
 
