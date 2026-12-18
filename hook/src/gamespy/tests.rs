@@ -48,7 +48,10 @@ fn host_matching_includes_gamespy_multiplayer_and_excludes_store_and_keys() {
         "www.fileplanet.com",
         "key.gamespy.com",
         "test.key.gamespy.com",
+        "cdkey.gamespy.com",
+        "test.cdkey.gamespy.com",
         "store.gamespy.com",
+        "test.store.gamespy.com",
         "shop.gamespy.com",
         "billing.gamespy.com",
         "account.gamespy.com",
@@ -56,6 +59,7 @@ fn host_matching_includes_gamespy_multiplayer_and_excludes_store_and_keys() {
         "login.gamespy.com",
         "telemetry.gamespy.com",
         "drm.gamespy.com",
+        "test.drm.gamespy.com",
         "example.com",
     ] {
         assert!(!is_host(h), "expected excluded host: {h}");
@@ -231,8 +235,37 @@ fn master_server_v2_request_parse_and_list_encode() {
     let list =
         ms::encode_v2_server_list(Ipv4Addr::LOCALHOST, &req.fields, std::slice::from_ref(&srv));
     assert_eq!(&list[0..4], &[127, 0, 0, 1]);
+    // Header: ip(4) + default_port(2) + field_count(1) + 2 fields ("\0hostname\0" 10 + "\0mapname\0" 9) + popular_count(1) = 27.
+    let entry_off = 4 + 2 + 1 + (1 + "hostname".len() + 1) + (1 + "mapname".len() + 1) + 1;
+    // Expect NONSTANDARD_PORT (0x10) | HAS_KEYS (0x40) = 0x50.
+    assert_eq!(list[entry_off], 0x50);
     assert_eq!(&list[list.len() - 5..], &[0x00, 0xFF, 0xFF, 0xFF, 0xFF]);
     assert!(list.windows(11).any(|w| w == b"Coop Server"));
+
+    // Verify private IP flag (0x02) + nonstandard private port flag (0x20) + enctypex header.
+    let mut priv_srv = srv.clone();
+    priv_srv.local_ip = Some(Ipv4Addr::new(192, 168, 1, 5));
+    priv_srv.local_port = Some(7779);
+    let priv_list = ms::encode_v2_server_list(Ipv4Addr::LOCALHOST, &req.fields, &[priv_srv]);
+    assert_eq!(priv_list[entry_off], 0x72); // 0x10 | 0x02 | 0x20 | 0x40
+    assert_eq!(&priv_list[entry_off + 7..entry_off + 11], &[192, 168, 1, 5]);
+    assert_eq!(
+        u16::from_be_bytes([priv_list[entry_off + 11], priv_list[entry_off + 12]]),
+        7779
+    );
+
+    let mut enc_req = req.clone();
+    enc_req.encoding_version = 3;
+    let wrapped = ms::wrap_v2_response(&enc_req, &list, b"TestKy");
+    let pad_len = usize::from(wrapped[0] ^ 0xEC);
+    assert_eq!(pad_len, 0);
+    let salt_len = usize::from(wrapped[1 + pad_len] ^ 0xEA);
+    assert_eq!(salt_len, 8);
+    let salt = &wrapped[2 + pad_len..2 + pad_len + salt_len];
+    let mut dec = wrapped[2 + pad_len + salt_len..].to_vec();
+    let mut dec_state = EnctypeX::init(b"TestKy", &enc_req.validate, salt);
+    dec_state.decrypt(&mut dec);
+    assert_eq!(dec, list);
 
     let v1_cmp = ms::encode_v1_server_list(true, &[srv]);
     assert_eq!(&v1_cmp[..4], &[10, 0, 0, 5]);
@@ -271,17 +304,20 @@ fn gpcm_gpsp_and_gstats_flows_succeed() {
         .find(|r| String::from_utf8_lossy(r).contains("\\lc\\2\\"))
         .expect("lc=2 reply");
     let (lc2_msgs, _) = crypto::extract_kv_messages(lc2_bytes);
-    let expected_proof = crypto::gpcm_proof("hunter2", "LanHero", "CLIENTCHAL123456", &server_chal);
+    let expected_proof = crypto::gpcm_proof("hunter2", "LanHero", &server_chal, "CLIENTCHAL123456");
     assert_eq!(
         crypto::kv_get(&lc2_msgs[0], "proof"),
         Some(expected_proof.as_str())
     );
     assert_eq!(crypto::kv_get(&lc2_msgs[0], "uniquenick"), Some("LanHero"));
 
-    // GPSP search finds the registered profile.
+    // GPSP search finds the registered profile without duplicate \more\ keys.
     let (s_msgs, _) = crypto::extract_kv_messages(b"\\search\\\\uniquenick\\LanHero\\final\\");
     let s_reply = gp::handle_gpsp_message(&s_msgs[0]);
-    assert!(String::from_utf8_lossy(&s_reply).contains("LanHero"));
+    let s_text = String::from_utf8_lossy(&s_reply);
+    assert!(s_text.contains("LanHero"));
+    assert!(s_text.contains("\\bsrdone\\\\more\\0\\final\\"));
+    assert!(!s_text.contains("\\more\\\\more\\"));
 
     // GStats setpd / getpd roundtrip.
     let (set_msgs, _) =
@@ -354,9 +390,20 @@ fn natneg_pairs_two_peers_and_answers_probes() {
     addr_chk.push(3);
     addr_chk.push(NN_ADDRESS_CHECK);
     addr_chk.extend_from_slice(&cookie.to_be_bytes());
+    addr_chk.push(2); // port_type
+    addr_chk.push(1); // client_index
     let addr_res = srv.handle_datagram(&addr_chk, peer_a);
     assert_eq!(addr_res.len(), 1);
+    assert_eq!(addr_res[0].1.len(), 21);
     assert_eq!(addr_res[0].1[7], NN_ADDRESS_REPLY);
+    assert_eq!(addr_res[0].1[12], 2);
+    assert_eq!(addr_res[0].1[13], 1);
+    assert_eq!(addr_res[0].1[14], 0);
+    assert_eq!(&addr_res[0].1[15..19], &[192, 168, 1, 10]);
+    assert_eq!(
+        u16::from_be_bytes([addr_res[0].1[19], addr_res[0].1[20]]),
+        40001
+    );
 
     let mut rep = Vec::new();
     rep.extend_from_slice(&NN_MAGIC);

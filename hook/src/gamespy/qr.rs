@@ -145,7 +145,11 @@ impl ServerRegistry {
 
         if let Some(lan) = crate::net::lan_if_started() {
             let lobby = lobby_from_server(&srv, lan.me());
-            let _ = lan.create_lobby(lobby);
+            if lan.is_owner(&lobby.id) {
+                let _ = lan.update(&lobby.id, Some(&lobby), &[], &[]);
+            } else {
+                let _ = lan.create_lobby(lobby);
+            }
         }
     }
 
@@ -294,8 +298,20 @@ impl ServerRegistry {
                 let first_time = {
                     let mut inner = self.inner.lock();
                     let now = Instant::now();
+                    inner
+                        .challenged
+                        .retain(|_, ts| now.duration_since(*ts) < SERVER_TTL);
                     let is_new = !inner.challenged.contains_key(&key);
                     if is_new {
+                        if inner.challenged.len() >= MAX_LOCAL_SERVERS
+                            && let Some(oldest) = inner
+                                .challenged
+                                .iter()
+                                .min_by_key(|(_, ts)| **ts)
+                                .map(|(k, _)| *k)
+                        {
+                            inner.challenged.remove(&oldest);
+                        }
                         inner.challenged.insert(key, now);
                     }
                     is_new

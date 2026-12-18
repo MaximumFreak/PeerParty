@@ -107,21 +107,27 @@ pub fn is_host(host: &str) -> bool {
             | "www.gamespyid.com"
             | "fileplanet.com"
             | "www.fileplanet.com"
-            | "key.gamespy.com"
     ) || bare.ends_with(".gamespyid.com")
         || bare.ends_with(".fileplanet.com")
-        || bare.ends_with(".key.gamespy.com")
-        || bare.starts_with("store.")
-        || bare.starts_with("shop.")
-        || bare.starts_with("billing.")
-        || bare.starts_with("commerce.")
-        || bare.starts_with("checkout.")
-        || bare.starts_with("payment.")
-        || bare.starts_with("account.")
-        || bare.starts_with("accounts.")
-        || bare.starts_with("login.")
-        || bare.starts_with("telemetry.")
-        || bare.starts_with("drm.")
+        || bare.split('.').any(|label| {
+            matches!(
+                label,
+                "store"
+                    | "shop"
+                    | "billing"
+                    | "commerce"
+                    | "checkout"
+                    | "payment"
+                    | "account"
+                    | "accounts"
+                    | "login"
+                    | "telemetry"
+                    | "drm"
+                    | "key"
+                    | "cdkey"
+                    | "keycheck"
+            )
+        })
     {
         return false;
     }

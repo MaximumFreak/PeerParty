@@ -308,8 +308,8 @@ impl GpcmSession {
         let proof = crypto::gpcm_proof(
             &rec.password,
             user_for_proof,
-            client_challenge,
             &self.server_challenge,
+            client_challenge,
         );
         let lt = make_login_ticket(rec.profileid, self.sesskey);
         self.profile = Some(rec.clone());
@@ -538,7 +538,7 @@ pub(crate) fn handle_gpsp_message(msg: &[(String, String)]) -> Vec<u8> {
                     .pair("firstname", &rec.firstname)
                     .pair("lastname", &rec.lastname);
             }
-            kv.flag("bsrdone").flag("more").pair("more", "0");
+            kv.flag("bsrdone").pair("more", "0");
             kv.finish()
         }
         "nicks" => {
