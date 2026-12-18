@@ -10,6 +10,7 @@
 //! - `[10..12]` `seq: u16` (message ID)
 
 use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
 
 /// Standard Fire2 header length in bytes.
 pub const HEADER_LEN: usize = 12;
@@ -17,6 +18,8 @@ pub const HEADER_LEN: usize = 12;
 pub const OPT_JUMBO_FRAME: u8 = 0x10;
 /// Hard cap on a single Blaze frame payload (512 KiB).
 pub const MAX_FRAME_PAYLOAD: usize = 512 * 1024;
+/// Maximum time to wait for remaining bytes once a Fire2 frame has started arriving.
+const MID_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Blaze Fire2 message type nibble.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,9 +172,14 @@ impl FireFrame {
     }
 
     /// Reads one Fire2 frame from a stream. Returns `Ok(None)` on clean EOF at frame boundary.
+    ///
+    /// Returns `WouldBlock`/`TimedOut` only when zero bytes of a frame have been read; once at
+    /// least one byte of a header has arrived, continues reading until `MID_FRAME_TIMEOUT` so a
+    /// short poll timeout never discards partial frame bytes and desynchronizes the stream.
     pub fn read_from<R: Read>(reader: &mut R) -> io::Result<Option<Self>> {
         let mut hdr = [0u8; HEADER_LEN];
         let mut read = 0usize;
+        let mut deadline: Option<Instant> = None;
         while read < HEADER_LEN {
             match reader.read(&mut hdr[read..]) {
                 Ok(0) => {
@@ -183,11 +191,32 @@ impl FireFrame {
                         "truncated blaze frame header",
                     ));
                 }
-                Ok(n) => read += n,
+                Ok(n) => {
+                    read += n;
+                    if deadline.is_none() {
+                        deadline = Some(Instant::now() + MID_FRAME_TIMEOUT);
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e)
+                    if read > 0
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "timed out mid blaze frame header",
+                        ));
+                    }
+                    continue;
+                }
                 Err(e) => return Err(e),
             }
         }
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + MID_FRAME_TIMEOUT);
 
         let len_lo = u16::from_be_bytes([hdr[0], hdr[1]]) as usize;
         let component = u16::from_be_bytes([hdr[2], hdr[3]]);
@@ -204,7 +233,7 @@ impl FireFrame {
 
         let payload_len = if (options & OPT_JUMBO_FRAME) != 0 {
             let mut hi = [0u8; 2];
-            reader.read_exact(&mut hi)?;
+            read_exact_continuing(reader, &mut hi, deadline)?;
             let len_hi = u16::from_be_bytes(hi) as usize;
             (len_hi << 16) | len_lo
         } else {
@@ -220,7 +249,7 @@ impl FireFrame {
 
         let mut payload = vec![0u8; payload_len];
         if payload_len > 0 {
-            reader.read_exact(&mut payload)?;
+            read_exact_continuing(reader, &mut payload, deadline)?;
         }
 
         Ok(Some(Self {
@@ -239,4 +268,40 @@ impl FireFrame {
         writer.write_all(&bytes)?;
         writer.flush()
     }
+}
+
+fn read_exact_continuing<R: Read>(
+    reader: &mut R,
+    buf: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    let mut read = 0usize;
+    while read < buf.len() {
+        match reader.read(&mut buf[read..]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated blaze frame payload",
+                ));
+            }
+            Ok(n) => read += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "timed out mid blaze frame payload",
+                    ));
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }

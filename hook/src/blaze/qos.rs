@@ -12,9 +12,18 @@ use crate::https::Request;
 
 static QOS_UDP_PORT: AtomicU16 = AtomicU16::new(0);
 
+/// Default fallback UDP QoS port when the local probe responder is not bound.
+const DEFAULT_QOS_PORT: u16 = 17502;
+
 /// Returns the local UDP QoS probe port (0 if not yet bound).
 pub fn udp_port() -> u16 {
     QOS_UDP_PORT.load(Ordering::Relaxed)
+}
+
+/// Returns the bound local UDP QoS probe port, or `DEFAULT_QOS_PORT` if not yet bound.
+pub fn udp_port_or_default() -> u16 {
+    let port = udp_port();
+    if port == 0 { DEFAULT_QOS_PORT } else { port }
 }
 
 /// Ensures the DirtySDK UDP QoS probe responder is bound once on `ip` and registered
@@ -33,13 +42,13 @@ pub fn ensure_udp_server(ip: Ipv4Addr) -> u16 {
             Ok(addr) => addr.port(),
             Err(_) => return 0,
         };
-        peerparty_core::own::udp(port).forever();
-        QOS_UDP_PORT.store(port, Ordering::Relaxed);
         let builder = std::thread::Builder::new().name("peerparty-blaze-qos-udp".into());
         if let Err(e) = builder.spawn(move || serve_udp_loop(sock)) {
             crate::log!("blaze qos udp thread spawn failed: {e}");
             return 0;
         }
+        peerparty_core::own::udp(port).forever();
+        QOS_UDP_PORT.store(port, Ordering::Relaxed);
         crate::log!("blaze qos udp probe on {ip}:{port}");
         port
     })
@@ -128,10 +137,13 @@ pub fn handle_http(
     if lower.contains("getpeeraddress") {
         let peer_ip = query_param(query, "myIP")
             .or_else(|| query_param(query, "ip"))
-            .unwrap_or_else(|| server_ip.to_string());
+            .and_then(|v| v.parse::<Ipv4Addr>().ok())
+            .unwrap_or(server_ip);
         let peer_port = query_param(query, "myPort")
             .or_else(|| query_param(query, "port"))
-            .unwrap_or_else(|| qos_port.to_string());
+            .and_then(|v| v.parse::<u16>().ok())
+            .filter(|&p| p > 0)
+            .unwrap_or(qos_port);
         let xml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <demangler><address>{peer_ip}</address><port>{peer_port}</port></demangler>"
