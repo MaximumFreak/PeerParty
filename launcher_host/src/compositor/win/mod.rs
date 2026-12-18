@@ -102,6 +102,11 @@ pub(in super::super) enum ForwardedInput {
         msg: u32,
         w: WPARAM,
         l: LPARAM,
+        /// True for `WM_KEYUP` / `WM_SYSKEYUP` whose VK matches a session chord while
+        /// `Ctrl+Alt` is held: deliver if the key was already pressed in a game window
+        /// (preventing stuck keys), but do not forward a stray unmatched release when
+        /// the chord press itself was suppressed.
+        only_if_held: bool,
     },
     /// The session's window lost the keyboard (Alt+Tab, a menu, a dialog): what's
     /// down in the games is let go, as its releases go elsewhere now.

@@ -1665,3 +1665,24 @@ fn shared_click_focus_respects_monitor_permissions_and_live_state() {
         None
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_forward_input_releases_held_keys_and_buttons_when_forwarding_pauses() {
+    let mut c = CompositorWindow::new_multi(LayoutPreset::Single, vec![HD], 1);
+    let instances = vec![InstanceConn::detached(InstanceSpec::solo(InstanceId(0), 0))];
+    c.platform.unix_pressed_keys.push((0x57, 0)); // VK_W
+    c.platform
+        .unix_pressed_buttons
+        .push((peerparty_protocol::input_shm::MOUSE_LEFT, 0, 100, 100));
+
+    // Pausing keyboard forwarding drains held keys even with no queued events, while
+    // leaving held mouse buttons intact.
+    assert_eq!(c.forward_input(0, false, true, &[true], &instances), None);
+    assert!(c.platform.unix_pressed_keys.is_empty());
+    assert_eq!(c.platform.unix_pressed_buttons.len(), 1);
+
+    // Pausing mouse forwarding drains held mouse buttons even with no queued events.
+    assert_eq!(c.forward_input(0, true, false, &[true], &instances), None);
+    assert!(c.platform.unix_pressed_buttons.is_empty());
+}
