@@ -1465,6 +1465,31 @@ fn open_pane_surfaces(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) {
     }
 }
 
+/// Advances and signals a pane's release fence after `Present`, updating `ring`'s
+/// `released[slot]` only if `signal_fn` succeeded (`>= 0`). When the fence is saturated
+/// (`u64::MAX`) or `Signal` fails (e.g. device removed right after `Present`), unpins
+/// `reading` instead of publishing an unreachable fence value that would permanently
+/// pin `slot` in a live capture hook.
+pub(super) fn publish_release_fence(
+    released: &mut u64,
+    ring: &RingBlock,
+    generation: u32,
+    slot: usize,
+    signal_fn: impl FnOnce(u64) -> i32,
+) -> bool {
+    let Some(next) = released.checked_add(1) else {
+        ring.header().stop_reading();
+        return false;
+    };
+    if signal_fn(next) < 0 {
+        ring.header().stop_reading();
+        return false;
+    }
+    *released = next;
+    ring.header().release(generation, slot, next);
+    true
+}
+
 fn signal_post_present(
     r: &Renderer,
     panes: &mut [Pane],
@@ -1495,12 +1520,13 @@ fn signal_post_present(
         let Some(o) = p.opened.as_mut().filter(|o| !o.pixels && taken[i]) else {
             continue;
         };
-        o.released += 1;
         if let Some(release_fence) = o.release.as_ref() {
-            r.ctx4.signal(release_fence, o.released);
+            publish_release_fence(&mut o.released, ring, o.surface.generation, slot, |val| {
+                r.ctx4.signal(release_fence, val)
+            });
+        } else {
+            ring.header().stop_reading();
         }
-        ring.header()
-            .release(o.surface.generation, slot, o.released);
     }
     r.ctx.flush();
     // Each pane's frames as shown, in its copy's log now and then.

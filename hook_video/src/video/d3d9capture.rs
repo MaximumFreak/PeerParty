@@ -395,6 +395,14 @@ impl D3d9Capture {
         }
     }
 
+    fn is_device_removed(&self) -> bool {
+        match &self.way {
+            Way::On12 { cap, .. } => cap.is_device_removed(),
+            Way::Shared { ring, .. } => ring.is_device_removed(),
+            Way::Readback { .. } => false,
+        }
+    }
+
     /// Starts copying `back` (the back buffer about to be presented), if a copy is free.
     fn start(&mut self, back: &ComPtr<IDirect3DSurface9>) {
         let Some(i) = self.copies.iter().position(|c| !c.pending) else {
@@ -520,6 +528,7 @@ impl CaptureSlot {
     }
 
     fn clear_active(&mut self) -> bool {
+        self.failed_for = None;
         self.active.take().is_some()
     }
 }
@@ -634,6 +643,16 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
             slot.mark_failed(key);
             return;
         }
+    }
+    if slot
+        .active
+        .as_ref()
+        .is_some_and(D3d9Capture::is_device_removed)
+    {
+        log!("video: Direct3D 9 capture's sharing device was removed; recreating");
+        slot.active = None;
+        slot.failed_for = None;
+        return;
     }
     if let Some(c) = slot.active.as_mut() {
         if matches!(c.way, Way::On12 { .. }) {
@@ -1281,6 +1300,10 @@ mod tests {
         assert!(slot.is_failed(k1));
         assert!(!slot.is_failed(k2), "resize changes capture key");
         assert!(!slot.clear_active(), "empty slot reports false on clear");
+        assert!(
+            !slot.is_failed(k1),
+            "reset/clear drops transient failure suppression"
+        );
 
         let buf = [0u8; 32];
         assert_eq!(valid_readback_pitch(std::ptr::null(), 32, 4), None);
