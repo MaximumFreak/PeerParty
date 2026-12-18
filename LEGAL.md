@@ -63,6 +63,12 @@ players on one PC, directly with friends, and after its online services have clo
     join codes, friends, presence, cloud storage, async messaging, and Push WebSocket
     signaling run over the local LAN; entitlement and economy/offer endpoints are refused
     with `403` / `PERMISSION_DENIED` and never grant entitlements;
+  - coherence 2.0 Cloud sign-in (`*.coherence.io` or configured self-hosted endpoints)
+    succeeds locally as this copy's player with PeerParty's own session tokens, while
+    rooms, worlds, lobbies, friends, presence, cloud storage, WebSocket push, and local
+    Replication Server connections run over the local LAN; billing, store, and
+    entitlement endpoints are refused with `403` / `ERR_CLIENT_PERMISSION` and never
+    grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -167,6 +173,7 @@ compatible with.
 - Heroic Labs and Nakama are trademarks of Heroic Labs Ltd.
 - AccelByte and AccelByte Gaming Services are trademarks of AccelByte Inc.
 - Prism Ray Online Services (PROS) and Saber Interactive are trademarks of Saber Interactive Inc.
+- coherence is a trademark of coherence ApS.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.
