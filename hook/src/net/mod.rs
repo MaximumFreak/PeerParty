@@ -249,6 +249,28 @@ pub fn dedicated() -> bool {
     })
 }
 
+/// Non-latching early dedicated-server check used before game SDKs initialize (e.g., at
+/// `ws2_32.dll` attach time in `vlan::init()`). Checks `STATE.dedicated` if already set,
+/// otherwise evaluates `PEERPARTY_DEDICATED` and the executable name without latching
+/// `STATE.dedicated`, so a client executable running as a Steam dedicated server (via
+/// `SteamGameServer_Init` without `SteamAPI_Init`) can still be detected later when the
+/// LAN starts.
+pub fn dedicated_by_process() -> bool {
+    let stem = exe_stem();
+    let env = crate::config::HookConfig::global()
+        .process
+        .dedicated
+        .clone();
+    dedicated_early_from(&STATE.dedicated, &stem, env.as_deref())
+}
+
+fn dedicated_early_from(cell: &OnceLock<bool>, stem: &str, env: Option<&str>) -> bool {
+    if let Some(d) = cell.get().copied() {
+        return d;
+    }
+    dedicated_for(stem, env, false).0
+}
+
 fn dedicated_for(stem: &str, env: Option<&str>, steam_alone: bool) -> (bool, &'static str) {
     match env.map(str::trim) {
         Some("1") => return (true, "PEERPARTY_DEDICATED=1"),
@@ -897,9 +919,11 @@ fn wants(front: Front, ev: &Event, fronts: &[Front]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
     use super::{
-        Front, Said, ServerExe, VERSION_LINES, VERSION_PEERS, dedicated_for, key_for, note_version,
-        says_version, server_exe, version_numbers,
+        Front, Said, ServerExe, VERSION_LINES, VERSION_PEERS, dedicated_early_from, dedicated_for,
+        key_for, note_version, says_version, server_exe, version_numbers,
     };
 
     /// Each front end is the catalog's, under the name the overlay's state gives it, and
@@ -1141,6 +1165,21 @@ mod tests {
         assert!(dedicated_for("srv", Some("1"), false).0);
         assert!(!dedicated_for("mygame_server", Some(" 0 "), true).0);
         assert!(dedicated_for("mygame_server", Some("yes"), false).0);
+    }
+
+    #[test]
+    fn dedicated_by_process_does_not_latch_dedicated_state() {
+        let cell: OnceLock<bool> = OnceLock::new();
+        assert!(!dedicated_early_from(&cell, "Wanderer", None));
+        assert!(cell.get().is_none());
+        assert!(dedicated_early_from(&cell, "mygame_server", None));
+        assert!(cell.get().is_none());
+        assert!(dedicated_early_from(&cell, "Wanderer", Some("1")));
+        assert!(cell.get().is_none());
+        // Once dedicated() later latches `true` (e.g., SteamGameServer_Init without
+        // SteamAPI_Init), early lookups observe the latched value.
+        let _ = cell.set(true);
+        assert!(dedicated_early_from(&cell, "Wanderer", None));
     }
 
     #[test]

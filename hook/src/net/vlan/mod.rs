@@ -825,7 +825,7 @@ pub fn init() -> bool {
             let _bypass = BypassGuard::enter();
             let game_key = crate::net::game_key();
             let board = open_board(&game_key);
-            let dedicated = crate::net::dedicated();
+            let dedicated = crate::net::dedicated_by_process();
             let preferred = (!dedicated)
                 .then(|| {
                     crate::config::HookConfig::global()
