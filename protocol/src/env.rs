@@ -36,6 +36,7 @@ pub const MODE_EOS: &str = "PEERPARTY_MODE_EOS";
 pub const MODE_UGS: &str = "PEERPARTY_MODE_UGS";
 pub const MODE_PLAYFAB: &str = "PEERPARTY_MODE_PLAYFAB";
 pub const MODE_RALLYHERE: &str = "PEERPARTY_MODE_RALLYHERE";
+pub const MODE_NAKAMA: &str = "PEERPARTY_MODE_NAKAMA";
 pub const MODE_DEMONWARE: &str = "PEERPARTY_MODE_DEMONWARE";
 pub const MODE_SHIFT: &str = "PEERPARTY_MODE_SHIFT";
 pub const MODE_STEAM: &str = "PEERPARTY_MODE_STEAM";
@@ -149,6 +150,10 @@ pub const RALLYHERE: &str = "PEERPARTY_RALLYHERE";
 /// The hosts of the game's RallyHere API, comma separated: in place of the config file's.
 pub const RALLYHERE_HOSTS: &str = "PEERPARTY_RALLYHERE_HOSTS";
 pub const RALLYHERE_DIR: &str = "PEERPARTY_RALLYHERE_DIR";
+pub const NAKAMA: &str = "PEERPARTY_NAKAMA";
+/// Custom Nakama API/WebSocket hosts, comma separated, in addition to the config file's.
+pub const NAKAMA_HOSTS: &str = "PEERPARTY_NAKAMA_HOSTS";
+pub const NAKAMA_DIR: &str = "PEERPARTY_NAKAMA_DIR";
 pub const GALAXY_DIR: &str = "PEERPARTY_GALAXY_DIR";
 pub const DEMONWARE: &str = "PEERPARTY_DEMONWARE";
 pub const DEMONWARE_DIR: &str = "PEERPARTY_DEMONWARE_DIR";

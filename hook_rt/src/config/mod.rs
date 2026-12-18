@@ -115,6 +115,9 @@ pub struct SdkConfig {
     pub rallyhere: Option<bool>,
     /// `PEERPARTY_RALLYHERE_HOSTS`: the RallyHere API's hosts, as written (empty when unset).
     pub rallyhere_hosts: Vec<String>,
+    pub nakama: Option<bool>,
+    /// `PEERPARTY_NAKAMA_HOSTS`: custom Nakama API/WebSocket hosts, as written (empty when unset).
+    pub nakama_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -133,6 +136,7 @@ pub struct SdkConfig {
     pub playfab_dir: Option<PathBuf>,
     pub ugs_dir: Option<PathBuf>,
     pub rallyhere_dir: Option<PathBuf>,
+    pub nakama_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -288,6 +292,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                nakama: switch(env::NAKAMA),
+                nakama_hosts: env::parse_list(&get(env::NAKAMA_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -302,6 +311,7 @@ impl HookConfig {
                 playfab_dir: dir(env::PLAYFAB_DIR),
                 ugs_dir: dir(env::UGS_DIR),
                 rallyhere_dir: dir(env::RALLYHERE_DIR),
+                nakama_dir: dir(env::NAKAMA_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -398,6 +408,10 @@ impl HookConfig {
         Self::live_dir(env::RALLYHERE_DIR, self.sdk.rallyhere_dir.as_ref())
     }
 
+    pub fn nakama_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::NAKAMA_DIR, self.sdk.nakama_dir.as_ref())
+    }
+
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
@@ -488,6 +502,9 @@ mod tests {
                 "a.example.test, b.example.test;c.example.test",
             ),
             ("PEERPARTY_RALLYHERE_DIR", r"C:\rh"),
+            ("PEERPARTY_NAKAMA", "1"),
+            ("PEERPARTY_NAKAMA_HOSTS", "nk.example.test, *.nk.test"),
+            ("PEERPARTY_NAKAMA_DIR", r"C:\nk"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
             ("PEERPARTY_SHIFT", "1"),
@@ -513,6 +530,9 @@ mod tests {
             ["a.example.test", "b.example.test", "c.example.test"]
         );
         assert_eq!(c.sdk.rallyhere_dir, Some(PathBuf::from(r"C:\rh")));
+        assert_eq!(c.sdk.nakama, Some(true));
+        assert_eq!(c.sdk.nakama_hosts, ["nk.example.test", "*.nk.test"]);
+        assert_eq!(c.sdk.nakama_dir, Some(PathBuf::from(r"C:\nk")));
         assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);

@@ -74,8 +74,8 @@ pub fn serve(conn: TcpStream) {
     }
 }
 
-/// Serves plain HTTP/1.1 requests on port 80 for services whose clients make cleartext
-/// calls to the redirected hostname (e.g. CDN / config endpoints).
+/// Serves plain HTTP/1.1 requests (and cleartext WebSocket upgrades for services that
+/// support them, e.g. Nakama on port 80 or 7350) on this process's loopback address.
 pub fn serve_plain(mut conn: TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = conn.set_nodelay(true);
@@ -86,9 +86,29 @@ pub fn serve_plain(mut conn: TcpStream) {
         };
         let close = connection_closes(&req);
         let service = super::service_for(req.header("Host"));
+        if service.name == "nakama"
+            && req
+                .header("Upgrade")
+                .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        {
+            crate::nakama::rt::serve_plain(conn, &req, pending);
+            return;
+        }
         if !dispatch_request(&mut conn, service, &req, close) {
             return;
         }
+    }
+}
+
+/// Auto-detects TLS (`0x16` ClientHello) vs plain HTTP/1.1 on ports that can carry either
+/// (such as Nakama's default port 7350).
+pub fn serve_auto(conn: TcpStream) {
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut first = [0u8; 1];
+    match conn.peek(&mut first) {
+        Ok(1) if first[0] == 0x16 => serve(conn),
+        Ok(1) => serve_plain(conn),
+        _ => {}
     }
 }
 

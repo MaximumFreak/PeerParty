@@ -54,6 +54,8 @@ pub enum Front {
     Ugs,
     /// RallyHere's sessions (rallyhere/session.rs), drained from their own thread.
     RallyHere,
+    /// Nakama realtime matches, parties, and status (nakama/rt.rs), drained from their own thread.
+    Nakama,
     /// Vivox voice chat (vivox.rs), drained from the game's message polling.
     Vivox,
     /// Games for Windows Live (gfwl/).
@@ -68,7 +70,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 13] = [
+    pub const ALL: [Front; 14] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -77,6 +79,7 @@ impl Front {
         Front::Galaxy,
         Front::Ugs,
         Front::RallyHere,
+        Front::Nakama,
         Front::Vivox,
         Front::Gfwl,
         Front::Shift,
@@ -95,6 +98,7 @@ impl Front {
             Front::Galaxy => "Galaxy",
             Front::Ugs => "Ugs",
             Front::RallyHere => "RallyHere",
+            Front::Nakama => "Nakama",
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",

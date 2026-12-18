@@ -50,6 +50,10 @@ players on one PC, directly with friends, and after its online services have clo
   - RallyHere sign-in succeeds as this copy's player, and the tokens handed back are
     PeerParty's own; inventory reads come back empty, an entitlement check grants
     nothing, and store writes are refused;
+  - Nakama sign-in succeeds as this copy's player with PeerParty's own session tokens,
+    and friends, status, matches, parties, matchmaker, and local storage are answered
+    locally for PeerParty's LAN players; in-app purchase, receipt validation, and
+    subscription calls are refused and never grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -151,6 +155,7 @@ compatible with.
 - Nintendo and Nintendo Switch are trademarks of Nintendo.
 - BattlEye is a trademark of BattlEye Innovations e.K.
 - Gearbox and SHiFT are trademarks of Gearbox Software, LLC.
+- Heroic Labs and Nakama are trademarks of Heroic Labs Ltd.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

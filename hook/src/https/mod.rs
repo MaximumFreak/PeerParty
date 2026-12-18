@@ -193,7 +193,7 @@ pub fn server() -> Option<Ipv4Addr> {
     })
 }
 
-fn spawn_accept_loop(
+pub(crate) fn spawn_accept_loop(
     listener: TcpListener,
     accept_name: &'static str,
     conn_name: &'static str,
@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(service_for(Some("social.xboxlive.com")).name, "xboxlive");
         assert_eq!(service_for(Some("a3cac.playfabapi.com")).name, "playfab");
         assert_eq!(service_for(Some("api.steampowered.com")).name, "steam");
+        assert_eq!(service_for(Some("game.heroiclabs.com:7350")).name, "nakama");
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");
@@ -278,6 +279,7 @@ mod tests {
             "playfabapi.com",
             "*.services.api.unity.com",
             "wire.unity3d.com",
+            "*.heroiclabs.com",
             "*.demonware.net",
             "*.services.gearboxsoftware.com",
             "privacy.xboxlive.com",

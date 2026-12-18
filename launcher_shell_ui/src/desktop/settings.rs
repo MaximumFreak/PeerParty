@@ -1432,6 +1432,7 @@ mod tests {
                 ("ugs", "lan"),
                 ("playfab", "lan"),
                 ("rallyhere", "lan"),
+                ("nakama", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("steam", "lan"),
