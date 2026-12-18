@@ -700,6 +700,11 @@ fn consider_non_sdk_module(m: &Mod, table: &pe::ExportTable, names: &[&str], lis
         if crate::curl::enabled() {
             crate::curl::attach_library(&m.name, &table.code);
         }
+    } else if !listed
+        && table.code.iter().any(|e| e.name == "MatcherCreate")
+        && table.code.iter().any(|e| e.name == "MatcherConnect")
+    {
+        crate::normcore::attach_native(&m.name, &table.code);
     } else if m.name.eq_ignore_ascii_case("winhttp.dll") {
         attach_winhttp(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("user32.dll") {

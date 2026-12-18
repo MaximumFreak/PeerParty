@@ -255,6 +255,7 @@ fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<u8>)
     if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
+    crate::log!("normcore ws: upgraded ({host}{})", req.path);
 
     let conn_id = next_conn_id();
     let (tx, rx) = mpsc::channel::<String>();
