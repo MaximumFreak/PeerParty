@@ -35,26 +35,34 @@
 //! `PEERPARTY_XBL=1`; `PEERPARTY_XBL=0` or `PEERPARTY_SKIP=xboxlive` turns it off.
 
 pub mod api;
+pub mod mpa;
+pub mod mpsd;
 pub mod real;
+pub mod rta;
 pub mod state;
 pub mod ui;
 pub mod winhttp;
 
-use peerparty_core::PeerId;
+use std::time::{Duration, Instant};
+
+use peerparty_core::{Event, JoinResult, Lobby, PeerId};
 
 pub use state::{XboxLiveState, state};
 
 use crate::https::server::Request;
 use crate::log;
-use crate::net;
+use crate::net::{self, Front};
 use crate::util::json::Json;
 
-/// The hosts PeerParty answers, and the service name api.rs routes on.
+/// The hosts PeerParty answers, and the service name `handle` routes on.
 pub const HOSTS: &[(&str, &str)] = &[
     ("social.xboxlive.com", "social"),
     ("profile.xboxlive.com", "profile"),
     ("userpresence.xboxlive.com", "userpresence"),
     ("privacy.xboxlive.com", "privacy"),
+    ("sessiondirectory.xboxlive.com", "mpsd"),
+    ("rta.xboxlive.com", "rta"),
+    ("multiplayeractivity.xboxlive.com", "mpa"),
 ];
 
 /// The service a host (or a `Host` header, port and case aside) is, if it's one of ours.
@@ -209,7 +217,15 @@ pub fn own_xuid_in(host: &str, path: &str) -> Option<u64> {
                 ["users", _, "achievements", ..]
             )
     );
-    if mine { api::parse_xuid(segs[1]) } else { None }
+    if mine {
+        return api::parse_xuid(segs[1]);
+    }
+    if host == "multiplayeractivity.xboxlive.com"
+        && let ["titles", _, "users", user_seg, "activities"] = segs.as_slice()
+    {
+        return mpa::parse_user_id(user_seg);
+    }
+    None
 }
 
 /// A stand-in XUID for a LAN player, from their LAN id.
@@ -347,7 +363,11 @@ pub fn handle(req: &Request) -> (u16, String) {
         learn(x);
     }
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
-    let (status, mut out) = api::route(service, &req.method, &req.path, &body, &directory());
+    let (status, mut out) = match service {
+        "mpsd" => mpsd::handle(req, &body),
+        "mpa" => mpa::handle(&req.method, &req.path, &body),
+        _ => api::route(service, &req.method, &req.path, &body, &directory()),
+    };
     if service == "privacy"
         && status == 200
         && let Some((200, real_answer)) = real::ask(req)
@@ -374,12 +394,116 @@ pub fn handle(req: &Request) -> (u16, String) {
     (status, out)
 }
 
+// ---- LAN event pump for MPSD ----
+
+/// Results of LAN searches and joins, handed from the pump to waiting MPSD requests.
+#[derive(Default)]
+pub(crate) struct Waits {
+    searches: std::collections::HashMap<u64, Vec<Lobby>>,
+    joins: std::collections::HashMap<String, JoinResult>,
+}
+
+/// Starts (once) the thread that drains LAN events for Xbox Live MPSD and pushes RTA
+/// shoulder taps when tracked sessions change.
+pub(crate) fn start_pump() {
+    state().pump_started.get_or_init(|| {
+        net::subscribe(Front::XboxLive);
+        std::thread::spawn(|| {
+            loop {
+                let events = net::take(Front::XboxLive);
+                let mut touched = Vec::new();
+                for ev in events {
+                    match ev {
+                        Event::SearchDone { search, results } => {
+                            let (m, cv) = &state().waits;
+                            let mut w = m.lock();
+                            if w.searches.len() >= 64 {
+                                w.searches.clear();
+                            }
+                            w.searches.insert(search, results);
+                            cv.notify_all();
+                        }
+                        Event::JoinDone { lobby, result } => {
+                            let (m, cv) = &state().waits;
+                            let mut w = m.lock();
+                            if w.joins.len() >= 64 {
+                                w.joins.clear();
+                            }
+                            w.joins.insert(lobby.clone(), result);
+                            cv.notify_all();
+                            touched.push(lobby);
+                        }
+                        Event::LobbyUpdated { lobby }
+                        | Event::MemberUpdated { lobby, .. }
+                        | Event::MemberStatus { lobby, .. } => {
+                            touched.push(lobby);
+                        }
+                        Event::PeerLeft(_) => touched.extend(mpsd::tracked()),
+                        _ => {}
+                    }
+                }
+                touched.sort();
+                touched.dedup();
+                for id in touched {
+                    mpsd::on_lobby_change(&id);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+    });
+}
+
+/// Runs a LAN search and waits for its results (at most `wait`).
+pub(crate) fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
+    let Some(lan) = net::lan() else {
+        return Vec::new();
+    };
+    start_pump();
+    let id = lan.search(query);
+    let (m, cv) = &state().waits;
+    let deadline = Instant::now() + wait;
+    let mut w = m.lock();
+    loop {
+        if let Some(r) = w.searches.remove(&id) {
+            return r;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            log!("xboxlive: LAN search timed out");
+            return Vec::new();
+        }
+        w = w.wait_timeout(cv, left);
+    }
+}
+
+/// Waits for a LAN join to finish.
+pub(crate) fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
+    let (m, cv) = &state().waits;
+    let deadline = Instant::now() + wait;
+    let mut w = m.lock();
+    loop {
+        if let Some(r) = w.joins.remove(lobby) {
+            return r;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return JoinResult::TimedOut;
+        }
+        w = w.wait_timeout(cv, left);
+    }
+}
+
+/// Forgets a stale join result before starting a new join.
+pub(crate) fn clear_join(lobby: &str) {
+    crate::sys::lock(&state().waits.0).joins.remove(lobby);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn hosts_are_only_the_friends_screens() {
+    fn hosts_are_the_xboxlive_multiplayer_and_social_services() {
         assert_eq!(service_of("social.xboxlive.com"), Some("social"));
         assert_eq!(service_of("Profile.XboxLive.com:443"), Some("profile"));
         assert_eq!(
@@ -387,11 +511,12 @@ mod tests {
             Some("userpresence")
         );
         assert_eq!(service_of("privacy.xboxlive.com"), Some("privacy"));
+        assert_eq!(service_of("sessiondirectory.xboxlive.com"), Some("mpsd"));
+        assert_eq!(service_of("rta.xboxlive.com"), Some("rta"));
+        assert_eq!(service_of("multiplayeractivity.xboxlive.com"), Some("mpa"));
         for real in [
             "achievements.xboxlive.com",
             "userstats.xboxlive.com",
-            "rta.xboxlive.com",
-            "sessiondirectory.xboxlive.com",
             "xboxlive.com",
         ] {
             assert_eq!(service_of(real), None, "{real} stays on Xbox Live");
@@ -438,6 +563,13 @@ mod tests {
                 "/users/xuid(7)/groups/People?level=all"
             ),
             Some(7)
+        );
+        assert_eq!(
+            own_xuid_in(
+                "multiplayeractivity.xboxlive.com",
+                "/titles/305419896/users/2533274812345678/activities"
+            ),
+            Some(2533274812345678)
         );
         // Someone else's presence, a batch, or another host: no.
         assert_eq!(

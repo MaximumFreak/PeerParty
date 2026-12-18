@@ -540,12 +540,15 @@ has no game or SDK code in it.
   the caller's ProductUserId, served by the EOS layer's LAN voice rooms). Matchmaking tickets
   and other voice are not carried.
 
-### Xbox Live (`hook/src/xboxlive/`, `xgameui.rs`)
+### Xbox Live (`hook_xboxlive/`, `hook/src/xboxlive.rs`)
 
-- For Microsoft Store games: the social, profile, presence and privacy hosts are answered
-  from the LAN, so a game's friends screen lists LAN players, and the Xbox invite screens
-  open PeerParty's overlay. Everything else on Xbox Live (achievements, multiplayer
-  session directory, title storage) resolves normally.
+- For Microsoft Store (GDK) games: social, profile, presence, privacy, Multiplayer Session
+  Directory (`sessiondirectory.xboxlive.com`, MPSD Contract 107 sessions, handles and
+  queries on LAN lobbies), Real-Time Activity (`wss://rta.xboxlive.com/connect`,
+  `rta.xboxlive.com.V2` subscriptions and MPSD shoulder taps), and Multiplayer Activity
+  (`multiplayeractivity.xboxlive.com` activities and invites on LAN presence) are answered
+  from the LAN, and the Xbox invite screens open PeerParty's overlay. Everything else on
+  Xbox Live (achievements, stats, title storage) resolves normally.
 - Privacy requests also go on, unchanged and as the game signed them, to the real
   privacy service (`real.rs`, its own TLS client that checks the real certificate), and
   the stricter answer wins: the player's real block and mute lists and the account's

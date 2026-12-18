@@ -1,0 +1,416 @@
+//! Xbox Live Real-Time Activity (`wss://rta.xboxlive.com/connect`) WebSocket server.
+//!
+//! XSAPI opens one WebSocket connection to `rta.xboxlive.com` with subprotocol
+//! `rta.xboxlive.com.V2` and exchanges JSON arrays:
+//! - Client Subscribe: `[1, client_seq, "<resource_uri>"]`
+//! - Server SubscribeResponse: `[1, client_seq, 0, service_sub_id, <initial_data>]`
+//! - Client Unsubscribe: `[2, client_seq, service_sub_id]`
+//! - Server UnsubscribeResponse: `[2, client_seq, 0]`
+//! - Server Event: `[3, service_sub_id, <event_data>]`
+//! - Server Resync: `[4]`
+//!
+//! Subscribing to `https://sessiondirectory.xboxlive.com/connections/` yields
+//! `{"ConnectionId":"<uuid>"}` and registers the socket to receive MPSD `shoulderTaps`
+//! whenever a LAN-backed session changes.
+//!
+//! Wire format: XSAPI's RealTimeActivityManager (`github.com/microsoft/xbox-live-api`,
+//! MIT; `Source/Services/RealTimeActivityManager/real_time_activity_connection.cpp` and
+//! `Source/Services/Multiplayer/multiplayer_subscription.cpp`).
+
+use peerparty_core::sync::traced::Mutex;
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::Duration;
+
+use crate::https::server::Request;
+use crate::log;
+use crate::util::json::Json;
+use crate::util::ws::{
+    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
+};
+
+pub const POLL: Duration = Duration::from_millis(50);
+
+const MSG_SUBSCRIBE: u64 = 1;
+const MSG_UNSUBSCRIBE: u64 = 2;
+const MSG_EVENT: u64 = 3;
+const ERR_OK: u64 = 0;
+const ERR_INVALID_RESOURCE: u64 = 3;
+
+const SUBPROTOCOL: &str = "rta.xboxlive.com.V2";
+const MPSD_CONNECTIONS_URI: &str = "https://sessiondirectory.xboxlive.com/connections";
+
+/// Maximum WebSocket message size accepted on an RTA socket.
+const MESSAGE_MAX: usize = 1 << 20;
+
+pub(crate) enum Out {
+    Text(String),
+}
+
+struct SubEntry {
+    conn: u64,
+    sub_id: u64,
+    connection_id: Option<String>,
+    tx: Sender<Out>,
+}
+
+/// Per-instance RTA WebSocket subscription registry.
+pub(crate) struct RtaState {
+    next_conn: AtomicU64,
+    next_sub: AtomicU64,
+    subs: Mutex<HashMap<u64, SubEntry>>,
+}
+
+impl RtaState {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_conn: AtomicU64::new(1),
+            next_sub: AtomicU64::new(1),
+            subs: Mutex::new("xboxlive.rta.subs", HashMap::new()),
+        }
+    }
+
+    pub(crate) fn next_conn(&self) -> u64 {
+        self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn subscribe(&self, conn: u64, resource: &str, tx: &Sender<Out>) -> (u64, Json) {
+        let sub_id = self.next_sub.fetch_add(1, Ordering::Relaxed);
+        let normalized = resource.trim().trim_end_matches('/').to_ascii_lowercase();
+        let (connection_id, initial) = if normalized == MPSD_CONNECTIONS_URI {
+            let cid = crate::util::encoding::uuid();
+            let data = Json::obj(vec![("ConnectionId", Json::str(cid.clone()))]);
+            (Some(cid), data)
+        } else {
+            (None, Json::obj(vec![]))
+        };
+        let mut subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
+        subs.insert(
+            sub_id,
+            SubEntry {
+                conn,
+                sub_id,
+                connection_id,
+                tx: tx.clone(),
+            },
+        );
+        log!("xboxlive rta: sub {sub_id} on conn {conn} for {resource}");
+        (sub_id, initial)
+    }
+
+    pub(crate) fn unsubscribe(&self, conn: u64, sub_id: u64) {
+        let mut subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
+        if subs.get(&sub_id).is_some_and(|e| e.conn == conn) {
+            subs.remove(&sub_id);
+        }
+    }
+
+    pub(crate) fn disconnect(&self, conn: u64) {
+        let mut subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
+        subs.retain(|_, e| e.conn != conn);
+    }
+
+    /// Pushes an MPSD shoulder tap to every active `sessiondirectory/connections` subscriber.
+    pub(crate) fn push_shoulder_tap(
+        &self,
+        scid: &str,
+        template: &str,
+        name: &str,
+        branch: &str,
+        change_number: u64,
+    ) {
+        let resource = format!("{scid}~{template}~{name}");
+        let tap = Json::obj(vec![(
+            "shoulderTaps",
+            Json::Arr(vec![Json::obj(vec![
+                ("resource", Json::str(resource.clone())),
+                ("branch", Json::str(branch)),
+                ("changeNumber", Json::u64(change_number)),
+            ])]),
+        )]);
+        let subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
+        let mut sent = 0usize;
+        for entry in subs.values() {
+            if entry.connection_id.is_some() {
+                let msg = Json::Arr(vec![
+                    Json::u64(MSG_EVENT),
+                    Json::u64(entry.sub_id),
+                    tap.clone(),
+                ])
+                .to_string();
+                if entry.tx.send(Out::Text(msg)).is_ok() {
+                    sent += 1;
+                }
+            }
+        }
+        if sent > 0 {
+            crate::log::throttled_key(("xboxlive rta tap", &resource), 5, |n| {
+                log!("xboxlive rta: shoulderTap {resource} #{change_number} -> {sent} sub(s) n={n}")
+            });
+        }
+    }
+}
+
+/// Pushes an MPSD shoulder tap on the process-global RTA state.
+pub(crate) fn push_shoulder_tap(
+    scid: &str,
+    template: &str,
+    name: &str,
+    branch: &str,
+    change_number: u64,
+) {
+    super::state()
+        .rta
+        .push_shoulder_tap(scid, template, name, branch, change_number);
+}
+
+fn negotiate_subprotocol(req: &Request) -> Option<String> {
+    let raw = req.header("Sec-WebSocket-Protocol")?;
+    let mut first = None;
+    for tok in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if tok.eq_ignore_ascii_case(SUBPROTOCOL) {
+            return Some(SUBPROTOCOL.to_string());
+        }
+        if first.is_none() {
+            first = Some(tok.to_string());
+        }
+    }
+    first
+}
+
+pub(crate) fn handle_message(
+    rta: &RtaState,
+    text: &str,
+    conn: u64,
+    tx: &Sender<Out>,
+) -> Option<String> {
+    let msg = Json::parse(text)?;
+    let arr = msg.as_arr();
+    let kind = arr.first()?.as_u64()?;
+    let seq = arr.get(1).and_then(Json::as_u64).unwrap_or(0);
+    match kind {
+        MSG_SUBSCRIBE => {
+            let Some(resource) = arr.get(2).and_then(Json::as_str).filter(|s| !s.is_empty()) else {
+                return Some(
+                    Json::Arr(vec![
+                        Json::u64(MSG_SUBSCRIBE),
+                        Json::u64(seq),
+                        Json::u64(ERR_INVALID_RESOURCE),
+                        Json::str("missing resource uri"),
+                    ])
+                    .to_string(),
+                );
+            };
+            let (sub_id, initial) = rta.subscribe(conn, resource, tx);
+            Some(
+                Json::Arr(vec![
+                    Json::u64(MSG_SUBSCRIBE),
+                    Json::u64(seq),
+                    Json::u64(ERR_OK),
+                    Json::u64(sub_id),
+                    initial,
+                ])
+                .to_string(),
+            )
+        }
+        MSG_UNSUBSCRIBE => {
+            let sub_id = arr.get(2).and_then(Json::as_u64).unwrap_or(0);
+            rta.unsubscribe(conn, sub_id);
+            Some(
+                Json::Arr(vec![
+                    Json::u64(MSG_UNSUBSCRIBE),
+                    Json::u64(seq),
+                    Json::u64(ERR_OK),
+                ])
+                .to_string(),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn too_big(message: usize, pending: usize) -> bool {
+    message > MESSAGE_MAX || pending > MESSAGE_MAX + 14
+}
+
+fn append_frame(message: &mut Vec<u8>, payload: &[u8]) -> bool {
+    if message.len().saturating_add(payload.len()) > MESSAGE_MAX {
+        return false;
+    }
+    message.extend_from_slice(payload);
+    true
+}
+
+/// Runs one RTA WebSocket on an upgraded HTTPS connection until it closes.
+pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
+    let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {
+        let _ = tls.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    };
+    super::start_pump();
+    let proto_hdr = negotiate_subprotocol(req)
+        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
+        .unwrap_or_default();
+    let head = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{proto_hdr}\r\n",
+        accept_key(&key)
+    );
+    if tls.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    let rta = &super::state().rta;
+    let conn = rta.next_conn();
+    log!("xboxlive rta: socket {conn} open");
+    let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
+    let mut message: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 16384];
+    let result: io::Result<()> = (|| loop {
+        loop {
+            match rx.try_recv() {
+                Ok(Out::Text(t)) => tls.write_all(&frame(OP_TEXT, t.as_bytes()))?,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        while let Some((fin, opcode, payload, used)) = parse_frame(&pending) {
+            pending.drain(..used);
+            match opcode {
+                0 | OP_TEXT | OP_BINARY => {
+                    if !append_frame(&mut message, &payload) {
+                        let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("a message over {MESSAGE_MAX} bytes"),
+                        ));
+                    }
+                    if fin {
+                        let text = String::from_utf8_lossy(&message).to_string();
+                        message.clear();
+                        if let Some(reply) = handle_message(rta, &text, conn, &tx) {
+                            tls.write_all(&frame(OP_TEXT, reply.as_bytes()))?;
+                        }
+                    }
+                }
+                OP_CLOSE => {
+                    let _ = tls.write_all(&frame(OP_CLOSE, &payload[..payload.len().min(2)]));
+                    return Ok(());
+                }
+                OP_PING => tls.write_all(&frame(OP_PONG, &payload))?,
+                _ => {}
+            }
+        }
+        if too_big(message.len(), pending.len()) {
+            let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a message over {MESSAGE_MAX} bytes"),
+            ));
+        }
+        match tls.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(n) => pending.extend_from_slice(&chunk[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    })();
+    rta.disconnect(conn);
+    match result {
+        Ok(()) => log!("xboxlive rta: socket {conn} closed"),
+        Err(e) => log!("xboxlive rta: socket {conn} ended: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subscribe_mpsd_returns_connection_id_and_receives_shoulder_taps() {
+        let rta = RtaState::new();
+        let (tx, rx) = mpsc::channel();
+
+        let reply = handle_message(
+            &rta,
+            r#"[1, 42, "https://sessiondirectory.xboxlive.com/connections/"]"#,
+            1,
+            &tx,
+        )
+        .unwrap();
+        let j = Json::parse(&reply).unwrap();
+        let arr = j.as_arr();
+        assert_eq!(arr.len(), 5);
+        assert_eq!(arr[0].as_u64(), Some(MSG_SUBSCRIBE));
+        assert_eq!(arr[1].as_u64(), Some(42));
+        assert_eq!(arr[2].as_u64(), Some(ERR_OK));
+        let sub_id = arr[3].as_u64().unwrap();
+        assert!(!arr[4].get("ConnectionId").as_str().unwrap().is_empty());
+
+        rta.push_shoulder_tap("scid-1", "LobbyTemplate", "sess-1", "branch-1", 7);
+        let Out::Text(ev) = rx.try_recv().unwrap();
+        let ev = Json::parse(&ev).unwrap();
+        let ev_arr = ev.as_arr();
+        assert_eq!(ev_arr[0].as_u64(), Some(MSG_EVENT));
+        assert_eq!(ev_arr[1].as_u64(), Some(sub_id));
+        let taps = ev_arr[2].get("shoulderTaps").as_arr();
+        assert_eq!(taps.len(), 1);
+        assert_eq!(
+            taps[0].get("resource").as_str(),
+            Some("scid-1~LobbyTemplate~sess-1")
+        );
+        assert_eq!(taps[0].get("branch").as_str(), Some("branch-1"));
+        assert_eq!(taps[0].get("changeNumber").as_u64(), Some(7));
+
+        let unsub = handle_message(&rta, &format!("[2, 43, {sub_id}]"), 1, &tx).unwrap();
+        let uj = Json::parse(&unsub).unwrap();
+        assert_eq!(uj.as_arr()[0].as_u64(), Some(MSG_UNSUBSCRIBE));
+        assert_eq!(uj.as_arr()[1].as_u64(), Some(43));
+        assert_eq!(uj.as_arr()[2].as_u64(), Some(ERR_OK));
+
+        rta.push_shoulder_tap("scid-1", "LobbyTemplate", "sess-1", "branch-1", 8);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn non_mpsd_subscriptions_succeed_without_receiving_shoulder_taps() {
+        let rta = RtaState::new();
+        let (tx, rx) = mpsc::channel();
+        let reply = handle_message(
+            &rta,
+            r#"[1, 1, "https://userpresence.xboxlive.com/users/xuid(123)/devices"]"#,
+            5,
+            &tx,
+        )
+        .unwrap();
+        let arr = Json::parse(&reply).unwrap();
+        assert_eq!(arr.as_arr()[2].as_u64(), Some(ERR_OK));
+        rta.push_shoulder_tap("s", "t", "n", "b", 1);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn subprotocol_negotiates_rta_v2() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/connect".into(),
+            headers: vec![(
+                "Sec-WebSocket-Protocol".into(),
+                "other, rta.xboxlive.com.v2".into(),
+            )],
+            body: Vec::new(),
+        };
+        assert_eq!(
+            negotiate_subprotocol(&req).as_deref(),
+            Some("rta.xboxlive.com.V2")
+        );
+    }
+}

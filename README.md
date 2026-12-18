@@ -110,7 +110,7 @@ itself still runs. PeerParty moves that part onto the players' own PCs:
 | **Unity Gaming Services** | Authentication, Lobby (with Wire events), Relay (plain and DTLS), Cloud Save and Remote Config; Vivox voice chat, positional (proximity) channels included. |
 | **Demonware** | Sign-in, the lobby service's server time and matchmaking (sessions hosted, updated, searched for and found by player), and Demonware's own address check, alongside the game's Steam lobbies and invites. |
 | **RallyHere** | Sign-in and identity, sessions on the LAN with their templates, notifications, a player-hosted instance's connection strings, platform sessions (a Steam lobby), friends and presence, and session voice through Epic; inventory and entitlements answer empty. Matchmaking tickets and other voice aren't carried. |
-| **Xbox app games** | Started as packages with PeerParty inside; PlayFab Party's Xbox Live helper and the Xbox Live friends and presence calls are answered by PeerParty. |
+| **Xbox app games** | Started as packages with PeerParty inside; PlayFab Party's Xbox Live helper, Xbox Live friends, profile, presence, privacy, Multiplayer Session Directory (MPSD) sessions and handles, Real-Time Activity (RTA) WebSocket notifications, and Multiplayer Activity (MPA) are answered on the LAN. |
 
 Anything PeerParty doesn't carry behaves as if that service were offline or had nothing
 in it, so the game carries on without it. [docs/design.md](docs/design.md) lists exactly
@@ -154,7 +154,7 @@ PeerParty carries these services today, and more can be added:
 - **Unity Gaming Services**: Lobby, Relay and Vivox voice
 - **RallyHere**: sessions, notifications and hosted instances, for titles whose hosts are configured
 - **Demonware**: sign-in and matchmaking
-- **Xbox app games**: PlayFab Party's Xbox Live helper, friends and presence
+- **Xbox app games**: PlayFab Party's Xbox Live helper, friends, presence, MPSD sessions, RTA notifications, and Multiplayer Activity
 
 [What it covers](#what-it-covers) has the details. Games whose matches run on the
 publisher's own servers, and games with anti-cheat (EasyAntiCheat, BattlEye), can't be
