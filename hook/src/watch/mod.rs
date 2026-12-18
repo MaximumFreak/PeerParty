@@ -1302,6 +1302,7 @@ crate::sys::ffi::ffi_fn! {
             release_attached_sdk(&mut crate::sys::lock(&STATE.attached_sdks), base);
             crate::sys::lock(&STATE.packed).retain(|(b, _, _, _)| *b != base);
             crate::sys::lock(&STATE.wrapped).remove(&base);
+            crate::sys::swap::on_unload(base);
             return;
         }
         if reason != 1 {

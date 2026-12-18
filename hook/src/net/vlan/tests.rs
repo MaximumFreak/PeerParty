@@ -807,3 +807,78 @@ fn rewrite_interface_list_handles_unaligned_buffer() {
     let flags1 = u32::from_ne_bytes([buf[e1], buf[e1 + 1], buf[e1 + 2], buf[e1 + 3]]);
     assert_eq!(flags1 & IFF_UP, 0);
 }
+
+#[test]
+fn claim_slot_reserves_pid_atomically_and_skips_unregistered_in_snapshot() {
+    let key = format!("test-claim-slot-{}", std::process::id());
+    let board = open_board(&key).expect("open test board");
+    let first = claim_slot(Some(&board), None);
+    assert_eq!(first, 0);
+    // Second concurrent claim before `register_in_board` must not collide on slot 0.
+    let second = claim_slot(Some(&board), None);
+    assert_eq!(second, 1);
+
+    let p0 = PeerId([0x61; 16]);
+    let vip0 = Ipv4Addr::new(10, 240, 2, 1);
+    let back0 = backing_for_slot(0);
+    register_in_board(&board, 0, p0, vip0, back0);
+    let st = State {
+        slot: 0,
+        peer_id: p0,
+        virtual_ip: vip0,
+        virtual_mac: redact::vlan_mac(&p0.0),
+        backing_ip: back0,
+        loopback_base: 0,
+        loopback_span: 16,
+        hostname_lower: String::new(),
+        synthetic_hostname: None,
+        real_ifaces: OnceLock::new(),
+        board: Some(board),
+        snap: traced::Mutex::new("vlan.test.claim_snap", (None, Vec::new())),
+    };
+    // Slot 1 has a reserved PID but no backing_ip yet, so snapshots must omit it.
+    let slots: Vec<usize> = with_snapshot(&st, true, |snap| snap.iter().map(|s| s.slot).collect());
+    assert_eq!(slots, vec![0]);
+}
+
+#[test]
+fn board_port_op_clears_mcast_entries_when_udp_port_closes() {
+    use super::board::{board_mcast_op, board_port_op};
+
+    let key = format!("test-mcast-close-{}", std::process::id());
+    let board = open_board(&key).expect("open test board");
+    let p0 = PeerId([0x62; 16]);
+    let vip0 = Ipv4Addr::new(10, 240, 2, 2);
+    let back0 = backing_for_slot(0);
+    register_in_board(&board, 0, p0, vip0, back0);
+    let st = State {
+        slot: 0,
+        peer_id: p0,
+        virtual_ip: vip0,
+        virtual_mac: redact::vlan_mac(&p0.0),
+        backing_ip: back0,
+        loopback_base: 0,
+        loopback_span: 16,
+        hostname_lower: String::new(),
+        synthetic_hostname: None,
+        real_ifaces: OnceLock::new(),
+        board: Some(board),
+        snap: traced::Mutex::new("vlan.test.mcast_snap", (None, Vec::new())),
+    };
+
+    let g1 = Ipv4Addr::new(239, 1, 2, 3);
+    let g2 = Ipv4Addr::new(239, 1, 2, 4);
+    board_port_op(&st, true, false, 7777, true);
+    board_port_op(&st, true, false, 8888, true);
+    board_mcast_op(&st, g1, 7777, true);
+    board_mcast_op(&st, g2, 8888, true);
+
+    board_port_op(&st, true, false, 7777, false);
+
+    let (udp_ports, mcast) = with_snapshot(&st, true, |snap| {
+        let e = &snap[0];
+        (e.udp_ports.clone(), e.mcast.clone())
+    });
+    assert_eq!(udp_ports, vec![8888]);
+    assert_eq!(mcast, vec![(g2, 8888)]);
+}
