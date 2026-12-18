@@ -202,6 +202,26 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
     }
 }
 
+/// Rewrites `room.host.ip` and `room.host.port` in a relayed `/lobbies/play` push
+/// payload to this peer's local Replication Server endpoint so remote LAN clients
+/// connect to their own RS instance rather than the host's ephemeral loopback port.
+fn rewrite_play_push_endpoint(text: &str, rs_ip: &str, rs_port: u16) -> Option<String> {
+    let mut root = Json::parse(text)?;
+    if let Json::Obj(fields) = &mut root
+        && let Some((_, Json::Obj(room_fields))) = fields.iter_mut().find(|(k, _)| k == "room")
+        && let Some((_, Json::Obj(host_fields))) = room_fields.iter_mut().find(|(k, _)| k == "host")
+    {
+        for (k, v) in host_fields.iter_mut() {
+            if k == "ip" {
+                *v = Json::str(rs_ip);
+            } else if k == "port" {
+                *v = Json::int(i64::from(rs_port));
+            }
+        }
+    }
+    Some(root.to_string())
+}
+
 fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
     if data.is_empty() {
         return;
@@ -210,7 +230,10 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
         rs::ingest_lan_rs_packet(from, data);
     } else if socket == SIG_SOCK {
         if let Ok(text) = std::str::from_utf8(data) {
-            broadcast_push("/lobbies/play", text);
+            let (rs_ip, rs_port) = rs::rs_endpoint();
+            if let Some(rewritten) = rewrite_play_push_endpoint(text, &rs_ip, rs_port) {
+                broadcast_push("/lobbies/play", &rewritten);
+            }
         }
     } else if socket == CHAT_SOCK {
         if let Ok(text) = std::str::from_utf8(data) {
@@ -397,5 +420,26 @@ mod tests {
         let a: u64 = next_resume_id().parse().expect("u64");
         let b: u64 = next_resume_id().parse().expect("u64");
         assert!(b > a);
+    }
+
+    #[test]
+    fn play_push_rewrites_host_endpoint_to_local_rs() {
+        let remote_push = r#"{"lobby_id":"lob-1","room":{"unique_id":42,"host":{"ip":"127.0.0.1","port":55555,"region":"lan"}}}"#;
+        let rewritten =
+            rewrite_play_push_endpoint(remote_push, "127.0.0.1", 49152).expect("rewritten");
+        let parsed = Json::parse(&rewritten).expect("json");
+        assert_eq!(
+            parsed.get("room").get("host").get_str("ip"),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            parsed.get("room").get("host").get("port").as_i64(),
+            Some(49152)
+        );
+        assert_eq!(
+            parsed.get("room").get("host").get_str("region"),
+            Some("lan")
+        );
+        assert!(rewrite_play_push_endpoint("not json", "127.0.0.1", 49152).is_none());
     }
 }

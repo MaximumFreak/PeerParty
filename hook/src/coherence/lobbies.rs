@@ -414,7 +414,9 @@ fn resolve_lobby_field(lobby: &LobbyRec, key: &str) -> Option<Json> {
                 "min" => vals.iter().map(|(_, n, _)| *n).min().unwrap_or(0),
                 "max" => vals.iter().map(|(_, n, _)| *n).max().unwrap_or(0),
                 "avg" => {
-                    let sum: i64 = vals.iter().map(|(_, n, _)| *n).sum();
+                    let sum: i64 = vals
+                        .iter()
+                        .fold(0i64, |acc, (_, n, _)| acc.saturating_add(*n));
                     sum / (vals.len() as i64).max(1)
                 }
                 "owner" => vals
@@ -422,7 +424,9 @@ fn resolve_lobby_field(lobby: &LobbyRec, key: &str) -> Option<Json> {
                     .find(|(is_owner, _, _)| *is_owner)
                     .map(|(_, n, _)| *n)
                     .unwrap_or(vals[0].1),
-                _ => vals.iter().map(|(_, n, _)| *n).sum(),
+                _ => vals
+                    .iter()
+                    .fold(0i64, |acc, (_, n, _)| acc.saturating_add(*n)),
             };
             Some(Json::int(result))
         }
@@ -458,7 +462,7 @@ pub fn eval_filter(lobby: &LobbyRec, filter: &Json, depth: usize) -> bool {
         return true;
     };
     let Some(actual) = resolve_lobby_field(lobby, key) else {
-        return op == "!=";
+        return matches!(op, "!=" | "ne");
     };
     let Some(first) = values.first() else {
         return true;
@@ -677,16 +681,17 @@ fn join_lobby_internal(lobby_id: &str, req: &Json) -> (u16, String) {
         ])
         .to_string();
         lobby.players.push(joined);
-        let resp = lobby.to_json(true).to_string();
         let mut snapshot = lobby.clone();
         drop(st);
+        let resp = snapshot.to_json(true).to_string();
         publish_lobby_to_lan(&mut snapshot);
         ws::broadcast_push("/lobbies/player/join", &push_body);
         return (200, resp);
     }
 
-    let resp = lobby.to_json(true).to_string();
-    (200, resp)
+    let snapshot = lobby.clone();
+    drop(st);
+    (200, snapshot.to_json(true).to_string())
 }
 
 /// Handles all `/lobbies*` endpoints.
@@ -761,14 +766,20 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
         }
         ("GET", ["lobbies"]) => {
             let ids_param = raw_path
-                .split_once("ids=")
-                .map(|(_, rest)| rest.split('&').next().unwrap_or(rest))
+                .split_once('?')
+                .and_then(|(_, qs)| qs.split('&').find_map(|pair| pair.strip_prefix("ids=")))
                 .unwrap_or("");
             let wanted_ids: Vec<&str> = ids_param.split(',').filter(|s| !s.is_empty()).collect();
             let all = discover_all_lobbies();
             let list: Vec<Json> = all
                 .iter()
-                .filter(|l| wanted_ids.is_empty() || wanted_ids.contains(&l.id.as_str()))
+                .filter(|l| {
+                    if wanted_ids.is_empty() {
+                        !l.unlisted
+                    } else {
+                        wanted_ids.contains(&l.id.as_str())
+                    }
+                })
                 .map(|l| l.to_json(false))
                 .collect();
             (
@@ -823,8 +834,11 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
                 );
             };
             if resolve_only {
-                let st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
-                return match st.lobbies.get(&lobby_id) {
+                let found = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies")
+                    .lobbies
+                    .get(&lobby_id)
+                    .cloned();
+                return match found {
                     Some(l) => (200, l.to_json(false).to_string()),
                     None => (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found")),
                 };
@@ -1354,5 +1368,102 @@ mod tests {
 
         let (c4, _) = handle_lobbies("DELETE", &format!("/lobbies/{id}/players/{owner}"), "");
         assert_eq!(c4, 200);
+    }
+
+    #[test]
+    fn join_and_invite_resolve_after_play_do_not_invert_lock_order() {
+        let (c1, b1) = handle_lobbies("POST", "/lobbies", r#"{"name":"LockTest","max_players":4}"#);
+        assert_eq!(c1, 200);
+        let j1 = Json::parse(&b1).expect("lobby");
+        let id = j1.get_str("id").expect("id").to_string();
+        let owner = j1.get_str("owner_id").expect("owner").to_string();
+
+        let (c2, _) = handle_lobbies("POST", &format!("/lobbies/{id}/play"), "{}");
+        assert_eq!(c2, 200);
+
+        let (c3, b3) = handle_lobbies("POST", &format!("/lobbies/{id}/invite-token"), "{}");
+        assert_eq!(c3, 200);
+        let token = Json::parse(&b3)
+            .expect("tok")
+            .get_str("token")
+            .expect("token")
+            .to_string();
+
+        // Both endpoints serialize lobby.room (locking coherence.rs) and must drop coherence.lobbies first.
+        let (c4, _) = handle_lobbies(
+            "POST",
+            "/lobbies/invites/resolve",
+            &format!(r#"{{"token":"{token}"}}"#),
+        );
+        assert_eq!(c4, 200);
+
+        let (c5, _) = handle_lobbies("POST", &format!("/lobbies/{id}/players"), "{}");
+        assert_eq!(c5, 200);
+
+        let (c6, _) = handle_lobbies("DELETE", &format!("/lobbies/{id}/players/{owner}"), "");
+        assert_eq!(c6, 200);
+    }
+
+    #[test]
+    fn filter_ne_on_missing_key_and_saturating_sum() {
+        let lobby = LobbyRec {
+            id: "lob-edge".into(),
+            name: "Edge".into(),
+            region: "lan".into(),
+            tag: String::new(),
+            max_players: 4,
+            closed: false,
+            unlisted: false,
+            is_private: false,
+            secret: String::new(),
+            invite_permissions: "owner".into(),
+            join_code: "XYZ789".into(),
+            hide_from_presence: false,
+            max_reservations_per_req: 0,
+            max_reservation_timeout_secs: 30,
+            owner_id: "p1".into(),
+            sim_slug: String::new(),
+            room: None,
+            players: vec![
+                LobbyPlayerRec {
+                    player_id: "p1".into(),
+                    username: "a".into(),
+                    display_name: "a".into(),
+                    avatar_url: String::new(),
+                    attributes: vec![CloudAttr {
+                        key: "score".into(),
+                        val: Json::int(i64::MAX),
+                        is_public: Some(true),
+                        idx: Some("int1".into()),
+                        aggr: Some("sum".into()),
+                    }],
+                },
+                LobbyPlayerRec {
+                    player_id: "p2".into(),
+                    username: "b".into(),
+                    display_name: "b".into(),
+                    avatar_url: String::new(),
+                    attributes: vec![CloudAttr {
+                        key: "score".into(),
+                        val: Json::int(10),
+                        is_public: Some(true),
+                        idx: Some("int1".into()),
+                        aggr: Some("sum".into()),
+                    }],
+                },
+            ],
+            attributes: Vec::new(),
+            reservations: Vec::new(),
+            created_at: 0,
+            lan_lobby_id: None,
+        };
+
+        let ne_missing =
+            Json::parse(r#"{"op":"ne","key":"missing_attr","value":["x"]}"#).expect("f");
+        assert!(eval_filter(&lobby, &ne_missing, 0));
+        assert_eq!(
+            resolve_lobby_field(&lobby, "int1"),
+            Some(Json::int(i64::MAX))
+        );
     }
 }
