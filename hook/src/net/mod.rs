@@ -456,14 +456,16 @@ pub fn lan() -> Option<&'static Lan> {
                         .cloned()
                         .collect(),
                 );
-                std::thread::spawn(|| {
-                    for wait in [0, 3, 10] {
-                        std::thread::sleep(std::time::Duration::from_secs(wait));
-                        if connect_patched_by().is_some() {
-                            break;
+                let _ = std::thread::Builder::new()
+                    .name("peerparty-ws2-check".into())
+                    .spawn(|| {
+                        for wait in [0, 3, 10] {
+                            std::thread::sleep(std::time::Duration::from_secs(wait));
+                            if connect_patched_by().is_some() {
+                                break;
+                            }
                         }
-                    }
-                });
+                    });
                 Some(l)
             }
             Err(e) => {
@@ -745,12 +747,18 @@ pub fn same_build(peer: peerparty_core::PeerId) -> bool {
 
 /// Replaces one front end's part of our LAN presence; the LAN gets all of them.
 pub fn set_presence(source: &'static str, kv: Vec<(String, String)>) {
-    let all: Vec<(String, String)> = {
+    {
         let mut p = crate::sys::lock(&STATE.presence);
         p.insert(source, kv);
-        p.values().flatten().cloned().collect()
-    };
+    }
     if let Some(lan) = lan() {
+        // Snapshot after `lan()` so keys inserted during first-time LAN init
+        // (`build`, `version`, `server`, `host`) are never overwritten by a stale copy.
+        let all: Vec<(String, String)> = crate::sys::lock(&STATE.presence)
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
         lan.set_presence(all);
     }
 }
@@ -765,8 +773,11 @@ pub fn take(front: Front) -> Vec<Event> {
     let Some(lan) = STATE.lan.get().and_then(|l| l.as_ref()) else {
         return Vec::new();
     };
+    let events = poll_events(lan);
     let mut q = crate::sys::lock(&STATE.queues);
-    tick_into(lan, &mut q);
+    for ev in events {
+        distribute(&mut q, ev);
+    }
     q.get_mut(&front)
         .map(|q| q.drain(..).collect())
         .unwrap_or_default()
@@ -784,8 +795,11 @@ pub fn take_one(
     others: impl Fn(&Event) -> bool,
 ) -> Option<Event> {
     let lan = STATE.lan.get().and_then(|l| l.as_ref())?;
+    let events = poll_events(lan);
     let mut q = crate::sys::lock(&STATE.queues);
-    tick_into(lan, &mut q);
+    for ev in events {
+        distribute(&mut q, ev);
+    }
     pick(q.get_mut(&front)?, want, others)
 }
 
@@ -810,13 +824,23 @@ pub fn pump() {
     let Some(lan) = STATE.lan.get().and_then(|l| l.as_ref()) else {
         return;
     };
+    let events = poll_events(lan);
+    if events.is_empty() {
+        return;
+    }
     let mut q = crate::sys::lock(&STATE.queues);
-    tick_into(lan, &mut q);
+    for ev in events {
+        distribute(&mut q, ev);
+    }
 }
 
-fn tick_into(lan: &Lan, q: &mut HashMap<Front, VecDeque<Event>>) {
+/// Ticks the LAN engine and processes side-effecting events (`ipfwd`, version logging,
+/// invite filtering/routing) without holding `STATE.queues`, returning only the events
+/// to enqueue onto front-end queues.
+fn poll_events(lan: &Lan) -> Vec<Event> {
     lan.tick();
     let fresh = lan.poll();
+    let mut out = Vec::with_capacity(fresh.len());
     for ev in fresh {
         crate::net::ipfwd::event(&ev);
         if let Event::PresenceChanged(peer) = &ev {
@@ -852,7 +876,7 @@ fn tick_into(lan: &Lan, q: &mut HashMap<Front, VecDeque<Event>>) {
                     continue;
                 }
                 crate::invite::arrived(&ev);
-                distribute(q, ev);
+                out.push(ev);
                 continue;
             }
             if already_there(connect, lobby.as_ref()) {
@@ -860,8 +884,9 @@ fn tick_into(lan: &Lan, q: &mut HashMap<Front, VecDeque<Event>>) {
             }
             crate::invite::arrived(&ev);
         }
-        distribute(q, ev);
+        out.push(ev);
     }
+    out
 }
 
 fn distribute(q: &mut HashMap<Front, VecDeque<Event>>, ev: Event) {
@@ -881,6 +906,11 @@ fn distribute(q: &mut HashMap<Front, VecDeque<Event>>, ev: Event) {
 /// Hands an event to the front ends again: an invite the player accepted in the
 /// overlay (invite.rs). They pick it up on their next tick.
 pub fn redeliver(ev: Event) {
+    if let Event::Invite { connect, lobby, .. } = &ev
+        && already_there(connect, lobby.as_ref())
+    {
+        return;
+    }
     let mut q = crate::sys::lock(&STATE.queues);
     distribute(&mut q, ev);
 }
@@ -906,9 +936,6 @@ fn wants(front: Front, ev: &Event, fronts: &[Front]) -> bool {
     let Event::Invite { connect, lobby, .. } = ev else {
         return true;
     };
-    if already_there(connect, lobby.as_ref()) {
-        return false;
-    }
     // One front end takes it (invite/mod.rs `taker`): an EOS custom invite or request
     // to join is EOS's alone, a PlayFab lobby's connection string the PlayFab
     // Multiplayer library's; else Steam for a Steam lobby or a connect string the game
