@@ -1,0 +1,362 @@
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+
+use super::frame::{FireFrame, MsgType};
+use super::is_host;
+use super::qos;
+use super::session::{self, COMP_AUTH, COMP_GAMEMANAGER, COMP_REDIRECTOR, COMP_UTIL};
+use super::tdf::{
+    TdfObjectId, TdfObjectType, TdfTag, TdfType, TdfValue, TdfWriter, decode_fields, decode_varint,
+    encode_varint, find_field,
+};
+use crate::https::Request;
+
+#[test]
+fn tdf_tag_roundtrip() {
+    for s in ["ADDR", "GID", "CONF", "QOSS", "VALU", "A", "EXIP"] {
+        let tag = TdfTag::from_str_lossy(s);
+        let packed = tag.encode();
+        let unpacked = TdfTag::decode(packed);
+        assert_eq!(unpacked.as_str(), s);
+    }
+}
+
+#[test]
+fn tdf_signed_varint_roundtrip() {
+    for v in [
+        0i64,
+        1,
+        -1,
+        63,
+        -63,
+        64,
+        -64,
+        127,
+        -127,
+        128,
+        -128,
+        16384,
+        -16384,
+        i32::MAX as i64,
+        i32::MIN as i64,
+        0x001F_FFFF_FFFF_FFFF,
+        -0x001F_FFFF_FFFF_FFFF,
+    ] {
+        let mut buf = Vec::new();
+        encode_varint(&mut buf, v);
+        let mut pos = 0;
+        let got = decode_varint(&buf, &mut pos).expect("decode varint");
+        assert_eq!(got, v, "value {v}");
+        assert_eq!(pos, buf.len());
+    }
+}
+
+#[test]
+fn tdf_all_wire_types_roundtrip() {
+    let mut map = BTreeMap::new();
+    map.insert("a".into(), "1".into());
+    map.insert("b".into(), "2".into());
+
+    let mut w = TdfWriter::new();
+    w.int("NUM", -42);
+    w.string("STR", "hello blaze");
+    w.field("BLOB", &TdfValue::Blob(vec![1, 2, 3, 4]));
+    w.field(
+        "GRP",
+        &TdfValue::Group(vec![(TdfTag::from_str_lossy("SUB"), TdfValue::VarInt(7))]),
+    );
+    w.field(
+        "LST",
+        &TdfValue::List {
+            elem_type: TdfType::String,
+            items: vec![TdfValue::String("x".into()), TdfValue::String("y".into())],
+        },
+    );
+    w.field("MAP", &TdfValue::string_map(&map));
+    w.field("UNI1", &TdfValue::union_valu(2, TdfValue::VarInt(99)));
+    w.field("UNI2", &TdfValue::unset_union());
+    w.field("VLST", &TdfValue::VarIntList(vec![10, -20, 30]));
+    w.field(
+        "OTYP",
+        &TdfValue::ObjectType(TdfObjectType {
+            component: 4,
+            entity_type: 1,
+        }),
+    );
+    w.field(
+        "OID",
+        &TdfValue::ObjectId(TdfObjectId {
+            component: 0x7802,
+            entity_type: 1,
+            entity_id: 123456,
+        }),
+    );
+    w.field("FLT", &TdfValue::Float(1.5));
+
+    let bytes = w.into_bytes();
+    let decoded = decode_fields(&bytes).expect("decode fields");
+    assert_eq!(
+        find_field(&decoded, "NUM").and_then(TdfValue::as_i64),
+        Some(-42)
+    );
+    assert_eq!(
+        find_field(&decoded, "STR").and_then(TdfValue::as_str),
+        Some("hello blaze")
+    );
+    assert_eq!(
+        find_field(&decoded, "MAP").map(TdfValue::as_string_map),
+        Some(map)
+    );
+    assert_eq!(decoded.len(), 12);
+}
+
+#[test]
+fn fire_frame_standard_and_jumbo_roundtrip() {
+    let small = FireFrame {
+        component: COMP_REDIRECTOR,
+        command: 1,
+        error: 0,
+        msg_type: MsgType::Request,
+        seq: 7,
+        payload: vec![0xAA; 16],
+    };
+    let enc = small.encode();
+    assert_eq!(enc.len(), 12 + 16);
+    let (dec, consumed) = FireFrame::parse(&enc).expect("parse small");
+    assert_eq!(consumed, enc.len());
+    assert_eq!(dec, small);
+
+    let big = FireFrame {
+        component: COMP_GAMEMANAGER,
+        command: 0x0014,
+        error: 0,
+        msg_type: MsgType::Notify,
+        seq: 0,
+        payload: vec![0x55; 70_000],
+    };
+    let enc_big = big.encode();
+    assert_eq!(enc_big.len(), 14 + 70_000);
+    let (dec_big, consumed_big) = FireFrame::parse(&enc_big).expect("parse jumbo");
+    assert_eq!(consumed_big, enc_big.len());
+    assert_eq!(dec_big, big);
+}
+
+#[test]
+fn host_matching_allows_blaze_and_excludes_accounts() {
+    for allowed in [
+        "gosredirector.ea.com",
+        "gosredirector.online.ea.com:42127",
+        "gosca.ea.com",
+        "title.gos.ea.com",
+        "eu.blaze.ea.com",
+        "us.blazefire.ea.com",
+        "gsprodblapp-01.ea.com",
+        "demangler.ea.com",
+        "qos.gos.ea.com",
+        "easo.qos.ea.com",
+    ] {
+        assert!(is_host(allowed), "expected Blaze host: {allowed}");
+    }
+
+    for excluded in [
+        "accounts.ea.com",
+        "signin.ea.com",
+        "gateway.ea.com",
+        "www.ea.com",
+        "origin.com",
+        "api.origin.com",
+        "reports.tools.gos.ea.com",
+        "example.com",
+        "",
+    ] {
+        assert!(!is_host(excluded), "must NOT intercept: {excluded}");
+    }
+}
+
+#[test]
+fn dirty_sdk_qos_udp_latency_and_bandwidth_probes() {
+    let peer = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 42), 54321));
+
+    // Latency probe (probe_count = 1 < 2) -> 30-byte reply with echoed 20B + IP + port + 0
+    let mut latency = vec![0u8; 20];
+    latency[0..4].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+    latency[4..8].copy_from_slice(&1u32.to_be_bytes());
+    let reply = qos::handle_udp_probe(&latency, peer).expect("latency reply");
+    assert_eq!(reply.len(), 30);
+    assert_eq!(&reply[..20], &latency[..]);
+    assert_eq!(&reply[20..24], &[192, 168, 1, 42]);
+    assert_eq!(&reply[24..26], &54321u16.to_be_bytes());
+    assert_eq!(&reply[26..30], &[0, 0, 0, 0]);
+
+    // Bandwidth probe (probe_count = 2 >= 2) -> plain echo
+    let mut bw = vec![0x77u8; 64];
+    bw[4..8].copy_from_slice(&2u32.to_be_bytes());
+    let bw_reply = qos::handle_udp_probe(&bw, peer).expect("bw reply");
+    assert_eq!(bw_reply, bw);
+
+    // Undersized probe -> ignored
+    assert!(qos::handle_udp_probe(&[0u8; 12], peer).is_none());
+}
+
+#[test]
+fn dirty_sdk_http_endpoints() {
+    let make_req = |path: &str| Request {
+        method: "GET".into(),
+        path: path.into(),
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let ip = Ipv4Addr::new(127, 80, 0, 1);
+
+    let (status, _) = qos::handle_http(&make_req("/qos/qos?vers=1"), ip, 42128, 17502);
+    assert_eq!(status, 200);
+    let (status, _) = qos::handle_http(&make_req("/qos/firewall?vers=1"), ip, 42128, 17502);
+    assert_eq!(status, 200);
+    let (status, _) = qos::handle_http(&make_req("/qos/firetype?vers=1"), ip, 42128, 17502);
+    assert_eq!(status, 200);
+    let (status, _) = qos::handle_http(
+        &make_req("/getPeerAddress?myIP=10.0.0.5&myPort=3659"),
+        ip,
+        42128,
+        17502,
+    );
+    assert_eq!(status, 200);
+    let (status, body) = qos::handle_http(&make_req("/bytevault/unlocks"), ip, 42128, 17502);
+    assert_eq!(status, 200);
+    assert_eq!(body, "{}");
+}
+
+#[test]
+fn loopback_redirector_and_main_rpc_flow() {
+    let redir_listener = TcpListener::bind("127.0.0.1:0").expect("bind redir");
+    let redir_addr = redir_listener.local_addr().expect("redir addr");
+    let main_listener = TcpListener::bind("127.0.0.1:0").expect("bind main");
+    let main_addr = main_listener.local_addr().expect("main addr");
+
+    let main_port = main_addr.port();
+    let redir_handle = std::thread::spawn(move || {
+        let (stream, _) = redir_listener.accept().expect("accept redir");
+        session::serve_stream(stream, true, Ipv4Addr::LOCALHOST, main_port);
+    });
+    let main_handle = std::thread::spawn(move || {
+        let (stream, _) = main_listener.accept().expect("accept main");
+        session::serve_stream(stream, false, Ipv4Addr::LOCALHOST, main_port);
+    });
+
+    // 1. Redirector: getServerInstance
+    {
+        let mut s = TcpStream::connect(redir_addr).expect("connect redir");
+        let req = FireFrame {
+            component: COMP_REDIRECTOR,
+            command: 0x0001,
+            error: 0,
+            msg_type: MsgType::Request,
+            seq: 1,
+            payload: Vec::new(),
+        };
+        req.write_to(&mut s).expect("write redir req");
+        let resp = FireFrame::read_from(&mut s)
+            .expect("read redir resp")
+            .expect("frame");
+        assert_eq!(resp.msg_type, MsgType::Response);
+        assert_eq!(resp.seq, 1);
+        let fields = decode_fields(&resp.payload).expect("decode redir");
+        assert_eq!(
+            find_field(&fields, "SECU").and_then(TdfValue::as_i64),
+            Some(0)
+        );
+    }
+
+    // 2. Main server: preAuth -> listUserEntitlements2 (empty!) -> createGame -> destroyGame
+    {
+        let mut s = TcpStream::connect(main_addr).expect("connect main");
+
+        // preAuth
+        FireFrame {
+            component: COMP_UTIL,
+            command: 0x0007,
+            error: 0,
+            msg_type: MsgType::Request,
+            seq: 1,
+            payload: Vec::new(),
+        }
+        .write_to(&mut s)
+        .expect("write preAuth");
+        let pre = FireFrame::read_from(&mut s)
+            .expect("read preAuth")
+            .expect("frame");
+        let pre_fields = decode_fields(&pre.payload).expect("decode preAuth");
+        assert!(find_field(&pre_fields, "QOSS").is_some());
+        assert!(find_field(&pre_fields, "CONF").is_some());
+
+        // listUserEntitlements2 MUST return empty NLST
+        FireFrame {
+            component: COMP_AUTH,
+            command: 0x001D,
+            error: 0,
+            msg_type: MsgType::Request,
+            seq: 2,
+            payload: Vec::new(),
+        }
+        .write_to(&mut s)
+        .expect("write entitlements");
+        let ent = FireFrame::read_from(&mut s)
+            .expect("read entitlements")
+            .expect("frame");
+        let ent_fields = decode_fields(&ent.payload).expect("decode entitlements");
+        match find_field(&ent_fields, "NLST") {
+            Some(TdfValue::List { items, .. }) => assert!(items.is_empty()),
+            other => panic!("expected empty NLST list, got {other:?}"),
+        }
+
+        // createGame
+        let mut cg = TdfWriter::new();
+        cg.string("GNAM", "Test Match");
+        FireFrame {
+            component: COMP_GAMEMANAGER,
+            command: 0x0001,
+            error: 0,
+            msg_type: MsgType::Request,
+            seq: 3,
+            payload: cg.into_bytes(),
+        }
+        .write_to(&mut s)
+        .expect("write createGame");
+        let cg_resp = FireFrame::read_from(&mut s)
+            .expect("read createGame")
+            .expect("frame");
+        let cg_fields = decode_fields(&cg_resp.payload).expect("decode createGame");
+        let gid = find_field(&cg_fields, "GID")
+            .and_then(TdfValue::as_i64)
+            .expect("GID");
+        assert!(gid > 0);
+        // Drain NotifyGameSetup + NotifyPlatformHostInitialized
+        let n1 = FireFrame::read_from(&mut s).expect("n1").expect("frame");
+        assert_eq!(n1.msg_type, MsgType::Notify);
+        assert_eq!(n1.command, 0x0014);
+        let n2 = FireFrame::read_from(&mut s).expect("n2").expect("frame");
+        assert_eq!(n2.msg_type, MsgType::Notify);
+        assert_eq!(n2.command, 0x0047);
+
+        // destroyGame
+        let mut dg = TdfWriter::new();
+        dg.int("GID", gid);
+        FireFrame {
+            component: COMP_GAMEMANAGER,
+            command: 0x0002,
+            error: 0,
+            msg_type: MsgType::Request,
+            seq: 4,
+            payload: dg.into_bytes(),
+        }
+        .write_to(&mut s)
+        .expect("write destroyGame");
+        let dg_resp = FireFrame::read_from(&mut s)
+            .expect("read destroyGame")
+            .expect("frame");
+        assert_eq!(dg_resp.msg_type, MsgType::Response);
+    }
+
+    redir_handle.join().expect("redir join");
+    main_handle.join().expect("main join");
+}

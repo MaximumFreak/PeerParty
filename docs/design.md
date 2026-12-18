@@ -591,6 +591,24 @@ has no game or SDK code in it.
   wire format only: an open-source community client was read for protocol facts, and
   none of its code is used.
 
+### EA Blaze / DirtySDK (`hook/src/blaze/`)
+
+- EA's multiplayer backend and DirtySDK networking stack. Lookups of Blaze Redirector,
+  GOS/Blaze game server, DirtySDK QoS, and Demangler hosts (`gosredirector.ea.com`,
+  `*.gos.ea.com` excluding `reports.tools.gos.ea.com`, `*.blaze.ea.com`,
+  `*.blazefire.ea.com`, `demangler.ea.com`, `*.qos.ea.com`) resolve to PeerParty's
+  loopback address. Account, sign-in, and store hosts (`accounts.ea.com`, `signin.ea.com`,
+  `gateway.ea.com`, `origin.com`) are never intercepted.
+- Redirector (TCP 42127 TLS/cleartext and HTTPS 443 / 42230 / 44125) points clients to
+  the local Fire2/TDF main server, which handles `Util`, `Authentication`, `UserSessions`,
+  `GameManager` (backed by PeerParty's LAN engine in `blaze.game`), `Messaging` (`blaze:msg`),
+  and `Association` friends. DirtySDK QoS HTTP XML endpoints and UDP latency/bandwidth
+  probes report Open NAT on the LAN.
+- Entitlement and unlock calls (`listUserEntitlements2`, ByteVault unlocks) strictly
+  return empty lists (`LEGAL.md`).
+- `PEERPARTY_BLAZE=0`, `PEERPARTY_MODE_BLAZE=official`, or `PEERPARTY_SKIP=blaze` turns it
+  off; `PEERPARTY_BLAZE_TRACE=1` logs RPC traffic.
+
 ## Trust for the local HTTPS service
 
 The local service (`hook/src/playfab/http.rs`, `tls.rs`) uses a self-signed certificate

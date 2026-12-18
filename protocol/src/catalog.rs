@@ -183,6 +183,19 @@ pub const SDKS: &[SdkEntry] = &[
             },
         )
     },
+    SdkEntry {
+        layer: Some("blaze"),
+        uses_https: true,
+        ..sdk(
+            "blaze",
+            "EA Blaze",
+            env::MODE_BLAZE,
+            AutoProbe::Tcp {
+                host: "gosredirector.ea.com",
+                port: 42127,
+            },
+        )
+    },
     // Its Web API host's liveness check is answered on the HTTPS server (hook/src/steam/web.rs).
     SdkEntry {
         layer: Some("steam"),
@@ -326,6 +339,10 @@ pub const LAYERS: &[LayerEntry] = &[
     LayerEntry {
         on_game_page: false,
         ..service("shift", false)
+    },
+    LayerEntry {
+        on_game_page: false,
+        ..service("blaze", true)
     },
     LayerEntry {
         on_game_page: false,
@@ -533,6 +550,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Blaze",
+        label: "EA Blaze",
+        layer: "blaze",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "XboxLive",
         label: "Xbox Live",
         layer: "xboxlive",
@@ -609,6 +632,7 @@ mod tests {
                 "nakama",
                 "demonware",
                 "shift",
+                "blaze",
                 "steam",
                 "galaxy",
                 "discord",
@@ -625,6 +649,7 @@ mod tests {
                 "nakama",
                 "demonware",
                 "shift",
+                "blaze",
                 "steam",
                 "xboxlive"
             ]
@@ -639,6 +664,7 @@ mod tests {
                 "nakama",
                 "demonware",
                 "shift",
+                "blaze",
                 "steam",
                 "xboxlive"
             ]
@@ -755,6 +781,7 @@ mod tests {
         assert_eq!(
             lobbies,
             [
+                "blaze",
                 "discord",
                 "eos",
                 "galaxy",
