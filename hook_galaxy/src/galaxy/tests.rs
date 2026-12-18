@@ -547,3 +547,39 @@ fn accessor_specs_cover_all_interfaces_uniquely() {
         assert_ne!(f as *const () as usize, 0);
     }
 }
+
+#[test]
+fn local_leave_reason_covers_all_local_departures() {
+    assert_eq!(
+        networking::local_leave_reason(MemberStatus::Closed, (1, 133, 0)),
+        Some(2)
+    );
+    assert_eq!(
+        networking::local_leave_reason(MemberStatus::Kicked, (1, 133, 0)),
+        Some(2)
+    );
+    assert_eq!(
+        networking::local_leave_reason(MemberStatus::Left, (1, 133, 0)),
+        Some(2)
+    );
+    assert_eq!(
+        networking::local_leave_reason(MemberStatus::Disconnected, (1, 133, 0)),
+        Some(3)
+    );
+    assert_eq!(
+        networking::local_leave_reason(MemberStatus::Kicked, (1, 132, 0)),
+        Some(0)
+    );
+    assert_eq!(
+        networking::local_leave_reason(MemberStatus::Disconnected, (1, 132, 0)),
+        Some(1)
+    );
+    assert_eq!(
+        networking::local_leave_reason(MemberStatus::Joined, (1, 133, 0)),
+        None
+    );
+    assert_eq!(
+        networking::local_leave_reason(MemberStatus::Promoted, (1, 133, 0)),
+        None
+    );
+}

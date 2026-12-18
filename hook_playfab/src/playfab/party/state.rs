@@ -563,6 +563,23 @@ impl State {
 
 // ---- LAN events and packets -> state changes ----
 
+pub(super) fn local_departure_reason(
+    me: PeerId,
+    member: PeerId,
+    status: MemberStatus,
+) -> Option<u32> {
+    if member != me {
+        return None;
+    }
+    match status {
+        MemberStatus::Kicked => Some(REASON_KICKED),
+        MemberStatus::Closed | MemberStatus::Left | MemberStatus::Disconnected => {
+            Some(REASON_DISCONNECTED)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn pump(s: &mut State) {
     let Some(lan) = net::lan() else { return };
     // Messages first, then this tick's lobby changes: a player's last message (a game's
@@ -623,14 +640,7 @@ pub(super) fn pump(s: &mut State) {
                 let Some(h) = s.network_of_guid(&lobby) else {
                     continue;
                 };
-                if member == lan.me()
-                    && matches!(status, MemberStatus::Closed | MemberStatus::Kicked)
-                {
-                    let reason = if status == MemberStatus::Kicked {
-                        REASON_KICKED
-                    } else {
-                        REASON_DISCONNECTED
-                    };
+                if let Some(reason) = local_departure_reason(lan.me(), member, status) {
                     if s.networks[&h].connected {
                         s.end_network(lan, h, reason, None);
                     }

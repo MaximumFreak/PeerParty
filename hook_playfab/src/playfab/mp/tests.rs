@@ -293,3 +293,21 @@ fn view_member_matches_entity_case_insensitively() {
     assert!(v.member("E1").is_some());
     assert!(v.member("e2").is_none());
 }
+
+#[test]
+fn local_departure_handles_closed_kicked_left_and_disconnected() {
+    let me = PeerId([0x11; 16]);
+    let other = PeerId([0x22; 16]);
+    assert!(events::is_local_departure(me, me, MemberStatus::Closed));
+    assert!(events::is_local_departure(me, me, MemberStatus::Kicked));
+    assert!(events::is_local_departure(me, me, MemberStatus::Left));
+    assert!(events::is_local_departure(
+        me,
+        me,
+        MemberStatus::Disconnected
+    ));
+    assert!(!events::is_local_departure(me, me, MemberStatus::Joined));
+    assert!(!events::is_local_departure(me, me, MemberStatus::Promoted));
+    assert!(!events::is_local_departure(me, other, MemberStatus::Left));
+    assert!(!events::is_local_departure(me, other, MemberStatus::Closed));
+}

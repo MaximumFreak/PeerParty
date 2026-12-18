@@ -257,6 +257,17 @@ impl State {
     }
 }
 
+pub(super) fn is_local_departure(me: PeerId, member: PeerId, status: MemberStatus) -> bool {
+    member == me
+        && matches!(
+            status,
+            MemberStatus::Closed
+                | MemberStatus::Kicked
+                | MemberStatus::Left
+                | MemberStatus::Disconnected
+        )
+}
+
 pub(super) fn pump(s: &mut State) {
     let Some(lan) = net::lan() else { return };
     joined_connect(s);
@@ -272,9 +283,7 @@ pub(super) fn pump(s: &mut State) {
                 let Some(h) = s.lobby_of(&lobby) else {
                     continue;
                 };
-                if member == lan.me()
-                    && matches!(status, MemberStatus::Closed | MemberStatus::Kicked)
-                {
+                if is_local_departure(lan.me(), member, status) {
                     let removed = (status == MemberStatus::Kicked).then_some(LOCAL_REMOVED);
                     if matches!(s.lobbies[&h].phase, Phase::Joined) {
                         s.gone(h, removed, None);
