@@ -516,7 +516,16 @@ mod imp {
                             state.curtains.len(),
                         ));
                     }
-                    state.pending_outputs.retain(|(n, _)| *n != name);
+                    state.pending_outputs.retain(|(n, out)| {
+                        if *n == name {
+                            if out.version() >= 3 {
+                                out.release();
+                            }
+                            false
+                        } else {
+                            true
+                        }
+                    });
                 }
                 _ => {}
             }
@@ -619,20 +628,33 @@ mod imp {
                 }));
             }
         }
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::atomic::AtomicU64;
+        static SHM_NONCE: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let path = dir.join(format!("peerparty-curtain-{}.shm", std::process::id()));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
-            .ok()?;
-        let _ = std::fs::remove_file(&path);
-        Some(file)
+        let pid = std::process::id();
+        for _ in 0..8 {
+            let n = SHM_NONCE.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("peerparty-curtain-{pid}-{n}.shm"));
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let _ = std::fs::remove_file(&path);
+                    return Some(file);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        }
+        None
     }
 
     /// Background native Wayland curtain covering every connected output until dismissed.

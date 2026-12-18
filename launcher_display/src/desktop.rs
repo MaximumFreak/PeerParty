@@ -322,7 +322,9 @@ mod win {
                     return 1;
                 }
                 let mut r: RECT = unsafe { std::mem::zeroed() };
-                unsafe { GetClientRect(h, &mut r) };
+                if unsafe { GetClientRect(h, &mut r) } == 0 {
+                    return 1;
+                }
                 let (w, h_px) = (r.right - r.left, r.bottom - r.top);
                 let area = i64::from(w) * i64::from(h_px);
                 let ex = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32;
@@ -359,9 +361,11 @@ mod win {
             }
             let mut r: RECT = unsafe { std::mem::zeroed() };
             let mut tl = POINT { x: 0, y: 0 };
-            unsafe {
-                GetClientRect(self.0, &mut r);
-                windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.0, &mut tl);
+            if unsafe { GetClientRect(self.0, &mut r) } == 0
+                || unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.0, &mut tl) }
+                    == 0
+            {
+                return None;
             }
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             (w > 100 && h > 100).then_some(Rect {
