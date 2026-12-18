@@ -670,6 +670,20 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
     HOOKS.has_early_redirect()
 }
 
+/// Collects active D3D11/D3D12 capture ring generations from evicted swap chain states.
+fn collect_generations(states: &[State]) -> Vec<u32> {
+    let mut generations = Vec::new();
+    for s in states {
+        if let Some(g) = s.capture11.generation() {
+            generations.push(g);
+        }
+        if let Some(g) = s.capture12.generation() {
+            generations.push(g);
+        }
+    }
+    generations
+}
+
 /// Evicts any swap chains whose destruction callback couldn't acquire `STATE.states`
 /// immediately. Must be called outside `STATE.states` and `STATE.color_spaces`.
 fn drain_pending_evicts() {
@@ -694,7 +708,13 @@ fn drain_pending_evicts() {
         }
         (removed, dead_devs)
     };
-    drop(removed);
+    if !removed.is_empty() {
+        let count = removed.len();
+        let generations = collect_generations(&removed);
+        capture::clear_surface_for(&generations);
+        drop(removed);
+        log!("video: DXGI swap chain destroyed: released {count} swap chain state(s)");
+    }
     for swap in pending {
         STATE.forget_color_space(swap);
         d3d12::forget_swap(swap);
@@ -721,10 +741,16 @@ fn evict_swap_state(swap: usize) -> (bool, Option<usize>) {
         });
         (removed, dead_dev)
     };
-    let evicted = removed.is_some();
-    // Drop outside `STATE.states` so COM Release and D3d12Capture fence waits never run
-    // while holding the lock (or risk re-entrant destruction callback deadlocks).
-    drop(removed);
+    let evicted = if let Some(s) = removed {
+        let generations = collect_generations(std::slice::from_ref(&s));
+        capture::clear_surface_for(&generations);
+        // Drop outside `STATE.states` so COM Release and D3d12Capture fence waits never run
+        // while holding the lock (or risk re-entrant destruction callback deadlocks).
+        drop(s);
+        true
+    } else {
+        false
+    };
     (evicted, dead_dev)
 }
 
@@ -757,7 +783,12 @@ fn evict_swap_nonblocking(swap: usize) {
             .has_color_spaces
             .store(!table.is_empty(), Ordering::Release);
     }
-    drop(removed);
+    if let Some(s) = removed {
+        let generations = collect_generations(std::slice::from_ref(&s));
+        capture::clear_surface_for(&generations);
+        drop(s);
+        log!("video: DXGI swap chain 0x{swap:x} destroyed: released 1 swap chain state(s)");
+    }
     d3d12::forget_swap(swap);
     if let Some(dev) = dead_dev {
         d3d12::forget_device(dev);
@@ -875,6 +906,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     }
     super::forget_higher_layer(hwnd);
     STATE.viewport_dirty.store(true, Ordering::Release);
+    drain_pending_evicts();
     let released_virtual = super::virtual_swapchain::window_destroyed(hwnd);
     let (removed, dead_d3d12_devs) = {
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
@@ -896,15 +928,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     // Tell the host before draining/releasing locally so the compositor starts dropping
     // its opened handles to this window's shared textures and fences without disturbing
     // surviving swap chains owned by other windows.
-    let mut generations = Vec::new();
-    for s in &removed {
-        if let Some(g) = s.capture11.generation() {
-            generations.push(g);
-        }
-        if let Some(g) = s.capture12.generation() {
-            generations.push(g);
-        }
-    }
+    let generations = collect_generations(&removed);
     capture::clear_surface_for(&generations);
     let count = removed.len();
     let swaps: Vec<usize> = removed.iter().map(|s| s.swap).collect();
