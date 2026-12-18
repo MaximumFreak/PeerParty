@@ -841,6 +841,7 @@ fn is_generic_username(u: &str) -> bool {
             | "playfab"
             | "photon"
             | "galaxy"
+            | "discord"
             | "vivox"
             | "fusion"
             | "unity"

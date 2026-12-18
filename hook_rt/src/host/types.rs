@@ -62,11 +62,13 @@ pub enum Front {
     Shift,
     /// Xbox Live MPSD sessions & RTA (xboxlive/), drained from its own thread.
     XboxLive,
+    /// Discord Game SDK (discord/), drained from the game's RunCallbacks.
+    Discord,
 }
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 12] = [
+    pub const ALL: [Front; 13] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -79,6 +81,7 @@ impl Front {
         Front::Gfwl,
         Front::Shift,
         Front::XboxLive,
+        Front::Discord,
     ];
 
     /// Its name in the overlay state's `sdks` and in the catalog (`catalog::FRONTS`).
@@ -96,6 +99,7 @@ impl Front {
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",
             Front::XboxLive => "XboxLive",
+            Front::Discord => "Discord",
         }
     }
 

@@ -33,6 +33,7 @@ mod window;
 
 // The SDK layers.
 mod demonware;
+mod discord;
 mod eos;
 mod galaxy;
 mod gfwl;

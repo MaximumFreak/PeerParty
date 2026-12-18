@@ -129,6 +129,7 @@ pub fn init(module: *mut core::ffi::c_void) {
     crate::playfab::register_host();
     crate::steam::register_host();
     crate::galaxy::register_host();
+    crate::discord::register_host();
     crate::ugs::register_host();
     crate::gfwl::register_host();
     crate::demonware::register_host();
@@ -466,6 +467,7 @@ fn notify_disabled_sdk_layer(kind: sdk::Sdk) {
         sdk::Sdk::Galaxy => Some("galaxy"),
         sdk::Sdk::Vivox => Some("vivox"),
         sdk::Sdk::Shift => Some("shift"),
+        sdk::Sdk::Discord => Some("discord"),
         sdk::Sdk::SteamClient => None,
     };
     if let Some(layer) = layer {
@@ -535,6 +537,16 @@ fn attach_sdk_layer(
                 && !crate::config::modes::official_now("galaxy")
             {
                 let mine = crate::galaxy::attach(m.base as usize, &m.name, exports);
+                typed.hooked += mine.len();
+                typed.skip.extend(mine);
+            }
+        }
+        sdk::Sdk::Discord => {
+            if crate::net::enabled()
+                && !crate::net::skip("discord")
+                && !crate::config::modes::official_now("discord")
+            {
+                let mine = crate::discord::attach(m.base as usize, &m.name, exports);
                 typed.hooked += mine.len();
                 typed.skip.extend(mine);
             }

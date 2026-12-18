@@ -48,6 +48,7 @@ pub static INVITES: &[&InviteCarrier] = &[
     &crate::eos::INVITES,
     &crate::playfab::mp::INVITES,
     &crate::galaxy::INVITES,
+    &crate::discord::INVITES,
 ];
 
 pub static OTHER_LOBBIES: &[&str] = &[
@@ -61,6 +62,7 @@ pub static OVERLAY: &[&OverlayListener] = &[
     &crate::steam::OVERLAY,
     &crate::eos::OVERLAY,
     &crate::galaxy::OVERLAY,
+    &crate::discord::OVERLAY,
 ];
 
 #[cfg(test)]
@@ -94,7 +96,7 @@ mod tests {
         fronts.sort_by_key(|f| f.label());
         carry.sort_by_key(|f| f.label());
         assert_eq!(fronts, carry);
-        assert_eq!(OVERLAY.len(), 3);
+        assert_eq!(OVERLAY.len(), 4);
     }
 
     #[test]

@@ -942,7 +942,13 @@ mod tests {
             .collect();
         assert_eq!(
             carriers,
-            [Front::Eos, Front::Steam, Front::PfLobby, Front::Galaxy]
+            [
+                Front::Eos,
+                Front::Steam,
+                Front::PfLobby,
+                Front::Galaxy,
+                Front::Discord
+            ]
         );
     }
 
