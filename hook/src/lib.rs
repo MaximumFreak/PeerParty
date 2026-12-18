@@ -37,6 +37,7 @@ mod discord;
 mod eos;
 mod galaxy;
 mod gfwl;
+mod nakama;
 mod photon;
 mod playfab;
 mod rallyhere;

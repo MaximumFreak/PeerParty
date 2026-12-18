@@ -25,6 +25,7 @@ pub static DNS: &[&DnsService] = &[
     &crate::playfab::DNS,
     &crate::ugs::DNS,
     &crate::rallyhere::DNS,
+    &crate::nakama::DNS,
     &crate::xboxlive::DNS,
     &crate::photon::DNS,
     &crate::demonware::DNS,
@@ -40,6 +41,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::steam::web::HTTPS,
     &crate::photon::wss::HTTPS,
     &crate::rallyhere::HTTPS,
+    &crate::nakama::HTTPS,
     &crate::playfab::HTTPS,
 ];
 
@@ -55,6 +57,8 @@ pub static OTHER_LOBBIES: &[&str] = &[
     crate::playfab::party::NS,
     crate::ugs::lobby::NS,
     crate::rallyhere::session::NS,
+    crate::nakama::MATCH_NS,
+    crate::nakama::PARTY_NS,
     crate::shift::session::NS,
 ];
 
@@ -104,6 +108,7 @@ mod tests {
         for (host, layer) in [
             ("abc.playfabapi.com", "playfab"),
             ("lobby.services.api.unity.com", "ugs"),
+            ("game.heroiclabs.com", "nakama"),
             ("social.xboxlive.com", "xboxlive"),
             ("ns.exitgames.com", "photon"),
             ("title-pc-auth3.prod.demonware.net", "demonware"),

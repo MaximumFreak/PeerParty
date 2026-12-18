@@ -1,0 +1,394 @@
+//! Local per-player Nakama Storage Engine (`/v2/storage`).
+//!
+//! Stores JSON objects under `<nakama_dir>/storage/<collection>/<key>.json` with
+//! SHA-256 version hashes and optimistic concurrency checks (`version: "*"` requires
+//! non-existence; non-empty `version` requires an exact match).
+
+use std::path::{Path, PathBuf};
+
+use peerparty_core::sync::traced::Mutex;
+
+use crate::https::Request;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::json::Json;
+use crate::util::local_store;
+use crate::util::time::now_iso;
+
+use super::auth::{local_identity, query_one, version_hash};
+use super::config;
+
+const MAX_OBJECTS_PER_REQ: usize = 256;
+const MAX_VALUE_BYTES: usize = 1 << 20;
+
+static STORAGE_LOCK: Mutex<()> = Mutex::new("nakama.storage", ());
+
+struct StoredRecord {
+    collection: String,
+    key: String,
+    user_id: String,
+    value: String,
+    version: String,
+    permission_read: i64,
+    permission_write: i64,
+    create_time: String,
+    update_time: String,
+}
+
+impl StoredRecord {
+    fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("collection", Json::str(&self.collection)),
+            ("key", Json::str(&self.key)),
+            ("user_id", Json::str(&self.user_id)),
+            ("value", Json::str(&self.value)),
+            ("version", Json::str(&self.version)),
+            ("permission_read", Json::int(self.permission_read)),
+            ("permission_write", Json::int(self.permission_write)),
+            ("create_time", Json::str(&self.create_time)),
+            ("update_time", Json::str(&self.update_time)),
+        ])
+    }
+
+    fn from_json(j: &Json) -> Option<Self> {
+        Some(Self {
+            collection: j.get_str("collection")?.to_string(),
+            key: j.get_str("key")?.to_string(),
+            user_id: j.get_str("user_id").unwrap_or_default().to_string(),
+            value: j.get_str("value").unwrap_or("{}").to_string(),
+            version: j.get_str("version").unwrap_or_default().to_string(),
+            permission_read: j.get("permission_read").as_i64().unwrap_or(1),
+            permission_write: j.get("permission_write").as_i64().unwrap_or(1),
+            create_time: j.get_str("create_time").unwrap_or_default().to_string(),
+            update_time: j.get_str("update_time").unwrap_or_default().to_string(),
+        })
+    }
+}
+
+fn storage_root(override_dir: Option<&Path>) -> Option<PathBuf> {
+    let base = match override_dir {
+        Some(d) => d.to_path_buf(),
+        None => config::store_dir()?,
+    };
+    Some(base.join("storage"))
+}
+
+fn object_path(root: &Path, collection: &str, key: &str) -> Option<PathBuf> {
+    if collection.is_empty() || key.is_empty() {
+        return None;
+    }
+    let col = local_store::component(collection);
+    let fname = local_store::file_name(&format!("{key}.json"))?;
+    Some(root.join(col).join(fname))
+}
+
+fn read_record(path: &Path) -> Option<StoredRecord> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let j = Json::parse(&text)?;
+    StoredRecord::from_json(&j)
+}
+
+/// `POST /v2/storage` — reads requested `(collection, key, user_id)` storage objects.
+pub fn read_objects(req: &Request) -> (u16, String) {
+    read_objects_in(req, None)
+}
+
+fn read_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String) {
+    let _guard = lock_ordered(&STORAGE_LOCK, LockLevel::SdkState, "nakama.storage");
+    let Some(root) = storage_root(override_dir) else {
+        return (200, r#"{"objects":[]}"#.to_string());
+    };
+    let Some(body) = Json::parse(&String::from_utf8_lossy(&req.body)) else {
+        return (400, r#"{"code":3,"message":"invalid JSON"}"#.to_string());
+    };
+    let mut found = Vec::new();
+    for item in body
+        .get("object_ids")
+        .as_arr()
+        .iter()
+        .take(MAX_OBJECTS_PER_REQ)
+    {
+        let Some(col) = item.get_str("collection") else {
+            continue;
+        };
+        let Some(key) = item.get_str("key") else {
+            continue;
+        };
+        if let Some(path) = object_path(&root, col, key)
+            && let Some(rec) = read_record(&path)
+        {
+            found.push(rec.to_json());
+        }
+    }
+    (
+        200,
+        Json::obj(vec![("objects", Json::Arr(found))]).to_string(),
+    )
+}
+
+/// `PUT /v2/storage` — writes storage objects with version hash & optimistic locking.
+pub fn write_objects(req: &Request) -> (u16, String) {
+    write_objects_in(req, None)
+}
+
+fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String) {
+    let _guard = lock_ordered(&STORAGE_LOCK, LockLevel::SdkState, "nakama.storage");
+    let Some(root) = storage_root(override_dir) else {
+        return (
+            500,
+            r#"{"code":13,"message":"storage unavailable"}"#.to_string(),
+        );
+    };
+    let Some(body) = Json::parse(&String::from_utf8_lossy(&req.body)) else {
+        return (400, r#"{"code":3,"message":"invalid JSON"}"#.to_string());
+    };
+    let (my_uid, _) = local_identity();
+    let now = now_iso();
+    let mut acks = Vec::new();
+    for item in body
+        .get("objects")
+        .as_arr()
+        .iter()
+        .take(MAX_OBJECTS_PER_REQ)
+    {
+        let Some(col) = item.get_str("collection") else {
+            continue;
+        };
+        let Some(key) = item.get_str("key") else {
+            continue;
+        };
+        let value = item.get_str("value").unwrap_or("{}");
+        if value.len() > MAX_VALUE_BYTES {
+            return (
+                400,
+                r#"{"code":3,"message":"storage value exceeds size limit"}"#.to_string(),
+            );
+        }
+        let Some(path) = object_path(&root, col, key) else {
+            return (
+                400,
+                r#"{"code":3,"message":"invalid collection or key"}"#.to_string(),
+            );
+        };
+        let expected_version = item.get_str("version").unwrap_or_default();
+        let existing = read_record(&path);
+        if expected_version == "*" && existing.is_some() {
+            return (
+                400,
+                r#"{"code":3,"message":"storage object already exists"}"#.to_string(),
+            );
+        }
+        if !expected_version.is_empty() && expected_version != "*" {
+            let matches = existing
+                .as_ref()
+                .is_some_and(|r| r.version == expected_version);
+            if !matches {
+                return (
+                    400,
+                    r#"{"code":3,"message":"storage version mismatch"}"#.to_string(),
+                );
+            }
+        }
+        let version = version_hash(value.as_bytes());
+        let create_time = existing
+            .as_ref()
+            .map(|r| r.create_time.clone())
+            .unwrap_or_else(|| now.clone());
+        let rec = StoredRecord {
+            collection: col.to_string(),
+            key: key.to_string(),
+            user_id: my_uid.clone(),
+            value: value.to_string(),
+            version: version.clone(),
+            permission_read: item.get("permission_read").as_i64().unwrap_or(1),
+            permission_write: item.get("permission_write").as_i64().unwrap_or(1),
+            create_time,
+            update_time: now.clone(),
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::write(&path, rec.to_json().to_string()).is_err() {
+            return (
+                500,
+                r#"{"code":13,"message":"failed to persist storage object"}"#.to_string(),
+            );
+        }
+        acks.push(Json::obj(vec![
+            ("collection", Json::str(col)),
+            ("key", Json::str(key)),
+            ("version", Json::str(version)),
+            ("user_id", Json::str(&my_uid)),
+        ]));
+    }
+    (200, Json::obj(vec![("acks", Json::Arr(acks))]).to_string())
+}
+
+/// `PUT /v2/storage/delete` — deletes requested storage objects.
+pub fn delete_objects(req: &Request) -> (u16, String) {
+    delete_objects_in(req, None)
+}
+
+fn delete_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String) {
+    let _guard = lock_ordered(&STORAGE_LOCK, LockLevel::SdkState, "nakama.storage");
+    let Some(root) = storage_root(override_dir) else {
+        return (200, "{}".to_string());
+    };
+    let Some(body) = Json::parse(&String::from_utf8_lossy(&req.body)) else {
+        return (400, r#"{"code":3,"message":"invalid JSON"}"#.to_string());
+    };
+    for item in body
+        .get("object_ids")
+        .as_arr()
+        .iter()
+        .take(MAX_OBJECTS_PER_REQ)
+    {
+        let Some(col) = item.get_str("collection") else {
+            continue;
+        };
+        let Some(key) = item.get_str("key") else {
+            continue;
+        };
+        let expected_version = item.get_str("version").unwrap_or_default();
+        if let Some(path) = object_path(&root, col, key) {
+            if !expected_version.is_empty()
+                && let Some(rec) = read_record(&path)
+                && rec.version != expected_version
+            {
+                return (
+                    400,
+                    r#"{"code":3,"message":"storage version mismatch"}"#.to_string(),
+                );
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    (200, "{}".to_string())
+}
+
+/// `GET /v2/storage/{collection}` and `GET /v2/storage/{collection}/{user_id}`
+pub fn list_objects(collection: &str, query: &[(String, String)]) -> (u16, String) {
+    list_objects_in(collection, query, None)
+}
+
+fn list_objects_in(
+    collection: &str,
+    query: &[(String, String)],
+    override_dir: Option<&Path>,
+) -> (u16, String) {
+    let _guard = lock_ordered(&STORAGE_LOCK, LockLevel::SdkState, "nakama.storage");
+    let limit = query_one(query, "limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100)
+        .clamp(1, MAX_OBJECTS_PER_REQ);
+    let Some(root) = storage_root(override_dir) else {
+        return (200, r#"{"objects":[],"cursor":""}"#.to_string());
+    };
+    let col_dir = root.join(local_store::component(collection));
+    let Ok(entries) = std::fs::read_dir(&col_dir) else {
+        return (200, r#"{"objects":[],"cursor":""}"#.to_string());
+    };
+    let mut records = Vec::new();
+    for entry in entries.flatten() {
+        if records.len() >= limit {
+            break;
+        }
+        if let Some(rec) = read_record(&entry.path()) {
+            records.push(rec.to_json());
+        }
+    }
+    let out = Json::obj(vec![
+        ("objects", Json::Arr(records)),
+        ("cursor", Json::str("")),
+    ]);
+    (200, out.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req_json(method: &str, path: &str, body: &str) -> Request {
+        Request {
+            method: method.into(),
+            path: path.into(),
+            headers: Vec::new(),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn write_read_version_check_list_and_delete() {
+        let dir = std::env::temp_dir().join(format!("peerparty-nk-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Create with version "*" succeeds once, then conflicts on second attempt.
+        let write_req = req_json(
+            "PUT",
+            "/v2/storage",
+            r#"{"objects":[{"collection":"saves","key":"slot1","value":"{\"hp\":100}","version":"*"}]}"#,
+        );
+        let (st, resp) = write_objects_in(&write_req, Some(&dir));
+        assert_eq!(st, 200);
+        let acks = Json::parse(&resp).unwrap();
+        let ver = acks.get("acks").as_arr()[0]
+            .get_str("version")
+            .unwrap()
+            .to_string();
+        assert!(!ver.is_empty());
+
+        let (st_dup, _) = write_objects_in(&write_req, Some(&dir));
+        assert_eq!(st_dup, 400, "version '*' must reject existing object");
+
+        // Read back.
+        let read_req = req_json(
+            "POST",
+            "/v2/storage",
+            r#"{"object_ids":[{"collection":"saves","key":"slot1"}]}"#,
+        );
+        let (st_r, resp_r) = read_objects_in(&read_req, Some(&dir));
+        assert_eq!(st_r, 200);
+        let objs = Json::parse(&resp_r).unwrap();
+        assert_eq!(objs.get("objects").as_arr().len(), 1);
+        assert_eq!(
+            objs.get("objects").as_arr()[0].get_str("value"),
+            Some(r#"{"hp":100}"#)
+        );
+
+        // List collection.
+        let (st_l, resp_l) = list_objects_in("saves", &[], Some(&dir));
+        assert_eq!(st_l, 200);
+        assert_eq!(
+            Json::parse(&resp_l).unwrap().get("objects").as_arr().len(),
+            1
+        );
+
+        // Delete with wrong version fails, right version succeeds.
+        let del_bad = req_json(
+            "PUT",
+            "/v2/storage/delete",
+            r#"{"object_ids":[{"collection":"saves","key":"slot1","version":"wrong"}]}"#,
+        );
+        assert_eq!(delete_objects_in(&del_bad, Some(&dir)).0, 400);
+
+        let del_ok = req_json(
+            "PUT",
+            "/v2/storage/delete",
+            &format!(
+                r#"{{"object_ids":[{{"collection":"saves","key":"slot1","version":"{ver}"}}]}}"#
+            ),
+        );
+        assert_eq!(delete_objects_in(&del_ok, Some(&dir)).0, 200);
+
+        let (_, resp_after) = list_objects_in("saves", &[], Some(&dir));
+        assert!(
+            Json::parse(&resp_after)
+                .unwrap()
+                .get("objects")
+                .as_arr()
+                .is_empty()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

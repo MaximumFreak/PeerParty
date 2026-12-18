@@ -150,6 +150,12 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::None,
         )
     },
+    // Nakama servers can be Heroic Cloud (*.heroiclabs.com) or self-hosted per title (hook/src/nakama/).
+    SdkEntry {
+        layer: Some("nakama"),
+        uses_https: true,
+        ..sdk("nakama", "Nakama", env::MODE_NAKAMA, AutoProbe::None)
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -320,6 +326,10 @@ pub const LAYERS: &[LayerEntry] = &[
     LayerEntry {
         on_game_page: false,
         ..service("shift", false)
+    },
+    LayerEntry {
+        on_game_page: false,
+        ..service("nakama", true)
     },
     LayerEntry {
         on_game_page: false,
@@ -499,6 +509,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Nakama",
+        label: "Nakama",
+        layer: "nakama",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -590,6 +606,7 @@ mod tests {
                 "ugs",
                 "playfab",
                 "rallyhere",
+                "nakama",
                 "demonware",
                 "shift",
                 "steam",
@@ -605,6 +622,7 @@ mod tests {
                 "ugs",
                 "playfab",
                 "rallyhere",
+                "nakama",
                 "demonware",
                 "shift",
                 "steam",
@@ -618,6 +636,7 @@ mod tests {
                 "ugs",
                 "playfab",
                 "rallyhere",
+                "nakama",
                 "demonware",
                 "shift",
                 "steam",
@@ -739,6 +758,7 @@ mod tests {
                 "discord",
                 "eos",
                 "galaxy",
+                "nakama",
                 "party",
                 "pfmp",
                 "photon",
