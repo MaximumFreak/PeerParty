@@ -84,6 +84,8 @@ use crate::log;
 const PRESENCE: &str = "photon";
 /// How long the first Photon lookup waits for the LAN to show an existing host.
 const DISCOVERY_WAIT: Duration = Duration::from_secs(3);
+/// How long a split-screen copy waits for another slot's host presence after `AddrInUse`.
+const SPLIT_SCREEN_HOST_WAIT: Duration = Duration::from_secs(2);
 
 /// Whether `host` is one of Photon Cloud's (name server, regional masters and game
 /// servers, and the China cloud).
@@ -92,7 +94,9 @@ pub fn is_photon_host(host: &str) -> bool {
     [
         "exitgames.com",
         "exitgamescloud.com",
+        "exitgames.net",
         "photonengine.io",
+        "photonengine.com",
         "photonengine.cn",
     ]
     .iter()
@@ -158,16 +162,33 @@ pub fn is_server_target(dest: std::net::SocketAddrV4, is_udp: bool) -> bool {
     }
 }
 
-/// The room this PC's own game is in on PeerParty's Photon servers, and its actor
-/// number there (None when it's in none). Photon has no invites: the overlay says how
+/// Whether `name` looks like a Photon Voice secondary room rather than the primary
+/// gameplay room.
+fn is_voice_room(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with("_voice_") || lower.ends_with("_voice")
+}
+
+/// The active rooms this PC's own game is in on PeerParty's Photon servers, as
+/// `(room_name, actor_nr)` pairs. Photon has no invites: the overlay says how
 /// players join it instead.
-static LOCAL_ROOM: Mutex<Option<(String, i32)>> = Mutex::new("photon.local_room", None);
+static LOCAL_ROOMS: Mutex<Vec<(String, i32)>> = Mutex::new("photon.local_rooms", Vec::new());
+
+/// Picks the room to surface from `LOCAL_ROOMS`: prefer the most recently joined
+/// non-voice room so a Photon Voice secondary room doesn't clobber the gameplay room.
+fn pick_local_room(rooms: &[(String, i32)]) -> Option<String> {
+    rooms
+        .iter()
+        .rev()
+        .find(|(r, _)| !is_voice_room(r))
+        .or_else(|| rooms.last())
+        .map(|(r, _)| r.clone())
+}
 
 /// The room this PC's game is in on PeerParty's Photon servers, if any.
 pub fn local_room() -> Option<String> {
-    lock_sdk(&LOCAL_ROOM, "photon.local_room")
-        .as_ref()
-        .map(|(r, _)| r.clone())
+    let rooms = lock_sdk(&LOCAL_ROOMS, "photon.local_rooms");
+    pick_local_room(&rooms)
 }
 
 /// Whether a client is this PC's own game: from loopback, and not another PC's
@@ -181,17 +202,16 @@ pub(crate) fn from_this_pc(addr: SocketAddr) -> bool {
 
 /// A client from this PC (loopback) joined `room` as actor `nr` (server.rs).
 pub(crate) fn joined_locally(room: &str, nr: i32) {
-    *lock_sdk(&LOCAL_ROOM, "photon.local_room") = Some((room.to_string(), nr));
+    let mut rooms = lock_sdk(&LOCAL_ROOMS, "photon.local_rooms");
+    rooms.retain(|(name, actor)| !(name == room && *actor == nr));
+    rooms.push((room.to_string(), nr));
 }
 
-/// Actor `nr` left `room` (server.rs): if it was this PC's game, it's in no room now.
+/// Actor `nr` left `room` (server.rs): remove only that entry so leaving a secondary
+/// (e.g. voice) room does not wipe the active gameplay room.
 pub(crate) fn left(room: &str, nr: i32) {
-    let mut r = lock_sdk(&LOCAL_ROOM, "photon.local_room");
-    if r.as_ref()
-        .is_some_and(|(name, actor)| name == room && *actor == nr)
-    {
-        *r = None;
-    }
+    let mut rooms = lock_sdk(&LOCAL_ROOMS, "photon.local_rooms");
+    rooms.retain(|(name, actor)| !(name == room && *actor == nr));
 }
 
 /// A room with players on this PC's Photon servers: where its players connect from.
@@ -266,6 +286,20 @@ fn members_of(lan: &peerparty_core::Lan, r: &RoomSnap) -> Vec<PeerId> {
     m
 }
 
+/// Picks the room to show/publish: prefer a non-voice room with `me` in it, then any
+/// non-voice room, and only fall back to a voice room when no non-voice room exists.
+fn select_hosted_room(
+    all: &[(RoomSnap, Vec<PeerId>)],
+    me: PeerId,
+) -> Option<(RoomSnap, Vec<PeerId>)> {
+    all.iter()
+        .find(|(r, m)| !is_voice_room(&r.code) && m.contains(&me))
+        .or_else(|| all.iter().find(|(r, _)| !is_voice_room(&r.code)))
+        .or_else(|| all.iter().find(|(_, m)| m.contains(&me)))
+        .or_else(|| all.first())
+        .cloned()
+}
+
 /// The room to show: ours with this PC's game in it, else any of ours.
 fn hosted_room(lan: &peerparty_core::Lan) -> Option<(RoomSnap, Vec<PeerId>)> {
     let rooms = lock_sdk(&ROOMS, "photon.rooms").clone();
@@ -276,11 +310,7 @@ fn hosted_room(lan: &peerparty_core::Lan) -> Option<(RoomSnap, Vec<PeerId>)> {
             (r, m)
         })
         .collect();
-    let me = lan.me();
-    all.iter()
-        .find(|(_, m)| m.contains(&me))
-        .or_else(|| all.first())
-        .cloned()
+    select_hosted_room(&all, lan.me())
 }
 
 fn publish_room() {
@@ -355,6 +385,8 @@ struct State {
     host: HostState,
     /// The first lookup already waited for discovery.
     waited: bool,
+    /// Whether we currently advertise `photon=host` in LAN presence.
+    advertising: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(
@@ -362,6 +394,7 @@ static STATE: Mutex<State> = Mutex::new(
     State {
         host: HostState::Idle,
         waited: false,
+        advertising: false,
     },
 );
 
@@ -406,9 +439,16 @@ struct Candidate {
     public: bool,
 }
 
-/// The host chosen: who, where games reach it, its name, and whether it's a public
-/// player.
-type Chosen = (PeerId, IpAddr, String, bool);
+/// The host chosen: who, where games reach it, its name, whether it is on the LAN,
+/// and whether it's a public player.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChosenHost {
+    id: PeerId,
+    ip: IpAddr,
+    name: String,
+    is_lan: bool,
+    public: bool,
+}
 
 /// The host to use: a LAN host if there is one, else (only while the typed-IP forwarder
 /// runs, which is what makes a synthetic peer address lead somewhere) an internet host,
@@ -419,7 +459,7 @@ type Chosen = (PeerId, IpAddr, String, bool);
 /// `vlan` passes Photon server endpoints through to `ipfwd` so PeerParty's `0.0.0.0`
 /// Photon sockets work identically across split-screen and remote peers, and third-party
 /// Winsock filters that only permit private LAN ranges never block them.
-fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<Chosen> {
+fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<ChosenHost> {
     let lan = hosts
         .iter()
         .filter_map(|c| {
@@ -428,9 +468,15 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<Chosen> {
             } else {
                 c.direct?
             };
-            c.direct.map(|_| (c.id, ip, c.name.clone(), false))
+            c.direct.map(|_| ChosenHost {
+                id: c.id,
+                ip,
+                name: c.name.clone(),
+                is_lan: true,
+                public: false,
+            })
         })
-        .min_by_key(|h| h.0);
+        .min_by_key(|h| h.id);
     lan.or_else(|| {
         if !forwarding {
             return None;
@@ -439,20 +485,33 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<Chosen> {
             .iter()
             .filter(|c| c.direct.is_none())
             .filter_map(|c| match c.shown {
-                Some(IpAddr::V4(v4)) if peerparty_core::fwd::is_routable(v4) => Some((
-                    c.id,
-                    IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)),
-                    c.name.clone(),
-                    c.public,
-                )),
+                Some(IpAddr::V4(v4)) if peerparty_core::fwd::is_routable(v4) => Some(ChosenHost {
+                    id: c.id,
+                    ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)),
+                    name: c.name.clone(),
+                    is_lan: false,
+                    public: c.public,
+                }),
                 _ => None,
             })
-            .min_by_key(|h| (h.3, h.0))
+            .min_by_key(|h| (h.public, h.id))
     })
 }
 
+/// Whether a locally running Photon host (`me`) should yield to `chosen` from
+/// `peer_host()`. Mirrors `pick_host`: a LAN host never yields to an internet or
+/// public peer, and yields only to a LAN peer with a lower `PeerId`.
+fn should_yield_to(me: PeerId, chosen: &ChosenHost) -> bool {
+    chosen.is_lan && !chosen.public && chosen.id < me
+}
+
+/// Whether the local Photon primary UDP port is currently free to bind.
+fn local_port_free(bind: Ipv4Addr, port: u16) -> bool {
+    UdpSocket::bind(SocketAddr::new(IpAddr::V4(bind), port)).is_ok()
+}
+
 /// A peer that hosts Photon, as `pick_host` chooses among those that say so.
-fn peer_host() -> Option<Chosen> {
+fn peer_host() -> Option<ChosenHost> {
     let lan = crate::net::lan()?;
     let hosts = lan
         .peers()
@@ -497,25 +556,46 @@ fn target() -> Option<(IpAddr, String)> {
             }
         }
     }
-    if let Some((id, ip, name, public)) = peer_host() {
-        // A peer with a lower id hosts too (both started at once): its rooms win for
-        // new connections. Ours keeps serving whoever is already connected. Never a
-        // public player's: a stranger doesn't take over the server friends play on.
-        let lower = !public && lan.is_some_and(|l| id < l.me());
-        if !matches!(st.host, HostState::Running(_)) || lower {
-            return Some((ip, format!("Photon servers on {name}")));
+    if let Some(chosen) = peer_host() {
+        // A LAN peer with a lower id hosts too (both started at once): its rooms win
+        // for new connections, and we clear our `photon=host` presence so other peers
+        // don't split-brain between us. Never yield to an internet or public peer while
+        // we host on the LAN, matching `pick_host`.
+        let running = matches!(st.host, HostState::Running(_));
+        let yield_to_peer = !running || lan.is_some_and(|l| should_yield_to(l.me(), &chosen));
+        if yield_to_peer {
+            if running && st.advertising {
+                st.advertising = false;
+                crate::net::set_presence(PRESENCE, vec![]);
+                log!(
+                    "photon: yielding host presence to lower-id LAN peer {}",
+                    chosen.name
+                );
+            }
+            return Some((chosen.ip, format!("Photon servers on {}", chosen.name)));
         }
-    }
-    if let Some(found) = local_target(&st.host, own_ip()) {
-        return Some(found);
-    }
-    if matches!(st.host, HostState::Failed) {
-        return None;
     }
     let bind = crate::config::HookConfig::global()
         .sdk
         .photon_ip
         .unwrap_or_else(peerparty_core::bind_ip);
+    if matches!(st.host, HostState::ExistingLocal) && local_port_free(bind, server::PORTS[0][0]) {
+        log!(
+            "photon: local port {} became free; starting our own Photon servers",
+            server::PORTS[0][0]
+        );
+        st.host = HostState::Idle;
+    }
+    if let Some(found) = local_target(&st.host, own_ip()) {
+        if matches!(st.host, HostState::Running(_)) && !st.advertising {
+            st.advertising = true;
+            crate::net::set_presence(PRESENCE, vec![(PRESENCE.into(), "host".into())]);
+        }
+        return Some(found);
+    }
+    if matches!(st.host, HostState::Failed) {
+        return None;
+    }
     if bind != peerparty_core::bind_ip() {
         log!("photon: serving on {bind} (PEERPARTY_PHOTON_IP)");
     }
@@ -538,11 +618,33 @@ fn target() -> Option<(IpAddr, String)> {
     match host::Host::start(opts) {
         Ok(h) => {
             st.host = HostState::Running(h);
+            st.advertising = true;
             crate::net::set_presence(PRESENCE, vec![(PRESENCE.into(), "host".into())]);
             log!("photon servers started; Photon lookups resolve here (LAN peers come to this PC)");
             Some((IpAddr::V4(own_ip()), "PeerParty's Photon servers".into()))
         }
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            // In split-screen, another slot on this PC may have just bound the ports
+            // before its `photon=host` presence reached us. Wait briefly so we route
+            // to its virtual LAN address (`10.240.x.y` -> `ipfwd`) instead of falling
+            // back to `127.0.0.1`.
+            if crate::net::vlan::active() && lan.is_some() {
+                let until = Instant::now() + SPLIT_SCREEN_HOST_WAIT;
+                loop {
+                    if let Some(chosen) = peer_host() {
+                        log!(
+                            "photon: split-screen host {} appeared after AddrInUse; routing via {}",
+                            chosen.name,
+                            chosen.ip
+                        );
+                        return Some((chosen.ip, format!("Photon servers on {}", chosen.name)));
+                    }
+                    if Instant::now() >= until {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
             // Another copy on this PC (or a local Photon server) has the ports.
             st.host = HostState::ExistingLocal;
             log!("photon ports already in use on this PC ({e}); using the servers already there");
@@ -606,8 +708,12 @@ mod glue_tests {
     fn photon_hosts_are_recognised() {
         for h in [
             "ns.photonengine.io",
+            "ns.photonengine.com",
+            "photonengine.com",
             "NS.EXITGAMES.COM",
             "ns.exitgames.com.",
+            "ns.exitgames.net",
+            "exitgames.net",
             "app-eu.exitgamescloud.com",
             "ns.photonengine.cn",
         ] {
@@ -615,6 +721,8 @@ mod glue_tests {
         }
         for h in [
             "photonengine.io.evil.com",
+            "photonengine.com.evil.com",
+            "exitgames.net.evil.com",
             "example.com",
             "notexitgames.com",
             "steamcommunity.com",
@@ -665,22 +773,28 @@ mod glue_tests {
         };
         let hosts = vec![far(ids[0], "far0"), far(ids[1], "far1"), lan_host.clone()];
         assert_eq!(
-            pick_host(hosts.clone(), true).map(|h| h.2),
+            pick_host(hosts.clone(), true).map(|h| h.name),
             Some("lan".into())
         );
         // Reached at its RFC 1918 virtual LAN address while the forwarder runs, else directly.
         assert_eq!(
-            pick_host(hosts.clone(), true).map(|h| h.1),
-            Some(at_vlan(ids[2]))
+            pick_host(hosts.clone(), true).map(|h| (h.ip, h.is_lan)),
+            Some((at_vlan(ids[2]), true))
         );
         assert_eq!(
-            pick_host(hosts.clone(), false).map(|h| h.1),
-            Some("192.168.1.9".parse().unwrap())
+            pick_host(hosts.clone(), false).map(|h| (h.ip, h.is_lan)),
+            Some(("192.168.1.9".parse().unwrap(), true))
         );
         let only_far = vec![far(ids[1], "far1"), far(ids[0], "far0")];
         assert_eq!(
             pick_host(only_far.clone(), true),
-            Some((ids[0], at_vlan(ids[0]), "far0".into(), false))
+            Some(ChosenHost {
+                id: ids[0],
+                ip: at_vlan(ids[0]),
+                name: "far0".into(),
+                is_lan: false,
+                public: false,
+            })
         );
         assert_eq!(pick_host(only_far, false), None);
         // A peer whose address isn't routable (nothing forwards to it) is never picked.
@@ -699,13 +813,110 @@ mod glue_tests {
             ..far(ids[0], "stranger")
         };
         assert_eq!(
-            pick_host(vec![stranger.clone(), far(ids[1], "friend")], true).map(|h| h.2),
+            pick_host(vec![stranger.clone(), far(ids[1], "friend")], true).map(|h| h.name),
             Some("friend".into())
         );
         assert_eq!(
             pick_host(vec![stranger], true),
-            Some((ids[0], at_vlan(ids[0]), "stranger".into(), true))
+            Some(ChosenHost {
+                id: ids[0],
+                ip: at_vlan(ids[0]),
+                name: "stranger".into(),
+                is_lan: false,
+                public: true,
+            })
         );
+    }
+
+    #[test]
+    fn host_election_agrees_with_pick_host_on_lan_vs_internet() {
+        let mut ids = [PeerId::random(), PeerId::random(), PeerId::random()];
+        ids.sort();
+        let me = ids[1];
+        let lower_lan = ChosenHost {
+            id: ids[0],
+            ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(ids[0])),
+            name: "lan0".into(),
+            is_lan: true,
+            public: false,
+        };
+        let higher_lan = ChosenHost {
+            id: ids[2],
+            ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(ids[2])),
+            name: "lan2".into(),
+            is_lan: true,
+            public: false,
+        };
+        let lower_internet = ChosenHost {
+            id: ids[0],
+            ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(ids[0])),
+            name: "inet0".into(),
+            is_lan: false,
+            public: false,
+        };
+        let lower_public = ChosenHost {
+            id: ids[0],
+            ip: IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(ids[0])),
+            name: "pub0".into(),
+            is_lan: false,
+            public: true,
+        };
+        assert!(should_yield_to(me, &lower_lan));
+        assert!(!should_yield_to(me, &higher_lan));
+        assert!(!should_yield_to(me, &lower_internet));
+        assert!(!should_yield_to(me, &lower_public));
+    }
+
+    #[test]
+    fn local_port_free_detects_bound_and_released_ports() {
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = sock.local_addr().unwrap().port();
+        assert!(!local_port_free(Ipv4Addr::LOCALHOST, port));
+        drop(sock);
+        assert!(local_port_free(Ipv4Addr::LOCALHOST, port));
+    }
+
+    #[test]
+    fn voice_room_does_not_clobber_local_or_hosted_room() {
+        assert!(is_voice_room("ABCD_voice_"));
+        assert!(is_voice_room("ABCD_VOICE"));
+        assert!(!is_voice_room("ABCD"));
+        assert!(!is_voice_room("voice_lobby"));
+
+        let mut local = vec![("ABCD".to_string(), 1)];
+        assert_eq!(pick_local_room(&local), Some("ABCD".to_string()));
+        local.push(("ABCD_voice_".to_string(), 1));
+        assert_eq!(pick_local_room(&local), Some("ABCD".to_string()));
+        local.retain(|(r, a)| !(r == "ABCD_voice_" && *a == 1));
+        assert_eq!(pick_local_room(&local), Some("ABCD".to_string()));
+        local.clear();
+        local.push(("ONLY_voice".to_string(), 2));
+        assert_eq!(pick_local_room(&local), Some("ONLY_voice".to_string()));
+
+        let me = PeerId::random();
+        let other = PeerId::random();
+        let voice = RoomSnap {
+            code: "ABCD_voice_".into(),
+            addrs: vec![],
+            max: 4,
+        };
+        let game = RoomSnap {
+            code: "ABCD".into(),
+            addrs: vec![],
+            max: 4,
+        };
+        // Even when the voice room appears first, the gameplay room wins.
+        let picked = select_hosted_room(
+            &[(voice.clone(), vec![me]), (game.clone(), vec![me, other])],
+            me,
+        );
+        assert_eq!(picked.map(|(r, _)| r.code), Some("ABCD".to_string()));
+        // A non-voice room with another player still beats a voice-only room.
+        let picked = select_hosted_room(&[(voice.clone(), vec![me]), (game, vec![other])], me);
+        assert_eq!(picked.map(|(r, _)| r.code), Some("ABCD".to_string()));
+        // When only a voice room exists, it is still returned.
+        let picked = select_hosted_room(&[(voice, vec![me])], me);
+        assert_eq!(picked.map(|(r, _)| r.code), Some("ABCD_voice_".to_string()));
     }
 
     #[test]
