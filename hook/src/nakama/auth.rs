@@ -419,15 +419,16 @@ pub fn mutate_friends(query: &[(String, String)], new_state: Option<i32>) -> (u1
         "nakama.friends",
     );
     for id in ids {
-        if overrides.len() >= 256 && !overrides.contains_key(id) {
+        let id_lc = id.to_ascii_lowercase();
+        if overrides.len() >= 256 && !overrides.contains_key(&id_lc) {
             break;
         }
         match new_state {
             Some(st) => {
-                overrides.insert(id.to_ascii_lowercase(), st);
+                overrides.insert(id_lc, st);
             }
             None => {
-                overrides.remove(&id.to_ascii_lowercase());
+                overrides.remove(&id_lc);
             }
         }
     }
