@@ -1392,10 +1392,31 @@ fn system_parameters_info_spoofs_work_area_to_virtual_pane() {
 
 #[test]
 fn redraw_window_scopes_null_hwnd_to_live_primary_in_pane() {
-    assert_eq!(zorder::scoped_redraw_hwnd(0, true, 0x1234), 0x1234);
-    assert_eq!(zorder::scoped_redraw_hwnd(0, true, 0), 0);
-    assert_eq!(zorder::scoped_redraw_hwnd(0, false, 0x1234), 0);
-    assert_eq!(zorder::scoped_redraw_hwnd(0x5678, true, 0x1234), 0x5678);
+    let rect = RECT {
+        left: 960,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let rptr = &rect as *const RECT;
+    // Redirecting NULL -> primary clears desktop-space rect/region so client coords never clip.
+    assert_eq!(
+        zorder::scoped_redraw_args(0, true, 0x1234, rptr, 0x99),
+        (0x1234, std::ptr::null(), 0)
+    );
+    // Non-redirected calls preserve hwnd, lprcUpdate, and hrgnUpdate verbatim.
+    assert_eq!(
+        zorder::scoped_redraw_args(0, true, 0, rptr, 0x99),
+        (0, rptr, 0x99)
+    );
+    assert_eq!(
+        zorder::scoped_redraw_args(0, false, 0x1234, rptr, 0x99),
+        (0, rptr, 0x99)
+    );
+    assert_eq!(
+        zorder::scoped_redraw_args(0x5678, true, 0x1234, rptr, 0x99),
+        (0x5678, rptr, 0x99)
+    );
 }
 
 #[test]

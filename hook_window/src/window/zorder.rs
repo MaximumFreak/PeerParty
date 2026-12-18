@@ -120,6 +120,16 @@ fn notify_clamped_maximize_size(h: isize) {
     if !crate::config::screen_on("windowed") {
         return;
     }
+    let _err = LastErrorGuard::new();
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetClientRect(h as HWND, &mut r) } == 0 {
+        return;
+    }
+    let w = r.right.saturating_sub(r.left);
+    let ht = r.bottom.saturating_sub(r.top);
+    if w <= 0 || ht <= 0 {
+        return;
+    }
     let due = maximize_size_notify_due(
         &mut lock_ordered(
             &PLACEMENT.maximize_size_last,
@@ -129,16 +139,6 @@ fn notify_clamped_maximize_size(h: isize) {
         Instant::now(),
     );
     if !due {
-        return;
-    }
-    let _err = LastErrorGuard::new();
-    let mut r: RECT = unsafe { std::mem::zeroed() };
-    if unsafe { GetClientRect(h as HWND, &mut r) } == 0 {
-        return;
-    }
-    let w = r.right.saturating_sub(r.left);
-    let ht = r.bottom.saturating_sub(r.top);
-    if w <= 0 || ht <= 0 {
         return;
     }
     unsafe {
@@ -151,14 +151,23 @@ fn notify_clamped_maximize_size(h: isize) {
     }
 }
 
-/// Pure helper: resolves the target `HWND` for `user32!RedrawWindow`. When a split-screen
-/// copy calls `RedrawWindow(NULL, ...)` (for example when exiting soft fullscreen), scoping
-/// `NULL` to the copy's live primary window prevents a full-desktop repaint across all panes.
-pub(super) fn scoped_redraw_hwnd(hwnd: isize, in_pane: bool, primary: isize) -> isize {
+/// Pure helper: resolves `(hwnd, lprc_update, hrgn_update)` for `user32!RedrawWindow`.
+/// When a split-screen copy calls `RedrawWindow(NULL, ...)` (for example when exiting soft
+/// fullscreen), scoping `NULL` to the copy's live primary window prevents a full-desktop
+/// repaint across all panes; because `NULL` interprets `lprcUpdate`/`hrgnUpdate` in
+/// desktop coordinates while a non-null `HWND` interprets them in client coordinates,
+/// both are cleared when redirecting so panes away from `(0, 0)` never clip the repaint.
+pub(super) fn scoped_redraw_args(
+    hwnd: isize,
+    in_pane: bool,
+    primary: isize,
+    lprc_update: *const RECT,
+    hrgn_update: isize,
+) -> (isize, *const RECT, isize) {
     if hwnd == 0 && in_pane && primary != 0 {
-        primary
+        (primary, std::ptr::null(), 0)
     } else {
-        hwnd
+        (hwnd, lprc_update, hrgn_update)
     }
 }
 
@@ -172,12 +181,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(hook) = REDRAW_WINDOW.get() else {
             return 0;
         };
-        let target = if h == 0 && in_pane() {
-            scoped_redraw_hwnd(h, true, live_primary())
+        let (target, lprc, hrgn) = if h == 0 && in_pane() {
+            scoped_redraw_args(h, true, live_primary(), lprc_update, hrgn_update)
         } else {
-            h
+            (h, lprc_update, hrgn_update)
         };
-        unsafe { hook.call(target, lprc_update, hrgn_update, flags) }
+        unsafe { hook.call(target, lprc, hrgn, flags) }
     }
 }
 
