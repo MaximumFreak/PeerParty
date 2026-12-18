@@ -149,13 +149,53 @@ pub fn steam_dir() -> Option<PathBuf> {
     crate::steam_dir()
 }
 
+/// Parses a `"key" "value"` pair from one VDF/ACF line, unescaping `\"` and `\\`.
+fn parse_vdf_kv_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.starts_with("//") {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(2);
+    let mut chars = trimmed.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            let mut s = String::new();
+            let mut closed = false;
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    match chars.next() {
+                        Some('"') => s.push('"'),
+                        Some('\\') => s.push('\\'),
+                        Some(other) => {
+                            s.push('\\');
+                            s.push(other);
+                        }
+                        None => break,
+                    }
+                } else if ch == '"' {
+                    closed = true;
+                    break;
+                } else {
+                    s.push(ch);
+                }
+            }
+            if !closed {
+                return None;
+            }
+            parts.push(s);
+            if parts.len() == 2 {
+                return Some((parts.remove(0), parts.remove(0)));
+            }
+        }
+    }
+    None
+}
+
 /// A top-level `"key"  "value"` from a Steam .acf / .vdf (KeyValues) file.
 pub fn acf_value(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|line| {
-        let mut parts = line.trim().split('"').filter(|p| !p.trim().is_empty());
-        let k = parts.next()?;
-        let v = parts.next()?;
-        k.eq_ignore_ascii_case(key).then(|| v.replace("\\\\", "\\"))
+        let (k, v) = parse_vdf_kv_line(line)?;
+        (k.eq_ignore_ascii_case(key) && !v.is_empty()).then_some(v)
     })
 }
 
@@ -373,6 +413,18 @@ mod tests {
             Some("Some Game's Sequel 3")
         );
         assert_eq!(acf_value(acf, "path"), None);
+        let escaped = concat!(
+            "// \"name\" \"Ignored\"\n",
+            "\"name\"\t\t\"Title \\\"Quoted\\\" Edition\"\n",
+            "\"path\"\t\t\"D:\\\\Games\\\\\"\n",
+            "\"empty\"\t\t\"\"\n",
+        );
+        assert_eq!(
+            acf_value(escaped, "name").as_deref(),
+            Some("Title \"Quoted\" Edition")
+        );
+        assert_eq!(acf_value(escaped, "path").as_deref(), Some(r"D:\Games\"));
+        assert_eq!(acf_value(escaped, "empty"), None);
     }
 
     #[test]

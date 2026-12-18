@@ -526,6 +526,7 @@ impl Forwarder {
                 }
             }
             let n = match r.read(&mut buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Ok(0) | Err(_) => {
                     self.lan
                         .send(peer, &socket, CONTROL, &[EOF], true, true, false);

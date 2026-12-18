@@ -625,6 +625,7 @@ fn http(host: SocketAddr, req: &str, timeout: Duration) -> Result<(u16, String),
                     break;
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) if raw.is_empty() => return Err(e.to_string()),
             Err(_) => break,
         }

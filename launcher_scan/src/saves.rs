@@ -1154,8 +1154,13 @@ fn wine_prefix_roots(
     user: Option<&str>,
 ) -> Roots {
     let pfx = wineprefix
+        .filter(|p| !p.as_os_str().is_empty())
         .map(PathBuf::from)
-        .or_else(|| compat_data.map(|d| d.join("pfx")));
+        .or_else(|| {
+            compat_data
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|d| d.join("pfx"))
+        });
     let Some(pfx) = pfx else {
         return Roots::default();
     };
@@ -1218,7 +1223,7 @@ fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
             return;
         };
         *seen += 1;
-        if *seen > 50_000 || meta.file_type().is_symlink() {
+        if *seen > 50_000 || meta.file_type().is_symlink() || is_junction(p) {
             return;
         }
         if meta.is_dir() {
@@ -1960,6 +1965,8 @@ mod tests {
             .output()
             .unwrap();
         assert!(made.status.success());
+        let (files, bytes, _) = tree_stats(&save);
+        assert_eq!((files, bytes), (1, 1));
         assert_eq!(
             copy_tree(&save, &b.join("copy"), &mut MAX_COPY.clone(), "x").unwrap(),
             1
@@ -2029,6 +2036,18 @@ mod tests {
         std::fs::create_dir_all(user.join("AppData/Roaming")).unwrap();
         std::fs::create_dir_all(user.join("Documents")).unwrap();
         std::fs::create_dir_all(user.join("Saved Games")).unwrap();
+        // Empty WINEPREFIX must fall back to STEAM_COMPAT_DATA_PATH/pfx rather than CWD.
+        let r_empty_pfx = wine_prefix_roots(Some(&cd), Some(Path::new("")), Some("deck"));
+        assert!(
+            r_empty_pfx
+                .local
+                .as_deref()
+                .is_some_and(|p| p.ends_with("Local"))
+        );
+        assert_eq!(
+            wine_prefix_roots(Some(Path::new("")), Some(Path::new("")), Some("deck")).local,
+            None
+        );
         let r = wine_prefix_roots(Some(&cd), None, Some("deck"));
         assert!(
             r.local_low

@@ -16,12 +16,15 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 
 /// `%LOCALAPPDATA%\peerparty`.
 pub fn os_data_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("peerparty"))
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|d| d.join("peerparty"))
 }
 
 /// The Windows account's name.
 pub fn user_name() -> Option<String> {
-    std::env::var("USERNAME").ok()
+    std::env::var("USERNAME").ok().filter(|v| !v.is_empty())
 }
 
 /// Opens (creating) `path` shared with nobody: fails while another handle has it open,

@@ -72,7 +72,11 @@ pub fn inject_via(
 ) -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::with_capacity(command.len() + 3);
     if game == 0 {
-        out.push(wine.unwrap_or(OsStr::new("wine")).to_os_string());
+        out.push(
+            wine.filter(|w| !w.is_empty())
+                .unwrap_or(OsStr::new("wine"))
+                .to_os_string(),
+        );
     }
     out.extend(command[..game].iter().cloned());
     out.push(windows_exe.as_os_str().to_os_string());
@@ -462,7 +466,8 @@ mod run {
                 // Plain `.exe` launch (`game == 0`) with no explicit `PEERPARTY_WINE`: auto-resolve
                 // Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris) so SteamOS/Linux
                 // GUI launches work out of the box without bare `wine`.
-                if game == 0 && env.get(WINE_VAR).is_none() {
+                let custom_wine = env.get(WINE_VAR).filter(|v| !v.is_empty());
+                if game == 0 && custom_wine.is_none() {
                     let home_dir = home.clone().unwrap_or_default();
                     let steam_roots = crate::backend::linux::proton::default_steam_roots(&home_dir);
                     if let Some(runner) = crate::backend::linux::proton::resolve_for_exe(
@@ -503,7 +508,7 @@ mod run {
                     }
                 }
                 merge_host_mounts(env);
-                inject_via(&t.command, game, &pp, env.get(WINE_VAR).as_deref())
+                inject_via(&t.command, game, &pp, custom_wine.as_deref())
             }
             (game, _) => {
                 let what = if game.is_some() {
@@ -1533,6 +1538,13 @@ mod tests {
         ]);
         let exists = |p: &Path| p.to_string_lossy().contains("Lantern");
         assert_eq!(game_exe_in(&command, exists), Some(6));
+        let empty_wine = inject_via(
+            &os(&["/home/player/Games/Lantern.exe"]),
+            0,
+            &test_exe(),
+            Some(OsStr::new("")),
+        );
+        assert_eq!(empty_wine[0], OsString::from("wine"));
         let wrapped = inject_via(&command, 6, &test_exe(), None);
         assert_eq!(&wrapped[..6], &command[..6], "Proton's part is as it was");
         assert_eq!(

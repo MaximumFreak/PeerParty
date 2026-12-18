@@ -590,6 +590,7 @@ fn pump(
     let mut buf = vec![0u8; CHUNK];
     'read: loop {
         let n = match reader.read(&mut buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
