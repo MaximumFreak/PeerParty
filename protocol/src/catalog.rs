@@ -201,6 +201,12 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("beamable", "Beamable", env::MODE_BEAMABLE, AutoProbe::None)
     },
+    // Normcore (*.normcore.io) or custom hosts Matcher + LAN room stand-in (hook/src/normcore/).
+    SdkEntry {
+        layer: Some("normcore"),
+        uses_https: true,
+        ..sdk("normcore", "Normcore", env::MODE_NORMCORE, AutoProbe::None)
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -441,6 +447,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("normcore", true)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -653,6 +663,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Normcore",
+        label: "Normcore",
+        layer: "normcore",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -768,6 +784,7 @@ mod tests {
                 "coherence",
                 "lootlocker",
                 "beamable",
+                "normcore",
                 "demonware",
                 "shift",
                 "blaze",
@@ -792,6 +809,7 @@ mod tests {
                 "coherence",
                 "lootlocker",
                 "beamable",
+                "normcore",
                 "demonware",
                 "shift",
                 "blaze",
@@ -814,6 +832,7 @@ mod tests {
                 "coherence",
                 "lootlocker",
                 "beamable",
+                "normcore",
                 "demonware",
                 "shift",
                 "blaze",
@@ -944,6 +963,7 @@ mod tests {
                 "galaxy",
                 "gamespy",
                 "nakama",
+                "normcore",
                 "party",
                 "pfmp",
                 "photon",

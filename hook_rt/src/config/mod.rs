@@ -133,6 +133,9 @@ pub struct SdkConfig {
     pub beamable: Option<bool>,
     /// `PEERPARTY_BEAMABLE_HOSTS`: custom Beamable API hosts, as written (empty when unset).
     pub beamable_hosts: Vec<String>,
+    pub normcore: Option<bool>,
+    /// `PEERPARTY_NORMCORE_HOSTS`: custom Normcore matcher hosts, as written (empty when unset).
+    pub normcore_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -160,6 +163,7 @@ pub struct SdkConfig {
     pub coherence_dir: Option<PathBuf>,
     pub lootlocker_dir: Option<PathBuf>,
     pub beamable_dir: Option<PathBuf>,
+    pub normcore_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -348,6 +352,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                normcore: switch(env::NORMCORE),
+                normcore_hosts: env::parse_list(&get(env::NORMCORE_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -371,6 +380,7 @@ impl HookConfig {
                 coherence_dir: dir(env::COHERENCE_DIR),
                 lootlocker_dir: dir(env::LOOTLOCKER_DIR),
                 beamable_dir: dir(env::BEAMABLE_DIR),
+                normcore_dir: dir(env::NORMCORE_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -494,6 +504,10 @@ impl HookConfig {
         Self::live_dir(env::BEAMABLE_DIR, self.sdk.beamable_dir.as_ref())
     }
 
+    pub fn normcore_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::NORMCORE_DIR, self.sdk.normcore_dir.as_ref())
+    }
+
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
@@ -608,6 +622,12 @@ mod tests {
                 "beamable.example.test, *.beamable.test",
             ),
             ("PEERPARTY_BEAMABLE_DIR", r"C:\beamable"),
+            ("PEERPARTY_NORMCORE", "1"),
+            (
+                "PEERPARTY_NORMCORE_HOSTS",
+                "normcore.example.test, *.normcore.test",
+            ),
+            ("PEERPARTY_NORMCORE_DIR", r"C:\normcore"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
             ("PEERPARTY_SHIFT", "1"),
@@ -657,6 +677,12 @@ mod tests {
             ["beamable.example.test", "*.beamable.test"]
         );
         assert_eq!(c.sdk.beamable_dir, Some(PathBuf::from(r"C:\beamable")));
+        assert_eq!(c.sdk.normcore, Some(true));
+        assert_eq!(
+            c.sdk.normcore_hosts,
+            ["normcore.example.test", "*.normcore.test"]
+        );
+        assert_eq!(c.sdk.normcore_dir, Some(PathBuf::from(r"C:\normcore")));
         assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);

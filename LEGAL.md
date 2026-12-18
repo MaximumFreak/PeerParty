@@ -81,6 +81,11 @@ players on one PC, directly with friends, and after its online services have clo
     WebSocket notifications run over the local LAN; commerce, payment, store, purchase,
     and entitlement endpoints are refused with `403` / `ERR_COMMERCE_REFUSED` and never
     grant entitlements;
+  - Normcore Matcher traffic (`*.normcore.io` or configured custom endpoints) is
+    answered locally for region discovery, room creation/join, Quickmatch room
+    groups/codes, webhook stubs, and WebSocket signaling over the local LAN; billing,
+    commerce, store, payment, and entitlement endpoints are refused with `403` /
+    `ERR_COMMERCE_REFUSED` and never grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -188,6 +193,7 @@ compatible with.
 - coherence is a trademark of coherence ApS.
 - LootLocker is a trademark of LootLocker AB.
 - Beamable is a trademark of Beamable, Inc.
+- Normcore is a trademark of Normal VR, Inc.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

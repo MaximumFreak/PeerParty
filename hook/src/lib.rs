@@ -44,6 +44,7 @@ mod gamespy;
 mod gfwl;
 mod lootlocker;
 mod nakama;
+mod normcore;
 mod photon;
 mod playfab;
 mod pros;

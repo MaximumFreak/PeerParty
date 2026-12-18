@@ -281,6 +281,11 @@ mod tests {
         );
         assert_eq!(service_for(Some("api.beamable.com")).name, "beamable");
         assert_eq!(service_for(Some("beamable.com:443")).name, "beamable");
+        assert_eq!(
+            service_for(Some("normcore-matcher.normcore.io:3000")).name,
+            "normcore"
+        );
+        assert_eq!(service_for(Some("normcore.io:443")).name, "normcore");
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");

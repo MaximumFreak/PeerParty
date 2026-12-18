@@ -31,6 +31,7 @@ pub static DNS: &[&DnsService] = &[
     &crate::coherence::DNS,
     &crate::lootlocker::DNS,
     &crate::beamable::DNS,
+    &crate::normcore::DNS,
     &crate::xboxlive::DNS,
     &crate::photon::DNS,
     &crate::demonware::DNS,
@@ -58,6 +59,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::coherence::HTTPS,
     &crate::lootlocker::HTTPS,
     &crate::beamable::HTTPS,
+    &crate::normcore::HTTPS,
     &crate::playfab::HTTPS,
 ];
 
@@ -85,6 +87,7 @@ pub static OTHER_LOBBIES: &[&str] = &[
     crate::beamable::LOBBY_NS,
     crate::beamable::MATCH_NS,
     crate::beamable::PARTY_NS,
+    crate::normcore::ROOM_NS,
     crate::shift::session::NS,
     crate::blaze::NS,
     crate::ubisoft::NS,
@@ -144,6 +147,7 @@ mod tests {
             ("api.lootlocker.io", "lootlocker"),
             ("11aaa11.api.lootlocker.io", "lootlocker"),
             ("api.beamable.com", "beamable"),
+            ("normcore-matcher.normcore.io", "normcore"),
             ("social.xboxlive.com", "xboxlive"),
             ("ns.exitgames.com", "photon"),
             ("title-pc-auth3.prod.demonware.net", "demonware"),
