@@ -21,9 +21,10 @@ const MAX_V2_REQ_LEN: usize = 8192;
 const MAX_V1_REQ_LEN: usize = 4096;
 
 /// V2 server entry flags.
-const FLAG_HAS_KEYS: u8 = 0x02;
+const FLAG_PRIVATE_IP: u8 = 0x02;
 const FLAG_NONSTANDARD_PORT: u8 = 0x10;
-const FLAG_PRIVATE_IP: u8 = 0x40;
+const FLAG_NONSTANDARD_PRIVATE_PORT: u8 = 0x20;
+const FLAG_HAS_KEYS: u8 = 0x40;
 
 static MS_V2_PORT: AtomicU16 = AtomicU16::new(MS_V2_PORT_DEFAULT);
 static MS_V1_PORT: AtomicU16 = AtomicU16::new(MS_V1_PORT_DEFAULT);
@@ -123,7 +124,7 @@ pub(crate) fn encode_v2_server_list(
         }
         let has_priv = s.local_ip.is_some_and(|lip| lip != s.public_ip);
         if has_priv {
-            flags |= FLAG_PRIVATE_IP;
+            flags |= FLAG_PRIVATE_IP | FLAG_NONSTANDARD_PRIVATE_PORT;
         }
         out.push(flags);
         out.extend_from_slice(&s.public_ip.octets());
@@ -155,13 +156,13 @@ pub(crate) fn wrap_v2_response(req: &MsV2Request, payload: &[u8], game_key: &[u8
     if req.encoding_version == 0 {
         return payload.to_vec();
     }
-    // Header: byte 0 = (salt_len ^ 0xEC) where total header before cipherstream is
-    // 1 + salt_len + 1 + extra_len. Using salt_len=8, extra_len=0.
+    // Header: byte 0 = (pad_len ^ 0xEC), followed by pad_len bytes, then
+    // (salt_len ^ 0xEA), followed by salt_len bytes. Using pad_len=0, salt_len=8.
     let salt: [u8; 8] = [0x41, 0x52, 0x63, 0x74, 0x85, 0x96, 0xA7, 0xB8];
     let mut out = Vec::with_capacity(2 + salt.len() + payload.len());
-    out.push((salt.len() as u8) ^ 0xEC);
+    out.push(0xEC); // pad_len = 0 (0 ^ 0xEC)
+    out.push((salt.len() as u8) ^ 0xEA);
     out.extend_from_slice(&salt);
-    out.push(0xEA); // extra_len = 0 (0 ^ 0xEA)
     let mut cipher_buf = payload.to_vec();
     let mut cipher = EnctypeX::init(game_key, &req.validate, &salt);
     cipher.encrypt(&mut cipher_buf);

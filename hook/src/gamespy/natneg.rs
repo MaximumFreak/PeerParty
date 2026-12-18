@@ -96,9 +96,11 @@ impl NatNegServer {
                 vec![(SocketAddr::V4(from_v4), reply)]
             }
             NN_ADDRESS_CHECK | NN_NATIFY_REQUEST => {
+                let port_type = data.get(12).copied().unwrap_or(0);
+                let client_index = data.get(13).copied().unwrap_or(0);
                 vec![(
                     SocketAddr::V4(from_v4),
-                    build_address_reply(version, cookie, from_v4),
+                    build_address_reply(version, cookie, port_type, client_index, from_v4),
                 )]
             }
             NN_ERTTEST => {
@@ -228,14 +230,21 @@ fn build_connect(version: u8, cookie: u32, remote_ip: Ipv4Addr, remote_port: u16
     pkt
 }
 
-fn build_address_reply(version: u8, cookie: u32, addr: SocketAddrV4) -> Vec<u8> {
-    let mut pkt = Vec::with_capacity(20);
+fn build_address_reply(
+    version: u8,
+    cookie: u32,
+    port_type: u8,
+    client_index: u8,
+    addr: SocketAddrV4,
+) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(21);
     pkt.extend_from_slice(&NN_MAGIC);
     pkt.push(version);
     pkt.push(NN_ADDRESS_REPLY);
     pkt.extend_from_slice(&cookie.to_be_bytes());
-    pkt.push(0); // port_type
-    pkt.push(0); // client_index
+    pkt.push(port_type);
+    pkt.push(client_index);
+    pkt.push(0); // use_gameport
     pkt.extend_from_slice(&addr.ip().octets());
     pkt.extend_from_slice(&addr.port().to_be_bytes());
     pkt

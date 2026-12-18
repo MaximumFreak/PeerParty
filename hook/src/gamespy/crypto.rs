@@ -317,10 +317,12 @@ impl EnctypeX {
         let mut combined = validate.to_vec();
         let key_len = key.len();
         if key_len > 0 && !combined.is_empty() {
+            let vlen = combined.len();
             for (i, &s) in salt.iter().enumerate() {
                 let k = key[i % key_len];
-                let idx = (usize::from(k).wrapping_mul(i)) % combined.len();
-                combined[idx] ^= s;
+                let idx = (usize::from(k).wrapping_mul(i)) % vlen;
+                let prev = combined[i % vlen];
+                combined[idx] ^= prev ^ s;
             }
         }
 
@@ -388,33 +390,48 @@ impl EnctypeX {
         }
     }
 
-    fn step(&mut self) -> (usize, usize, u8) {
-        self.enc[256] = self.enc[256].wrapping_add(1);
-        let a = usize::from(self.enc[256]);
-        let b = usize::from(self.enc[a]);
-        self.enc[257] = self.enc[257].wrapping_add(b as u8);
-        let c = usize::from(self.enc[257]);
-        self.enc.swap(c, a);
-        let e = self.enc[usize::from(self.enc[a].wrapping_add(self.enc[c]))];
-        self.enc[258] = self.enc[258].wrapping_add(e);
-        let f = usize::from(self.enc[258]);
-        let keystream = self.enc[usize::from(self.enc[f].wrapping_add(self.enc[259]))];
-        (a, f, keystream)
+    fn step(&mut self) -> u8 {
+        let old_rotor = self.enc[256];
+        let new_rotor = old_rotor.wrapping_add(1);
+        self.enc[256] = new_rotor;
+        let ratchet = self.enc[257].wrapping_add(self.enc[usize::from(old_rotor)]);
+        self.enc[257] = ratchet;
+
+        let last_cipher = usize::from(self.enc[260]);
+        let last_plain = usize::from(self.enc[259]);
+        let r_idx = usize::from(ratchet);
+        let rot_idx = usize::from(new_rotor);
+
+        let swap = self.enc[last_cipher];
+        self.enc[last_cipher] = self.enc[r_idx];
+        self.enc[r_idx] = self.enc[last_plain];
+        self.enc[last_plain] = self.enc[rot_idx];
+        self.enc[rot_idx] = swap;
+
+        let avalanche = self.enc[258].wrapping_add(self.enc[usize::from(swap)]);
+        self.enc[258] = avalanche;
+
+        let t1 = self.enc[usize::from(self.enc[r_idx].wrapping_add(self.enc[rot_idx]))];
+        let inner = self.enc[last_plain]
+            .wrapping_add(self.enc[last_cipher])
+            .wrapping_add(self.enc[usize::from(avalanche)]);
+        let t2 = self.enc[usize::from(self.enc[usize::from(inner)])];
+        t1 ^ t2
     }
 
     fn encrypt_byte(&mut self, plain: u8) -> u8 {
-        let (_a, _f, ks) = self.step();
+        let ks = self.step();
         let cipher = plain ^ ks;
-        self.enc[259] = self.enc[259].wrapping_add(plain);
+        self.enc[259] = plain;
         self.enc[260] = cipher;
         cipher
     }
 
     #[cfg(test)]
     fn decrypt_byte(&mut self, cipher: u8) -> u8 {
-        let (_a, _f, ks) = self.step();
+        let ks = self.step();
         let plain = cipher ^ ks;
-        self.enc[259] = self.enc[259].wrapping_add(plain);
+        self.enc[259] = plain;
         self.enc[260] = cipher;
         plain
     }
