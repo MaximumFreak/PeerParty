@@ -317,6 +317,8 @@ struct DxgiState {
     cs_last_swap: AtomicUsize,
     cs_last_space: AtomicU32,
     states: Mutex<SwapStateTable<State>>,
+    pending_evicts: [AtomicUsize; MAX_STATES],
+    has_pending_evicts: AtomicBool,
 }
 
 impl DxgiState {
@@ -330,7 +332,46 @@ impl DxgiState {
             cs_last_swap: AtomicUsize::new(0),
             cs_last_space: AtomicU32::new(0),
             states: Mutex::new("video.dxgi.states", SwapStateTable::new()),
+            pending_evicts: [const { AtomicUsize::new(0) }; MAX_STATES],
+            has_pending_evicts: AtomicBool::new(false),
         }
+    }
+
+    fn queue_pending_evict(&self, swap: usize) {
+        if swap == 0 {
+            return;
+        }
+        for slot in &self.pending_evicts {
+            let cur = slot.load(Ordering::Relaxed);
+            if cur == swap {
+                self.has_pending_evicts.store(true, Ordering::Release);
+                return;
+            }
+            if cur == 0
+                && slot
+                    .compare_exchange(0, swap, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                self.has_pending_evicts.store(true, Ordering::Release);
+                return;
+            }
+        }
+        self.pending_evicts[0].store(swap, Ordering::Release);
+        self.has_pending_evicts.store(true, Ordering::Release);
+    }
+
+    fn take_pending_evicts(&self) -> Vec<usize> {
+        if !self.has_pending_evicts.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(MAX_STATES);
+        for slot in &self.pending_evicts {
+            let swap = slot.swap(0, Ordering::AcqRel);
+            if swap != 0 {
+                out.push(swap);
+            }
+        }
+        out
     }
 
     /// Updates the lock-free seqlock cache (must only be called while holding `color_spaces`).
@@ -629,10 +670,45 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> 
     HOOKS.has_early_redirect()
 }
 
+/// Evicts any swap chains whose destruction callback couldn't acquire `STATE.states`
+/// immediately. Must be called outside `STATE.states` and `STATE.color_spaces`.
+fn drain_pending_evicts() {
+    let pending = STATE.take_pending_evicts();
+    if pending.is_empty() {
+        return;
+    }
+    let (removed, dead_devs) = {
+        let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
+        let mut removed = Vec::with_capacity(pending.len());
+        let mut dead_devs = Vec::new();
+        for &swap in &pending {
+            if let Some(s) = st.remove(swap) {
+                if let Kind::D3d12(dev) = s.kind
+                    && !st.any(|other| other.kind == Kind::D3d12(dev))
+                    && !dead_devs.contains(&dev)
+                {
+                    dead_devs.push(dev);
+                }
+                removed.push(s);
+            }
+        }
+        (removed, dead_devs)
+    };
+    drop(removed);
+    for swap in pending {
+        STATE.forget_color_space(swap);
+        d3d12::forget_swap(swap);
+    }
+    for dev in dead_devs {
+        d3d12::forget_device(dev);
+    }
+}
+
 /// Evicts `swap`'s tracked runtime state (dropping COM refs outside `STATE.states`).
 /// Returns `(evicted, dead_d3d12_device)` when `swap` was the last tracked swap chain
 /// on a D3D12 device.
 fn evict_swap_state(swap: usize) -> (bool, Option<usize>) {
+    drain_pending_evicts();
     if swap == 0 {
         return (false, None);
     }
@@ -667,6 +743,7 @@ fn evict_swap_nonblocking(swap: usize) {
         });
         (removed, dead_dev)
     } else {
+        STATE.queue_pending_evict(swap);
         (None, None)
     };
     if STATE.has_color_spaces.load(Ordering::Acquire)
@@ -1159,6 +1236,9 @@ fn on_present(swap: usize, lower: bool) {
         return;
     }
 
+    // Drain any deferred swap-chain destructions before reading color space or locking `states`.
+    drain_pending_evicts();
+
     // Read color space before acquiring `STATE.states` so `color_spaces` and `states`
     // are never nested at `LockLevel::Video`.
     let space = color_space(swap, desc.format);
@@ -1281,11 +1361,15 @@ thread_local! {
     /// Inside one of our present hooks: a present that calls the other one internally
     /// draws once.
     static IN_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Inside the underlying DXGI `Present`/`Present1` call (excluding PeerParty's own
+    /// `on_present` overlay/capture submissions) so `d3d12.rs` only promotes the queue
+    /// DXGI itself submits on.
+    static IN_REAL_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this thread is currently inside a DXGI `Present`/`Present1` hook.
+/// Whether this thread is currently inside the underlying DXGI `Present`/`Present1` call.
 pub(super) fn in_present() -> bool {
-    IN_PRESENT.with(|p| p.get())
+    IN_REAL_PRESENT.with(|p| p.get())
 }
 
 fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
@@ -1313,7 +1397,10 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
 
         let _ = std::panic::catch_unwind(|| on_present(swap, lower));
     }
-    let hr = real(suppress_sync);
+    let hr = {
+        let _real_guard = super::FlagGuard::enter(&IN_REAL_PRESENT);
+        real(suppress_sync)
+    };
     drop(guard);
     if outer {
         if is_device_removed_hr(hr) {
@@ -1848,5 +1935,54 @@ mod tests {
         evict_swap_nonblocking(swap_b);
         assert!(!crate::sys::lock(&STATE.states).any(|s| s.swap == swap_b));
         assert_eq!(color_space(swap_b, 24), COLOR_SPACE_SRGB);
+    }
+
+    #[test]
+    fn in_present_only_true_during_real_present() {
+        assert!(!in_present());
+        {
+            let _outer = super::super::FlagGuard::enter(&IN_PRESENT);
+            assert!(
+                !in_present(),
+                "on_present submissions must not mark in_present()"
+            );
+            {
+                let _real = super::super::FlagGuard::enter(&IN_REAL_PRESENT);
+                assert!(in_present());
+            }
+            assert!(!in_present());
+        }
+        assert!(!in_present());
+    }
+
+    #[test]
+    fn nonblocking_evict_queues_and_drains_when_states_contended() {
+        use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SRGB};
+        let _turn = capture::tests::scoped_capture_test();
+        let swap_c = 0x7100_3330usize;
+        note_color_space(swap_c, COLOR_SPACE_HDR10);
+        {
+            let mut evicted = Vec::new();
+            let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
+            st.insert(
+                swap_c,
+                State {
+                    swap: swap_c,
+                    window: 0,
+                    kind: Kind::Other,
+                    drawer: None,
+                    capture11: D3d11Capture::default(),
+                    capture12: D3d12Frames::default(),
+                    _device: HeldDevice::Other,
+                },
+                &mut evicted,
+            );
+            // Simulate a destruction callback arriving while `STATE.states` is held.
+            evict_swap_nonblocking(swap_c);
+            assert!(st.peek_mut(swap_c).is_some());
+        }
+        drain_pending_evicts();
+        assert!(!crate::sys::lock(&STATE.states).any(|s| s.swap == swap_c));
+        assert_eq!(color_space(swap_c, 24), COLOR_SPACE_SRGB);
     }
 }
