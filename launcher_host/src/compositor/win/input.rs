@@ -9,7 +9,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BLACK_BRUSH, ClientToScreen, GetStockObject, HBRUSH, ScreenToClient,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_F4,
+    GetCapture, GetKeyState, MapVirtualKeyW, ReleaseCapture, SetCapture, VK_F4,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -39,8 +39,8 @@ pub(super) fn button(msg: u32, w: WPARAM) -> Option<Held> {
     match msg {
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => Some(Held::Button(WM_LBUTTONUP, 0)),
         WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => Some(Held::Button(WM_RBUTTONUP, 0)),
-        WM_MBUTTONDOWN | WM_MBUTTONUP => Some(Held::Button(WM_MBUTTONUP, 0)),
-        WM_XBUTTONDOWN | WM_XBUTTONUP => Some(Held::Button(WM_XBUTTONUP, x)),
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP => Some(Held::Button(WM_MBUTTONUP, 0)),
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK | WM_XBUTTONUP => Some(Held::Button(WM_XBUTTONUP, x)),
         _ => None,
     }
 }
@@ -60,7 +60,7 @@ pub(super) fn pressed(ev: &ForwardedInput) -> Option<Held> {
             ..
         } => button(msg, w),
         ForwardedInput::Mouse {
-            msg: msg @ (WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK),
+            msg: msg @ (WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK),
             w,
             ..
         } => button(msg, w),
@@ -142,9 +142,48 @@ pub(in super::super) fn unpack(v: u64) -> Option<(i32, i32)> {
     (v != NO_CLICK).then_some((v as u32 as i32, (v >> 32) as u32 as i32))
 }
 
+pub(super) fn is_session_chord_vk(vk: usize) -> bool {
+    matches!(
+        vk as u32,
+        0x45 | 0x4C | 0x5A | 0x30..=0x39 | 0x60..=0x69 | 0xDB | 0xDD
+    )
+}
+
 pub(super) fn is_session_chord(vk: usize) -> bool {
-    crate::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0)
-        && matches!(vk as u32, 0x45 | 0x4C | 0x5A | 0x30..=0x39 | 0x60..=0x69 | 0xDB | 0xDD)
+    crate::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0) && is_session_chord_vk(vk)
+}
+
+/// Checks whether a `WM_CHAR` message originated from a `Ctrl+Alt` session chord by
+/// mapping its hardware scan code (bits 16..23 of `lparam`) back to a virtual-key code,
+/// instead of comparing the UTF-16 character code in `wparam` against VK constants.
+fn is_session_chord_char(l: LPARAM) -> bool {
+    if !crate::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0) {
+        return false;
+    }
+    let scan = ((l as usize) >> 16) & 0xff;
+    if scan == 0 {
+        return false;
+    }
+    // `MAPVK_VSC_TO_VK` (1)
+    let vk = unsafe { MapVirtualKeyW(scan as u32, 1) } as usize;
+    is_session_chord_vk(vk)
+}
+
+/// Resolves the compositor `(hwnd, monitor)` that should receive a `WM_MOUSEWHEEL` /
+/// `WM_MOUSEHWHEEL` message delivered to focused window `focused_hwnd`. Win32 sends wheel
+/// messages to the keyboard-focused window even when the cursor hovers over another
+/// monitor's compositor window, so prefer the hovered peer compositor window when present.
+pub(super) fn resolve_wheel_target(
+    focused_hwnd: HWND,
+    focused_monitor: Option<usize>,
+    under_hwnd: HWND,
+    under_monitor: Option<usize>,
+) -> (HWND, Option<usize>) {
+    if !under_hwnd.is_null() && under_hwnd != focused_hwnd && under_monitor.is_some() {
+        (under_hwnd, under_monitor)
+    } else {
+        (focused_hwnd, focused_monitor)
+    }
 }
 
 pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -222,8 +261,8 @@ pub unsafe fn handle_session_msg(
             return 1;
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN
-        | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN
-        | WM_XBUTTONUP => {
+        | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK
+        | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK => {
             let (x, y) = (
                 i32::from(l as u16 as i16),
                 i32::from((l >> 16) as u16 as i16),
@@ -303,16 +342,12 @@ pub unsafe fn handle_session_msg(
                 x: i32::from(l as u16 as i16),
                 y: i32::from((l >> 16) as u16 as i16),
             };
-            let wheel_mon = {
-                let under = unsafe { WindowFromPoint(screen_pt) };
-                if under == h {
-                    wd.map(|d| d.monitor)
-                } else if !under.is_null() {
-                    compositor_monitor(under as usize).or_else(|| wd.map(|d| d.monitor))
-                } else {
-                    wd.map(|d| d.monitor)
-                }
-            };
+            let under = unsafe { WindowFromPoint(screen_pt) };
+            let under_mon = (!under.is_null() && under != h)
+                .then(|| compositor_monitor(under as usize))
+                .flatten();
+            let (target_hwnd, wheel_mon) =
+                resolve_wheel_target(h, wd.map(|d| d.monitor), under, under_mon);
             if wheel_mon.is_some() && crate::input::local_fallback_monitor() == wheel_mon {
                 if m == WM_MOUSEWHEEL {
                     let delta = (w >> 16) as u16 as i16;
@@ -321,8 +356,8 @@ pub unsafe fn handle_session_msg(
                 return 0;
             }
             let mut pt = screen_pt;
-            unsafe { ScreenToClient(h, &mut pt) };
-            let monitor = wd.map_or(0, |d| d.monitor);
+            unsafe { ScreenToClient(target_hwnd, &mut pt) };
+            let monitor = wheel_mon.unwrap_or(0);
             push_input(ForwardedInput::Mouse {
                 monitor,
                 msg: m,
@@ -334,30 +369,82 @@ pub unsafe fn handle_session_msg(
             });
             return 0;
         }
-        WM_KEYDOWN | WM_KEYUP | WM_CHAR => {
+        WM_KEYDOWN => {
             if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
-                if m != WM_CHAR && !is_session_chord(w) {
-                    crate::input::push_local_key(w as u32, m == WM_KEYDOWN);
+                if !is_session_chord(w) {
+                    crate::input::push_local_key(w as u32, true);
                 }
                 return 0;
             }
             if !is_session_chord(w) {
-                push_input(ForwardedInput::Key { msg: m, w, l });
+                push_input(ForwardedInput::Key {
+                    msg: m,
+                    w,
+                    l,
+                    only_if_held: false,
+                });
             }
             return 0;
         }
-        WM_SYSKEYDOWN | WM_SYSKEYUP => {
+        WM_KEYUP => {
+            if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
+                crate::input::push_local_key(w as u32, false);
+                return 0;
+            }
+            push_input(ForwardedInput::Key {
+                msg: m,
+                w,
+                l,
+                only_if_held: is_session_chord(w),
+            });
+            return 0;
+        }
+        WM_CHAR => {
+            if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
+                return 0;
+            }
+            if !is_session_chord_char(l) {
+                push_input(ForwardedInput::Key {
+                    msg: m,
+                    w,
+                    l,
+                    only_if_held: false,
+                });
+            }
+            return 0;
+        }
+        WM_SYSKEYDOWN => {
             // Keep Alt+F4 working through DefWindowProcW so it triggers WM_CLOSE.
             if w != usize::from(VK_F4) {
                 if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
                     if !is_session_chord(w) {
-                        crate::input::push_local_key(w as u32, m == WM_SYSKEYDOWN);
+                        crate::input::push_local_key(w as u32, true);
                     }
                     return 0;
                 }
                 if !is_session_chord(w) {
-                    push_input(ForwardedInput::Key { msg: m, w, l });
+                    push_input(ForwardedInput::Key {
+                        msg: m,
+                        w,
+                        l,
+                        only_if_held: false,
+                    });
                 }
+                return 0;
+            }
+        }
+        WM_SYSKEYUP => {
+            if w != usize::from(VK_F4) {
+                if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
+                    crate::input::push_local_key(w as u32, false);
+                    return 0;
+                }
+                push_input(ForwardedInput::Key {
+                    msg: m,
+                    w,
+                    l,
+                    only_if_held: is_session_chord(w),
+                });
                 return 0;
             }
         }
@@ -444,6 +531,28 @@ impl HostWindow {
         }
     }
 
+    /// Releases keys and/or mouse buttons currently held in game windows on this output
+    /// when input forwarding is paused (e.g. an overlay or Layout Studio takes capture).
+    pub fn release_pressed_matching(&mut self, release_keys: bool, release_buttons: bool) {
+        if (!release_keys && !release_buttons) || self.pressed.is_empty() {
+            return;
+        }
+        let mut i = 0;
+        while i < self.pressed.len() {
+            let matches = match self.pressed[i].0 {
+                Held::Key(_) => release_keys,
+                Held::Button(_, _) => release_buttons,
+            };
+            if matches {
+                let (held, hwnd, lp) = self.pressed.swap_remove(i);
+                let (msg, w, l) = release_of(held, lp);
+                unsafe { PostMessageW(hwnd as HWND, msg, w, l) };
+            } else {
+                i += 1;
+            }
+        }
+    }
+
     pub(in super::super) fn has_pressed(&self, held: Held) -> bool {
         self.pressed.iter().any(|(h, _, _)| *h == held)
     }
@@ -478,7 +587,7 @@ impl HostWindow {
         }
         let (msg, w, lp) = match ev {
             ForwardedInput::Mouse { msg, w, .. } => (msg, w, lp),
-            ForwardedInput::Key { msg, w, l } => {
+            ForwardedInput::Key { msg, w, l, .. } => {
                 (msg, w, l | peerparty_protocol::session::FORWARDED_KEY)
             }
             ForwardedInput::ReleaseAll => return,
@@ -513,7 +622,10 @@ impl HostWindow {
                 // frames' edge.
                 let clicks = is_button_down
                     || is_wheel
-                    || matches!(msg, WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK);
+                    || matches!(
+                        msg,
+                        WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK
+                    );
                 if clicks && !on_frames(s.dest, cx, cy) {
                     // The first few, for the log.
                     static TOLD: std::sync::atomic::AtomicU32 =
@@ -576,7 +688,7 @@ impl HostWindow {
                 }
                 unsafe { PostMessageW(src, msg, w, lp) };
             }
-            ForwardedInput::Key { msg, w, l } => {
+            ForwardedInput::Key { msg, w, l, .. } => {
                 let Some(Some(s)) = self.shown.get(focus) else {
                     return false;
                 };

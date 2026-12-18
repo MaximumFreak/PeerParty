@@ -436,6 +436,12 @@ impl CompositorWindow {
         can_click_focus: &[bool],
         instances: &[InstanceConn],
     ) -> Option<usize> {
+        if !forward_kb || !forward_mouse {
+            for w in self.outputs.iter_mut().flatten() {
+                w.raw_mut()
+                    .release_pressed_matching(!forward_kb, !forward_mouse);
+            }
+        }
         let events = win::drain_input();
         if events.is_empty() {
             return None;
@@ -511,6 +517,9 @@ impl CompositorWindow {
             return;
         }
         let allow = match ev {
+            win::ForwardedInput::Key {
+                only_if_held: true, ..
+            } => false,
             win::ForwardedInput::Key { .. } => ctx.forward_kb,
             win::ForwardedInput::Mouse { .. } => ctx.forward_mouse,
             win::ForwardedInput::ReleaseAll => false,
@@ -573,6 +582,12 @@ impl CompositorWindow {
         use crate::input_hub::linux_raw;
         use crate::x11::{self, ForwardedInput};
 
+        if !forward_kb {
+            self.release_unix_pressed_keys(instances);
+        }
+        if !forward_mouse {
+            self.release_unix_pressed_buttons(instances);
+        }
         let events = x11::drain_input();
         if events.is_empty() {
             return None;
@@ -645,11 +660,9 @@ impl CompositorWindow {
         switched
     }
 
-    fn release_all_unix_inputs(&mut self, instances: &[InstanceConn]) {
-        use crate::input_hub::linux_raw;
+    fn release_unix_pressed_buttons(&mut self, instances: &[InstanceConn]) {
         use peerparty_protocol::ipc::{HostMsg, WinInput};
 
-        linux_raw::release_x11_fallback();
         for (bit, target, gx, gy) in self.platform.unix_pressed_buttons.drain(..) {
             if target < instances.len() && !instances[target].is_gone() {
                 instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
@@ -661,11 +674,22 @@ impl CompositorWindow {
                 }));
             }
         }
+    }
+
+    fn release_unix_pressed_keys(&mut self, instances: &[InstanceConn]) {
+        use peerparty_protocol::ipc::{HostMsg, WinInput};
+
         for (vk, target) in self.platform.unix_pressed_keys.drain(..) {
             if target < instances.len() && !instances[target].is_gone() {
                 instances[target].send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
             }
         }
+    }
+
+    fn release_all_unix_inputs(&mut self, instances: &[InstanceConn]) {
+        crate::input_hub::linux_raw::release_x11_fallback();
+        self.release_unix_pressed_buttons(instances);
+        self.release_unix_pressed_keys(instances);
     }
 
     fn forward_unix_key(&mut self, vk: u8, down: bool, cur_focus: usize, ctx: &UnixForwardCtx<'_>) {
