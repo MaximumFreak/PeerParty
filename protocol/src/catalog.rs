@@ -195,6 +195,12 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::None,
         )
     },
+    // Beamable Cloud (*.beamable.com) or custom hosts REST + WebSocket stand-in (hook/src/beamable/).
+    SdkEntry {
+        layer: Some("beamable"),
+        uses_https: true,
+        ..sdk("beamable", "Beamable", env::MODE_BEAMABLE, AutoProbe::None)
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -431,6 +437,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("beamable", true)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -637,6 +647,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Beamable",
+        label: "Beamable",
+        layer: "beamable",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -751,6 +767,7 @@ mod tests {
                 "pros",
                 "coherence",
                 "lootlocker",
+                "beamable",
                 "demonware",
                 "shift",
                 "blaze",
@@ -774,6 +791,7 @@ mod tests {
                 "pros",
                 "coherence",
                 "lootlocker",
+                "beamable",
                 "demonware",
                 "shift",
                 "blaze",
@@ -795,6 +813,7 @@ mod tests {
                 "pros",
                 "coherence",
                 "lootlocker",
+                "beamable",
                 "demonware",
                 "shift",
                 "blaze",
@@ -917,6 +936,7 @@ mod tests {
             lobbies,
             [
                 "accelbyte",
+                "beamable",
                 "blaze",
                 "coherence",
                 "discord",

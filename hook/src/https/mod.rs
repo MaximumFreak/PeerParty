@@ -279,6 +279,8 @@ mod tests {
             service_for(Some("11aaa11.api.lootlocker.io:443")).name,
             "lootlocker"
         );
+        assert_eq!(service_for(Some("api.beamable.com")).name, "beamable");
+        assert_eq!(service_for(Some("beamable.com:443")).name, "beamable");
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");

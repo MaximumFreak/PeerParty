@@ -41,6 +41,7 @@ pub const MODE_ACCELBYTE: &str = "PEERPARTY_MODE_ACCELBYTE";
 pub const MODE_PROS: &str = "PEERPARTY_MODE_PROS";
 pub const MODE_COHERENCE: &str = "PEERPARTY_MODE_COHERENCE";
 pub const MODE_LOOTLOCKER: &str = "PEERPARTY_MODE_LOOTLOCKER";
+pub const MODE_BEAMABLE: &str = "PEERPARTY_MODE_BEAMABLE";
 pub const MODE_DEMONWARE: &str = "PEERPARTY_MODE_DEMONWARE";
 pub const MODE_SHIFT: &str = "PEERPARTY_MODE_SHIFT";
 pub const MODE_BLAZE: &str = "PEERPARTY_MODE_BLAZE";
@@ -177,6 +178,10 @@ pub const LOOTLOCKER: &str = "PEERPARTY_LOOTLOCKER";
 /// Custom LootLocker Game API hosts, comma separated, in addition to the config file's.
 pub const LOOTLOCKER_HOSTS: &str = "PEERPARTY_LOOTLOCKER_HOSTS";
 pub const LOOTLOCKER_DIR: &str = "PEERPARTY_LOOTLOCKER_DIR";
+pub const BEAMABLE: &str = "PEERPARTY_BEAMABLE";
+/// Custom Beamable hosts, comma separated, in addition to the config file's.
+pub const BEAMABLE_HOSTS: &str = "PEERPARTY_BEAMABLE_HOSTS";
+pub const BEAMABLE_DIR: &str = "PEERPARTY_BEAMABLE_DIR";
 pub const GALAXY_DIR: &str = "PEERPARTY_GALAXY_DIR";
 pub const DEMONWARE: &str = "PEERPARTY_DEMONWARE";
 pub const DEMONWARE_DIR: &str = "PEERPARTY_DEMONWARE_DIR";

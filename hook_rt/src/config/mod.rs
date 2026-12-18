@@ -130,6 +130,9 @@ pub struct SdkConfig {
     pub lootlocker: Option<bool>,
     /// `PEERPARTY_LOOTLOCKER_HOSTS`: custom LootLocker Game API hosts, as written (empty when unset).
     pub lootlocker_hosts: Vec<String>,
+    pub beamable: Option<bool>,
+    /// `PEERPARTY_BEAMABLE_HOSTS`: custom Beamable API hosts, as written (empty when unset).
+    pub beamable_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -156,6 +159,7 @@ pub struct SdkConfig {
     pub pros_dir: Option<PathBuf>,
     pub coherence_dir: Option<PathBuf>,
     pub lootlocker_dir: Option<PathBuf>,
+    pub beamable_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -339,6 +343,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                beamable: switch(env::BEAMABLE),
+                beamable_hosts: env::parse_list(&get(env::BEAMABLE_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -361,6 +370,7 @@ impl HookConfig {
                 pros_dir: dir(env::PROS_DIR),
                 coherence_dir: dir(env::COHERENCE_DIR),
                 lootlocker_dir: dir(env::LOOTLOCKER_DIR),
+                beamable_dir: dir(env::BEAMABLE_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -480,6 +490,10 @@ impl HookConfig {
         Self::live_dir(env::LOOTLOCKER_DIR, self.sdk.lootlocker_dir.as_ref())
     }
 
+    pub fn beamable_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::BEAMABLE_DIR, self.sdk.beamable_dir.as_ref())
+    }
+
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
@@ -588,6 +602,12 @@ mod tests {
             ("PEERPARTY_LOOTLOCKER", "1"),
             ("PEERPARTY_LOOTLOCKER_HOSTS", "ll.example.test, *.ll.test"),
             ("PEERPARTY_LOOTLOCKER_DIR", r"C:\lootlocker"),
+            ("PEERPARTY_BEAMABLE", "1"),
+            (
+                "PEERPARTY_BEAMABLE_HOSTS",
+                "beamable.example.test, *.beamable.test",
+            ),
+            ("PEERPARTY_BEAMABLE_DIR", r"C:\beamable"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
             ("PEERPARTY_SHIFT", "1"),
@@ -631,6 +651,12 @@ mod tests {
         assert_eq!(c.sdk.lootlocker, Some(true));
         assert_eq!(c.sdk.lootlocker_hosts, ["ll.example.test", "*.ll.test"]);
         assert_eq!(c.sdk.lootlocker_dir, Some(PathBuf::from(r"C:\lootlocker")));
+        assert_eq!(c.sdk.beamable, Some(true));
+        assert_eq!(
+            c.sdk.beamable_hosts,
+            ["beamable.example.test", "*.beamable.test"]
+        );
+        assert_eq!(c.sdk.beamable_dir, Some(PathBuf::from(r"C:\beamable")));
         assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);
