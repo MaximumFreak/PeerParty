@@ -182,6 +182,12 @@ fn lan_steam_ids_are_valid_individuals_and_map_back() {
     assert_eq!(lan_peer(id), Some(p));
     assert_eq!(size_of::<JoinRequested>(), 264);
     assert_eq!(size_of::<FriendGameInfo>(), 24);
+    assert_eq!(align_of::<FriendGameInfo>(), 4);
+    assert_eq!(std::mem::offset_of!(FriendGameInfo, game_ip), 8);
+    assert_eq!(std::mem::offset_of!(FriendGameInfo, lobby), 16);
+    assert_eq!(size_of::<RichPresenceUpdate>(), 12);
+    assert_eq!(align_of::<RichPresenceUpdate>(), 4);
+    assert_eq!(std::mem::offset_of!(RichPresenceUpdate, app_id), 8);
     assert_eq!(size_of::<PersonaStateChange>(), 16);
 }
 

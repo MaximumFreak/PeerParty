@@ -206,7 +206,7 @@ vmethod! {
             let _ = call_real!(this, "GetSteamID", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), &mut id);
         }
         if !ret.is_null() {
-            unsafe { *ret = id };
+            unsafe { ret.write_unaligned(id) };
         }
         ret
     }
@@ -325,7 +325,7 @@ vmethod! {
             return r;
         };
         if !out.is_null() {
-            unsafe { *out = user };
+            unsafe { out.write_unaligned(user) };
         }
         add_player(user);
         log!("steam-lan game server: LAN player {user} connected");
@@ -350,7 +350,7 @@ vmethod! {
             s.players.insert(id, (String::new(), 0));
         });
         if !ret.is_null() {
-            unsafe { *ret = id };
+            unsafe { ret.write_unaligned(id) };
         }
         ret
     }

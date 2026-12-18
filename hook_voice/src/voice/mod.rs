@@ -1107,7 +1107,8 @@ mod devices {
     //! waveIn / waveOut on the chosen devices, each on its own thread.
     use super::*;
 
-    #[repr(C)]
+    /// Windows `WAVEFORMATEX` (`mmreg.h` under `pshpack1.h`): 18 bytes with no tail padding.
+    #[repr(C, packed(2))]
     struct WaveFormatEx {
         format_tag: u16,
         channels: u16,
@@ -1117,6 +1118,10 @@ mod devices {
         bits_per_sample: u16,
         cb_size: u16,
     }
+
+    const _: () = assert!(
+        size_of::<WaveFormatEx>() == 18 && std::mem::offset_of!(WaveFormatEx, cb_size) == 16
+    );
 
     #[repr(C)]
     struct WaveHdr {

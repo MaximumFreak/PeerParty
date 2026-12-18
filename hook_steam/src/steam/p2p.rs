@@ -309,11 +309,16 @@ struct SessionRequest {
     remote: u64,
 }
 
-#[repr(C)]
+/// Steam's `P2PSessionConnectFail_t`: `CSteamID` is byte-packed (align 1), so there is
+/// no tail padding after `m_eP2PSessionError` (9 bytes total).
+#[repr(C, packed)]
 struct ConnectFail {
     remote: u64,
     error: u8,
 }
+
+const _: () =
+    assert!(std::mem::offset_of!(ConnectFail, error) == 8 && size_of::<ConnectFail>() == 9);
 
 #[repr(C)]
 struct SessionState {
@@ -897,7 +902,7 @@ vtable_group! {
             };
             crate::log_throttled!(3, |_| log!("steam-user GetSteamID answers {id}"));
             if !ret.is_null() {
-                unsafe { *ret = id };
+                unsafe { ret.write_unaligned(id) };
             }
             ret
         }
@@ -1088,7 +1093,7 @@ mod tests {
     #[test]
     fn structs_have_steams_layout() {
         assert_eq!(size_of::<SessionRequest>(), 8);
-        assert_eq!(size_of::<ConnectFail>(), 16);
+        assert_eq!(size_of::<ConnectFail>(), 9);
         assert_eq!(size_of::<SessionState>(), 20);
         assert_eq!(size_of::<AuthResponse>(), 20);
     }
@@ -1345,5 +1350,31 @@ mod tests {
     #[test]
     fn get_steam_id_tolerates_null_out_pointer() {
         assert!(unsafe { get_steam_id(0, std::ptr::null_mut()) }.is_null());
+    }
+
+    #[test]
+    fn connect_fail_matches_steamworks_abi() {
+        assert_eq!(size_of::<ConnectFail>(), 9);
+        assert_eq!(align_of::<ConnectFail>(), 1);
+        assert_eq!(std::mem::offset_of!(ConnectFail, remote), 0);
+        assert_eq!(std::mem::offset_of!(ConnectFail, error), 8);
+        let msg = ConnectFail {
+            remote: 0x0110_0001_1234_5678,
+            error: P2P_TIMEOUT,
+        };
+        let raw = bytes(&msg);
+        assert_eq!(raw.len(), 9);
+        assert_eq!(&raw[..8], &0x0110_0001_1234_5678u64.to_le_bytes());
+        assert_eq!(raw[8], P2P_TIMEOUT);
+    }
+
+    #[test]
+    fn get_steam_id_handles_unaligned_csteamid_sret_pointer() {
+        let mut buf = [0xAAu8; 16];
+        let unaligned = unsafe { buf.as_mut_ptr().add(1) }.cast::<u64>();
+        let ret = unsafe { get_steam_id(0, unaligned) };
+        assert_eq!(ret, unaligned);
+        assert_eq!(buf[0], 0xAA);
+        assert_eq!(buf[9], 0xAA);
     }
 }

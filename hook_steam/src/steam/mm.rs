@@ -712,7 +712,7 @@ vtable_group! {
                 .and_then(|i| crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").results.get(i).copied())
                 .unwrap_or(0);
             if !ret.is_null() {
-                unsafe { *ret = id };
+                unsafe { ret.write_unaligned(id) };
             }
             ret
         }
@@ -805,7 +805,7 @@ vtable_group! {
             crate::steam::lan::dump_answer(&format!("member #{index}"), || id.to_string());
             crate::log::throttled_key(("steam-lan member", &lobby, &index, &id), 1, |_| log!("steam-lan GetLobbyMemberByIndex {lobby} #{index} -> {id}"));
             if !ret.is_null() {
-                unsafe { *ret = id };
+                unsafe { ret.write_unaligned(id) };
             }
             ret
         }
@@ -1022,7 +1022,7 @@ vtable_group! {
             crate::steam::lan::dump_answer("owner", || id.to_string());
             crate::log::throttled_key(("steam-lan owner", &lobby, &id), 1, |_| log!("steam-lan GetLobbyOwner {lobby} -> {id}"));
             if !ret.is_null() {
-                unsafe { *ret = id };
+                unsafe { ret.write_unaligned(id) };
             }
             ret
         }

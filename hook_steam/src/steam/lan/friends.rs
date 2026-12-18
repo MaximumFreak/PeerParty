@@ -104,7 +104,7 @@ crate::sys::ffi::ffi_fn! {
     ) -> *mut u64 {
         let id = unsafe { get_friend_by_index(this, index, flags) };
         if !out.is_null() {
-            unsafe { *out = id };
+            unsafe { out.write_unaligned(id) };
         }
         out
     }
@@ -679,7 +679,7 @@ vmethod! {
     fn v_get_friend_by_index(this: usize, ret: *mut u64, index: i32, flags: i32) -> *mut u64 {
         let id = unsafe { get_friend_by_index(this, index, flags) };
         if !ret.is_null() {
-            unsafe { *ret = id };
+            unsafe { ret.write_unaligned(id) };
         }
         ret
     }

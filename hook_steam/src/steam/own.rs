@@ -488,7 +488,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn get_app_owner_old(out: *mut u64, this: usize) -> *mut u64 {
         let id = unsafe { get_app_owner(this) };
         if !out.is_null() {
-            unsafe { *out = id };
+            unsafe { out.write_unaligned(id) };
         }
         out
     }
@@ -667,13 +667,13 @@ vmethod! {
     fn v_get_app_owner(this: usize, ret: *mut u64) -> *mut u64 {
         let r = call_real!(this, "GetAppOwner", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), ret);
         let r = if r.is_null() && !ret.is_null() {
-            unsafe { *ret = 0 };
+            unsafe { ret.write_unaligned(0) };
             ret
         } else {
             r
         };
         if !r.is_null() {
-            unsafe { *r = to_game(*r) };
+            unsafe { r.write_unaligned(to_game(r.read_unaligned())) };
         }
         r
     }

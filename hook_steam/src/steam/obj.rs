@@ -1455,7 +1455,7 @@ macro_rules! flat_returns_id {
             unsafe extern "C" fn $old(out: *mut u64, this: usize $(, $a: $t)*) -> *mut u64 {
                 let id = unsafe { $fn(this $(, $a)*) };
                 if !out.is_null() {
-                    unsafe { *out = id };
+                    unsafe { out.write_unaligned(id) };
                 }
                 out
             }
