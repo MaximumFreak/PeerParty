@@ -384,8 +384,16 @@ struct InvitationDestroyed {
 
 // ---- PeerParty's objects ----
 
+#[repr(C)]
+struct PartyInitConfig {
+    title_id: *const c_char,
+    audio_task_queue: usize,
+    networking_task_queue: usize,
+}
+
 struct User {
     entity: CString,
+    entity_type: CString,
 }
 
 struct Device {
@@ -590,6 +598,7 @@ static STATE: LazyLock<peerparty_core::sync::traced::Mutex<State>> = LazyLock::n
 });
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x5041_0000);
 static LOADED: AtomicBool = AtomicBool::new(false);
+static UNIFIED: AtomicBool = AtomicBool::new(false);
 const PARTY_HANDLE: usize = 0x5041_7254;
 
 fn handle() -> usize {
@@ -611,6 +620,12 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         );
         return HashSet::new();
     }
+    let unified = crate::playfab::imports_playfab_core(base)
+        || (crate::playfab::core_is_loaded()
+            && !exports
+                .iter()
+                .any(|e| e.name == "PartyCreateLocalUserWithEntityType"));
+    UNIFIED.store(unified, Ordering::Relaxed);
     crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::Party);
     LOADED.store(true, Ordering::Relaxed);
@@ -618,8 +633,13 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         .iter()
         .filter(|e| e.name.starts_with("Party"))
         .count();
+    let abi = if unified {
+        "Unified SDK v2"
+    } else {
+        "Standalone SDK v1"
+    };
     log!(
-        "party-lan on for {module_name}: {ours} Party functions are PeerParty's (chat carried; transcription and text-to-speech report unsupported)"
+        "party-lan on for {module_name} ({abi}): {ours} Party functions are PeerParty's (chat carried; transcription and text-to-speech report unsupported)"
     );
     HashSet::new()
 }

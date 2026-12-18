@@ -411,9 +411,17 @@ has no game or SDK code in it.
   gone (revoked, or its creator left).
   `PartyXboxLive.dll` (GDK builds) is answered on the LAN too; its chat permissions
   follow what the real Xbox Live privacy service said (below).
-- **Lobby & Matchmaking:** every `PF*` export of `PlayFabMultiplayerWin.dll` is
-  PeerParty's. Lobbies are LAN lobbies with PlayFab's filter and sort strings evaluated
-  locally; matchmaking tickets pair the mutually oldest compatible tickets.
+- **Lobby & Matchmaking:** every `PF*` export of `PlayFabMultiplayerWin.dll` /
+  `PlayFabMultiplayer.dll` is PeerParty's. Lobbies are LAN lobbies with PlayFab's filter
+  and sort strings evaluated locally; matchmaking tickets pair the mutually oldest
+  compatible tickets.
+- **Unified SDK (v2):** PeerParty detects Unified SDK v2 binaries (via `PlayFabCore.dll`
+  imports and `*WithEntityHandle(s)` exports) alongside Standalone v1 binaries: v2's
+  struct-based `PartyInitialize` and `PFMultiplayerInitialize`, 3-argument
+  `PartyCreateLocalUser(handle, entityHandle, out)`, and all `*WithEntityHandle(s)` lobby
+  and matchmaking entry points resolve `PFEntityHandle`s through `PlayFabCore.dll`'s
+  `PFEntityGetEntityKeySize`/`PFEntityGetEntityKey` exports, and `PlayFabServices.dll` /
+  `PlayFabGameSave.dll` are recognized alongside `PlayFabCore.dll`.
 - **Web API:** lookups of `<title>.playfabapi.com` resolve to the game process's own
   loopback address, where PeerParty answers HTTPS with PlayFab's JSON shapes: sign-in,
   entity tokens, profiles, statistics and user data kept on disk, lobbies, matchmaking,

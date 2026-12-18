@@ -18,9 +18,11 @@ pf_exports! {
     "PartyGetRegions" => party_get_regions,
     "PartyGetLocalDevice" => party_get_local_device,
     "PartyCreateLocalUser" => party_create_local_user,
+    "PartyCreateLocalUserWithEntityType" => party_create_local_user_with_entity_type,
     "PartyDestroyLocalUser" => party_destroy_local_user,
     "PartyGetLocalUsers" => party_get_local_users,
     "PartyLocalUserGetEntityId" => party_local_user_get_entity_id,
+    "PartyLocalUserGetEntityType" => party_local_user_get_entity_type,
     "PartyLocalUserUpdateEntityToken" => ok2,
     "PartyCreateNewNetwork" => party_create_new_network,
     "PartyConnectToNetwork" => party_connect_to_network,
@@ -45,6 +47,7 @@ pf_exports! {
     "PartyNetworkGetNetworkStatistics" => party_network_statistics,
     "PartyEndpointSendMessage" => party_endpoint_send,
     "PartyEndpointGetEntityId" => party_endpoint_get_entity_id,
+    "PartyEndpointGetEntityType" => party_endpoint_get_entity_type,
     "PartyEndpointIsLocal" => party_endpoint_is_local,
     "PartyEndpointGetUniqueIdentifier" => party_endpoint_get_uid,
     "PartyEndpointGetDevice" => party_endpoint_get_device,
@@ -211,6 +214,12 @@ pf_getter! {
         unsafe { put(out, u.entity.as_ptr()) };
         OK
     };
+    pub(super) party_local_user_get_entity_type(user: usize, out: *mut *const c_char) -> u32 => {
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        let Some(u) = s.users.get(&user) else { return E_BAD_HANDLE; };
+        unsafe { put(out, u.entity_type.as_ptr()) };
+        OK
+    };
     pub(super) party_get_networks(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let nets: Vec<usize> = s.networks.keys().copied().filter(|n| !s.forgotten(*n)).collect();
@@ -221,8 +230,16 @@ pf_getter! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn party_initialize(title: *const c_char, out: *mut usize) -> u32 {
-        let title = unsafe { text(title) };
+    pub(super) unsafe extern "system" fn party_initialize(first: usize, out: *mut usize) -> u32 {
+        let title = if UNIFIED.load(Ordering::Relaxed) {
+            if first == 0 {
+                return E_BAD_ARG;
+            }
+            let cfg = unsafe { &*(first as *const PartyInitConfig) };
+            unsafe { text(cfg.title_id) }
+        } else {
+            unsafe { text(first as *const c_char) }
+        };
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.initialized {
             return E_BAD_ARG;
@@ -346,22 +363,62 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// Standalone SDK v1: `(handle, entity_id: *const c_char, token: *const c_char, out: *mut usize)`.
+    /// Unified SDK v2: `(handle, entity_handle: PFEntityHandle, out: *mut usize)`.
     pub(super) unsafe extern "system" fn party_create_local_user(
         _0: usize,
-        entity: *const c_char,
-        _token: *const c_char,
-        out: *mut usize,
+        arg1: usize,
+        arg2: usize,
+        arg3: *mut usize,
     ) -> u32 {
-        let entity = unsafe { text(entity) };
+        let (entity, entity_type, out) = if UNIFIED.load(Ordering::Relaxed) {
+            let Some((id, ty)) = crate::playfab::resolve_entity_handle(arg1) else {
+                return E_BAD_ARG;
+            };
+            (id, ty, arg2 as *mut usize)
+        } else {
+            let entity = unsafe { text(arg1 as *const c_char) };
+            (entity, "title_player_account".to_string(), arg3)
+        };
         let h = handle();
         crate::playfab::lock_sdk(&STATE, "playfab.party.state").users.insert(
             h,
             User {
                 entity: cstring(&entity),
+                entity_type: cstring(&entity_type),
             },
         );
         unsafe { put(out, h) };
-        log!("party-lan local user {entity}");
+        log!("party-lan local user {entity} ({entity_type})");
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn party_create_local_user_with_entity_type(
+        _0: usize,
+        entity: *const c_char,
+        entity_type: *const c_char,
+        _token: *const c_char,
+        out: *mut usize,
+    ) -> u32 {
+        let entity = unsafe { text(entity) };
+        let ty = unsafe { text(entity_type) };
+        let ty = if ty.is_empty() {
+            "title_player_account".to_string()
+        } else {
+            ty
+        };
+        let h = handle();
+        crate::playfab::lock_sdk(&STATE, "playfab.party.state").users.insert(
+            h,
+            User {
+                entity: cstring(&entity),
+                entity_type: cstring(&ty),
+            },
+        );
+        unsafe { put(out, h) };
+        log!("party-lan local user {entity} ({ty})");
         OK
     }
 }

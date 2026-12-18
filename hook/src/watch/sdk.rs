@@ -68,7 +68,10 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
             "PartyInitialize" => party = true,
             "PartyXblInitialize" => party_xbl = true,
             "PFMultiplayerInitialize" => multiplayer = true,
-            "PFServiceConfigCreateHandle" | "PFInitialize" => core = true,
+            "PFServiceConfigCreateHandle"
+            | "PFInitialize"
+            | "PFServicesInitialize"
+            | "PFGameSaveFilesInitialize" => core = true,
             "EOS_Platform_Create" => eos = true,
             "vx_initialize3" => vivox = true,
             "bifrost_session_loginLegacy" | "bifrost_messaging_isInitialized" => shift = true,
