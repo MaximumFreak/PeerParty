@@ -141,6 +141,23 @@ impl Identity {
         PeerId(h[..16].try_into().expect("16 of 32 bytes"))
     }
 
+    /// Reads (or creates) server slot `slot`'s stable `PeerId` without claiming its lock
+    /// file. Mirrors `slot_peer_id` for dedicated and companion servers so virtual LAN
+    /// addresses match the identity `claim_server` / `claim_server_for` claims later.
+    pub fn server_peer_id(dir: &Path, slot: u32) -> PeerId {
+        if slot < SLOTS && fs::create_dir_all(dir).is_ok() {
+            let key = IdentityKey::load_or_create(&dir.join(format!("server-{slot}.ed25519")));
+            return PeerId::of_key(&key.public());
+        }
+        let host = crate::sys::user_name().unwrap_or_default();
+        let h = Sha256::new()
+            .chain_update(b"peerparty fallback server id")
+            .chain_update(slot.to_le_bytes())
+            .chain_update(host.as_bytes())
+            .finalize();
+        PeerId(h[..16].try_into().expect("16 of 32 bytes"))
+    }
+
     /// As `claim_server`, held per game.
     pub fn claim_server_for(dir: &Path, game: &str) -> Identity {
         Self::claim_as(dir, true, Some(game), None)
@@ -765,6 +782,20 @@ mod tests {
             "no list, no ids"
         );
         drop((me, other));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_peer_id_matches_claim_server_and_differs_from_player_slot() {
+        let dir = std::env::temp_dir().join(format!("peerparty-id-server-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let preview = Identity::server_peer_id(&dir, 0);
+        let player = Identity::slot_peer_id(&dir, 0);
+        assert_ne!(preview, player);
+        let claimed = Identity::claim_server(&dir);
+        assert_eq!(claimed.slot, 0);
+        assert_eq!(claimed.id, preview);
+        drop(claimed);
         let _ = fs::remove_dir_all(&dir);
     }
 }

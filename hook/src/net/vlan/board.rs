@@ -125,7 +125,28 @@ pub(super) fn prune_slot(s: &mut SlotEntry) -> bool {
     any
 }
 
-pub(super) fn claim_slot(board: Option<&BoardMapping>, preferred: Option<u32>) -> u32 {
+pub(super) fn claim_slot(
+    board: Option<&BoardMapping>,
+    preferred: Option<u32>,
+    dedicated: bool,
+) -> u32 {
+    if dedicated {
+        let fallback = (MAX_SLOTS - 1) as u32;
+        let Some(b) = board else {
+            return fallback;
+        };
+        let pid = unsafe { GetCurrentProcessId() };
+        return with_board(b, |shm| {
+            for (i, s) in shm.slots.iter_mut().enumerate().rev() {
+                if !prune_slot(s) {
+                    s.pids[0] = pid;
+                    return i as u32;
+                }
+            }
+            fallback
+        })
+        .unwrap_or(fallback);
+    }
     if let Some(s) = preferred {
         return s;
     }

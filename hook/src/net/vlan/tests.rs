@@ -812,10 +812,10 @@ fn rewrite_interface_list_handles_unaligned_buffer() {
 fn claim_slot_reserves_pid_atomically_and_skips_unregistered_in_snapshot() {
     let key = format!("test-claim-slot-{}", std::process::id());
     let board = open_board(&key).expect("open test board");
-    let first = claim_slot(Some(&board), None);
+    let first = claim_slot(Some(&board), None, false);
     assert_eq!(first, 0);
     // Second concurrent claim before `register_in_board` must not collide on slot 0.
-    let second = claim_slot(Some(&board), None);
+    let second = claim_slot(Some(&board), None, false);
     assert_eq!(second, 1);
 
     let p0 = PeerId([0x61; 16]);
@@ -881,4 +881,40 @@ fn board_port_op_clears_mcast_entries_when_udp_port_closes() {
     });
     assert_eq!(udp_ports, vec![8888]);
     assert_eq!(mcast, vec![(g2, 8888)]);
+}
+
+#[test]
+fn dedicated_server_claims_high_vlan_slot_and_server_peer_id() {
+    let key = format!("test-dedicated-slot-{}", std::process::id());
+    let board = open_board(&key).expect("open test board");
+    let player_slot = claim_slot(Some(&board), Some(0), false);
+    assert_eq!(player_slot, 0);
+    let dir = std::env::temp_dir().join(format!("peerparty-vlan-ded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let player_peer = peer_id_for_slot(&dir, player_slot, false);
+    register_in_board(
+        &board,
+        player_slot as usize,
+        player_peer,
+        redact::vlan_ip(&player_peer.0),
+        backing_for_slot(player_slot),
+    );
+
+    // A companion dedicated server inherits player_slot=0 for save isolation, but must
+    // still take a distinct high VLAN slot and derive server-0's PeerId.
+    let server_slot = claim_slot(Some(&board), Some(0), true);
+    assert_eq!(server_slot, (MAX_SLOTS - 1) as u32);
+    assert_ne!(server_slot, player_slot);
+    let server_peer = peer_id_for_slot(&dir, server_slot, true);
+    assert_eq!(server_peer, Identity::server_peer_id(&dir, 0));
+    assert_ne!(server_peer, player_peer);
+
+    // A second dedicated server claims the next slot down (MAX_SLOTS - 2) -> server-1.
+    let server2_slot = claim_slot(Some(&board), None, true);
+    assert_eq!(server2_slot, (MAX_SLOTS - 2) as u32);
+    assert_eq!(
+        peer_id_for_slot(&dir, server2_slot, true),
+        Identity::server_peer_id(&dir, 1)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
