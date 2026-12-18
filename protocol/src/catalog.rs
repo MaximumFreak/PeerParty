@@ -207,6 +207,19 @@ pub const SDKS: &[SdkEntry] = &[
             },
         )
     },
+    SdkEntry {
+        layer: Some("ubisoft"),
+        uses_https: true,
+        ..sdk(
+            "ubisoft",
+            "Ubisoft Connect",
+            env::MODE_UBISOFT,
+            AutoProbe::Tcp {
+                host: "public-ubiservices.ubi.com",
+                port: 443,
+            },
+        )
+    },
     // Its Web API host's liveness check is answered on the HTTPS server (hook/src/steam/web.rs).
     SdkEntry {
         layer: Some("steam"),
@@ -354,6 +367,10 @@ pub const LAYERS: &[LayerEntry] = &[
     LayerEntry {
         on_game_page: false,
         ..service("blaze", true)
+    },
+    LayerEntry {
+        on_game_page: false,
+        ..service("ubisoft", true)
     },
     LayerEntry {
         on_game_page: false,
@@ -577,6 +594,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Ubisoft",
+        label: "Ubisoft Connect",
+        layer: "ubisoft",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "XboxLive",
         label: "Xbox Live",
         layer: "xboxlive",
@@ -655,6 +678,7 @@ mod tests {
                 "demonware",
                 "shift",
                 "blaze",
+                "ubisoft",
                 "steam",
                 "galaxy",
                 "discord",
@@ -673,6 +697,7 @@ mod tests {
                 "demonware",
                 "shift",
                 "blaze",
+                "ubisoft",
                 "steam",
                 "xboxlive"
             ]
@@ -689,6 +714,7 @@ mod tests {
                 "demonware",
                 "shift",
                 "blaze",
+                "ubisoft",
                 "steam",
                 "xboxlive"
             ]
@@ -817,6 +843,7 @@ mod tests {
                 "playfab",
                 "rallyhere",
                 "steam",
+                "ubisoft",
                 "ugs"
             ]
         );

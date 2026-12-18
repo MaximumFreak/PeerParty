@@ -45,6 +45,7 @@ mod playfab;
 mod rallyhere;
 mod shift;
 mod steam;
+mod ubisoft;
 mod ugs;
 mod xboxlive;
 
