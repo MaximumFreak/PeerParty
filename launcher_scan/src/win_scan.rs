@@ -21,7 +21,7 @@ pub fn steam_dir() -> Option<PathBuf> {
 }
 
 /// Every store's installed games, sent as they're found: Steam's, Epic's, GOG
-/// Galaxy's and the Xbox app's.
+/// Galaxy's, the Xbox app's and Heroic's.
 pub fn scan_installed_games(send: &dyn Fn(Game)) {
     if let Some(steam) = steam_dir() {
         steam_games(&steam, &steam_libraries(&steam), send);
@@ -29,6 +29,20 @@ pub fn scan_installed_games(send: &dyn Fn(Game)) {
     epic(send);
     gog(send);
     xbox(send);
+    heroic(send);
+}
+
+// ---- Heroic Games Launcher ----
+
+fn heroic(send: &dyn Fn(Game)) {
+    let Some(appdata) = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+    else {
+        return;
+    };
+    let mut seen = crate::heroic::Seen::default();
+    crate::heroic::scan_heroic_dir(&appdata.join("heroic"), None, &mut seen, send);
 }
 
 // ---- Epic ----
