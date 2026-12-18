@@ -293,9 +293,32 @@ pub(super) fn suppress_raw_keyboard_hotkey(
         .suppress_raw(vk, is_break, shift_down)
 }
 
+const VK_LWIN: u32 = 0x5B;
+const VK_RWIN: u32 = 0x5C;
+
+/// Pure helper: whether a `WM_(SYS)KEYDOWN`/`WM_(SYS)KEYUP` message carries a Windows key
+/// (`VK_LWIN` / `VK_RWIN`) that should be filtered in a contained pane so frameworks that
+/// minimize or deactivate fullscreen windows on Windows-key presses cannot hide a pane.
+pub(super) fn is_contained_win_key_msg(msg: u32, wparam: usize, contained: bool) -> bool {
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_KEYUP: u32 = 0x0101;
+    const WM_SYSKEYDOWN: u32 = 0x0104;
+    const WM_SYSKEYUP: u32 = 0x0105;
+    contained
+        && matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
+        && matches!((wparam & 0xFF) as u32, VK_LWIN | VK_RWIN)
+}
+
 /// Returns true if a dispatched `WM_KEYDOWN`/`WM_KEYUP` message should be suppressed
 /// before `DispatchMessage` hands it to `WndProc` (including in-process overlay hooks).
 pub fn should_suppress_key_msg(msg: u32, wparam: usize) -> bool {
+    if is_contained_win_key_msg(
+        msg,
+        wparam,
+        shm::attached() || crate::window::focus_spoofed(),
+    ) {
+        return true;
+    }
     GLOBALS
         .overlay_hotkeys
         .suppress_msg(msg, wparam, real_shift_down)

@@ -416,17 +416,24 @@ pub(super) fn keep_raw(report: &mut [u8], header: usize) -> bool {
     keep_raw_with(report, header, &pol)
 }
 
-fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
+pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
     if report.len() < header {
         return true;
     }
     let kind = u32::from_le_bytes([report[0], report[1], report[2], report[3]]);
-    // Mask claimed `Shift+<vk>` overlay hotkeys from Raw Input keyboard reports in all
-    // policies so neither the game nor an in-process overlay opens on PeerParty's chord.
-    if kind == RIM_TYPEKEYBOARD && has_overlay_hotkeys() && report.len() >= header + 8 {
+    if kind == RIM_TYPEKEYBOARD && report.len() >= header + 8 {
         let flags = u16::from_le_bytes([report[header + 2], report[header + 3]]);
         let vk = u16::from_le_bytes([report[header + 6], report[header + 7]]);
-        if suppress_raw_keyboard_hotkey(vk, flags & 1 != 0, real_shift_down) {
+        // Drop Windows keys in contained virtual panes so frameworks never trigger
+        // fullscreen minimize/deactivate paths on Raw Input keyboard reports.
+        if matches!(pol, Policy::Virtual(_)) && matches!(vk, 0x5B | 0x5C) {
+            return false;
+        }
+        // Mask claimed `Shift+<vk>` overlay hotkeys from Raw Input keyboard reports in all
+        // policies so neither the game nor an in-process overlay opens on PeerParty's chord.
+        if has_overlay_hotkeys()
+            && suppress_raw_keyboard_hotkey(vk, flags & 1 != 0, real_shift_down)
+        {
             return false;
         }
     }
