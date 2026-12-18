@@ -7,20 +7,16 @@ impl Server {
     pub(super) fn lobby_key(&self, id: u64, params: &Params) -> LobbyKey {
         let c = &self.conns[&id];
         let app = c.app.clone().unwrap_or_default();
+        let req_ty = param(params, key::LOBBY_TYPE).and_then(Value::as_u8);
         match param(params, key::LOBBY_NAME).and_then(Value::as_str) {
-            Some(name) => {
-                let ty = param(params, key::LOBBY_TYPE)
-                    .and_then(Value::as_u8)
-                    .unwrap_or(0);
-                (app, name.to_owned(), ty)
-            }
-            // No lobby named: the one the client is in, else the default lobby
-            // (Photon's rule for CreateRoom / JoinRandom).
-            None => c
-                .lobby
-                .clone()
-                .filter(|_| param(params, key::LOBBY_TYPE).is_none())
-                .unwrap_or((app, String::new(), 0)),
+            Some(name) => (app, name.to_owned(), req_ty.unwrap_or(0)),
+            // No lobby named: the one the client is in (unless a lobby type was
+            // explicitly specified), else the unnamed lobby of the requested type.
+            None => c.lobby.clone().filter(|_| req_ty.is_none()).unwrap_or((
+                app,
+                String::new(),
+                req_ty.unwrap_or(0),
+            )),
         }
     }
 
@@ -32,30 +28,44 @@ impl Server {
 
     /// The lobby's rooms, those an SQL filter passes when there is one (in its order).
     pub(super) fn game_list_where(&self, lk: &LobbyKey, filter: Option<&sql::Filter>) -> Table {
-        let Some(l) = self.lobbies.get(lk) else {
-            return Vec::new();
+        let rank = |g: &Game| {
+            let full = g.max_players > 0 && g.actors.len() >= g.max_players as usize;
+            if !g.open {
+                2
+            } else if full {
+                1
+            } else {
+                0
+            }
         };
-        let mut rows: Vec<(u8, &String, &Game)> = l
-            .games
-            .iter()
-            .filter_map(|n| self.games.get(&(lk.0.clone(), n.clone())).map(|g| (n, g)))
+        let mut rows: Vec<(u8, &String, &Game)> = self
+            .lobbies
+            .get(lk)
+            .into_iter()
+            .flat_map(|l| {
+                l.games
+                    .iter()
+                    .filter_map(|n| self.games.get(&(lk.0.clone(), n.clone())).map(|g| (n, g)))
+            })
             .filter(|(_, g)| g.created && g.visible)
             .filter(|(_, g)| filter.is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
-            .map(|(n, g)| {
-                let full = g.max_players > 0 && g.actors.len() >= g.max_players as usize;
-                (
-                    if !g.open {
-                        2
-                    } else if full {
-                        1
-                    } else {
-                        0
-                    },
-                    n,
-                    g,
-                )
-            })
+            .map(|(n, g)| (rank(g), n, g))
             .collect();
+        if rows.is_empty() {
+            rows = self
+                .lobbies
+                .iter()
+                .filter(|(k, _)| k.0.0 == lk.0.0 && k.0.1 != lk.0.1 && k.1 == lk.1 && k.2 == lk.2)
+                .flat_map(|(k, l)| {
+                    l.games
+                        .iter()
+                        .filter_map(|n| self.games.get(&(k.0.clone(), n.clone())).map(|g| (n, g)))
+                })
+                .filter(|(_, g)| g.created && g.visible)
+                .filter(|(_, g)| filter.is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
+                .map(|(n, g)| (rank(g), n, g))
+                .collect();
+        }
         match filter.filter(|f| f.has_order()) {
             Some(f) => rows.sort_by(|a, b| f.compare(&|c| a.2.sql_prop(c), &|c| b.2.sql_prop(c))),
             None => rows.sort_by_key(|r| r.0),
@@ -192,12 +202,17 @@ impl Server {
         let types = param(&req.params, key::LOBBY_TYPE)
             .and_then(Value::as_bytes)
             .map(<[u8]>::to_vec);
-        let params = match (names, types) {
-            (Some(n), Some(t)) => {
-                let want: HashSet<(String, u8)> = n.into_iter().zip(t).collect();
+        let params = match names {
+            Some(n) => {
+                let t = types.unwrap_or_else(|| vec![0; n.len()]);
+                let want: HashSet<(String, u8)> = n
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| (name, t.get(i).copied().unwrap_or(0)))
+                    .collect();
                 self.lobby_stats(&app, |k| want.contains(k))
             }
-            _ => self.lobby_stats(&app, |_| true),
+            None => self.lobby_stats(&app, |_| true),
         };
         self.respond(id, resp(op::LOBBY_STATS, err::OK, None, params), 0, false);
     }
@@ -211,6 +226,7 @@ impl Server {
         let users = param(&req.params, 1)
             .and_then(Value::as_strs)
             .unwrap_or_default();
+        let options = param(&req.params, 2).and_then(Value::as_i32).unwrap_or(0);
         let (mut online, mut rooms) = (vec![], vec![]);
         for u in &users {
             let conns: Vec<&Conn> = self
@@ -227,6 +243,17 @@ impl Server {
                 .iter()
                 .find(|c| c.actor != 0 && !c.left)
                 .and_then(|c| c.game.as_ref())
+                .filter(|gk| {
+                    if options & 0x7 == 0 {
+                        return true;
+                    }
+                    let Some(g) = self.games.get(*gk) else {
+                        return false;
+                    };
+                    (options & 0x1 == 0 || g.created)
+                        && (options & 0x2 == 0 || g.visible)
+                        && (options & 0x4 == 0 || g.open)
+                })
                 .map(|g| g.1.clone());
             rooms.push(room.unwrap_or_default());
         }
@@ -318,6 +345,14 @@ impl Server {
                 {
                     Some((k, g)) if g.created && mode == JOIN_MODE_REJOIN => {
                         if let Err((ret, why)) = g.validate_rejoin(&user, player) {
+                            return fail(self, ret, why);
+                        }
+                        k.clone()
+                    }
+                    Some((k, g)) if g.created && mode == JOIN_MODE_JOIN_OR_REJOIN => {
+                        if g.validate_rejoin(&user, player).is_err()
+                            && let Err((ret, why)) = g.validate_join(&user, ip, now)
+                        {
                             return fail(self, ret, why);
                         }
                         k.clone()
@@ -552,7 +587,10 @@ impl Server {
     /// Event 226 (AppStats) to master clients, unreliable (Luxon sends it every 5 s).
     pub(super) fn send_app_stats(&mut self) {
         let mut apps: HashMap<AppKey, (i32, i32, i32)> = HashMap::new();
-        for c in self.conns.values() {
+        for (id, c) in &self.conns {
+            if self.chat.is_chat(*id) {
+                continue;
+            }
             if let Some(a) = &c.app {
                 let e = apps.entry(a.clone()).or_default();
                 match c.role() {
@@ -571,7 +609,7 @@ impl Server {
             .conns
             .iter()
             .filter_map(|(i, c)| {
-                (c.role() == Role::Master)
+                (c.role() == Role::Master && !self.chat.is_chat(*i))
                     .then(|| c.app.clone().map(|app| (*i, app)))
                     .flatten()
             })

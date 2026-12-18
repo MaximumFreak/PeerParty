@@ -5,7 +5,8 @@ use super::super::enet::Peer;
 use super::super::message::Proto;
 use super::super::value::*;
 use super::{
-    EMPTY_ROOM_TTL_MAX, PENDING_GAME_TTL, Player, Role, err, flag, is_custom, prop, socket_role,
+    EMPTY_ROOM_TTL_MAX, MAX_CONNS, PENDING_GAME_TTL, Player, Role, err, flag, is_custom, prop,
+    socket_role,
 };
 use crate::util::crypto::Aes256;
 
@@ -75,6 +76,7 @@ pub(super) struct Cached {
     pub(super) weight: usize,
     pub(super) channel: u8,
     pub(super) reliable: bool,
+    pub(super) slice: i32,
 }
 
 pub(super) struct Game {
@@ -82,7 +84,7 @@ pub(super) struct Game {
     pub(super) created: bool,
     pub(super) open: bool,
     pub(super) visible: bool,
-    pub(super) max_players: u8,
+    pub(super) max_players: i32,
     pub(super) player_ttl: i32,
     pub(super) empty_ttl: i32,
     pub(super) master: i32,
@@ -93,6 +95,7 @@ pub(super) struct Game {
     pub(super) actors: Vec<Actor>,
     pub(super) expected: HashMap<String, i64>,
     pub(super) cache: Vec<Cached>,
+    pub(super) cache_slice: i32,
     pub(super) keep_until: i64,
     /// Rooms that asked for Photon's Fusion plugin get PeerParty's (fusion.rs).
     pub(super) fusion: Option<super::super::fusion::Plugin>,
@@ -116,6 +119,7 @@ impl Game {
             actors: Vec::new(),
             expected: HashMap::new(),
             cache: Vec::new(),
+            cache_slice: 0,
             keep_until: now + PENDING_GAME_TTL,
             fusion: None,
         }
@@ -139,7 +143,12 @@ impl Game {
         table_set(
             &mut t,
             Value::Byte(prop::MAX_PLAYERS),
-            Value::Byte(self.max_players),
+            Value::Byte(self.max_players.clamp(0, 255) as u8),
+        );
+        table_set(
+            &mut t,
+            Value::Byte(prop::MAX_PLAYERS_INT),
+            Value::Int(self.max_players),
         );
         table_set(
             &mut t,
@@ -175,19 +184,20 @@ impl Game {
         t
     }
 
-    /// Luxon `Game::get_lobby_game_props`, plus 243 (int MaxPlayers) when known.
+    /// Luxon `Game::get_lobby_game_props`, plus 243 (int MaxPlayers).
     pub(super) fn lobby_view(&self) -> Table {
         let mut t = vec![
             (Value::Byte(prop::PLAYER_COUNT), Value::Byte(self.count())),
             (Value::Byte(prop::IS_OPEN), Value::Bool(self.open)),
             (
                 Value::Byte(prop::MAX_PLAYERS),
-                Value::Byte(self.max_players),
+                Value::Byte(self.max_players.clamp(0, 255) as u8),
+            ),
+            (
+                Value::Byte(prop::MAX_PLAYERS_INT),
+                Value::Int(self.max_players),
             ),
         ];
-        if let Some(v) = table_get(&self.custom, &Value::Byte(prop::MAX_PLAYERS_INT)) {
-            t.push((Value::Byte(prop::MAX_PLAYERS_INT), v.clone()));
-        }
         for k in &self.lobby_props {
             let key = Value::Str(k.clone());
             if let Some(v) = table_get(&self.custom, &key) {
@@ -200,7 +210,8 @@ impl Game {
     pub(super) fn prop(&self, k: &Value) -> Option<Value> {
         if let Value::Byte(b) = k {
             let v = match *b {
-                prop::MAX_PLAYERS => Value::Byte(self.max_players),
+                prop::MAX_PLAYERS => Value::Byte(self.max_players.clamp(0, 255) as u8),
+                prop::MAX_PLAYERS_INT => Value::Int(self.max_players),
                 prop::IS_VISIBLE => Value::Bool(self.visible),
                 prop::IS_OPEN => Value::Bool(self.open),
                 prop::PLAYER_TTL => Value::Int(self.player_ttl),
@@ -252,14 +263,24 @@ impl Game {
     /// Luxon `Game::insert_game_props`. Returns (lobby list changed, became invisible).
     pub(super) fn apply(&mut self, update: &Table) -> (bool, bool) {
         let delete_null = self.flags & flag::DELETE_NULL_PROPS != 0;
+        let has_max_int = table_get(update, &Value::Byte(prop::MAX_PLAYERS_INT))
+            .and_then(Value::as_i64)
+            .is_some();
         let (mut list, mut hidden) = (false, false);
         for (k, v) in update {
             match (k, v) {
                 // A byte from older clients; Photon Realtime 4.1.6+ (`RoomOptions.MaxPlayers`
-                // is an int there; Fusion 1.1's) sends an int.
-                (Value::Byte(prop::MAX_PLAYERS), v) => {
+                // is an int there; Fusion 1.1's) sends an int or `MAX_PLAYERS_INT` (243).
+                (Value::Byte(prop::MAX_PLAYERS), v) if !has_max_int => {
                     if let Some(n) = v.as_i64() {
-                        let n = n.clamp(0, 255) as u8;
+                        let n = n.clamp(0, 255) as i32;
+                        list |= self.max_players != n;
+                        self.max_players = n;
+                    }
+                }
+                (Value::Byte(prop::MAX_PLAYERS_INT), v) => {
+                    if let Some(n) = v.as_i64() {
+                        let n = n.clamp(0, i32::MAX as i64) as i32;
                         list |= self.max_players != n;
                         self.max_players = n;
                     }
@@ -332,7 +353,7 @@ impl Game {
         if self.max_players > 0 && self.actors.len() + reserved + 1 > self.max_players as usize {
             return Err((err::GAME_FULL, "Game is full"));
         }
-        if self.actors.len() + 1 > 254 {
+        if self.actors.len() + 1 > MAX_CONNS {
             return Err((err::ACTOR_LIST_FULL, "Game is full"));
         }
         if self.flags & flag::CHECK_USER_ON_JOIN != 0
@@ -347,7 +368,7 @@ impl Game {
             && self
                 .actors
                 .iter()
-                .any(|a| a.user_id == user && a.inactive_until.is_some())
+                .any(|a| a.user_id == user && a.ip == ip && a.inactive_until.is_some())
         {
             return Err((err::FOUND_INACTIVE_JOINER, "Found inactive UserId"));
         }
@@ -631,7 +652,8 @@ mod tests {
         // Once reservation expires, "u2" can join.
         assert!(g.validate_join("u2", ip2, 2500).is_ok());
 
-        // Inactive user cannot normal-join (must rejoin).
+        // Inactive user from same IP cannot normal-join (must rejoin),
+        // but a different LAN IP with the same UserId is allowed.
         let mut inactive = sample_actor(2, "u_away", ip2);
         inactive.inactive_until = Some(5000);
         g.max_players = 4;
@@ -639,6 +661,29 @@ mod tests {
         assert_eq!(
             g.validate_join("u_away", ip2, 2500).unwrap_err().0,
             err::FOUND_INACTIVE_JOINER
+        );
+        assert!(g.validate_join("u_away", ip1, 2500).is_ok());
+
+        // MAX_PLAYERS_INT > 255 syncs with props() and lobby_view() and clamps byte 255.
+        let (list, _) = g.apply(&vec![
+            (Value::Byte(prop::MAX_PLAYERS), Value::Byte(0)),
+            (Value::Byte(prop::MAX_PLAYERS_INT), Value::Int(500)),
+        ]);
+        assert!(list);
+        assert_eq!(g.max_players, 500);
+        let p = g.props();
+        assert_eq!(
+            table_get(&p, &Value::Byte(prop::MAX_PLAYERS)),
+            Some(&Value::Byte(255))
+        );
+        assert_eq!(
+            table_get(&p, &Value::Byte(prop::MAX_PLAYERS_INT)),
+            Some(&Value::Int(500))
+        );
+        let view = g.lobby_view();
+        assert_eq!(
+            table_get(&view, &Value::Byte(prop::MAX_PLAYERS_INT)),
+            Some(&Value::Int(500))
         );
     }
 
