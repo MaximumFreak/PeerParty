@@ -266,6 +266,10 @@ mod tests {
         assert_eq!(service_for(Some("a3cac.playfabapi.com")).name, "playfab");
         assert_eq!(service_for(Some("api.steampowered.com")).name, "steam");
         assert_eq!(service_for(Some("game.heroiclabs.com:7350")).name, "nakama");
+        assert_eq!(
+            service_for(Some("studio-game.prod.gamingservices.accelbyte.io")).name,
+            "accelbyte"
+        );
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");
