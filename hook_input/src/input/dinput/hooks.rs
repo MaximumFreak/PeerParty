@@ -104,33 +104,43 @@ fn hook_existing() -> usize {
     let instance =
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) }
             as isize;
+    let mut input_vtables = Vec::with_capacity(2);
+    let mut device_vtables = Vec::with_capacity(2);
+    for iid in [IID_W, IID_A] {
+        let mut di = 0usize;
+        if create(instance, 0x0800, &iid, &mut di) < 0 || di == 0 {
+            continue;
+        }
+        input_vtables.push(input_vtable_slots(di));
+        // IDirectInput8::CreateDevice (slot 3), the real one when hooked.
+        let mut dev_ptr = 0usize;
+        let made = match real_create_device(di) {
+            Some(h) => unsafe { h.call(di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0) },
+            None => unsafe {
+                std::mem::transmute::<usize, CreateDevice>(slot(di, 3))(
+                    di,
+                    &GUID_SYS_KEYBOARD,
+                    &mut dev_ptr,
+                    0,
+                )
+            },
+        };
+        if made >= 0 && dev_ptr != 0 {
+            device_vtables.push(device_vtable_slots(dev_ptr));
+            release(dev_ptr);
+        }
+        release(di);
+    }
+    // Keep external COM calls outside `detour::batch` so `addrs` slots are not published
+    // while still disabled across slow COM/HID round-trips and reentrant DLL loads cannot
+    // attach to this thread's open batch.
     let mut n = 0;
     crate::sys::detour::batch(|| {
-        for iid in [IID_W, IID_A] {
-            let mut di = 0usize;
-            if create(instance, 0x0800, &iid, &mut di) < 0 || di == 0 {
-                continue;
-            }
-            n += hook_input_object(di);
-            // IDirectInput8::CreateDevice (slot 3), the real one when hooked.
-            // GenericDetour::call invokes the trampoline safely even before batch::finish enables it.
-            let mut dev_ptr = 0usize;
-            let made = match real_create_device(di) {
-                Some(h) => unsafe { h.call(di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0) },
-                None => unsafe {
-                    std::mem::transmute::<usize, CreateDevice>(slot(di, 3))(
-                        di,
-                        &GUID_SYS_KEYBOARD,
-                        &mut dev_ptr,
-                        0,
-                    )
-                },
-            };
-            if made >= 0 && dev_ptr != 0 {
-                n += hook_device_object(dev_ptr);
-                release(dev_ptr);
-            }
-            release(di);
+        for v in input_vtables {
+            n += hook_input_slots(v);
+        }
+        for v in device_vtables {
+            n += hook_device_slots(v);
         }
     });
     n
@@ -148,17 +158,38 @@ fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>>
     DETOURS.create_device.hooks[i].get()
 }
 
+fn input_vtable_slots(di: usize) -> [usize; 2] {
+    [slot(di, 3), slot(di, 4)]
+}
+
+fn device_vtable_slots(dev_ptr: usize) -> [usize; 8] {
+    [
+        slot(dev_ptr, 2),
+        slot(dev_ptr, 6),
+        slot(dev_ptr, 9),
+        slot(dev_ptr, 10),
+        slot(dev_ptr, 11),
+        slot(dev_ptr, 13),
+        slot(dev_ptr, 18),
+        slot(dev_ptr, 22),
+    ]
+}
+
 /// `IDirectInput8A/W` (and `IDirectInputA/W` / `IDirectInput7A/W`): CreateDevice is slot 3,
 /// EnumDevices slot 4.
 fn hook_input_object(di: usize) -> usize {
+    hook_input_slots(input_vtable_slots(di))
+}
+
+fn hook_input_slots(v: [usize; 2]) -> usize {
     arm(
         &DETOURS.create_device,
-        slot(di, 3),
+        v[0],
         per_slot!(CreateDevice, [0, 1, 2, 3], create_device, (this: usize, guid: *const [u8; 16], out: *mut usize, outer: usize) -> i32),
         "IDirectInput::CreateDevice",
     ) + arm(
         &DETOURS.enum_devices,
-        slot(di, 4),
+        v[1],
         per_slot!(EnumDevices, [0, 1, 2, 3], enum_devices, (this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32),
         "IDirectInput::EnumDevices",
     )
@@ -168,44 +199,48 @@ fn hook_input_object(di: usize) -> usize {
 /// GetDeviceState 9, GetDeviceData 10, SetDataFormat 11, SetCooperativeLevel 13,
 /// CreateEffect 18, SendForceFeedbackCommand 22.
 fn hook_device_object(dev_ptr: usize) -> usize {
+    hook_device_slots(device_vtable_slots(dev_ptr))
+}
+
+fn hook_device_slots(v: [usize; 8]) -> usize {
     arm(
         &DETOURS.dev_release,
-        slot(dev_ptr, 2),
+        v[0],
         per_slot!(DevRelease, [0, 1, 2, 3], dev_release, (this: usize) -> u32),
         "IDirectInputDevice::Release",
     ) + arm(
         &DETOURS.dev_property,
-        slot(dev_ptr, 6),
+        v[1],
         per_slot!(DevSetProperty, [0, 1, 2, 3], set_property, (this: usize, prop: usize, value: *const u8) -> i32),
         "IDirectInputDevice::SetProperty",
     ) + arm(
         &DETOURS.dev_state,
-        slot(dev_ptr, 9),
+        v[2],
         per_slot!(DevGetState, [0, 1, 2, 3], dev_state, (this: usize, size: u32, out: *mut u8) -> i32),
         "IDirectInputDevice::GetDeviceState",
     ) + arm(
         &DETOURS.dev_data,
-        slot(dev_ptr, 10),
+        v[3],
         per_slot!(DevGetData, [0, 1, 2, 3], dev_data, (this: usize, size: u32, data: *mut u8, count: *mut u32, flags: u32) -> i32),
         "IDirectInputDevice::GetDeviceData",
     ) + arm(
         &DETOURS.dev_format,
-        slot(dev_ptr, 11),
+        v[4],
         per_slot!(DevSetDataFormat, [0, 1, 2, 3], set_data_format, (this: usize, format: *const DataFormat) -> i32),
         "IDirectInputDevice::SetDataFormat",
     ) + arm(
         &DETOURS.dev_coop,
-        slot(dev_ptr, 13),
+        v[5],
         per_slot!(DevSetCooperativeLevel, [0, 1, 2, 3], set_cooperative_level, (this: usize, hwnd: isize, flags: u32) -> i32),
         "IDirectInputDevice::SetCooperativeLevel",
     ) + arm(
         &DETOURS.dev_effect,
-        slot(dev_ptr, 18),
+        v[6],
         per_slot!(DevCreateEffect, [0, 1, 2, 3], create_effect, (this: usize, guid: *const [u8; 16], params: *const u8, out: *mut usize, outer: usize) -> i32),
         "IDirectInputDevice::CreateEffect",
     ) + arm(
         &DETOURS.dev_command,
-        slot(dev_ptr, 22),
+        v[7],
         per_slot!(DevSendCommand, [0, 1, 2, 3], send_command, (this: usize, flags: u32) -> i32),
         "IDirectInputDevice::SendForceFeedbackCommand",
     )
