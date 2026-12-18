@@ -71,30 +71,37 @@ impl GameBar {
             self.names.clear();
             self.names_at = now;
         }
-        self.open = areas.iter().any(|r| {
-            probe(
-                RECT {
-                    left: r.left,
-                    top: r.top,
-                    right: r.right,
-                    bottom: r.bottom,
-                },
-                &mut self.names,
-            )
-        });
+        self.open = areas
+            .iter()
+            .filter(|r| r.right > r.left && r.bottom > r.top)
+            .any(|r| {
+                probe(
+                    RECT {
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                    },
+                    &mut self.names,
+                )
+            });
         self.open
     }
 }
 
 /// The five points looked at in `r`: the middle and the middle of each quarter.
 fn points(r: RECT) -> [(i32, i32); 5] {
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    let at = |fx: i32, fy: i32| (r.left + w * fx / 4, r.top + h * fy / 4);
+    let (left, top) = (i64::from(r.left), i64::from(r.top));
+    let (w, h) = (i64::from(r.right) - left, i64::from(r.bottom) - top);
+    let at = |fx: i64, fy: i64| ((left + w * fx / 4) as i32, (top + h * fy / 4) as i32);
     [at(2, 2), at(1, 1), at(3, 1), at(1, 3), at(3, 3)]
 }
 
 /// At least 4 of the 5 points land on Game Bar. `names` caches process id -> Game Bar.
 fn covered(r: RECT, names: &mut HashMap<u32, bool>) -> bool {
+    if r.right <= r.left || r.bottom <= r.top {
+        return false;
+    }
     let mut hits = 0;
     for (i, (x, y)) in points(r).into_iter().enumerate() {
         let mut pid = 0u32;
@@ -196,5 +203,29 @@ mod tests {
         });
         assert!(!closed);
         assert_eq!(probed, vec![0, 1920]);
+    }
+
+    #[test]
+    fn open_any_skips_degenerate_rects() {
+        let mut gb = GameBar::new();
+        let empty = super::super::desktop::Rect {
+            left: 100,
+            top: 100,
+            right: 100,
+            bottom: 200,
+        };
+        let inverted = super::super::desktop::Rect {
+            left: 500,
+            top: 400,
+            right: 100,
+            bottom: 200,
+        };
+        let mut probed = false;
+        let open = gb.open_any_with(&[empty, inverted], Instant::now(), |_, _| {
+            probed = true;
+            true
+        });
+        assert!(!open);
+        assert!(!probed, "empty or inverted rects must not be hit-tested");
     }
 }

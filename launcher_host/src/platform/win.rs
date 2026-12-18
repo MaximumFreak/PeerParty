@@ -6,7 +6,7 @@ pub mod gamebar;
 use std::net::SocketAddr;
 use std::os::windows::io::FromRawHandle;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -29,7 +29,7 @@ use crate::desktop::{self, Rect};
 use crate::input_hub::{self, InputBlock};
 use crate::instance::Viewport;
 use crate::layout_studio::{LayoutStudio, StudioSync};
-use crate::pipe::{Current, Pipe, reader};
+use crate::pipe::{Pipe, PipeWriter, reader};
 use crate::session_launch::{SessionLaunch, initial_session_monitors};
 use crate::{AudioState, SessionHost, frame, perf, ring, shell_ui};
 use peerparty_launcher_rt::os::windows::owner_only;
@@ -147,7 +147,7 @@ impl PipeWakeup {
 pub(crate) struct PipePlatformState;
 
 impl PipePlatformState {
-    pub(crate) fn new(_current: Current) -> Self {
+    pub(crate) fn new(_connected_id: Arc<AtomicU64>) -> Self {
         Self
     }
 }
@@ -208,8 +208,8 @@ impl Pipe {
         let first = make_pair(&name, true)?;
         let endpoint = IpcEndpoint::WinPipe { name: name.clone() };
         let wakeup = PipeWakeup::WinPipe(name.clone());
-        Pipe::start(endpoint, wakeup, move |tx, current, shutdown| {
-            listen(name, first, tx, current, shutdown)
+        Pipe::start(endpoint, wakeup, move |tx, writer, shutdown| {
+            listen(name, first, tx, writer, shutdown)
         })
     }
 }
@@ -271,7 +271,7 @@ fn listen(
     name: String,
     first: PipePair,
     tx: Sender<HookMsg>,
-    current: Current,
+    writer: PipeWriter,
     shutdown: Arc<AtomicBool>,
 ) {
     let mut pair = Some(first);
@@ -293,7 +293,7 @@ fn listen(
         if shutdown.load(Ordering::SeqCst) {
             return;
         }
-        *current.lock() = Some(Box::new(down));
+        writer.replace(Box::new(down));
         let tx = tx.clone();
         let _ = std::thread::Builder::new()
             .name("peerparty-pipe-in".into())

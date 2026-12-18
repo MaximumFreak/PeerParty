@@ -23,17 +23,21 @@
 //! server is the launcher the name says (its pid). The TCP transport listens on loopback
 //! only and keeps a connection only once it has sent the run's token (transport.rs).
 
-use peerparty_core::sync::Mutex;
 use std::io::{BufReader, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 use peerparty_protocol::ipc::{HookMsg, HostMsg, MAX_HOOK_LINE, read_line_capped};
 use peerparty_protocol::json::Json;
 use peerparty_protocol::transport::{IpcEndpoint, IpcStreams, TcpIpcServer, token_from_bytes};
 
 use super::platform::{self, PipePlatformState, PipeWakeup};
+
+/// Bounded write timeout for loopback TCP IPC sockets so a stalled or suspended
+/// starter/game process cannot pin the writer thread forever.
+const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Monotonic sequence bumped each time an IPC reader thread enqueues a `HookMsg`,
 /// paired with `desktop::notify_input()` so `SessionHost::step()` wakes with 0 ms latency.
@@ -43,14 +47,40 @@ pub(crate) fn hook_msg_seq() -> u64 {
     HOOK_MSG_SEQ.load(Ordering::Acquire)
 }
 
-/// Where commands go: the newest connection's writing end.
-pub(crate) type Current = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+pub(crate) enum WriterCmd {
+    Replace {
+        id: u64,
+        write: Box<dyn Write + Send>,
+    },
+    Send(String),
+}
+
+/// Lock-free handle used by listener threads to hand each newly accepted connection's
+/// writing end to the writer thread without blocking on in-flight writes.
+#[derive(Clone)]
+pub(crate) struct PipeWriter {
+    tx: Sender<WriterCmd>,
+    next_id: Arc<AtomicU64>,
+    connected_id: Arc<AtomicU64>,
+}
+
+impl PipeWriter {
+    pub(crate) fn replace(&self, write: Box<dyn Write + Send>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        self.connected_id.store(id, Ordering::Release);
+        if self.tx.send(WriterCmd::Replace { id, write }).is_err() {
+            let _ = self
+                .connected_id
+                .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+}
 
 pub struct Pipe {
     /// Where the hook connects: it goes in the game's environment, in `env_key`.
     pub endpoint: IpcEndpoint,
     pub rx: Receiver<HookMsg>,
-    pub(crate) tx: Sender<String>,
+    pub(crate) tx: Sender<WriterCmd>,
     shutdown: Arc<AtomicBool>,
     wakeup: PipeWakeup,
     #[allow(dead_code)]
@@ -84,29 +114,36 @@ impl Pipe {
         Pipe::start(
             endpoint,
             PipeWakeup::tcp(addr),
-            move |tx, current, shutdown| listen_tcp(server, tx, current, shutdown),
+            move |tx, writer, shutdown| listen_tcp(server, tx, writer, shutdown),
         )
     }
 
     pub(crate) fn start(
         endpoint: IpcEndpoint,
         wakeup: PipeWakeup,
-        listen: impl FnOnce(Sender<HookMsg>, Current, Arc<AtomicBool>) + Send + 'static,
+        listen: impl FnOnce(Sender<HookMsg>, PipeWriter, Arc<AtomicBool>) + Send + 'static,
     ) -> Option<Pipe> {
         let (in_tx, rx) = mpsc::channel();
-        let (tx, out_rx) = mpsc::channel::<String>();
-        let current: Current = Arc::new(Mutex::new(None));
+        let (tx, out_rx) = mpsc::channel::<WriterCmd>();
+        let next_id = Arc::new(AtomicU64::new(0));
+        let connected_id = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
-        let listen_current = current.clone();
+        let listen_writer = PipeWriter {
+            tx: tx.clone(),
+            next_id,
+            connected_id: connected_id.clone(),
+        };
         let listen_shutdown = shutdown.clone();
-        let writer_current = current.clone();
-        std::thread::Builder::new()
-            .name("peerparty-pipe-listen".into())
-            .spawn(move || listen(in_tx, listen_current, listen_shutdown))
-            .ok()?;
+        let writer_connected = connected_id.clone();
+        // Spawn the writer before the listener so if listener creation fails, dropping
+        // `tx` exits the writer cleanly without leaking an open listener thread/socket.
         std::thread::Builder::new()
             .name("peerparty-pipe-out".into())
-            .spawn(move || writer(writer_current, out_rx))
+            .spawn(move || writer(out_rx, writer_connected))
+            .ok()?;
+        std::thread::Builder::new()
+            .name("peerparty-pipe-listen".into())
+            .spawn(move || listen(in_tx, listen_writer, listen_shutdown))
             .ok()?;
         Some(Pipe {
             endpoint,
@@ -114,7 +151,7 @@ impl Pipe {
             tx,
             shutdown,
             wakeup,
-            platform: PipePlatformState::new(current),
+            platform: PipePlatformState::new(connected_id),
         })
     }
 
@@ -127,7 +164,7 @@ impl Pipe {
     }
 
     pub fn send(&self, msg: &HostMsg) {
-        let _ = self.tx.send(msg.to_line());
+        let _ = self.tx.send(WriterCmd::Send(msg.to_line()));
     }
 }
 
@@ -161,7 +198,7 @@ pub fn to_value(v: &Json) -> serde_json::Value {
 fn listen_tcp(
     server: TcpIpcServer,
     tx: Sender<HookMsg>,
-    current: Current,
+    writer: PipeWriter,
     shutdown: Arc<AtomicBool>,
 ) {
     while !shutdown.load(Ordering::Acquire) {
@@ -170,7 +207,8 @@ fn listen_tcp(
                 if shutdown.load(Ordering::Acquire) {
                     break;
                 }
-                *current.lock() = Some(Box::new(write));
+                let _ = write.set_write_timeout(Some(TCP_WRITE_TIMEOUT));
+                writer.replace(Box::new(write));
                 let tx = tx.clone();
                 let _ = std::thread::Builder::new()
                     .name("peerparty-pipe-in".into())
@@ -204,17 +242,31 @@ pub(crate) fn reader(stream: impl Read, tx: Sender<HookMsg>) {
     }
 }
 
-fn writer(current: Current, rx: Receiver<String>) {
-    for msg in rx {
-        let mut cur = current.lock();
-        if let Some(out) = cur.as_mut()
-            && out
-                .write_all(msg.as_bytes())
-                .and_then(|_| out.write_all(b"\n"))
-                .and_then(|_| out.flush())
-                .is_err()
-        {
-            *cur = None;
+fn writer(rx: Receiver<WriterCmd>, connected_id: Arc<AtomicU64>) {
+    let mut current: Option<(u64, Box<dyn Write + Send>)> = None;
+    for cmd in rx {
+        match cmd {
+            WriterCmd::Replace { id, write } => {
+                current = Some((id, write));
+            }
+            WriterCmd::Send(msg) => {
+                if let Some((id, out)) = current.as_mut()
+                    && out
+                        .write_all(msg.as_bytes())
+                        .and_then(|_| out.write_all(b"\n"))
+                        .and_then(|_| out.flush())
+                        .is_err()
+                {
+                    let failed_id = *id;
+                    current = None;
+                    let _ = connected_id.compare_exchange(
+                        failed_id,
+                        0,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+            }
         }
     }
 }
@@ -224,7 +276,6 @@ pub(crate) mod tests {
     use super::*;
     use peerparty_protocol::ipc::{MAX_HOST_LINE, Notice};
     use peerparty_protocol::transport::TcpIpcClient;
-    use std::time::Duration;
 
     /// The hook's side of one exchange: its messages arrive typed (a state's 64-bit id
     /// exact, a line this build doesn't know skipped), and a command comes back.
@@ -318,5 +369,79 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("TCP listener on {addr} stayed open after Pipe::drop");
+    }
+
+    #[test]
+    fn writer_replace_does_not_block_on_stalled_write_or_clobber_newer_connection() {
+        struct BlockingFailWriter {
+            entered: Sender<()>,
+            release: Receiver<()>,
+        }
+        impl Write for BlockingFailWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                let _ = self.entered.send(());
+                let _ = self.release.recv();
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "stalled peer closed",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct RecordingWriter {
+            out: Sender<String>,
+        }
+        impl Write for RecordingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let _ = self.out.send(String::from_utf8_lossy(buf).into_owned());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let next_id = Arc::new(AtomicU64::new(0));
+        let connected_id = Arc::new(AtomicU64::new(0));
+        let pw = PipeWriter {
+            tx: tx.clone(),
+            next_id,
+            connected_id: connected_id.clone(),
+        };
+        let writer_connected = connected_id.clone();
+        let handle = std::thread::spawn(move || writer(rx, writer_connected));
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        pw.replace(Box::new(BlockingFailWriter {
+            entered: entered_tx,
+            release: release_rx,
+        }));
+        tx.send(WriterCmd::Send("old".into())).unwrap();
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("writer entered blocking write");
+
+        // Replacing the connection while the old write is blocked must not deadlock.
+        let (rec_tx, rec_rx) = mpsc::channel();
+        pw.replace(Box::new(RecordingWriter { out: rec_tx }));
+        let new_id = connected_id.load(Ordering::Acquire);
+        assert_eq!(new_id, 2);
+
+        // Unblock the old writer so it returns an error; connected_id must stay at 2.
+        release_tx.send(()).unwrap();
+        tx.send(WriterCmd::Send("fresh".into())).unwrap();
+        let received = rec_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("new connection should receive queued message");
+        assert_eq!(received, "fresh");
+        assert_eq!(connected_id.load(Ordering::Acquire), 2);
+
+        drop(pw);
+        drop(tx);
+        handle.join().unwrap();
     }
 }

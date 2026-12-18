@@ -55,10 +55,16 @@ impl FirewallWatcher {
         }
     }
 
-    /// The game is another program now (a starter handed over): checked again soon.
+    /// The game is another program now (a starter handed over): drop any in-flight check
+    /// or prior block state for the old exe and re-check soon.
     pub fn set_exe(&mut self, exe: PathBuf) {
+        if self.exe == exe {
+            return;
+        }
         self.exe = exe;
+        self.fw_rx = None;
         self.fw_checked = None;
+        self.fw_blocked = false;
     }
 
     /// A fix is under way.
@@ -107,14 +113,19 @@ impl FirewallWatcher {
         self.fw_checked = Some(Instant::now());
         let exe = self.exe.clone();
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(firewall::assess(
-                &firewall::rules(),
-                &exe,
-                firewall::profiles(),
-            ));
-        });
-        self.fw_rx = Some(rx);
+        if std::thread::Builder::new()
+            .name("peerparty-fw-check".into())
+            .spawn(move || {
+                let _ = tx.send(firewall::assess(
+                    &firewall::rules(),
+                    &exe,
+                    firewall::profiles(),
+                ));
+            })
+            .is_ok()
+        {
+            self.fw_rx = Some(rx);
+        }
         None
     }
 
@@ -188,5 +199,52 @@ mod tests {
             }
         }
         assert_eq!(seen, [true, false, false, true]);
+    }
+
+    #[test]
+    fn set_exe_drops_stale_check_and_resets_block_state_only_when_changed() {
+        let mut w = FirewallWatcher::new(PathBuf::from("starter.exe"), false);
+        let checked_at = Instant::now();
+        w.fw_checked = Some(checked_at);
+        w.fw_blocked = true;
+
+        // Setting the same exe (e.g. split-screen focus switch) preserves state.
+        w.set_exe(PathBuf::from("starter.exe"));
+        assert_eq!(w.fw_checked, Some(checked_at));
+        assert!(w.fw_blocked);
+
+        // Switching to a new exe drops an in-flight check for the old exe and resets
+        // fw_blocked so a real block on the new exe is toasted once.
+        let (stale_tx, stale_rx) = channel();
+        stale_tx
+            .send(firewall::Verdict {
+                exe: "starter.exe".into(),
+                block_all: true,
+                ..Default::default()
+            })
+            .unwrap();
+        w.fw_rx = Some(stale_rx);
+        w.set_exe(PathBuf::from("game.exe"));
+        assert_eq!(w.exe, Path::new("game.exe"));
+        assert!(w.fw_rx.is_none());
+        assert!(w.fw_checked.is_none());
+        assert!(!w.fw_blocked);
+
+        let (new_tx, new_rx) = channel();
+        new_tx
+            .send(firewall::Verdict {
+                exe: "game.exe".into(),
+                block_all: true,
+                ..Default::default()
+            })
+            .unwrap();
+        w.fw_rx = Some(new_rx);
+        assert!(matches!(
+            w.tick(true),
+            Some(FirewallEvent::Checked {
+                newly_blocked: true,
+                ..
+            })
+        ));
     }
 }
