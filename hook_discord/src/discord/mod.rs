@@ -13,7 +13,7 @@
 
 pub mod abi;
 mod managers;
-mod state;
+pub(crate) mod state;
 #[cfg(test)]
 mod tests;
 

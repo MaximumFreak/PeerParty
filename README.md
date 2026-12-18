@@ -106,7 +106,7 @@ itself still runs. PeerParty moves that part onto the players' own PCs:
 | **Epic Online Services** | Connect and Auth sign-in, user info, friends, lobbies, sessions, presence, P2P, custom invites and request to join, voice (RTC rooms and lobby voice). |
 | **PlayFab** | Party (networks, endpoints, voice and text chat), Lobby & Matchmaking, sign-in through the C SDK, and the web API (sign-in, lobbies, statistics, user data, friends). |
 | **GOG Galaxy** | Sign-in, user data, friends, rich presence, invites, lobbies, P2P, chat, stats and achievements, storage and cloud saves (every SDK from 1.57 on). |
-| **Discord Game SDK** | Current user, relationships, rich presence, activity joins and invites, lobbies (metadata, members, search, P2P messaging), direct peer networking, overlay toggle events, local storage, and achievements (SDK v2 and v3). |
+| **Discord Game SDK & Social SDK** | Current user, provisional accounts, relationships, rich presence, activity joins and invites, lobbies (metadata, members, search, P2P and chat messaging), direct messages, direct peer networking, voice call stubs, overlay toggle events, local storage, and achievements (`discord_game_sdk.dll` v2/v3 and `discord_partner_sdk.dll`). |
 | **Photon** | Realtime / PUN rooms served by one of the players' copies (name, master and game servers over UDP, TCP and WebSocket), Photon Voice, Chat, Bolt, and Fusion's Host, Server, Client and Shared modes. |
 | **Unity Gaming Services** | Authentication, Lobby (with Wire events), Relay (plain and DTLS), Cloud Save and Remote Config; Vivox voice chat, positional (proximity) channels included. |
 | **Demonware** | Sign-in, the lobby service's server time and matchmaking (sessions hosted, updated, searched for and found by player), and Demonware's own address check, alongside the game's Steam lobbies and invites. |
@@ -151,7 +151,7 @@ PeerParty carries these services today, and more can be added:
 - **Epic Online Services**: lobbies, sessions, P2P, invites, voice
 - **PlayFab**: Party, Lobby and Matchmaking
 - **GOG Galaxy**: lobbies, P2P, invites
-- **Discord Game SDK**: lobbies, rich presence, P2P, invites
+- **Discord Game SDK & Social SDK**: lobbies, rich presence, messaging, P2P, invites
 - **Photon**: Realtime / PUN, Bolt, Fusion, Voice and Chat
 - **Unity Gaming Services**: Lobby, Relay and Vivox voice
 - **RallyHere**: sessions, notifications and hosted instances, for titles whose hosts are configured

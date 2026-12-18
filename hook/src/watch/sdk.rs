@@ -19,6 +19,8 @@ pub enum Sdk {
     Shift,
     /// Discord Game SDK (discord_game_sdk.dll).
     Discord,
+    /// Discord Social SDK (discord_partner_sdk.dll).
+    DiscordSocial,
 }
 
 pub fn label(sdk: Sdk) -> &'static str {
@@ -34,6 +36,7 @@ pub fn label(sdk: Sdk) -> &'static str {
         Sdk::Vivox => "vivox",
         Sdk::Shift => "shift",
         Sdk::Discord => "discord",
+        Sdk::DiscordSocial => "discord-social",
     }
 }
 
@@ -50,6 +53,8 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     let mut vivox = false;
     let mut shift = false;
     let mut discord = false;
+    let mut discord_social_run = false;
+    let mut discord_social_client = false;
     for name in names {
         if name.starts_with("?ProcessData@api@galaxy@@") {
             galaxy = true;
@@ -68,6 +73,8 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
             "vx_initialize3" => vivox = true,
             "bifrost_session_loginLegacy" | "bifrost_messaging_isInitialized" => shift = true,
             "DiscordCreate" => discord = true,
+            "Discord_RunCallbacks" => discord_social_run = true,
+            "Discord_Client_Init" | "Discord_Client_Connect" => discord_social_client = true,
             _ => {}
         }
     }
@@ -105,6 +112,9 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     }
     if discord {
         return Some(Sdk::Discord);
+    }
+    if discord_social_run && discord_social_client {
+        return Some(Sdk::DiscordSocial);
     }
     None
 }
@@ -195,6 +205,12 @@ mod tests {
             Some(Sdk::Shift)
         );
         assert_eq!(label(Sdk::Shift), "shift");
+        assert_eq!(identify(["DiscordCreate"]), Some(Sdk::Discord));
+        assert_eq!(
+            identify(["Discord_RunCallbacks", "Discord_Client_Init"]),
+            Some(Sdk::DiscordSocial)
+        );
+        assert_eq!(label(Sdk::DiscordSocial), "discord-social");
         assert_eq!(identify(["GetProcAddress"]), None);
     }
 

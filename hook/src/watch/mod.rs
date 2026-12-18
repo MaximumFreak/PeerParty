@@ -467,7 +467,7 @@ fn notify_disabled_sdk_layer(kind: sdk::Sdk) {
         sdk::Sdk::Galaxy => Some("galaxy"),
         sdk::Sdk::Vivox => Some("vivox"),
         sdk::Sdk::Shift => Some("shift"),
-        sdk::Sdk::Discord => Some("discord"),
+        sdk::Sdk::Discord | sdk::Sdk::DiscordSocial => Some("discord"),
         sdk::Sdk::SteamClient => None,
     };
     if let Some(layer) = layer {
@@ -547,6 +547,16 @@ fn attach_sdk_layer(
                 && !crate::config::modes::official_now("discord")
             {
                 let mine = crate::discord::attach(m.base as usize, &m.name, exports);
+                typed.hooked += mine.len();
+                typed.skip.extend(mine);
+            }
+        }
+        sdk::Sdk::DiscordSocial => {
+            if crate::net::enabled()
+                && !crate::net::skip("discord")
+                && !crate::config::modes::official_now("discord")
+            {
+                let mine = crate::discord::attach_social(m.base as usize, &m.name, exports);
                 typed.hooked += mine.len();
                 typed.skip.extend(mine);
             }
