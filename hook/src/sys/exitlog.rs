@@ -5,11 +5,19 @@
 //! says where it came from. The exit also lets the network layer and a split-screen
 //! copy's Unreal settings (saves/screen_ini.rs) finish up.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use crate::log;
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
 
 type Terminate = unsafe extern "system" fn(usize, u32) -> i32;
+type UnhandledFilter = unsafe extern "system" fn(
+    *const windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+) -> i32;
+
+const EXCEPTION_ACCESS_VIOLATION: u32 = 0xC000_0005;
+const EXCEPTION_IN_PAGE_ERROR: u32 = 0xC000_0006;
 
 struct ExitLogHooks {
     exit: DetourSlot<unsafe extern "system" fn(u32)>,
@@ -26,6 +34,9 @@ impl ExitLogHooks {
 }
 
 static HOOKS: ExitLogHooks = ExitLogHooks::new();
+static FILTER_INSTALLED: AtomicBool = AtomicBool::new(false);
+static LOGGING_CRASH: AtomicBool = AtomicBool::new(false);
+static PREV_FILTER: AtomicUsize = AtomicUsize::new(0);
 
 pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
     let mut n = 0;
@@ -49,6 +60,16 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
         let target: Terminate = unsafe { std::mem::transmute(e.addr) };
         n += arm(&HOOKS.terminate, target, terminate_hook as Terminate);
     }
+    if !FILTER_INSTALLED.swap(true, Ordering::AcqRel) {
+        let prev = unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(
+                unhandled_exception_filter,
+            ))
+        };
+        if let Some(p) = prev {
+            PREV_FILTER.store(p as usize, Ordering::Release);
+        }
+    }
     n
 }
 
@@ -59,12 +80,32 @@ where
     usize::from(cell.arm(target, detour, "exitlog:", "exit"))
 }
 
-/// "module+offset" for each return address on the caller's stack.
-fn stack() -> String {
+/// "module+offset" for an address, or the raw hex address if no module owns it.
+fn format_addr(addr: usize) -> String {
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleFileNameW, GetModuleHandleExW,
     };
+    let mut m = std::ptr::null_mut();
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            addr as *const u16,
+            &mut m,
+        )
+    };
+    if ok == 0 {
+        return format!("{addr:#x}");
+    }
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let path = String::from_utf16_lossy(&buf[..len]);
+    let name = path.rsplit('\\').next().unwrap_or(&path);
+    format!("{name}+{:#x}", addr.saturating_sub(m as usize))
+}
+
+/// "module+offset" for each return address on the caller's stack.
+fn stack() -> String {
     let mut frames = [std::ptr::null_mut(); 40];
     let n = unsafe {
         windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(
@@ -74,28 +115,187 @@ fn stack() -> String {
             std::ptr::null_mut(),
         )
     } as usize;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(n);
     for &f in &frames[..n] {
-        let mut m = std::ptr::null_mut();
-        let ok = unsafe {
-            GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                f as *const u16,
-                &mut m,
-            )
-        };
-        if ok == 0 {
-            out.push(format!("{f:?}"));
-            continue;
-        }
-        let mut buf = [0u16; 260];
-        let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        let path = String::from_utf16_lossy(&buf[..len]);
-        let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
-        out.push(format!("{name}+{:#x}", f as usize - m as usize));
+        out.push(format_addr(f as usize));
     }
     out.join(" < ")
+}
+
+fn format_access(code: u32, params: &[usize]) -> String {
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR) || params.len() < 2 {
+        return String::new();
+    }
+    let op = match params[0] {
+        0 => "read",
+        1 => "write",
+        8 => "exec",
+        other => return format!(" (op={other} addr={:#x})", params[1]),
+    };
+    format!(" ({op} at {:#x})", params[1])
+}
+
+fn format_hex_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Reads up to 16 bytes at `addr` only when `VirtualQuery` confirms the memory is committed
+/// and readable, so inspecting a bogus instruction pointer never causes a secondary fault.
+fn read_code_bytes(addr: usize) -> String {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+        PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+        PAGE_WRITECOPY, VirtualQuery,
+    };
+    if addr == 0 {
+        return String::new();
+    }
+    let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let queried = unsafe {
+        VirtualQuery(
+            addr as *const core::ffi::c_void,
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if queried == 0 || mbi.State != MEM_COMMIT {
+        return String::new();
+    }
+    let readable = PAGE_READONLY
+        | PAGE_READWRITE
+        | PAGE_WRITECOPY
+        | PAGE_EXECUTE_READ
+        | PAGE_EXECUTE_READWRITE
+        | PAGE_EXECUTE_WRITECOPY;
+    if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 || (mbi.Protect & readable) == 0 {
+        return String::new();
+    }
+    let region_start = mbi.BaseAddress as usize;
+    let region_end = region_start.saturating_add(mbi.RegionSize);
+    if addr < region_start || addr >= region_end {
+        return String::new();
+    }
+    let avail = (region_end - addr).min(16);
+    if avail == 0 {
+        return String::new();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(addr as *const u8, avail) };
+    format!(" bytes=[{}]", format_hex_bytes(bytes))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn format_regs(ctx: *const windows_sys::Win32::System::Diagnostics::Debug::CONTEXT) -> String {
+    if ctx.is_null() {
+        return String::new();
+    }
+    let c = unsafe { &*ctx };
+    format!(
+        " rip={:#x} rsp={:#x} rbp={:#x} rax={:#x} rbx={:#x} rcx={:#x} rdx={:#x} rsi={:#x} rdi={:#x} r8={:#x} r9={:#x} r10={:#x} r11={:#x} r12={:#x} r13={:#x} r14={:#x} r15={:#x}",
+        c.Rip,
+        c.Rsp,
+        c.Rbp,
+        c.Rax,
+        c.Rbx,
+        c.Rcx,
+        c.Rdx,
+        c.Rsi,
+        c.Rdi,
+        c.R8,
+        c.R9,
+        c.R10,
+        c.R11,
+        c.R12,
+        c.R13,
+        c.R14,
+        c.R15,
+    )
+}
+
+#[cfg(target_arch = "x86")]
+fn format_regs(ctx: *const windows_sys::Win32::System::Diagnostics::Debug::CONTEXT) -> String {
+    if ctx.is_null() {
+        return String::new();
+    }
+    let c = unsafe { &*ctx };
+    format!(
+        " eip={:#x} esp={:#x} ebp={:#x} eax={:#x} ebx={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x}",
+        c.Eip, c.Esp, c.Ebp, c.Eax, c.Ebx, c.Ecx, c.Edx, c.Esi, c.Edi,
+    )
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
+fn format_regs(_ctx: *const windows_sys::Win32::System::Diagnostics::Debug::CONTEXT) -> String {
+    String::new()
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn unhandled_exception_filter(
+        info: *const windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+    ) -> i32 {
+        if !LOGGING_CRASH.swap(true, Ordering::AcqRel) && !info.is_null() {
+            let rec = unsafe { (*info).ExceptionRecord };
+            let ctx = unsafe { (*info).ContextRecord };
+            if !rec.is_null() {
+                let code = unsafe { (*rec).ExceptionCode } as u32;
+                let addr = unsafe { (*rec).ExceptionAddress } as usize;
+                let num_params = unsafe { (*rec).NumberParameters } as usize;
+                let info_arr = unsafe { &(*rec).ExceptionInformation };
+                let params = &info_arr[..num_params.min(info_arr.len())];
+                let access = format_access(code, params);
+                let loc = format_addr(addr);
+                let code_bytes = read_code_bytes(addr);
+                let regs = format_regs(ctx);
+                log!(
+                    "crash: unhandled exception {code:#010x} at {loc}{access}{code_bytes}{regs}; stack: {}",
+                    stack()
+                );
+            }
+        }
+        let prev = PREV_FILTER.load(Ordering::Acquire);
+        if prev != 0 {
+            let f: UnhandledFilter = unsafe { std::mem::transmute(prev) };
+            unsafe { f(info) }
+        } else {
+            windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_CONTINUE_SEARCH
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_access_describes_av_operations() {
+        assert_eq!(
+            format_access(EXCEPTION_ACCESS_VIOLATION, &[0, 0x10]),
+            " (read at 0x10)"
+        );
+        assert_eq!(
+            format_access(EXCEPTION_ACCESS_VIOLATION, &[1, 0x20]),
+            " (write at 0x20)"
+        );
+        assert_eq!(
+            format_access(EXCEPTION_IN_PAGE_ERROR, &[8, 0x30]),
+            " (exec at 0x30)"
+        );
+        assert_eq!(format_access(EXCEPTION_ACCESS_VIOLATION, &[0]), "");
+        assert_eq!(format_access(0x8000_0003, &[0, 0x10]), "");
+    }
+
+    #[test]
+    fn format_hex_bytes_formats_compact_lowercase() {
+        assert_eq!(format_hex_bytes(&[]), "");
+        assert_eq!(format_hex_bytes(&[0x48, 0x8b, 0x05, 0x00]), "48 8b 05 00");
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
