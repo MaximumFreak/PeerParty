@@ -814,7 +814,7 @@ pub(super) fn owned_xinput_mask(snap: Option<&InputSnapshot>) -> u8 {
         return 0;
     };
     let mut owned = 0u8;
-    let count = snap.effective_pad_count().min(4);
+    let count = snap.effective_pad_count();
     for port in 0..count {
         if let Some(vp) = snap.pad_at(port)
             && vp.connected

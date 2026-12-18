@@ -1716,6 +1716,19 @@ fn xinput_unowned_rumble_mask_tracks_seat_swaps_and_disconnects() {
         0b1000
     );
 
+    // Multi-pad beyond 4 ports: an XInput slot on port >= 4 still counts as owned.
+    let mut five = InputSnapshot {
+        pad_count: 5,
+        ..Default::default()
+    };
+    five.pads[0] = pad(None, true);
+    five.pads[4] = pad(Some(2), true);
+    assert_eq!(owned_xinput_mask(Some(&five)), 0b0100);
+    assert_eq!(
+        unowned_rumble_mask(0b0100, owned_xinput_mask(Some(&five))),
+        0
+    );
+
     // Out-of-range upper bits in active_mask are masked to slots 0..4.
     assert_eq!(unowned_rumble_mask(0xFF, 0b0011), 0b1100);
 }
