@@ -86,17 +86,55 @@ pub struct PrudpPacket {
 impl PrudpPacket {
     /// Parses a PRUDP V1, V0 Classic, or V0 NEX packet from `data`.
     /// Never panics on malformed or truncated input.
+    #[cfg(test)]
     pub fn parse(data: &[u8]) -> Option<Self> {
+        Self::parse_with_hint(data, None)
+    }
+
+    /// Parses a PRUDP packet, preferring `hint` when distinguishing V0 Classic vs V0 NEX.
+    pub fn parse_with_hint(data: &[u8], hint: Option<PrudpVersion>) -> Option<Self> {
         if data.len() < 11 || data.len() > MAX_PACKET_SIZE {
             return None;
         }
         if data[0] == V1_MAGIC[0] && data[1] == V1_MAGIC[1] {
             return Self::parse_v1(data);
         }
+        if hint == Some(PrudpVersion::V0Nex) {
+            if let Some(pkt) = Self::parse_v0_nex(data) {
+                return Some(pkt);
+            }
+            return Self::parse_v0_classic(data);
+        }
         if let Some(pkt) = Self::parse_v0_classic(data) {
             return Some(pkt);
         }
         Self::parse_v0_nex(data)
+    }
+
+    /// Infers the 8-bit V0 checksum base key from a parsed V0 packet with a 1-byte checksum.
+    pub fn infer_v0_checksum_key(&self, wire: &[u8]) -> Option<u8> {
+        if self.version == PrudpVersion::V1 || wire.len() < 11 {
+            return None;
+        }
+        if self.version == PrudpVersion::V0Classic {
+            let hdr_len = 10usize
+                + match self.pkt_type {
+                    TYPE_SYN | TYPE_CONNECT => 4,
+                    TYPE_DATA => 1,
+                    _ => 0,
+                }
+                + if (self.flags & FLAG_HAS_SIZE) != 0 {
+                    2
+                } else {
+                    0
+                };
+            // Skip 4-byte checksum V0 Classic packets.
+            if hdr_len + self.payload.len() + 1 != wire.len() {
+                return None;
+            }
+        }
+        let base0 = checksum_v0_u8(0, &wire[..wire.len() - 1]);
+        Some(wire[wire.len() - 1].wrapping_sub(base0))
     }
 
     /// Parses a PRUDP V0 NEX packet explicitly (used by tests and callers that know the variant).
@@ -218,6 +256,11 @@ impl PrudpPacket {
                 return None;
             }
             data[pos..end].to_vec()
+        } else if pkt_type == TYPE_SYN || pkt_type == TYPE_PING || pkt_type == TYPE_DISCONNECT {
+            if pos + 1 != data.len() && pos + 4 != data.len() {
+                return None;
+            }
+            Vec::new()
         } else {
             if pos >= data.len() {
                 return None;
@@ -286,6 +329,11 @@ impl PrudpPacket {
                 return None;
             }
             data[pos..end].to_vec()
+        } else if pkt_type == TYPE_SYN || pkt_type == TYPE_PING || pkt_type == TYPE_DISCONNECT {
+            if pos + 1 != data.len() {
+                return None;
+            }
+            Vec::new()
         } else {
             if pos >= data.len() {
                 return None;

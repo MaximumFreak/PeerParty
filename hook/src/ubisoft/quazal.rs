@@ -19,8 +19,8 @@ use peerparty_core::{
 
 use super::NS;
 use super::prudp::{
-    self, DEFAULT_RC4_KEY, FLAG_ACK, PrudpPacket, Rc4, TYPE_CONNECT, TYPE_DATA, TYPE_DISCONNECT,
-    TYPE_PING, TYPE_SYN,
+    self, DEFAULT_RC4_KEY, FLAG_ACK, PrudpPacket, PrudpVersion, Rc4, TYPE_CONNECT, TYPE_DATA,
+    TYPE_DISCONNECT, TYPE_PING, TYPE_SYN,
 };
 use super::rmc::{
     self, DdlReader, DdlWriter, ERR_MISSING_DATA, ERR_UNIMPLEMENTED, RESULT_OK, RmcRequest,
@@ -361,7 +361,9 @@ pub fn leave_session(session_id: u32, pid: u32, delete: bool) -> bool {
         s.order.retain(|&id| id != session_id);
     }
     drop(s);
-    if let (Some(lan), Some(lid)) = (crate::net::lan_if_started(), lobby_id.as_deref()) {
+    if (remove || pid == local_pid())
+        && let (Some(lan), Some(lid)) = (crate::net::lan_if_started(), lobby_id.as_deref())
+    {
         let _ = lan.leave(lid);
     }
     true
@@ -465,6 +467,8 @@ struct PeerState {
     rc4_in: Rc4,
     rc4_out: Rc4,
     pid: u32,
+    version: Option<PrudpVersion>,
+    checksum_key: u8,
 }
 
 impl PeerState {
@@ -474,7 +478,20 @@ impl PeerState {
             rc4_in: Rc4::new(DEFAULT_RC4_KEY),
             rc4_out: Rc4::new(DEFAULT_RC4_KEY),
             pid: local_pid(),
+            version: None,
+            checksum_key: 0,
         }
+    }
+}
+
+fn conn_sig_for(version: PrudpVersion, tag: u8) -> Vec<u8> {
+    if version == PrudpVersion::V1 {
+        vec![
+            0x50, 0x50, 0x55, tag, 0x50, 0x50, 0x55, tag, 0x50, 0x50, 0x55, tag, 0x50, 0x50, 0x55,
+            tag,
+        ]
+    } else {
+        vec![0x50, 0x50, 0x55, tag]
     }
 }
 
@@ -515,17 +532,25 @@ impl QuazalEndpoint {
 
     /// Processes a single incoming PRUDP datagram and returns zero or more reply datagrams.
     pub fn handle_datagram(&mut self, data: &[u8], peer: SocketAddr) -> Vec<Vec<u8>> {
-        let Some(pkt) = PrudpPacket::parse(data) else {
+        let version_hint = self.peers.get(&peer).and_then(|st| st.version);
+        let Some(pkt) = PrudpPacket::parse_with_hint(data, version_hint) else {
             return Vec::new();
         };
         if (pkt.flags & FLAG_ACK) != 0 {
             return Vec::new();
         }
+        let inferred_key = pkt.infer_v0_checksum_key(data);
 
         let mut replies = Vec::new();
         match pkt.pkt_type {
             TYPE_SYN => {
-                self.peers.insert(peer, PeerState::new());
+                let mut st = PeerState::new();
+                st.version = Some(pkt.version);
+                if let Some(k) = inferred_key {
+                    st.checksum_key = k;
+                }
+                let csum_key = st.checksum_key;
+                self.peers.insert(peer, st);
                 if !self.peer_order.contains(&peer) {
                     if self.peer_order.len() >= MAX_PEERS
                         && let Some(old) = self.peer_order.pop_front()
@@ -534,39 +559,60 @@ impl QuazalEndpoint {
                     }
                     self.peer_order.push_back(peer);
                 }
-                let ack = prudp::build_ack(&pkt, vec![0x50, 0x50, 0x55, 0x42]);
-                replies.push(ack.encode(0));
+                let ack = prudp::build_ack(&pkt, conn_sig_for(pkt.version, 0x42));
+                replies.push(ack.encode(csum_key));
             }
             TYPE_CONNECT => {
-                let _ = self.peer_state(peer);
-                let ack = prudp::build_ack(&pkt, vec![0x50, 0x50, 0x55, 0x43]);
-                replies.push(ack.encode(0));
+                let st = self.peer_state(peer);
+                st.version = Some(pkt.version);
+                if let Some(k) = inferred_key {
+                    st.checksum_key = k;
+                }
+                let csum_key = st.checksum_key;
+                let ack = prudp::build_ack(&pkt, conn_sig_for(pkt.version, 0x43));
+                replies.push(ack.encode(csum_key));
             }
             TYPE_PING => {
+                let csum_key = inferred_key
+                    .or_else(|| self.peers.get(&peer).map(|st| st.checksum_key))
+                    .unwrap_or(0);
                 let ack = prudp::build_ack(&pkt, Vec::new());
-                replies.push(ack.encode(0));
+                replies.push(ack.encode(csum_key));
             }
             TYPE_DISCONNECT => {
+                let csum_key = inferred_key
+                    .or_else(|| self.peers.get(&peer).map(|st| st.checksum_key))
+                    .unwrap_or(0);
                 self.peers.remove(&peer);
                 self.peer_order.retain(|&p| p != peer);
                 let ack = prudp::build_ack(&pkt, Vec::new());
-                replies.push(ack.encode(0));
+                replies.push(ack.encode(csum_key));
             }
             TYPE_DATA => {
-                replies.push(prudp::build_ack(&pkt, Vec::new()).encode(0));
+                let csum_key = {
+                    let st = self.peer_state(peer);
+                    st.version.get_or_insert(pkt.version);
+                    if let Some(k) = inferred_key {
+                        st.checksum_key = k;
+                    }
+                    st.checksum_key
+                };
+                replies.push(prudp::build_ack(&pkt, Vec::new()).encode(csum_key));
 
                 if pkt.payload.is_empty() {
                     return replies;
                 }
 
-                // Try parsing RMC in plaintext first, then RC4-decrypted with the stream cipher.
+                // Try parsing RMC in plaintext first, then RC4-decrypted with a trial clone so
+                // malformed or non-RMC datagrams cannot permanently desynchronize `rc4_in`.
                 let (req, encrypted) = if let Some(r) = rmc::parse_rmc_request(&pkt.payload) {
                     (r, false)
                 } else {
                     let mut decrypted = pkt.payload.clone();
-                    let st = self.peer_state(peer);
-                    st.rc4_in.apply(&mut decrypted);
+                    let mut trial_rc4 = self.peer_state(peer).rc4_in.clone();
+                    trial_rc4.apply(&mut decrypted);
                     if let Some(r) = rmc::parse_rmc_request(&decrypted) {
+                        self.peer_state(peer).rc4_in = trial_rc4;
                         (r, true)
                     } else {
                         return replies;
@@ -581,7 +627,7 @@ impl QuazalEndpoint {
                     st.rc4_out.apply(&mut resp_bytes);
                 }
                 let data_pkt = prudp::build_data(&pkt, seq_id, resp_bytes);
-                replies.push(data_pkt.encode(0));
+                replies.push(data_pkt.encode(csum_key));
             }
             _ => {}
         }
@@ -1012,6 +1058,20 @@ fn pump_loop() {
                 } => {
                     let pid = pid_from_peer(member);
                     let mut s = store().lock();
+                    if matches!(status, MemberStatus::Closed) {
+                        let closed_ids: Vec<u32> = s
+                            .sessions
+                            .iter()
+                            .filter_map(|(&sid, rec)| {
+                                (rec.lobby_id.as_deref() == Some(lobby.as_str())).then_some(sid)
+                            })
+                            .collect();
+                        for sid in closed_ids {
+                            s.sessions.remove(&sid);
+                            s.order.retain(|&id| id != sid);
+                        }
+                        continue;
+                    }
                     for rec in s.sessions.values_mut() {
                         if rec.lobby_id.as_deref() != Some(lobby.as_str()) {
                             continue;
@@ -1030,9 +1090,7 @@ fn pump_loop() {
                             MemberStatus::Promoted => {
                                 rec.host_pid = pid;
                             }
-                            MemberStatus::Closed => {
-                                rec.participants.clear();
-                            }
+                            MemberStatus::Closed => {}
                         }
                     }
                 }
