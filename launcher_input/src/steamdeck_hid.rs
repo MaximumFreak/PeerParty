@@ -314,9 +314,9 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
-        DECK_HID_INTERFACE, DeckInputBlender, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID,
-        VALVE_VID, build_lizard_disable_reports, build_lizard_restore_reports, parse_deck_report,
-        parse_hidraw_uevent, parse_usb_interface_num,
+        DECK_HID_INTERFACE, DeckInputBlender, HIDRAW_PATH_PREFIX, HidReadStep, STEAM_DECK_PID,
+        VALVE_VID, build_lizard_disable_reports, build_lizard_restore_reports, classify_hid_read,
+        parse_deck_report, parse_hidraw_uevent, parse_usb_interface_num,
     };
     use crate::pad::{DeviceKind, Hid, State, Style, Threads};
 
@@ -692,21 +692,22 @@ mod imp {
                 if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                     break;
                 }
-                let Ok(n) = lizard_guard.file.read(&mut buf) else {
-                    break;
-                };
-                if n < REPORT_LEN {
-                    continue;
-                }
-                if let Some(s) = parse_deck_report(&buf[..n]) {
-                    let steam_overlay =
-                        peerparty_launcher_rt::shell_state::gamescope_steam_overlay_active();
-                    let out = blender.lock().on_hidraw_with_overlay(
-                        s,
-                        std::time::Instant::now(),
-                        steam_overlay,
-                    );
-                    crate::linux_pads::publish_state(&state, out);
+                match classify_hid_read(lizard_guard.file.read(&mut buf)) {
+                    HidReadStep::Report(n) => {
+                        if let Some(s) = parse_deck_report(&buf[..n]) {
+                            let steam_overlay =
+                                peerparty_launcher_rt::shell_state::gamescope_steam_overlay_active(
+                                );
+                            let out = blender.lock().on_hidraw_with_overlay(
+                                s,
+                                std::time::Instant::now(),
+                                steam_overlay,
+                            );
+                            crate::linux_pads::publish_state(&state, out);
+                        }
+                    }
+                    HidReadStep::Continue => continue,
+                    HidReadStep::Stop => break,
                 }
             }
             // Clear any held buttons/axes before marking dead so sleep/wake or sudden
@@ -735,6 +736,33 @@ pub use imp::{
     claim_steam_companion, has_deck_hardware, has_steam_companion, is_steam_companion_path,
     needs_steam_companion, release_steam_companion,
 };
+
+/// Outcome of a single `hidraw` `read()` call on the Steam Deck controller node.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum HidReadStep {
+    Report(usize),
+    Continue,
+    Stop,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn classify_hid_read(res: std::io::Result<usize>) -> HidReadStep {
+    match res {
+        Ok(0) => HidReadStep::Stop,
+        Ok(n) if n < REPORT_LEN => HidReadStep::Continue,
+        Ok(n) => HidReadStep::Report(n),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            HidReadStep::Continue
+        }
+        Err(_) => HidReadStep::Stop,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -947,5 +975,27 @@ mod tests {
         );
         assert!(!raw.is_steam_live());
         assert_eq!(out.buttons, 0);
+    }
+
+    #[test]
+    fn classify_hid_read_stops_on_eof_and_retries_eintr_or_wouldblock() {
+        assert_eq!(classify_hid_read(Ok(0)), HidReadStep::Stop);
+        assert_eq!(classify_hid_read(Ok(REPORT_LEN - 1)), HidReadStep::Continue);
+        assert_eq!(
+            classify_hid_read(Ok(REPORT_LEN)),
+            HidReadStep::Report(REPORT_LEN)
+        );
+        assert_eq!(
+            classify_hid_read(Err(std::io::Error::from(std::io::ErrorKind::Interrupted))),
+            HidReadStep::Continue
+        );
+        assert_eq!(
+            classify_hid_read(Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))),
+            HidReadStep::Continue
+        );
+        assert_eq!(
+            classify_hid_read(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))),
+            HidReadStep::Stop
+        );
     }
 }

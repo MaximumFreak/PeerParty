@@ -1474,10 +1474,11 @@ mod device {
                 if ready.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                     break;
                 }
-                let Ok(n) = file.read(&mut buf) else { break };
-                if n == 0 {
-                    break;
-                }
+                let n = match super::classify_evdev_read(file.read(&mut buf)) {
+                    super::EvdevReadStep::Data(n) => n,
+                    super::EvdevReadStep::Retry => continue,
+                    super::EvdevReadStep::Stop => break,
+                };
                 for e in events(&buf[..n]) {
                     if let Some(s) = t.apply(e) {
                         super::publish_state(&state, s);
@@ -1606,10 +1607,11 @@ mod device {
                 if ready.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                     break;
                 }
-                let Ok(n) = file.read(&mut buf) else { break };
-                if n == 0 {
-                    break;
-                }
+                let n = match super::classify_evdev_read(file.read(&mut buf)) {
+                    super::EvdevReadStep::Data(n) => n,
+                    super::EvdevReadStep::Retry => continue,
+                    super::EvdevReadStep::Stop => break,
+                };
                 for e in events(&buf[..n]) {
                     if let Some(s) = t.apply(e) {
                         let out = blender.lock().on_steam(s);
@@ -1622,6 +1624,32 @@ mod device {
         if !threads.spawn("peerparty-deck-steam-input", read) {
             crate::steamdeck_hid::release_steam_companion(&path);
         }
+    }
+}
+
+/// Outcome of a single non-blocking `evdev` `read()` call.
+#[cfg(any(unix, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum EvdevReadStep {
+    Data(usize),
+    Retry,
+    Stop,
+}
+
+#[cfg(any(unix, test))]
+fn classify_evdev_read(res: std::io::Result<usize>) -> EvdevReadStep {
+    match res {
+        Ok(0) => EvdevReadStep::Stop,
+        Ok(n) => EvdevReadStep::Data(n),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            EvdevReadStep::Retry
+        }
+        Err(_) => EvdevReadStep::Stop,
     }
 }
 
@@ -2224,5 +2252,23 @@ mod tests {
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
 
         set_input_wake(None);
+    }
+
+    #[test]
+    fn classify_evdev_read_retries_transient_errors_and_stops_on_eof() {
+        assert_eq!(classify_evdev_read(Ok(0)), EvdevReadStep::Stop);
+        assert_eq!(classify_evdev_read(Ok(24)), EvdevReadStep::Data(24));
+        assert_eq!(
+            classify_evdev_read(Err(std::io::Error::from(std::io::ErrorKind::Interrupted))),
+            EvdevReadStep::Retry
+        );
+        assert_eq!(
+            classify_evdev_read(Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))),
+            EvdevReadStep::Retry
+        );
+        assert_eq!(
+            classify_evdev_read(Err(std::io::Error::from(std::io::ErrorKind::NotFound))),
+            EvdevReadStep::Stop
+        );
     }
 }

@@ -538,7 +538,7 @@ fn init_vulkan(xwin: &X11Win) -> Option<(Blitter, u64, SwapFns)> {
     Some((b, surface, fns))
 }
 
-fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) {
+fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) -> bool {
     let mut pfds = [libc::pollfd {
         fd: -1,
         events: libc::POLLIN,
@@ -554,10 +554,18 @@ fn poll_wait(x11_fd: c_int, shared: &Shared, timeout_ms: c_int) {
         nfds += 1;
     }
     if nfds > 0 {
-        unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+        if rc > 0
+            && x11_fd >= 0
+            && pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+        {
+            shared.close.store(true, Ordering::Release);
+            return false;
+        }
     } else {
         std::thread::sleep(Duration::from_millis(timeout_ms as u64));
     }
+    true
 }
 
 struct InputTrack {
@@ -940,6 +948,7 @@ pub(super) fn run(
     let mut pl = linux_present::PresentLoop::new();
     let mut blank_cursor: Cursor = 0;
     let mut cur_cursor_hidden = false;
+    let mut x11_hangup = false;
     let mut track = InputTrack {
         last_mouse_at: Instant::now(),
         last_ptr: None,
@@ -1056,7 +1065,13 @@ pub(super) fn run(
             &f,
             &mut swap,
             |timeout_ms| {
-                poll_wait(xwin.x11_fd, shared, timeout_ms);
+                if !poll_wait(xwin.x11_fd, shared, timeout_ms) {
+                    peerparty_launcher_rt::logging::shell_note(&format!(
+                        "x11: mon {monitor} poll exit: compositor-hangup"
+                    ));
+                    x11_hangup = true;
+                    return false;
+                }
                 true
             },
             |b, swap| {
@@ -1089,5 +1104,7 @@ pub(super) fn run(
     drop(b);
     shared.supports_gpu_egui.store(false, Ordering::Release);
     shared.xid.store(0, Ordering::Release);
-    xwin.teardown(blank_cursor);
+    if !x11_hangup {
+        xwin.teardown(blank_cursor);
+    }
 }

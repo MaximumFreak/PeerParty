@@ -888,7 +888,7 @@ mod runtime {
         scan_kbm_devices(&mut devs);
 
         #[cfg(target_os = "linux")]
-        let inotify_fd = {
+        let mut inotify_fd = {
             let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
             if fd >= 0 {
                 let wd = unsafe {
@@ -969,7 +969,12 @@ mod runtime {
             }
 
             let dev_offset = usize::from(inotify_fd >= 0);
-            if inotify_fd >= 0 && pfds[0].revents & libc::POLLIN != 0 {
+            if inotify_fd >= 0
+                && pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+            {
+                unsafe { libc::close(inotify_fd) };
+                inotify_fd = -1;
+            } else if inotify_fd >= 0 && pfds[0].revents & libc::POLLIN != 0 {
                 while unsafe {
                     libc::read(
                         inotify_fd,
