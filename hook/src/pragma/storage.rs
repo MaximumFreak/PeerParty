@@ -1,0 +1,340 @@
+//! Pragma Engine `PlayerDataRpc.*` (bounded atomic local JSON persistence per slot)
+//! and `TelemetryRpc.*` (fast no-op ack).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use peerparty_core::sync::traced::Mutex;
+
+use crate::config::HookConfig;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::json::Json;
+
+use super::auth::{response_type_for, rpc_response};
+use super::config;
+
+/// Bounds on untrusted player data payloads.
+pub const MAX_ENTITIES: usize = 256;
+pub const MAX_COMPONENTS_PER_ENTITY: usize = 64;
+pub const MAX_KEY_LEN: usize = 128;
+pub const MAX_VALUE_LEN: usize = 16 * 1024;
+pub const MAX_PERSIST_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct PlayerDataState {
+    loaded: bool,
+    version: i64,
+    /// `entity_name` -> (`component_name` -> JSON value string).
+    entities: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+fn state() -> &'static Mutex<PlayerDataState> {
+    static STATE: OnceLock<Mutex<PlayerDataState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new("pragma.storage", PlayerDataState::default()))
+}
+
+fn slot_file_path() -> PathBuf {
+    let slot = HookConfig::global().split.player_slot.unwrap_or(0);
+    config::storage_dir().join(format!("player_data_slot{slot}.json"))
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+    if bytes.len() > MAX_PERSIST_BYTES {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp_name);
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+fn sanitize_key(raw: &str) -> Option<String> {
+    let clean: String = raw.trim().chars().take(MAX_KEY_LEN).collect();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+fn ensure_loaded(st: &mut PlayerDataState) {
+    if st.loaded {
+        return;
+    }
+    st.loaded = true;
+    let path = slot_file_path();
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return;
+    };
+    if meta.len() > MAX_PERSIST_BYTES as u64 {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Some(root) = Json::parse(&text) else {
+        return;
+    };
+    st.version = root.get("version").as_i64().unwrap_or(0);
+    for (ename, eval) in root.get("entities").as_obj() {
+        let Some(ekey) = sanitize_key(ename) else {
+            continue;
+        };
+        if st.entities.len() >= MAX_ENTITIES {
+            break;
+        }
+        let mut comps = BTreeMap::new();
+        for (cname, cval) in eval.as_obj() {
+            let Some(ckey) = sanitize_key(cname) else {
+                continue;
+            };
+            if comps.len() >= MAX_COMPONENTS_PER_ENTITY {
+                break;
+            }
+            let s = cval
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| cval.to_string());
+            if s.len() <= MAX_VALUE_LEN {
+                comps.insert(ckey, s);
+            }
+        }
+        st.entities.insert(ekey, comps);
+    }
+}
+
+fn summary_json(st: &PlayerDataState) -> Json {
+    let entities_arr: Vec<Json> = st
+        .entities
+        .iter()
+        .map(|(ename, comps)| {
+            let comp_arr: Vec<Json> = comps
+                .iter()
+                .map(|(cname, cval)| {
+                    Json::obj(vec![
+                        ("name", Json::str(cname)),
+                        ("data", Json::parse(cval).unwrap_or_else(|| Json::str(cval))),
+                    ])
+                })
+                .collect();
+            let comp_obj: Vec<(String, Json)> = comps
+                .iter()
+                .map(|(cname, cval)| {
+                    (
+                        cname.clone(),
+                        Json::parse(cval).unwrap_or_else(|| Json::str(cval)),
+                    )
+                })
+                .collect();
+            Json::obj(vec![
+                ("instanceId", Json::str(ename)),
+                ("name", Json::str(ename)),
+                ("components", Json::Arr(comp_arr)),
+                ("componentMap", Json::Obj(comp_obj)),
+            ])
+        })
+        .collect();
+
+    Json::obj(vec![
+        ("version", Json::int(st.version)),
+        ("entities", Json::Arr(entities_arr)),
+    ])
+}
+
+fn persist(st: &PlayerDataState) {
+    let mut ent_pairs = Vec::new();
+    for (ename, comps) in &st.entities {
+        let cpairs: Vec<(String, Json)> = comps
+            .iter()
+            .map(|(k, v)| (k.clone(), Json::str(v)))
+            .collect();
+        ent_pairs.push((ename.clone(), Json::Obj(cpairs)));
+    }
+    let root = Json::obj(vec![
+        ("version", Json::int(st.version)),
+        ("entities", Json::Obj(ent_pairs)),
+    ]);
+    atomic_write(&slot_file_path(), root.to_string().as_bytes());
+}
+
+fn apply_operation(st: &mut PlayerDataState, payload: &Json) {
+    // Support both explicit `entityName` + `components` and `ext` / `operation` maps.
+    let entity_name = payload
+        .get_str("entityName")
+        .or_else(|| payload.get_str("entityId"))
+        .or_else(|| payload.get("ext").get_str("entityName"))
+        .unwrap_or("default");
+
+    if payload.get_bool("delete") == Some(true)
+        || payload
+            .get_str("operation")
+            .is_some_and(|op| op.eq_ignore_ascii_case("delete"))
+    {
+        st.entities.remove(entity_name.trim());
+        st.version += 1;
+        return;
+    }
+
+    let Some(ekey) = sanitize_key(entity_name) else {
+        return;
+    };
+    if st.entities.len() >= MAX_ENTITIES && !st.entities.contains_key(&ekey) {
+        return;
+    }
+
+    let comps = st.entities.entry(ekey).or_default();
+    let mut mutated = false;
+
+    for (k, v) in payload.get("components").as_obj() {
+        if let Some(ckey) = sanitize_key(k)
+            && (comps.len() < MAX_COMPONENTS_PER_ENTITY || comps.contains_key(&ckey))
+        {
+            let serialized = v.to_string();
+            if serialized.len() <= MAX_VALUE_LEN {
+                comps.insert(ckey, serialized);
+                mutated = true;
+            }
+        }
+    }
+    for (k, v) in payload.get("ext").as_obj() {
+        if let Some(ckey) = sanitize_key(k)
+            && (comps.len() < MAX_COMPONENTS_PER_ENTITY || comps.contains_key(&ckey))
+        {
+            let serialized = v.to_string();
+            if serialized.len() <= MAX_VALUE_LEN {
+                comps.insert(ckey, serialized);
+                mutated = true;
+            }
+        }
+    }
+    if let (Some(k), Some(v)) = (payload.get_str("key"), payload.get_str("value"))
+        && let Some(ckey) = sanitize_key(k)
+        && (comps.len() < MAX_COMPONENTS_PER_ENTITY || comps.contains_key(&ckey))
+        && v.len() <= MAX_VALUE_LEN
+    {
+        comps.insert(ckey, Json::str(v).to_string());
+        mutated = true;
+    }
+
+    if mutated {
+        st.version += 1;
+    }
+}
+
+/// Dispatches `PlayerDataRpc.*` and `TelemetryRpc.*`.
+pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, String) {
+    let resp_type = response_type_for(rpc_type);
+
+    if rpc_type.starts_with("TelemetryRpc.") {
+        return (200, rpc_response(request_id, &resp_type, Json::obj(vec![])));
+    }
+
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
+    ensure_loaded(&mut st);
+
+    match rpc_type {
+        "PlayerDataRpc.DoOperationV1Request" => {
+            apply_operation(&mut st, payload);
+            persist(&st);
+            let sum = summary_json(&st);
+            let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
+            (200, rpc_response(request_id, &resp_type, body))
+        }
+        "PlayerDataRpc.GetV1Request" | "PlayerDataRpc.SyncV1Request" => {
+            let sum = summary_json(&st);
+            let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
+            (200, rpc_response(request_id, &resp_type, body))
+        }
+        _ => (
+            200,
+            rpc_response(
+                request_id,
+                &resp_type,
+                Json::obj(vec![("summary", summary_json(&st))]),
+            ),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_data_operation_and_sync_roundtrip() {
+        let op_payload = Json::obj(vec![
+            ("entityName", Json::str("profile")),
+            (
+                "components",
+                Json::obj(vec![
+                    ("level", Json::int(12)),
+                    ("title", Json::str("Explorer")),
+                ]),
+            ),
+        ]);
+        let (c1, b1) = handle_rpc(1, "PlayerDataRpc.DoOperationV1Request", &op_payload);
+        assert_eq!(c1, 200);
+        let j1 = Json::parse(&b1).expect("json");
+        assert!(
+            j1.get("response")
+                .get("payload")
+                .get("summary")
+                .get("version")
+                .as_i64()
+                .unwrap_or(0)
+                >= 1
+        );
+
+        let (c2, b2) = handle_rpc(2, "PlayerDataRpc.SyncV1Request", &Json::obj(vec![]));
+        assert_eq!(c2, 200);
+        let j2 = Json::parse(&b2).expect("json");
+        let entities = j2
+            .get("response")
+            .get("payload")
+            .get("summary")
+            .get("entities")
+            .as_arr();
+        assert!(
+            entities
+                .iter()
+                .any(|e| e.get_str("name") == Some("profile"))
+        );
+    }
+
+    #[test]
+    fn telemetry_rpc_returns_fast_ack() {
+        let (c, b) = handle_rpc(
+            9,
+            "TelemetryRpc.PlayerEventsV1Request",
+            &Json::obj(vec![("events", Json::Arr(Vec::new()))]),
+        );
+        assert_eq!(c, 200);
+        let j = Json::parse(&b).expect("json");
+        assert_eq!(
+            j.get("response").get_str("type"),
+            Some("TelemetryRpc.PlayerEventsV1Response")
+        );
+    }
+
+    #[test]
+    fn enforces_entity_and_component_bounds() {
+        let mut st = PlayerDataState {
+            loaded: true,
+            ..Default::default()
+        };
+        for i in 0..(MAX_ENTITIES + 20) {
+            let p = Json::obj(vec![
+                ("entityName", Json::str(format!("ent_{i}"))),
+                ("key", Json::str("k")),
+                ("value", Json::str("v")),
+            ]);
+            apply_operation(&mut st, &p);
+        }
+        assert_eq!(st.entities.len(), MAX_ENTITIES);
+    }
+}

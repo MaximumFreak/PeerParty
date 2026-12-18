@@ -1440,6 +1440,7 @@ mod tests {
                 ("beamable", "lan"),
                 ("normcore", "lan"),
                 ("colyseus", "lan"),
+                ("pragma", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),

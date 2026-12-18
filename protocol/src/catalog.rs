@@ -213,6 +213,12 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("colyseus", "Colyseus", env::MODE_COLYSEUS, AutoProbe::None)
     },
+    // Pragma Engine (*.pragma.gg / *.pragmaplatform.com) or custom hosts stand-in (hook/src/pragma/).
+    SdkEntry {
+        layer: Some("pragma"),
+        uses_https: true,
+        ..sdk("pragma", "Pragma Engine", env::MODE_PRAGMA, AutoProbe::None)
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -461,6 +467,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("pragma", true)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -685,6 +695,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Pragma",
+        label: "Pragma Engine",
+        layer: "pragma",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -802,6 +818,7 @@ mod tests {
                 "beamable",
                 "normcore",
                 "colyseus",
+                "pragma",
                 "demonware",
                 "shift",
                 "blaze",
@@ -828,6 +845,7 @@ mod tests {
                 "beamable",
                 "normcore",
                 "colyseus",
+                "pragma",
                 "demonware",
                 "shift",
                 "blaze",
@@ -852,6 +870,7 @@ mod tests {
                 "beamable",
                 "normcore",
                 "colyseus",
+                "pragma",
                 "demonware",
                 "shift",
                 "blaze",
@@ -988,6 +1007,7 @@ mod tests {
                 "pfmp",
                 "photon",
                 "playfab",
+                "pragma",
                 "pros",
                 "rallyhere",
                 "steam",
