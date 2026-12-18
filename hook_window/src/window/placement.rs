@@ -977,20 +977,13 @@ pub(super) const WDA_MONITOR: u32 = 0x0000_0001;
 pub(super) const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
 /// Pure helper: sanitizes a `WINDOWPLACEMENT` for a contained game window in `pane`:
-/// overwrites `rc_normal_position` with the pane rect and replaces activating/maximizing
-/// `show_cmd` values (`SW_SHOWNORMAL`, `SW_SHOWMAXIMIZED`, `SW_SHOW`, `SW_RESTORE`,
-/// `SW_SHOWDEFAULT`) with `SW_SHOWNOACTIVATE` (4).
+/// overwrites `rc_normal_position` with the pane rect and maps activating, maximizing,
+/// and minimizing `show_cmd` values through `kept_show` to `SW_SHOWNOACTIVATE` (4).
 pub fn kept_window_placement(
     mut wp: WindowPlacement,
     pane: PaneRect,
     exclusive: Option<(u32, u32)>,
 ) -> WindowPlacement {
-    const SW_SHOWNORMAL_CMD: u32 = 1;
-    const SW_SHOWMAXIMIZED_CMD: u32 = 3;
-    const SW_SHOWNOACTIVATE_CMD: u32 = 4;
-    const SW_SHOW_CMD: u32 = 5;
-    const SW_RESTORE_CMD: u32 = 9;
-    const SW_SHOWDEFAULT_CMD: u32 = 10;
     let (tw, th) = target_window_size(pane, exclusive);
     wp.rc_normal_position = RECT {
         left: pane.x,
@@ -998,16 +991,7 @@ pub fn kept_window_placement(
         right: pane.x.saturating_add(tw),
         bottom: pane.y.saturating_add(th),
     };
-    if matches!(
-        wp.show_cmd,
-        SW_SHOWNORMAL_CMD
-            | SW_SHOWMAXIMIZED_CMD
-            | SW_SHOW_CMD
-            | SW_RESTORE_CMD
-            | SW_SHOWDEFAULT_CMD
-    ) {
-        wp.show_cmd = SW_SHOWNOACTIVATE_CMD;
-    }
+    wp.show_cmd = kept_show(wp.show_cmd as i32) as u32;
     wp
 }
 
@@ -1029,28 +1013,46 @@ crate::sys::ffi::ffi_fn! {
         if lpwndpl.is_null() {
             return unsafe { hook.call(h, lpwndpl) };
         }
-        maybe_promote_contained(h);
+        // Validate `length` before copying the full `WindowPlacement` struct so a
+        // truncated caller buffer cannot be read past its end.
+        let len = unsafe { (*lpwndpl).length } as usize;
+        if len < std::mem::size_of::<WindowPlacement>() {
+            return unsafe { hook.call(h, lpwndpl) };
+        }
+        let orig = unsafe { *lpwndpl };
+        if orig.show_cmd == SW_HIDE as u32 {
+            hand_foreground_on_leaving(h, false);
+        } else {
+            maybe_promote_contained(h);
+        }
         let Some(pane) = contained(h) else {
             return unsafe { hook.call(h, lpwndpl) };
         };
-        let orig = unsafe { *lpwndpl };
-        if (orig.length as usize) < std::mem::size_of::<WindowPlacement>() {
-            return unsafe { hook.call(h, lpwndpl) };
-        }
         let patched = kept_window_placement(
             orig,
             pane,
             crate::video::fullscreen::frame_window_size(),
         );
-        if patched.rc_normal_position.left != orig.rc_normal_position.left
-            || patched.rc_normal_position.top != orig.rc_normal_position.top
+        let moved = (orig.rc_normal_position.left, orig.rc_normal_position.top)
+            != (patched.rc_normal_position.left, patched.rc_normal_position.top);
+        if moved
             || patched.rc_normal_position.right != orig.rc_normal_position.right
             || patched.rc_normal_position.bottom != orig.rc_normal_position.bottom
             || patched.show_cmd != orig.show_cmd
         {
             told_kept("SetWindowPlacement");
         }
-        unsafe { hook.call(h, &patched) }
+        let rc = unsafe { hook.call(h, &patched) };
+        if patched.show_cmd != SW_HIDE as u32 {
+            sink_behind_compositor(h);
+        }
+        if rc != 0 && moved {
+            tell_true_place(
+                h,
+                (orig.rc_normal_position.left, orig.rc_normal_position.top),
+            );
+        }
+        rc
     }
 }
 

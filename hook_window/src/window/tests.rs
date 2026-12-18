@@ -1399,14 +1399,11 @@ fn window_placement_layout_and_sanitization_keep_pane_bounds() {
             bottom: 1080,
         },
     };
-    for activating in [1u32, 3, 5, 9, 10] {
+    for clamped in [1u32, 2, 3, 5, 6, 7, 9, 10, 11] {
         let mut wp = base;
-        wp.show_cmd = activating;
+        wp.show_cmd = clamped;
         let out = kept_window_placement(wp, pane, None);
-        assert_eq!(
-            out.show_cmd, 4,
-            "show_cmd {activating} -> SW_SHOWNOACTIVATE"
-        );
+        assert_eq!(out.show_cmd, 4, "show_cmd {clamped} -> SW_SHOWNOACTIVATE");
         assert_eq!(
             (
                 out.rc_normal_position.left,
