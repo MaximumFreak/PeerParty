@@ -106,14 +106,28 @@ impl Drop for Paused {
     }
 }
 
+/// Whether `freeze()` should suspend other threads before patching prologues.
+///
+/// Returns `false`:
+/// - during the hook's own start-up (`watch_starting`, under the loader lock before the
+///   game's threads exist), and
+/// - under Wine/Proton, where `NtSuspendThread` blocks synchronously waiting for each
+///   target thread to leave any active Unix call and enter `wait_suspend()`. Suspending
+///   threads sequentially AB-BA deadlocks whenever a later thread is inside a Unix call
+///   waiting on a futex or lock held by an already-suspended thread.
+fn should_freeze(watch_starting: bool, is_wine: bool) -> bool {
+    !watch_starting && !is_wine
+}
+
 /// Pauses every other thread of the process, none of them with its next instruction in
 /// the first bytes of any function in `at` (see `frozen`), until the result is dropped;
-/// None (nothing paused) in the hook's own start. One function, not generic: every
-/// hook armed while the game runs goes through it.
+/// None (nothing paused) in the hook's own start or under Wine/Proton (see
+/// `should_freeze`). One function, not generic: every hook armed while the game runs
+/// goes through it.
 #[inline(never)]
 pub fn freeze(at: &[usize]) -> Option<Paused> {
     use windows_sys::Win32::Foundation::CloseHandle;
-    if crate::sys::watch_starting() {
+    if !should_freeze(crate::sys::watch_starting(), crate::sys::wine::is_wine()) {
         return None;
     }
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
@@ -1164,6 +1178,14 @@ mod tests {
             );
             assert_eq!(got, 42);
         });
+    }
+
+    #[test]
+    fn should_freeze_skips_startup_and_wine() {
+        assert!(should_freeze(false, false));
+        assert!(!should_freeze(true, false));
+        assert!(!should_freeze(false, true));
+        assert!(!should_freeze(true, true));
     }
 
     #[test]

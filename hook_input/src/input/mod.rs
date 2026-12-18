@@ -869,7 +869,7 @@ pub(super) fn proc_addr(
 /// Detours `addr` once (by address: several names can share one function), with the
 /// first free slot's detour function.
 fn arm_slot<T, const N: usize>(
-    slots: &Slots<T, N>,
+    slots: &'static Slots<T, N>,
     addr: usize,
     detours: [T; N],
     label: &str,
@@ -899,6 +899,10 @@ where
                     return None;
                 };
                 before_enable(i);
+                if crate::sys::detour::defer_enable(addr, hook, "input", label) {
+                    addrs[i] = addr;
+                    return Some(i);
+                }
                 if let Err(e) = crate::sys::hook::frozen(addr, || unsafe { hook.enable() }) {
                     log!("input {label}: {e}");
                     // The slot keeps this detour (a DetourSlot), so it can't be handed out again.
@@ -917,7 +921,7 @@ where
 }
 
 pub(super) fn arm<T, const N: usize>(
-    slots: &Slots<T, N>,
+    slots: &'static Slots<T, N>,
     addr: usize,
     detours: [T; N],
     label: &str,

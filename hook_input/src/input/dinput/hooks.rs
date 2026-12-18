@@ -105,31 +105,34 @@ fn hook_existing() -> usize {
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) }
             as isize;
     let mut n = 0;
-    for iid in [IID_W, IID_A] {
-        let mut di = 0usize;
-        if create(instance, 0x0800, &iid, &mut di) < 0 || di == 0 {
-            continue;
+    crate::sys::detour::batch(|| {
+        for iid in [IID_W, IID_A] {
+            let mut di = 0usize;
+            if create(instance, 0x0800, &iid, &mut di) < 0 || di == 0 {
+                continue;
+            }
+            n += hook_input_object(di);
+            // IDirectInput8::CreateDevice (slot 3), the real one when hooked.
+            // GenericDetour::call invokes the trampoline safely even before batch::finish enables it.
+            let mut dev_ptr = 0usize;
+            let made = match real_create_device(di) {
+                Some(h) => unsafe { h.call(di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0) },
+                None => unsafe {
+                    std::mem::transmute::<usize, CreateDevice>(slot(di, 3))(
+                        di,
+                        &GUID_SYS_KEYBOARD,
+                        &mut dev_ptr,
+                        0,
+                    )
+                },
+            };
+            if made >= 0 && dev_ptr != 0 {
+                n += hook_device_object(dev_ptr);
+                release(dev_ptr);
+            }
+            release(di);
         }
-        n += hook_input_object(di);
-        // IDirectInput8::CreateDevice (slot 3), the real one when hooked.
-        let mut dev_ptr = 0usize;
-        let made = match real_create_device(di) {
-            Some(h) => unsafe { h.call(di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0) },
-            None => unsafe {
-                std::mem::transmute::<usize, CreateDevice>(slot(di, 3))(
-                    di,
-                    &GUID_SYS_KEYBOARD,
-                    &mut dev_ptr,
-                    0,
-                )
-            },
-        };
-        if made >= 0 && dev_ptr != 0 {
-            n += hook_device_object(dev_ptr);
-            release(dev_ptr);
-        }
-        release(di);
-    }
+    });
     n
 }
 
