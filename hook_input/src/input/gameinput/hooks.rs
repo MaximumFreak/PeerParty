@@ -337,6 +337,12 @@ pub(super) fn hook_rumble(dev: usize) {
     }
 }
 
+/// Effective `GameInputRumbleParams` pointer: `NULL` stops all motors while `BlockAll`
+/// (overlay open).
+pub(in crate::input) fn effective_rumble_params(params: *const u8, blocked: bool) -> *const u8 {
+    if blocked { std::ptr::null() } else { params }
+}
+
 /// Rumble in split screen: another player's device keeps still.
 fn rumble(i: usize, this: usize, params: *const u8) {
     let Some(h) = DETOURS.rumble.hooks[i].get() else {
@@ -353,7 +359,8 @@ fn rumble(i: usize, this: usize, params: *const u8) {
             return;
         }
     }
-    unsafe { h.call(this, params) }
+    let effective = effective_rumble_params(params, super::super::policy() == Policy::BlockAll);
+    unsafe { h.call(this, effective) }
 }
 
 /// How many `GetCurrentReading` and `GetNextReading` methods are hooked.

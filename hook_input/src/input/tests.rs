@@ -1312,6 +1312,10 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
     GLOBALS.xinput.last_pkt[0].store(77, Ordering::Relaxed);
     GLOBALS
+        .xinput
+        .rumble_active
+        .store(0b0101, Ordering::Relaxed);
+    GLOBALS
         .raw_counters
         .standby_raw_handle
         .store(0x5555, Ordering::Relaxed);
@@ -1361,6 +1365,7 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     assert_eq!(GLOBALS.xinput.dead_since_ms[0].load(Ordering::Relaxed), 0);
     assert!(!GLOBALS.xinput.was_standby.load(Ordering::Relaxed));
     assert_eq!(GLOBALS.xinput.last_pkt[0].load(Ordering::Relaxed), 0);
+    assert_eq!(GLOBALS.xinput.rumble_active.load(Ordering::Relaxed), 0);
     assert_eq!(
         GLOBALS
             .raw_counters
@@ -1662,4 +1667,55 @@ fn block_all_packet_number_bumps_once_and_avoids_return_collision() {
     assert_eq!(block_all_packet_number(&cold_pkt, &cold_bump, Some(7)), 8);
     leave_block_all(&cold_bump, &cold_offset);
     assert_eq!(8u32.wrapping_add(cold_offset.load(Ordering::Relaxed)), 10);
+}
+
+#[test]
+fn xinput_unowned_rumble_mask_tracks_seat_swaps_and_disconnects() {
+    use xinput::{owned_xinput_mask, unowned_rumble_mask};
+
+    let pad = |slot: Option<u8>, connected: bool| VirtualPad {
+        connected,
+        xinput_slot: slot,
+        ..Default::default()
+    };
+
+    // Single pad on slot 1: only slot 1 is owned.
+    let mut snap = InputSnapshot {
+        pad: pad(Some(1), true),
+        ..Default::default()
+    };
+    let owned = owned_xinput_mask(Some(&snap));
+    assert_eq!(owned, 0b0010);
+    // Active rumble on slot 1 stays untouched; active rumble on old slot 0 is stopped.
+    assert_eq!(unowned_rumble_mask(0b0010, owned), 0);
+    assert_eq!(unowned_rumble_mask(0b0011, owned), 0b0001);
+
+    // Seat swap from slot 1 to slot 2: old slot 1 must be stopped.
+    snap.pad = pad(Some(2), true);
+    let swapped = owned_xinput_mask(Some(&snap));
+    assert_eq!(swapped, 0b0100);
+    assert_eq!(unowned_rumble_mask(0b0010, swapped), 0b0010);
+
+    // Unseat / disconnect (Standby or KBM): every active physical slot is stopped.
+    snap.pad = pad(Some(2), false);
+    assert_eq!(owned_xinput_mask(Some(&snap)), 0);
+    assert_eq!(unowned_rumble_mask(0b0101, 0), 0b0101);
+    assert_eq!(owned_xinput_mask(None), 0);
+
+    // Multi-pad: ports 0 and 1 on slots 0 and 3; removing port 1 stops only slot 3.
+    let mut multi = InputSnapshot {
+        pad_count: 2,
+        ..Default::default()
+    };
+    multi.pads[0] = pad(Some(0), true);
+    multi.pads[1] = pad(Some(3), true);
+    assert_eq!(owned_xinput_mask(Some(&multi)), 0b1001);
+    multi.pads[1] = pad(Some(3), false);
+    assert_eq!(
+        unowned_rumble_mask(0b1001, owned_xinput_mask(Some(&multi))),
+        0b1000
+    );
+
+    // Out-of-range upper bits in active_mask are masked to slots 0..4.
+    assert_eq!(unowned_rumble_mask(0xFF, 0b0011), 0b1100);
 }

@@ -144,7 +144,9 @@ pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
         }
     }
     if snap.flags & INPUT_FLAG_PAD_HELD != 0 {
-        SEAT.shm_pad_held.store(true, Ordering::Relaxed);
+        if !SEAT.shm_pad_held.swap(true, Ordering::Relaxed) {
+            super::xinput::stop_all_rumble();
+        }
         Policy::BlockAll
     } else {
         if SEAT.shm_pad_held.load(Ordering::Relaxed)

@@ -151,13 +151,27 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Effective vibration to forward to a COM gamepad: zeroed while `BlockAll` (overlay open).
+pub(in crate::input) fn effective_vibration(v: Vibration, blocked: bool) -> Vibration {
+    if blocked { Vibration::default() } else { v }
+}
+
+/// Whether an unlearnt WGI gamepad COM pointer `this` may fall back to shaking this copy's
+/// XInput slot: allowed if no gamepad has claimed `STATE.one`, or if `this` is `STATE.one`.
+pub(in crate::input) fn allow_unlearnt_vibration(this: usize, claimed_one: Option<usize>) -> bool {
+    claimed_one.is_none_or(|other| other == this)
+}
+
 crate::sys::ffi::ffi_fn! {
     /// `Gamepad.Vibration = ...` in split screen: the copy's own controller shakes, no
     /// other: its physical gamepad once learnt, else its XInput slot (a virtual pad's
     /// player has nothing to shake).
     pub(super) unsafe extern "system" fn put_vibration(this: usize, v: Vibration) -> i32 {
         let Some(h) = STATE.detours.vibration.get() else { return 0 };
-        let Policy::Virtual(snap) = topology() else { return unsafe { h.call(this, v) } };
+        let blocked = policy() == Policy::BlockAll;
+        let Policy::Virtual(snap) = topology() else {
+            return unsafe { h.call(this, effective_vibration(v, blocked)) };
+        };
         let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
         if snap.effective_pad_count() > 1 {
             let port = {
@@ -170,26 +184,35 @@ crate::sys::ffi::ffi_fn! {
             };
             if let Some(port) = port
                 && let Some(pad) = snap.pad_at(port)
-                && let Some(k) = pad
-                    .xinput_slot
-                    .filter(|_| pad.connected && policy() != Policy::BlockAll)
+                && let Some(k) = pad.xinput_slot.filter(|_| pad.connected)
             {
-                real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
+                if blocked {
+                    super::super::xinput::stop_rumble_slot(k.into());
+                } else {
+                    real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
+                }
             }
             return 0;
         }
         match STATE.gamepads.is(this) {
-            Some(true) => return unsafe { h.call(this, v) },
+            Some(true) => return unsafe { h.call(this, effective_vibration(v, blocked)) },
             // Explicitly another player's gamepad: never overwrite this copy's rumble.
             Some(false) => return 0,
             None => {}
         }
-        if let Some(k) = snap
-            .pad
-            .xinput_slot
-            .filter(|_| snap.pad.connected && policy() != Policy::BlockAll)
-        {
-            real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
+        let claimed_one = {
+            let g = super::super::lock_state(&STATE.one, "wgi::one");
+            g.map(|(other, _)| other)
+        };
+        if !allow_unlearnt_vibration(this, claimed_one) {
+            return 0;
+        }
+        if let Some(k) = snap.pad.xinput_slot.filter(|_| snap.pad.connected) {
+            if blocked {
+                super::super::xinput::stop_rumble_slot(k.into());
+            } else {
+                real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
+            }
         }
         crate::log_throttled!(1, |_| {
             log!("input: Windows.Gaming.Input vibration on a gamepad not learnt as this copy's: sent to its own XInput controller instead, if it has one");
