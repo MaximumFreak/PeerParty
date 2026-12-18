@@ -1,6 +1,6 @@
 //! DXGI swap-chain and factory fullscreen hooks (`SetFullscreenState`,
 //! `GetFullscreenState`, `ResizeTarget`, `MakeWindowAssociation`, `CreateSwapChain`,
-//! `CreateSwapChainForHwnd`).
+//! `CreateSwapChainForHwnd`, `CreateSwapChainForComposition`).
 
 use peerparty_base::com::ComRef;
 
@@ -13,10 +13,13 @@ use crate::video::dxgi::SwapChainDesc;
 
 use super::fit::note_requested;
 use super::output::{ModeDesc, install_dxgi_output};
-use super::state::{STATE, keep_windowed, note_backbuffer_size, told, told_alt_enter, wanted};
+use super::state::{
+    STATE, keep_windowed, note_backbuffer_size, told, told_alt_enter, told_composition, wanted,
+};
 use super::{S_OK, arm};
 
 const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+pub(super) const DXGI_ERROR_UNSUPPORTED: i32 = 0x887A_0004_u32 as i32;
 
 type SetFullscreen = unsafe extern "system" fn(usize, i32, usize) -> i32;
 type GetFullscreen = unsafe extern "system" fn(usize, *mut i32, *mut usize) -> i32;
@@ -33,6 +36,8 @@ type CreateForHwnd = unsafe extern "system" fn(
     usize,
     *mut usize,
 ) -> i32;
+type CreateForComposition =
+    unsafe extern "system" fn(usize, usize, usize, usize, *mut usize) -> i32;
 
 /// Armed detour slots for DXGI swap-chain and factory fullscreen hooks.
 struct SwapChainHooks {
@@ -42,6 +47,7 @@ struct SwapChainHooks {
     make_association: DetourSlot<MakeWindowAssociation>,
     create_swap_chain: DetourSlot<CreateSwapChain>,
     create_for_hwnd: DetourSlot<CreateForHwnd>,
+    create_for_composition: DetourSlot<CreateForComposition>,
 }
 
 impl SwapChainHooks {
@@ -53,6 +59,7 @@ impl SwapChainHooks {
             make_association: DetourSlot::new(),
             create_swap_chain: DetourSlot::new(),
             create_for_hwnd: DetourSlot::new(),
+            create_for_composition: DetourSlot::new(),
         }
     }
 }
@@ -130,6 +137,12 @@ pub fn install_dxgi(swap: usize) -> usize {
                 f2.create_swap_chain_for_hwnd_slot(),
                 create_for_hwnd as CreateForHwnd,
                 "IDXGIFactory2::CreateSwapChainForHwnd",
+            );
+            n += arm(
+                &SWAPCHAIN_HOOKS.create_for_composition,
+                f2.create_swap_chain_for_composition_slot(),
+                create_for_composition as CreateForComposition,
+                "IDXGIFactory2::CreateSwapChainForComposition",
             );
         }
     }
@@ -393,5 +406,34 @@ crate::sys::ffi::ffi_fn! {
             finish_create(unsafe { out.read() }, device, want_fs, desc1.map(|d| (d[0], d[1], hwnd)));
         }
         hr
+    }
+}
+
+/// Pure helper: whether `IDXGIFactory2::CreateSwapChainForComposition` should return
+/// `DXGI_ERROR_UNSUPPORTED` so engines with an HWND fallback route through
+/// `CreateSwapChainForHwnd` and get PeerParty's virtual swapchain, fullscreen, and
+/// capture hooks.
+pub(super) fn reject_composition_swapchain(in_pane: bool) -> Option<i32> {
+    in_pane.then_some(DXGI_ERROR_UNSUPPORTED)
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_for_composition(
+        factory: usize,
+        device: usize,
+        desc: usize,
+        output: usize,
+        out: *mut usize,
+    ) -> i32 {
+        if let Some(hr) = reject_composition_swapchain(crate::window::in_pane()) {
+            if !out.is_null() {
+                unsafe { out.write(0) };
+            }
+            told_composition();
+            return hr;
+        }
+        SWAPCHAIN_HOOKS
+            .create_for_composition
+            .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, output, out) })
     }
 }

@@ -75,6 +75,8 @@ fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
 }
 
 type GetSystemMetricsFn = unsafe extern "system" fn(i32) -> i32;
+/// `SystemParametersInfoW/A(uiAction, uiParam, pvParam, fWinIni)`.
+type SystemParametersInfoFn = unsafe extern "system" fn(u32, u32, usize, u32) -> i32;
 /// `ChangeDisplaySettingsExW/A(device, mode, hwnd, flags, param)`.
 type ChangeDisplayExFn = unsafe extern "system" fn(usize, usize, isize, u32, usize) -> i32;
 /// `ChangeDisplaySettingsW/A(mode, flags)`.
@@ -180,6 +182,8 @@ macro_rules! detours {
 
 detours! {
     GET_METRICS: GetSystemMetricsFn;
+    SYSTEM_PARAMETERS_INFO_W: SystemParametersInfoFn;
+    SYSTEM_PARAMETERS_INFO_A: SystemParametersInfoFn;
     CHANGE_DISPLAY_EX_W: ChangeDisplayExFn;
     CHANGE_DISPLAY_EX_A: ChangeDisplayExFn;
     CHANGE_DISPLAY_W: ChangeDisplayFn;
@@ -697,6 +701,18 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
         c"GetSystemMetrics",
         GetSystemMetricsFn,
         detour_get_system_metrics
+    );
+    one!(
+        SYSTEM_PARAMETERS_INFO_W,
+        c"SystemParametersInfoW",
+        SystemParametersInfoFn,
+        detour_system_parameters_info_w
+    );
+    one!(
+        SYSTEM_PARAMETERS_INFO_A,
+        c"SystemParametersInfoA",
+        SystemParametersInfoFn,
+        detour_system_parameters_info_a
     );
     one!(
         MONITOR_INFO_W,

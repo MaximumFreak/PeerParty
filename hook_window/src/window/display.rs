@@ -654,3 +654,49 @@ crate::sys::ffi::ffi_fn! {
         1
     }
 }
+
+/// `SPI_SETMOUSETRAILS`: mutates the global desktop mouse-trail setting, which should
+/// not leak out of a split-screen pane when an engine toggles it on cursor hide/show.
+pub(super) const SPI_SETMOUSETRAILS: u32 = 0x005D;
+
+/// Pure helper: whether `SystemParametersInfoA/W(action, ...)` should be no-oped
+/// (returning `TRUE` / `1`) instead of mutating global desktop state.
+pub(super) fn should_noop_system_parameters_info(action: u32, in_pane: bool) -> bool {
+    in_pane && action == SPI_SETMOUSETRAILS
+}
+
+fn system_parameters_info_impl(
+    cell: &DetourSlot<SystemParametersInfoFn>,
+    action: u32,
+    param: u32,
+    pv_param: usize,
+    win_ini: u32,
+) -> i32 {
+    if should_noop_system_parameters_info(action, in_pane()) {
+        return 1;
+    }
+    cell.get()
+        .map_or(0, |h| unsafe { h.call(action, param, pv_param, win_ini) })
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_system_parameters_info_w(
+        action: u32,
+        param: u32,
+        pv_param: usize,
+        win_ini: u32,
+    ) -> i32 {
+        system_parameters_info_impl(&SYSTEM_PARAMETERS_INFO_W, action, param, pv_param, win_ini)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_system_parameters_info_a(
+        action: u32,
+        param: u32,
+        pv_param: usize,
+        win_ini: u32,
+    ) -> i32 {
+        system_parameters_info_impl(&SYSTEM_PARAMETERS_INFO_A, action, param, pv_param, win_ini)
+    }
+}
