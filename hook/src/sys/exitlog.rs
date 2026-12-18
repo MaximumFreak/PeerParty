@@ -67,7 +67,11 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
             ))
         };
         if let Some(p) = prev {
-            PREV_FILTER.store(p as usize, Ordering::Release);
+            let p_addr = p as usize;
+            let self_addr = unhandled_exception_filter as UnhandledFilter as usize;
+            if p_addr != self_addr {
+                PREV_FILTER.store(p_addr, Ordering::Release);
+            }
         }
     }
     n
@@ -99,7 +103,10 @@ fn format_addr(addr: usize) -> String {
     }
     let mut buf = [0u16; 260];
     let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let path = String::from_utf16_lossy(&buf[..len]);
+    if len == 0 {
+        return format!("{addr:#x}");
+    }
+    let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
     let name = path.rsplit('\\').next().unwrap_or(&path);
     format!("{name}+{:#x}", addr.saturating_sub(m as usize))
 }
@@ -148,13 +155,16 @@ fn format_hex_bytes(bytes: &[u8]) -> String {
 }
 
 /// Reads up to 16 bytes at `addr` only when `VirtualQuery` confirms the memory is committed
-/// and readable, so inspecting a bogus instruction pointer never causes a secondary fault.
+/// and readable, and copies via `ReadProcessMemory` so a race or in-page I/O error never
+/// triggers a secondary fault inside the crash handler.
 fn read_code_bytes(addr: usize) -> String {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
         PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
         PAGE_WRITECOPY, VirtualQuery,
     };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     if addr == 0 {
         return String::new();
     }
@@ -187,8 +197,21 @@ fn read_code_bytes(addr: usize) -> String {
     if avail == 0 {
         return String::new();
     }
-    let bytes = unsafe { std::slice::from_raw_parts(addr as *const u8, avail) };
-    format!(" bytes=[{}]", format_hex_bytes(bytes))
+    let mut buf = [0u8; 16];
+    let mut read = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            addr as *const core::ffi::c_void,
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            avail,
+            &mut read,
+        )
+    };
+    if ok == 0 || read == 0 {
+        return String::new();
+    }
+    format!(" bytes=[{}]", format_hex_bytes(&buf[..read.min(buf.len())]))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -260,7 +283,8 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         let prev = PREV_FILTER.load(Ordering::Acquire);
-        if prev != 0 {
+        let self_addr = unhandled_exception_filter as UnhandledFilter as usize;
+        if prev != 0 && prev != self_addr {
             let f: UnhandledFilter = unsafe { std::mem::transmute(prev) };
             unsafe { f(info) }
         } else {
