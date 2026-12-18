@@ -143,12 +143,7 @@ crate::sys::ffi::ffi_fn! {
             return E_INVALIDARG;
         }
         let unified = UNIFIED.load(Ordering::Relaxed);
-        let title_ptr = if unified {
-            unsafe { (*(first as *const MpInitConfig)).title_id }
-        } else {
-            first as *const c_char
-        };
-        let title = unsafe { text(title_ptr) };
+        let title = crate::playfab::read_init_title(first, unified);
         {
             let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
             s.initialized = true;
