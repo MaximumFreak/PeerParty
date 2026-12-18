@@ -133,10 +133,14 @@ impl Handles {
     /// The handle's URL is set: `local` when its host is answered here. The options to
     /// set before it, in order; when the handle becomes PeerParty's, the first is the
     /// pin, and if curl refuses it the caller calls `unpinned` and sets none of the rest.
-    pub fn url(&mut self, h: usize, local: bool, pin: &CStr) -> Vec<(u32, Value)> {
+    /// Restoring a previously pinned handle (`local == false`) does not need `pin`.
+    pub fn url(&mut self, h: usize, local: bool, pin: Option<&CStr>) -> Vec<(u32, Value)> {
         let handle = self.entry(h);
         match (handle.ours, local) {
             (false, true) => {
+                let Some(pin) = pin else {
+                    return Vec::new();
+                };
                 handle.ours = true;
                 [
                     OPT_PINNEDPUBLICKEY,
@@ -256,7 +260,7 @@ mod tests {
             None
         );
         // A local host: the pin first, then the checks off.
-        let plan = t.url(1, true, &pin);
+        let plan = t.url(1, true, Some(&pin));
         assert_eq!(
             plan[0],
             (OPT_PINNEDPUBLICKEY, Value::Text(Some(pin.clone())))
@@ -265,7 +269,7 @@ mod tests {
         assert_eq!(plan.len(), 5);
         assert!(t.is_ours(1));
         // Another local URL changes nothing; the game's later settings are kept, not used.
-        assert!(t.url(1, true, &pin).is_empty());
+        assert!(t.url(1, true, Some(&pin)).is_empty());
         assert_eq!(
             t.set(1, OPT_SSL_VERIFYHOST, 2, None, no_pin),
             Some(Value::Num(0))
@@ -274,8 +278,8 @@ mod tests {
             t.set(1, OPT_PINNEDPUBLICKEY, 0, None, || Some(pin.as_c_str())),
             Some(Value::Text(Some(pin.clone())))
         );
-        // Another host: the game's values (or curl's defaults) go back.
-        let back = t.url(1, false, &pin);
+        // Another host: the game's values (or curl's defaults) go back even without a pin.
+        let back = t.url(1, false, None);
         assert_eq!(
             back,
             vec![
@@ -298,8 +302,10 @@ mod tests {
     fn defaults_come_back_when_the_game_set_nothing() {
         let pin = pin();
         let mut t = Handles::default();
-        t.url(7, true, &pin);
-        let back = t.url(7, false, &pin);
+        assert!(t.url(7, true, None).is_empty());
+        assert!(!t.is_ours(7));
+        t.url(7, true, Some(&pin));
+        let back = t.url(7, false, None);
         assert_eq!(back[0], (OPT_PINNEDPUBLICKEY, Value::Text(None)));
         assert_eq!(back[1], (OPT_SSL_VERIFYPEER, Value::Num(1)));
         assert_eq!(back[2], (OPT_SSL_VERIFYHOST, Value::Num(2)));
@@ -310,15 +316,15 @@ mod tests {
         let pin = pin();
         let no_pin = || -> Option<&CStr> { panic!("pin must not be asked") };
         let mut t = Handles::default();
-        t.url(2, true, &pin);
+        t.url(2, true, Some(&pin));
         t.unpinned(2);
         assert!(!t.is_ours(2));
         assert_eq!(t.set(2, OPT_SSL_VERIFYPEER, 1, None, no_pin), None);
-        assert!(t.url(2, false, &pin).is_empty(), "nothing to give back");
-        t.url(3, true, &pin);
+        assert!(t.url(2, false, None).is_empty(), "nothing to give back");
+        t.url(3, true, Some(&pin));
         t.forget(3);
         assert!(!t.is_ours(3));
-        assert!(t.url(3, false, &pin).is_empty());
+        assert!(t.url(3, false, None).is_empty());
         // Non-TLS options are none of this.
         assert_eq!(t.set(3, 10002, 1, None, no_pin), None);
         assert!(is_option(OPT_PINNEDPUBLICKEY) && !is_option(10002));
@@ -329,12 +335,12 @@ mod tests {
         let pin = pin();
         let no_pin = || -> Option<&CStr> { panic!("pin must not be asked") };
         let mut t = Handles::default();
-        assert_eq!(t.url(1, true, &pin).len(), 5);
+        assert_eq!(t.url(1, true, Some(&pin)).len(), 5);
         for h in 2..=KEEP + 16 {
             assert_eq!(t.set(h, OPT_SSL_VERIFYPEER, 1, None, no_pin), None);
         }
         assert!(t.is_ours(1), "pinned handle survives non-pinned overflow");
-        let back = t.url(1, false, &pin);
+        let back = t.url(1, false, None);
         assert_eq!(back[0], (OPT_PINNEDPUBLICKEY, Value::Text(None)));
         assert_eq!(back[1], (OPT_SSL_VERIFYPEER, Value::Num(1)));
         assert_eq!(back[2], (OPT_SSL_VERIFYHOST, Value::Num(2)));

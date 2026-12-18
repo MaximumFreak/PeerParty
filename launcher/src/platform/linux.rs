@@ -29,6 +29,9 @@ pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
 }
 
 fn point_on_monitors(x: f32, y: f32, mons: &[crate::host::MonitorBounds], scale: f32) -> bool {
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
     if mons.is_empty() {
         return true;
     }
@@ -37,8 +40,13 @@ fn point_on_monitors(x: f32, y: f32, mons: &[crate::host::MonitorBounds], scale:
     } else {
         1.0
     };
-    let px = (x * s).round() as i32;
-    let py = (y * s).round() as i32;
+    let px = (x * s).round();
+    let py = (y * s).round();
+    if !px.is_finite() || !py.is_finite() {
+        return false;
+    }
+    let px = px as i32;
+    let py = py as i32;
     mons.iter().any(|m| {
         px >= m.x
             && py >= m.y
@@ -549,5 +557,22 @@ mod tests {
             Some(my_app),
             || Some(PathBuf::from("/opt/other/PeerParty.AppImage")),
         ));
+    }
+
+    #[test]
+    fn point_on_monitors_rejects_non_finite_and_overflowing_coords() {
+        let mon = crate::host::MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+        };
+        assert!(point_on_monitors(100.0, 100.0, &[mon], 1.0));
+        assert!(!point_on_monitors(f32::NAN, 100.0, &[mon], 1.0));
+        assert!(!point_on_monitors(100.0, f32::NAN, &[mon], 1.0));
+        assert!(!point_on_monitors(f32::INFINITY, 100.0, &[mon], 1.0));
+        assert!(!point_on_monitors(f32::MAX, 100.0, &[mon], 2.0));
+        assert!(!point_on_monitors(f32::NAN, f32::NAN, &[], 1.0));
     }
 }
