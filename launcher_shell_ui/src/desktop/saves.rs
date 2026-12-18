@@ -663,6 +663,10 @@ impl App {
         if self.spawn(key, &g.name, args, (slot + 1) as u8, 0) {
             self.say(t!("snack.started", game = g.name), true);
             self.minimize_after_start();
+            #[cfg(unix)]
+            if self.backend.linux_in_gamescope() {
+                self.hide_for_gamescope_session();
+            }
         }
     }
 }

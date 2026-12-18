@@ -476,7 +476,12 @@ impl SessionHost {
             return;
         }
         if let Some(c) = self.compositor.as_mut()
-            && !ClosePhase::advance(&mut self.lifecycle.close, c, &mut self.instances)
+            && !ClosePhase::advance(
+                &mut self.lifecycle.close,
+                &mut self.lifecycle.pending_switch_args,
+                c,
+                &mut self.instances,
+            )
         {
             return;
         }
