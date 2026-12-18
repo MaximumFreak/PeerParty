@@ -281,11 +281,15 @@ fn poll_modules() {
                 std::thread::sleep(EVERY);
                 let mods = loaded_modules();
                 let live: HashSet<usize> = mods.iter().map(|m| m.base as usize).collect();
-                let seen = {
-                    let mut s = crate::sys::lock(&STATE.seen);
-                    s.retain(|b| live.contains(b));
-                    s.clone()
+                let (seen, unloaded) = {
+                    let s = crate::sys::lock(&STATE.seen);
+                    let unloaded: Vec<usize> =
+                        s.iter().copied().filter(|b| !live.contains(b)).collect();
+                    (s.clone(), unloaded)
                 };
+                for base in unloaded {
+                    on_module_unloaded(base);
+                }
                 crate::sys::lock(&STATE.attached_sdks).retain(|_, (b, _)| live.contains(b));
                 for m in mods {
                     if sdk::is_anticheat(&m.name) || sdk::is_anticheat(&m.full) {
@@ -1007,9 +1011,10 @@ crate::sys::ffi::ffi_fn! {
         if reason != 1 {
             return unsafe { original(module, reason, reserved) };
         }
-        crate::sys::swap::pause(true);
-        let ok = unsafe { original(module, reason, reserved) };
-        crate::sys::swap::pause(false);
+        let ok = {
+            let _paused = crate::sys::swap::pause_guard();
+            unsafe { original(module, reason, reserved) }
+        };
         if ok != 0 {
             recheck(Some(module));
         }
@@ -1318,6 +1323,14 @@ fn utf16(u: &UnicodeString) -> String {
     String::from_utf16_lossy(slice)
 }
 
+fn on_module_unloaded(base: usize) {
+    crate::sys::lock(&STATE.seen).remove(&base);
+    release_attached_sdk(&mut crate::sys::lock(&STATE.attached_sdks), base);
+    crate::sys::lock(&STATE.packed).retain(|(b, _, _, _)| *b != base);
+    crate::sys::lock(&STATE.wrapped).remove(&base);
+    crate::sys::swap::on_unload(base);
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn on_dll(reason: u32, data: *const LdrNote, _0: *mut core::ffi::c_void) {
         if data.is_null() {
@@ -1325,11 +1338,7 @@ crate::sys::ffi::ffi_fn! {
         }
         if reason == 2 {
             let base = unsafe { (*data).dll_base as usize };
-            crate::sys::lock(&STATE.seen).remove(&base);
-            release_attached_sdk(&mut crate::sys::lock(&STATE.attached_sdks), base);
-            crate::sys::lock(&STATE.packed).retain(|(b, _, _, _)| *b != base);
-            crate::sys::lock(&STATE.wrapped).remove(&base);
-            crate::sys::swap::on_unload(base);
+            on_module_unloaded(base);
             return;
         }
         if reason != 1 {

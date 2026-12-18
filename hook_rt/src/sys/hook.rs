@@ -293,6 +293,16 @@ pub fn stub_for(base: usize, name: &str) -> Option<usize> {
         .copied()
 }
 
+/// Drops cached swap-logged export stubs for a module that just unloaded, so a later
+/// DLL mapped at the same base address never resolves a stale stub into the old image.
+pub fn evict_swapped(base: usize) {
+    if base == 0 {
+        return;
+    }
+    lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped")
+        .retain(|(b, _), _| *b != base);
+}
+
 /// Whether `name` is left without call logging by `PEERPARTY_CALLS_SKIP` (name prefixes,
 /// comma-separated; `*` for every export): for finding which hooked export a game
 /// objects to, a few at a time.
@@ -1188,5 +1198,23 @@ mod tests {
     fn hook_lock_rejects_same_thread_reentrancy() {
         let _first = hook_lock();
         let _second = hook_lock();
+    }
+
+    #[test]
+    fn evict_swapped_removes_only_unloaded_base() {
+        let unloaded = 0xCAFE_1000usize;
+        let kept = 0xCAFE_2000usize;
+        {
+            let mut map = lock_ordered(&STATE.swapped, LockLevel::SwappedTable, "hook.swapped");
+            map.insert((unloaded, "ExportA".to_string()), 0x1111);
+            map.insert((unloaded, "ExportB".to_string()), 0x2222);
+            map.insert((kept, "ExportA".to_string()), 0x3333);
+        }
+        evict_swapped(unloaded);
+        assert_eq!(stub_for(unloaded, "ExportA"), None);
+        assert_eq!(stub_for(unloaded, "ExportB"), None);
+        assert_eq!(stub_for(kept, "ExportA"), Some(0x3333));
+        evict_swapped(kept);
+        assert_eq!(stub_for(kept, "ExportA"), None);
     }
 }
