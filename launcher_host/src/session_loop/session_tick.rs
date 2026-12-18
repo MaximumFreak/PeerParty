@@ -29,12 +29,15 @@ impl ClosePhase {
     /// Returns `false` once remaining copies are detached so `session_tick` exits early.
     pub(in super::super) fn advance(
         close: &mut Tracked<ClosePhase>,
+        pending_switch_args: &mut Option<Vec<String>>,
         compositor: &mut CompositorWindow,
         instances: &mut [InstanceConn],
     ) -> bool {
         let window_close = compositor.take_close_requested();
         let close_all = peerparty_launcher_rt::shell_state::take_close_asked();
         if window_close || close_all {
+            *pending_switch_args = None;
+            crate::session_handoff::clear_pending_switch_game();
             let how = if window_close {
                 "the session's window was closed"
             } else {

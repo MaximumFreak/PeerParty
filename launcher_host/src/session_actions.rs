@@ -481,6 +481,8 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
             ShellAction::CloseSession => {
                 host.input.hub.stop_rumble();
                 host.shell.ui.cancel_auto_zoom();
+                host.lifecycle.pending_switch_args = None;
+                crate::session_handoff::clear_pending_switch_game();
                 if let Some(c) = host.compositor.as_ref() {
                     match *host.lifecycle.close {
                         ClosePhase::Idle => {

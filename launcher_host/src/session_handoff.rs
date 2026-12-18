@@ -85,6 +85,16 @@ pub(crate) fn set_pending_switch_game(req: SwitchGameRequest) {
     });
 }
 
+/// Clears any queued "Switch Game" request on the active session-thread handoff.
+pub(crate) fn clear_pending_switch_game() {
+    peerparty_launcher_rt::shell_state::set_pending_split_switch(false);
+    ACTIVE_HANDOFF.with(|cell| {
+        if let Some(h) = cell.borrow_mut().as_mut() {
+            h.pending_switch = None;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
