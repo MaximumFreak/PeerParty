@@ -1,6 +1,7 @@
 use super::board::{board_mcast_op, board_port_op};
 use super::routing::{
-    copy_with_addr, is_udp_socket, parse_sa, real_bind_addr, real_sockname, rewrite_local_addr,
+    copy_with_addr, is_ipv6_only, is_udp_socket, parse_sa, real_bind_addr, real_sockname,
+    rewrite_local_addr,
 };
 use super::*;
 use crate::sys::detour::DetourSlot;
@@ -138,6 +139,11 @@ crate::sys::ffi::ffi_fn! {
         };
         let ip = *addr.ip();
         let port = addr.port();
+        // Pure IPv6 sockets (`IPV6_V6ONLY = 1`, the Windows default) cannot bind an
+        // IPv4-mapped address (`::ffff:127.100.0.x`), so leave `[::]` binds untouched.
+        if v6 && ip.is_unspecified() && unsafe { is_ipv6_only(s) } {
+            return unsafe { real.call(s, name, len) };
+        }
         let is_udp = unsafe { is_udp_socket(s) };
 
         // 1. Unspecified (`0.0.0.0` / `[::]`), virtual LAN IP, or PC's real LAN IP:

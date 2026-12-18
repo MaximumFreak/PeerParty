@@ -93,6 +93,21 @@ pub(super) unsafe fn is_udp_socket(s: usize) -> bool {
     }
 }
 
+pub(super) unsafe fn is_ipv6_only(s: usize) -> bool {
+    let mut v = 0i32;
+    let mut n = size_of::<i32>() as i32;
+    unsafe {
+        getsockopt(
+            s,
+            IPPROTO_IPV6,
+            IPV6_V6ONLY,
+            (&mut v as *mut i32).cast(),
+            &mut n,
+        ) == 0
+            && v != 0
+    }
+}
+
 /// Gets the kernel local address of socket `s` (calling the real unhooked `getsockname`).
 pub(super) unsafe fn real_sockname(s: usize) -> Option<(SocketAddrV4, bool)> {
     let mut buf = [0u8; 28];
