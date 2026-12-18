@@ -1617,23 +1617,49 @@ fn blocked_raw_mouse_data_zeroes_payload_instead_of_returning_error() {
 }
 
 #[test]
-fn block_all_packet_number_bumps_once_and_skips_zero() {
+fn block_all_packet_number_bumps_once_and_avoids_return_collision() {
+    use std::sync::atomic::AtomicU8;
+
     let last_pkt = AtomicU32::new(41);
-    let active = AtomicBool::new(false);
+    let bump = AtomicU8::new(0);
+    let offset = AtomicU32::new(0);
 
     // First blocked poll advances dwPacketNumber so packet-gated games read rest state.
-    assert_eq!(block_all_packet_number(&last_pkt, &active, None), 42);
+    let rest_pkt = block_all_packet_number(&last_pkt, &bump, None);
+    assert_eq!(rest_pkt, 42);
     // Subsequent blocked polls keep the latched packet number stable.
-    assert_eq!(block_all_packet_number(&last_pkt, &active, None), 42);
+    assert_eq!(block_all_packet_number(&last_pkt, &bump, None), 42);
 
-    // Resuming normal routing clears `active`; next block bumps from latest packet.
-    active.store(false, Ordering::Release);
-    last_pkt.store(u32::MAX, Ordering::Relaxed);
-    assert_eq!(block_all_packet_number(&last_pkt, &active, None), 1);
+    // Leaving BlockAll advances the port offset past the bumped rest packet so neither
+    // a held button (raw=41) nor the very next press (raw=42) collides with rest_pkt (42).
+    leave_block_all(&bump, &offset);
+    assert_eq!(offset.load(Ordering::Relaxed), 2);
+    assert_ne!(41u32.wrapping_add(offset.load(Ordering::Relaxed)), rest_pkt);
+    assert_ne!(42u32.wrapping_add(offset.load(Ordering::Relaxed)), rest_pkt);
+    // Repeated leave_block_all while inactive is a no-op.
+    leave_block_all(&bump, &offset);
+    assert_eq!(offset.load(Ordering::Relaxed), 2);
+
+    // u32::MAX wraparound skips 0 (rest_pkt == 1) and leaves an offset of +3 so
+    // raw=u32::MAX -> 2 and raw=0 -> 3 both stay distinct from rest_pkt (1).
+    let wrap_pkt = AtomicU32::new(u32::MAX);
+    let wrap_bump = AtomicU8::new(0);
+    let wrap_offset = AtomicU32::new(0);
+    assert_eq!(block_all_packet_number(&wrap_pkt, &wrap_bump, None), 1);
+    leave_block_all(&wrap_bump, &wrap_offset);
+    assert_eq!(wrap_offset.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        u32::MAX.wrapping_add(wrap_offset.load(Ordering::Relaxed)),
+        2
+    );
+    assert_eq!(0u32.wrapping_add(wrap_offset.load(Ordering::Relaxed)), 3);
 
     // Cold PassThrough entry (last_pkt == 0) uses the real pad's current packet number.
     let cold_pkt = AtomicU32::new(0);
-    let cold_active = AtomicBool::new(false);
-    assert_eq!(block_all_packet_number(&cold_pkt, &cold_active, Some(7)), 8);
-    assert_eq!(block_all_packet_number(&cold_pkt, &cold_active, Some(7)), 8);
+    let cold_bump = AtomicU8::new(0);
+    let cold_offset = AtomicU32::new(0);
+    assert_eq!(block_all_packet_number(&cold_pkt, &cold_bump, Some(7)), 8);
+    assert_eq!(block_all_packet_number(&cold_pkt, &cold_bump, Some(7)), 8);
+    leave_block_all(&cold_bump, &cold_offset);
+    assert_eq!(8u32.wrapping_add(cold_offset.load(Ordering::Relaxed)), 10);
 }

@@ -3,7 +3,7 @@
 //! Hot-path Win32 hook detours read and update these atomics directly without taking locks
 //! so re-entrant calls and high-frequency polling loops never deadlock or regress latency.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::sys::detour::DetourSlot;
 
@@ -353,9 +353,13 @@ pub(super) struct XInputRuntimeState {
     pub(super) pad0_at_ms: AtomicU64,
     /// Last `dwPacketNumber` returned to the game per XInput port `0..3`.
     pub(super) last_pkt: [AtomicU32; 4],
-    /// True while `Policy::BlockAll` has latched a bumped rest-state `dwPacketNumber`
-    /// for XInput port `0..3` so packet-gated games observe the transition to rest.
-    pub(super) block_all_active: [AtomicBool; 4],
+    /// Non-zero while `Policy::BlockAll` has latched a bumped rest-state `dwPacketNumber`
+    /// for XInput port `0..3` (`1` = normal +1 bump, `2` = wrap-past-0 bump from `u32::MAX`).
+    pub(super) block_all_bump: [AtomicU8; 4],
+    /// Cumulative `dwPacketNumber` offset applied on normal routes after leaving
+    /// `Policy::BlockAll` so the next real/virtual input cannot collide with the bumped
+    /// rest packet number.
+    pub(super) block_all_pkt_offset: [AtomicU32; 4],
     /// True once Standby served at least one probe, for logging Standby -> Connected.
     pub(super) was_standby: AtomicBool,
     /// Latched per XInput port `0..3` when in-process `XInputGetState(Ex)` reads at rest
@@ -382,7 +386,8 @@ impl XInputRuntimeState {
             absent_by_pad: [const { AtomicU32::new(0) }; 4],
             pad0_at_ms: AtomicU64::new(0),
             last_pkt: [const { AtomicU32::new(0) }; 4],
-            block_all_active: [const { AtomicBool::new(false) }; 4],
+            block_all_bump: [const { AtomicU8::new(0) }; 4],
+            block_all_pkt_offset: [const { AtomicU32::new(0) }; 4],
             was_standby: AtomicBool::new(false),
             use_shm: [const { AtomicBool::new(false) }; 4],
             phys_use_shm: [const { AtomicBool::new(false) }; 4],
@@ -421,8 +426,11 @@ impl XInputRuntimeState {
         for pkt in &self.last_pkt {
             pkt.store(0, Ordering::Relaxed);
         }
-        for active in &self.block_all_active {
-            active.store(false, Ordering::Relaxed);
+        for bump in &self.block_all_bump {
+            bump.store(0, Ordering::Relaxed);
+        }
+        for off in &self.block_all_pkt_offset {
+            off.store(0, Ordering::Relaxed);
         }
     }
 }

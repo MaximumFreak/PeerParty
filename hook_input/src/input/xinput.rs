@@ -331,24 +331,44 @@ pub(super) fn note_xinput_active(out: *mut u8) {
 /// latched packet number until normal routing resumes.
 pub(super) fn block_all_packet_number(
     last_pkt: &AtomicU32,
-    block_all_active: &AtomicBool,
+    block_all_bump: &std::sync::atomic::AtomicU8,
     fallback_pkt: Option<u32>,
 ) -> u32 {
-    if !block_all_active.swap(true, Ordering::AcqRel) {
+    if block_all_bump
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
         let prev = last_pkt.load(Ordering::Relaxed);
         let base = if prev != 0 {
             prev
         } else {
             fallback_pkt.unwrap_or(0)
         };
-        let next = match base.wrapping_add(1) {
-            0 => 1,
-            n => n,
+        let (next, bump) = match base.wrapping_add(1) {
+            0 => (1, 2),
+            n => (n, 1),
         };
         last_pkt.store(next, Ordering::Release);
+        if bump != 1 {
+            block_all_bump.store(bump, Ordering::Release);
+        }
         next
     } else {
         last_pkt.load(Ordering::Acquire).max(1)
+    }
+}
+
+/// Clears the `Policy::BlockAll` latch when normal routing resumes and advances the port's
+/// packet-number offset past the bumped rest packet so the next real or virtual controller
+/// event (including `base + 1`, held buttons at `base`, or `u32::MAX` wraparound) cannot
+/// collide with the rest packet number in packet-gated games.
+pub(super) fn leave_block_all(
+    block_all_bump: &std::sync::atomic::AtomicU8,
+    block_all_pkt_offset: &AtomicU32,
+) {
+    let bump = block_all_bump.swap(0, Ordering::AcqRel);
+    if bump != 0 {
+        block_all_pkt_offset.fetch_add(u32::from(bump) + 1, Ordering::Relaxed);
     }
 }
 
@@ -362,8 +382,13 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
     }
     match pad_policy() {
         Policy::PassThrough => {
-            let port = (pad as usize).min(3);
-            GLOBALS.xinput.block_all_active[port].store(false, Ordering::Release);
+            if (pad as usize) < 4 {
+                let port = pad as usize;
+                leave_block_all(
+                    &GLOBALS.xinput.block_all_bump[port],
+                    &GLOBALS.xinput.block_all_pkt_offset[port],
+                );
+            }
             let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
                 return ERROR_DEVICE_NOT_CONNECTED;
             };
@@ -372,7 +397,13 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                 unsafe { h.call(pad, out) }
             };
             if rc == 0 && !out.is_null() {
-                let pkt = unsafe { u32::from_le_bytes(*(out as *const [u8; 4])) };
+                let port = (pad as usize).min(3);
+                let raw_pkt = unsafe { u32::from_le_bytes(*(out as *const [u8; 4])) };
+                let pkt_off = GLOBALS.xinput.block_all_pkt_offset[port].load(Ordering::Relaxed);
+                let pkt = raw_pkt.wrapping_add(pkt_off);
+                if pkt_off != 0 {
+                    unsafe { std::ptr::copy_nonoverlapping(pkt.to_le_bytes().as_ptr(), out, 4) };
+                }
                 GLOBALS.xinput.last_pkt[port].store(pkt, Ordering::Relaxed);
             }
             rc
@@ -397,7 +428,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         let mut buf = [0u8; 16];
                         let pkt = block_all_packet_number(
                             &GLOBALS.xinput.last_pkt[port],
-                            &GLOBALS.xinput.block_all_active[port],
+                            &GLOBALS.xinput.block_all_bump[port],
                             None,
                         );
                         buf[0..4].copy_from_slice(&pkt.to_le_bytes());
@@ -415,7 +446,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         let mut buf = [0u8; 16];
                         let pkt = block_all_packet_number(
                             &GLOBALS.xinput.last_pkt[port],
-                            &GLOBALS.xinput.block_all_active[port],
+                            &GLOBALS.xinput.block_all_bump[port],
                             None,
                         );
                         buf[0..4].copy_from_slice(&pkt.to_le_bytes());
@@ -435,10 +466,11 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             if rc == 0 && !out.is_null() {
                 // XINPUT_STATE: bumped rest packet number, then zeroed 12-byte XINPUT_GAMEPAD.
                 let real_pkt = unsafe { u32::from_le_bytes(*(out as *const [u8; 4])) };
+                let pkt_off = GLOBALS.xinput.block_all_pkt_offset[port].load(Ordering::Relaxed);
                 let pkt = block_all_packet_number(
                     &GLOBALS.xinput.last_pkt[port],
-                    &GLOBALS.xinput.block_all_active[port],
-                    Some(real_pkt),
+                    &GLOBALS.xinput.block_all_bump[port],
+                    Some(real_pkt.wrapping_add(pkt_off)),
                 );
                 unsafe {
                     std::ptr::copy_nonoverlapping(pkt.to_le_bytes().as_ptr(), out, 4);
@@ -452,7 +484,13 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             rc
         }
         Policy::Virtual(snap) => {
-            GLOBALS.xinput.block_all_active[(pad as usize).min(3)].store(false, Ordering::Release);
+            if (pad as usize) < 4 {
+                let port = pad as usize;
+                leave_block_all(
+                    &GLOBALS.xinput.block_all_bump[port],
+                    &GLOBALS.xinput.block_all_pkt_offset[port],
+                );
+            }
             GLOBALS.xinput.calls.fetch_add(1, Ordering::Relaxed);
             if pad == 0 {
                 GLOBALS
@@ -465,6 +503,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     let port = (pad as usize).min(3);
                     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
                     let is_ex = GLOBALS.detours.xinput.states_is_ex[i].load(Ordering::Relaxed);
+                    let pkt_off = GLOBALS.xinput.block_all_pkt_offset[port].load(Ordering::Relaxed);
                     if port == 0 && GLOBALS.xinput.was_standby.swap(false, Ordering::Relaxed) {
                         log!(
                             "input: XInput controller 0 transitioned from cloaked standby to real XInput slot {k}"
@@ -473,7 +512,9 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     if GLOBALS.xinput.use_shm[port].load(Ordering::Acquire) {
                         if !out.is_null() {
                             let mut buf = [0u8; 16];
-                            let off = GLOBALS.xinput.shm_pkt_offset[port].load(Ordering::Relaxed);
+                            let off = GLOBALS.xinput.shm_pkt_offset[port]
+                                .load(Ordering::Relaxed)
+                                .wrapping_add(pkt_off);
                             pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
                             GLOBALS.xinput.last_pkt[port].store(
                                 u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
@@ -497,8 +538,18 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     };
                     if rc == 0 {
                         GLOBALS.xinput.ok.fetch_add(1, Ordering::Relaxed);
-                        if let Some((pkt, .., real_active)) = xinput_inspect(out) {
-                            GLOBALS.xinput.real_pkt[port].store(pkt, Ordering::Relaxed);
+                        if let Some((raw_pkt, .., real_active)) = xinput_inspect(out) {
+                            let pkt = raw_pkt.wrapping_add(pkt_off);
+                            if pkt_off != 0 {
+                                unsafe {
+                                    std::ptr::copy_nonoverlapping(
+                                        pkt.to_le_bytes().as_ptr(),
+                                        out,
+                                        4,
+                                    )
+                                };
+                            }
+                            GLOBALS.xinput.real_pkt[port].store(raw_pkt, Ordering::Relaxed);
                             GLOBALS.xinput.last_pkt[port].store(pkt, Ordering::Relaxed);
                             if (port != 0 || SEAT.opening.load(Ordering::Relaxed) == 0)
                                 && should_latch_shm_fallback(
@@ -508,7 +559,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                                     &GLOBALS.xinput.dead_since_ms[port],
                                 )
                             {
-                                let off = pkt.wrapping_add(1).wrapping_sub(vp.packet_number);
+                                let off = raw_pkt.wrapping_add(1).wrapping_sub(vp.packet_number);
                                 GLOBALS.xinput.shm_pkt_offset[port].store(off, Ordering::Relaxed);
                                 if (k as usize) < 4 {
                                     GLOBALS.xinput.phys_use_shm[k as usize]
@@ -520,7 +571,12 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                                     );
                                 }
                                 let mut buf = [0u8; 16];
-                                pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
+                                pack_xinput_state_for_slot(
+                                    &vp,
+                                    is_ex,
+                                    off.wrapping_add(pkt_off),
+                                    &mut buf,
+                                );
                                 GLOBALS.xinput.last_pkt[port].store(
                                     u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
                                     Ordering::Relaxed,
@@ -575,10 +631,12 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     });
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
+                        let pkt_off =
+                            GLOBALS.xinput.block_all_pkt_offset[port].load(Ordering::Relaxed);
                         pack_xinput_state_for_slot(
                             &vp,
                             GLOBALS.detours.xinput.states_is_ex[i].load(Ordering::Relaxed),
-                            0,
+                            pkt_off,
                             &mut buf,
                         );
                         GLOBALS.xinput.last_pkt[port].store(
