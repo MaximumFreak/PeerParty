@@ -392,6 +392,7 @@ fn reset_transient_components() {
     GLOBALS.overlay_hold.reset_transient();
     GLOBALS.overlay_hotkeys.reset_suppressed();
     kbm::KBM_STATE.reset_transient();
+    cursor::reset_anchor_base();
     SEAT.reset_transient();
     reset_xinput_shm_fallback();
     GLOBALS.xinput.reset_transient();
@@ -723,6 +724,7 @@ fn pad0_unasked(
 /// The overlay closed: what was held for this opening goes.
 pub fn hidden() {
     GLOBALS.overlay_hotkeys.reset_suppressed();
+    cursor::reset_anchor_base();
     if STATE.installed.load(Ordering::Relaxed) {
         dinput::hidden();
         wgi::hidden();

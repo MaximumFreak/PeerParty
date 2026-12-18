@@ -110,12 +110,30 @@ pub(super) fn set_seat_status(status: SeatStatus) {
     SEAT.seen.store(status as u32, Ordering::Relaxed);
 }
 
+fn virtual_policy_stamp(
+    base: usize,
+    hseq: u32,
+    pseq: u32,
+    snap: &InputSnapshot,
+) -> (usize, u32, u32, u32, u32, u64, u64) {
+    (
+        base,
+        hseq,
+        pseq,
+        snap.seq,
+        snap.flags,
+        snap.keyboard.device_key,
+        snap.mouse.device_key,
+    )
+}
+
 pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
     thread_local! {
-        static LAST_STAMP: std::cell::Cell<(usize, u32, u32, u32, u32)> = const { std::cell::Cell::new((0, u32::MAX, u32::MAX, 0, 0)) };
+        static LAST_STAMP: std::cell::Cell<(usize, u32, u32, u32, u32, u64, u64)> =
+            const { std::cell::Cell::new((0, u32::MAX, u32::MAX, 0, 0, 0, 0)) };
     }
     let (base, hseq, pseq) = shm::snap_stamp();
-    let stamp = (base, hseq, pseq, snap.seq, snap.flags);
+    let stamp = virtual_policy_stamp(base, hseq, pseq, &snap);
     let unchanged = base != 0
         && LAST_STAMP.try_with(|c| c.get() == stamp).unwrap_or(false)
         && seat_status() != SeatStatus::Unknown;
@@ -131,12 +149,14 @@ pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
     } else {
         if SEAT.shm_pad_held.load(Ordering::Relaxed)
             && SEAT.shm_pad_held.swap(false, Ordering::Relaxed)
-            && STATE.installed.load(Ordering::Relaxed)
         {
-            dinput::hidden();
-            wgi::hidden();
-            gameinput::hidden();
-            hid::hidden();
+            cursor::reset_anchor_base();
+            if STATE.installed.load(Ordering::Relaxed) {
+                dinput::hidden();
+                wgi::hidden();
+                gameinput::hidden();
+                hid::hidden();
+            }
         }
         Policy::Virtual(snap)
     }
@@ -606,5 +626,26 @@ mod tests {
             assert_eq!(pads[1].hid_key, 0x3333);
             assert_eq!(pads[1].wgi_id, 0x4444);
         }
+    }
+
+    #[test]
+    fn virtual_policy_stamp_changes_when_kbm_device_keys_change() {
+        let mut snap_a = InputSnapshot {
+            seq: 7,
+            flags: 0,
+            ..Default::default()
+        };
+        snap_a.keyboard.device_key = 0xAAAA;
+        snap_a.mouse.device_key = 0xBBBB;
+
+        let mut snap_kb = snap_a;
+        snap_kb.keyboard.device_key = 0xCCCC;
+
+        let mut snap_mouse = snap_a;
+        snap_mouse.mouse.device_key = 0xDDDD;
+
+        let s0 = virtual_policy_stamp(0x1000, 1, 2, &snap_a);
+        assert_ne!(s0, virtual_policy_stamp(0x1000, 1, 2, &snap_kb));
+        assert_ne!(s0, virtual_policy_stamp(0x1000, 1, 2, &snap_mouse));
     }
 }

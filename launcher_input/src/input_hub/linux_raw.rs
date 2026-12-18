@@ -433,10 +433,24 @@ mod runtime {
         *state = [0u8; 256];
     }
 
+    fn release_held_mouse_buttons(
+        held: u32,
+        _pos: (i32, i32),
+        target: &crate::input_hub::DirectMouseTarget,
+    ) {
+        if held != 0
+            && let Some(fm) = target.mapping.fast_mouse()
+        {
+            fm.record_buttons(0, held);
+        }
+    }
+
     fn refresh_routing(st: &mut DirectState) {
         st.engine.refresh_routing(
             |cur, old| cur.instance_idx == old.instance_idx,
+            |cur, old| std::sync::Arc::ptr_eq(&cur.mapping, &old.mapping),
             release_held_keys_state,
+            release_held_mouse_buttons,
         );
     }
 
