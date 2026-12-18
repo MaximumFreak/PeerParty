@@ -7,14 +7,13 @@
 //! - `ConnectToNextAvailableQuickmatchRoom`
 //! - `ConnectDirectlyToQuickmatchRoom`
 //!
-//! Note: Normcore's WebRTC room-server datastore/media binary protocol is proprietary
-//! and undocumented publicly. This layer handles Matcher discovery, regions, Quickmatch
-//! groups/codes, LAN room coordination, and signaling metadata.
+//! Emits PeerParty room tokens in `FoundRoom.serverAnswer` consumed by the native
+//! `ClientConnect` hook (`normcore::native` / `normcore::client`).
 
 use crate::util::encoding::uuid;
 use crate::util::json::Json;
 
-use super::room;
+use super::{client, room};
 
 /// Formats a standard error JSON body.
 pub fn error_json(status: u16, code: &str, message: &str) -> String {
@@ -95,6 +94,7 @@ fn ws_error_response(request_id: &str, code: &str, msg: &str) -> String {
 }
 
 fn found_room_response(request_id: &str, rec: &room::RoomRec, client_id: i32, host: &str) -> Json {
+    let server_answer = client::encode_server_answer(rec, client_id);
     let region_meta = Json::obj(vec![
         ("name", Json::str(&rec.region)),
         ("displayName", Json::str("Local LAN")),
@@ -110,7 +110,7 @@ fn found_room_response(request_id: &str, rec: &room::RoomRec, client_id: i32, ho
     ]);
     let response_data = Json::obj(vec![
         ("response", Json::str("FoundRoom")),
-        ("serverAnswer", Json::str("")),
+        ("serverAnswer", Json::str(&server_answer)),
         ("regionMetadata", region_meta),
         ("roomName", Json::str(&rec.room_name)),
         (
@@ -133,7 +133,7 @@ fn found_room_response(request_id: &str, rec: &room::RoomRec, client_id: i32, ho
         ("region", Json::str(&rec.region)),
         ("address", Json::str("127.0.0.1")),
         ("port", Json::int(443)),
-        ("serverAnswer", Json::str("")),
+        ("serverAnswer", Json::str(&server_answer)),
     ])
 }
 

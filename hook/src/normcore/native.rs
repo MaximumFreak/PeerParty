@@ -1,20 +1,122 @@
-//! Native Normcore client plugin hook (`MatcherCreate`).
+//! Native Normcore client plugin hooks (`MatcherCreate` + `Client*` C ABI).
 //!
-//! Normcore's native WebSocket client embeds a statically linked BoringSSL copy with a
-//! hardcoded root CA bundle, so it ignores Windows' certificate store and `SSL_CERT_FILE`.
-//! Hooking the exported `MatcherCreate(const char *url)` entry point rewrites `wss://` to
-//! `ws://` strictly for hosts redirected to PeerParty's local loopback Matcher server
-//! (port 3000/80 auto-detects plain WS vs TLS), leaving all non-Normcore URLs untouched.
+//! 1. `MatcherCreate(const char *url)`: rewrites `wss://` to `ws://` strictly for hosts
+//!    redirected to PeerParty's local loopback Matcher server, bypassing BoringSSL's
+//!    hardcoded root CA bundle without weakening TLS for external hosts.
+//! 2. `Client*`: backs Normcore's native room client (`ClientCreate`, `ClientStartConnection`,
+//!    `ClientConnect`, `ClientGetStateEvent`, `ClientSendPersistenceMessage`,
+//!    `ClientReceiveIncomingPersistenceMessage*`, `ClientSendRPCMessage`,
+//!    `ClientReceiveIncomingRPCMessage*`, etc.) directly with PeerParty's LAN transport
+//!    (`normcore::client`), eliminating the dependency on Normcore's cloud WebRTC room servers.
 
 use std::ffi::{CStr, CString, c_char, c_void};
+
+use windows_sys::Win32::System::Com::CoTaskMemAlloc;
 
 use crate::config::HookConfig;
 use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
 
+use super::client;
+
+#[repr(C)]
+pub struct ClientStateEventBridged {
+    pub event_code: i32,
+    pub message: *mut c_char,
+    pub internals: *mut c_char,
+}
+
+#[repr(C)]
+pub struct PersistenceMessageEvent {
+    pub client_id: i32,
+    pub message_length: usize,
+    pub reliable: u8,
+}
+
+#[repr(C)]
+pub struct RpcMessageEvent {
+    pub client_id: i32,
+    pub message_length: usize,
+    pub reliable: u8,
+}
+
+#[repr(C)]
+pub struct ConnectionStatisticsBridged {
+    pub stats_ready: u32,
+    pub connection_ping: f32,
+    pub connection_sent_packets: i64,
+    pub connection_received_packets: i64,
+    pub channel_sent_bytes: i64,
+    pub channel_sent_messages: i64,
+    pub channel_send_rate: f32,
+    pub channel_received_bytes: i64,
+    pub channel_received_messages: i64,
+    pub channel_receive_rate: f32,
+    pub channel_receive_jitter: f32,
+}
+
 type MatcherCreateFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+type ClientBoolNoArgFn = unsafe extern "C" fn() -> u8;
+type ClientCreateFn = unsafe extern "C" fn() -> *mut c_void;
+type ClientVoidFn = unsafe extern "C" fn(*mut c_void);
+type ClientStartConnFn = unsafe extern "C" fn(*mut c_void) -> *mut c_char;
+type ClientConnectFn = unsafe extern "C" fn(*mut c_void, *const c_char);
+type ClientSetBoolFn = unsafe extern "C" fn(*mut c_void, u8);
+type ClientSetBoolRetFn = unsafe extern "C" fn(*mut c_void, u8) -> u8;
+type ClientGetStateEventFn = unsafe extern "C" fn(*mut c_void, *mut ClientStateEventBridged) -> u8;
+type ClientGetClientIdFn = unsafe extern "C" fn(*mut c_void) -> i32;
+type ClientGetRoomTimeFn = unsafe extern "C" fn(*mut c_void) -> f64;
+type ClientGetPingFn = unsafe extern "C" fn(*mut c_void) -> f32;
+type ClientGetStatsFn = unsafe extern "C" fn(*mut c_void, *mut ConnectionStatisticsBridged, i32);
+type ClientSendMsgFn = unsafe extern "C" fn(*mut c_void, *const u8, i32, u8) -> u8;
+type ClientRecvPersistenceFn =
+    unsafe extern "C" fn(*mut c_void, *mut PersistenceMessageEvent) -> u8;
+type ClientRecvRpcFn = unsafe extern "C" fn(*mut c_void, *mut RpcMessageEvent) -> u8;
+type ClientRecvDataFn = unsafe extern "C" fn(*mut c_void, *mut u8, i32) -> u8;
+type ClientRecvOutPtrFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u8;
 
 static MATCHER_CREATE: DetourSlot<MatcherCreateFn> = DetourSlot::new();
+static CLIENT_SETUP_STACK: DetourSlot<ClientBoolNoArgFn> = DetourSlot::new();
+static CLIENT_TEARDOWN_STACK: DetourSlot<ClientBoolNoArgFn> = DetourSlot::new();
+static CLIENT_CREATE: DetourSlot<ClientCreateFn> = DetourSlot::new();
+static CLIENT_DELETE: DetourSlot<ClientVoidFn> = DetourSlot::new();
+static CLIENT_START_CONN: DetourSlot<ClientStartConnFn> = DetourSlot::new();
+static CLIENT_CONNECT: DetourSlot<ClientConnectFn> = DetourSlot::new();
+static CLIENT_DISCONNECT: DetourSlot<ClientVoidFn> = DetourSlot::new();
+static CLIENT_SET_AUTO_DISC: DetourSlot<ClientSetBoolFn> = DetourSlot::new();
+static CLIENT_BUMP_AUTO_DISC: DetourSlot<ClientVoidFn> = DetourSlot::new();
+static CLIENT_GET_STATE: DetourSlot<ClientGetStateEventFn> = DetourSlot::new();
+static CLIENT_GET_ID: DetourSlot<ClientGetClientIdFn> = DetourSlot::new();
+static CLIENT_GET_TIME: DetourSlot<ClientGetRoomTimeFn> = DetourSlot::new();
+static CLIENT_GET_PING: DetourSlot<ClientGetPingFn> = DetourSlot::new();
+static CLIENT_GET_STATS: DetourSlot<ClientGetStatsFn> = DetourSlot::new();
+static CLIENT_SEND_PERSIST: DetourSlot<ClientSendMsgFn> = DetourSlot::new();
+static CLIENT_RECV_PERSIST: DetourSlot<ClientRecvPersistenceFn> = DetourSlot::new();
+static CLIENT_RECV_PERSIST_DATA: DetourSlot<ClientRecvDataFn> = DetourSlot::new();
+static CLIENT_SEND_RPC: DetourSlot<ClientSendMsgFn> = DetourSlot::new();
+static CLIENT_RECV_RPC: DetourSlot<ClientRecvRpcFn> = DetourSlot::new();
+static CLIENT_RECV_RPC_DATA: DetourSlot<ClientRecvDataFn> = DetourSlot::new();
+static CLIENT_RECV_AUDIO: DetourSlot<ClientRecvOutPtrFn> = DetourSlot::new();
+static CLIENT_SET_PROFILING: DetourSlot<ClientSetBoolRetFn> = DetourSlot::new();
+static CLIENT_GET_PROFILING: DetourSlot<ClientRecvOutPtrFn> = DetourSlot::new();
+
+/// Allocates a NUL-terminated UTF-8/ASCII string via `CoTaskMemAlloc` to match
+/// `RealtimeClient.dll`'s `[MarshalAs(UnmanagedType.LPStr)]` P/Invoke contract.
+fn alloc_com_str(s: &str) -> *mut c_char {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let ptr = unsafe { CoTaskMemAlloc(len + 1) } as *mut u8;
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        if len > 0 {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
+        }
+        *ptr.add(len) = 0;
+    }
+    ptr as *mut c_char
+}
 
 /// Rewrites `wss://<host>...` to `ws://<host>...` when `<host>` is a Normcore Matcher
 /// host handled by PeerParty's local stand-in. Strips an explicit `:443` port so plain
@@ -66,7 +168,406 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-/// Hooks `MatcherCreate` in a loaded Normcore native plugin DLL.
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_setup_stack() -> u8 {
+        1
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_teardown_stack() -> u8 {
+        1
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_create() -> *mut c_void {
+        client::create() as *mut c_void
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_delete(handle: *mut c_void) {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            client::delete(h);
+        } else {
+            CLIENT_DELETE.call_or((), |orig| unsafe { orig.call(handle) });
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_start_conn(handle: *mut c_void) -> *mut c_char {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            alloc_com_str(client::start_connection(h))
+        } else {
+            CLIENT_START_CONN.call_or(std::ptr::null_mut(), |orig| unsafe { orig.call(handle) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_connect(handle: *mut c_void, server_answer: *const c_char) {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            if !server_answer.is_null()
+                && let Ok(ans) = unsafe { CStr::from_ptr(server_answer) }.to_str()
+            {
+                client::connect(h, ans);
+            }
+        } else {
+            CLIENT_CONNECT.call_or((), |orig| unsafe { orig.call(handle, server_answer) });
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_disconnect(handle: *mut c_void) {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            client::disconnect(h);
+        } else {
+            CLIENT_DISCONNECT.call_or((), |orig| unsafe { orig.call(handle) });
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_set_auto_disc(handle: *mut c_void, enabled: u8) {
+        let h = handle as usize;
+        if !client::is_managed_handle(h) {
+            CLIENT_SET_AUTO_DISC.call_or((), |orig| unsafe { orig.call(handle, enabled) });
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_bump_auto_disc(handle: *mut c_void) {
+        let h = handle as usize;
+        if !client::is_managed_handle(h) {
+            CLIENT_BUMP_AUTO_DISC.call_or((), |orig| unsafe { orig.call(handle) });
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_get_state(
+        handle: *mut c_void,
+        out_event: *mut ClientStateEventBridged,
+    ) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            if out_event.is_null() {
+                return 0;
+            }
+            if let Some(ev) = client::poll_state_event(h) {
+                unsafe {
+                    (*out_event).event_code = ev.code;
+                    (*out_event).message = alloc_com_str(&ev.message);
+                    (*out_event).internals = alloc_com_str(&ev.internals);
+                }
+                1
+            } else {
+                0
+            }
+        } else {
+            CLIENT_GET_STATE.call_or(0, |orig| unsafe { orig.call(handle, out_event) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_get_id(handle: *mut c_void) -> i32 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            client::client_id(h)
+        } else {
+            CLIENT_GET_ID.call_or(-1, |orig| unsafe { orig.call(handle) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_get_time(handle: *mut c_void) -> f64 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            client::room_time(h)
+        } else {
+            CLIENT_GET_TIME.call_or(0.0, |orig| unsafe { orig.call(handle) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_get_ping(handle: *mut c_void) -> f32 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            client::ping(h)
+        } else {
+            CLIENT_GET_PING.call_or(0.0, |orig| unsafe { orig.call(handle) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_get_stats(
+        handle: *mut c_void,
+        out_stats: *mut ConnectionStatisticsBridged,
+        channels: i32,
+    ) {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            if !out_stats.is_null() {
+                let s = client::stats(h);
+                unsafe {
+                    (*out_stats) = ConnectionStatisticsBridged {
+                        stats_ready: 1,
+                        connection_ping: client::ping(h),
+                        connection_sent_packets: s.sent_packets,
+                        connection_received_packets: s.received_packets,
+                        channel_sent_bytes: s.sent_bytes,
+                        channel_sent_messages: s.sent_messages,
+                        channel_send_rate: 0.0,
+                        channel_received_bytes: s.received_bytes,
+                        channel_received_messages: s.received_messages,
+                        channel_receive_rate: 0.0,
+                        channel_receive_jitter: 0.0,
+                    };
+                }
+            }
+        } else {
+            CLIENT_GET_STATS.call_or((), |orig| unsafe { orig.call(handle, out_stats, channels) });
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_send_persist(
+        handle: *mut c_void,
+        data: *const u8,
+        data_len: i32,
+        reliable: u8,
+    ) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            if data_len < 0 || (data_len > 0 && data.is_null()) {
+                return 0;
+            }
+            let slice = if data_len == 0 {
+                &[][..]
+            } else {
+                unsafe { std::slice::from_raw_parts(data, data_len as usize) }
+            };
+            u8::from(client::send_persistence(h, slice, reliable != 0))
+        } else {
+            CLIENT_SEND_PERSIST.call_or(0, |orig| unsafe {
+                orig.call(handle, data, data_len, reliable)
+            })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_recv_persist(
+        handle: *mut c_void,
+        out_evt: *mut PersistenceMessageEvent,
+    ) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            if out_evt.is_null() {
+                return 0;
+            }
+            if let Some((cid, len, reliable)) = client::poll_persistence(h) {
+                unsafe {
+                    (*out_evt) = PersistenceMessageEvent {
+                        client_id: cid,
+                        message_length: len,
+                        reliable: u8::from(reliable),
+                    };
+                }
+                1
+            } else {
+                0
+            }
+        } else {
+            CLIENT_RECV_PERSIST.call_or(0, |orig| unsafe { orig.call(handle, out_evt) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_recv_persist_data(
+        handle: *mut c_void,
+        data: *mut u8,
+        data_len: i32,
+    ) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            let Some(msg) = client::take_persistence_data(h) else {
+                return 0;
+            };
+            if data_len < 0 || (data_len as usize) < msg.len() {
+                return 0;
+            }
+            if !msg.is_empty() {
+                if data.is_null() {
+                    return 0;
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
+                }
+            }
+            let cap = data_len as usize;
+            if cap > msg.len() && !data.is_null() {
+                unsafe {
+                    std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
+                }
+            }
+            1
+        } else {
+            CLIENT_RECV_PERSIST_DATA.call_or(0, |orig| unsafe { orig.call(handle, data, data_len) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_send_rpc(
+        handle: *mut c_void,
+        data: *const u8,
+        data_len: i32,
+        reliable: u8,
+    ) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            if data_len < 0 || (data_len > 0 && data.is_null()) {
+                return 0;
+            }
+            let slice = if data_len == 0 {
+                &[][..]
+            } else {
+                unsafe { std::slice::from_raw_parts(data, data_len as usize) }
+            };
+            u8::from(client::send_rpc(h, slice, reliable != 0))
+        } else {
+            CLIENT_SEND_RPC.call_or(0, |orig| unsafe { orig.call(handle, data, data_len, reliable) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_recv_rpc(
+        handle: *mut c_void,
+        out_evt: *mut RpcMessageEvent,
+    ) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            if out_evt.is_null() {
+                return 0;
+            }
+            if let Some((cid, len, reliable)) = client::poll_rpc(h) {
+                unsafe {
+                    (*out_evt) = RpcMessageEvent {
+                        client_id: cid,
+                        message_length: len,
+                        reliable: u8::from(reliable),
+                    };
+                }
+                1
+            } else {
+                0
+            }
+        } else {
+            CLIENT_RECV_RPC.call_or(0, |orig| unsafe { orig.call(handle, out_evt) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_recv_rpc_data(
+        handle: *mut c_void,
+        data: *mut u8,
+        data_len: i32,
+    ) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            let Some(msg) = client::take_rpc_data(h) else {
+                return 0;
+            };
+            if data_len < 0 || (data_len as usize) < msg.len() {
+                return 0;
+            }
+            if !msg.is_empty() {
+                if data.is_null() {
+                    return 0;
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
+                }
+            }
+            let cap = data_len as usize;
+            if cap > msg.len() && !data.is_null() {
+                unsafe {
+                    std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
+                }
+            }
+            1
+        } else {
+            CLIENT_RECV_RPC_DATA.call_or(0, |orig| unsafe { orig.call(handle, data, data_len) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_recv_audio(handle: *mut c_void, out_evt: *mut c_void) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            0
+        } else {
+            CLIENT_RECV_AUDIO.call_or(0, |orig| unsafe { orig.call(handle, out_evt) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_set_profiling(handle: *mut c_void, enabled: u8) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            1
+        } else {
+            CLIENT_SET_PROFILING.call_or(0, |orig| unsafe { orig.call(handle, enabled) })
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_client_get_profiling(handle: *mut c_void, out_sample: *mut c_void) -> u8 {
+        let h = handle as usize;
+        if client::is_managed_handle(h) {
+            0
+        } else {
+            CLIENT_GET_PROFILING.call_or(0, |orig| unsafe { orig.call(handle, out_sample) })
+        }
+    }
+}
+
+fn arm_export<F: Copy + 'static + retour::Function + Send + Sync>(
+    exports: &[Export],
+    name: &str,
+    slot: &'static DetourSlot<F>,
+    detour: F,
+) -> usize {
+    if slot.is_armed() {
+        return 0;
+    }
+    let Some(e) = exports.iter().find(|e| e.name == name) else {
+        return 0;
+    };
+    usize::from(slot.arm_at(e.addr as usize, detour, "normcore", name))
+}
+
+/// Hooks `MatcherCreate` and `Client*` entry points in a loaded Normcore native plugin DLL.
 pub fn attach_native(dll_name: &str, exports: &[Export]) -> usize {
     if !crate::net::enabled()
         || crate::net::skip("normcore")
@@ -75,25 +576,155 @@ pub fn attach_native(dll_name: &str, exports: &[Export]) -> usize {
     {
         return 0;
     }
-    if MATCHER_CREATE.is_armed() {
-        return 1;
-    }
-    let Some(e) = exports.iter().find(|e| e.name == "MatcherCreate") else {
-        return 0;
-    };
-    if MATCHER_CREATE.arm_at(
-        e.addr as usize,
-        detour_matcher_create,
-        "normcore",
+    let mut n = 0;
+    n += arm_export(
+        exports,
         "MatcherCreate",
-    ) {
-        crate::log!(
-            "normcore: hooked MatcherCreate in {dll_name} (loopback ws:// for redirected matcher hosts)"
-        );
-        1
-    } else {
-        0
+        &MATCHER_CREATE,
+        detour_matcher_create as MatcherCreateFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientSetUpNetworkStack",
+        &CLIENT_SETUP_STACK,
+        detour_client_setup_stack as ClientBoolNoArgFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientTearDownNetworkStack",
+        &CLIENT_TEARDOWN_STACK,
+        detour_client_teardown_stack as ClientBoolNoArgFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientCreate",
+        &CLIENT_CREATE,
+        detour_client_create as ClientCreateFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientDelete",
+        &CLIENT_DELETE,
+        detour_client_delete as ClientVoidFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientStartConnection",
+        &CLIENT_START_CONN,
+        detour_client_start_conn as ClientStartConnFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientConnect",
+        &CLIENT_CONNECT,
+        detour_client_connect as ClientConnectFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientDisconnect",
+        &CLIENT_DISCONNECT,
+        detour_client_disconnect as ClientVoidFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientSetAutoDisconnectEnabled",
+        &CLIENT_SET_AUTO_DISC,
+        detour_client_set_auto_disc as ClientSetBoolFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientBumpAutoDisconnectTime",
+        &CLIENT_BUMP_AUTO_DISC,
+        detour_client_bump_auto_disc as ClientVoidFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientGetStateEvent",
+        &CLIENT_GET_STATE,
+        detour_client_get_state as ClientGetStateEventFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientGetClientID",
+        &CLIENT_GET_ID,
+        detour_client_get_id as ClientGetClientIdFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientGetRoomTime",
+        &CLIENT_GET_TIME,
+        detour_client_get_time as ClientGetRoomTimeFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientGetPing",
+        &CLIENT_GET_PING,
+        detour_client_get_ping as ClientGetPingFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientGetConnectionStatistics",
+        &CLIENT_GET_STATS,
+        detour_client_get_stats as ClientGetStatsFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientSendPersistenceMessage",
+        &CLIENT_SEND_PERSIST,
+        detour_client_send_persist as ClientSendMsgFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientReceiveIncomingPersistenceMessage",
+        &CLIENT_RECV_PERSIST,
+        detour_client_recv_persist as ClientRecvPersistenceFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientReceiveIncomingPersistenceMessageData",
+        &CLIENT_RECV_PERSIST_DATA,
+        detour_client_recv_persist_data as ClientRecvDataFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientSendRPCMessage",
+        &CLIENT_SEND_RPC,
+        detour_client_send_rpc as ClientSendMsgFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientReceiveIncomingRPCMessage",
+        &CLIENT_RECV_RPC,
+        detour_client_recv_rpc as ClientRecvRpcFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientReceiveIncomingRPCMessageData",
+        &CLIENT_RECV_RPC_DATA,
+        detour_client_recv_rpc_data as ClientRecvDataFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientReceiveIncomingAudioStreamEvent",
+        &CLIENT_RECV_AUDIO,
+        detour_client_recv_audio as ClientRecvOutPtrFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientSetProfilingEnabled",
+        &CLIENT_SET_PROFILING,
+        detour_client_set_profiling as ClientSetBoolRetFn,
+    );
+    n += arm_export(
+        exports,
+        "ClientTryGetProfilingSample",
+        &CLIENT_GET_PROFILING,
+        detour_client_get_profiling as ClientRecvOutPtrFn,
+    );
+    if n > 0 {
+        crate::log!("normcore: hooked {n} native exports in {dll_name}");
     }
+    n
 }
 
 #[cfg(test)]
@@ -130,5 +761,23 @@ mod tests {
         assert_eq!(rewrite_matcher_url("https://normcore.io"), None);
         // Multi-byte UTF-8 crossing byte index 6 must not panic.
         assert_eq!(rewrite_matcher_url("éé🔥://normcore.io"), None);
+    }
+
+    #[test]
+    fn ffi_struct_layouts_match_managed_pinvoke() {
+        use std::mem::offset_of;
+        assert_eq!(offset_of!(ClientStateEventBridged, event_code), 0);
+        assert_eq!(offset_of!(PersistenceMessageEvent, client_id), 0);
+        assert_eq!(offset_of!(RpcMessageEvent, client_id), 0);
+        assert_eq!(offset_of!(ConnectionStatisticsBridged, stats_ready), 0);
+        assert_eq!(offset_of!(ConnectionStatisticsBridged, connection_ping), 4);
+        assert_eq!(
+            offset_of!(ConnectionStatisticsBridged, connection_sent_packets),
+            8
+        );
+        assert_eq!(
+            offset_of!(ConnectionStatisticsBridged, channel_received_bytes),
+            48
+        );
     }
 }

@@ -6,10 +6,11 @@
 //! LAN engine. Commerce, billing, store, payment, and entitlement endpoints are refused
 //! with `403 ERR_COMMERCE_REFUSED` (`LEGAL.md`).
 //!
-//! Note: Normcore's WebRTC room-server binary datastore and audio stream protocols are
-//! proprietary and not publicly documented; full room-server replication requires a
-//! matching room-server wire spec.
+//! Native `RealtimeClient` `Client*` entry points are hooked in `native.rs` and backed by
+//! `client.rs` over PeerParty's `DATA_SOCK` LAN transport (persistence echo, reliable
+//! history replay for late joiners, and RPC relay).
 
+pub(crate) mod client;
 pub(crate) mod config;
 pub(crate) mod matcher;
 pub(crate) mod native;

@@ -60,7 +60,7 @@ pub fn client_id_of(peer: PeerId) -> i32 {
 
 /// Returns `(local_peer_id, local_client_id, display_name)`.
 pub fn local_identity() -> (PeerId, i32, String) {
-    let (peer, name) = if let Some(lan) = crate::net::lan_if_started() {
+    let (peer, name) = if let Some(lan) = crate::net::lan() {
         (lan.me(), lan.name().to_string())
     } else {
         (PeerId([0x4e; 16]), "Player".to_string())
@@ -266,7 +266,7 @@ fn room_attrs(rec: &RoomRec) -> Vec<Attr> {
 }
 
 fn publish_room_to_lan(rec: &mut RoomRec) {
-    let Some(lan) = crate::net::lan_if_started() else {
+    let Some(lan) = crate::net::lan() else {
         return;
     };
     let mut lob = Lobby::new(ROOM_NS);
@@ -311,7 +311,7 @@ pub fn discover_rooms() -> Vec<RoomRec> {
         st.rooms.clone()
     };
 
-    if let Some(lan) = crate::net::lan_if_started() {
+    if let Some(lan) = crate::net::lan() {
         let sid = lan.search(Query::new(ROOM_NS));
         let waiter = ws::register_search_waiter(sid);
         if let Ok(found) = waiter.recv_timeout(SEARCH_TIMEOUT) {
@@ -416,7 +416,7 @@ fn connect_to_room_in(
         rec.members.push(local_cid);
     }
 
-    if let Some(lan) = crate::net::lan_if_started() {
+    if let Some(lan) = crate::net::lan() {
         let is_owner = rec.lan_id.as_deref().is_some_and(|id| lan.is_owner(id));
         if !is_owner {
             if let Some(target) = rec.lan_lobby.as_ref() {
@@ -551,7 +551,7 @@ pub fn leave_room(room_name: &str) -> bool {
         } else {
             let mut copy = rec.clone();
             drop(st);
-            if let Some(lan) = crate::net::lan_if_started()
+            if let Some(lan) = crate::net::lan()
                 && let Some(lan_id) = copy.lan_id.clone()
             {
                 if lan.is_owner(&lan_id) {
@@ -566,7 +566,7 @@ pub fn leave_room(room_name: &str) -> bool {
     };
 
     if let Some(rec) = removed {
-        if let Some(lan) = crate::net::lan_if_started()
+        if let Some(lan) = crate::net::lan()
             && let Some(lan_id) = rec.lan_id.as_deref()
         {
             let _ = lan.leave(lan_id);
