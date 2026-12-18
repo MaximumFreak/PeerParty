@@ -207,7 +207,7 @@ pub(super) fn want_couch_fullscreen() -> bool {
     }
     std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
         || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
-        || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+        || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
 /// Pumps all currently queued Win32 messages on the shell thread.

@@ -54,8 +54,9 @@ pub fn steam_libraries(steam_root: &Path) -> Vec<PathBuf> {
         for line in text.lines() {
             if let Some((k, v)) = parse_vdf_kv(line)
                 && k.eq_ignore_ascii_case("path")
+                && !v.is_empty()
             {
-                let p = PathBuf::from(v.replace("\\\\", "/"));
+                let p = PathBuf::from(v);
                 if p.join("steamapps").is_dir() && !libs.contains(&p) {
                     libs.push(p);
                 }
@@ -102,7 +103,10 @@ fn match_steam_app_with_root(
                     }
                 }
             }
-            if let (Some(id), Some(dir)) = (appid, installdir) {
+            if let (Some(id), Some(dir)) = (appid, installdir)
+                && !id.is_empty()
+                && !dir.is_empty()
+            {
                 let app_root = steamapps.join("common").join(dir);
                 let app_canon = fs::canonicalize(&app_root).unwrap_or_else(|_| app_root.clone());
                 if exe_canon.starts_with(&app_canon) {
@@ -910,19 +914,38 @@ fn tool_score(dir_name: &str, preferred_norm: Option<&str>, is_custom: bool) -> 
     score
 }
 
+fn parse_vdf_quoted(chars: &mut std::str::Chars<'_>) -> Option<String> {
+    let mut s = String::new();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('"') => s.push('"'),
+                Some('\\') => s.push('\\'),
+                Some(other) => {
+                    s.push('\\');
+                    s.push(other);
+                }
+                None => return None,
+            }
+        } else if ch == '"' {
+            return Some(s);
+        } else {
+            s.push(ch);
+        }
+    }
+    None
+}
+
 fn parse_vdf_kv(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.starts_with("//") {
+        return None;
+    }
     let mut parts = Vec::with_capacity(2);
-    let mut chars = line.chars().peekable();
+    let mut chars = trimmed.chars();
     while let Some(c) = chars.next() {
         if c == '"' {
-            let mut s = String::new();
-            for ch in chars.by_ref() {
-                if ch == '"' {
-                    break;
-                }
-                s.push(ch);
-            }
-            parts.push(s);
+            parts.push(parse_vdf_quoted(&mut chars)?);
             if parts.len() == 2 {
                 return Some((parts.remove(0), parts.remove(0)));
             }
@@ -932,16 +955,15 @@ fn parse_vdf_kv(line: &str) -> Option<(String, String)> {
 }
 
 fn parse_vdf_single_key(line: &str) -> Option<String> {
-    let mut chars = line.chars();
+    let trimmed = line.trim();
+    if trimmed.starts_with("//") {
+        return None;
+    }
+    let mut chars = trimmed.chars();
     while let Some(c) = chars.next() {
         if c == '"' {
-            let mut s = String::new();
-            for ch in chars.by_ref() {
-                if ch == '"' {
-                    return (!chars.any(|x| x == '"')).then_some(s);
-                }
-                s.push(ch);
-            }
+            let s = parse_vdf_quoted(&mut chars)?;
+            return (!chars.any(|x| x == '"')).then_some(s);
         }
     }
     None
@@ -1388,6 +1410,38 @@ mod tests {
             find_windows_exe(None, Some(root.join("bin/peerparty")), &data),
             Some(helper)
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vdf_parser_handles_escapes_comments_and_empty_installdir() {
+        assert_eq!(parse_vdf_kv(r#"// "appid" "123""#), None);
+        assert_eq!(
+            parse_vdf_kv(r#""name"	"Foo \"Bar\" \\ Baz""#),
+            Some(("name".to_string(), r#"Foo "Bar" \ Baz"#.to_string()))
+        );
+        assert_eq!(
+            parse_vdf_kv(r#""path"	"/mnt/card\\""#),
+            Some(("path".to_string(), r"/mnt/card\".to_string()))
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "peerparty-proton-empty-installdir-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let lib = root.join("Steam");
+        mkfile(
+            &lib.join("steamapps").join("appmanifest_100.acf"),
+            "\"AppState\"\n{\n  \"appid\" \"100\"\n  \"installdir\" \"\"\n}\n",
+        );
+        let exe = lib
+            .join("steamapps")
+            .join("common")
+            .join("OtherGame")
+            .join("Other.exe");
+        mkfile(&exe, "MZ");
+        assert_eq!(match_steam_app(&exe, std::slice::from_ref(&lib)), None);
         let _ = fs::remove_dir_all(&root);
     }
 

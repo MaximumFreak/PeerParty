@@ -28,8 +28,9 @@ pub fn os_data_dir() -> Option<PathBuf> {
 /// The account's name.
 pub fn user_name() -> Option<String> {
     std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
         .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("LOGNAME").ok().filter(|v| !v.is_empty()))
 }
 
 /// An exclusive `flock` on `fd`, without waiting.

@@ -186,6 +186,7 @@ pub fn download_to_file(
         let n = match stdout.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 drop(writer);
                 abort_child(&mut child, stderr_handle);
