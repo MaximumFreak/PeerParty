@@ -352,7 +352,7 @@ pub fn should_contain_created_window(
     if parent != 0 {
         return false;
     }
-    if style & WS_CHILD != 0 || ex_style & WS_EX_TOOLWINDOW != 0 {
+    if style & (WS_CHILD | WS_DISABLED) != 0 || ex_style & WS_EX_TOOLWINDOW != 0 {
         return false;
     }
     const CW_USEDEFAULT: i32 = i32::MIN;

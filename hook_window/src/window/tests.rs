@@ -241,40 +241,58 @@ fn viewport_prefers_explicit_virtual_size_over_pane() {
 #[test]
 fn system_metrics_spoof_only_screen_dimensions() {
     assert_eq!(
-        spoof_system_metric(SM_CXSCREEN, 2560, Some((960, 540))),
+        spoof_system_metric(SM_CXSCREEN, 2560, Some((960, 540)), false),
         960
     );
     assert_eq!(
-        spoof_system_metric(SM_CYSCREEN, 1440, Some((960, 540))),
+        spoof_system_metric(SM_CYSCREEN, 1440, Some((960, 540)), false),
         540
     );
     assert_eq!(
-        spoof_system_metric(SM_XVIRTUALSCREEN, -1920, Some((960, 540))),
+        spoof_system_metric(SM_XVIRTUALSCREEN, -1920, Some((960, 540)), false),
         0
     );
     assert_eq!(
-        spoof_system_metric(SM_YVIRTUALSCREEN, -1080, Some((960, 540))),
+        spoof_system_metric(SM_YVIRTUALSCREEN, -1080, Some((960, 540)), false),
         0
     );
-    assert_eq!(spoof_system_metric(SM_XVIRTUALSCREEN, -1920, None), -1920);
-    assert_eq!(spoof_system_metric(SM_YVIRTUALSCREEN, -1080, None), -1080);
     assert_eq!(
-        spoof_system_metric(SM_CXVIRTUALSCREEN, 5120, Some((960, 540))),
+        spoof_system_metric(SM_XVIRTUALSCREEN, -1920, None, false),
+        -1920
+    );
+    assert_eq!(
+        spoof_system_metric(SM_YVIRTUALSCREEN, -1080, None, false),
+        -1080
+    );
+    assert_eq!(
+        spoof_system_metric(SM_CXVIRTUALSCREEN, 5120, Some((960, 540)), false),
         960
     );
     assert_eq!(
-        spoof_system_metric(SM_CYVIRTUALSCREEN, 1440, Some((960, 540))),
+        spoof_system_metric(SM_CYVIRTUALSCREEN, 1440, Some((960, 540)), false),
         540
     );
     assert_eq!(
-        spoof_system_metric(5, 1, Some((960, 540))),
+        spoof_system_metric(5, 1, Some((960, 540)), true),
         1,
         "unrelated metrics stay real"
     );
-    assert_eq!(spoof_system_metric(SM_CXSCREEN, 2560, None), 2560);
+    assert_eq!(spoof_system_metric(SM_CXSCREEN, 2560, None, true), 2560);
+    // SM_SWAPBUTTON spoofs to 0 when virtual mouse/focus spoofing is active, even
+    // without a virtual viewport, and stays real otherwise.
+    assert_eq!(spoof_system_metric(SM_SWAPBUTTON, 1, None, true), 0);
+    assert_eq!(
+        spoof_system_metric(SM_SWAPBUTTON, 1, Some((960, 540)), true),
+        0
+    );
+    assert_eq!(
+        spoof_system_metric(SM_SWAPBUTTON, 1, Some((960, 540)), false),
+        1
+    );
+    assert_eq!(spoof_system_metric(SM_SWAPBUTTON, 0, None, false), 0);
     // The detours' quick check passes every metric the helper changes.
     for i in 0..200 {
-        if spoof_system_metric(i, -7, Some((960, 540))) != -7 {
+        if spoof_system_metric(i, -7, Some((960, 540)), true) != -7 {
             assert!(spoofed_metric(i), "metric {i}");
         }
     }
@@ -406,6 +424,20 @@ fn containment_targets_only_top_level_game_windows() {
         WS_POPUP,
         1920,
         1080,
+        0
+    ));
+    assert!(!should_contain_created_window(
+        0,
+        WS_POPUP | WS_DISABLED,
+        1280,
+        720,
+        0
+    ));
+    assert!(!should_contain_created_window(
+        0,
+        WS_OVERLAPPEDWINDOW | WS_DISABLED,
+        i32::MIN,
+        i32::MIN,
         0
     ));
     assert!(!should_contain_created_window(0, WS_POPUP, 64, 64, 0));

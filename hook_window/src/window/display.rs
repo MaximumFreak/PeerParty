@@ -174,7 +174,18 @@ pub(super) fn caller_kind(m: usize) -> Caller {
     kind
 }
 
-pub fn spoof_system_metric(index: i32, real: i32, vp: Option<(u32, u32)>) -> i32 {
+pub fn spoof_system_metric(
+    index: i32,
+    real: i32,
+    vp: Option<(u32, u32)>,
+    unswap_mouse_buttons: bool,
+) -> i32 {
+    // Virtual mouse state maps VK_LBUTTON/VK_RBUTTON directly to logical left/right;
+    // reporting SM_SWAPBUTTON = 0 stops callers that swap them before GetAsyncKeyState
+    // from inverting buttons on left-handed hosts.
+    if index == SM_SWAPBUTTON {
+        return if unswap_mouse_buttons { 0 } else { real };
+    }
     let Some((w, h)) = vp else { return real };
     match index {
         SM_CXSCREEN | SM_CXFULLSCREEN | SM_CXVIRTUALSCREEN => clamp_i32(w),
@@ -273,16 +284,23 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn resolve_system_metric(index: i32, real: i32) -> i32 {
+    if !spoofed_metric(index) {
+        return real;
+    }
+    if index == SM_SWAPBUTTON {
+        return spoof_system_metric(index, real, None, in_pane() || focus_spoofed());
+    }
+    spoof_system_metric(index, real, screen_for_caller(), false)
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_system_metrics(index: i32) -> i32 {
         let real = match GET_METRICS.get() {
             Some(h) => unsafe { h.call(index) },
             None => 0,
         };
-        if !spoofed_metric(index) {
-            return real;
-        }
-        spoof_system_metric(index, real, screen_for_caller())
+        resolve_system_metric(index, real)
     }
 }
 
@@ -293,6 +311,7 @@ pub(super) fn spoofed_metric(index: i32) -> bool {
         index,
         SM_CXSCREEN
             | SM_CXFULLSCREEN
+            | SM_SWAPBUTTON
             | SM_XVIRTUALSCREEN
             | SM_YVIRTUALSCREEN
             | SM_CXVIRTUALSCREEN
@@ -549,10 +568,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_system_metrics_for_dpi(index: i32, dpi: u32) -> i32 {
         let real = GET_METRICS_DPI.get().map_or(0, |h| unsafe { h.call(index, dpi) });
-        if !spoofed_metric(index) {
-            return real;
-        }
-        spoof_system_metric(index, real, screen_for_caller())
+        resolve_system_metric(index, real)
     }
 }
 
