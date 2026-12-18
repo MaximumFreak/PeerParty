@@ -282,6 +282,48 @@ pub unsafe fn read_unaligned_utf16(ptr: *const u16, max_units: usize) -> Option<
     None
 }
 
+/// Returns the longest UTF-8 prefix of `s` that fits within `max_bytes` without
+/// splitting a multi-byte character.
+#[inline]
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    &s[..s.floor_char_boundary(max_bytes)]
+}
+
+/// Copies `src` into a caller-provided C buffer of `cap` bytes, truncating at a UTF-8
+/// character boundary so at most `cap - 1` bytes are written, followed by a NUL byte.
+/// Returns the number of payload bytes written (excluding the NUL). Does nothing and
+/// returns `0` when `dst` is null or `cap == 0`.
+///
+/// # Safety
+/// When `!dst.is_null()` and `cap > 0`, `dst` must be valid for writes of `cap` bytes
+/// and must not overlap `src`.
+pub unsafe fn copy_cstr(dst: *mut u8, cap: usize, src: &str) -> usize {
+    if dst.is_null() || cap == 0 {
+        return 0;
+    }
+    let bytes = truncate_utf8(src, cap - 1).as_bytes();
+    unsafe {
+        if !bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+        }
+        dst.add(bytes.len()).write(0);
+    }
+    bytes.len()
+}
+
+/// Copies `src` into `dst`, truncating at a UTF-8 character boundary to leave room for
+/// a trailing NUL byte. Returns the number of payload bytes written (excluding the NUL).
+/// Does nothing and returns `0` when `dst` is empty.
+pub fn copy_cstr_slice(dst: &mut [u8], src: &str) -> usize {
+    let Some(max_bytes) = dst.len().checked_sub(1) else {
+        return 0;
+    };
+    let bytes = truncate_utf8(src, max_bytes).as_bytes();
+    dst[..bytes.len()].copy_from_slice(bytes);
+    dst[bytes.len()] = 0;
+    bytes.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +496,41 @@ mod tests {
             unsafe { read_unaligned_utf16(empty.as_ptr(), 0) }.as_deref(),
             Some("")
         );
+    }
+
+    #[test]
+    fn copy_cstr_and_slice_preserve_utf8_boundaries_and_nul() {
+        assert_eq!(truncate_utf8("日本語", 0), "");
+        assert_eq!(truncate_utf8("日本語", 2), "");
+        assert_eq!(truncate_utf8("日本語", 3), "日");
+        assert_eq!(truncate_utf8("日本語", 5), "日");
+        assert_eq!(truncate_utf8("日本語", 6), "日本");
+        assert_eq!(truncate_utf8("a🎮b", 4), "a");
+        assert_eq!(truncate_utf8("a🎮b", 5), "a🎮");
+
+        assert_eq!(unsafe { copy_cstr(std::ptr::null_mut(), 8, "abc") }, 0);
+        let mut untouched = [0xAAu8; 4];
+        assert_eq!(unsafe { copy_cstr(untouched.as_mut_ptr(), 0, "abc") }, 0);
+        assert_eq!(untouched, [0xAA; 4]);
+
+        let mut one = [0xAAu8; 2];
+        assert_eq!(unsafe { copy_cstr(one.as_mut_ptr(), 1, "日") }, 0);
+        assert_eq!(one, [0, 0xAA]);
+
+        // 6-byte buffer fits at most 5 payload bytes -> 1 CJK char (3 bytes) + NUL.
+        let mut buf = [0xAAu8; 6];
+        let n = unsafe { copy_cstr(buf.as_mut_ptr(), buf.len(), "日本語") };
+        assert_eq!(n, 3);
+        assert_eq!(&buf[..n], "日".as_bytes());
+        assert_eq!(buf[n], 0);
+        assert_eq!(std::str::from_utf8(&buf[..n]), Ok("日"));
+
+        let mut empty_slice = [];
+        assert_eq!(copy_cstr_slice(&mut empty_slice, "abc"), 0);
+
+        let mut fixed = [0xFFu8; 5];
+        let m = copy_cstr_slice(&mut fixed, "a🎮b");
+        assert_eq!(m, 1);
+        assert_eq!(&fixed[..2], [b'a', 0]);
     }
 }

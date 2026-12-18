@@ -725,12 +725,7 @@ crate::sys::ffi::ffi_fn! {
             return ERROR_INVALID_PARAMETER;
         }
         let name = state::local_name();
-        let bytes = name.as_bytes();
-        let n = bytes.len().min(cch as usize - 1);
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n);
-            buf.add(n).write(0);
-        }
+        unsafe { crate::sys::ffi::copy_cstr(buf, cch as usize, &name) };
         ERROR_SUCCESS
     }
 }
@@ -796,9 +791,7 @@ crate::sys::ffi::ffi_fn! {
                 .cast::<u32>()
                 .write_unaligned(XUSER_SIGNIN_STATE_SIGNED_IN_TO_LIVE);
             let name = state::local_name();
-            let bytes = name.as_bytes();
-            let n = bytes.len().min(15);
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), info.add(24), n);
+            crate::sys::ffi::copy_cstr(info.add(24), 16, &name);
         }
         ERROR_SUCCESS
     }

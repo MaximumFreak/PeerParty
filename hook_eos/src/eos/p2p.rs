@@ -79,8 +79,7 @@ fn socket_id(name: &str) -> abi::SocketId {
         ApiVersion: abi::P2P_SOCKETID_API,
         SocketName: [0; abi::SOCKET_NAME_SIZE],
     };
-    let n = name.len().min(abi::SOCKET_NAME_SIZE - 1);
-    s.SocketName[..n].copy_from_slice(&name.as_bytes()[..n]);
+    crate::sys::ffi::copy_cstr_slice(&mut s.SocketName, name);
     s
 }
 
@@ -998,5 +997,17 @@ mod tests {
         for id in [id_req, id_est, id_int, id_cls] {
             unsafe { remove_notify(0, id) };
         }
+    }
+
+    #[test]
+    fn socket_id_truncates_at_utf8_boundary() {
+        // 12 * 3 = 36 bytes > 32 max payload -> 10 CJK chars (30 bytes) + NUL.
+        let s = socket_id(&"日".repeat(12));
+        let end = s.SocketName.iter().position(|&b| b == 0).unwrap();
+        assert_eq!(end, 30);
+        assert_eq!(
+            std::str::from_utf8(&s.SocketName[..end]),
+            Ok("日".repeat(10).as_str())
+        );
     }
 }

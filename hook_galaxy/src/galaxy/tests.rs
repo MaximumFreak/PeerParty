@@ -521,6 +521,12 @@ fn copy_out_truncates_null_terminates_and_ignores_null_or_zero() {
     let mut buf = [0x7Fi8; 4];
     copy_out("abcdef", buf.as_mut_ptr(), buf.len() as u32);
     assert_eq!(buf, [b'a' as i8, b'b' as i8, b'c' as i8, 0]);
+
+    let mut utf8 = [0x7Fi8; 6];
+    copy_out("日本語", utf8.as_mut_ptr(), utf8.len() as u32);
+    let raw: Vec<u8> = utf8.iter().map(|&b| b as u8).collect();
+    let end = raw.iter().position(|&b| b == 0).unwrap();
+    assert_eq!(std::str::from_utf8(&raw[..end]), Ok("日"));
 }
 
 #[test]
