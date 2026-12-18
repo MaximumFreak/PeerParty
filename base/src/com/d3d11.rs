@@ -399,6 +399,16 @@ impl ComPtr<ID3D11Device> {
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
+    /// `ID3D11Device::GetDeviceRemovedReason` (slot 39).
+    #[inline]
+    pub fn get_device_removed_reason(&self) -> i32 {
+        unsafe {
+            let f: unsafe extern "system" fn(usize) -> i32 =
+                std::mem::transmute(self.vtable_slot(39));
+            f(self.as_raw())
+        }
+    }
+
     /// `ID3D11Device::GetImmediateContext` (slot 40).
     #[inline]
     pub fn immediate_context(&self) -> Option<ComPtr<ID3D11DeviceContext>> {

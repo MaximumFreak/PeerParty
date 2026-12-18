@@ -2266,21 +2266,24 @@ fn publish_release_fence_guards_against_signal_failure_and_overflow() {
 
     // Normal Signal success advances `released` and records the fence value in `ring`.
     let mut released = 10u64;
-    assert!(publish_release_fence(&mut released, &ring, 3, 1, |v| {
+    let ok = publish_release_fence(&mut released, &ring, 3, 1, |v| {
         assert_eq!(v, 11);
         0
-    }));
+    });
+    assert_eq!(ok, ReleaseFenceOutcome::Signalled);
+    assert_eq!(ok.device_lost_hr(), None);
     assert_eq!(released, 11);
     assert_eq!(ring.header().released_gen[1].load(Ordering::SeqCst), 3);
     assert_eq!(ring.header().released[1].load(Ordering::SeqCst), 11);
 
     // Failed Signal (e.g. DXGI_ERROR_DEVICE_REMOVED) must NOT write an unreachable
-    // fence value and must unpin `reading`.
+    // fence value, must unpin `reading`, and must surface the device-lost HRESULT.
+    let device_removed = 0x887A_0005_u32 as i32;
     ring.header().publish(3, 2, 2);
     assert!(ring.header().take(3).is_some());
-    assert!(!publish_release_fence(&mut released, &ring, 3, 2, |_| {
-        0x887A_0005_u32 as i32
-    }));
+    let lost = publish_release_fence(&mut released, &ring, 3, 2, |_| device_removed);
+    assert_eq!(lost, ReleaseFenceOutcome::SignalFailed(device_removed));
+    assert_eq!(lost.device_lost_hr(), Some(device_removed));
     assert_eq!(released, 11);
     assert_eq!(ring.header().released[2].load(Ordering::SeqCst), 0);
     assert_eq!(
@@ -2288,15 +2291,29 @@ fn publish_release_fence_guards_against_signal_failure_and_overflow() {
         peerparty_protocol::frame_ring::NONE
     );
 
+    // Non-device-lost Signal failure still unpins `reading` without flagging device loss.
+    let e_fail = 0x8000_4005_u32 as i32;
+    ring.header().publish(3, 2, 3);
+    assert!(ring.header().take(3).is_some());
+    let non_lost = publish_release_fence(&mut released, &ring, 3, 2, |_| e_fail);
+    assert_eq!(non_lost, ReleaseFenceOutcome::SignalFailed(e_fail));
+    assert_eq!(non_lost.device_lost_hr(), None);
+    assert_eq!(
+        ring.header().reading.load(Ordering::SeqCst),
+        peerparty_protocol::frame_ring::NONE
+    );
+
     // Saturated `u64::MAX` must not overflow or invoke `Signal`, and must unpin `reading`.
-    ring.header().publish(3, 0, 3);
+    ring.header().publish(3, 0, 4);
     assert!(ring.header().take(3).is_some());
     let mut saturated = u64::MAX;
     let mut called = false;
-    assert!(!publish_release_fence(&mut saturated, &ring, 3, 0, |_| {
+    let overflow = publish_release_fence(&mut saturated, &ring, 3, 0, |_| {
         called = true;
         0
-    }));
+    });
+    assert_eq!(overflow, ReleaseFenceOutcome::Overflow);
+    assert_eq!(overflow.device_lost_hr(), None);
     assert!(!called);
     assert_eq!(saturated, u64::MAX);
     assert_eq!(

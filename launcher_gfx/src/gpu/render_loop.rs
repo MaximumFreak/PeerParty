@@ -1179,8 +1179,19 @@ impl LoopState {
         // sample input at VBlank and land their frame in the same refresh (1-VBlank latency).
         // Release fences always signal immediately so GPU slots free without delay.
         let defer_pace = should_defer_pace(late_latch, hr == 0, instant);
-        if let Some(r) = self.gpu.as_ref() {
-            signal_post_present(r, &mut self.panes, &take, &taken, defer_pace);
+        let signal_lost = self
+            .gpu
+            .as_ref()
+            .and_then(|r| signal_post_present(r, &mut self.panes, &take, &taken, defer_pace));
+        if let Some(lost_hr) = signal_lost {
+            let msg = format!(
+                "session: the window's graphics device was lost signalling release fence ({lost_hr:#x}); making a new one"
+            );
+            eprintln!("peerparty: {msg}");
+            note_all(&self.panes, &msg);
+            self.dirty = false;
+            self.drop_device(shared);
+            return;
         }
         if defer_pace {
             self.waiting_for_vblank = true;
@@ -1241,8 +1252,16 @@ pub(super) fn run(
         if !state.reconcile_swap_chain(shared, size_override, sync_interval) {
             continue;
         }
-        if let Some(r) = state.gpu.as_mut() {
-            open_pane_surfaces(r, &mut state.panes, &mut state.dirty);
+        if let Some(r) = state.gpu.as_mut()
+            && let Some(removed_hr) = open_pane_surfaces(r, &mut state.panes, &mut state.dirty)
+        {
+            let msg = format!(
+                "session: the window's graphics device was lost opening pane surfaces ({removed_hr:#x}); making a new one"
+            );
+            eprintln!("peerparty: {msg}");
+            note_all(&state.panes, &msg);
+            state.drop_device(shared);
+            continue;
         }
         if state.maybe_migrate_adapter(shared) {
             continue;
@@ -1422,7 +1441,7 @@ pub(super) fn sync_shared_ui(
     *dirty = true;
 }
 
-fn open_pane_surfaces(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) {
+fn open_pane_surfaces(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) -> Option<i32> {
     for (i, p) in panes.iter_mut().enumerate() {
         if p.opened.is_none()
             && let Some(s) = p.draw.surface.clone()
@@ -1430,6 +1449,10 @@ fn open_pane_surfaces(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) {
         {
             p.opened = r.open(&s);
             if p.opened.is_none() {
+                let removed = r.dev.get_device_removed_reason();
+                if removed != 0 {
+                    return Some(removed);
+                }
                 let on = if s.pixels.is_some() {
                     None
                 } else {
@@ -1463,6 +1486,25 @@ fn open_pane_surfaces(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) {
             }
         }
     }
+    None
+}
+
+/// Outcome of advancing and signalling a pane's release fence after `Present`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReleaseFenceOutcome {
+    Signalled,
+    Overflow,
+    SignalFailed(i32),
+}
+
+impl ReleaseFenceOutcome {
+    /// Returns the device-lost HRESULT if `Signal` failed due to device removal or reset.
+    pub(super) fn device_lost_hr(self) -> Option<i32> {
+        match self {
+            Self::SignalFailed(hr) if is_device_lost_hr(hr) => Some(hr),
+            _ => None,
+        }
+    }
 }
 
 /// Advances and signals a pane's release fence after `Present`, updating `ring`'s
@@ -1476,18 +1518,19 @@ pub(super) fn publish_release_fence(
     generation: u32,
     slot: usize,
     signal_fn: impl FnOnce(u64) -> i32,
-) -> bool {
+) -> ReleaseFenceOutcome {
     let Some(next) = released.checked_add(1) else {
         ring.header().stop_reading();
-        return false;
+        return ReleaseFenceOutcome::Overflow;
     };
-    if signal_fn(next) < 0 {
+    let hr = signal_fn(next);
+    if hr < 0 {
         ring.header().stop_reading();
-        return false;
+        return ReleaseFenceOutcome::SignalFailed(hr);
     }
     *released = next;
     ring.header().release(generation, slot, next);
-    true
+    ReleaseFenceOutcome::Signalled
 }
 
 fn signal_post_present(
@@ -1496,7 +1539,8 @@ fn signal_post_present(
     take: &[Option<(usize, u64)>],
     taken: &[bool],
     defer_pace: bool,
-) {
+) -> Option<i32> {
+    let mut device_lost_hr: Option<i32> = None;
     // Signal pace and release fences for every visible pane that produced a frame —
     // including panes occluded by full-screen shell tabs (such as Library's 1x1 stage)
     // whose quads were skipped — so running games keep their exact native framerate.
@@ -1521,9 +1565,13 @@ fn signal_post_present(
             continue;
         };
         if let Some(release_fence) = o.release.as_ref() {
-            publish_release_fence(&mut o.released, ring, o.surface.generation, slot, |val| {
-                r.ctx4.signal(release_fence, val)
-            });
+            let outcome =
+                publish_release_fence(&mut o.released, ring, o.surface.generation, slot, |val| {
+                    r.ctx4.signal(release_fence, val)
+                });
+            if device_lost_hr.is_none() {
+                device_lost_hr = outcome.device_lost_hr();
+            }
         } else {
             ring.header().stop_reading();
         }
@@ -1548,6 +1596,7 @@ fn signal_post_present(
             );
         }
     }
+    device_lost_hr
 }
 
 pub(super) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
