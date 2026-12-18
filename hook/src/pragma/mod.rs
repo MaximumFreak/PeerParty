@@ -219,7 +219,8 @@ pub fn dispatch_http(method: &str, path: &str, body: &str, host: &str) -> (u16, 
         );
     }
 
-    match (method, lower.as_str()) {
+    let method = method.to_ascii_uppercase();
+    match (method.as_str(), lower.as_str()) {
         ("GET", "/v1/info") => auth::handle_info(host),
         ("POST", "/v1/loginqueue/getinqueuev1" | "/v1/loginqueue/checkticketv1") => {
             auth::handle_login_queue()
@@ -237,8 +238,8 @@ pub fn dispatch_http(method: &str, path: &str, body: &str, host: &str) -> (u16, 
                     auth::rpc_error(0, "ERROR_INVALID_REQUEST", "malformed json-rpc body"),
                 );
             };
-            let request_id = envelope.get("requestId").as_u64().unwrap_or(0);
-            let Some(rpc_type) = envelope.get_str("type") else {
+            let (request_id, rpc_type_opt, payload) = auth::extract_rpc_envelope(&envelope);
+            let Some(rpc_type) = rpc_type_opt else {
                 return (
                     400,
                     auth::rpc_error(
@@ -248,7 +249,6 @@ pub fn dispatch_http(method: &str, path: &str, body: &str, host: &str) -> (u16, 
                     ),
                 );
             };
-            let payload = envelope.get("payload");
             dispatch_rpc(request_id, rpc_type, payload, host)
         }
         _ => (

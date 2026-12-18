@@ -232,12 +232,13 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
             (200, rpc_response(request_id, &resp_type, body))
         }
         "FriendRpc.SendFriendInviteBySocialIdV1Request" => {
-            let target = payload
-                .get_str("inviteeId")
-                .or_else(|| payload.get_str("socialId"))
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let target = clamp_str(
+                payload
+                    .get_str("inviteeId")
+                    .or_else(|| payload.get_str("socialId"))
+                    .unwrap_or(""),
+                64,
+            );
             if !target.is_empty() && target != local_social_id {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
                 if st.sent_invites.len() < MAX_INVITES {
@@ -272,12 +273,13 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
         }
         "FriendRpc.RespondToFriendInviteV1Request" => {
-            let inviter = payload
-                .get_str("inviterId")
-                .or_else(|| payload.get_str("socialId"))
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let inviter = clamp_str(
+                payload
+                    .get_str("inviterId")
+                    .or_else(|| payload.get_str("socialId"))
+                    .unwrap_or(""),
+                64,
+            );
             let accept = payload.get_bool("accept").unwrap_or(true);
             if !inviter.is_empty() {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
@@ -302,15 +304,18 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
         }
         "FriendRpc.BlockV1Request" => {
-            let target = payload
-                .get_str("socialId")
-                .or_else(|| payload.get_str("idToBlock"))
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let target = clamp_str(
+                payload
+                    .get_str("socialId")
+                    .or_else(|| payload.get_str("idToBlock"))
+                    .unwrap_or(""),
+                64,
+            );
             if !target.is_empty() && target != local_social_id {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
                 st.friends.remove(&target);
+                st.sent_invites.remove(&target);
+                st.received_invites.remove(&target);
                 if st.blocked.len() < MAX_BLOCKED {
                     st.blocked.insert(target);
                 }
