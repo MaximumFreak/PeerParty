@@ -141,6 +141,7 @@ pub(super) struct Own {
     pub anchor: Option<Anchor>,
     pub last_set: Option<Instant>,
     pub recentering: bool,
+    pub pointer_lock: bool,
     pub clip: Option<RECT>,
     pub clip_norm: Option<[f32; 4]>,
     pub show_count: i32,
@@ -187,6 +188,8 @@ struct CursorState {
     destroy_gen: AtomicU32,
     /// Whether the game is currently in recentering mouselook mode (fast lock-free check).
     recentering: AtomicBool,
+    /// Whether the game currently holds a 1x1 `ClipCursor` pointer lock (fast lock-free check).
+    pointer_lock: AtomicBool,
     log_once: CursorLogOnce,
 }
 
@@ -200,6 +203,7 @@ impl CursorState {
                     anchor: None,
                     last_set: None,
                     recentering: false,
+                    pointer_lock: false,
                     clip: None,
                     clip_norm: None,
                     show_count: 0,
@@ -217,6 +221,7 @@ impl CursorState {
             last_shape_destroy_gen: AtomicU32::new(0),
             destroy_gen: AtomicU32::new(0),
             recentering: AtomicBool::new(false),
+            pointer_lock: AtomicBool::new(false),
             log_once: CursorLogOnce::new(),
         }
     }
@@ -394,7 +399,7 @@ fn publish_own(_own: &Own) {
     if own.clip.is_some() {
         flags |= CURSOR_CLIPPED;
     }
-    if own.recentering {
+    if own.recentering || own.pointer_lock {
         flags |= CURSOR_RECENTERING;
     }
     let clip_bits = match own.clip_norm {
@@ -420,7 +425,12 @@ fn publish_own(_own: &Own) {
 /// Flushes any cursor state captured before `shm::attach` finished.
 pub(super) fn on_shm_attached() {
     let own = *crate::sys::lock(&STATE.own);
-    if own.has_shape || own.show_count < 0 || own.clip.is_some() || own.recentering {
+    if own.has_shape
+        || own.show_count < 0
+        || own.clip.is_some()
+        || own.recentering
+        || own.pointer_lock
+    {
         if own.has_shape {
             publish_bitmap(own.shape_handle as usize as isize, own.shape_gen);
         }
@@ -694,7 +704,9 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
 /// mouselook loop) or hiding it (`ShowCursor(FALSE)`). Used to skip redundant synchronous
 /// `WM_SETCURSOR` synthesis on `WM_MOUSEMOVE` during 3D camera aim.
 pub fn cursor_suppressed() -> bool {
-    STATE.recentering.load(Ordering::Relaxed) || STATE.hidden.load(Ordering::Relaxed)
+    STATE.recentering.load(Ordering::Relaxed)
+        || STATE.pointer_lock.load(Ordering::Relaxed)
+        || STATE.hidden.load(Ordering::Relaxed)
 }
 
 /// Clears the latched raw-delta baseline on an active recentering anchor without exiting
@@ -839,6 +851,22 @@ fn ours() -> bool {
     shm::attached()
 }
 
+/// Pure helper: normalizes a rect `r` relative to `client` (both in the same coordinate
+/// space) into `0.0..=1.0` pane coordinates.
+pub(super) fn normalize_clip_in_client(r: RECT, client: RECT) -> Option<[f32; 4]> {
+    let cw = (client.right - client.left) as f32;
+    let ch = (client.bottom - client.top) as f32;
+    if cw <= 1.0 || ch <= 1.0 {
+        return None;
+    }
+    Some([
+        ((r.left - client.left) as f32 / cw).clamp(0.0, 1.0),
+        ((r.top - client.top) as f32 / ch).clamp(0.0, 1.0),
+        ((r.right - client.left) as f32 / cw).clamp(0.0, 1.0),
+        ((r.bottom - client.top) as f32 / ch).clamp(0.0, 1.0),
+    ])
+}
+
 /// Normalizes a screen `RECT` against the game window's client rect (`0.0..=1.0`).
 fn normalize_clip(r: RECT) -> Option<[f32; 4]> {
     let hwnd = crate::window::game_window() as HWND;
@@ -854,10 +882,6 @@ fn normalize_clip(r: RECT) -> Option<[f32; 4]> {
     if unsafe { GetClientRect(hwnd, &mut rc) } == 0 {
         return None;
     }
-    let (cw, ch) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
-    if cw <= 1.0 || ch <= 1.0 {
-        return None;
-    }
     let mut tl = POINT {
         x: r.left,
         y: r.top,
@@ -870,12 +894,24 @@ fn normalize_clip(r: RECT) -> Option<[f32; 4]> {
         ScreenToClient(hwnd, &mut tl);
         ScreenToClient(hwnd, &mut br);
     }
-    Some([
-        (tl.x as f32 / cw).clamp(0.0, 1.0),
-        (tl.y as f32 / ch).clamp(0.0, 1.0),
-        (br.x as f32 / cw).clamp(0.0, 1.0),
-        (br.y as f32 / ch).clamp(0.0, 1.0),
-    ])
+    normalize_clip_in_client(
+        RECT {
+            left: tl.x,
+            top: tl.y,
+            right: br.x,
+            bottom: br.y,
+        },
+        rc,
+    )
+}
+
+/// Pure helper: whether `c` is a 1x1 (or degenerate 0-area) pointer-lock clip rect,
+/// as used by toolkits like `winit` (`CursorGrabMode::Locked`) to pin the OS cursor
+/// to a single pixel while reading Raw Input deltas.
+pub(super) fn is_pointer_lock_clip(c: RECT) -> bool {
+    let w = c.right.saturating_sub(c.left);
+    let h = c.bottom.saturating_sub(c.top);
+    (0..=1).contains(&w) && (0..=1).contains(&h)
 }
 
 /// Pure helper: a `ClipCursor` rect wholly off window client area `client` (screen
@@ -901,11 +937,51 @@ pub(super) fn shifted_clip(c: RECT, client: RECT) -> Option<RECT> {
     })
 }
 
-/// `shifted_clip` against the game's window as it is now.
-fn fit_clip_to_window(c: RECT) -> RECT {
+/// Pure helper: fits a `ClipCursor` rect against `client` (screen coordinates), returning
+/// `(fitted_rect, is_pointer_lock, was_repositioned)`.
+///
+/// - 1x1 (or 0-area) pointer-lock rects are flagged with `is_pointer_lock = true`. If the
+///   lock point lies outside `client` (e.g. derived from `OFF_WINDOW = (-32000, -32000)`
+///   on an unentered pane), it is anchored to `client`'s center rather than clamping to
+///   the top-left corner `(0, 0)`.
+/// - Larger rects wholly off `client` with matching dimensions are shifted onto `client`
+///   via `shifted_clip`.
+pub(super) fn fit_clip_rect(c: RECT, client: RECT) -> (RECT, bool, bool) {
+    if is_pointer_lock_clip(c) {
+        let valid_client = client.right > client.left && client.bottom > client.top;
+        let in_client = valid_client
+            && c.left >= client.left
+            && c.left < client.right
+            && c.top >= client.top
+            && c.top < client.bottom;
+        if in_client || !valid_client {
+            return (c, true, false);
+        }
+        let cx = client.left.saturating_add((client.right - client.left) / 2);
+        let cy = client.top.saturating_add((client.bottom - client.top) / 2);
+        return (
+            RECT {
+                left: cx,
+                top: cy,
+                right: cx.saturating_add(1),
+                bottom: cy.saturating_add(1),
+            },
+            true,
+            true,
+        );
+    }
+    match shifted_clip(c, client) {
+        Some(s) => (s, false, true),
+        None => (c, false, false),
+    }
+}
+
+/// Fits a `ClipCursor` rect against the game's window as it is now, returning
+/// `(fitted_rect, is_pointer_lock)`.
+fn fit_clip_to_window(c: RECT) -> (RECT, bool) {
     let hwnd = crate::window::game_window() as HWND;
     if hwnd.is_null() {
-        return c;
+        return (c, is_pointer_lock_clip(c));
     }
     let mut rc = RECT {
         left: 0,
@@ -915,7 +991,7 @@ fn fit_clip_to_window(c: RECT) -> RECT {
     };
     let mut tl = POINT { x: 0, y: 0 };
     if unsafe { GetClientRect(hwnd, &mut rc) == 0 || ClientToScreen(hwnd, &mut tl) == 0 } {
-        return c;
+        return (c, is_pointer_lock_clip(c));
     }
     let client = RECT {
         left: tl.x,
@@ -923,25 +999,35 @@ fn fit_clip_to_window(c: RECT) -> RECT {
         right: tl.x + rc.right - rc.left,
         bottom: tl.y + rc.bottom - rc.top,
     };
-    match shifted_clip(c, client) {
-        Some(s) => {
-            if !STATE.log_once.shifted_clip.swap(true, Ordering::Relaxed) {
-                log!(
-                    "input: the game confines its cursor to ({}, {})-({}, {}), its window's size but off it (it's at ({}, {})-({}, {})): taken as its window",
-                    c.left,
-                    c.top,
-                    c.right,
-                    c.bottom,
-                    client.left,
-                    client.top,
-                    client.right,
-                    client.bottom
-                );
-            }
-            s
+    let (fitted, pointer_lock, repositioned) = fit_clip_rect(c, client);
+    if repositioned && !STATE.log_once.shifted_clip.swap(true, Ordering::Relaxed) {
+        if pointer_lock {
+            log!(
+                "input: the game locked its cursor to an off-window 1x1 rect ({}, {})-({}, {}): anchoring to pane center ({}, {})-({}, {})",
+                c.left,
+                c.top,
+                c.right,
+                c.bottom,
+                fitted.left,
+                fitted.top,
+                fitted.right,
+                fitted.bottom
+            );
+        } else {
+            log!(
+                "input: the game confines its cursor to ({}, {})-({}, {}), its window's size but off it (it's at ({}, {})-({}, {})): taken as its window",
+                c.left,
+                c.top,
+                c.right,
+                c.bottom,
+                client.left,
+                client.top,
+                client.right,
+                client.bottom
+            );
         }
-        None => c,
     }
+    (fitted, pointer_lock)
 }
 
 /// Pure helper: whether a one-shot `SetCursorPos` warp should update `FastMouseBlock`
@@ -1070,7 +1156,10 @@ crate::sys::ffi::ffi_fn! {
         if !ours() {
             return DETOURS.clip.call_or(0, |h| unsafe { h.call(r) });
         }
-        let clip = (!r.is_null()).then(|| unsafe { *r }).map(fit_clip_to_window);
+        let (clip, pointer_lock) = match (!r.is_null()).then(|| unsafe { *r }).map(fit_clip_to_window) {
+            Some((rect, lock)) => (Some(rect), lock),
+            None => (None, false),
+        };
         let clip_norm = clip.and_then(normalize_clip);
         let rect_eq = |a: Option<RECT>, b: Option<RECT>| match (a, b) {
             (Some(x), Some(y)) => x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom,
@@ -1079,13 +1168,22 @@ crate::sys::ffi::ffi_fn! {
         };
         let (changed, copy) = {
             let mut own = crate::sys::lock(&STATE.own);
-            let changed = !rect_eq(own.clip, clip) || own.clip_norm != clip_norm;
+            let changed = !rect_eq(own.clip, clip)
+                || own.clip_norm != clip_norm
+                || own.pointer_lock != pointer_lock;
             if changed {
                 own.clip = clip;
                 own.clip_norm = clip_norm;
+                own.pointer_lock = pointer_lock;
             }
+            STATE.pointer_lock.store(pointer_lock, Ordering::Relaxed);
             (changed, *own)
         };
+        if pointer_lock
+            && let Some(c) = clip
+        {
+            super::remember_cursor(c.left, c.top);
+        }
         if changed {
             publish_own(&copy);
         }
@@ -1494,6 +1592,72 @@ mod tests {
         assert!(
             shifted_clip(r(1720, 0, 3440, 1440), client).is_none(),
             "already the window"
+        );
+    }
+
+    /// 1x1 `ClipCursor` pointer locks (e.g. `winit`'s `CursorGrabMode::Locked`) are
+    /// detected as pointer locks; out-of-pane locks (including those derived from
+    /// `OFF_WINDOW = (-32000, -32000)` on an unentered pane) anchor to the pane center
+    /// instead of clamping to `(0, 0)`, while in-pane 1x1 locks stay at their lock point.
+    #[test]
+    fn pointer_lock_clip_centers_off_window_and_preserves_in_pane() {
+        let r = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let client = r(1720, 0, 3440, 1440);
+
+        // Detection of 1x1 and 0-area pointer locks vs normal/inverted rects.
+        assert!(is_pointer_lock_clip(r(2000, 400, 2001, 401)));
+        assert!(is_pointer_lock_clip(r(2000, 400, 2000, 400)));
+        assert!(!is_pointer_lock_clip(r(2000, 400, 2002, 401)));
+        assert!(!is_pointer_lock_clip(r(2000, 400, 1999, 400)));
+        assert!(!is_pointer_lock_clip(client));
+
+        // OFF_WINDOW 1x1 lock from an unentered pane anchors to pane center.
+        let (ox, oy) = super::super::kbm::OFF_WINDOW;
+        let off_lock = r(ox, oy, ox + 1, oy + 1);
+        let (fitted, pointer_lock, repositioned) = fit_clip_rect(off_lock, client);
+        assert!(pointer_lock);
+        assert!(repositioned);
+        assert_eq!(
+            (fitted.left, fitted.top, fitted.right, fitted.bottom),
+            (2580, 720, 2581, 721)
+        );
+        let norm = normalize_clip_in_client(fitted, client).expect("valid client");
+        assert!(
+            (norm[0] - 0.5).abs() < 1e-4 && (norm[1] - 0.5).abs() < 1e-4,
+            "centered lock normalizes near 0.5, not top-left: {norm:?}"
+        );
+        assert_eq!(clamp_clip((0, 0), Some(fitted)), (2580, 720));
+
+        // In-pane 1x1 lock preserves the requested lock point and still marks pointer_lock.
+        let in_pane = r(2150, 360, 2151, 361);
+        let (fitted_in, pointer_lock_in, repositioned_in) = fit_clip_rect(in_pane, client);
+        assert!(pointer_lock_in);
+        assert!(!repositioned_in);
+        assert_eq!(
+            (
+                fitted_in.left,
+                fitted_in.top,
+                fitted_in.right,
+                fitted_in.bottom
+            ),
+            (2150, 360, 2151, 361)
+        );
+        let norm_in = normalize_clip_in_client(fitted_in, client).expect("valid client");
+        assert!((norm_in[0] - 0.25).abs() < 1e-4);
+        assert!((norm_in[1] - 0.25).abs() < 1e-4);
+
+        // Full-window off-pane clip is shifted without setting pointer_lock.
+        let (shifted, is_lock, was_moved) = fit_clip_rect(r(0, 0, 1720, 1440), client);
+        assert!(!is_lock);
+        assert!(was_moved);
+        assert_eq!(
+            (shifted.left, shifted.top, shifted.right, shifted.bottom),
+            (1720, 0, 3440, 1440)
         );
     }
 

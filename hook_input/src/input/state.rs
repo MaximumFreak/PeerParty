@@ -11,7 +11,7 @@ use super::{
     GetAsyncKeyStateFn, GetAudioDeviceIds, GetBattery, GetCapabilities, GetCapabilitiesEx,
     GetCursorPosFn, GetDSoundGuids, GetKeyStateFn, GetKeyboardStateFn, GetKeystroke,
     GetRawInputBuffer, GetRawInputData, GetRawInputDeviceInfo, GetRawInputDeviceList, GetState,
-    SetState, Slots, XInputEnableFn,
+    SendInputFn, SetState, Slots, XInputEnableFn,
 };
 
 /// Each way of reading controllers a split-screen copy's game used, logged once (`first_use`)
@@ -119,6 +119,7 @@ pub(super) struct KbmDetours {
     pub(super) key_state: DetourSlot<GetKeyStateFn>,
     pub(super) keyboard_state: DetourSlot<GetKeyboardStateFn>,
     pub(super) cursor_pos: DetourSlot<GetCursorPosFn>,
+    pub(super) send_input: DetourSlot<SendInputFn>,
 }
 
 impl KbmDetours {
@@ -128,6 +129,7 @@ impl KbmDetours {
             key_state: DetourSlot::new(),
             keyboard_state: DetourSlot::new(),
             cursor_pos: DetourSlot::new(),
+            send_input: DetourSlot::new(),
         }
     }
 }
