@@ -443,7 +443,7 @@ crate::sys::ffi::ffi_fn! {
             max
         );
         if ok && !entry.is_null() {
-            unsafe { *entry = to_game(*entry) };
+            unsafe { entry.write_unaligned(to_game(entry.read_unaligned())) };
         }
         ok
     }
@@ -648,7 +648,7 @@ vmethod! {
             max
         );
         if ok && !entry.is_null() {
-            unsafe { *entry = to_game(*entry) };
+            unsafe { entry.write_unaligned(to_game(entry.read_unaligned())) };
         }
         ok
     }
@@ -892,5 +892,12 @@ mod tests {
         assert_eq!(unsafe { get_app_owner_old(p, 0) }, p);
         assert_eq!(out, 0);
         assert!(unsafe { get_app_owner_old(std::ptr::null_mut(), 0) }.is_null());
+
+        let mut buf = [0xAAu8; 16];
+        let unaligned = unsafe { buf.as_mut_ptr().add(1) }.cast::<u64>();
+        assert_eq!(unsafe { get_app_owner_old(unaligned, 0) }, unaligned);
+        assert_eq!(buf[0], 0xAA);
+        assert_eq!(&buf[1..9], &0u64.to_le_bytes());
+        assert_eq!(buf[9], 0xAA);
     }
 }

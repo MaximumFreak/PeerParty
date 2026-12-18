@@ -655,7 +655,7 @@ fn p2p_read<const SERVER: bool>(
             *size = n as u32;
         }
         if !remote.is_null() {
-            *remote = from;
+            remote.write_unaligned(from);
         }
     }
     true

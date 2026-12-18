@@ -935,7 +935,7 @@ vtable_group! {
             let n = body.len().min(cap.max(0) as usize);
             unsafe {
                 if !user.is_null() {
-                    *user = *from;
+                    user.write_unaligned(*from);
                 }
                 if !kind.is_null() {
                     *kind = *k as i32;
@@ -1000,7 +1000,7 @@ vtable_group! {
                     *port = b;
                 }
                 if !server.is_null() {
-                    *server = c;
+                    server.write_unaligned(c);
                 }
             }
             true
@@ -1734,5 +1734,38 @@ mod tests {
         let bytes: Vec<u8> = buf.iter().map(|&b| b as u8).collect();
         let end = bytes.iter().position(|&b| b == 0).unwrap();
         assert_eq!(std::str::from_utf8(&bytes[..end]), Ok("日"));
+    }
+
+    #[test]
+    fn get_lobby_chat_entry_handles_unaligned_csteamid_out_pointer() {
+        let lobby = 0x0186_0000_0000_0854u64;
+        let sender = 0x0110_0001_1234_5678u64;
+        let chat_id = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+            .chat
+            .push(lobby, (sender, 1, b"hi".to_vec()));
+        let mut user_buf = [0xAAu8; 16];
+        let unaligned = unsafe { user_buf.as_mut_ptr().add(1) }.cast::<u64>();
+        let mut data = [0u8; 8];
+        let mut kind = 0i32;
+        let n = unsafe {
+            get_lobby_chat_entry(
+                0,
+                lobby,
+                chat_id as i32,
+                unaligned,
+                data.as_mut_ptr(),
+                data.len() as i32,
+                &mut kind,
+            )
+        };
+        crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+            .chat
+            .forget(lobby);
+        assert_eq!(n, 2);
+        assert_eq!(&data[..2], b"hi");
+        assert_eq!(kind, 1);
+        assert_eq!(user_buf[0], 0xAA);
+        assert_eq!(&user_buf[1..9], &sender.to_le_bytes());
+        assert_eq!(user_buf[9], 0xAA);
     }
 }
