@@ -44,7 +44,8 @@ pub use link::{compositor_live, dmabuf_active, pace_active, pacing_wanted, pixel
 pub use link::{published, sync_active};
 pub use pace::pace;
 pub(super) use ring::{
-    SlotWaitInfo, clear_surface, is_slot_busy_for, report, retire, send_surface, slot_wait_info_for,
+    SlotWaitInfo, clear_surface_for, is_slot_busy_for, report, retire, send_surface,
+    slot_wait_info_for,
 };
 pub use ring::{has_free_slot, pick, publish};
 

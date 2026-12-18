@@ -130,7 +130,7 @@ pub struct Blitter {
     #[cfg(unix)]
     dmabuf_panes: Vec<Option<DmabufPane>>,
     #[cfg(unix)]
-    dmabuf_failed: Vec<Option<(usize, u32)>>,
+    dmabuf_failed: Vec<Option<(usize, u64)>>,
     #[cfg(unix)]
     dmabuf_caps_sent: Vec<Option<std::sync::Weak<DmabufReceiver>>>,
     #[cfg(unix)]
@@ -140,7 +140,7 @@ pub struct Blitter {
     #[cfg(unix)]
     free_temp_sems: Vec<u64>,
     #[cfg(unix)]
-    slot_releases: [Vec<(Arc<DmabufReceiver>, u32, u8)>; FRAMES],
+    slot_releases: [Vec<(Arc<DmabufReceiver>, u64, u32, u8)>; FRAMES],
     #[cfg(unix)]
     wait_sems_scratch: Vec<u64>,
     #[cfg(unix)]
@@ -889,7 +889,6 @@ impl Blitter {
             }
             #[cfg(unix)]
             if let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
-                dp.receiver.set_imported(false);
                 self.drop_dmabuf_pane(dp);
             }
         }
@@ -949,7 +948,6 @@ impl Drop for Blitter {
         #[cfg(unix)]
         {
             for dp in std::mem::take(&mut self.dmabuf_panes).into_iter().flatten() {
-                dp.receiver.set_imported(false);
                 self.drop_dmabuf_pane(dp);
             }
             self.pending_wait_sems.clear();

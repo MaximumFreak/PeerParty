@@ -117,6 +117,25 @@ impl Default for Pane {
     }
 }
 
+/// Whether `IDXGISwapChain::Present` returned `DXGI_ERROR_DEVICE_REMOVED` or
+/// `DXGI_ERROR_DEVICE_RESET`.
+pub(super) fn is_device_lost_hr(hr: i32) -> bool {
+    hr == 0x887A_0005_u32 as i32 || hr == 0x887A_0007_u32 as i32
+}
+
+/// Unpins `reading` on every owned (non-preview) pane ring when tearing down or
+/// replacing the compositor D3D11 device so the capture hook never stays blocked on a
+/// slot the old device will never finish drawing.
+pub(super) fn stop_reading_owned(panes: &[Pane]) {
+    for p in panes {
+        if !p.draw.preview
+            && let Some(ring) = &p.draw.ring
+        {
+            ring.header().stop_reading();
+        }
+    }
+}
+
 /// Forgets everything opened on the window's device (it's lost, or being replaced): the
 /// copies' textures are opened again on the next one. Nothing of the old device may be
 /// drawn or signalled on a new one.
@@ -600,6 +619,7 @@ impl LoopState {
         self.reset_pacing(true);
         shared.composition_active.store(false, Ordering::Release);
         set_live(shared, &self.panes, false);
+        stop_reading_owned(&self.panes);
         reset_gpu(&mut self.panes);
         self.gpu = None;
         self.failed_luid = None;
@@ -634,12 +654,8 @@ impl LoopState {
             );
         }
         if self.wait_timeouts >= MAX_WAIT_TIMEOUTS {
-            reset_gpu(&mut self.panes);
-            self.gpu = None;
-            self.failed_luid = None;
-            set_failed(shared, &self.panes, false);
+            self.drop_device(shared);
             self.wait_timeouts = 0;
-            self.waitable_ready = false;
         }
     }
 
@@ -887,6 +903,7 @@ impl LoopState {
             self.prefer = Some(other);
             self.reset_pacing(true);
             set_live(shared, &self.panes, false);
+            stop_reading_owned(&self.panes);
             set_failed(shared, &self.panes, false);
             return true;
         }
@@ -1144,6 +1161,19 @@ impl LoopState {
             self.occluded = Some(std::time::Instant::now());
             set_live(shared, &self.panes, false);
         }
+        // DXGI_ERROR_DEVICE_REMOVED / DEVICE_RESET: tear down before signalling release
+        // fences so a removed D3D11 context (whose Signal() is discarded) never writes an
+        // unreachable fence value into `RingHeader::released[slot]`.
+        if is_device_lost_hr(hr) {
+            let msg = format!(
+                "session: the window's graphics device was lost ({hr:#x}); making a new one"
+            );
+            eprintln!("peerparty: {msg}");
+            note_all(&self.panes, &msg);
+            self.dirty = false;
+            self.drop_device(shared);
+            return;
+        }
         // When VBlank-aligned late-latch compositing is active on a live VSync present,
         // defer `signal_pace` until `r.waitable` unblocks at the upcoming VBlank so games
         // sample input at VBlank and land their frame in the same refresh (1-VBlank latency).
@@ -1156,15 +1186,6 @@ impl LoopState {
             self.waiting_for_vblank = true;
         }
         self.dirty = false;
-        // DXGI_ERROR_DEVICE_REMOVED / DEVICE_RESET: start over on a new device.
-        if hr == 0x887A_0005_u32 as i32 || hr == 0x887A_0007_u32 as i32 {
-            let msg = format!(
-                "session: the window's graphics device was lost ({hr:#x}); making a new one"
-            );
-            eprintln!("peerparty: {msg}");
-            note_all(&self.panes, &msg);
-            self.drop_device(shared);
-        }
     }
 
     fn shutdown(mut self) {

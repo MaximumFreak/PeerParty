@@ -633,6 +633,13 @@ mod imp {
     pub struct DmabufSurfaceSet {
         pub surface: DmabufSurface,
         pub fds: Vec<OwnedFd>,
+        /// Host-side monotonic epoch assigned on every `DmabufMsg::Surface` so a
+        /// reconnected peer or recreated `VkDevice` reusing `generation == 1` is never
+        /// mistaken for the previous surface set.
+        pub surface_epoch: u64,
+        /// Connection ID of the peer that announced this surface set, used to fence
+        /// `Release`, `SurfaceReject`, and `FLAG_DMABUF_ACTIVE` ref-counting.
+        pub peer_id: u64,
     }
 
     type WakeFn = Arc<dyn Fn() + Send + Sync>;
@@ -654,6 +661,9 @@ mod imp {
         shutdown: AtomicBool,
         active: AtomicBool,
         imported: AtomicBool,
+        active_peer_id: AtomicU64,
+        next_surface_epoch: AtomicU64,
+        import_refs: Mutex<(u64, usize)>,
         latest_seq: AtomicU64,
         surface: Mutex<Option<Arc<DmabufSurfaceSet>>>,
         latest_frame: Mutex<Option<(DmabufFrame, Option<OwnedFd>)>>,
@@ -680,9 +690,11 @@ mod imp {
         }
 
         fn clear_on_disconnect(&self) {
+            self.active_peer_id.store(0, Ordering::Release);
             *self.peer.lock() = None;
             self.send_buf.lock().clear_peer();
             self.active.store(false, Ordering::Release);
+            *self.import_refs.lock() = (0, 0);
             self.imported.store(false, Ordering::Release);
             *self.surface.lock() = None;
             *self.latest_frame.lock() = None;
@@ -771,6 +783,9 @@ mod imp {
                 shutdown: AtomicBool::new(false),
                 active: AtomicBool::new(false),
                 imported: AtomicBool::new(false),
+                active_peer_id: AtomicU64::new(0),
+                next_surface_epoch: AtomicU64::new(0),
+                import_refs: Mutex::new((0, 0)),
                 latest_seq: AtomicU64::new(0),
                 surface: Mutex::new(None),
                 latest_frame: Mutex::new(None),
@@ -834,10 +849,62 @@ mod imp {
         /// Updates whether `vkblit` has actively imported the current DMA-BUF surface and
         /// reflects that state into `FLAG_DMABUF_ACTIVE` on the bound `RingBlock`.
         pub fn set_imported(&self, imported: bool) {
+            let mut refs = self.inner.import_refs.lock();
+            if imported {
+                let peer_id = self.inner.active_peer_id.load(Ordering::Acquire);
+                *refs = (peer_id, 1);
+            } else {
+                *refs = (0, 0);
+            }
             self.inner.imported.store(imported, Ordering::Release);
             if let Some(ring) = self.inner.ring.lock().as_ref() {
                 let was = ring.header().set_flag(FLAG_DMABUF_ACTIVE, imported);
                 if was && !imported {
+                    ring.signal_pace();
+                }
+            }
+        }
+
+        /// Records one active compositor import for `peer_id` and sets `FLAG_DMABUF_ACTIVE`
+        /// when `peer_id` is still the connected peer. Ref-counted per peer so multi-monitor
+        /// migration cannot have an outgoing monitor's `forget()` clobber the incoming
+        /// monitor's active import.
+        pub fn acquire_import(&self, peer_id: u64) {
+            if peer_id == 0 {
+                return;
+            }
+            let mut refs = self.inner.import_refs.lock();
+            if self.inner.active_peer_id.load(Ordering::Acquire) != peer_id {
+                return;
+            }
+            if refs.0 != peer_id {
+                *refs = (peer_id, 1);
+            } else {
+                refs.1 = refs.1.saturating_add(1);
+            }
+            self.inner.imported.store(true, Ordering::Release);
+            if let Some(ring) = self.inner.ring.lock().as_ref() {
+                ring.header().set_flag(FLAG_DMABUF_ACTIVE, true);
+            }
+        }
+
+        /// Releases one compositor import reference for `peer_id`, clearing
+        /// `FLAG_DMABUF_ACTIVE` only when no compositor still holds an import for that peer.
+        pub fn release_import(&self, peer_id: u64) {
+            if peer_id == 0 {
+                return;
+            }
+            let mut refs = self.inner.import_refs.lock();
+            if refs.0 != peer_id || refs.1 == 0 {
+                return;
+            }
+            refs.1 -= 1;
+            if refs.1 == 0 {
+                refs.0 = 0;
+                self.inner.imported.store(false, Ordering::Release);
+                if let Some(ring) = self.inner.ring.lock().as_ref()
+                    && ring.header().set_flag(FLAG_DMABUF_ACTIVE, false)
+                {
                     ring.signal_pace();
                 }
             }
@@ -877,6 +944,19 @@ mod imp {
             send_release_on(&self.inner, &peer, generation, slot);
         }
 
+        /// Best-effort non-blocking write of `DmabufMsg::Release` fenced to `peer_id` so a
+        /// deferred release from a disconnected peer can never be delivered to a newer peer
+        /// that reused `generation`.
+        pub fn send_release_for_peer(&self, peer_id: u64, generation: u32, slot: u8) {
+            let Some(peer) = self.inner.peer.lock().clone() else {
+                return;
+            };
+            if peer.id != peer_id {
+                return;
+            }
+            send_release_on(&self.inner, &peer, generation, slot);
+        }
+
         /// Stores the compositor GPU's importable DRM modifier capabilities so they are
         /// sent immediately after `Hello` (and pushes them right away if a peer is already
         /// connected).
@@ -899,6 +979,22 @@ mod imp {
             let Some(peer) = self.inner.peer.lock().clone() else {
                 return;
             };
+            send_surface_reject_on(&self.inner, &peer, generation, force_linear);
+        }
+
+        /// Best-effort non-blocking write of `DmabufMsg::SurfaceReject` fenced to `peer_id`.
+        pub fn send_surface_reject_for_peer(
+            &self,
+            peer_id: u64,
+            generation: u32,
+            force_linear: bool,
+        ) {
+            let Some(peer) = self.inner.peer.lock().clone() else {
+                return;
+            };
+            if peer.id != peer_id {
+                return;
+            }
             send_surface_reject_on(&self.inner, &peer, generation, force_linear);
         }
     }
@@ -979,6 +1075,7 @@ mod imp {
                 stream: Arc::new(stream),
             };
             inner.send_buf.lock().set_active_peer(peer.id);
+            inner.active_peer_id.store(peer.id, Ordering::Release);
             *inner.peer.lock() = Some(peer.clone());
             reader.reset();
 
@@ -1019,9 +1116,16 @@ mod imp {
                                     old_frame.slot,
                                 );
                             }
+                            let surface_epoch = inner
+                                .next_surface_epoch
+                                .fetch_add(1, Ordering::AcqRel)
+                                .wrapping_add(1)
+                                .max(1);
                             *inner.surface.lock() = Some(Arc::new(DmabufSurfaceSet {
                                 surface: s,
                                 fds: fds.into_vec(),
+                                surface_epoch,
+                                peer_id: peer.id,
                             }));
                             inner.active.store(true, Ordering::Release);
                             inner.fire_wake();
@@ -1860,6 +1964,118 @@ mod imp {
                 off += 4 + len;
             }
             assert_eq!(decoded, accepted);
+        }
+
+        #[test]
+        fn reconnect_assigns_distinct_surface_epoch_and_fences_peer_messages() {
+            let dir = std::env::temp_dir().join(format!(
+                "peerparty-dmabuf-epoch-test-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            let ring = RingBlock::create_file(&dir, 1001).expect("ring");
+            let rx = DmabufReceiver::create(&dir, 1001, 0).expect("receiver");
+            rx.bind_ring(Some(ring.clone()));
+
+            // Peer 1 connects and announces generation 1.
+            let c1 = UnixStream::connect(rx.sock_path()).expect("connect c1");
+            let hello1 = DmabufMsg::Hello(DmabufHello { pid: 1001, slot: 0 });
+            send_msg_with_fds(c1.as_raw_fd(), &hello1.encode(), &[]).expect("hello1");
+            let surf = sample_surface();
+            let pipes1 = [make_pipe_fd(), make_pipe_fd(), make_pipe_fd()];
+            let raw1: Vec<RawFd> = pipes1.iter().map(AsRawFd::as_raw_fd).collect();
+            send_msg_with_fds(c1.as_raw_fd(), &DmabufMsg::Surface(surf).encode(), &raw1)
+                .expect("surface1");
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let s1 = loop {
+                if let Some(s) = rx.surface() {
+                    break s;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for surface 1");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert!(s1.surface_epoch > 0);
+            assert!(s1.peer_id > 0);
+
+            // Multi-monitor ref-counted import: two monitors acquire; dropping one keeps
+            // FLAG_DMABUF_ACTIVE set until the second also releases.
+            rx.acquire_import(s1.peer_id);
+            rx.acquire_import(s1.peer_id);
+            assert!(rx.is_imported());
+            assert_ne!(
+                ring.header().flags.load(Ordering::Acquire) & FLAG_DMABUF_ACTIVE,
+                0
+            );
+            rx.release_import(s1.peer_id);
+            assert!(rx.is_imported());
+            assert_ne!(
+                ring.header().flags.load(Ordering::Acquire) & FLAG_DMABUF_ACTIVE,
+                0
+            );
+            rx.release_import(s1.peer_id);
+            assert!(!rx.is_imported());
+            assert_eq!(
+                ring.header().flags.load(Ordering::Acquire) & FLAG_DMABUF_ACTIVE,
+                0
+            );
+
+            // Peer 1 disconnects; Peer 2 connects and reuses generation == 1.
+            drop(c1);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while rx.surface().is_some() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(rx.surface().is_none());
+
+            let c2 = UnixStream::connect(rx.sock_path()).expect("connect c2");
+            let hello2 = DmabufMsg::Hello(DmabufHello { pid: 1002, slot: 0 });
+            send_msg_with_fds(c2.as_raw_fd(), &hello2.encode(), &[]).expect("hello2");
+            let pipes2 = [make_pipe_fd(), make_pipe_fd(), make_pipe_fd()];
+            let raw2: Vec<RawFd> = pipes2.iter().map(AsRawFd::as_raw_fd).collect();
+            send_msg_with_fds(c2.as_raw_fd(), &DmabufMsg::Surface(surf).encode(), &raw2)
+                .expect("surface2");
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let s2 = loop {
+                if let Some(s) = rx.surface() {
+                    break s;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for surface 2");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(s2.surface.generation, s1.surface.generation);
+            assert!(s2.surface_epoch > s1.surface_epoch);
+            assert_ne!(s2.peer_id, s1.peer_id);
+
+            // Drain initial PaceRing on c2.
+            let (pace_bytes, _pace_fds) = recv_msg_with_fds(c2.as_raw_fd(), 1)
+                .expect("recv pace ring")
+                .expect("some pace ring");
+            assert_eq!(DmabufMsg::decode(&pace_bytes), Some(DmabufMsg::PaceRing));
+
+            // Peer 2 is imported; a stale release_import / send_release_for_peer /
+            // send_surface_reject_for_peer tagged with peer 1 must be ignored.
+            rx.acquire_import(s2.peer_id);
+            rx.release_import(s1.peer_id);
+            assert!(rx.is_imported());
+            rx.send_release_for_peer(s1.peer_id, 1, 0);
+            rx.send_surface_reject_for_peer(s1.peer_id, 1, true);
+            rx.send_release_for_peer(s2.peer_id, 1, 2);
+
+            let (rel_bytes, _rel_fds) = recv_msg_with_fds(c2.as_raw_fd(), 1)
+                .expect("recv peer 2 release")
+                .expect("some peer 2 release");
+            assert_eq!(
+                DmabufMsg::decode(&rel_bytes),
+                Some(DmabufMsg::Release(DmabufRelease {
+                    generation: 1,
+                    slot: 2
+                }))
+            );
+            drop(c2);
+            drop(rx);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

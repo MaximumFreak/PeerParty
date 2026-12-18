@@ -894,8 +894,18 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
         (removed, dead_devs)
     };
     // Tell the host before draining/releasing locally so the compositor starts dropping
-    // its opened handles to this copy's shared textures and fences right away.
-    capture::clear_surface();
+    // its opened handles to this window's shared textures and fences without disturbing
+    // surviving swap chains owned by other windows.
+    let mut generations = Vec::new();
+    for s in &removed {
+        if let Some(g) = s.capture11.generation() {
+            generations.push(g);
+        }
+        if let Some(g) = s.capture12.generation() {
+            generations.push(g);
+        }
+    }
+    capture::clear_surface_for(&generations);
     let count = removed.len();
     let swaps: Vec<usize> = removed.iter().map(|s| s.swap).collect();
     // Drop outside STATES: D3d12Capture::drop waits briefly for its last copy fence and

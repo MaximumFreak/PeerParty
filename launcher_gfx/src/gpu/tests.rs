@@ -2214,3 +2214,46 @@ fn waitable_timeout_sets_stall_cooldown_and_previous_preserves_pending_fence() {
     drop((objects, ctx4, ctx, dev));
     unsafe { DestroyWindow(hwnd) };
 }
+
+#[test]
+fn device_lost_hr_and_stop_reading_owned_unpins_non_preview_rings() {
+    assert!(is_device_lost_hr(0x887A_0005_u32 as i32));
+    assert!(is_device_lost_hr(0x887A_0007_u32 as i32));
+    assert!(!is_device_lost_hr(0));
+    assert!(!is_device_lost_hr(DXGI_STATUS_OCCLUDED));
+    assert!(!is_device_lost_hr(-1));
+
+    let owned_ring = RingBlock::create(std::process::id()).expect("owned ring");
+    let preview_ring = RingBlock::create(std::process::id()).expect("preview ring");
+    owned_ring.header().publish(1, 0, 1);
+    preview_ring.header().publish(1, 0, 1);
+    assert!(owned_ring.header().take(1).is_some());
+    assert!(preview_ring.header().take(1).is_some());
+    assert_ne!(
+        owned_ring.header().reading.load(Ordering::SeqCst),
+        peerparty_protocol::frame_ring::NONE
+    );
+    assert_ne!(
+        preview_ring.header().reading.load(Ordering::SeqCst),
+        peerparty_protocol::frame_ring::NONE
+    );
+
+    let mut owned_pane = Pane::default();
+    owned_pane.draw.ring = Some(owned_ring.clone());
+    owned_pane.draw.preview = false;
+    let mut preview_pane = Pane::default();
+    preview_pane.draw.ring = Some(preview_ring.clone());
+    preview_pane.draw.preview = true;
+
+    stop_reading_owned(&[owned_pane, preview_pane]);
+    assert_eq!(
+        owned_ring.header().reading.load(Ordering::SeqCst),
+        peerparty_protocol::frame_ring::NONE,
+        "owned ring must be unpinned on device drop"
+    );
+    assert_ne!(
+        preview_ring.header().reading.load(Ordering::SeqCst),
+        peerparty_protocol::frame_ring::NONE,
+        "preview ring must remain untouched"
+    );
+}

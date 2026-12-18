@@ -777,3 +777,46 @@ fn frame_time_window_computes_stats_and_resets() {
     assert!(win.record(5_000_000).is_none());
     assert!(win.record(5_016_000).is_none());
 }
+
+#[test]
+fn clear_surface_for_preserves_other_generations_and_take_over_reannounces_on_zero() {
+    let _turn = scoped_capture_test();
+    let g1 = next_generation();
+    let g2 = next_generation();
+    send_surface(SurfaceMsg {
+        generation: g1,
+        width: 320,
+        height: 240,
+        ..SurfaceMsg::default()
+    });
+    send_surface(SurfaceMsg {
+        generation: g2,
+        width: 640,
+        height: 480,
+        ..SurfaceMsg::default()
+    });
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g2);
+
+    // Destroying a non-active window's swap chain (g1) leaves active g2 untouched.
+    clear_surface_for(&[g1]);
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g2);
+    {
+        let rep = crate::sys::lock(&STATE.reported);
+        assert!(!rep.iter().any(|m| m.generation == g1));
+        assert!(rep.iter().any(|m| m.generation == g2));
+    }
+
+    // Re-report g1 as active, then destroy g1: current drops to 0 while g2 remains in
+    // `reported`, and g2's next `take_over` immediately re-announces g2 as current.
+    send_surface(SurfaceMsg {
+        generation: g1,
+        width: 320,
+        height: 240,
+        ..SurfaceMsg::default()
+    });
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g1);
+    clear_surface_for(&[g1]);
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), 0);
+    assert!(ring::take_over(g2));
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g2);
+}

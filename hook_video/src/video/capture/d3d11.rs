@@ -397,6 +397,14 @@ impl D3d11Readback {
 }
 
 impl D3d11Capture {
+    /// Active generation of this capture's ring or pixel readback, if any.
+    pub(in crate::video) fn generation(&self) -> Option<u32> {
+        self.ring
+            .as_ref()
+            .map(|r| r.generation)
+            .or_else(|| self.readback.as_ref().and_then(|r| r.frames.generation()))
+    }
+
     /// Copies `backbuffer` (an ID3D11Texture2D of `device`, its values in `color_space`)
     /// into a free slot.
     pub fn capture(&mut self, device: usize, backbuffer: usize, color_space: u32) {

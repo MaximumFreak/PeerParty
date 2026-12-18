@@ -241,6 +241,8 @@ pub(super) struct ImportedSlot {
 
 pub(super) struct DmabufPane {
     pub(super) receiver: Arc<DmabufReceiver>,
+    pub(super) surface_epoch: u64,
+    pub(super) peer_id: u64,
     pub(super) generation: u32,
     pub(super) width: u32,
     pub(super) height: u32,
@@ -303,6 +305,11 @@ impl Blitter {
     }
 
     pub(super) fn drop_dmabuf_pane(&self, p: DmabufPane) {
+        if let Some(cur) = p.current_slot {
+            p.receiver
+                .send_release_for_peer(p.peer_id, p.generation, cur as u8);
+        }
+        p.receiver.release_import(p.peer_id);
         self.drop_dmabuf_slots(p.slots);
     }
 
@@ -322,8 +329,8 @@ impl Blitter {
                 dp.last_used_in_slot = None;
             }
         }
-        for (dmabuf, generation, slot) in self.slot_releases[s].drain(..) {
-            dmabuf.send_release(generation, slot);
+        for (dmabuf, peer_id, generation, slot) in self.slot_releases[s].drain(..) {
+            dmabuf.send_release_for_peer(peer_id, generation, slot);
         }
     }
 
@@ -509,6 +516,8 @@ impl Blitter {
         );
         Some(DmabufPane {
             receiver: dmabuf.clone(),
+            surface_epoch: set.surface_epoch,
+            peer_id: set.peer_id,
             generation: s.generation,
             width: s.width,
             height: s.height,
@@ -572,7 +581,12 @@ impl Blitter {
             self.dmabuf_caps_sent.resize(i + 1, None);
         }
         if !self.dmabuf_ext.can_import() || self.gfx.is_none() {
-            dmabuf.set_imported(false);
+            if self.dmabuf_panes[i].is_some() {
+                self.wait();
+                if let Some(old) = self.dmabuf_panes[i].take() {
+                    self.drop_dmabuf_pane(old);
+                }
+            }
             return false;
         }
         if should_send_host_caps(&mut self.dmabuf_caps_sent[i], dmabuf) {
@@ -586,15 +600,16 @@ impl Blitter {
                 }
             }
             self.dmabuf_failed[i] = None;
-            dmabuf.set_imported(false);
             return false;
         };
 
         let gen_id = set.surface.generation;
-        let rx_key = (Arc::as_ptr(dmabuf) as usize, gen_id);
+        let surface_epoch = set.surface_epoch;
+        let peer_id = set.peer_id;
+        let rx_key = (Arc::as_ptr(dmabuf) as usize, surface_epoch);
         let same = self.dmabuf_panes[i]
             .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(&p.receiver, dmabuf) && p.generation == gen_id);
+            .is_some_and(|p| Arc::ptr_eq(&p.receiver, dmabuf) && p.surface_epoch == surface_epoch);
 
         if !same {
             if self.dmabuf_failed[i] == Some(rx_key) {
@@ -608,13 +623,13 @@ impl Blitter {
             }
             match self.import_dmabuf_surface(i, dmabuf, &set) {
                 Some(imported) => {
+                    let imported_peer = imported.peer_id;
                     self.dmabuf_failed[i] = None;
                     self.dmabuf_panes[i] = Some(imported);
-                    dmabuf.set_imported(true);
+                    dmabuf.acquire_import(imported_peer);
                 }
                 None => {
                     self.dmabuf_failed[i] = Some(rx_key);
-                    dmabuf.set_imported(false);
                     if set.surface.drm_modifier != DRM_FORMAT_MOD_LINEAR
                         && set.surface.drm_modifier != DRM_FORMAT_MOD_INVALID
                     {
@@ -622,7 +637,7 @@ impl Blitter {
                             "peerparty: vkblit: pane {i} failed to import tiled DMA-BUF (gen {gen_id}, mod {:#x}, planes {}); requesting linear fallback",
                             set.surface.drm_modifier, set.surface.plane_count
                         );
-                        dmabuf.send_surface_reject(gen_id, true);
+                        dmabuf.send_surface_reject_for_peer(peer_id, gen_id, true);
                     }
                     return false;
                 }
@@ -642,6 +657,7 @@ impl Blitter {
                 {
                     release_prev = Some((
                         dp.receiver.clone(),
+                        dp.peer_id,
                         dp.generation,
                         old_slot as u8,
                         dp.last_used_in_slot.take(),
@@ -658,13 +674,13 @@ impl Blitter {
         } else {
             false
         };
-        if let Some((rx, generation, old_slot, last_used)) = release_prev {
+        if let Some((rx, rel_peer, generation, old_slot, last_used)) = release_prev {
             if let Some(target_slot) = release_target_slot(last_used, &self.in_flight, |s| unsafe {
                 (self.fx.get_fence_status)(self.dev, self.fences[s]) == 0
             }) {
-                self.slot_releases[target_slot].push((rx, generation, old_slot));
+                self.slot_releases[target_slot].push((rx, rel_peer, generation, old_slot));
             } else {
-                rx.send_release(generation, old_slot);
+                rx.send_release_for_peer(rel_peer, generation, old_slot);
             }
         }
         if let Some(sync_fd) = sync_to_wait {

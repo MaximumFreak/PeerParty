@@ -314,6 +314,14 @@ impl CpuFrames {
         }
     }
 
+    pub(in crate::video) fn generation(&self) -> Option<u32> {
+        match &self.target {
+            Target::None => None,
+            Target::Textures(r) => Some(r.generation),
+            Target::File(f) => Some(f.generation),
+        }
+    }
+
     fn ensure(&mut self, kind: Kind) -> bool {
         let pixels = capture::pixels();
         let epoch = capture::epoch();
