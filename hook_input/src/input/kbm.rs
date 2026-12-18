@@ -98,6 +98,7 @@ pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
         0x04 => snap.mouse.active && snap.mouse.is_down(MOUSE_MIDDLE),
         0x05 => snap.mouse.active && snap.mouse.is_down(MOUSE_X1),
         0x06 => snap.mouse.active && snap.mouse.is_down(MOUSE_X2),
+        0x5B | 0x5C => false,
         0..=255 => snap.keyboard.active && snap.keyboard.is_down(vkey as u8),
         _ => false,
     };
@@ -235,6 +236,7 @@ fn virtual_kbm_key_state(
         0x04 => mouse.active && mouse.is_down(MOUSE_MIDDLE),
         0x05 => mouse.active && mouse.is_down(MOUSE_X1),
         0x06 => mouse.active && mouse.is_down(MOUSE_X2),
+        0x5B | 0x5C => false,
         0..=255 => kb.active && kb.is_down(vkey as u8),
         _ => false,
     };
@@ -559,5 +561,54 @@ mod tests {
         assert_eq!(accepted, 2);
         assert_eq!(rejected_null, 0);
         assert_eq!(rejected_zero, 0);
+    }
+
+    #[test]
+    fn windows_keys_filtered_in_contained_panes_and_virtual_key_state() {
+        let _turn = crate::overlay::test_turn();
+        // Message-level suppression filters VK_LWIN / VK_RWIN only while contained.
+        for msg in [0x0100, 0x0101, 0x0104, 0x0105] {
+            assert!(is_contained_win_key_msg(msg, 0x5B, true));
+            assert!(is_contained_win_key_msg(msg, 0x5C, true));
+            assert!(!is_contained_win_key_msg(msg, 0x5B, false));
+            assert!(!is_contained_win_key_msg(msg, 0x5C, false));
+            assert!(!is_contained_win_key_msg(msg, 0x57, true));
+        }
+        assert!(!is_contained_win_key_msg(0x0102, 0x5B, true)); // WM_CHAR
+
+        // Virtual key-state helpers never report VK_LWIN / VK_RWIN as pressed.
+        let mut snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            ..Default::default()
+        };
+        snap.keyboard.active = true;
+        snap.keyboard.set(0x5B, true);
+        snap.keyboard.set(0x5C, true);
+        snap.keyboard.set(0x57, true);
+        assert_eq!(virtual_async_key_state(0x5B, &snap), 0);
+        assert_eq!(virtual_async_key_state(0x5C, &snap), 0);
+        assert_eq!(virtual_async_key_state(0x57, &snap), i16::MIN);
+        assert_eq!(virtual_kbm_key_state(0x5B, &snap.keyboard, &snap.mouse), 0);
+        assert_eq!(virtual_kbm_key_state(0x5C, &snap.keyboard, &snap.mouse), 0);
+        assert_eq!(
+            virtual_kbm_key_state(0x57, &snap.keyboard, &snap.mouse),
+            i16::MIN
+        );
+
+        // Raw Input keyboard reports drop VK_LWIN / VK_RWIN in Virtual mode only.
+        let make_raw_key = |vk: u16| {
+            let header = 24usize;
+            let mut buf = vec![0u8; header + 16];
+            buf[0..4].copy_from_slice(&1u32.to_le_bytes()); // RIM_TYPEKEYBOARD
+            buf[header + 6..header + 8].copy_from_slice(&vk.to_le_bytes());
+            (buf, header)
+        };
+        let (mut lwin, hdr) = make_raw_key(0x5B);
+        let (mut rwin, _) = make_raw_key(0x5C);
+        let (mut wkey, _) = make_raw_key(0x57);
+        assert!(!raw::keep_raw_with(&mut lwin, hdr, &Policy::Virtual(snap)));
+        assert!(!raw::keep_raw_with(&mut rwin, hdr, &Policy::Virtual(snap)));
+        assert!(raw::keep_raw_with(&mut wkey, hdr, &Policy::Virtual(snap)));
+        assert!(raw::keep_raw_with(&mut lwin, hdr, &Policy::PassThrough));
     }
 }

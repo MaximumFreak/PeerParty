@@ -66,6 +66,7 @@ type ShowCursorFn = unsafe extern "system" fn(i32) -> i32;
 type SetCursorFn = unsafe extern "system" fn(isize) -> isize;
 type DestroyCursorFn = unsafe extern "system" fn(isize) -> i32;
 type SetThreadDpiCtxFn = unsafe extern "system" fn(isize) -> isize;
+type LogicalToPhysicalPointFn = unsafe extern "system" fn(HWND, *mut POINT) -> i32;
 
 struct CursorDetours {
     set_pos: DetourSlot<SetCursorPosFn>,
@@ -79,6 +80,7 @@ struct CursorDetours {
     destroy_cursor: DetourSlot<DestroyCursorFn>,
     destroy_icon: DetourSlot<DestroyCursorFn>,
     set_thread_dpi_ctx: OnceLock<Option<SetThreadDpiCtxFn>>,
+    logical_to_physical: OnceLock<Option<LogicalToPhysicalPointFn>>,
 }
 
 impl CursorDetours {
@@ -95,6 +97,7 @@ impl CursorDetours {
             destroy_cursor: DetourSlot::new(),
             destroy_icon: DetourSlot::new(),
             set_thread_dpi_ctx: OnceLock::new(),
+            logical_to_physical: OnceLock::new(),
         }
     }
 }
@@ -1229,10 +1232,40 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Converts `pt` from the calling thread's logical screen coordinates into physical
+/// screen coordinates for `hwnd` (no-op for Per-Monitor V2 processes or when the Win8.1+
+/// export is unavailable).
+fn logical_to_physical_point(hwnd: HWND, pt: *mut POINT) {
+    let conv = *DETOURS.logical_to_physical.get_or_init(|| {
+        let m = module("user32.dll")?;
+        let a = proc_addr(m, c"LogicalToPhysicalPointForPerMonitorDPI".as_ptr().cast())?;
+        Some(unsafe { std::mem::transmute::<usize, LogicalToPhysicalPointFn>(a) })
+    });
+    if let Some(f) = conv {
+        unsafe { f(hwnd, pt) };
+    }
+}
+
+/// Pure helper: whether `get_physical_cursor_pos` should convert `pt` from the caller's
+/// logical screen space to physical screen space. Skips failed calls, null HWNDs, and
+/// `OFF_WINDOW` sentinels.
+pub(super) fn should_convert_physical_cursor_pos(rc: i32, pt: (i32, i32), has_hwnd: bool) -> bool {
+    rc != 0 && has_hwnd && pt != super::kbm::OFF_WINDOW
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_physical_cursor_pos(pt: *mut POINT) -> i32 {
         if ours() {
-            return unsafe { super::cursor_pos(pt) };
+            let rc = unsafe { super::cursor_pos(pt) };
+            if !pt.is_null() {
+                let _err = LastErrorGuard::new();
+                let p = unsafe { *pt };
+                let hwnd = crate::window::game_window() as HWND;
+                if should_convert_physical_cursor_pos(rc, (p.x, p.y), !hwnd.is_null()) {
+                    logical_to_physical_point(hwnd, pt);
+                }
+            }
+            return rc;
         }
         DETOURS.physical_pos.call_or(0, |h| unsafe { h.call(pt) })
     }
@@ -1838,5 +1871,17 @@ mod tests {
             res
         };
         assert_eq!(pos, (Some((640, 360)), false));
+    }
+
+    #[test]
+    fn physical_cursor_pos_conversion_skips_errors_null_hwnd_and_off_window() {
+        assert!(should_convert_physical_cursor_pos(1, (640, 360), true));
+        assert!(!should_convert_physical_cursor_pos(0, (640, 360), true));
+        assert!(!should_convert_physical_cursor_pos(1, (640, 360), false));
+        assert!(!should_convert_physical_cursor_pos(
+            1,
+            super::super::kbm::OFF_WINDOW,
+            true
+        ));
     }
 }
