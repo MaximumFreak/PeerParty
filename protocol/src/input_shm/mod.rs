@@ -118,6 +118,9 @@ pub const POINTER_LIVE_OS: u32 = 1 << 0;
 /// foreground (no overlay or Layout Studio open), so a one-shot visible `SetCursorPos`
 /// from the game may move the real pointer into its pane.
 pub const POINTER_COMPOSITOR_FRONT: u32 = 1 << 1;
+/// `PaneProjection::flags`: 2-bit clockwise quarter-turn rotation (`0..=3` for 0°/90°/180°/270°).
+pub const POINTER_ROTATION_SHIFT: u32 = 2;
+pub const POINTER_ROTATION_MASK: u32 = 0b11 << POINTER_ROTATION_SHIFT;
 
 /// Offset and size of the bidirectional `CursorChannel` inside the mapped 4 KiB page,
 /// past `InputHeader` (256 bytes).

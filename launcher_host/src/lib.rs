@@ -109,8 +109,8 @@ const VK_F2: u32 = 0x71;
 const VK_F3: u32 = 0x72;
 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
-fn current_cursor_rel_to(mon: MonitorBounds) -> Option<(i32, i32)> {
-    platform::current_cursor_rel_to(mon)
+fn current_cursor_rel_to(mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32)> {
+    platform::current_cursor_rel_to(mon_idx, mon)
 }
 
 /// Whether `pid` belongs to Xbox Game Bar (which can momentarily take focus or overlay
@@ -1405,7 +1405,7 @@ impl SessionHost {
             }) {
                 self.shell.ui.sync_cursor_rel(
                     (mon_bounds.width, mon_bounds.height),
-                    current_cursor_rel_to(mon_bounds),
+                    current_cursor_rel_to(shell_mon, mon_bounds),
                 );
             }
         }

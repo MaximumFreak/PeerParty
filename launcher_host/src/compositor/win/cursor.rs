@@ -513,7 +513,8 @@ impl HostWindow {
         let mut tl = POINT { x: d.x, y: d.y };
         unsafe { ClientToScreen(self.hwnd, &mut tl) };
         let flags = if live_os { POINTER_LIVE_OS } else { 0 }
-            | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
+            | if front { POINTER_COMPOSITOR_FRONT } else { 0 }
+            | PaneProjection::rotation_flags(s.rotation);
         PaneProjection {
             dest_x: tl.x,
             dest_y: tl.y,
@@ -581,7 +582,7 @@ impl HostWindow {
                 dest_h: d.height,
                 uv_bits: PaneProjection::uv_to_bits(s.uv),
                 compositor_hwnd: 0,
-                flags: 0,
+                flags: PaneProjection::rotation_flags(s.rotation),
             };
             // Map a sub-window clip rect when large enough to be a real visible cursor
             // confinement; tiny 1x1 mouselook clips keep the whole pane.

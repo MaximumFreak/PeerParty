@@ -873,3 +873,50 @@ fn fast_path_generation_wrap_never_exposes_zero_to_concurrent_reader() {
     });
     assert_eq!(fm.generation(), 1);
 }
+
+#[test]
+fn pane_projection_rotation_round_trips_and_projects_clip_rects() {
+    for rot in 0..4u8 {
+        let proj = PaneProjection {
+            dest_x: -1000,
+            dest_y: 200,
+            dest_w: 800,
+            dest_h: 600,
+            uv_bits: PaneProjection::uv_to_bits([0.0, 0.0, 1.0, 1.0]),
+            compositor_hwnd: 0,
+            flags: POINTER_LIVE_OS | PaneProjection::rotation_flags(rot),
+        };
+        assert_eq!(proj.rotation(), rot);
+        assert!(proj.live_os());
+
+        // Asymmetric point near top-left of game client (100, 50) in 1000x500.
+        let (sx, sy) = proj.unproject_from_client(100, 50, 1000, 500).unwrap();
+        let (gx, gy) = proj.project_to_client(sx, sy, 1000, 500).unwrap();
+        assert!(
+            (gx - 100).abs() <= 2 && (gy - 50).abs() <= 2,
+            "rot={rot}: ({sx},{sy}) -> ({gx},{gy}) expected ~(100,50)"
+        );
+
+        // Verify corner orientation for each quarter-turn.
+        // Client top-left (u=0, v=0) -> screen:
+        // rot 0: (-1000, 200), rot 1 (90° CW): (-201, 200), rot 2 (180°): (-201, 799), rot 3 (270° CW): (-1000, 799)
+        let (tl_x, tl_y) = proj.unproject_from_client(0, 0, 1000, 500).unwrap();
+        match rot {
+            0 => assert_eq!((tl_x, tl_y), (-1000, 200)),
+            1 => assert_eq!((tl_x, tl_y), (-201, 200)),
+            2 => assert_eq!((tl_x, tl_y), (-201, 799)),
+            3 => assert_eq!((tl_x, tl_y), (-1000, 799)),
+            _ => unreachable!(),
+        }
+
+        // Clip rect covering top-left quadrant [0.0..0.5, 0.0..0.25] in client space.
+        let clip = proj.project_clip_rect([0.0, 0.0, 0.5, 0.25]).unwrap();
+        match rot {
+            0 => assert_eq!(clip, [-1000, 200, -600, 350]),
+            1 => assert_eq!(clip, [-400, 200, -200, 500]),
+            2 => assert_eq!(clip, [-600, 650, -200, 800]),
+            3 => assert_eq!(clip, [-1000, 500, -800, 800]),
+            _ => unreachable!(),
+        }
+    }
+}

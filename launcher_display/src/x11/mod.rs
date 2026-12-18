@@ -155,6 +155,7 @@ type SurfaceEntry = (Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>, bool);
 
 /// The window and its drawing thread.
 pub struct LinuxWindow {
+    monitor: usize,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     surfaces: Vec<SurfaceEntry>,
@@ -222,6 +223,7 @@ impl LinuxWindow {
             {
                 if rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false) {
                     return Some(LinuxWindow {
+                        monitor,
                         shared,
                         thread: Some(thread),
                         surfaces: Vec::new(),
@@ -255,12 +257,18 @@ impl LinuxWindow {
             return None;
         }
         Some(LinuxWindow {
+            monitor,
             shared,
             thread: Some(thread),
             surfaces: Vec::new(),
             dmabufs: Vec::new(),
             panes: Vec::new(),
         })
+    }
+
+    /// Index of the monitor hosting this compositor window.
+    pub fn monitor(&self) -> usize {
+        self.monitor
     }
 
     /// Returns live Wayland `wp_fractional_scale_v1` scale factor (`Some(scale)`) when
@@ -294,7 +302,7 @@ impl LinuxWindow {
         let top = bnd.y.saturating_add(dest.y);
         let right = left.saturating_add(dest.width as i32);
         let bottom = top.saturating_add(dest.height as i32);
-        if let Some((ax, ay)) = crate::unix::input::last_cursor_pos()
+        if let Some((ax, ay)) = crate::unix::input::last_cursor_pos_on(self.monitor)
             && (left..right).contains(&ax)
             && (top..bottom).contains(&ay)
         {
@@ -303,7 +311,11 @@ impl LinuxWindow {
         let cx = dest.x.saturating_add((dest.width / 2) as i32);
         let cy = dest.y.saturating_add((dest.height / 2) as i32);
         *lock(&self.shared.pending_warp) = Some((cx, cy));
-        crate::unix::input::record_cursor_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+        crate::unix::input::record_cursor_pos_on(
+            self.monitor,
+            bnd.x.saturating_add(cx),
+            bnd.y.saturating_add(cy),
+        );
         self.shared.wake();
         true
     }

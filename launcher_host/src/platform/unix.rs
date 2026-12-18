@@ -207,8 +207,8 @@ pub(crate) fn create_input_block_for_slot(endpoint: &IpcEndpoint, slot: u32) -> 
 // ---------------------------------------------------------------------------
 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
-pub(crate) fn current_cursor_rel_to(mon: MonitorBounds) -> Option<(i32, i32)> {
-    let (x, y) = crate_exports::unix::input::last_cursor_pos()?;
+pub(crate) fn current_cursor_rel_to(mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32)> {
+    let (x, y) = crate_exports::unix::input::last_cursor_pos_on(mon_idx)?;
     let right = mon
         .x
         .saturating_add(i32::try_from(mon.width).unwrap_or(i32::MAX));

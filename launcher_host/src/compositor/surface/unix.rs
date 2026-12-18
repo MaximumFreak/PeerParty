@@ -524,7 +524,12 @@ pub fn cursor_screen(
     let (src_w, src_h) = cached
         .and_then(CachedPane::source_size)
         .unwrap_or((dest.width, dest.height));
-    let (gx, gy) = if let Some((abs_x, abs_y)) = crate::unix::input::last_cursor_pos() {
+    let cursor_pos = if let Some(w) = output {
+        crate::unix::input::last_cursor_pos_on(w.0.monitor())
+    } else {
+        crate::unix::input::last_cursor_pos()
+    };
+    let (gx, gy) = if let Some((abs_x, abs_y)) = cursor_pos {
         let cx = abs_x.saturating_sub(bounds.x);
         let cy = abs_y.saturating_sub(bounds.y);
         crate::compositor::map_point_to_source_uv_rotated(cx, cy, dest, uv, src_w, src_h, rot)?
@@ -546,15 +551,15 @@ pub fn pane_projection(
 ) -> PaneProjection {
     use peerparty_protocol::input_shm::{POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS};
 
-    let (xid, bounds, dest, uv) = if let Some(w) = output {
+    let (xid, bounds, dest, uv, rot) = if let Some(w) = output {
         let xid = w.0.xid();
-        let Some((d, uv, _)) = w.0.pane_dest_uv_rot(i) else {
+        let Some((d, uv, rot)) = w.0.pane_dest_uv_rot(i) else {
             return PaneProjection {
                 compositor_hwnd: xid,
                 ..Default::default()
             };
         };
-        (xid, w.0.client_bounds(), d, uv)
+        (xid, w.0.client_bounds(), d, uv, rot)
     } else {
         let Some(b) = fallback.monitor_bounds else {
             return PaneProjection::default();
@@ -562,7 +567,7 @@ pub fn pane_projection(
         let Some(d) = fallback.display_pane else {
             return PaneProjection::default();
         };
-        (0, b, d, [0.0, 0.0, 1.0, 1.0])
+        (0, b, d, [0.0, 0.0, 1.0, 1.0], fallback.rotation)
     };
     if dest.width == 0 || dest.height == 0 {
         return PaneProjection {
@@ -571,7 +576,8 @@ pub fn pane_projection(
         };
     }
     let flags = if live_os { POINTER_LIVE_OS } else { 0 }
-        | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
+        | if front { POINTER_COMPOSITOR_FRONT } else { 0 }
+        | PaneProjection::rotation_flags(rot);
     PaneProjection {
         dest_x: bounds.x.saturating_add(dest.x),
         dest_y: bounds.y.saturating_add(dest.y),
