@@ -17,20 +17,33 @@ type MatcherCreateFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
 static MATCHER_CREATE: DetourSlot<MatcherCreateFn> = DetourSlot::new();
 
 /// Rewrites `wss://<host>...` to `ws://<host>...` when `<host>` is a Normcore Matcher
-/// host handled by PeerParty's local stand-in. Returns `None` for already-cleartext URLs
-/// or any host outside Normcore's configured host set.
+/// host handled by PeerParty's local stand-in. Strips an explicit `:443` port so plain
+/// `ws://` connects to PeerParty's cleartext port-80 listener rather than the TLS-only
+/// port-443 listener. Returns `None` for already-cleartext URLs or any host outside
+/// Normcore's configured host set.
 pub(crate) fn rewrite_matcher_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
-    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("wss://") {
+    if !trimmed
+        .as_bytes()
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"wss://"))
+    {
         return None;
     }
     let rest = &trimmed[6..];
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let (authority, tail) = match rest.find(['/', '?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let (userinfo_prefix, host_port) = match authority.rsplit_once('@') {
+        Some((user, hp)) => (&authority[..user.len() + 1], hp),
+        None => ("", authority),
+    };
     if !super::config::is_host(host_port) {
         return None;
     }
-    Some(format!("ws://{rest}"))
+    let rewritten_host_port = host_port.strip_suffix(":443").unwrap_or(host_port);
+    Some(format!("ws://{userinfo_prefix}{rewritten_host_port}{tail}"))
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -97,6 +110,14 @@ mod tests {
             rewrite_matcher_url("WSS://normcore-matcher.normcore.io:3000/v1").as_deref(),
             Some("ws://normcore-matcher.normcore.io:3000/v1")
         );
+        assert_eq!(
+            rewrite_matcher_url("wss://normcore-matcher.normcore.io:443").as_deref(),
+            Some("ws://normcore-matcher.normcore.io")
+        );
+        assert_eq!(
+            rewrite_matcher_url("wss://normcore-matcher.normcore.io:443/v1?a=1").as_deref(),
+            Some("ws://normcore-matcher.normcore.io/v1?a=1")
+        );
     }
 
     #[test]
@@ -107,5 +128,7 @@ mod tests {
         );
         assert_eq!(rewrite_matcher_url("wss://example.com:3000"), None);
         assert_eq!(rewrite_matcher_url("https://normcore.io"), None);
+        // Multi-byte UTF-8 crossing byte index 6 must not panic.
+        assert_eq!(rewrite_matcher_url("éé🔥://normcore.io"), None);
     }
 }
