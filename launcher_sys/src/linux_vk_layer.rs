@@ -254,23 +254,41 @@ pub fn should_preload_gl_layer(gl_layer_env: Option<&str>) -> bool {
     gl_layer_env.and_then(peerparty_protocol::env::parse_bool) != Some(false)
 }
 
-/// Appends `library_path` to an existing `LD_PRELOAD` value using `:`, avoiding
-/// duplicate entries whether the existing list is colon- or space-separated.
-pub fn append_ld_preload(existing: Option<&str>, library_path: &Path) -> String {
+fn is_mangohud_preload_token(token: &str) -> bool {
+    let file_name = token.rsplit('/').next().unwrap_or(token);
+    file_name.starts_with("libMangoHud") && file_name.contains(".so")
+}
+
+/// Removes MangoHud preload libraries (`libMangoHud*.so*`) from an `LD_PRELOAD`
+/// value, splitting on `:` and ASCII whitespace as `ld.so` does and preserving
+/// all other entries in order. Returns `None` if no entries remain.
+pub fn strip_mangohud_ld_preload(existing: Option<&str>) -> Option<String> {
+    let prev = existing?;
+    let kept: Vec<&str> = prev
+        .split(|c: char| c == ':' || c.is_ascii_whitespace())
+        .filter(|entry| !entry.is_empty() && !is_mangohud_preload_token(entry))
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(":"))
+    }
+}
+
+/// Prepends `library_path` ahead of an existing `LD_PRELOAD` value using `:`,
+/// deduplicating any prior occurrence whether the existing list is colon- or
+/// space-separated.
+pub fn prepend_ld_preload(existing: Option<&str>, library_path: &Path) -> String {
     let lib_str = library_path.to_string_lossy();
-    match existing.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(prev) => {
-            if prev
-                .split(|c: char| c == ':' || c.is_ascii_whitespace())
-                .any(|entry| !entry.is_empty() && entry == lib_str.as_ref())
-            {
-                prev.to_string()
-            } else {
-                format!("{prev}:{lib_str}")
+    let mut entries = vec![lib_str.as_ref()];
+    if let Some(prev) = existing {
+        for entry in prev.split(|c: char| c == ':' || c.is_ascii_whitespace()) {
+            if !entry.is_empty() && entry != lib_str.as_ref() {
+                entries.push(entry);
             }
         }
-        None => lib_str.into_owned(),
     }
+    entries.join(":")
 }
 
 #[cfg(test)]
@@ -497,22 +515,60 @@ mod tests {
     }
 
     #[test]
-    fn append_ld_preload_merges_and_deduplicates_colon_and_space_lists() {
+    fn prepend_ld_preload_prepends_and_deduplicates_colon_and_space_lists() {
         let lib =
             Path::new("/home/player/.local/share/peerparty/vk_layer/libpeerparty_vk_layer.so");
-        assert_eq!(append_ld_preload(None, lib), lib.to_string_lossy());
-        assert_eq!(append_ld_preload(Some("   "), lib), lib.to_string_lossy());
+        let lib_str = lib.to_string_lossy();
+        assert_eq!(prepend_ld_preload(None, lib), lib_str);
+        assert_eq!(prepend_ld_preload(Some("   "), lib), lib_str);
         assert_eq!(
-            append_ld_preload(Some("/usr/lib/gameoverlayrenderer.so"), lib),
-            format!("/usr/lib/gameoverlayrenderer.so:{}", lib.to_string_lossy())
+            prepend_ld_preload(Some("/usr/lib/gameoverlayrenderer.so"), lib),
+            format!("{lib_str}:/usr/lib/gameoverlayrenderer.so")
         );
-        // Existing colon-separated duplicate is preserved without re-appending.
-        let colon = format!("/usr/lib/a.so:{}", lib.to_string_lossy());
-        assert_eq!(append_ld_preload(Some(&colon), lib), colon);
-        // Existing space- or tab-separated duplicate is also recognized.
-        let space = format!("/usr/lib/a.so {}", lib.to_string_lossy());
-        assert_eq!(append_ld_preload(Some(&space), lib), space);
-        let tab = format!("/usr/lib/a.so\t{}", lib.to_string_lossy());
-        assert_eq!(append_ld_preload(Some(&tab), lib), tab);
+        // Existing colon-separated duplicate at the end is deduplicated and moved to front.
+        let colon = format!("/usr/lib/a.so:{lib_str}");
+        assert_eq!(
+            prepend_ld_preload(Some(&colon), lib),
+            format!("{lib_str}:/usr/lib/a.so")
+        );
+        // Existing space- or tab-separated duplicate is also deduplicated and moved to front.
+        let space = format!("/usr/lib/a.so {lib_str} /usr/lib/b.so");
+        assert_eq!(
+            prepend_ld_preload(Some(&space), lib),
+            format!("{lib_str}:/usr/lib/a.so:/usr/lib/b.so")
+        );
+        let tab = format!("/usr/lib/a.so\t{lib_str}");
+        assert_eq!(
+            prepend_ld_preload(Some(&tab), lib),
+            format!("{lib_str}:/usr/lib/a.so")
+        );
+    }
+
+    #[test]
+    fn strip_mangohud_ld_preload_removes_mangohud_and_preserves_others() {
+        assert_eq!(strip_mangohud_ld_preload(None), None);
+        assert_eq!(strip_mangohud_ld_preload(Some("   ")), None);
+        assert_eq!(
+            strip_mangohud_ld_preload(Some(
+                "/usr/$LIB/mangohud/libMangoHud_shim.so:/usr/$LIB/mangohud/libMangoHud_opengl.so"
+            )),
+            None
+        );
+        assert_eq!(
+            strip_mangohud_ld_preload(Some(
+                "/home/player/.local/share/peerparty/vk_layer/$LIB/libpeerparty_vk_layer.so:/usr/$LIB/mangohud/libMangoHud_dlsym.so /usr/lib/mangohud/libMangoHud.so.0:/usr/lib/libcustom.so"
+            )),
+            Some(
+                "/home/player/.local/share/peerparty/vk_layer/$LIB/libpeerparty_vk_layer.so:/usr/lib/libcustom.so"
+                    .to_string()
+            )
+        );
+        // Non-MangoHud entries and non-.so paths are preserved intact.
+        assert_eq!(
+            strip_mangohud_ld_preload(Some(
+                "/usr/lib/gameoverlayrenderer.so /tmp/libMangoHud_notes.txt"
+            )),
+            Some("/usr/lib/gameoverlayrenderer.so:/tmp/libMangoHud_notes.txt".to_string())
+        );
     }
 }

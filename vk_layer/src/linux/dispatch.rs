@@ -136,6 +136,22 @@ pub(super) fn intercepted_device_proc(
     None
 }
 
+pub(super) unsafe fn resolve_instance_device_proc(
+    instance: vk::VkInstance,
+    p_name: *const c_char,
+    name: &CStr,
+    capture_enabled: bool,
+    next_gipa: vk::PfnVkGetInstanceProcAddr,
+) -> vk::PfnVkVoidFunction {
+    let next = unsafe { next_gipa(instance, p_name) };
+    if next.is_some()
+        && let Some(f) = intercepted_device_proc(name, capture_enabled, None)
+    {
+        return Some(f);
+    }
+    next
+}
+
 ffi_fn! {
     /// # Safety
     /// Called by the Khronos Vulkan loader per the `vkGetInstanceProcAddr` ABI contract.
@@ -183,11 +199,8 @@ ffi_fn! {
             {
                 return as_void_fn(get_physical_device_memory_properties2_khr as *const ());
             }
-            if let Some(f) = intercepted_device_proc(name, is_layer_enabled(), None) {
-                return Some(f);
-            }
             let next_gipa = instances().lock().get(&dispatch_key(instance)).map(|d| d.next_gipa)?;
-            next_gipa(instance, p_name)
+            resolve_instance_device_proc(instance, p_name, name, is_layer_enabled(), next_gipa)
         }
     }
 }
