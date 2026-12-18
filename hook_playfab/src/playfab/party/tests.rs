@@ -1040,3 +1040,33 @@ fn end_network_clears_local_endpoint_and_destroy_endpoint_rejects_forgotten_netw
     assert_eq!(s.destroy_endpoint(None, NET, ep, 56), E_NETWORK_GONE);
     assert_eq!(s.queue.len(), before);
 }
+
+#[test]
+fn local_departure_reason_handles_closed_kicked_left_and_disconnected() {
+    let me = PeerId([0x11; 16]);
+    let other = PeerId([0x22; 16]);
+    assert_eq!(
+        state::local_departure_reason(me, me, MemberStatus::Kicked),
+        Some(REASON_KICKED)
+    );
+    assert_eq!(
+        state::local_departure_reason(me, me, MemberStatus::Closed),
+        Some(REASON_DISCONNECTED)
+    );
+    assert_eq!(
+        state::local_departure_reason(me, me, MemberStatus::Left),
+        Some(REASON_DISCONNECTED)
+    );
+    assert_eq!(
+        state::local_departure_reason(me, me, MemberStatus::Disconnected),
+        Some(REASON_DISCONNECTED)
+    );
+    assert_eq!(
+        state::local_departure_reason(me, me, MemberStatus::Joined),
+        None
+    );
+    assert_eq!(
+        state::local_departure_reason(me, other, MemberStatus::Left),
+        None
+    );
+}

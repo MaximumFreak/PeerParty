@@ -1678,3 +1678,30 @@ fn timed_out_join_clears_join_secret() {
         } if lobby == "expired-lobby"
     )));
 }
+
+#[test]
+fn removed_while_joining_emits_join_done_instead_of_member_status() {
+    let me = PeerId([1; 16]);
+    let owner = PeerId([2; 16]);
+    for (status, expected) in [
+        (MemberStatus::Closed, JoinResult::NotFound),
+        (MemberStatus::Kicked, JoinResult::NotAllowed),
+    ] {
+        let mut l = Lobby::new("pf.lobby");
+        l.id = "j".into();
+        l.owner = owner;
+        let mut s = State::default();
+        s.lobbies
+            .insert(l.id.clone(), Held::new(l.clone(), Role::Joining));
+        s.joins
+            .insert(l.id.clone(), Instant::now() + Duration::from_secs(5));
+        s.removed(me, owner, l.id.clone(), status);
+        assert!(!s.lobbies.contains_key(&l.id));
+        assert!(!s.joins.contains_key(&l.id));
+        assert_eq!(s.events.len(), 1);
+        assert!(matches!(
+            s.events.pop_front(),
+            Some(Event::JoinDone { lobby, result }) if lobby == "j" && result == expected
+        ));
+    }
+}

@@ -817,17 +817,28 @@ impl State {
 
     /// The owner closed the lobby or kicked us out of it.
     pub(super) fn removed(&mut self, me: PeerId, from: PeerId, id: String, status: MemberStatus) {
-        let ours = self
+        let role = self
             .lobbies
             .get(&id)
-            .is_some_and(|h| h.role != Role::Hosting && h.lobby.owner == from);
-        if ours {
-            self.lobbies.remove(&id);
-            self.joins.remove(&id);
-            self.by_id.remove(&id);
-            self.join_secrets.remove(&id);
-            self.owner_checks.remove(&id);
-            self.owners_asked.remove(&id);
+            .filter(|h| h.role != Role::Hosting && h.lobby.owner == from)
+            .map(|h| h.role);
+        let Some(role) = role else {
+            return;
+        };
+        self.lobbies.remove(&id);
+        self.joins.remove(&id);
+        self.by_id.remove(&id);
+        self.join_secrets.remove(&id);
+        self.owner_checks.remove(&id);
+        self.owners_asked.remove(&id);
+        if role == Role::Joining {
+            let result = if status == MemberStatus::Kicked {
+                JoinResult::NotAllowed
+            } else {
+                JoinResult::NotFound
+            };
+            self.events.push_back(Event::JoinDone { lobby: id, result });
+        } else {
             self.events.push_back(Event::MemberStatus {
                 lobby: id,
                 member: me,

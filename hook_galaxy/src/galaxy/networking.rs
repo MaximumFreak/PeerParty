@@ -188,6 +188,20 @@ vmethod! { fn connection_type(_this: usize, _to: Gid) -> u32 { ours(); 1 } }
 
 // ---- events ----
 
+/// Maps a local player's lobby removal status to Galaxy's `LobbyLeaveReason` (or
+/// pre-1.133 `bool ioFailure`). Returns `None` for non-departure statuses.
+pub(super) fn local_leave_reason(status: MemberStatus, ver: (u32, u32, u32)) -> Option<u32> {
+    match status {
+        // LOBBY_LEAVE_REASON_LOBBY_CLOSED, or no I/O failure before 1.133.
+        MemberStatus::Closed | MemberStatus::Kicked | MemberStatus::Left => {
+            Some(if ver >= (1, 133, 0) { 2 } else { 0 })
+        }
+        // LOBBY_LEAVE_REASON_CONNECTION_LOST, or I/O failure before 1.133.
+        MemberStatus::Disconnected => Some(if ver >= (1, 133, 0) { 3 } else { 1 }),
+        _ => None,
+    }
+}
+
 pub(super) fn on_event(ev: &Event) {
     match ev {
         Event::SearchDone { search, results } => search_done(*search, results),
@@ -267,7 +281,7 @@ pub(super) fn on_event(ev: &Event) {
             let Some(id) = lobby_of(lobby) else { return };
             let who = galaxy_id(*member);
             let me = lan().map(|l| l.me()) == Some(*member);
-            if me && *status == MemberStatus::Closed {
+            if me && let Some(reason) = local_leave_reason(*status, sdk()) {
                 {
                     let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
                     st.owners.remove(&id);
@@ -275,8 +289,6 @@ pub(super) fn on_event(ev: &Event) {
                     st.messages.forget(id);
                 }
                 let to = targets(LOBBY_LEFT, 0);
-                // LOBBY_LEAVE_REASON_LOBBY_CLOSED, or no I/O failure before 1.133.
-                let reason = if sdk() >= (1, 133, 0) { 2 } else { 0 };
                 later(move || {
                     for l in to {
                         virt!(l, 1, fn(*const u64, u32), &id, reason);
