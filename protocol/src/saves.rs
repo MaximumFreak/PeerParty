@@ -625,7 +625,7 @@ fn normalize_posix(path: &str) -> String {
 /// Joins a normalized zone root with a safe relative path, preserving POSIX `/` paths on
 /// Unix (e.g., Wine/Proton prefix paths) and `\` paths on Windows.
 fn join_root(root: &str, rel: &str) -> String {
-    if root.starts_with('/') && !root.starts_with("//") {
+    if root.starts_with('/') && !root.starts_with("//") && !root.starts_with("/\\") {
         let base = normalize_posix(root);
         if rel.is_empty() {
             return base;
@@ -1108,6 +1108,35 @@ mod tests {
             Some("/mnt/saves/custom/slot1.dat")
         );
         assert_eq!(real_path(&posix, Zone::LocalLow, r"..\escape"), None);
+        // Windows UNC and `\\?\` roots must stay Windows-formatted, never classified as POSIX.
+        let unc = Roots {
+            local_low: Some(r"\\server\share\AppData\LocalLow".into()),
+            roaming: Some("//server/share/AppData/Roaming".into()),
+            documents: Some(r"/\server\share\Documents".into()),
+            saved_games: Some(r"\\?\C:\Users\a\Saved Games".into()),
+            game_dir: Some(r"\\?\UNC\server\share\Game".into()),
+            ..Roots::default()
+        };
+        assert_eq!(
+            real_path(&unc, Zone::LocalLow, "Co/Game").as_deref(),
+            Some(r"\\server\share\AppData\LocalLow\Co\Game")
+        );
+        assert_eq!(
+            real_path(&unc, Zone::Roaming, "Co/Game").as_deref(),
+            Some(r"\\server\share\AppData\Roaming\Co\Game")
+        );
+        assert_eq!(
+            real_path(&unc, Zone::Documents, "My Games/Game").as_deref(),
+            Some(r"\\server\share\Documents\My Games\Game")
+        );
+        assert_eq!(
+            real_path(&unc, Zone::SavedGames, "Game/slot1.sav").as_deref(),
+            Some(r"C:\Users\a\Saved Games\Game\slot1.sav")
+        );
+        assert_eq!(
+            real_path(&unc, Zone::GameDir, "Saves/slot1.sav").as_deref(),
+            Some(r"\\?\UNC\server\share\Game\Saves\slot1.sav")
+        );
         // A game kept in AppData is its folder, read through, not a save zone.
         let mut inside = r.clone();
         inside.game_dir = Some(r"C:\Users\a\AppData\Local\Programs\Game".into());

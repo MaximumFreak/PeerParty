@@ -681,6 +681,13 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                             to()
                         }
                         Err(e) => {
+                            if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
+                                log!(
+                                    "gap: saves: {real} couldn't be copied for player {} ({e}); not claiming ownership",
+                                    st.slot + 1
+                                );
+                                return to();
+                            }
                             log!(
                                 "gap: saves: {real} couldn't be copied for player {} ({e}); it starts as a new file there",
                                 st.slot + 1
@@ -1495,6 +1502,43 @@ pub(crate) mod tests {
             panic!("expected redirect to sandbox");
         };
         assert_eq!(std::fs::read_to_string(&preserved_str).unwrap(), "p2-data");
+
+        // A failed copy-up on `WriteExisting` (e.g. source file locked exclusively) must not
+        // poison `VFS.own` and hide Player 1's file from subsequent reads.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = game.join("locked.ini");
+            std::fs::write(&locked, "locked-p1").unwrap();
+            let _exclusive = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap();
+            let Route::To(locked_sandbox) = route(&locked.to_string_lossy(), Intent::WriteExisting)
+            else {
+                panic!("expected redirect to sandbox");
+            };
+            assert!(!Path::new(&locked_sandbox).exists());
+            assert_eq!(
+                route(&locked.to_string_lossy(), Intent::Read),
+                Route::Same,
+                "failed WriteExisting copy-up must not claim phantom ownership"
+            );
+        }
+
+        // A leftover read-only staging file must still be replaced cleanly on copy-up.
+        let ro_real = game.join("readonly.ini");
+        std::fs::write(&ro_real, "ro-p1").unwrap();
+        let ro_stage = gd_sandbox.join("readonly.ini.peerparty-copy");
+        std::fs::write(&ro_stage, "stale-ro").unwrap();
+        let mut perms = std::fs::metadata(&ro_stage).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_stage, perms).unwrap();
+        let Route::To(ro_sandbox) = route(&ro_real.to_string_lossy(), Intent::Write) else {
+            panic!("expected copy-up over read-only staging leftover");
+        };
+        assert_eq!(std::fs::read_to_string(&ro_sandbox).unwrap(), "ro-p1");
 
         uninstall();
         let _ = std::fs::remove_dir_all(&b);
