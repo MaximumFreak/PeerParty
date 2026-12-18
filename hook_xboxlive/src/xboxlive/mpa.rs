@@ -71,7 +71,15 @@ impl Activity {
             .as_str()
             .unwrap_or("WindowsOneCore")
             .to_string();
-        let sequence_number = j.get("sequenceNumber").as_u64().unwrap_or(0);
+        let sequence_number = j
+            .get("sequenceNumber")
+            .as_u64()
+            .or_else(|| {
+                j.get("sequenceNumber")
+                    .as_str()
+                    .and_then(|s| s.parse::<u64>().ok())
+            })
+            .unwrap_or(0);
         Some(Self {
             title_id,
             connection_string,
@@ -152,11 +160,25 @@ fn lan_activity(title_id: u32, xuid: u64) -> Option<Activity> {
 pub fn handle(method: &str, path_and_query: &str, body: &Json) -> (u16, String) {
     let path = path_and_query.split('?').next().unwrap_or_default();
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let get = method.eq_ignore_ascii_case("GET");
     let put = method.eq_ignore_ascii_case("PUT");
     let post = method.eq_ignore_ascii_case("POST");
     let delete = method.eq_ignore_ascii_case("DELETE");
 
     match segs.as_slice() {
+        // GET /titles/{titleId}/users/{xuid}/activities
+        ["titles", title_seg, "users", user_seg, "activities"] if get => {
+            let Some(title_id) = parse_title_id(title_seg) else {
+                return (400, String::new());
+            };
+            let Some(xuid) = parse_user_id(user_seg) else {
+                return (400, String::new());
+            };
+            match lan_activity(title_id, xuid) {
+                Some(act) => (200, act.to_json().to_string()),
+                None => (404, String::new()),
+            }
+        }
         // PUT /titles/{titleId}/users/{xuid}/activities
         ["titles", title_seg, "users", user_seg, "activities"] if put => {
             let Some(title_id) = parse_title_id(title_seg) else {
@@ -281,6 +303,13 @@ mod tests {
 
         state.clear(305419896, 2533274800000001);
         assert!(state.get(305419896, 2533274800000001).is_none());
+
+        // Official MPA SetActivityRequest sends sequenceNumber as a stringified u64.
+        let str_seq =
+            Json::parse(r#"{"sequenceNumber":"1734512345","connectionString":"join://host-2"}"#)
+                .unwrap();
+        let act2 = Activity::from_json(&str_seq, 305419896).unwrap();
+        assert_eq!(act2.sequence_number, 1734512345);
     }
 
     #[test]

@@ -220,6 +220,27 @@ pub fn own_xuid_in(host: &str, path: &str) -> Option<u64> {
     if mine {
         return api::parse_xuid(segs[1]);
     }
+    None
+}
+
+/// Like [`own_xuid_in`], plus method-gated paths where only mutating calls are guaranteed
+/// to name the requester (e.g. MPA `PUT`/`DELETE /titles/{titleId}/users/{xuid}/activities`,
+/// whereas `GET` on the same path can query another player).
+pub fn own_xuid_for(method: &str, host: &str, path: &str) -> Option<u64> {
+    if let Some(x) = own_xuid_in(host, path) {
+        return Some(x);
+    }
+    if !(method.eq_ignore_ascii_case("PUT") || method.eq_ignore_ascii_case("DELETE")) {
+        return None;
+    }
+    let path = path.split('?').next().unwrap_or_default();
+    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let host = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if host == "multiplayeractivity.xboxlive.com"
         && let ["titles", _, "users", user_seg, "activities"] = segs.as_slice()
     {
@@ -359,7 +380,7 @@ pub fn handle(req: &Request) -> (u16, String) {
     if net::lan().is_none() {
         return (503, String::new());
     }
-    if let Some(x) = own_xuid_in(&host, &req.path) {
+    if let Some(x) = own_xuid_for(&req.method, &host, &req.path) {
         learn(x);
     }
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
@@ -565,11 +586,36 @@ mod tests {
             Some(7)
         );
         assert_eq!(
-            own_xuid_in(
+            own_xuid_for(
+                "PUT",
                 "multiplayeractivity.xboxlive.com",
                 "/titles/305419896/users/2533274812345678/activities"
             ),
             Some(2533274812345678)
+        );
+        assert_eq!(
+            own_xuid_for(
+                "DELETE",
+                "multiplayeractivity.xboxlive.com",
+                "/titles/305419896/users/2533274812345678/activities"
+            ),
+            Some(2533274812345678)
+        );
+        // GET on MPA activities can query another player, so never learn from it.
+        assert_eq!(
+            own_xuid_for(
+                "GET",
+                "multiplayeractivity.xboxlive.com",
+                "/titles/305419896/users/2533274812345678/activities"
+            ),
+            None
+        );
+        assert_eq!(
+            own_xuid_in(
+                "multiplayeractivity.xboxlive.com",
+                "/titles/305419896/users/2533274812345678/activities"
+            ),
+            None
         );
         // Someone else's presence, a batch, or another host: no.
         assert_eq!(

@@ -210,7 +210,7 @@ crate::sys::ffi::ffi_fn! {
         let verb = Some(wstr(verb)).filter(|v| !v.is_empty()).unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
         let path = Some(wstr(object)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
         let is_xbl = host.ends_with(".xboxlive.com");
-        if is_xbl && let Some(x) = super::own_xuid_in(&host, &path) {
+        if is_xbl && let Some(x) = super::own_xuid_for(&verb, &host, &path) {
             super::learn(x);
         }
         if is_xbl && crate::curl::xcurl_traced() {
