@@ -111,7 +111,8 @@ fn init_noted_registry() -> traced::Mutex<HashSet<String>> {
 /// Lock-free `Acquire`/`Release` fast-path flags (`vfs_active`, `own_any`, `whiteouts_any`,
 /// `noted_game_dir_any`) gate `RwLock` reads on hooked Win32 file/registry paths so empty
 /// sets never contend on a lock or risk loader-lock recursion:
-/// 1. `super::STATE.copying` -> `seeded` (only in `first_use`, serializing initial seeding).
+/// 1. `super::STATE.copying` -> `seeded` / `own` / `whiteouts` (in `first_use` and
+///    `game_dir_route`, serializing initial seeding and copy-up).
 /// 2. `noted_game_dir` (write) -> `noted_registry` (only in `load_noted`).
 /// 3. `state`, `own`, `whiteouts`, `noted` — independent locks, never nested with each
 ///    other. Write guards update their paired `*_any` / `vfs_active` atomic with `Release`
@@ -363,6 +364,9 @@ fn load_game_dir_files(st: &State) {
             }
             *left -= 1;
             let path = e.path();
+            if e.file_name().to_string_lossy().ends_with(".peerparty-copy") {
+                continue;
+            }
             if let Ok(rel) = path.strip_prefix(base) {
                 own.insert(rel.to_string_lossy().to_lowercase());
             }
@@ -629,6 +633,25 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 mine(st);
                 return to();
             }
+            let _copying = crate::sys::lock(&super::STATE.copying);
+            let own_now = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(&key);
+            let deleted_now =
+                VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
+            if own_now || deleted_now {
+                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting)
+                    && !own_now
+                    && deleted_now
+                {
+                    return to();
+                }
+                ensure_parent(&sandbox);
+                mine(st);
+                return to();
+            }
+            if sandbox.exists() {
+                mine(st);
+                return to();
+            }
             match std::fs::metadata(real) {
                 Ok(m) if m.is_dir() => {
                     let _ = std::fs::create_dir_all(&sandbox);
@@ -647,7 +670,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 }
                 Ok(_) => {
                     ensure_parent(&sandbox);
-                    match std::fs::copy(real, &sandbox) {
+                    match super::copy_fresh(Path::new(real), &sandbox) {
                         Ok(_) => {
                             log!(
                                 "saves: player {} writes {real}: copied into its own folder first ({})",
@@ -1427,6 +1450,52 @@ pub(crate) mod tests {
             unsafe { route_w(w_miss.as_ptr(), Intent::Read) },
             Route::Same
         );
+        uninstall();
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn game_dir_copy_up_is_atomic_and_ignores_staging_leftovers() {
+        let _g = crate::sys::lock(&TEST_LOCK);
+        let _quiet = Busy::enter();
+        let b = base("copy-up-atomic");
+        let game = b.join(r"real\Games\Test Game");
+        std::fs::create_dir_all(&game).unwrap();
+        let real_cfg = game.join("settings.ini");
+        std::fs::write(&real_cfg, "from-p1").unwrap();
+
+        let st = test_state(&b, 1, false);
+        let gd_sandbox = st.fs.join(Zone::GameDir.dir_name());
+        std::fs::create_dir_all(&gd_sandbox).unwrap();
+        // A leftover staging file from a crash mid-copy-up must not be recorded as owned.
+        std::fs::write(gd_sandbox.join("settings.ini.peerparty-copy"), "partial").unwrap();
+
+        install(st);
+        assert_eq!(
+            route(&real_cfg.to_string_lossy(), Intent::Read),
+            Route::Same,
+            "leftover staging file must not shadow the real file"
+        );
+        let Route::To(sandbox_str) = route(&real_cfg.to_string_lossy(), Intent::Write) else {
+            panic!("expected copy-up to sandbox");
+        };
+        assert_eq!(std::fs::read_to_string(&sandbox_str).unwrap(), "from-p1");
+        assert!(
+            !gd_sandbox.join("settings.ini.peerparty-copy").exists(),
+            "staging file should be renamed away after atomic copy-up"
+        );
+
+        // If a file already exists in sandbox before `VFS.own` records it, copy-up must
+        // preserve the existing sandbox contents rather than clobbering them with `real`.
+        let preserved = gd_sandbox.join("already.ini");
+        let real_already = game.join("already.ini");
+        std::fs::write(&real_already, "stale-p1").unwrap();
+        std::fs::write(&preserved, "p2-data").unwrap();
+        let Route::To(preserved_str) = route(&real_already.to_string_lossy(), Intent::Write) else {
+            panic!("expected redirect to sandbox");
+        };
+        assert_eq!(std::fs::read_to_string(&preserved_str).unwrap(), "p2-data");
+
         uninstall();
         let _ = std::fs::remove_dir_all(&b);
     }
