@@ -18,11 +18,15 @@ use peerparty_core::{PollInterest, poll_tcp_pair};
 
 use crate::log;
 
-use super::server::WS_PORTS;
+use super::server::{CHAT_WS_PORT, CHAT_WSS_PORT, WS_PORTS};
+
+/// Internal header injected by [`connect_upstream`] so the local WebSocket listener
+/// knows the client arrived over `wss://` and must receive `wss://` redirects.
+pub const INTERNAL_WSS_HEADER: &str = "X-PeerParty-Wss";
 
 /// The ports Photon's `wss://` servers listen on: 443 (Realtime v5's name server), then
-/// 19093, 19090 and 19091 (name, master and game server before v5).
-pub const PORTS: [u16; 4] = [443, 19093, 19090, 19091];
+/// 19093, 19090, 19091 (name, master and game server before v5), and 19092 (Chat front end).
+pub const PORTS: [u16; 5] = [443, 19093, 19090, 19091, CHAT_WSS_PORT];
 
 /// Certificate SANs for Photon's hosts on the local HTTPS server.
 pub fn cert_names() -> Vec<&'static str> {
@@ -62,7 +66,18 @@ pub fn cert_names() -> Vec<&'static str> {
 
 /// Whether a `Host` header (with optional port) belongs to Photon.
 pub fn is_wss_host(h: &str) -> bool {
-    super::is_photon_host(host_name(h))
+    if super::is_photon_host(host_name(h)) {
+        return true;
+    }
+    if let Some((ip, port)) = h.rsplit_once(':')
+        && ip.parse::<std::net::Ipv4Addr>().is_ok()
+        && let Ok(p) = port.parse::<u16>()
+        && p != 443
+        && PORTS.contains(&p)
+    {
+        return true;
+    }
+    false
 }
 
 /// UnityTls may read the ROOT store before the first connection comes here.
@@ -148,6 +163,7 @@ pub fn ws_port(host: Option<&str>) -> u16 {
     match port {
         19090 => WS_PORTS[1],
         19091 => WS_PORTS[2],
+        CHAT_WSS_PORT => CHAT_WS_PORT,
         _ => WS_PORTS[0],
     }
 }
@@ -201,7 +217,13 @@ pub fn connect_upstream(
     };
     let _ = up.set_nodelay(true);
     let _ = up.set_write_timeout(Some(Duration::from_secs(5)));
-    let mut first = request_bytes(method, path, headers, body);
+    let mut fwd_headers: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case(INTERNAL_WSS_HEADER))
+        .cloned()
+        .collect();
+    fwd_headers.push((INTERNAL_WSS_HEADER.to_string(), "1".to_string()));
+    let mut first = request_bytes(method, path, &fwd_headers, body);
     first.extend_from_slice(pending);
     if (&up).write_all(&first).is_err() {
         return None;
@@ -464,6 +486,18 @@ mod tests {
             assert!(is_wss_host(h), "{h}");
         }
         assert!(!is_wss_host("lobby.services.api.unity.com"));
+        // IPv4 literals on dedicated Photon WSS ports (19090..=19093) route to Photon.
+        for h in [
+            "127.0.0.1:19090",
+            "10.240.1.2:19091",
+            "10.240.1.2:19092",
+            "127.0.0.1:19093",
+        ] {
+            assert!(is_wss_host(h), "{h}");
+        }
+        for h in ["127.0.0.1:443", "127.0.0.1:8080", "127.0.0.1"] {
+            assert!(!is_wss_host(h), "{h}");
+        }
         let names = cert_names();
         for required in [
             "photonengine.io",
@@ -533,6 +567,8 @@ mod tests {
         assert_eq!(ws_port(Some("ns.exitgames.com:19093")), WS_PORTS[0]);
         assert_eq!(ws_port(Some("10.0.0.1:19090")), WS_PORTS[1]);
         assert_eq!(ws_port(Some("10.0.0.1:19091")), WS_PORTS[2]);
+        assert_eq!(ws_port(Some("10.0.0.1:19092")), CHAT_WS_PORT);
+        assert_eq!(ws_port(Some("chat.photonengine.io:19092")), CHAT_WS_PORT);
     }
 
     #[test]

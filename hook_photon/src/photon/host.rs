@@ -22,11 +22,12 @@
 
 use super::enet::{self, Peer, State};
 use super::server::{
-    Config, Out, PORTS, Server, TCP_BASE, TCP_PORTS, WS_BASE, WS_NAME_PORT_OLD, WS_PORTS,
-    is_region_ping, is_tcp, is_ws, socket_role,
+    CHAT_TCP_PORT, CHAT_UDP_PORT, CHAT_WS_PORT, Config, Out, PORTS, STUN_UDP_PORT, Server,
+    TCP_BASE, TCP_PORTS, WS_BASE, WS_NAME_PORT_OLD, WS_PORTS, WSS_BASE, is_region_ping, is_tcp,
+    is_ws, socket_role,
 };
 use super::ws;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
@@ -52,6 +53,8 @@ pub struct Host {
 /// What the reader threads hand the server thread.
 enum Input {
     Udp(usize, SocketAddr, Vec<u8>),
+    /// A UDP datagram received on the direct Chat FrontEnd port (5057), routed to Master.
+    ChatUdp(SocketAddr, Vec<u8>),
     TcpOpen(usize, SocketAddr, TcpStream),
     /// A WebSocket client after its handshake; true when PeerParty made its Init (the
     /// server's Init response is then not for the client).
@@ -170,16 +173,117 @@ fn read_tcp(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<In
     let _ = tx.send(Input::TcpClosed(sock, from));
 }
 
+struct PrefixedStream<'a> {
+    head: io::Cursor<Vec<u8>>,
+    stream: &'a mut TcpStream,
+}
+
+impl Read for PrefixedStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.head.read(buf)?;
+        if n > 0 {
+            return Ok(n);
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for PrefixedStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn read_ws_head(s: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 16 << 10 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "handshake too long",
+            ));
+        }
+        s.read_exact(&mut b)?;
+        head.push(b[0]);
+    }
+    Ok(head)
+}
+
+fn has_wss_header(head: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(head);
+    text.split("\r\n").skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(k, v)| {
+            k.trim()
+                .eq_ignore_ascii_case(super::wss::INTERNAL_WSS_HEADER)
+                && v.trim() == "1"
+        })
+    })
+}
+
+/// Builds a 32-byte RFC 5389 STUN Binding Success Response with `XOR-MAPPED-ADDRESS`
+/// (IPv4) when `data` is a valid STUN Binding Request.
+fn stun_binding_response(data: &[u8], from: SocketAddr) -> Option<[u8; 32]> {
+    const MAGIC_COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
+    const MAGIC_U32: u32 = 0x2112_A442;
+    const MAGIC_HI: u16 = 0x2112;
+
+    if data.len() < 20 || data[0..2] != [0x00, 0x01] || data[4..8] != MAGIC_COOKIE {
+        return None;
+    }
+    let msg_len = u16::from_be_bytes([data[2], data[3]]) as usize;
+    if !msg_len.is_multiple_of(4) || 20 + msg_len > data.len() {
+        return None;
+    }
+    let SocketAddr::V4(v4) = from else {
+        return None;
+    };
+
+    let mut out = [0u8; 32];
+    // Binding Success Response (0x0101), length 12, magic cookie, transaction ID.
+    out[0..2].copy_from_slice(&0x0101u16.to_be_bytes());
+    out[2..4].copy_from_slice(&12u16.to_be_bytes());
+    out[4..8].copy_from_slice(&MAGIC_COOKIE);
+    out[8..20].copy_from_slice(&data[8..20]);
+    // XOR-MAPPED-ADDRESS (0x0020), length 8, reserved 0, family IPv4 (0x01).
+    out[20..22].copy_from_slice(&0x0020u16.to_be_bytes());
+    out[22..24].copy_from_slice(&8u16.to_be_bytes());
+    out[24] = 0x00;
+    out[25] = 0x01;
+    out[26..28].copy_from_slice(&(v4.port() ^ MAGIC_HI).to_be_bytes());
+    let x_ip = u32::from_be_bytes(v4.ip().octets()) ^ MAGIC_U32;
+    out[28..32].copy_from_slice(&x_ip.to_be_bytes());
+    Some(out)
+}
+
 /// Does a WebSocket client's handshake, then reads its messages until it closes.
 fn read_ws(
-    sock: usize,
+    role: usize,
     from: SocketAddr,
     mut s: TcpStream,
     tx: mpsc::Sender<Input>,
     start: Instant,
 ) {
     let _ = s.set_read_timeout(Some(WRITE_TIMEOUT));
-    let Ok(hs) = ws::accept(&mut s) else { return };
+    let Ok(head) = read_ws_head(&mut s) else {
+        return;
+    };
+    let sock = if has_wss_header(&head) {
+        WSS_BASE + role
+    } else {
+        WS_BASE + role
+    };
+    let mut prefixed = PrefixedStream {
+        head: io::Cursor::new(head),
+        stream: &mut s,
+    };
+    let Ok(hs) = ws::accept(&mut prefixed) else {
+        return;
+    };
     let _ = s.set_read_timeout(None);
     let Ok(w) = s.try_clone() else { return };
     if tx
@@ -252,21 +356,39 @@ fn read_ws(
 /// Frames a TCP client may send before its connection to the server is up.
 const QUEUED_MAX: usize = 256;
 
+/// Outgoing UDP sockets, including the optional direct Chat FrontEnd socket (5057).
+struct UdpSenders {
+    sockets: Vec<Option<UdpSocket>>,
+    chat: Option<UdpSocket>,
+    chat_peers: HashSet<SocketAddr>,
+}
+
+impl UdpSenders {
+    fn send(&self, sock: usize, to: SocketAddr, data: &[u8]) {
+        if sock == 1
+            && self.chat_peers.contains(&to)
+            && let Some(s) = self.chat.as_ref()
+        {
+            let _ = s.send_to(data, to);
+        } else if let Some(Some(s)) = self.sockets.get(sock) {
+            let _ = s.send_to(data, to);
+        }
+    }
+}
+
 /// Hands the server's datagrams to UDP sockets or to TCP adapters, and the adapters'
 /// answers back to the server, until nothing is left to move.
 fn route(
     server: &mut Server,
     adapters: &mut HashMap<(usize, SocketAddr), Adapter>,
-    senders: &[Option<UdpSocket>],
+    senders: &UdpSenders,
     outs: Vec<Out>,
     now: i64,
 ) {
     let mut work: VecDeque<Out> = outs.into();
     while let Some(o) = work.pop_front() {
         if !is_tcp(o.sock) {
-            if let Some(Some(s)) = senders.get(o.sock) {
-                let _ = s.send_to(&o.data, o.to);
-            }
+            senders.send(o.sock, o.to, &o.data);
             continue;
         }
         let Some(a) = adapters.get_mut(&(o.sock, o.to)) else {
@@ -297,7 +419,7 @@ fn route(
 fn feed(
     server: &mut Server,
     adapters: &mut HashMap<(usize, SocketAddr), Adapter>,
-    senders: &[Option<UdpSocket>],
+    senders: &UdpSenders,
     key: (usize, SocketAddr),
     dgs: Vec<Vec<u8>>,
     now: i64,
@@ -452,9 +574,95 @@ impl Host {
                     })?,
             );
         }
+        // Direct Chat FrontEnd UDP (5057) and Fusion STUN (3478): best effort.
+        let mut chat_udp_sender = None;
+        if opt.ports == PORTS {
+            match UdpSocket::bind(SocketAddr::new(opt.bind, CHAT_UDP_PORT)) {
+                Ok(s) => {
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                    if let Ok(sender) = s.try_clone() {
+                        if crate::net::vlan::active() {
+                            crate::net::vlan::note_own_socket(
+                                std::os::windows::io::AsRawSocket::as_raw_socket(&sender) as usize,
+                            );
+                        }
+                        chat_udp_sender = Some(sender);
+                        let (tx, stop) = (tx.clone(), stop.clone());
+                        let mut allowed = Allowed::new(opt.allow.clone());
+                        threads.push(
+                            thread::Builder::new()
+                                .name("pp-photon-chat-udp".into())
+                                .spawn(move || {
+                                    let mut buf = vec![0u8; 65536];
+                                    while !stop.load(Ordering::Relaxed) {
+                                        match s.recv_from(&mut buf) {
+                                            Ok((_, from)) if !allowed.check(from) => {}
+                                            Ok((n, from)) => {
+                                                let data = &buf[..n];
+                                                if is_region_ping(data) {
+                                                    let _ = s.send_to(data, from);
+                                                } else if tx
+                                                    .send(Input::ChatUdp(from, data.to_vec()))
+                                                    .is_err()
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                            Err(_) => {}
+                                        }
+                                    }
+                                })?,
+                        );
+                    }
+                }
+                Err(e) => {
+                    (opt.log)(&format!(
+                        "photon: Chat UDP port {CHAT_UDP_PORT} unavailable ({e}); skipping it"
+                    ));
+                }
+            }
+            match UdpSocket::bind(SocketAddr::new(opt.bind, STUN_UDP_PORT)) {
+                Ok(s) => {
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                    let stop = stop.clone();
+                    let mut allowed = Allowed::new(opt.allow.clone());
+                    threads.push(thread::Builder::new().name("pp-photon-stun".into()).spawn(
+                        move || {
+                            let mut buf = [0u8; 2048];
+                            while !stop.load(Ordering::Relaxed) {
+                                match s.recv_from(&mut buf) {
+                                    Ok((_, from)) if !allowed.check(from) => {}
+                                    Ok((n, from)) => {
+                                        if let Some(reply) = stun_binding_response(&buf[..n], from)
+                                        {
+                                            let _ = s.send_to(&reply, from);
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        },
+                    )?);
+                }
+                Err(e) => {
+                    (opt.log)(&format!(
+                        "photon: STUN UDP port {STUN_UDP_PORT} unavailable ({e}); skipping it"
+                    ));
+                }
+            }
+        }
+        let mut udp_senders = UdpSenders {
+            sockets: senders,
+            chat: chat_udp_sender,
+            chat_peers: HashSet::new(),
+        };
         // TCP: best effort (a port taken by something else only loses that transport).
         let mut tcp_ports = [0u16; 3];
-        for (r, want) in opt.tcp_ports.into_iter().enumerate() {
+        let mut tcp_listen: Vec<(usize, u16)> = opt.tcp_ports.iter().copied().enumerate().collect();
+        if opt.tcp_ports == TCP_PORTS {
+            tcp_listen.push((1, CHAT_TCP_PORT));
+        }
+        for (r, want) in tcp_listen {
             let l = match TcpListener::bind(SocketAddr::new(opt.bind, want)) {
                 Ok(l) => l,
                 Err(e) => {
@@ -464,7 +672,9 @@ impl Host {
                     continue;
                 }
             };
-            tcp_ports[r] = l.local_addr()?.port();
+            if tcp_ports[r] == 0 {
+                tcp_ports[r] = l.local_addr()?.port();
+            }
             l.set_nonblocking(true)?;
             let (tx, stop) = (tx.clone(), stop.clone());
             let mut allowed = Allowed::new(opt.allow.clone());
@@ -503,6 +713,7 @@ impl Host {
         let mut ws_listen: Vec<(usize, u16)> = opt.ws_ports.iter().copied().enumerate().collect();
         if opt.ws_ports == WS_PORTS {
             ws_listen.push((0, WS_NAME_PORT_OLD));
+            ws_listen.push((1, CHAT_WS_PORT));
         }
         for (r, want) in ws_listen {
             let l = match TcpListener::bind(SocketAddr::new(opt.bind, want)) {
@@ -532,7 +743,7 @@ impl Host {
                                     let tx = tx.clone();
                                     let _ = thread::Builder::new()
                                         .name("pp-photon-ws-rx".into())
-                                        .spawn(move || read_ws(WS_BASE + r, from, s, tx, start));
+                                        .spawn(move || read_ws(r, from, s, tx, start));
                                 }
                                 Err(_) => thread::sleep(Duration::from_millis(50)),
                             }
@@ -569,30 +780,41 @@ impl Host {
                 let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 match input {
                     Some(Input::Udp(sock, from, data)) => {
+                        if sock == 1 {
+                            udp_senders.chat_peers.remove(&from);
+                        }
                         let outs = server.on_datagram(sock, from, &data, t);
-                        route(&mut server, &mut adapters, &senders, outs, t);
+                        route(&mut server, &mut adapters, &udp_senders, outs, t);
+                    }
+                    Some(Input::ChatUdp(from, data)) => {
+                        if udp_senders.chat_peers.len() > 4096 {
+                            udp_senders.chat_peers.clear();
+                        }
+                        udp_senders.chat_peers.insert(from);
+                        let outs = server.on_datagram(1, from, &data, t);
+                        route(&mut server, &mut adapters, &udp_senders, outs, t);
                     }
                     Some(Input::TcpOpen(sock, from, stream)) => {
                         if let Some(mut old) = adapters.remove(&(sock, from)) {
                             let old_dgs = old.peer.disconnect(t);
-                            feed(&mut server, &mut adapters, &senders, (sock, from), old_dgs, t);
+                            feed(&mut server, &mut adapters, &udp_senders, (sock, from), old_dgs, t);
                         }
                         let challenge = random_u32();
                         let mut a = Adapter::new(Peer::connect(challenge, 255, t), stream, false, false);
                         let dgs = a.peer.flush(t);
                         adapters.insert((sock, from), a);
-                        feed(&mut server, &mut adapters, &senders, (sock, from), dgs, t);
+                        feed(&mut server, &mut adapters, &udp_senders, (sock, from), dgs, t);
                     }
                     Some(Input::WsOpen(sock, from, stream, made_init)) => {
                         if let Some(mut old) = adapters.remove(&(sock, from)) {
                             let old_dgs = old.peer.disconnect(t);
-                            feed(&mut server, &mut adapters, &senders, (sock, from), old_dgs, t);
+                            feed(&mut server, &mut adapters, &udp_senders, (sock, from), old_dgs, t);
                         }
                         let challenge = random_u32();
                         let mut a = Adapter::new(Peer::connect(challenge, 255, t), stream, is_ws(sock), made_init);
                         let dgs = a.peer.flush(t);
                         adapters.insert((sock, from), a);
-                        feed(&mut server, &mut adapters, &senders, (sock, from), dgs, t);
+                        feed(&mut server, &mut adapters, &udp_senders, (sock, from), dgs, t);
                     }
                     Some(Input::Write(sock, from, bytes)) => {
                         if let Some(a) = adapters.get_mut(&(sock, from)) {
@@ -618,7 +840,7 @@ impl Host {
                             }
                             None => Vec::new(),
                         };
-                        feed(&mut server, &mut adapters, &senders, (sock, from), dgs, t);
+                        feed(&mut server, &mut adapters, &udp_senders, (sock, from), dgs, t);
                     }
                     Some(Input::TcpPing(sock, from, client_time)) => {
                         if let Some(a) = adapters.get_mut(&(sock, from)) {
@@ -633,7 +855,7 @@ impl Host {
                         if let Some(mut a) = adapters.remove(&(sock, from)) {
                             let _ = a.stream.shutdown(std::net::Shutdown::Both);
                             let dgs = a.peer.disconnect(t);
-                            feed(&mut server, &mut adapters, &senders, (sock, from), dgs, t);
+                            feed(&mut server, &mut adapters, &udp_senders, (sock, from), dgs, t);
                         }
                     }
                     None => {}
@@ -641,7 +863,7 @@ impl Host {
                 let t = now();
                 if t >= next {
                     let outs = server.tick(t);
-                    route(&mut server, &mut adapters, &senders, outs, t);
+                    route(&mut server, &mut adapters, &udp_senders, outs, t);
                     // The adapters' own acks and pings.
                     let keys: Vec<(usize, SocketAddr)> = adapters.keys().copied().collect();
                     for k in keys {
@@ -652,7 +874,7 @@ impl Host {
                         if dead {
                             adapters.remove(&k);
                         }
-                        feed(&mut server, &mut adapters, &senders, k, dgs, t);
+                        feed(&mut server, &mut adapters, &udp_senders, k, dgs, t);
                     }
                     next = server.next_tick(t);
                 }
@@ -715,4 +937,70 @@ fn random_u32() -> u32 {
     let n = rand.len().min(buf.len());
     buf[..n].copy_from_slice(&rand[..n]);
     u32::from_le_bytes(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn wss_header_detection_is_case_insensitive_and_strict() {
+        assert!(has_wss_header(
+            b"GET / HTTP/1.1\r\nHost: ns.photonengine.io\r\nX-PeerParty-Wss: 1\r\n\r\n"
+        ));
+        assert!(has_wss_header(
+            b"GET / HTTP/1.1\r\nx-peerparty-wss:   1 \r\n\r\n"
+        ));
+        assert!(!has_wss_header(
+            b"GET / HTTP/1.1\r\nHost: ns.photonengine.io\r\nX-PeerParty-Wss: 0\r\n\r\n"
+        ));
+        assert!(!has_wss_header(
+            b"GET / HTTP/1.1\r\nHost: ns.photonengine.io\r\n\r\n"
+        ));
+    }
+
+    #[test]
+    fn stun_binding_request_returns_xor_mapped_address_response() {
+        let mut req = [0u8; 20];
+        req[0..2].copy_from_slice(&0x0001u16.to_be_bytes());
+        req[2..4].copy_from_slice(&0u16.to_be_bytes());
+        req[4..8].copy_from_slice(&0x2112_A442u32.to_be_bytes());
+        let tx_id = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        req[8..20].copy_from_slice(&tx_id);
+
+        let peer = SocketAddr::from((Ipv4Addr::new(10, 240, 5, 9), 54321));
+        let resp = stun_binding_response(&req, peer).unwrap();
+        assert_eq!(&resp[0..2], &0x0101u16.to_be_bytes());
+        assert_eq!(&resp[2..4], &12u16.to_be_bytes());
+        assert_eq!(&resp[4..8], &0x2112_A442u32.to_be_bytes());
+        assert_eq!(&resp[8..20], &tx_id);
+        assert_eq!(&resp[20..22], &0x0020u16.to_be_bytes());
+        assert_eq!(&resp[22..24], &8u16.to_be_bytes());
+        assert_eq!(resp[24], 0x00);
+        assert_eq!(resp[25], 0x01);
+        let decoded_port = u16::from_be_bytes([resp[26], resp[27]]) ^ 0x2112;
+        let decoded_ip = Ipv4Addr::from(
+            u32::from_be_bytes([resp[28], resp[29], resp[30], resp[31]]) ^ 0x2112_A442,
+        );
+        assert_eq!(decoded_port, 54321);
+        assert_eq!(decoded_ip, Ipv4Addr::new(10, 240, 5, 9));
+
+        // Request with an attribute payload is accepted too.
+        let mut with_attr = req.to_vec();
+        with_attr[2..4].copy_from_slice(&4u16.to_be_bytes());
+        with_attr.extend_from_slice(&[0x80, 0x22, 0x00, 0x00]);
+        assert!(stun_binding_response(&with_attr, peer).is_some());
+
+        // Reject short packets, wrong message type, wrong magic cookie, and IPv6.
+        assert!(stun_binding_response(&req[..19], peer).is_none());
+        let mut bad_type = req;
+        bad_type[1] = 0x02;
+        assert!(stun_binding_response(&bad_type, peer).is_none());
+        let mut bad_cookie = req;
+        bad_cookie[4] = 0x00;
+        assert!(stun_binding_response(&bad_cookie, peer).is_none());
+        let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, 54321));
+        assert!(stun_binding_response(&req, v6).is_none());
+    }
 }

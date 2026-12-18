@@ -53,8 +53,9 @@ use game::*;
 use game_server::{is_custom, uuid_like};
 use proto::*;
 pub use proto::{
-    PORTS, Role, TCP_BASE, TCP_PORTS, WS_BASE, WS_NAME_PORT_OLD, WS_PORTS, err, ev, flag,
-    is_region_ping, is_tcp, is_ws, key, op, prop, socket_index, socket_role,
+    CHAT_TCP_PORT, CHAT_UDP_PORT, CHAT_WS_PORT, CHAT_WSS_PORT, PORTS, Role, STUN_UDP_PORT,
+    TCP_BASE, TCP_PORTS, WS_BASE, WS_NAME_PORT_OLD, WS_PORTS, WSS_BASE, err, ev, flag,
+    is_region_ping, is_tcp, is_ws, is_wss, key, op, prop, socket_index, socket_role,
 };
 
 /// A datagram to send.
@@ -138,7 +139,7 @@ pub struct Server {
     conns: HashMap<u64, Conn>,
     by_addr: HashMap<(usize, SocketAddr), u64>,
     next_conn: u64,
-    next_peer_id: [i16; WS_BASE + 3],
+    next_peer_id: [i16; WSS_BASE + 3],
     tokens: HashMap<String, Persist>,
     games: HashMap<GameKey, Game>,
     lobbies: HashMap<LobbyKey, Lobby>,
@@ -155,7 +156,7 @@ impl Server {
             conns: HashMap::new(),
             by_addr: HashMap::new(),
             next_conn: 1,
-            next_peer_id: [0; WS_BASE + 3],
+            next_peer_id: [0; WSS_BASE + 3],
             tokens: HashMap::new(),
             games: HashMap::new(),
             lobbies: HashMap::new(),
@@ -190,8 +191,19 @@ impl Server {
         self.conns.len()
     }
 
+    fn wss_address(role: Role) -> String {
+        match role {
+            Role::Name => "wss://ns.photonengine.io:19093".into(),
+            Role::Master => "wss://master.photonengine.io:19090".into(),
+            Role::Game => "wss://game.photonengine.io:19091".into(),
+        }
+    }
+
     fn address(&self, c: &Conn, role: Role) -> String {
         let alt = socket_role(c.sock).1;
+        if is_wss(c.sock) {
+            return Self::wss_address(role);
+        }
         if is_ws(c.sock) {
             return format!(
                 "ws://{}:{}",
@@ -209,9 +221,9 @@ impl Server {
 
     /// The address of `role`'s server for a client that signed in over a WebSocket
     /// (AuthOnceWss: Realtime v5's default, over `wss://`) and goes on with `protocol`
-    /// (AuthOnce's expected protocol: 0 UDP, 1 TCP, 4/5 WebSocket), else on the one it
-    /// came on (other clients' expected protocol is the one they use). Secure WebSocket
-    /// clients are given a plain `ws://` address (PeerParty's servers don't do TLS).
+    /// (AuthOnce's expected protocol: 0 UDP, 1 TCP, 4 WebSocket, 5 secure WebSocket),
+    /// else on the one it came on. Clients that arrived over `wss://` stay on `wss://`
+    /// unless they explicitly asked for UDP, TCP, or plain `ws://`.
     fn address_for(&self, c: &Conn, role: Role, protocol: Option<u8>) -> String {
         if !is_ws(c.sock) {
             return self.address(c, role);
@@ -221,6 +233,8 @@ impl Server {
         match protocol {
             Some(0) => format!("{host}:{}", self.cfg.ports[0][i]),
             Some(1) => format!("{host}:{}", self.cfg.tcp_ports[i]),
+            Some(4) => format!("ws://{host}:{}", self.cfg.ws_ports[i]),
+            Some(5) if is_wss(c.sock) => Self::wss_address(role),
             _ => self.address(c, role),
         }
     }
@@ -1065,5 +1079,72 @@ mod tests {
             param(&e.params, key::MASTER_PEER_COUNT),
             Some(&Value::Int(1))
         );
+    }
+
+    #[test]
+    fn wss_redirects_and_get_regions_keep_wss_scheme() {
+        let mut srv = test_server();
+        let wss_ns = dummy_conn(WSS_BASE, 47001, "app", "alice");
+        let wss_master = dummy_conn(WSS_BASE + 1, 47002, "app", "alice");
+        let ws_ns = dummy_conn(WS_BASE, 47003, "app", "bob");
+        let udp_ns = dummy_conn(0, 47004, "app", "carol");
+
+        // WSS connections get wss:// hostnames matching *.photonengine.io.
+        assert_eq!(
+            srv.address(&wss_ns, Role::Master),
+            "wss://master.photonengine.io:19090"
+        );
+        assert_eq!(
+            srv.address(&wss_master, Role::Game),
+            "wss://game.photonengine.io:19091"
+        );
+
+        // AuthOnceWss ExpectedProtocol: 0=UDP, 1=TCP, 4=ws://, 5/None=wss://.
+        assert_eq!(
+            srv.address_for(&wss_ns, Role::Master, Some(0)),
+            "127.0.0.1:5055"
+        );
+        assert_eq!(
+            srv.address_for(&wss_ns, Role::Master, Some(1)),
+            "127.0.0.1:4530"
+        );
+        assert_eq!(
+            srv.address_for(&wss_ns, Role::Master, Some(4)),
+            "ws://127.0.0.1:9090"
+        );
+        assert_eq!(
+            srv.address_for(&wss_ns, Role::Master, Some(5)),
+            "wss://master.photonengine.io:19090"
+        );
+        assert_eq!(
+            srv.address_for(&wss_ns, Role::Master, None),
+            "wss://master.photonengine.io:19090"
+        );
+        assert_eq!(
+            srv.address_for(&wss_ns, Role::Game, Some(5)),
+            "wss://game.photonengine.io:19091"
+        );
+
+        // on_get_regions returns wss:// for WSS, ws:// for plain WS, and ip:port for UDP.
+        srv.conns.insert(1, wss_ns);
+        srv.conns.insert(2, ws_ns);
+        srv.conns.insert(3, udp_ns);
+        for (id, want) in [
+            (1u64, "wss://master.photonengine.io:19090"),
+            (2u64, "ws://127.0.0.1:9090"),
+            (3u64, "127.0.0.1:5055"),
+        ] {
+            srv.on_get_regions(id);
+            let msgs = decode_msgs(srv.conns.get_mut(&id).unwrap());
+            let Some(Msg::Response(r)) = msgs.first() else {
+                panic!("expected GetRegions response for {id}");
+            };
+            assert_eq!(r.ret, err::OK);
+            let Some(Value::Strs(addrs)) = param(&r.params, key::ADDRESS) else {
+                panic!("expected address list for {id}");
+            };
+            assert!(!addrs.is_empty());
+            assert!(addrs.iter().all(|a| a == want), "got {addrs:?}");
+        }
     }
 }
