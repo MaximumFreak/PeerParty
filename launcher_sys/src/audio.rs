@@ -960,6 +960,12 @@ mod unix_audio {
         other_distinct.then_some(p1_sink)
     }
 
+    fn can_restore_default_sink(orig: &str, snap: &LiveAudioSnapshot) -> bool {
+        snap.sinks
+            .iter()
+            .any(|s| s.name == orig && s.active_port_available)
+    }
+
     fn resolve_desired_sinks(
         slots_cfg: &[SlotState],
         snap: &LiveAudioSnapshot,
@@ -967,7 +973,11 @@ mod unix_audio {
         let default_sink_pair: Option<(u32, String)> = snap
             .default_sink
             .as_deref()
-            .and_then(|def| snap.sinks.iter().find(|s| s.name == def))
+            .and_then(|def| {
+                snap.sinks
+                    .iter()
+                    .find(|s| s.name == def && s.active_port_available)
+            })
             .map(|s| (s.index, s.name.clone()));
 
         let mut desired = Vec::with_capacity(slots_cfg.len());
@@ -1096,7 +1106,7 @@ mod unix_audio {
                 }
             }
         } else if let Some(orig) = saved_default_sink {
-            if snap.sinks.iter().any(|s| s.name == orig) {
+            if can_restore_default_sink(&orig, &snap) {
                 let ok = Command::new("pactl")
                     .args(["set-default-sink", &orig])
                     .stdin(Stdio::null())
@@ -1556,12 +1566,29 @@ mod unix_audio {
 
             // Once the pinned sink is available again, pinned_available=true lets the caller
             // re-arm disconnect notifications.
-            let mut online_snap = snap;
+            let mut online_snap = snap.clone();
             online_snap.sinks[2].active_port_available = true;
             let online_desired = resolve_desired_sinks(&offline_slots, &online_snap);
             assert_eq!(online_desired[0].target, Some((3, "bt-headset".into())));
             assert!(online_desired[0].toast.is_none());
             assert!(online_desired[0].pinned_available);
+
+            // Restoring a saved default sink must require an available port (not an unplugged
+            // sink node that still appears in `pactl list sinks` as unavailable).
+            assert!(can_restore_default_sink("tv-hdmi", &snap));
+            assert!(!can_restore_default_sink("bt-headset", &snap));
+            assert!(!can_restore_default_sink("missing-sink", &snap));
+
+            // When the system default sink is itself unavailable (including when it is the
+            // same sink as an offline pinned target), fallback must not route back to it.
+            let mut offline_default_snap = snap;
+            offline_default_snap.default_sink = Some("bt-headset".into());
+            let offline_default_desired =
+                resolve_desired_sinks(&offline_slots, &offline_default_snap);
+            assert_eq!(offline_default_desired[0].target, None);
+            assert_eq!(offline_default_desired[0].label, "Default (Offline)");
+            assert!(offline_default_desired[0].toast.is_some());
+            assert!(!offline_default_desired[0].pinned_available);
         }
     }
 }
