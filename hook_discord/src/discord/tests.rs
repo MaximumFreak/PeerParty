@@ -4,6 +4,8 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
+use peerparty_core::{Event, Lobby, MemberStatus, PeerId};
+
 use super::abi::{
     DISCORD_ACTIVITY_ACTION_JOIN, DISCORD_LOBBY_TYPE_PRIVATE, DISCORD_LOBBY_TYPE_PUBLIC,
     DISCORD_RESULT_INSUFFICIENT_BUFFER, DISCORD_RESULT_INVALID_FILENAME,
@@ -17,9 +19,10 @@ use super::abi::{
     IDiscordNetworkEvents, IDiscordOverlayEvents, IDiscordRelationshipEvents, IDiscordUserEvents,
 };
 use super::state::{
-    CoreObject, lock_sdk, parse_activity_secret, read_fixed_cstr, write_fixed_cstr,
+    CoreObject, State, copy_cstr_out, discord_lobby_id, generate_lobby_id, lock_sdk,
+    parse_activity_secret, read_fixed_cstr, write_fixed_cstr,
 };
-use super::{create_core, my_connect, overlay_changed, takes_joins};
+use super::{create_core, handle_lan_event, my_connect, overlay_changed, takes_joins};
 
 fn cstr(ptr: *const c_char) -> String {
     unsafe { CStr::from_ptr(ptr) }
@@ -553,6 +556,220 @@ fn storage_voice_and_achievements() {
 
         // Overlay invite dialog action constant sanity
         assert_eq!(DISCORD_ACTIVITY_ACTION_JOIN, 1);
+
+        ((*core).destroy)(core);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cstr_helpers_preserve_utf8_boundaries() {
+    let mut small = [0 as c_char; 5];
+    write_fixed_cstr(&mut small, "a😀b");
+    assert_eq!(read_fixed_cstr(&small), "a");
+
+    let mut exact = [0 as c_char; 6];
+    write_fixed_cstr(&mut exact, "a😀b");
+    assert_eq!(read_fixed_cstr(&exact), "a😀");
+
+    let mut out = [0 as c_char; 5];
+    copy_cstr_out(out.as_mut_ptr(), out.len(), "a😀b");
+    assert_eq!(cstr(out.as_ptr()), "a");
+
+    copy_cstr_out(std::ptr::null_mut(), 8, "ignored");
+    copy_cstr_out(out.as_mut_ptr(), 0, "ignored");
+}
+
+#[test]
+fn generate_lobby_id_is_positive_distinct_and_roundtrips() {
+    let id1 = generate_lobby_id(1);
+    let id2 = generate_lobby_id(2);
+    assert!(id1 > 0);
+    assert!(id2 > 0);
+    assert_ne!(id1, id2);
+    assert_eq!(discord_lobby_id(&id1.to_string()), id1);
+    assert_eq!(discord_lobby_id(&id2.to_string()), id2);
+}
+
+#[test]
+fn event_tables_are_copied_by_value_during_create() {
+    static USER_FIRED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "system" fn on_user(_: *mut c_void) {
+        USER_FIRED.store(true, Ordering::SeqCst);
+    }
+    USER_FIRED.store(false, Ordering::SeqCst);
+
+    let mut user_ev = IDiscordUserEvents {
+        on_current_user_update: Some(on_user),
+    };
+    let mut params = DiscordCreateParams {
+        client_id: 777,
+        user_events: &mut user_ev,
+        ..Default::default()
+    };
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    // Mutating or dropping the caller's event table after create_core must not affect callbacks.
+    unsafe { std::ptr::write_volatile(&mut user_ev.on_current_user_update, None) };
+    assert!(user_ev.on_current_user_update.is_none());
+
+    unsafe {
+        assert_eq!(((*core).run_callbacks)(core), DISCORD_RESULT_OK);
+        assert!(USER_FIRED.load(Ordering::SeqCst));
+        ((*core).destroy)(core);
+    }
+}
+
+#[test]
+fn handle_lan_event_ignores_foreign_namespaces() {
+    static DELETED_LOBBY: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "system" fn on_delete(_: *mut c_void, lid: i64, _reason: u32) {
+        DELETED_LOBBY.store(lid as usize, Ordering::SeqCst);
+    }
+    DELETED_LOBBY.store(0, Ordering::SeqCst);
+
+    let mut st = State::new(DISCORD_VERSION_3, 42);
+    st.lobby_events = Some(IDiscordLobbyEvents {
+        on_lobby_update: None,
+        on_lobby_delete: Some(on_delete),
+        on_member_connect: None,
+        on_member_update: None,
+        on_member_disconnect: None,
+        on_lobby_message: None,
+        on_speaking: None,
+        on_network_message: None,
+    });
+
+    handle_lan_event(
+        &mut st,
+        Event::MemberStatus {
+            lobby: "foreign-steam-lobby".into(),
+            member: PeerId([1; 16]),
+            status: MemberStatus::Joined,
+        },
+    );
+    handle_lan_event(
+        &mut st,
+        Event::MemberUpdated {
+            lobby: "foreign-steam-lobby".into(),
+            member: PeerId([1; 16]),
+        },
+    );
+    handle_lan_event(
+        &mut st,
+        Event::Invite {
+            from: PeerId([2; 16]),
+            connect: "steam-connect".into(),
+            lobby: Some(Lobby::new("steam.lobby")),
+        },
+    );
+    assert!(st.queue.is_empty());
+
+    // Known Discord lobby close cleans up network state and fires on_lobby_delete.
+    st.lan_to_discord_lobby.insert("discord-1".into(), 999);
+    st.lobby_network_connected.insert(999);
+    st.lobby_channels.insert((999, 0), true);
+    handle_lan_event(
+        &mut st,
+        Event::MemberStatus {
+            lobby: "discord-1".into(),
+            member: PeerId([1; 16]),
+            status: MemberStatus::Closed,
+        },
+    );
+    assert!(!st.lobby_network_connected.contains(&999));
+    assert!(st.lobby_channels.is_empty());
+    assert_eq!(st.queue.len(), 1);
+    if let Some(cb) = st.queue.pop_front() {
+        cb();
+    }
+    assert_eq!(DELETED_LOBBY.load(Ordering::SeqCst), 999);
+}
+
+#[test]
+fn storage_read_null_buffer_and_partial_u64_bounds() {
+    static LAST_RES: AtomicI32 = AtomicI32::new(-1);
+    static LAST_LEN: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    unsafe extern "system" fn on_read(_: *mut c_void, res: i32, _data: *mut u8, len: u32) {
+        LAST_RES.store(res, Ordering::SeqCst);
+        LAST_LEN.store(len as usize, Ordering::SeqCst);
+    }
+
+    let mut params = DiscordCreateParams::default();
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    let tmp = std::env::temp_dir().join(format!("peerparty-discord-bounds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    {
+        let obj = unsafe { &*core.cast::<CoreObject>() };
+        lock_sdk(&obj.state, "discord.test").storage_dir_override = Some(tmp.clone());
+    }
+
+    unsafe {
+        let sm = ((*core).get_storage_manager)(core);
+        let mut payload = b"abcdef".to_vec();
+        assert_eq!(
+            ((*sm).write)(
+                sm,
+                c"partial.bin".as_ptr(),
+                payload.as_mut_ptr(),
+                payload.len() as u32,
+            ),
+            DISCORD_RESULT_OK
+        );
+
+        let mut got = 0u32;
+        assert_eq!(
+            ((*sm).read)(
+                sm,
+                c"partial.bin".as_ptr(),
+                std::ptr::null_mut(),
+                16,
+                &mut got,
+            ),
+            DISCORD_RESULT_INVALID_PAYLOAD
+        );
+
+        // Out-of-range u64 offsets (including >= 4 GiB on 32-bit targets) must clamp to EOF.
+        for offset in [1u64 << 32, u64::MAX] {
+            LAST_RES.store(-1, Ordering::SeqCst);
+            LAST_LEN.store(usize::MAX, Ordering::SeqCst);
+            ((*sm).read_async_partial)(
+                sm,
+                c"partial.bin".as_ptr(),
+                offset,
+                16,
+                std::ptr::null_mut(),
+                Some(on_read),
+            );
+            ((*core).run_callbacks)(core);
+            assert_eq!(LAST_RES.load(Ordering::SeqCst), DISCORD_RESULT_OK);
+            assert_eq!(LAST_LEN.load(Ordering::SeqCst), 0);
+        }
+
+        // Huge length clamps cleanly to remaining bytes.
+        LAST_RES.store(-1, Ordering::SeqCst);
+        LAST_LEN.store(usize::MAX, Ordering::SeqCst);
+        ((*sm).read_async_partial)(
+            sm,
+            c"partial.bin".as_ptr(),
+            2,
+            u64::MAX,
+            std::ptr::null_mut(),
+            Some(on_read),
+        );
+        ((*core).run_callbacks)(core);
+        assert_eq!(LAST_RES.load(Ordering::SeqCst), DISCORD_RESULT_OK);
+        assert_eq!(LAST_LEN.load(Ordering::SeqCst), 4);
 
         ((*core).destroy)(core);
     }

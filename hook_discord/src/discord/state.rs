@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{c_char, c_void};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Attr, Lan, Lobby, PeerId, Permission, Value};
@@ -18,12 +19,14 @@ use super::abi::{
     DiscordActivityTimestamps, DiscordActivityV2, DiscordActivityV3, DiscordClientId,
     DiscordInputMode, DiscordLobby, DiscordLobbyId, DiscordNetworkPeerId, DiscordPartySize,
     DiscordPresenceV2, DiscordPresenceV3, DiscordRelationshipV2, DiscordRelationshipV3,
-    DiscordUser, DiscordUserId, IDiscordAchievementManager, IDiscordActivityManager,
-    IDiscordApplicationManager, IDiscordCore, IDiscordImageManager, IDiscordLobbyManager,
+    DiscordUser, DiscordUserId, IDiscordAchievementEvents, IDiscordAchievementManager,
+    IDiscordActivityEvents, IDiscordActivityManager, IDiscordApplicationManager, IDiscordCore,
+    IDiscordImageManager, IDiscordLobbyEvents, IDiscordLobbyManager,
     IDiscordLobbyMemberTransaction, IDiscordLobbySearchQuery, IDiscordLobbyTransaction,
-    IDiscordNetworkManager, IDiscordOverlayManager, IDiscordRelationshipManager,
-    IDiscordStorageManager, IDiscordStoreManager, IDiscordUserManager, IDiscordVoiceManager,
-    LobbyCallback, ResultCallback,
+    IDiscordNetworkEvents, IDiscordNetworkManager, IDiscordOverlayEvents, IDiscordOverlayManager,
+    IDiscordRelationshipEvents, IDiscordRelationshipManager, IDiscordStorageManager,
+    IDiscordStoreManager, IDiscordUserEvents, IDiscordUserManager, IDiscordVoiceEvents,
+    IDiscordVoiceManager, LobbyCallback, ResultCallback,
 };
 use crate::net;
 
@@ -39,10 +42,30 @@ pub const KEY_LOBBY_LOCKED: &str = "peerparty:discord:locked";
 pub const KEY_LOBBY_ID: &str = "peerparty:discord:lid";
 pub const HIDDEN_PREFIX: &str = "peerparty:";
 
-/// Pointer to the most recently created live `CoreObject` (0 when none).
-pub static ACTIVE_CORE: AtomicUsize = AtomicUsize::new(0);
+/// Shared state of the most recently created live `CoreObject`.
+/// Held as an `Arc` so concurrent readers (`my_connect`, `takes_joins`, `overlay_changed`)
+/// can never use-after-free when `core_destroy` frees `CoreObject`.
+static ACTIVE_STATE: Mutex<Option<Arc<Mutex<State>>>> = Mutex::new("discord.active", None);
 /// Cached overlay visibility mirrored from `overlay_changed`.
 pub static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_active_state(state: Arc<Mutex<State>>) {
+    *ACTIVE_STATE.lock() = Some(state);
+}
+
+pub fn clear_active_state_if(state: &Arc<Mutex<State>>) -> bool {
+    let mut slot = ACTIVE_STATE.lock();
+    if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, state)) {
+        *slot = None;
+        true
+    } else {
+        false
+    }
+}
+
+pub fn active_state() -> Option<Arc<Mutex<State>>> {
+    ACTIVE_STATE.lock().clone()
+}
 
 pub fn lan() -> Option<&'static Lan> {
     net::lan()
@@ -70,26 +93,17 @@ pub fn read_fixed_cstr(buf: &[c_char]) -> String {
 
 pub fn write_fixed_cstr(dst: &mut [c_char], text: &str) {
     dst.fill(0);
-    if dst.is_empty() {
+    let Some(max_bytes) = dst.len().checked_sub(1) else {
         return;
-    }
-    let bytes = text.as_bytes();
-    let n = bytes.len().min(dst.len() - 1);
-    for (slot, &b) in dst.iter_mut().take(n).zip(bytes.iter()) {
+    };
+    let bytes = crate::sys::ffi::truncate_utf8(text, max_bytes).as_bytes();
+    for (slot, &b) in dst.iter_mut().take(bytes.len()).zip(bytes.iter()) {
         *slot = b as c_char;
     }
 }
 
 pub fn copy_cstr_out(dst: *mut c_char, cap: usize, text: &str) {
-    if dst.is_null() || cap == 0 {
-        return;
-    }
-    let bytes = text.as_bytes();
-    let n = bytes.len().min(cap - 1);
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), n);
-        *dst.add(n) = 0;
-    }
+    unsafe { crate::sys::ffi::copy_cstr(dst.cast::<u8>(), cap, text) };
 }
 
 // ---- Deterministic IDs ----
@@ -134,6 +148,21 @@ pub fn discord_lobby_id(lan_id: &str) -> DiscordLobbyId {
     }
     let mut h = peerparty_core::hash::Fnv1a64::new();
     h.write_bytes(lan_id.as_bytes());
+    let v = (h.finish_u64() & 0x3FFF_FFFF_FFFF_FFFF) | 0x0200_0000_0000_0000;
+    v as DiscordLobbyId
+}
+
+pub fn generate_lobby_id(seq: u64) -> DiscordLobbyId {
+    let mut h = peerparty_core::hash::Fnv1a64::new();
+    h.write_bytes(&my_user_id().to_le_bytes());
+    h.write_bytes(&std::process::id().to_le_bytes());
+    h.write_bytes(
+        &std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+            .to_le_bytes(),
+    );
+    h.write_bytes(&seq.to_le_bytes());
     let v = (h.finish_u64() & 0x3FFF_FFFF_FFFF_FFFF) | 0x0200_0000_0000_0000;
     v as DiscordLobbyId
 }
@@ -808,14 +837,14 @@ pub struct State {
     pub version: i32,
     pub client_id: DiscordClientId,
     pub event_data: usize,
-    pub user_events: usize,
-    pub activity_events: usize,
-    pub relationship_events: usize,
-    pub lobby_events: usize,
-    pub network_events: usize,
-    pub overlay_events: usize,
-    pub voice_events: usize,
-    pub achievement_events: usize,
+    pub user_events: Option<IDiscordUserEvents>,
+    pub activity_events: Option<IDiscordActivityEvents>,
+    pub relationship_events: Option<IDiscordRelationshipEvents>,
+    pub lobby_events: Option<IDiscordLobbyEvents>,
+    pub network_events: Option<IDiscordNetworkEvents>,
+    pub overlay_events: Option<IDiscordOverlayEvents>,
+    pub voice_events: Option<IDiscordVoiceEvents>,
+    pub achievement_events: Option<IDiscordAchievementEvents>,
     pub bootstrapped: bool,
     pub queue: VecDeque<Box<dyn FnOnce() + Send>>,
     pub activity: Option<ActivityData>,
@@ -824,7 +853,7 @@ pub struct State {
     pub filtered_relationships: Vec<RelationshipData>,
     pub lobbies: HashMap<DiscordLobbyId, LocalLobby>,
     pub lan_to_discord_lobby: HashMap<String, DiscordLobbyId>,
-    pub next_local_lobby_id: i64,
+    pub lobby_seq: u64,
     pub pending_joins: HashMap<String, Vec<PendingJoin>>,
     pub pending_searches: HashMap<u64, PendingSearch>,
     pub search_results: Vec<DiscordLobbyId>,
@@ -848,14 +877,14 @@ impl State {
             version,
             client_id,
             event_data: 0,
-            user_events: 0,
-            activity_events: 0,
-            relationship_events: 0,
-            lobby_events: 0,
-            network_events: 0,
-            overlay_events: 0,
-            voice_events: 0,
-            achievement_events: 0,
+            user_events: None,
+            activity_events: None,
+            relationship_events: None,
+            lobby_events: None,
+            network_events: None,
+            overlay_events: None,
+            voice_events: None,
+            achievement_events: None,
             bootstrapped: false,
             queue: VecDeque::new(),
             activity: None,
@@ -864,7 +893,7 @@ impl State {
             filtered_relationships: Vec::new(),
             lobbies: HashMap::new(),
             lan_to_discord_lobby: HashMap::new(),
-            next_local_lobby_id: 0x0200_0000_0000_0001,
+            lobby_seq: 1,
             pending_joins: HashMap::new(),
             pending_searches: HashMap::new(),
             search_results: Vec::new(),
@@ -936,7 +965,7 @@ impl State {
 #[repr(C)]
 pub struct CoreObject {
     pub vtable: IDiscordCore,
-    pub state: Mutex<State>,
+    pub state: Arc<Mutex<State>>,
     pub app: AppManagerObj,
     pub user: UserManagerObj,
     pub image: ImageManagerObj,
@@ -949,13 +978,4 @@ pub struct CoreObject {
     pub store: StoreManagerObj,
     pub voice: VoiceManagerObj,
     pub achievement: AchievementManagerObj,
-}
-
-pub fn active_core() -> Option<&'static CoreObject> {
-    let p = ACTIVE_CORE.load(Ordering::Acquire);
-    if p == 0 {
-        None
-    } else {
-        Some(unsafe { &*(p as *const CoreObject) })
-    }
 }
