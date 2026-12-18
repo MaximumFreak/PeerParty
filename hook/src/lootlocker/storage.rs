@@ -2,7 +2,7 @@
 //! Progressions, Metadata, and benign Triggers for the LootLocker LAN stand-in.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use peerparty_core::sync::traced::Mutex;
@@ -49,6 +49,7 @@ struct PlayerFileEntry {
     name: String,
     purpose: String,
     public: bool,
+    revision: u64,
     revision_id: String,
     size: usize,
     content_b64: String,
@@ -89,10 +90,30 @@ fn state() -> &'static Mutex<StoreState> {
     STATE.get_or_init(|| Mutex::new("lootlocker.storage", StoreState::default()))
 }
 
-fn store_path(player_ulid: &str) -> Option<PathBuf> {
-    let dir = config::store_dir()?;
+fn store_path_in(dir: &Path, player_ulid: &str) -> PathBuf {
     let safe = crate::util::local_store::component(player_ulid);
-    Some(dir.join(format!("player_{safe}.json")))
+    dir.join(format!("player_{safe}.json"))
+}
+
+fn file_blob_path(dir: &Path, player_ulid: &str, id: u64) -> PathBuf {
+    let safe = crate::util::local_store::component(player_ulid);
+    dir.join(format!("player_{safe}_files"))
+        .join(format!("file_{id}.bin"))
+}
+
+fn write_file_blob(dir: &Path, player_ulid: &str, id: u64, bytes: &[u8]) {
+    let path = file_blob_path(dir, player_ulid, id);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("bin.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn remove_file_blob(dir: &Path, player_ulid: &str, id: u64) {
+    let _ = std::fs::remove_file(file_blob_path(dir, player_ulid, id));
 }
 
 fn clamp_key(s: &str) -> String {
@@ -110,9 +131,14 @@ fn ensure_loaded(st: &mut StoreState, player_ulid: &str) {
     st.progressions.clear();
     st.next_file_id = 1;
 
-    let Some(path) = store_path(player_ulid) else {
+    let Some(dir) = config::store_dir() else {
         return;
     };
+    load_from_dir(st, &dir, player_ulid);
+}
+
+fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
+    let path = store_path_in(dir, player_ulid);
     let Ok(meta) = std::fs::metadata(&path) else {
         return;
     };
@@ -158,13 +184,13 @@ fn ensure_loaded(st: &mut StoreState, player_ulid: &str) {
             let points = item.get_u64("points").unwrap_or(0);
             let step = item
                 .get_u64("step")
-                .unwrap_or(points / PROGRESSION_STEP_SIZE + 1);
+                .unwrap_or_else(|| points / PROGRESSION_STEP_SIZE + 1);
             let prev = item
                 .get_u64("previous_threshold")
-                .unwrap_or((step.saturating_sub(1)) * PROGRESSION_STEP_SIZE);
+                .unwrap_or_else(|| step.saturating_sub(1).saturating_mul(PROGRESSION_STEP_SIZE));
             let next = item
                 .get_u64("next_threshold")
-                .unwrap_or(step * PROGRESSION_STEP_SIZE);
+                .unwrap_or_else(|| step.saturating_mul(PROGRESSION_STEP_SIZE));
             st.progressions.insert(
                 k.to_string(),
                 ProgressionEntry {
@@ -177,6 +203,62 @@ fn ensure_loaded(st: &mut StoreState, player_ulid: &str) {
             );
         }
     }
+
+    let mut max_file_id: u64 = 0;
+    for item in root.get("files").as_arr() {
+        if st.files.len() >= MAX_FILES {
+            break;
+        }
+        let Some(id) = item.get_u64("id") else {
+            continue;
+        };
+        if id == 0 {
+            continue;
+        }
+        let blob_path = file_blob_path(dir, player_ulid, id);
+        let bytes = match std::fs::metadata(&blob_path) {
+            Ok(m) if m.len() <= MAX_FILE_BYTES as u64 => match std::fs::read(&blob_path) {
+                Ok(b) => b,
+                Err(_) => continue,
+            },
+            Ok(_) => continue,
+            Err(_) if item.get_u64("size").unwrap_or(1) == 0 => Vec::new(),
+            Err(_) => continue,
+        };
+        let name = item
+            .get_str("name")
+            .map(clamp_key)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("file_{id}.bin"));
+        let purpose = item
+            .get_str("purpose")
+            .map(clamp_key)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "save_game".to_string());
+        let public = item.get_bool("public").unwrap_or(false);
+        let revision = item.get_u64("revision").unwrap_or(1).max(1);
+        let revision_id = item
+            .get_str("revision_id")
+            .map(clamp_key)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("rev-{id}-{revision}"));
+        max_file_id = max_file_id.max(id);
+        st.files.insert(
+            id,
+            PlayerFileEntry {
+                id,
+                name,
+                purpose,
+                public,
+                revision,
+                revision_id,
+                size: bytes.len(),
+                content_b64: base64(&bytes),
+            },
+        );
+    }
+    let saved_next = root.get_u64("next_file_id").unwrap_or(1);
+    st.next_file_id = saved_next.max(max_file_id.saturating_add(1)).max(1);
 
     for (board_key, rows) in root.get("leaderboards").as_obj() {
         if st.leaderboards.len() >= MAX_LEADERBOARDS {
@@ -213,9 +295,14 @@ fn ensure_loaded(st: &mut StoreState, player_ulid: &str) {
 }
 
 fn persist(st: &StoreState, player_ulid: &str) {
-    let Some(path) = store_path(player_ulid) else {
+    let Some(dir) = config::store_dir() else {
         return;
     };
+    persist_to_dir(st, &dir, player_ulid);
+}
+
+fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) {
+    let path = store_path_in(dir, player_ulid);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -247,6 +334,24 @@ fn persist(st: &StoreState, player_ulid: &str) {
         })
         .collect();
 
+    let mut file_ids: Vec<u64> = st.files.keys().copied().collect();
+    file_ids.sort_unstable();
+    let files_arr: Vec<Json> = file_ids
+        .into_iter()
+        .filter_map(|id| st.files.get(&id))
+        .map(|f| {
+            Json::obj(vec![
+                ("id", Json::u64(f.id)),
+                ("name", Json::str(&f.name)),
+                ("purpose", Json::str(&f.purpose)),
+                ("public", Json::Bool(f.public)),
+                ("revision", Json::u64(f.revision)),
+                ("revision_id", Json::str(&f.revision_id)),
+                ("size", Json::u64(f.size as u64)),
+            ])
+        })
+        .collect();
+
     let boards_obj: Vec<(String, Json)> = st
         .leaderboards
         .iter()
@@ -272,6 +377,8 @@ fn persist(st: &StoreState, player_ulid: &str) {
     let doc = Json::obj(vec![
         ("kv", Json::Arr(kv_arr)),
         ("progressions", Json::Arr(prog_arr)),
+        ("next_file_id", Json::u64(st.next_file_id)),
+        ("files", Json::Arr(files_arr)),
         ("leaderboards", Json::Obj(boards_obj)),
     ])
     .to_string();
@@ -456,12 +563,17 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
                 name,
                 purpose,
                 public,
-                revision_id: format!("rev-{id}"),
+                revision: 1,
+                revision_id: format!("rev-{id}-1"),
                 size: body_bytes.len(),
                 content_b64: base64(body_bytes),
             };
             let out = file_entry_json(&entry).to_string();
             st.files.insert(id, entry);
+            if let Some(dir) = config::store_dir() {
+                write_file_blob(&dir, &me.player_ulid, id, body_bytes);
+                persist_to_dir(&st, &dir, &me.player_ulid);
+            }
             (200, out)
         }
         ("PUT", rest) if rest.starts_with('/') => {
@@ -471,19 +583,32 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
-            let Some(existing) = st.files.get_mut(&id) else {
-                return (404, error_json("file not found"));
+            let out = {
+                let Some(existing) = st.files.get_mut(&id) else {
+                    return (404, error_json("file not found"));
+                };
+                existing.size = body_bytes.len();
+                existing.content_b64 = base64(body_bytes);
+                existing.revision = existing.revision.saturating_add(1);
+                existing.revision_id = format!("rev-{id}-{}", existing.revision);
+                file_entry_json(existing).to_string()
             };
-            existing.size = body_bytes.len();
-            existing.content_b64 = base64(body_bytes);
-            existing.revision_id = format!("rev-{id}-{}", existing.size);
-            (200, file_entry_json(existing).to_string())
+            if let Some(dir) = config::store_dir() {
+                write_file_blob(&dir, &me.player_ulid, id, body_bytes);
+                persist_to_dir(&st, &dir, &me.player_ulid);
+            }
+            (200, out)
         }
         ("DELETE", rest) if rest.starts_with('/') => {
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
-            st.files.remove(&id);
+            if st.files.remove(&id).is_some()
+                && let Some(dir) = config::store_dir()
+            {
+                remove_file_blob(&dir, &me.player_ulid, id);
+                persist_to_dir(&st, &dir, &me.player_ulid);
+            }
             (204, String::new())
         }
         _ => (404, error_json("player files endpoint not found")),
@@ -801,8 +926,8 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             let new_step = entry.points / PROGRESSION_STEP_SIZE + 1;
             if new_step > entry.step {
                 entry.step = new_step;
-                entry.previous_threshold = (new_step - 1) * PROGRESSION_STEP_SIZE;
-                entry.next_threshold = new_step * PROGRESSION_STEP_SIZE;
+                entry.previous_threshold = (new_step - 1).saturating_mul(PROGRESSION_STEP_SIZE);
+                entry.next_threshold = new_step.saturating_mul(PROGRESSION_STEP_SIZE);
             }
             let out = progression_json(entry).to_string();
             persist(&st, &me.player_ulid);
@@ -871,4 +996,81 @@ pub fn handle_triggers(method: &str) -> (u16, String) {
         ])
         .to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_files_persist_and_reload_from_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("peerparty_ll_files_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ulid = "01PP0000000000000000000001";
+
+        let mut saved = StoreState {
+            next_file_id: 2,
+            ..StoreState::default()
+        };
+        let payload = b"save-slot-payload";
+        write_file_blob(&dir, ulid, 1, payload);
+        saved.files.insert(
+            1,
+            PlayerFileEntry {
+                id: 1,
+                name: "slot1.sav".to_string(),
+                purpose: "save_game".to_string(),
+                public: false,
+                revision: 2,
+                revision_id: "rev-1-2".to_string(),
+                size: payload.len(),
+                content_b64: base64(payload),
+            },
+        );
+        persist_to_dir(&saved, &dir, ulid);
+
+        let mut loaded = StoreState {
+            next_file_id: 1,
+            ..StoreState::default()
+        };
+        load_from_dir(&mut loaded, &dir, ulid);
+
+        assert_eq!(loaded.next_file_id, 2);
+        let file = loaded.files.get(&1).expect("persisted file reloaded");
+        assert_eq!(file.name, "slot1.sav");
+        assert_eq!(file.purpose, "save_game");
+        assert_eq!(file.revision, 2);
+        assert_eq!(file.revision_id, "rev-1-2");
+        assert_eq!(file.size, payload.len());
+        assert_eq!(file.content_b64, base64(payload));
+
+        remove_file_blob(&dir, ulid, 1);
+        assert!(!file_blob_path(&dir, ulid, 1).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_handles_huge_progression_step_without_overflow() {
+        let dir =
+            std::env::temp_dir().join(format!("peerparty_ll_prog_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let ulid = "01PP0000000000000000000002";
+        let path = store_path_in(&dir, ulid);
+        let json = format!(
+            r#"{{"progressions":[{{"key":"xp","points":{},"step":{}}}]}}"#,
+            u64::MAX,
+            u64::MAX
+        );
+        std::fs::write(&path, json).expect("write test store");
+
+        let mut loaded = StoreState::default();
+        load_from_dir(&mut loaded, &dir, ulid);
+        let prog = loaded.progressions.get("xp").expect("loaded progression");
+        assert_eq!(prog.points, u64::MAX);
+        assert_eq!(prog.next_threshold, u64::MAX);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
