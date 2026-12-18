@@ -135,6 +135,21 @@ pub fn module_loaded() {
     STATE.generation.fetch_add(1, Ordering::AcqRel);
 }
 
+/// Forgets cached registration and IAT-patching state for a module that just unloaded
+/// (`watch::on_dll`), so a later DLL mapped at the same base address is neither skipped
+/// nor routed through the old module's SDK resolver.
+pub fn on_unload(base: usize) {
+    if base == 0 {
+        return;
+    }
+    crate::sys::lock(&STATE.modules).retain(|m| m.base != base);
+    crate::sys::lock(&STATE.iat_done).remove(&base);
+    crate::sys::lock(&STATE.leave_alone).remove(&base);
+    crate::sys::lock(&STATE.patched).retain(|&(m, sdk)| m != base && sdk != base);
+    crate::sys::lock(&STATE.importers).retain(|&(m, sdk)| m != base && sdk != base);
+    STATE.generation.fetch_add(1, Ordering::AcqRel);
+}
+
 /// A packed module: its import table stays as the loader left it, for compatibility.
 pub fn leave_alone(base: usize) {
     crate::sys::lock(&STATE.leave_alone).insert(base);
@@ -572,5 +587,49 @@ mod tests {
             let f: GetProcAddressFn = unsafe { std::mem::transmute(f) };
             assert_eq!(unsafe { f(0x1234_0000, name.as_ptr().cast()) }, want);
         }
+    }
+
+    #[test]
+    fn on_unload_evicts_all_cached_state_for_unloaded_base() {
+        fn dummy_resolve(_: &str) -> Option<usize> {
+            None
+        }
+        let unloaded = 0xDEAD_0000usize;
+        let kept = 0xBEEF_0000usize;
+        crate::sys::lock(&STATE.modules).push(Module {
+            base: unloaded,
+            name: "sdk.dll".into(),
+            resolve: dummy_resolve,
+        });
+        crate::sys::lock(&STATE.modules).push(Module {
+            base: kept,
+            name: "other.dll".into(),
+            resolve: dummy_resolve,
+        });
+        crate::sys::lock(&STATE.iat_done).insert(unloaded);
+        crate::sys::lock(&STATE.iat_done).insert(kept);
+        crate::sys::lock(&STATE.leave_alone).insert(unloaded);
+        crate::sys::lock(&STATE.patched).insert((unloaded, kept));
+        crate::sys::lock(&STATE.patched).insert((kept, unloaded));
+        crate::sys::lock(&STATE.patched).insert((kept, kept));
+        crate::sys::lock(&STATE.importers).insert((unloaded, kept));
+        crate::sys::lock(&STATE.importers).insert((kept, unloaded));
+        crate::sys::lock(&STATE.importers).insert((kept, kept));
+
+        on_unload(unloaded);
+
+        assert!(!registered(unloaded));
+        assert!(registered(kept));
+        assert!(!crate::sys::lock(&STATE.iat_done).contains(&unloaded));
+        assert!(crate::sys::lock(&STATE.iat_done).contains(&kept));
+        assert!(!crate::sys::lock(&STATE.leave_alone).contains(&unloaded));
+        assert!(crate::sys::lock(&STATE.patched).contains(&(kept, kept)));
+        assert!(!crate::sys::lock(&STATE.patched).contains(&(unloaded, kept)));
+        assert!(!crate::sys::lock(&STATE.patched).contains(&(kept, unloaded)));
+        assert!(crate::sys::lock(&STATE.importers).contains(&(kept, kept)));
+        assert!(!crate::sys::lock(&STATE.importers).contains(&(unloaded, kept)));
+        assert!(!crate::sys::lock(&STATE.importers).contains(&(kept, unloaded)));
+
+        on_unload(kept);
     }
 }

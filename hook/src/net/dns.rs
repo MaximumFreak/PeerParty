@@ -165,6 +165,20 @@ struct DnsQueryResult {
     reserved: *mut core::ffi::c_void,
 }
 
+/// Winsock `HOSTENT` layout (winsock2.h): `h_name`, `h_aliases`, `h_addrtype`,
+/// `h_length`, `h_addr_list`.
+#[repr(C)]
+#[allow(dead_code)]
+struct HostEnt {
+    name: *const i8,
+    aliases: *const *const i8,
+    addrtype: i16,
+    length: i16,
+    addr_list: *const *const u8,
+}
+
+const AF_INET: i16 = 2;
+
 const DNS_TYPE_A: u16 = 1;
 const DNS_TYPE_AAAA: u16 = 28;
 /// DNS_INFO_NO_RECORDS: the name is there, with no records of that type.
@@ -343,6 +357,44 @@ fn note_dns_records(head: *const DnsRecord) {
         return;
     }
     let ips = extract_dns_record_v4s(head);
+    crate::net::vlan::note_dns_ips(&ips);
+}
+
+/// Extracts non-loopback, non-unspecified IPv4 addresses from a Winsock `HOSTENT`.
+fn extract_hostent_v4s(he: *const u8) -> Vec<std::net::Ipv4Addr> {
+    if he.is_null() || !read::readable(he as usize, std::mem::size_of::<HostEnt>()) {
+        return Vec::new();
+    }
+    let ent = unsafe { he.cast::<HostEnt>().read_unaligned() };
+    if ent.addrtype != AF_INET || ent.length != 4 || ent.addr_list.is_null() {
+        return Vec::new();
+    }
+    let mut ips = Vec::new();
+    for i in 0..16usize {
+        let slot = unsafe { ent.addr_list.add(i) };
+        if !read::readable(slot as usize, std::mem::size_of::<*const u8>()) {
+            break;
+        }
+        let addr_ptr = unsafe { slot.read_unaligned() };
+        if addr_ptr.is_null() || !read::readable(addr_ptr as usize, 4) {
+            break;
+        }
+        let octets = unsafe { addr_ptr.cast::<[u8; 4]>().read_unaligned() };
+        let ip = std::net::Ipv4Addr::from(octets);
+        if !ip.is_loopback() && !ip.is_unspecified() {
+            ips.push(ip);
+        }
+    }
+    ips
+}
+
+/// Records real IPv4 addresses returned by `gethostbyname` for the virtual LAN Public
+/// Sessions SSRF guard.
+fn note_hostent(he: *const u8) {
+    if he.is_null() || !crate::net::vlan::active() {
+        return;
+    }
+    let ips = extract_hostent_v4s(he);
     crate::net::vlan::note_dns_ips(&ips);
 }
 
@@ -662,6 +714,9 @@ crate::sys::ffi::ffi_fn! {
         let name = redirect_a(ghbn_lookup_host(name, &host)).unwrap_or(name);
         let r = unsafe { hook.call(name) };
         let _err = LastErrorGuard::new();
+        if !r.is_null() {
+            note_hostent(r);
+        }
         log::throttled_key(("dns gethostbyname", &host), 4, |n| {
             log!("dns gethostbyname n={n} host={host} -> {}", if r.is_null() { "failed" } else { "found" });
         });
@@ -818,5 +873,37 @@ mod tests {
             ghbn_lookup_host(c"example.com".as_ptr(), "example.com"),
             "example.com"
         );
+    }
+
+    #[test]
+    fn extract_hostent_v4s_filters_loopback_unspecified_and_non_v4() {
+        let a_lo: [u8; 4] = [127, 0, 0, 1];
+        let a_zero: [u8; 4] = [0, 0, 0, 0];
+        let a_pub: [u8; 4] = [198, 51, 100, 42];
+        let list: [*const u8; 4] = [
+            a_lo.as_ptr(),
+            a_zero.as_ptr(),
+            a_pub.as_ptr(),
+            std::ptr::null(),
+        ];
+        let he = HostEnt {
+            name: std::ptr::null(),
+            aliases: std::ptr::null(),
+            addrtype: AF_INET,
+            length: 4,
+            addr_list: list.as_ptr(),
+        };
+        assert_eq!(
+            extract_hostent_v4s((&he as *const HostEnt).cast()),
+            vec![std::net::Ipv4Addr::new(198, 51, 100, 42)]
+        );
+        assert!(extract_hostent_v4s(std::ptr::null()).is_empty());
+
+        let he_v6 = HostEnt {
+            addrtype: 23,
+            length: 16,
+            ..he
+        };
+        assert!(extract_hostent_v4s((&he_v6 as *const HostEnt).cast()).is_empty());
     }
 }

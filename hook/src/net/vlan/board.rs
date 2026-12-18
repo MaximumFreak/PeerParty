@@ -130,9 +130,11 @@ pub(super) fn claim_slot(board: Option<&BoardMapping>, preferred: Option<u32>) -
         return s;
     }
     let Some(b) = board else { return 0 };
+    let pid = unsafe { GetCurrentProcessId() };
     with_board(b, |shm| {
         for (i, s) in shm.slots.iter_mut().enumerate() {
             if !prune_slot(s) {
+                s.pids[0] = pid;
                 return i as u32;
             }
         }
@@ -201,6 +203,13 @@ pub(super) fn board_port_op(st: &State, is_udp: bool, loopback: bool, port: u16,
                     *p = 0;
                 }
             }
+            if is_udp && !loopback {
+                for e in &mut s.mcast {
+                    if e.port == port {
+                        *e = McastEntry::default();
+                    }
+                }
+            }
         }
     });
     // Force next snapshot read to refresh.
@@ -261,7 +270,7 @@ pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSna
         let mut out = Vec::new();
         for (i, s) in shm.slots.iter_mut().enumerate() {
             let live = s.pids.iter().any(|&p| p != 0) && (i == st.slot as usize || prune_slot(s));
-            if !live {
+            if !live || s.backing_ip == [0; 4] {
                 continue;
             }
             out.push(SlotSnap {
