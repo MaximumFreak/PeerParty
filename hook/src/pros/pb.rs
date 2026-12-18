@@ -133,6 +133,9 @@ impl<'a> PbReader<'a> {
             return None;
         }
         let tag = self.read_varint()?;
+        if tag > u64::from(u32::MAX) {
+            return None;
+        }
         let field = (tag >> 3) as u32;
         let wire = (tag & 7) as u32;
         if field == 0 {
@@ -435,5 +438,25 @@ mod tests {
         };
         let encoded = orig.encode();
         assert_eq!(ServiceIdentity::decode(&encoded), orig);
+    }
+
+    #[test]
+    fn round_trips_negative_varints_and_rejects_u32_overflow_tags() {
+        let mut w = PbWriter::new();
+        w.write_i32(1, -1);
+        w.write_i64(2, -42);
+        let bytes = w.into_bytes();
+        let mut r = PbReader::new(&bytes);
+        assert_eq!(r.next_tag(), Some((1, WIRE_VARINT)));
+        assert_eq!(r.read_i32(), Some(-1));
+        assert_eq!(r.next_tag(), Some((2, WIRE_VARINT)));
+        assert_eq!(r.read_varint().map(|v| v as i64), Some(-42));
+        assert!(r.is_eof());
+
+        let mut bad = PbWriter::new();
+        bad.write_varint((1u64 << 35) | u64::from(WIRE_VARINT));
+        let bad_bytes = bad.into_bytes();
+        let mut br = PbReader::new(&bad_bytes);
+        assert_eq!(br.next_tag(), None);
     }
 }

@@ -31,6 +31,7 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CHAT_CHANNELS: usize = 32;
 const MAX_MESSAGES_PER_CHANNEL: usize = 64;
 const MAX_CHAT_TEXT_LEN: usize = 2048;
+const MAX_CHANNEL_NAME_LEN: usize = 128;
 
 /// `MemberState::ACTIVE = 1`.
 const MEMBER_STATE_ACTIVE: i32 = 1;
@@ -562,27 +563,103 @@ fn handle_party_leave() -> Vec<u8> {
     correlation_response(&corr)
 }
 
+fn set_member_attr(attrs: &mut Vec<Attr>, key: &str, val: String) {
+    if let Some(existing) = attrs.iter_mut().find(|a| a.key == key) {
+        existing.value = Value::Str(val);
+    } else {
+        attrs.push(Attr {
+            key: key.to_string(),
+            value: Value::Str(val),
+            public: true,
+        });
+    }
+}
+
+/// Parses a Hydra party/session settings submessage (`1: bool flag; 2: int32 max_members`)
+/// from field 2 of `PartySetSettingsRequest` / `MatchmakeSessionSetSettingsRequest`.
+fn parse_settings_update(body: &[u8]) -> (Option<bool>, Option<u32>) {
+    let mut flag = None;
+    let mut max_players = None;
+    let mut r = PbReader::new(body);
+    while let Some((f, wire)) = r.next_tag() {
+        if f == 2 && wire == WIRE_LEN {
+            if let Some(sb) = r.read_bytes() {
+                let mut sr = PbReader::new(sb);
+                while let Some((sf, sw)) = sr.next_tag() {
+                    match (sf, sw) {
+                        (1, WIRE_VARINT) => {
+                            if let Some(v) = sr.read_varint() {
+                                flag = Some(v != 0);
+                            }
+                        }
+                        (2, WIRE_VARINT) => {
+                            if let Some(v) = sr.read_i32()
+                                && v > 0
+                            {
+                                max_players = Some((v as u32).clamp(2, 64));
+                            }
+                        }
+                        _ => {
+                            if sr.skip(sw).is_none() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if r.skip(wire).is_none() {
+            break;
+        }
+    }
+    (flag, max_players)
+}
+
+fn active_lobby(lan: &Lan, ns: &str) -> Option<(String, Lobby)> {
+    let ids = if ns == PARTY_NS {
+        joined_parties()
+    } else {
+        joined_sessions()
+    };
+    ids.into_iter()
+        .find_map(|id| lan.lobby(&id).map(|lobby| (id, lobby)))
+}
+
 fn handle_party_update(method: &str, body: &[u8]) -> Vec<u8> {
     let corr = uuid();
-    let val = extract_string_field(body, 2);
     if let Some(lan) = crate::net::lan()
-        && let Some(id) = joined_parties().into_iter().next()
-        && let Some(mut lobby) = lan.lobby(&id)
+        && let Some((id, mut lobby)) = active_lobby(lan, PARTY_NS)
     {
         if method == "PartySetData" {
+            let val = extract_string_field(body, 2);
             set_attr(&mut lobby, "data", val);
             let _ = lan.update(&id, Some(&lobby), &[], &[]);
         } else if method == "PartySetMemberData" {
+            let val = extract_string_field(body, 2);
             let me = lan.me();
-            let member_attrs = vec![Attr {
-                key: "data".into(),
-                value: Value::Str(val),
-                public: true,
-            }];
-            if let Some(m) = lobby.members.iter_mut().find(|m| m.id == me) {
-                m.attrs = member_attrs.clone();
-            }
+            let member_attrs = if let Some(m) = lobby.members.iter_mut().find(|m| m.id == me) {
+                set_member_attr(&mut m.attrs, "data", val);
+                m.attrs.clone()
+            } else {
+                vec![Attr {
+                    key: "data".into(),
+                    value: Value::Str(val),
+                    public: true,
+                }]
+            };
             let _ = lan.update(&id, None, &member_attrs, &[]);
+        } else if method == "PartySetSettings" {
+            let (is_public, max_players) = parse_settings_update(body);
+            if let Some(pub_flag) = is_public {
+                lobby.permission = if pub_flag {
+                    Permission::Public
+                } else {
+                    Permission::InviteOnly
+                };
+            }
+            if let Some(max_p) = max_players {
+                lobby.max_members = max_p;
+            }
+            let _ = lan.update(&id, Some(&lobby), &[], &[]);
         }
         let upd = encode_party_update(&lobby, Some(&corr));
         broadcast_push(PUSH_MSG_PRESENCE_PARTY_UPDATE, Some(&upd));
@@ -594,7 +671,7 @@ fn handle_party_send_invite(body: &[u8]) -> Vec<u8> {
     let target_uid = extract_string_field(body, 2);
     if let Some(peer) = peer_from_user_id(&target_uid)
         && let Some(lan) = crate::net::lan()
-        && let Some(id) = joined_parties().into_iter().next()
+        && let Some((id, _)) = active_lobby(lan, PARTY_NS)
     {
         let _ = lan.send(peer, INVITE_SOCK, 0, id.as_bytes(), true, true, true);
     }
@@ -696,25 +773,33 @@ fn handle_session_leave() -> Vec<u8> {
 
 fn handle_session_update(method: &str, body: &[u8]) -> Vec<u8> {
     let corr = uuid();
-    let val = extract_string_field(body, 2);
     if let Some(lan) = crate::net::lan()
-        && let Some(id) = joined_sessions().into_iter().next()
-        && let Some(mut lobby) = lan.lobby(&id)
+        && let Some((id, mut lobby)) = active_lobby(lan, SESSION_NS)
     {
         if method == "MatchmakeSessionSetData" {
+            let val = extract_string_field(body, 2);
             set_attr(&mut lobby, "data", val);
             let _ = lan.update(&id, Some(&lobby), &[], &[]);
         } else if method == "MatchmakeSessionSetMemberData" {
+            let val = extract_string_field(body, 2);
             let me = lan.me();
-            let member_attrs = vec![Attr {
-                key: "data".into(),
-                value: Value::Str(val),
-                public: true,
-            }];
-            if let Some(m) = lobby.members.iter_mut().find(|m| m.id == me) {
-                m.attrs = member_attrs.clone();
-            }
+            let member_attrs = if let Some(m) = lobby.members.iter_mut().find(|m| m.id == me) {
+                set_member_attr(&mut m.attrs, "data", val);
+                m.attrs.clone()
+            } else {
+                vec![Attr {
+                    key: "data".into(),
+                    value: Value::Str(val),
+                    public: true,
+                }]
+            };
             let _ = lan.update(&id, None, &member_attrs, &[]);
+        } else if method == "MatchmakeSessionSetSettings" {
+            let (_jip, max_players) = parse_settings_update(body);
+            if let Some(max_p) = max_players {
+                lobby.max_members = max_p;
+            }
+            let _ = lan.update(&id, Some(&lobby), &[], &[]);
         }
         let upd = encode_session_update(&lobby, Some(&corr));
         broadcast_push(PUSH_MSG_PRESENCE_SESSION_UPDATE, Some(&upd));
@@ -790,14 +875,9 @@ fn handle_quick_match(body: &[u8]) -> Vec<u8> {
 
 fn handle_kick(ns: &str, body: &[u8]) -> Vec<u8> {
     let target_uid = extract_string_field(body, 2);
-    let ids = if ns == PARTY_NS {
-        joined_parties()
-    } else {
-        joined_sessions()
-    };
     if let Some(peer) = peer_from_user_id(&target_uid)
         && let Some(lan) = crate::net::lan()
-        && let Some(id) = ids.into_iter().next()
+        && let Some((id, _)) = active_lobby(lan, ns)
     {
         let _ = lan.kick(&id, peer);
     }
@@ -806,14 +886,9 @@ fn handle_kick(ns: &str, body: &[u8]) -> Vec<u8> {
 
 fn handle_set_owner(ns: &str, body: &[u8]) -> Vec<u8> {
     let target_uid = extract_string_field(body, 2);
-    let ids = if ns == PARTY_NS {
-        joined_parties()
-    } else {
-        joined_sessions()
-    };
     if let Some(peer) = peer_from_user_id(&target_uid)
         && let Some(lan) = crate::net::lan()
-        && let Some(id) = ids.into_iter().next()
+        && let Some((id, _)) = active_lobby(lan, ns)
     {
         let _ = lan.promote(&id, peer);
     }
@@ -906,7 +981,8 @@ pub fn ingest_lan_chat(from: PeerId, raw: &[u8]) {
     };
     let channel = String::from_utf8_lossy(&raw[..sep]).into_owned();
     let text = String::from_utf8_lossy(&raw[sep + 1..]).into_owned();
-    if channel.is_empty() || text.len() > MAX_CHAT_TEXT_LEN {
+    if channel.is_empty() || channel.len() > MAX_CHANNEL_NAME_LEN || text.len() > MAX_CHAT_TEXT_LEN
+    {
         return;
     }
     let msg = ChatMsg {
@@ -935,15 +1011,20 @@ pub fn handle_messaging(method: &str, body: &[u8]) -> Vec<u8> {
     match method {
         "JoinChannel" => {
             let channel = extract_string_field(body, 2);
+            let valid = !channel.is_empty() && channel.len() <= MAX_CHANNEL_NAME_LEN;
             let msgs = {
                 let mut st = lock_ordered(social(), LockLevel::SdkState, "pros.social");
-                if !channel.is_empty() && st.joined_channels.len() < MAX_CHAT_CHANNELS {
+                if valid && st.joined_channels.len() < MAX_CHAT_CHANNELS {
                     st.joined_channels.insert(channel.clone());
                 }
-                st.channels.get(&channel).cloned().unwrap_or_default()
+                if valid {
+                    st.channels.get(&channel).cloned().unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
             };
             let mut resp = PbWriter::new();
-            if !channel.is_empty() {
+            if valid {
                 resp.write_message_always(1, &encode_channel_history(&channel, &msgs));
             }
             resp.into_bytes()
@@ -958,7 +1039,10 @@ pub fn handle_messaging(method: &str, body: &[u8]) -> Vec<u8> {
         "SendMessage" => {
             let channel = extract_string_field(body, 2);
             let text = extract_string_field(body, 3);
-            if !channel.is_empty() && text.len() <= MAX_CHAT_TEXT_LEN {
+            if !channel.is_empty()
+                && channel.len() <= MAX_CHANNEL_NAME_LEN
+                && text.len() <= MAX_CHAT_TEXT_LEN
+            {
                 let (me_uid, _) = local_identity();
                 let msg = ChatMsg {
                     sender: me_uid,
@@ -1061,5 +1145,38 @@ mod tests {
         join_req.write_string(2, "lobby-1");
         let resp = handle_messaging("JoinChannel", &join_req.into_bytes());
         assert!(!resp.is_empty());
+
+        // Oversized channel names are ignored rather than stored.
+        let huge_ch = "x".repeat(MAX_CHANNEL_NAME_LEN + 1);
+        let mut raw = huge_ch.as_bytes().to_vec();
+        raw.push(0);
+        raw.extend_from_slice(b"hi");
+        ingest_lan_chat(PeerId([9; 16]), &raw);
+        let st = lock_ordered(social(), LockLevel::SdkState, "pros.social");
+        assert!(!st.channels.contains_key(&huge_ch));
+    }
+
+    #[test]
+    fn parses_settings_update_and_preserves_static_member_data() {
+        let mut settings = PbWriter::new();
+        settings.write_bool(1, true);
+        settings.write_i32(2, 8);
+        let mut req = PbWriter::new();
+        req.write_message_always(2, &settings.into_bytes());
+        assert_eq!(
+            parse_settings_update(&req.into_bytes()),
+            (Some(true), Some(8))
+        );
+
+        let mut attrs = vec![Attr {
+            key: "static_data".into(),
+            value: Value::Str("keep-me".into()),
+            public: true,
+        }];
+        set_member_attr(&mut attrs, "data", "dynamic-1".into());
+        assert_eq!(attrs.len(), 2);
+        assert!(attrs.iter().any(|a| a.key == "static_data"));
+        set_member_attr(&mut attrs, "data", "dynamic-2".into());
+        assert_eq!(attrs.len(), 2);
     }
 }

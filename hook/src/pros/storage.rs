@@ -2,8 +2,9 @@
 //! and `RatingApi` stubs.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use peerparty_core::sync::traced::Mutex;
 
@@ -147,6 +148,35 @@ fn serialize_records(records: &HashMap<(String, String), ContainerRecord>) -> St
     Json::obj(vec![("records", Json::Arr(items))]).to_string()
 }
 
+/// Writes `payload` to `path` via a unique sibling temporary file and atomic rename,
+/// falling back to copy-in-place if another split-screen process holds `path` open on
+/// Windows.
+fn write_atomic(path: &Path, payload: &[u8]) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("abstract_data.json");
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(err) = std::fs::write(&tmp, payload) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        if std::fs::copy(&tmp, path).is_ok() {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn persist_snapshot(rev: u64, payload: &str) {
     let Some(path) = store_path() else {
         return;
@@ -155,14 +185,8 @@ fn persist_snapshot(rev: u64, payload: &str) {
     if rev <= *last_rev {
         return;
     }
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, payload.as_bytes()).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+    if write_atomic(&path, payload.as_bytes()).is_ok() {
         *last_rev = rev;
-    } else {
-        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -444,5 +468,25 @@ mod tests {
         let raw: Vec<u8> = (0u8..=255).collect();
         let enc = base64(&raw);
         assert_eq!(decode_base64(&enc), Some(raw));
+    }
+
+    #[test]
+    fn write_atomic_overwrites_without_leaving_temp_files() {
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-pros-atomic-{}", std::process::id()));
+        let path = dir.join("abstract_data.json");
+        write_atomic(&path, br#"{"records":[1]}"#).unwrap();
+        write_atomic(&path, br#"{"records":[1,2]}"#).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"records":[1,2]}"#
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

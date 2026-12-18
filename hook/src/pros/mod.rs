@@ -144,7 +144,31 @@ pub fn handle(req: &Request) -> (u16, String) {
         return (404, String::new());
     };
 
-    let payload = pb::grpc_unframe(&req.body).unwrap_or(&req.body);
+    if req.body.len() > pb::MAX_GRPC_PAYLOAD + 5 {
+        server::set_binary_body("application/grpc", Vec::new());
+        server::add_header("grpc-status", "8");
+        server::add_header("grpc-message", "payload exceeds maximum gRPC frame size");
+        return (413, String::new());
+    }
+
+    let is_grpc_ct = req
+        .header("content-type")
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/grpc"));
+    let payload = match pb::grpc_unframe(&req.body) {
+        Some(p) => p,
+        None if is_grpc_ct || req.body.len() > pb::MAX_GRPC_PAYLOAD => {
+            server::set_binary_body("application/grpc", Vec::new());
+            if req.body.first() == Some(&1) {
+                server::add_header("grpc-status", "12");
+                server::add_header("grpc-message", "compressed gRPC frames are unsupported");
+            } else {
+                server::add_header("grpc-status", "3");
+                server::add_header("grpc-message", "malformed or truncated gRPC frame");
+            }
+            return (400, String::new());
+        }
+        None => &req.body,
+    };
     let resp_pb = dispatch_rpc(service, method, payload);
     let framed = pb::grpc_frame(&resp_pb);
     server::set_binary_body("application/grpc", framed);
@@ -193,5 +217,33 @@ mod tests {
             pb::grpc_frame(&[]),
         ));
         assert_eq!(code2, 200);
+    }
+
+    #[test]
+    fn rejects_malformed_compressed_and_oversized_grpc_frames() {
+        let mut compressed = make_req(
+            "/Hydra.Api.Authorization.AuthorizationApi/SignInSteam",
+            vec![1, 0, 0, 0, 1, 0xAA],
+        );
+        compressed
+            .headers
+            .push(("Content-Type".to_string(), "application/grpc".to_string()));
+        assert_eq!(handle(&compressed).0, 400);
+
+        let mut truncated = make_req(
+            "/Hydra.Api.Authorization.AuthorizationApi/SignInSteam",
+            vec![0, 0, 0, 0, 10, 1, 2],
+        );
+        truncated.headers.push((
+            "Content-Type".to_string(),
+            "application/grpc+proto".to_string(),
+        ));
+        assert_eq!(handle(&truncated).0, 400);
+
+        let oversized = make_req(
+            "/Hydra.Api.Authorization.AuthorizationApi/SignInSteam",
+            vec![0u8; pb::MAX_GRPC_PAYLOAD + 6],
+        );
+        assert_eq!(handle(&oversized).0, 413);
     }
 }
