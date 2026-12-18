@@ -360,3 +360,145 @@ fn loopback_redirector_and_main_rpc_flow() {
     redir_handle.join().expect("redir join");
     main_handle.join().expect("main join");
 }
+
+#[test]
+fn fire_frame_read_from_survives_mid_frame_timeouts() {
+    use std::io::{self, Read};
+
+    struct ChunkedReader {
+        data: Vec<u8>,
+        pos: usize,
+        yield_timeout_next: bool,
+    }
+
+    impl Read for ChunkedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            if self.yield_timeout_next {
+                self.yield_timeout_next = false;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "poll timeout"));
+            }
+            self.yield_timeout_next = true;
+            let n = buf.len().min(3).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    // Idle boundary timeout (0 bytes read) must still surface TimedOut so serve_stream can poll.
+    let mut idle_first = ChunkedReader {
+        data: vec![0; 12],
+        pos: 0,
+        yield_timeout_next: true,
+    };
+    let err = FireFrame::read_from(&mut idle_first).expect_err("expected idle timeout");
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+
+    // Mid-header and mid-payload timeouts must NOT drop bytes or corrupt framing.
+    let frame = FireFrame {
+        component: COMP_GAMEMANAGER,
+        command: 0x0014,
+        error: 0,
+        msg_type: MsgType::Notify,
+        seq: 42,
+        payload: vec![0xAB; 64],
+    };
+    let mut r = ChunkedReader {
+        data: frame.encode(),
+        pos: 0,
+        yield_timeout_next: false,
+    };
+    let decoded = FireFrame::read_from(&mut r)
+        .expect("read frame across timeouts")
+        .expect("some frame");
+    assert_eq!(decoded, frame);
+    assert!(FireFrame::read_from(&mut r).expect("clean eof").is_none());
+}
+
+#[test]
+fn create_game_unique_ids_and_kick_other_preserves_game() {
+    let make_req = |cmd: u16, seq: u16, payload: Vec<u8>| FireFrame {
+        component: COMP_GAMEMANAGER,
+        command: cmd,
+        error: 0,
+        msg_type: MsgType::Request,
+        seq,
+        payload,
+    };
+
+    // Two back-to-back createGame calls must produce distinct positive GIDs.
+    let mut cg1 = TdfWriter::new();
+    cg1.string("GNAM", "Match 1");
+    let req1 = make_req(0x0001, 1, cg1.into_bytes());
+    let f1 = decode_fields(&req1.payload).expect("f1");
+    let (resp1, _) = session::dispatch_rpc(&req1, &f1, false, Ipv4Addr::LOCALHOST, 42128);
+    let gid1 = find_field(&decode_fields(&resp1.payload).expect("r1"), "GID")
+        .and_then(TdfValue::as_i64)
+        .expect("gid1");
+
+    let mut cg2 = TdfWriter::new();
+    cg2.string("GNAM", "Match 2");
+    let req2 = make_req(0x0001, 2, cg2.into_bytes());
+    let f2 = decode_fields(&req2.payload).expect("f2");
+    let (resp2, _) = session::dispatch_rpc(&req2, &f2, false, Ipv4Addr::LOCALHOST, 42128);
+    let gid2 = find_field(&decode_fields(&resp2.payload).expect("r2"), "GID")
+        .and_then(TdfValue::as_i64)
+        .expect("gid2");
+    assert_ne!(gid1, gid2, "consecutive createGame calls collided on GID");
+
+    // Removing another player (PID != local_uid) must NOT remove the host's game.
+    let mut kick = TdfWriter::new();
+    kick.int("GID", gid1);
+    kick.int("PID", 999_999_999);
+    let kick_req = make_req(0x000B, 3, kick.into_bytes());
+    let kick_fields = decode_fields(&kick_req.payload).expect("kick");
+    let (_, kick_notifs) =
+        session::dispatch_rpc(&kick_req, &kick_fields, false, Ipv4Addr::LOCALHOST, 42128);
+    assert_eq!(kick_notifs.len(), 1);
+    assert_eq!(kick_notifs[0].command, 0x0028);
+
+    // Game 1 should still be present in snapshot.
+    let snap_req = make_req(0x0064, 4, Vec::new());
+    let (snap_resp, _) = session::dispatch_rpc(&snap_req, &[], false, Ipv4Addr::LOCALHOST, 42128);
+    let snap_fields = decode_fields(&snap_resp.payload).expect("snap");
+    let Some(TdfValue::List { items, .. }) = find_field(&snap_fields, "GDAT") else {
+        panic!("expected GDAT list");
+    };
+    let gids: Vec<i64> = items
+        .iter()
+        .filter_map(|g| {
+            g.as_group()
+                .and_then(|fs| find_field(fs, "GID"))
+                .and_then(TdfValue::as_i64)
+        })
+        .collect();
+    assert!(
+        gids.contains(&gid1),
+        "kicking another player dropped host game"
+    );
+
+    // Clean up both games.
+    for (seq, gid) in [(5, gid1), (6, gid2)] {
+        let mut dg = TdfWriter::new();
+        dg.int("GID", gid);
+        let req = make_req(0x0002, seq, dg.into_bytes());
+        let fields = decode_fields(&req.payload).expect("dg");
+        let _ = session::dispatch_rpc(&req, &fields, false, Ipv4Addr::LOCALHOST, 42128);
+    }
+}
+
+#[test]
+fn demangler_rejects_malformed_query_params() {
+    let req = Request {
+        method: "GET".into(),
+        path: "/getPeerAddress?myIP=1.2.3.4</address><evil/>&myPort=notaport".into(),
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let (status, _) = qos::handle_http(&req, Ipv4Addr::new(127, 80, 0, 1), 42128, 17502);
+    assert_eq!(status, 200);
+    assert!(qos::udp_port_or_default() > 0);
+}

@@ -238,6 +238,6 @@ pub fn redirect(host: &str) -> Option<String> {
 pub fn handle(req: &Request) -> (u16, String) {
     let ip = BOUND_IP.get().copied().unwrap_or(Ipv4Addr::LOCALHOST);
     let main_port = BOUND_MAIN_PORT.load(Ordering::Relaxed);
-    let qos_port = qos::udp_port().max(17502);
+    let qos_port = qos::udp_port_or_default();
     qos::handle_http(req, ip, main_port, qos_port)
 }

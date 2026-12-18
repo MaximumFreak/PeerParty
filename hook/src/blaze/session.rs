@@ -5,7 +5,7 @@
 //! GameManager, `0x000F` Messaging, `0x0019` Association) over TLS or cleartext
 //! TCP, bridged onto PeerParty's LAN engine (`NS = "blaze.game"`, `MSG_SOCK = "blaze:msg"`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::sync::OnceLock;
@@ -142,8 +142,13 @@ const MM_SUCCESS_JOINED: i64 = 1;
 const POLL_TIMEOUT: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(25);
 const SEARCH_WAIT: Duration = Duration::from_millis(400);
+const JOIN_WAIT: Duration = Duration::from_secs(2);
+const STALE_RESULT_AGE: Duration = Duration::from_secs(10);
+const MAX_PENDING_RESULTS: usize = 64;
+const MAX_CACHED_MESSAGES: usize = 256;
 
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_GAME_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MSG_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -221,9 +226,9 @@ struct BlazeHub {
     games: Mutex<HashMap<i64, LocalGame>>,
     user_settings: Mutex<BTreeMap<String, String>>,
     net_info: Mutex<NetInfo>,
-    search_results: Mutex<HashMap<u64, Vec<Lobby>>>,
-    join_results: Mutex<HashMap<String, JoinResult>>,
-    messages: Mutex<Vec<(i64, i64, String)>>,
+    search_results: Mutex<HashMap<u64, (Instant, Vec<Lobby>)>>,
+    join_results: Mutex<HashMap<String, (Instant, JoinResult)>>,
+    messages: Mutex<VecDeque<(i64, i64, String)>>,
 }
 
 impl BlazeHub {
@@ -235,7 +240,7 @@ impl BlazeHub {
             net_info: Mutex::new("blaze.net_info", NetInfo::default()),
             search_results: Mutex::new("blaze.search_results", HashMap::new()),
             join_results: Mutex::new("blaze.join_results", HashMap::new()),
-            messages: Mutex::new("blaze.messages", Vec::new()),
+            messages: Mutex::new("blaze.messages", VecDeque::new()),
         }
     }
 
@@ -281,7 +286,13 @@ fn pump_loop() {
             let text = String::from_utf8_lossy(&pkt.data).into_owned();
             let from_uid = blaze_id(pkt.peer);
             let msg_id = NEXT_MSG_ID.fetch_add(1, Ordering::Relaxed) as i64;
-            hub().messages.lock().push((msg_id, from_uid, text.clone()));
+            {
+                let mut q = hub().messages.lock();
+                if q.len() >= MAX_CACHED_MESSAGES {
+                    q.pop_front();
+                }
+                q.push_back((msg_id, from_uid, text.clone()));
+            }
             let payload = build_notify_message(msg_id, from_uid, blaze_id(lan.me()), &text);
             hub().broadcast(FireFrame::notify(
                 COMP_MESSAGING,
@@ -313,10 +324,25 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             ));
         }
         Event::SearchDone { search, results } => {
-            hub().search_results.lock().insert(search, results);
+            let now = Instant::now();
+            let mut map = hub().search_results.lock();
+            map.retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_RESULT_AGE);
+            if map.len() >= MAX_PENDING_RESULTS {
+                map.clear();
+            }
+            map.insert(search, (now, results));
         }
         Event::JoinDone { lobby, result } => {
-            hub().join_results.lock().insert(lobby, result);
+            if !lobby.starts_with("blaze-") {
+                return;
+            }
+            let now = Instant::now();
+            let mut map = hub().join_results.lock();
+            map.retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_RESULT_AGE);
+            if map.len() >= MAX_PENDING_RESULTS {
+                map.clear();
+            }
+            map.insert(lobby, (now, result));
         }
         Event::MemberStatus {
             lobby,
@@ -324,9 +350,15 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             status,
         } => {
             let gid = game_id_from_lobby(&lobby);
+            if !hub().games.lock().contains_key(&gid) {
+                return;
+            }
             let uid = blaze_id(member);
             match status {
                 MemberStatus::Joined => {
+                    if member == lan.me() {
+                        return;
+                    }
                     let name = lan.peer_name(member).unwrap_or_else(|| "Player".into());
                     let net = peer_net_info(lan, member);
                     let joining = build_notify_player_joining(gid, uid, &name, &net);
@@ -361,7 +393,18 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
                         w.into_bytes(),
                     ));
                 }
-                MemberStatus::Promoted | MemberStatus::Closed => {}
+                MemberStatus::Closed => {
+                    hub().games.lock().remove(&gid);
+                    let mut w = TdfWriter::new();
+                    w.int("GID", gid);
+                    w.int("REAS", 0);
+                    hub().broadcast(FireFrame::notify(
+                        COMP_GAMEMANAGER,
+                        NOTIFY_GM_GAME_REMOVED,
+                        w.into_bytes(),
+                    ));
+                }
+                MemberStatus::Promoted => {}
             }
         }
         Event::ChanRequest { peer, socket } if socket == MSG_SOCK => {
@@ -633,7 +676,7 @@ fn handle_util(
 ) -> (FireFrame, Vec<FireFrame>) {
     let (_, uid, _) = local_identity();
     let ip_str = server_ip.to_string();
-    let qos_port = i64::from(qos::udp_port().max(17502));
+    let qos_port = i64::from(qos::udp_port_or_default());
     let mut w = TdfWriter::new();
 
     match req.command {
@@ -1117,9 +1160,15 @@ fn handle_game_manager(
             let state = find_field(fields, "GSTA")
                 .and_then(TdfValue::as_i64)
                 .unwrap_or(GAME_STATE_PRE_GAME);
-            if let Some(game) = hub().games.lock().get_mut(&gid) {
-                game.state = state;
-                sync_game_to_lan(game);
+            let updated = {
+                let mut games = hub().games.lock();
+                games.get_mut(&gid).map(|game| {
+                    game.state = state;
+                    game.clone()
+                })
+            };
+            if let Some(game) = updated {
+                sync_game_to_lan(&game);
             }
             let mut nw = TdfWriter::new();
             nw.int("GID", gid);
@@ -1137,9 +1186,15 @@ fn handle_game_manager(
             let settings = find_field(fields, "GSET")
                 .and_then(TdfValue::as_i64)
                 .unwrap_or(0);
-            if let Some(game) = hub().games.lock().get_mut(&gid) {
-                game.settings = settings;
-                sync_game_to_lan(game);
+            let updated = {
+                let mut games = hub().games.lock();
+                games.get_mut(&gid).map(|game| {
+                    game.settings = settings;
+                    game.clone()
+                })
+            };
+            if let Some(game) = updated {
+                sync_game_to_lan(&game);
             }
             let mut nw = TdfWriter::new();
             nw.int("ATTR", settings);
@@ -1163,22 +1218,34 @@ fn handle_game_manager(
                     _ => None,
                 })
                 .unwrap_or(8);
-            if let Some(game) = hub().games.lock().get_mut(&gid) {
-                game.max_players = cap.clamp(1, 64);
-                sync_game_to_lan(game);
+            let updated = {
+                let mut games = hub().games.lock();
+                games.get_mut(&gid).map(|game| {
+                    game.max_players = cap.clamp(1, 64);
+                    game.clone()
+                })
+            };
+            if let Some(game) = updated {
+                sync_game_to_lan(&game);
             }
         }
         CMD_GM_SET_GAME_ATTRIBUTES => {
             let gid = find_field(fields, "GID")
                 .and_then(TdfValue::as_i64)
                 .unwrap_or(0);
-            if let Some(attrs) = find_field(fields, "ATTR").map(TdfValue::as_string_map)
-                && let Some(game) = hub().games.lock().get_mut(&gid)
-            {
-                for (k, v) in attrs {
-                    game.attrs.insert(k, v);
+            if let Some(attrs) = find_field(fields, "ATTR").map(TdfValue::as_string_map) {
+                let updated = {
+                    let mut games = hub().games.lock();
+                    games.get_mut(&gid).map(|game| {
+                        for (k, v) in attrs {
+                            game.attrs.insert(k, v);
+                        }
+                        game.clone()
+                    })
+                };
+                if let Some(game) = updated {
+                    sync_game_to_lan(&game);
                 }
-                sync_game_to_lan(game);
             }
         }
         CMD_GM_SET_PLAYER_ATTRIBUTES => {
@@ -1238,10 +1305,13 @@ fn handle_game_manager(
             let pid = find_field(fields, "PID")
                 .and_then(TdfValue::as_i64)
                 .unwrap_or(local_uid);
-            if let Some(lan) = crate::net::lan_if_started() {
-                let _ = lan.leave(&lobby_id_from_game_id(gid));
+            let removing_self = req.command == CMD_GM_LEAVE_GAME_BY_GROUP || pid == local_uid;
+            if removing_self {
+                if let Some(lan) = crate::net::lan_if_started() {
+                    let _ = lan.leave(&lobby_id_from_game_id(gid));
+                }
+                hub().games.lock().remove(&gid);
             }
-            hub().games.lock().remove(&gid);
             let mut nw = TdfWriter::new();
             nw.int("GID", gid);
             nw.int("PID", pid);
@@ -1348,9 +1418,10 @@ fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) 
         .unwrap_or_default();
     let host_net = hub().net_info.lock().clone();
 
-    let gid = (now_unix_secs() & 0x3FFF_FFFF).max(1)
-        ^ ((NEXT_CONN_ID.load(Ordering::Relaxed) as i64) & 0xFFFF);
-    let gid = if gid <= 0 { 1 } else { gid };
+    let seq = NEXT_GAME_ID.fetch_add(1, Ordering::Relaxed);
+    let peer_mix = (local_uid as u64).wrapping_mul(0x9E37_79B9) & 0x7FFF_0000;
+    let raw_gid = (peer_mix ^ ((now_unix_secs() as u64 & 0xFFFF) << 8) ^ seq) & 0x7FFF_FFFF;
+    let gid = if raw_gid == 0 { 1 } else { raw_gid as i64 };
     let lobby_id = lobby_id_from_game_id(gid);
 
     let game = LocalGame {
@@ -1428,17 +1499,32 @@ fn game_from_lobby(lan: &Lan, lobby: &Lobby) -> LocalGame {
     let mut name = "PeerParty LAN".to_string();
     let mut state = GAME_STATE_PRE_GAME;
     let mut settings = 0x0107i64;
+    let mut attr_port: Option<u16> = None;
     let mut attrs = BTreeMap::new();
     for attr in &lobby.attrs {
         match (attr.key.as_str(), &attr.value) {
             ("_name", Value::Str(s)) => name = s.clone(),
             ("_state", Value::Int(v)) => state = *v,
             ("_settings", Value::Int(v)) => settings = *v,
+            ("_port", Value::Int(v)) => {
+                if let Ok(p) = u16::try_from(*v)
+                    && p > 0
+                {
+                    attr_port = Some(p);
+                }
+            }
             (k, Value::Str(v)) if k.starts_with("a:") => {
                 attrs.insert(k[2..].to_string(), v.clone());
             }
             _ => {}
         }
+    }
+    let mut host_net = peer_net_info(lan, lobby.owner);
+    if let Some(p) = attr_port
+        && host_net.ext_port == 3659
+    {
+        host_net.ext_port = p;
+        host_net.int_port = p;
     }
     LocalGame {
         gid,
@@ -1449,7 +1535,7 @@ fn game_from_lobby(lan: &Lan, lobby: &Lobby) -> LocalGame {
         max_players: lobby.max_members.max(1),
         attrs,
         host_uid: blaze_id(lobby.owner),
-        host_net: peer_net_info(lan, lobby.owner),
+        host_net,
     }
 }
 
@@ -1464,7 +1550,7 @@ fn search_lan_lobbies(lan: &Lan) -> Vec<Lobby> {
     let search_id = lan.search(Query::new(NS));
     let deadline = Instant::now() + SEARCH_WAIT;
     while Instant::now() < deadline {
-        if let Some(found) = hub().search_results.lock().remove(&search_id) {
+        if let Some((_, found)) = hub().search_results.lock().remove(&search_id) {
             return found;
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -1489,16 +1575,26 @@ fn join_existing_lan_game(want_gid: Option<i64>) -> Option<LocalGame> {
     })?;
 
     if target.owner != lan.me() {
+        hub().join_results.lock().remove(&target.id);
         let _ = lan.join(&target);
-        let deadline = Instant::now() + SEARCH_WAIT;
+        let deadline = Instant::now() + JOIN_WAIT;
+        let mut joined = false;
         while Instant::now() < deadline {
-            if let Some(res) = hub().join_results.lock().remove(&target.id) {
+            if let Some((_, res)) = hub().join_results.lock().remove(&target.id) {
                 if !matches!(res, JoinResult::Ok) {
                     return None;
                 }
+                joined = true;
+                break;
+            }
+            if lan.lobby(&target.id).is_some() {
+                joined = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(15));
+        }
+        if !joined {
+            return None;
         }
     }
     let game = game_from_lobby(lan, &target);
@@ -1564,7 +1660,7 @@ fn handle_messaging(req: &FireFrame, fields: &[(TdfTag, TdfValue)]) -> (FireFram
             }
         }
         CMD_MSG_FETCH_MESSAGES | CMD_MSG_GET_MESSAGES => {
-            let drained: Vec<(i64, i64, String)> = {
+            let drained: VecDeque<(i64, i64, String)> = {
                 let mut q = hub().messages.lock();
                 std::mem::take(&mut *q)
             };
@@ -1836,30 +1932,42 @@ fn build_player_data_group(gid: i64, uid: i64, name: &str, slot: i64, net: &NetI
 }
 
 fn build_notify_game_setup(game: &LocalGame, local_uid: i64, local_name: &str) -> Vec<u8> {
-    let mut players = Vec::new();
+    let mut roster: Vec<(i64, String, NetInfo)> = Vec::new();
     let local_net = hub().net_info.lock().clone();
-    players.push(build_player_data_group(
-        game.gid, local_uid, local_name, 0, &local_net,
-    ));
     if let Some(lan) = crate::net::lan_if_started()
         && let Some(lobby) = lan.lobby(&game.lobby_id)
     {
-        for (idx, m) in lobby.members.iter().enumerate() {
+        for m in &lobby.members {
             let uid = blaze_id(m.id);
-            if uid == local_uid {
-                continue;
-            }
-            let pname = lan.peer_name(m.id).unwrap_or_else(|| "Player".into());
-            let pnet = peer_net_info(lan, m.id);
-            players.push(build_player_data_group(
-                game.gid,
-                uid,
-                &pname,
-                (idx + 1) as i64,
-                &pnet,
-            ));
+            let pname = if uid == local_uid {
+                local_name.to_string()
+            } else {
+                lan.peer_name(m.id).unwrap_or_else(|| "Player".into())
+            };
+            let pnet = if uid == local_uid {
+                local_net.clone()
+            } else {
+                peer_net_info(lan, m.id)
+            };
+            roster.push((uid, pname, pnet));
         }
     }
+    if !roster.iter().any(|(uid, _, _)| *uid == local_uid) {
+        roster.push((local_uid, local_name.to_string(), local_net));
+    }
+    // Keep the host in slot 0 so PHST/THST HSLT=0 matches PROS.
+    if let Some(pos) = roster.iter().position(|(uid, _, _)| *uid == game.host_uid)
+        && pos != 0
+    {
+        roster.swap(0, pos);
+    }
+    let players: Vec<TdfValue> = roster
+        .iter()
+        .enumerate()
+        .map(|(slot, (uid, pname, pnet))| {
+            build_player_data_group(game.gid, *uid, pname, slot as i64, pnet)
+        })
+        .collect();
     let mut w = TdfWriter::new();
     w.field("GAME", &build_game_data_group(game));
     w.field(
