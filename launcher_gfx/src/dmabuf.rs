@@ -666,7 +666,7 @@ mod imp {
         import_refs: Mutex<(u64, usize)>,
         latest_seq: AtomicU64,
         surface: Mutex<Option<Arc<DmabufSurfaceSet>>>,
-        latest_frame: Mutex<Option<(DmabufFrame, Option<OwnedFd>)>>,
+        latest_frame: Mutex<Option<(u64, DmabufFrame, Option<OwnedFd>)>>,
         ring: Mutex<Option<Arc<RingBlock>>>,
         peer: Mutex<Option<PeerHandle>>,
         send_buf: Mutex<SendQueue>,
@@ -928,7 +928,29 @@ mod imp {
 
         /// Takes the latest unconsumed `(DmabufFrame, Option<OwnedFd>)`, if any.
         pub fn take_frame(&self) -> Option<(DmabufFrame, Option<OwnedFd>)> {
-            self.inner.latest_frame.lock().take()
+            self.inner
+                .latest_frame
+                .lock()
+                .take()
+                .map(|(_, frame, sync_fd)| (frame, sync_fd))
+        }
+
+        /// Takes the latest unconsumed `(DmabufFrame, Option<OwnedFd>)` only when it belongs
+        /// to `surface_epoch`, leaving frames from a newer surface epoch intact for the
+        /// compositor's next import pass.
+        pub fn take_frame_for_epoch(
+            &self,
+            surface_epoch: u64,
+        ) -> Option<(DmabufFrame, Option<OwnedFd>)> {
+            let mut guard = self.inner.latest_frame.lock();
+            if guard
+                .as_ref()
+                .is_some_and(|(ep, _, _)| *ep == surface_epoch)
+            {
+                guard.take().map(|(_, frame, sync_fd)| (frame, sync_fd))
+            } else {
+                None
+            }
         }
 
         /// Monotonic counter incremented on every incoming `DmabufFrame` for fast dirty checks.
@@ -1078,6 +1100,7 @@ mod imp {
             inner.active_peer_id.store(peer.id, Ordering::Release);
             *inner.peer.lock() = Some(peer.clone());
             reader.reset();
+            let mut current_surface_epoch: u64 = 0;
 
             while !inner.shutdown.load(Ordering::Acquire) {
                 inner
@@ -1108,7 +1131,7 @@ mod imp {
                             send_latest_pace_ring_on(&inner, &peer);
                         }
                         DmabufMsg::Surface(s) => {
-                            if let Some((old_frame, _)) = inner.latest_frame.lock().take() {
+                            if let Some((_, old_frame, _)) = inner.latest_frame.lock().take() {
                                 send_release_on(
                                     &inner,
                                     &peer,
@@ -1121,6 +1144,7 @@ mod imp {
                                 .fetch_add(1, Ordering::AcqRel)
                                 .wrapping_add(1)
                                 .max(1);
+                            current_surface_epoch = surface_epoch;
                             *inner.surface.lock() = Some(Arc::new(DmabufSurfaceSet {
                                 surface: s,
                                 fds: fds.into_vec(),
@@ -1132,10 +1156,12 @@ mod imp {
                         }
                         DmabufMsg::Frame(f) => {
                             let sync_fd = fds.into_one();
-                            if let Some((old_frame, _)) =
-                                inner.latest_frame.lock().replace((f, sync_fd))
-                                && (old_frame.generation != f.generation
-                                    || old_frame.slot != f.slot)
+                            if let Some((_, old_frame, _)) = inner.latest_frame.lock().replace((
+                                current_surface_epoch,
+                                f,
+                                sync_fd,
+                            )) && (old_frame.generation != f.generation
+                                || old_frame.slot != f.slot)
                             {
                                 send_release_on(
                                     &inner,
@@ -2053,6 +2079,28 @@ mod imp {
                 .expect("recv pace ring")
                 .expect("some pace ring");
             assert_eq!(DmabufMsg::decode(&pace_bytes), Some(DmabufMsg::PaceRing));
+
+            // Peer 2 sends a frame on reused generation == 1; a stale take_frame_for_epoch
+            // for s1 must leave it intact so s2's import pass can consume it without leaking
+            // the slot.
+            let f2 = DmabufFrame {
+                generation: 1,
+                slot: 0,
+                has_sync_fd: false,
+                seq: 1,
+            };
+            let seq_before = rx.latest_seq();
+            send_msg_with_fds(c2.as_raw_fd(), &DmabufMsg::Frame(f2).encode(), &[])
+                .expect("send peer 2 frame");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while rx.latest_seq() == seq_before && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(rx.take_frame_for_epoch(s1.surface_epoch).is_none());
+            let (got_f2, _) = rx
+                .take_frame_for_epoch(s2.surface_epoch)
+                .expect("peer 2 frame preserved for s2 epoch");
+            assert_eq!(got_f2, f2);
 
             // Peer 2 is imported; a stale release_import / send_release_for_peer /
             // send_surface_reject_for_peer tagged with peer 1 must be ignored.
