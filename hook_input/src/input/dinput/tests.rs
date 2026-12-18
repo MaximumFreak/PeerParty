@@ -11,8 +11,8 @@ use super::device_hooks::{background_level, shared_level};
 use super::format::{is_keyboard_format, is_mouse_format, parse_format, standard_joystick};
 use super::hooks::{allow_dinput_carrier_anchor, is_enum_joystick_candidate};
 use super::pack::{
-    apply_keyboard_state, buttons_down, emit_pinned_keyboard_events, emit_pinned_mouse_events,
-    keep_events, middle, pack, pack_keyboard, pack_mouse_state,
+    apply_keyboard_state, buttons_down, emit_joystick_events, emit_pinned_keyboard_events,
+    emit_pinned_mouse_events, keep_events, middle, pack, pack_keyboard, pack_mouse_state,
 };
 use super::state::{
     COUNTERS, Dev, Kind, MouseLast, Obj, STATE, What, allow_standby_guid, probe_dev,
@@ -994,4 +994,81 @@ fn wine_standby_suppresses_non_ig_dinput_carrier_when_xinput_standby_active() {
     assert!(!allow_dinput_carrier_anchor(true, false, true, true));
     // Wine with a real &IG_ path still allows the carrier (deduplicated via IG_).
     assert!(allow_dinput_carrier_anchor(true, true, true, true));
+}
+
+#[test]
+fn buffered_joystick_emits_release_events_on_transition_to_rest() {
+    let f = standard_joystick(80).expect("standard DIJOYSTATE format");
+    let mut seq = 1u32;
+    let mut next_seq = || {
+        let s = seq;
+        seq += 1;
+        s
+    };
+
+    // Press button A (0x1000) and deflect left stick X to full right.
+    let pressed = VirtualPad {
+        connected: true,
+        buttons: 0x1000,
+        thumb_lx: i16::MAX,
+        ..Default::default()
+    };
+    let mut buf = [0u8; 20 * 16];
+    let (w, after_press) = unsafe {
+        emit_joystick_events(
+            buf.as_mut_ptr(),
+            20,
+            16,
+            &f,
+            &[],
+            Some(&pressed),
+            None,
+            100,
+            &mut next_seq,
+        )
+    };
+    assert!(w >= 2, "expected X axis + button 0 press events");
+    assert_eq!(after_press[48], 0x80, "button 0 should be recorded down");
+
+    // Transition to rest (overlay open or pad disconnect) must emit release events
+    // and return the rest state so subsequent polls emit 0 events.
+    let mut rest_buf = [0u8; 20 * 16];
+    let (w_rest, after_rest) = unsafe {
+        emit_joystick_events(
+            rest_buf.as_mut_ptr(),
+            20,
+            16,
+            &f,
+            &[],
+            None,
+            Some(&after_press),
+            200,
+            &mut next_seq,
+        )
+    };
+    assert!(w_rest >= 2, "expected X axis centre + button 0 release");
+    let mut emitted = Vec::new();
+    for idx in 0..w_rest as usize {
+        let base = idx * 20;
+        let ofs = u32::from_le_bytes(rest_buf[base..base + 4].try_into().unwrap());
+        let val = u32::from_le_bytes(rest_buf[base + 4..base + 8].try_into().unwrap());
+        emitted.push((ofs, val));
+    }
+    assert!(emitted.contains(&(0, 32767)), "X axis should recenter");
+    assert!(emitted.contains(&(48, 0)), "button 0 should release");
+
+    let (w_again, _) = unsafe {
+        emit_joystick_events(
+            rest_buf.as_mut_ptr(),
+            20,
+            16,
+            &f,
+            &[],
+            None,
+            Some(&after_rest),
+            300,
+            &mut next_seq,
+        )
+    };
+    assert_eq!(w_again, 0, "subsequent rest poll should emit no duplicates");
 }

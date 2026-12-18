@@ -12,11 +12,11 @@ use super::format::{
     format_of, is_keyboard_format, is_mouse_format, parse_format, ranges_for, standard_joystick,
 };
 use super::pack::{
-    apply_keyboard_state, buttons_down, emit_pinned_keyboard_events, emit_pinned_mouse_events,
-    keep_events, pack, pack_keyboard, pack_mouse_state,
+    apply_keyboard_state, buttons_down, emit_joystick_events, emit_pinned_keyboard_events,
+    emit_pinned_mouse_events, keep_events, pack, pack_keyboard, pack_mouse_state,
 };
 use super::state::{
-    COUNTERS, DETOURS, Kind, MouseLast, STATE, What, dev, remove_dev, unbind_dev, update_dev,
+    COUNTERS, DETOURS, Kind, MouseLast, STATE, dev, remove_dev, unbind_dev, update_dev,
 };
 use crate::input::{GLOBALS, Policy, device, first_use, policy, shm, topology};
 use crate::log;
@@ -340,57 +340,50 @@ pub(super) fn dev_data(
             };
             match joystick(&d, &snap, 0) {
                 Joy::Own => {}
-                Joy::Rest => unsafe { *count = 0 },
+                Joy::Rest => {
+                    if d.last.is_some() {
+                        let r = ranges_for(&d, &f);
+                        let at = unsafe {
+                            windows_sys::Win32::System::SystemInformation::GetTickCount()
+                        };
+                        let (w, given) = unsafe {
+                            emit_joystick_events(
+                                data,
+                                sz,
+                                room,
+                                &f,
+                                &r,
+                                None,
+                                d.last.as_deref(),
+                                at,
+                                || COUNTERS.next_sequence(),
+                            )
+                        };
+                        unsafe { *count = w };
+                        if flags & DIGDD_PEEK == 0 {
+                            update_dev(this, |k| k.last = Some(given.into()));
+                        }
+                    } else {
+                        unsafe { *count = 0 };
+                    }
+                }
                 Joy::Pad(pad) => {
                     let r = ranges_for(&d, &f);
-                    let mut now = vec![0u8; f.size as usize];
-                    pack(&f, &r, &mut now, Some(&pad));
-                    let before = d
-                        .last
-                        .clone()
-                        .filter(|l| l.len() == now.len())
-                        .unwrap_or_else(|| {
-                            let mut rest = vec![0u8; f.size as usize];
-                            pack(&f, &r, &mut rest, None);
-                            rest.into()
-                        });
-                    let mut given = before.to_vec();
-                    let mut w = 0u32;
                     let at =
                         unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                    for o in &f.objs {
-                        if w >= room {
-                            break;
-                        }
-                        let (a, width) = (
-                            o.ofs as usize,
-                            if matches!(o.what, What::Button(_)) {
-                                1
-                            } else {
-                                4
-                            },
-                        );
-                        if now[a..a + width] == before[a..a + width] {
-                            continue;
-                        }
-                        let value = if width == 1 {
-                            u32::from(now[a])
-                        } else if let Ok(bytes) = now[a..a + 4].try_into() {
-                            u32::from_le_bytes(bytes)
-                        } else {
-                            continue;
-                        };
-                        let e = unsafe { data.add(w as usize * sz) };
-                        unsafe {
-                            std::ptr::write_bytes(e, 0, sz);
-                            *(e as *mut u32) = o.ofs;
-                            *(e.add(4) as *mut u32) = value;
-                            *(e.add(8) as *mut u32) = at;
-                            *(e.add(12) as *mut u32) = COUNTERS.next_sequence();
-                        }
-                        given[a..a + width].copy_from_slice(&now[a..a + width]);
-                        w += 1;
-                    }
+                    let (w, given) = unsafe {
+                        emit_joystick_events(
+                            data,
+                            sz,
+                            room,
+                            &f,
+                            &r,
+                            Some(&pad),
+                            d.last.as_deref(),
+                            at,
+                            || COUNTERS.next_sequence(),
+                        )
+                    };
                     unsafe { *count = w };
                     if flags & DIGDD_PEEK == 0 {
                         update_dev(this, |k| k.last = Some(given.into()));
@@ -398,7 +391,33 @@ pub(super) fn dev_data(
                 }
             }
         }
-        (Kind::Joystick, _) => unsafe { *count = 0 },
+        (Kind::Joystick, _) => {
+            if d.last.is_some()
+                && let Some(f) = d.format.clone().or_else(|| standard_joystick(80))
+            {
+                let r = ranges_for(&d, &f);
+                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+                let (w, given) = unsafe {
+                    emit_joystick_events(
+                        data,
+                        sz,
+                        room,
+                        &f,
+                        &r,
+                        None,
+                        d.last.as_deref(),
+                        at,
+                        || COUNTERS.next_sequence(),
+                    )
+                };
+                unsafe { *count = w };
+                if flags & DIGDD_PEEK == 0 {
+                    update_dev(this, |k| k.last = Some(given.into()));
+                }
+            } else {
+                unsafe { *count = 0 };
+            }
+        }
         (Kind::Other, _) => {}
     }
     rc

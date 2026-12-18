@@ -351,6 +351,9 @@ pub(super) struct XInputRuntimeState {
     pub(super) pad0_at_ms: AtomicU64,
     /// Last `dwPacketNumber` returned to the game per XInput port `0..3`.
     pub(super) last_pkt: [AtomicU32; 4],
+    /// True while `Policy::BlockAll` has latched a bumped rest-state `dwPacketNumber`
+    /// for XInput port `0..3` so packet-gated games observe the transition to rest.
+    pub(super) block_all_active: [AtomicBool; 4],
     /// True once Standby served at least one probe, for logging Standby -> Connected.
     pub(super) was_standby: AtomicBool,
     /// Latched per XInput port `0..3` when in-process `XInputGetState(Ex)` reads at rest
@@ -377,6 +380,7 @@ impl XInputRuntimeState {
             absent_by_pad: [const { AtomicU32::new(0) }; 4],
             pad0_at_ms: AtomicU64::new(0),
             last_pkt: [const { AtomicU32::new(0) }; 4],
+            block_all_active: [const { AtomicBool::new(false) }; 4],
             was_standby: AtomicBool::new(false),
             use_shm: [const { AtomicBool::new(false) }; 4],
             phys_use_shm: [const { AtomicBool::new(false) }; 4],
@@ -414,6 +418,9 @@ impl XInputRuntimeState {
         self.was_standby.store(false, Ordering::Relaxed);
         for pkt in &self.last_pkt {
             pkt.store(0, Ordering::Relaxed);
+        }
+        for active in &self.block_all_active {
+            active.store(false, Ordering::Relaxed);
         }
     }
 }

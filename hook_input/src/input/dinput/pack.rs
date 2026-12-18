@@ -238,6 +238,69 @@ pub(super) fn pack_mouse_state(
     cur
 }
 
+/// Writes synthetic buffered DirectInput joystick events (`DIDEVICEOBJECTDATA`) diffing
+/// `pad` (or the rest state when `pad` is `None`) against `prev`, up to `room` events of
+/// `sz` bytes (`sz >= EVENT_MIN`). Returns `(events_written, next_last)` so the caller
+/// can update `Dev::last` when not peeking.
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn emit_joystick_events(
+    data: *mut u8,
+    sz: usize,
+    room: u32,
+    f: &Format,
+    ranges: &[Option<(i32, i32)>],
+    pad: Option<&VirtualPad>,
+    prev: Option<&[u8]>,
+    at: u32,
+    mut next_seq: impl FnMut() -> u32,
+) -> (u32, Vec<u8>) {
+    let mut now = vec![0u8; f.size as usize];
+    pack(f, ranges, &mut now, pad);
+    let mut given = match prev {
+        Some(l) if l.len() == now.len() => l.to_vec(),
+        _ => {
+            let mut rest = vec![0u8; f.size as usize];
+            pack(f, ranges, &mut rest, None);
+            rest
+        }
+    };
+    let mut w = 0u32;
+    for o in &f.objs {
+        if w >= room {
+            break;
+        }
+        let (a, width) = (
+            o.ofs as usize,
+            if matches!(o.what, What::Button(_)) {
+                1
+            } else {
+                4
+            },
+        );
+        if a + width > now.len() || now[a..a + width] == given[a..a + width] {
+            continue;
+        }
+        let value = if width == 1 {
+            u32::from(now[a])
+        } else if let Ok(bytes) = now[a..a + 4].try_into() {
+            u32::from_le_bytes(bytes)
+        } else {
+            continue;
+        };
+        let e = unsafe { data.add(w as usize * sz) };
+        unsafe {
+            std::ptr::write_bytes(e, 0, sz);
+            *(e as *mut u32) = o.ofs;
+            *(e.add(4) as *mut u32) = value;
+            *(e.add(8) as *mut u32) = at;
+            *(e.add(12) as *mut u32) = next_seq();
+        }
+        given[a..a + width].copy_from_slice(&now[a..a + width]);
+        w += 1;
+    }
+    (w, given)
+}
+
 /// Writes synthetic buffered DirectInput keyboard events (`DIDEVICEOBJECTDATA`) diffing
 /// `now` against `prev`, up to `room` events of `sz` bytes (`sz >= EVENT_MIN`). Returns
 /// `(events_written, next_last)` so the caller can update `Dev::last` when not peeking.
