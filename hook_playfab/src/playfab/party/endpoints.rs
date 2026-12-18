@@ -258,18 +258,26 @@ pub(super) fn publish_endpoint(s: &State, lan: &Lan, net: usize) {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn party_network_destroy_endpoint(net: usize, ep: usize, async_id: usize) -> u32 {
-        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
-        let Some(n) = s.networks.get_mut(&net) else {
+impl State {
+    pub(super) fn destroy_endpoint(
+        &mut self,
+        lan: Option<&Lan>,
+        net: usize,
+        ep: usize,
+        async_id: usize,
+    ) -> u32 {
+        if self.forgotten(net) {
+            return E_NETWORK_GONE;
+        }
+        let Some(n) = self.networks.get_mut(&net) else {
             return E_BAD_HANDLE;
         };
         if n.local_endpoint != Some(ep) {
             return E_BAD_HANDLE;
         }
         if n.held_endpoint.is_some() {
-            s.release_endpoint(net::lan(), net, CANCELED_BY_TITLE);
-            s.push(DestroyEndpointCompleted {
+            self.release_endpoint(lan, net, CANCELED_BY_TITLE);
+            self.push(DestroyEndpointCompleted {
                 ty: DESTROY_ENDPOINT_COMPLETED,
                 result: SUCCEEDED,
                 detail: 0,
@@ -281,10 +289,15 @@ crate::sys::ffi::ffi_fn! {
         }
         n.local_endpoint = None;
         let guid = n.guid.clone();
-        if let Some(lan) = net::lan() {
-            let _ = lan.update(&guid, None, &[], &[ENTITY_KEY.to_string(), UID_KEY.to_string()]);
+        if let Some(lan) = lan {
+            let _ = lan.update(
+                &guid,
+                None,
+                &[],
+                &[ENTITY_KEY.to_string(), UID_KEY.to_string()],
+            );
         }
-        s.push(DestroyEndpointCompleted {
+        self.push(DestroyEndpointCompleted {
             ty: DESTROY_ENDPOINT_COMPLETED,
             result: SUCCEEDED,
             detail: 0,
@@ -292,15 +305,22 @@ crate::sys::ffi::ffi_fn! {
             endpoint: ep,
             async_id,
         });
-        s.push(EndpointDestroyed {
+        self.push(EndpointDestroyed {
             ty: ENDPOINT_DESTROYED,
             network: net,
             endpoint: ep,
             reason: REASON_REQUESTED,
             detail: 0,
         });
-        s.forget.push(ep);
+        self.forget.push(ep);
         OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) extern "system" fn party_network_destroy_endpoint(net: usize, ep: usize, async_id: usize) -> u32 {
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        s.destroy_endpoint(net::lan(), net, ep, async_id)
     }
 }
 

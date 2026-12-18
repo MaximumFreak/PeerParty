@@ -1014,3 +1014,29 @@ fn remove_local_user_cancels_pending_auth_and_rejects_forgotten_network() {
     s.forget.push(NET);
     assert_eq!(s.remove_local_user(None, NET, 1, 89), Err(E_NETWORK_GONE));
 }
+
+#[test]
+fn end_network_clears_local_endpoint_and_destroy_endpoint_rejects_forgotten_network() {
+    let lan = Lan::start(peerparty_core::Options {
+        game: format!("test:partyendep:{}", std::process::id()),
+        identity: peerparty_core::Identity::ephemeral("a"),
+        discovery_port: peerparty_core::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: |_| {},
+        internet: None,
+        public: None,
+        lan_discovery: true,
+        public_voice: None,
+    })
+    .expect("start");
+    let mut s = with_network();
+    let ep = s.networks[&NET]
+        .local_endpoint
+        .expect("local endpoint present");
+    s.end_network(&lan, NET, REASON_REQUESTED, Some(55));
+    assert!(s.networks[&NET].local_endpoint.is_none());
+    assert!(s.forgotten(NET));
+    let before = s.queue.len();
+    assert_eq!(s.destroy_endpoint(None, NET, ep, 56), E_NETWORK_GONE);
+    assert_eq!(s.queue.len(), before);
+}
