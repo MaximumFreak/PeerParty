@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawSocket, FromRawSocket, RawSocket};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
@@ -414,23 +414,40 @@ pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::
     use windows_sys::Win32::Networking::WinSock::{
         POLLRDNORM, SOCKET, WSAGetLastError, WSAPOLLFD, WSAPoll,
     };
-    let ms = if timeout.is_zero() {
-        0
-    } else {
-        timeout.as_millis().clamp(1, i32::MAX as u128) as i32
-    };
+    let deadline = Instant::now().checked_add(timeout);
     let mut pfd = WSAPOLLFD {
         fd: listener.as_raw_socket() as SOCKET,
         events: POLLRDNORM,
         revents: 0,
     };
-    let rc = unsafe { WSAPoll(&mut pfd, 1, ms) };
-    if rc > 0 {
-        Ok(true)
-    } else if rc == 0 {
-        Ok(false)
-    } else {
-        Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }))
+    loop {
+        let ms = match deadline {
+            Some(dl) => {
+                let remaining = dl.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    0
+                } else {
+                    remaining.as_millis().clamp(1, i32::MAX as u128) as i32
+                }
+            }
+            None => i32::MAX,
+        };
+        pfd.revents = 0;
+        let rc = unsafe { WSAPoll(&mut pfd, 1, ms) };
+        if rc > 0 {
+            return Ok(true);
+        }
+        if rc == 0 {
+            return Ok(false);
+        }
+        let err = io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
+        if err.kind() == io::ErrorKind::Interrupted {
+            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return Ok(false);
+            }
+            continue;
+        }
+        return Err(err);
     }
 }
 
@@ -499,11 +516,7 @@ pub fn poll_tcp_pair(
     } else {
         None
     };
-    let ms = match timeout {
-        None => -1,
-        Some(t) if t.is_zero() => 0,
-        Some(t) => t.as_millis().clamp(1, i32::MAX as u128) as i32,
-    };
+    let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
     let decode = |revents: i16, want: super::PollInterest| -> super::PollReady {
         let err = (revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
         super::PollReady {
@@ -512,6 +525,18 @@ pub fn poll_tcp_pair(
         }
     };
     loop {
+        let ms = match (timeout, deadline) {
+            (None, _) => -1,
+            (Some(_), Some(dl)) => {
+                let remaining = dl.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    0
+                } else {
+                    remaining.as_millis().clamp(1, i32::MAX as u128) as i32
+                }
+            }
+            (Some(_), None) => i32::MAX,
+        };
         for pfd in &mut pfds[..count] {
             pfd.revents = 0;
         }
@@ -530,6 +555,9 @@ pub fn poll_tcp_pair(
         }
         let err = io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
         if err.kind() == io::ErrorKind::Interrupted {
+            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return Ok((super::PollReady::default(), super::PollReady::default()));
+            }
             continue;
         }
         return Err(err);
@@ -714,8 +742,6 @@ mod tests {
 
     #[test]
     fn recv_batch_nonblocking_drains_zero_one_and_burst_without_blocking() {
-        use std::time::Instant;
-
         let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

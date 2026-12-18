@@ -5,9 +5,11 @@
 
 use std::fmt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 use crate::id::PeerId;
 use crate::{hex, unhex};
@@ -76,13 +78,48 @@ impl IdentityKey {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let tmp = path.with_extension(format!("new-{}", std::process::id()));
-        if write_private(&tmp, hex(k.key.as_bytes()).as_bytes()).is_ok()
-            && std::fs::rename(&tmp, path).is_err()
-        {
-            let _ = std::fs::remove_file(&tmp);
+        static KEY_NONCE: AtomicU64 = AtomicU64::new(0);
+        let mut key_hex = hex(k.key.as_bytes());
+        let pid = std::process::id();
+        let mut written_tmp = None;
+        for _ in 0..16 {
+            let n = KEY_NONCE.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("new-{pid}-{n}"));
+            match write_private_new(&tmp, key_hex.as_bytes()) {
+                Ok(()) => {
+                    written_tmp = Some(tmp);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => break,
+            }
         }
-        k
+        key_hex.zeroize();
+        let Some(tmp) = written_tmp else {
+            return k;
+        };
+        match std::fs::hard_link(&tmp, path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
+                k
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&tmp);
+                if let Ok(s) = std::fs::read_to_string(path)
+                    && let Some(existing) = IdentityKey::from_text(&s)
+                {
+                    tighten_private_permissions(path);
+                    return existing;
+                }
+                k
+            }
+            Err(_) => {
+                if std::fs::rename(&tmp, path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                k
+            }
+        }
     }
 
     /// Proof for the mesh's hello that the signer holds this key: its signature over
@@ -242,23 +279,38 @@ pub fn normalize_fingerprint(s: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+fn write_private_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mut f = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)?;
     let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
-    f.write_all(data)
+    if let Err(e) = f.write_all(data) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, data)
+fn write_private_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if let Err(e) = f.write_all(data) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -320,6 +372,34 @@ mod tests {
             "loaded key file should be tightened to 0600, got {mode:o}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_load_or_create_agrees_on_one_key_without_leaking_temps() {
+        let dir = std::env::temp_dir().join(format!("pp-idkey-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("slot-0.ed25519");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let p = path.clone();
+                let b = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    b.wait();
+                    IdentityKey::load_or_create(&p).public()
+                })
+            })
+            .collect();
+        let keys: Vec<[u8; KEY_LEN]> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for k in &keys[1..] {
+            assert_eq!(k, &keys[0], "concurrent creators must converge on one key");
+        }
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["slot-0.ed25519"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

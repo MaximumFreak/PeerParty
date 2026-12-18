@@ -326,9 +326,16 @@ impl Identity {
         }
         ids.insert(0, old);
         let text: String = ids.iter().map(|i| format!("{}\r\n", i.hex())).collect();
+        static PREV_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let pid = std::process::id();
+        let n = PREV_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("slot-{slot}.previous"));
-        let tmp = dir.join(format!("slot-{slot}.previous.tmp"));
-        fs::write(&tmp, text).is_ok() && fs::rename(&tmp, &path).is_ok()
+        let tmp = dir.join(format!("slot-{slot}.previous.{pid}.{n}.tmp"));
+        if fs::write(&tmp, text).is_err() || fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return false;
+        }
+        true
     }
 
     /// A throwaway identity: a fresh key, nothing on disk.
