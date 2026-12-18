@@ -1083,3 +1083,37 @@ fn ubisoft_parsers_reject_hostile_bytes() {
         );
     });
 }
+
+#[test]
+fn gamespy_parsers_reject_hostile_bytes() {
+    let peer: SocketAddr = "127.0.0.1:27900".parse().unwrap();
+    let natneg = crate::gamespy::natneg::NatNegServer::new();
+    let mut gpcm = crate::gamespy::gp::GpcmSession::new();
+    survives("gamespy::qr", |b| {
+        let _ = crate::gamespy::qr::parse_qr2_kv(b);
+        let _ = crate::gamespy::qr::registry().handle_datagram(b, peer);
+    });
+    survives("gamespy::ms_v2", |b| {
+        let _ = crate::gamespy::ms::parse_v2_request(b);
+    });
+    survives("gamespy::natneg", |b| {
+        let _ = natneg.handle_datagram(b, peer);
+    });
+    survives("gamespy::gp_and_http", |b| {
+        let (msgs, _) = crate::gamespy::crypto::extract_kv_messages(b);
+        for m in &msgs {
+            let _ = gpcm.handle_message(m);
+            let _ = crate::gamespy::gp::handle_gpsp_message(m);
+            let _ = crate::gamespy::gp::handle_gstats_message(m, 1);
+        }
+        let text = String::from_utf8_lossy(b);
+        let _ = crate::gamespy::is_host(&text);
+        let _ = crate::gamespy::crypto::decode_gs_password(&text);
+        let _ = crate::gamespy::handle(&Request {
+            method: "POST".into(),
+            path: "/SakeStorageServer/StorageServer.asmx".into(),
+            headers: vec![("Host".into(), "test.sake.gamespy.com".into())],
+            body: b.to_vec(),
+        });
+    });
+}

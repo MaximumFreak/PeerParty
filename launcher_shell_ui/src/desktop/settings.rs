@@ -1438,6 +1438,7 @@ mod tests {
                 ("shift", "lan"),
                 ("blaze", "lan"),
                 ("ubisoft", "lan"),
+                ("gamespy", "lan"),
                 ("steam", "lan"),
                 ("galaxy", "lan"),
                 ("discord", "lan"),

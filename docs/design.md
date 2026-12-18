@@ -632,6 +632,27 @@ has no game or SDK code in it.
 - `PEERPARTY_UBISOFT=0`, `PEERPARTY_MODE_UBISOFT=official`, or `PEERPARTY_SKIP=ubisoft`
   turns it off; `PEERPARTY_UBISOFT_TRACE=1` logs HTTP and RMC traffic.
 
+### GameSpy (`hook/src/gamespy/`)
+
+- Classic GameSpy multiplayer services (QR2/QR1, Master Server Browser V2 `enctypex` and
+  V1, GPCM presence & buddies, GPSP search, GameStats, NAT Negotiation, and MOTD/Sake
+  HTTP). Lookups of GameSpy multiplayer hosts (`*.gamespy.com`, `*.gamespy.net`) resolve
+  to PeerParty's loopback address while strictly excluding storefronts, account portals,
+  CD-key validation, file distribution, DRM, and telemetry hosts (`gamespy.com`,
+  `www.gamespy.com`, `gamespyid.com`, `fileplanet.com`, `key.gamespy.com`, `store.*`,
+  `account.*`, `login.*`, `telemetry.*`, `drm.*`).
+- Local UDP/TCP listeners answer QR2/QR1 availability and heartbeats (`UDP 27900`,
+  bridged to PeerParty's LAN engine in `gamespy.server`), NAT Negotiation (`UDP 27901`),
+  Master Server Browser V2 (`TCP 28910`) and V1 (`TCP 28900`), GPCM presence and buddy
+  messaging (`TCP 29900`, relaying buddy messages over `gamespy:buddy`), GPSP profile
+  search (`TCP 29901`), and GameStats (`TCP 29920`), alongside MOTD and Sake SOAP stubs
+  on PeerParty's local HTTP/HTTPS server.
+- Store, purchase, billing, and CD-key paths strictly return `403 Forbidden`, and
+  entitlement, inventory, ownership, reward, and unlock paths return empty lists
+  (`LEGAL.md`).
+- `PEERPARTY_GAMESPY=0`, `PEERPARTY_MODE_GAMESPY=official`, or `PEERPARTY_SKIP=gamespy`
+  turns it off; `PEERPARTY_GAMESPY_TRACE=1` enables verbose protocol tracing.
+
 ## Trust for the local HTTPS service
 
 The local service (`hook/src/playfab/http.rs`, `tls.rs`) uses a self-signed certificate

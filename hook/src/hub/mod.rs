@@ -33,6 +33,7 @@ pub static DNS: &[&DnsService] = &[
     &crate::shift::DNS,
     &crate::blaze::DNS,
     &crate::ubisoft::DNS,
+    &crate::gamespy::DNS,
     &crate::steam::web::DNS,
 ];
 
@@ -42,6 +43,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::shift::HTTPS,
     &crate::blaze::HTTPS,
     &crate::ubisoft::HTTPS,
+    &crate::gamespy::HTTPS,
     &crate::xboxlive::HTTPS,
     &crate::steam::web::HTTPS,
     &crate::photon::wss::HTTPS,
@@ -70,6 +72,7 @@ pub static OTHER_LOBBIES: &[&str] = &[
     crate::shift::session::NS,
     crate::blaze::NS,
     crate::ubisoft::NS,
+    crate::gamespy::NS,
 ];
 
 pub static OVERLAY: &[&OverlayListener] = &[
@@ -126,6 +129,7 @@ mod tests {
             ("discovery.services.gearboxsoftware.com", "shift"),
             ("gosredirector.ea.com", "blaze"),
             ("public-ubiservices.ubi.com", "ubisoft"),
+            ("gpcm.gamespy.com", "gamespy"),
             ("api.steampowered.com", "steam"),
         ] {
             let owners: Vec<&str> = DNS

@@ -112,6 +112,7 @@ itself still runs. PeerParty moves that part onto the players' own PCs:
 | **Demonware** | Sign-in, the lobby service's server time and matchmaking (sessions hosted, updated, searched for and found by player), and Demonware's own address check, alongside the game's Steam lobbies and invites. |
 | **EA Blaze / DirtySDK** | Redirector (TCP 42127 and HTTPS), Fire2/TDF RPC (Util, Authentication, UserSessions, GameManager lobbies and matchmaking, Messaging, Association friends), DirtySDK QoS (HTTP XML and UDP probes), and Demangler on the LAN; entitlements and unlocks strictly answer empty and account/store hosts are untouched. |
 | **Ubisoft Connect / Quazal / Storm** | Ubisoft Services REST sessions, profiles, friends, OnlineConfigService bootstrap, Quazal PRUDP/RMC UDP Auth and Secure servers (TicketGranting, SecureConnection, NATTraversal, GameSession/MatchMaking, basic online Privileges), and Storm NAT/Echo and sessions on the LAN; store routes return 403, entitlements and rewards strictly answer empty, and account/store/DRM/telemetry hosts are untouched. |
+| **GameSpy** | Local LAN stand-in for QR2/QR1 availability and heartbeats (UDP 27900), Master Server Browser V2 (`enctypex`, TCP 28910) and V1 (TCP 28900), GPCM presence/buddies (TCP 29900), GPSP search (TCP 29901), GameStats (TCP 29920), NAT Negotiation (UDP 27901), and MOTD/Sake HTTP endpoints; storefront, account, CD-key validation, and telemetry hosts are excluded and store/entitlement paths stay locked. |
 | **RallyHere** | Sign-in and identity, sessions on the LAN with their templates, notifications, a player-hosted instance's connection strings, platform sessions (a Steam lobby), friends and presence, and session voice through Epic; inventory and entitlements answer empty. Matchmaking tickets and other voice aren't carried. |
 | **Xbox app games** | Started as packages with PeerParty inside; PlayFab Party's Xbox Live helper, Xbox Live friends, profile, presence, privacy, Multiplayer Session Directory (MPSD) sessions and handles, Real-Time Activity (RTA) WebSocket notifications, and Multiplayer Activity (MPA) are answered on the LAN. |
 
@@ -160,6 +161,7 @@ PeerParty carries these services today, and more can be added:
 - **Demonware**: sign-in and matchmaking
 - **EA Blaze / DirtySDK**: Redirector, GameManager lobbies and matchmaking, UserSessions, friends, messaging, and DirtySDK QoS
 - **Ubisoft Connect / Quazal / Storm**: Ubisoft Services sessions and friends, Quazal PRUDP/RMC matchmaking, and Storm NAT/Echo and sessions
+- **GameSpy**: QR2/QR1 server browser, Master Server (`enctypex`/V1), GPCM/GPSP presence & search, GameStats, and NAT Negotiation on the LAN
 - **Xbox app games**: PlayFab Party's Xbox Live helper, friends, presence, MPSD sessions, RTA notifications, and Multiplayer Activity
 
 [What it covers](#what-it-covers) has the details. Games whose matches run on the
