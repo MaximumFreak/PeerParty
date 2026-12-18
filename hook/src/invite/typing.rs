@@ -5,10 +5,13 @@
 
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Foundation::GlobalFree;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CAPITAL, VK_SHIFT,
@@ -41,10 +44,11 @@ pub fn clipboard_text() -> Option<String> {
         let mut out = None;
         let h = GetClipboardData(CF_UNICODETEXT);
         if !h.is_null() {
+            let max_u16 = (GlobalSize(h) / 2).min(4096);
             let p = GlobalLock(h).cast::<u16>();
             if !p.is_null() {
                 let mut n = 0;
-                while n < 4096 && *p.add(n) != 0 {
+                while n < max_u16 && *p.add(n) != 0 {
                     n += 1;
                 }
                 out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
@@ -71,8 +75,13 @@ pub fn set_clipboard(text: &str) -> bool {
             if !p.is_null() {
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
                 GlobalUnlock(h);
-                // The clipboard owns the memory once it takes it.
+                // The clipboard owns the memory once it takes it; free on failure.
                 ok = !SetClipboardData(CF_UNICODETEXT, h).is_null();
+                if !ok {
+                    GlobalFree(h);
+                }
+            } else {
+                GlobalFree(h);
             }
         }
         CloseClipboard();

@@ -526,7 +526,10 @@ pub fn patch_imports() {
                 .iter()
                 .filter(|i| i.dll.eq_ignore_ascii_case(sdk))
                 .collect();
-            if theirs.iter().any(|i| unsafe { i.slot.read() } == i.unbound) {
+            if theirs.iter().any(|i| {
+                let now = unsafe { i.slot.read() };
+                now == i.unbound || now < 0x1_0000
+            }) {
                 crate::sys::lock(&STATE.patched).remove(&(module, *base));
                 pending = true;
                 continue;

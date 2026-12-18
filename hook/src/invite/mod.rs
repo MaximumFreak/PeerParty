@@ -30,7 +30,7 @@ pub(crate) mod typing;
 
 use peerparty_core::sync::traced::Mutex;
 use std::sync::Once;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lobby, PeerId};
@@ -423,37 +423,65 @@ pub fn request_join(peer: PeerId) {
     );
 }
 
+/// Maximum concurrent background workers answering incoming `JOIN_REQUEST` messages.
+const JOIN_WORKERS_MAX: usize = 4;
+
+struct JoinWorkerGuard;
+
+impl Drop for JoinWorkerGuard {
+    fn drop(&mut self) {
+        STATE.join_workers.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// A player asked us to invite them (net.rs, instead of passing it to the game).
 pub fn join_requested(from: PeerId) {
+    if STATE
+        .join_workers
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < JOIN_WORKERS_MAX).then_some(n + 1)
+        })
+        .is_err()
+    {
+        log!("join: too many concurrent join requests; ignoring {from}");
+        return;
+    }
     log!("join: {from} asked to be invited");
     // Off the game's tick: inviting reads the front ends' lobbies under their locks.
-    std::thread::spawn(move || {
-        let connect = my_connect();
-        let lobby = here();
-        // Older copies would show the answer as an invite to nowhere.
-        let answer = |what: &str| {
-            if let Some(lan) = net::lan_if_started()
-                && net::peer_at_least(lan, from, ANSWERS_SINCE)
-            {
-                lan.invite(Some(from), what, None);
+    let guard = JoinWorkerGuard;
+    if let Err(err) = std::thread::Builder::new()
+        .name("peerparty-join".into())
+        .spawn(move || {
+            let _guard = guard;
+            let connect = my_connect();
+            let lobby = here();
+            // Older copies would show the answer as an invite to nowhere.
+            let answer = |what: &str| {
+                if let Some(lan) = net::lan_if_started()
+                    && net::peer_at_least(lan, from, ANSWERS_SINCE)
+                {
+                    lan.invite(Some(from), what, None);
+                }
+            };
+            if with_us(from) {
+                log!(
+                    "join: {from} is with us already (our lobby or our game's session); telling them so"
+                );
+                answer(JOIN_TOGETHER);
+                return;
             }
-        };
-        if with_us(from) {
-            log!(
-                "join: {from} is with us already (our lobby or our game's session); telling them so"
-            );
-            answer(JOIN_TOGETHER);
-            return;
-        }
-        if connect.is_empty() && lobby.is_none() {
-            let why = why_not_with(&net::fronts());
-            log!("join: nothing to invite {from} to yet: {}", why.english());
-            crate::ipc::note_notice(Notice::join_asked(why));
-            answer(JOIN_NOWHERE);
-            return;
-        }
-        deliver(Some(from), &connect, lobby);
-    });
+            if connect.is_empty() && lobby.is_none() {
+                let why = why_not_with(&net::fronts());
+                log!("join: nothing to invite {from} to yet: {}", why.english());
+                crate::ipc::note_notice(Notice::join_asked(why));
+                answer(JOIN_NOWHERE);
+                return;
+            }
+            deliver(Some(from), &connect, lobby);
+        })
+    {
+        log!("join: failed to spawn worker for {from}: {err}");
+    }
 }
 
 /// A player we asked to invite us answered without an invite (`JOIN_TOGETHER` or
@@ -675,6 +703,12 @@ impl Pending {
 
 type Key = (PeerId, String, Option<String>);
 
+struct ForcedEntry {
+    key: Key,
+    pushed: Instant,
+    told: Option<Instant>,
+}
+
 /// Consolidated runtime state for invite routing, join-request tracking, and pending queue.
 ///
 /// Lock discipline: `learned` (`invite.learned`), `joining` (`invite.joining`), `pending`
@@ -688,8 +722,9 @@ struct InviteState {
     /// Invites the player accepted, and when a front end was first told so. A game often
     /// runs two SDKs' front ends, each handed the same invite and each asking `decision`:
     /// all of them hear "accepted" for `FORCED_FOR` from the first, not only whichever
-    /// asked first.
-    forced: Mutex<Vec<(Key, Option<Instant>)>>,
+    /// asked first. Unconsumed entries expire after `FORCED_PENDING_FOR`.
+    forced: Mutex<Vec<ForcedEntry>>,
+    join_workers: AtomicUsize,
     next_id: AtomicU64,
     /// Bumped whenever the pending list changes, so ipc.rs knows to send it.
     changes: AtomicU64,
@@ -703,6 +738,7 @@ impl InviteState {
             joining: Mutex::new("invite.joining", Vec::new()),
             pending: Mutex::new("invite.pending", Vec::new()),
             forced: Mutex::new("invite.forced", Vec::new()),
+            join_workers: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
             changes: AtomicU64::new(0),
             start: Once::new(),
@@ -712,6 +748,18 @@ impl InviteState {
 
 static STATE: InviteState = InviteState::new();
 const FORCED_FOR: Duration = Duration::from_secs(2);
+const FORCED_PENDING_FOR: Duration = Duration::from_secs(30);
+
+fn prune_forced(forced: &mut Vec<ForcedEntry>) {
+    forced.retain(|e| match e.told {
+        Some(t) => t.elapsed() < FORCED_FOR,
+        None => e.pushed.elapsed() < FORCED_PENDING_FOR,
+    });
+    if forced.len() > PENDING_MAX {
+        let drop_n = forced.len() - PENDING_MAX;
+        forced.drain(..drop_n);
+    }
+}
 
 /// Unanswered invites are dropped after this long.
 const PENDING_FOR: Duration = Duration::from_secs(600);
@@ -756,14 +804,21 @@ pub fn decision(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Decision 
     };
     if was_joining {
         log!("join: {from} invited us as asked; accepted");
-        crate::sys::lock(&STATE.forced).push((k, Some(Instant::now())));
+        let now = Instant::now();
+        let mut forced = crate::sys::lock(&STATE.forced);
+        prune_forced(&mut forced);
+        forced.push(ForcedEntry {
+            key: k,
+            pushed: now,
+            told: Some(now),
+        });
         return Decision::Forced;
     }
     {
         let mut forced = crate::sys::lock(&STATE.forced);
-        forced.retain(|(_, told)| told.is_none_or(|t| t.elapsed() < FORCED_FOR));
-        if let Some((_, told)) = forced.iter_mut().find(|(f, _)| *f == k) {
-            told.get_or_insert_with(Instant::now);
+        prune_forced(&mut forced);
+        if let Some(entry) = forced.iter_mut().find(|e| e.key == k) {
+            entry.told.get_or_insert_with(Instant::now);
             return Decision::Forced;
         }
     }
@@ -924,8 +979,15 @@ pub fn accept(id: u64) -> bool {
         }
         Some(Accepted::Invite(inv)) => {
             log!("invite {id} from {} accepted by the player", inv.from);
-            crate::sys::lock(&STATE.forced)
-                .push((key(inv.from, &inv.connect, inv.lobby.as_ref()), None));
+            {
+                let mut forced = crate::sys::lock(&STATE.forced);
+                prune_forced(&mut forced);
+                forced.push(ForcedEntry {
+                    key: key(inv.from, &inv.connect, inv.lobby.as_ref()),
+                    pushed: Instant::now(),
+                    told: None,
+                });
+            }
             net::redeliver(Event::Invite {
                 from: inv.from,
                 connect: inv.connect,
@@ -1071,13 +1133,22 @@ mod tests {
         // A second front end handed the same delivery hears the same.
         assert_eq!(decision(from, "+connect_lobby 1", None), Decision::Forced);
         // Used up a moment later: the next delivery is an ordinary one again.
-        for (_, told) in crate::sys::lock(&STATE.forced)
+        for entry in crate::sys::lock(&STATE.forced)
             .iter_mut()
-            .filter(|(k, _)| k.0 == from)
+            .filter(|e| e.key.0 == from)
         {
-            *told = Instant::now().checked_sub(FORCED_FOR);
+            entry.told = Instant::now().checked_sub(FORCED_FOR);
         }
         assert_eq!(decision(from, "+connect_lobby 1", None), Decision::Ask);
+        // Unconsumed accepted invites also expire rather than force-accepting stale future ones.
+        if let Some(old) = Instant::now().checked_sub(FORCED_PENDING_FOR) {
+            crate::sys::lock(&STATE.forced).push(ForcedEntry {
+                key: key(from, "+connect_lobby 1", None),
+                pushed: old,
+                told: None,
+            });
+            assert_eq!(decision(from, "+connect_lobby 1", None), Decision::Ask);
+        }
         arrived(&ev);
         let id = pending().iter().find(|x| x.from == from).unwrap().id;
         assert!(decline(id));
