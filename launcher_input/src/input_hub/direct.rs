@@ -218,7 +218,6 @@ pub(crate) struct DirectEngine {
     pub(crate) routing: Arc<DirectRouting>,
     pub(crate) kb_states: HashMap<u64, [u8; 256]>,
     pub(crate) mouse_pos: HashMap<u64, (i32, i32)>,
-    #[cfg(unix)]
     mouse_buttons: HashMap<u64, u32>,
 }
 
@@ -230,7 +229,6 @@ impl Default for DirectEngine {
             routing: Arc::new(DirectRouting::default()),
             kb_states: HashMap::new(),
             mouse_pos: HashMap::new(),
-            #[cfg(unix)]
             mouse_buttons: HashMap::new(),
         }
     }
@@ -259,6 +257,7 @@ impl DirectEngine {
         &mut self,
         cur_gen: u64,
         on_kb_release: &mut impl FnMut(&mut [u8; 256], &DirectKbTarget),
+        on_mouse_release: &mut impl FnMut(u32, (i32, i32), &DirectMouseTarget),
     ) -> bool {
         if self.session_gen == cur_gen {
             return false;
@@ -271,48 +270,68 @@ impl DirectEngine {
                     on_kb_release(state, target);
                 }
             }
-            #[cfg(unix)]
-            {
-                for (&dev, target) in &self.routing.mice {
-                    if target.active
-                        && let Some(held) = self.mouse_buttons.remove(&dev).filter(|&b| b != 0)
-                        && let Some(fm) = target.mapping.fast_mouse()
-                    {
-                        fm.record_buttons(0, held);
-                    }
-                }
-                if let Some(shared) = self.routing.shared_mouse.as_ref()
-                    && shared.active
-                    && let Some(held) = self.mouse_buttons.remove(&0).filter(|&b| b != 0)
-                    && let Some(fm) = shared.mapping.fast_mouse()
+            for (&dev, target) in &self.routing.mice {
+                if target.active
+                    && let Some(held) = self.mouse_buttons.remove(&dev).filter(|&b| b != 0)
                 {
-                    fm.record_buttons(0, held);
+                    let pos = self.mouse_pos.get(&dev).copied().unwrap_or((0, 0));
+                    on_mouse_release(held, pos, target);
                 }
+            }
+            if let Some(shared) = self.routing.shared_mouse.as_ref()
+                && shared.active
+                && let Some(held) = self.mouse_buttons.remove(&0).filter(|&b| b != 0)
+            {
+                let pos = self.mouse_pos.get(&0).copied().unwrap_or((0, 0));
+                on_mouse_release(held, pos, shared);
             }
         }
         self.kb_states.clear();
         self.mouse_pos.clear();
-        #[cfg(unix)]
         self.mouse_buttons.clear();
         self.session_gen = cur_gen;
         true
     }
 
     /// Refreshes the cached `DirectRouting` snapshot when `DIRECT.ver` advances,
-    /// syncing session generation first, invoking `on_kb_release` for any keyboard whose
-    /// target was deactivated or reassigned, and initializing virtual cursor positions for
-    /// newly activated virtual-cursor mice.
+    /// syncing session generation first, invoking `on_kb_release` / `on_mouse_release`
+    /// for any keyboard or mouse whose target was deactivated or reassigned, and
+    /// initializing virtual cursor positions for newly activated virtual-cursor mice.
     pub(crate) fn refresh_routing(
         &mut self,
         same_kb_target: impl Fn(&DirectKbTarget, &DirectKbTarget) -> bool,
+        same_mouse_target: impl Fn(&DirectMouseTarget, &DirectMouseTarget) -> bool,
         mut on_kb_release: impl FnMut(&mut [u8; 256], &DirectKbTarget),
+        mut on_mouse_release: impl FnMut(u32, (i32, i32), &DirectMouseTarget),
     ) {
-        self.sync_session_generation(super::session::generation(), &mut on_kb_release);
+        self.sync_session_generation(
+            super::session::generation(),
+            &mut on_kb_release,
+            &mut on_mouse_release,
+        );
         let ver = DIRECT.ver.load(Ordering::Acquire);
         if self.routing_ver == ver {
             return;
         }
         let next = DIRECT.routing().lock().clone();
+        self.apply_routing_update(
+            next,
+            same_kb_target,
+            same_mouse_target,
+            &mut on_kb_release,
+            &mut on_mouse_release,
+        );
+        self.routing_ver = ver;
+    }
+
+    fn apply_routing_update(
+        &mut self,
+        next: Arc<DirectRouting>,
+        same_kb_target: impl Fn(&DirectKbTarget, &DirectKbTarget) -> bool,
+        same_mouse_target: impl Fn(&DirectMouseTarget, &DirectMouseTarget) -> bool,
+        on_kb_release: &mut impl FnMut(&mut [u8; 256], &DirectKbTarget),
+        on_mouse_release: &mut impl FnMut(u32, (i32, i32), &DirectMouseTarget),
+    ) {
         let old_paused = self.routing.paused;
         let old_routing = std::mem::replace(&mut self.routing, next);
         for (&dev, old_target) in &old_routing.keyboards {
@@ -328,37 +347,35 @@ impl DirectEngine {
                 }
             }
         }
-        #[cfg(unix)]
-        {
-            for (&dev, old_target) in &old_routing.mice {
-                if !old_paused && old_target.active {
-                    let still_same = !self.routing.paused
-                        && self.routing.mice.get(&dev).is_some_and(|t| {
-                            t.active && Arc::ptr_eq(&t.mapping, &old_target.mapping)
-                        });
-                    if !still_same
-                        && let Some(held) = self.mouse_buttons.remove(&dev).filter(|&b| b != 0)
-                        && let Some(fm) = old_target.mapping.fast_mouse()
-                    {
-                        fm.record_buttons(0, held);
-                    }
+        for (&dev, old_target) in &old_routing.mice {
+            if !old_paused && old_target.active {
+                let still_same = !self.routing.paused
+                    && self
+                        .routing
+                        .mice
+                        .get(&dev)
+                        .is_some_and(|t| t.active && same_mouse_target(t, old_target));
+                if !still_same
+                    && let Some(held) = self.mouse_buttons.remove(&dev).filter(|&b| b != 0)
+                {
+                    let pos = self.mouse_pos.get(&dev).copied().unwrap_or((0, 0));
+                    on_mouse_release(held, pos, old_target);
                 }
             }
-            if let Some(old_shared) = old_routing.shared_mouse.as_ref()
-                && !old_paused
-                && old_shared.active
-            {
-                let still_same =
-                    !self.routing.paused
-                        && self.routing.shared_mouse.as_ref().is_some_and(|t| {
-                            t.active && Arc::ptr_eq(&t.mapping, &old_shared.mapping)
-                        });
-                if !still_same
-                    && let Some(held) = self.mouse_buttons.remove(&0).filter(|&b| b != 0)
-                    && let Some(fm) = old_shared.mapping.fast_mouse()
-                {
-                    fm.record_buttons(0, held);
-                }
+        }
+        if let Some(old_shared) = old_routing.shared_mouse.as_ref()
+            && !old_paused
+            && old_shared.active
+        {
+            let still_same = !self.routing.paused
+                && self
+                    .routing
+                    .shared_mouse
+                    .as_ref()
+                    .is_some_and(|t| t.active && same_mouse_target(t, old_shared));
+            if !still_same && let Some(held) = self.mouse_buttons.remove(&0).filter(|&b| b != 0) {
+                let pos = self.mouse_pos.get(&0).copied().unwrap_or((0, 0));
+                on_mouse_release(held, pos, old_shared);
             }
         }
         if !self.routing.paused {
@@ -395,7 +412,6 @@ impl DirectEngine {
                 init_vc(0, target, was_vc);
             }
         }
-        self.routing_ver = ver;
     }
 
     /// Updates per-keyboard modifier state, checks the per-keyboard overlay hotkey, and
@@ -453,7 +469,7 @@ impl DirectEngine {
     pub(crate) fn apply_mouse(&mut self, device: u64, events: &[RawEvent]) -> Option<MouseApplied> {
         let (target, pos_key) = self.resolve_mouse_target(device)?;
         if self.routing.paused || !target.active {
-            Self::release_paused_buttons(&target, events);
+            self.release_paused_buttons(&target, pos_key, events);
             return None;
         }
         let (pos, moved) = self.apply_mouse_shm(&target, pos_key, events);
@@ -472,7 +488,7 @@ impl DirectEngine {
             return;
         };
         if self.routing.paused || !target.active {
-            Self::release_paused_buttons(&target, events);
+            self.release_paused_buttons(&target, pos_key, events);
             return;
         }
         self.apply_mouse_shm(&target, pos_key, events);
@@ -489,12 +505,20 @@ impl DirectEngine {
         }
     }
 
-    fn release_paused_buttons(target: &DirectMouseTarget, events: &[RawEvent]) {
-        if let Some(fm) = target.mapping.fast_mouse() {
-            for &ev in events {
-                if let RawEvent::Buttons { up, .. } = ev
-                    && up != 0
-                {
+    fn release_paused_buttons(
+        &mut self,
+        target: &DirectMouseTarget,
+        pos_key: u64,
+        events: &[RawEvent],
+    ) {
+        for &ev in events {
+            if let RawEvent::Buttons { up, .. } = ev
+                && up != 0
+            {
+                if let Some(held) = self.mouse_buttons.get_mut(&pos_key) {
+                    *held &= !up;
+                }
+                if let Some(fm) = target.mapping.fast_mouse() {
                     fm.record_buttons(0, up);
                 }
             }
@@ -539,11 +563,8 @@ impl DirectEngine {
                     moved = true;
                 }
                 RawEvent::Buttons { down, up, .. } => {
-                    #[cfg(unix)]
-                    {
-                        let held = self.mouse_buttons.entry(pos_key).or_insert(0);
-                        *held = (*held | down) & !up;
-                    }
+                    let held = self.mouse_buttons.entry(pos_key).or_insert(0);
+                    *held = (*held | down) & !up;
                     if let Some(fm) = target.mapping.fast_mouse() {
                         fm.record_buttons(down, up);
                     }
@@ -571,29 +592,108 @@ mod tests {
         state[0x57] = 0x80;
         engine.kb_states.insert(10, state);
         engine.mouse_pos.insert(20, (320, 240));
-        #[cfg(unix)]
         engine.mouse_buttons.insert(20, MOUSE_LEFT);
 
         // Same generation (0 == 0): idempotent, preserves live transient state.
-        let mut releases = 0u32;
-        assert!(!engine.sync_session_generation(0, &mut |_, _| releases += 1));
-        assert_eq!(releases, 0);
+        let (mut kb_releases, mut mouse_releases) = (0u32, 0u32);
+        let changed =
+            engine.sync_session_generation(0, &mut |_, _| kb_releases += 1, &mut |_, _, _| {
+                mouse_releases += 1
+            });
+        assert!(!changed);
+        assert_eq!((kb_releases, mouse_releases), (0, 0));
         assert!(engine.kb_states.contains_key(&10));
         assert_eq!(engine.mouse_pos.get(&20), Some(&(320, 240)));
-        #[cfg(unix)]
         assert_eq!(engine.mouse_buttons.get(&20), Some(&MOUSE_LEFT));
 
         // Advancing to generation 1 clears stale per-session keyboard/mouse caches.
-        assert!(engine.sync_session_generation(1, &mut |_, _| releases += 1));
+        let changed =
+            engine.sync_session_generation(1, &mut |_, _| kb_releases += 1, &mut |_, _, _| {
+                mouse_releases += 1
+            });
+        assert!(changed);
         assert!(engine.kb_states.is_empty());
         assert!(engine.mouse_pos.is_empty());
-        #[cfg(unix)]
         assert!(engine.mouse_buttons.is_empty());
 
         // Subsequent check at generation 1 preserves fresh live state.
         engine.mouse_pos.insert(20, (640, 360));
-        assert!(!engine.sync_session_generation(1, &mut |_, _| releases += 1));
+        let changed =
+            engine.sync_session_generation(1, &mut |_, _| kb_releases += 1, &mut |_, _, _| {
+                mouse_releases += 1
+            });
+        assert!(!changed);
         assert_eq!(engine.mouse_pos.get(&20), Some(&(640, 360)));
+    }
+
+    #[test]
+    fn direct_engine_refresh_routing_releases_held_mouse_buttons_on_pause() {
+        let dir = std::env::temp_dir();
+        let block = super::super::InputBlock::create_file(
+            &dir,
+            std::process::id().wrapping_add(0x4100_0001),
+        )
+        .expect("shm block");
+        let mapping = block.mapping();
+        let fm = mapping.fast_mouse().expect("fast mouse");
+        fm.record_motion(0, 0, 320, 180);
+        let dev = 0xDEAD_BEEF_1234_5678u64;
+
+        let mut routing = DirectRouting::default();
+        routing.mice.insert(
+            dev,
+            DirectMouseTarget {
+                mapping: mapping.clone(),
+                hwnd: 0x1234,
+                client_w: 1280,
+                client_h: 720,
+                virtual_cursor: true,
+                active: true,
+                #[cfg(windows)]
+                wake_event: None,
+            },
+        );
+        let mut engine = DirectEngine {
+            routing: Arc::new(routing.clone()),
+            ..Default::default()
+        };
+        engine.mouse_pos.insert(dev, (320, 180));
+        let events = [RawEvent::Buttons {
+            device: dev,
+            down: MOUSE_LEFT | MOUSE_RIGHT,
+            up: 0,
+        }];
+        #[cfg(windows)]
+        assert!(engine.apply_mouse(dev, &events).is_some());
+        #[cfg(unix)]
+        engine.apply_mouse(dev, &events);
+        assert_eq!(
+            engine.mouse_buttons.get(&dev),
+            Some(&(MOUSE_LEFT | MOUSE_RIGHT))
+        );
+
+        // Pausing routing (overlay open) releases held buttons via `on_mouse_release`.
+        let mut paused = routing;
+        paused.paused = true;
+        let mut released = Vec::new();
+        engine.apply_routing_update(
+            Arc::new(paused),
+            |_, _| true,
+            |cur, old| Arc::ptr_eq(&cur.mapping, &old.mapping) && cur.hwnd == old.hwnd,
+            &mut |_, _| {},
+            &mut |held, pos, target| {
+                if let Some(fm) = target.mapping.fast_mouse() {
+                    fm.record_buttons(0, held);
+                }
+                released.push((held, pos, target.hwnd));
+            },
+        );
+        assert_eq!(
+            released,
+            vec![(MOUSE_LEFT | MOUSE_RIGHT, (320, 180), 0x1234)]
+        );
+        assert!(!engine.mouse_buttons.contains_key(&dev));
+        assert_eq!(fm.buttons.load(Ordering::Relaxed), 0);
     }
 
     #[test]

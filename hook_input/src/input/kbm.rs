@@ -442,6 +442,7 @@ crate::sys::ffi::ffi_fn! {
             // real one is over another copy, maybe over this one's window too: every copy's
             // window sits at the same place behind the session's). One that has never had
             // the mouse sees it far off its window, so nothing in it is hovered.
+            cursor::reset_anchor_base();
             let last = KBM_STATE.last_cursor.load(Ordering::Relaxed);
             let (x, y) = if last != u64::MAX { (last as u32 as i32, (last >> 32) as u32 as i32) } else { OFF_WINDOW };
             unsafe {

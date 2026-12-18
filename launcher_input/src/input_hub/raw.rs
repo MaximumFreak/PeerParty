@@ -10,7 +10,7 @@ pub(crate) mod raw_win {
     use std::collections::HashMap;
     use std::ops::{Deref, DerefMut};
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use peerparty_protocol::input_shm::{
@@ -46,6 +46,8 @@ pub(crate) mod raw_win {
     pub(crate) static DEVICE_CHANGED: AtomicBool = AtomicBool::new(false);
     static DEVICE_CACHE_GEN: AtomicU64 = AtomicU64::new(1);
     pub(super) static HOTPLUG_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static RAW_HWND: AtomicUsize = AtomicUsize::new(0);
+    const WM_APP_REFRESH_ROUTING: u32 = 0x8001;
 
     pub(crate) const DBT_DEVNODES_CHANGED: usize = 0x0007;
     pub(crate) const DBT_DEVICEARRIVAL: usize = 0x8000;
@@ -66,6 +68,12 @@ pub(crate) mod raw_win {
 
     pub(crate) fn set_routing(r: DirectRouting) {
         direct::store_routing(r);
+        // Wake `peerparty-rawinput` immediately so pause/reassignment key & button
+        // releases flush to game HWNDs without waiting for the next `WM_INPUT`.
+        let hwnd = RAW_HWND.load(Ordering::Acquire);
+        if hwnd != 0 {
+            unsafe { PostMessageW(hwnd as HWND, WM_APP_REFRESH_ROUTING, 0, 0) };
+        }
     }
 
     pub(crate) fn take_overlay_instance() -> Option<usize> {
@@ -665,9 +673,43 @@ pub(crate) mod raw_win {
         *state = [0u8; 256];
     }
 
+    fn release_held_mouse_buttons(held: u32, pos: (i32, i32), target: &super::DirectMouseTarget) {
+        if held == 0 {
+            return;
+        }
+        if let Some(fm) = target.mapping.fast_mouse() {
+            fm.record_buttons(0, held);
+        }
+        let hwnd = target.hwnd as HWND;
+        if target.virtual_cursor && !hwnd.is_null() {
+            let (cx, cy) = pos;
+            let lp = ((cx as u16 as u32) | ((cy as u16 as u32) << 16)) as LPARAM;
+            let mk = mouse_wparam(target);
+            for (bit, umsg, xhi) in [
+                (MOUSE_LEFT, WM_LBUTTONUP, 0usize),
+                (MOUSE_RIGHT, WM_RBUTTONUP, 0usize),
+                (MOUSE_MIDDLE, WM_MBUTTONUP, 0usize),
+                (MOUSE_X1, WM_XBUTTONUP, 1usize << 16),
+                (MOUSE_X2, WM_XBUTTONUP, 2usize << 16),
+            ] {
+                if held & bit != 0 {
+                    unsafe { PostMessageW(hwnd, umsg, mk | xhi, lp) };
+                }
+            }
+        }
+    }
+
     pub(crate) fn refresh_routing(st: &mut ThreadState) {
-        st.engine
-            .refresh_routing(|cur, old| cur.hwnd == old.hwnd, release_held_keys_state);
+        st.engine.refresh_routing(
+            |cur, old| cur.hwnd == old.hwnd,
+            |cur, old| {
+                std::sync::Arc::ptr_eq(&cur.mapping, &old.mapping)
+                    && cur.hwnd == old.hwnd
+                    && cur.virtual_cursor == old.virtual_cursor
+            },
+            release_held_keys_state,
+            release_held_mouse_buttons,
+        );
     }
 
     pub(crate) fn make_key_lparam(make: u16, flags: u16, down: bool) -> LPARAM {
@@ -873,6 +915,12 @@ pub(crate) mod raw_win {
             DEVICE_CHANGED.store(true, Ordering::Release);
             DEVICE_CACHE_GEN.fetch_add(1, Ordering::Release);
             crate::pad::notify_device_change();
+        } else if m == WM_APP_REFRESH_ROUTING {
+            TLS.with(|cell| {
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    refresh_routing(&mut st);
+                }
+            });
         } else if m == WM_INPUT {
             let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
             let mut size = size_of::<RAWINPUT>() as u32;
@@ -1072,10 +1120,12 @@ pub(crate) mod raw_win {
         if !dev_notify.is_null() {
             HOTPLUG_ACTIVE.store(true, Ordering::Release);
         }
+        RAW_HWND.store(hwnd as usize, Ordering::Release);
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
             unsafe { DispatchMessageW(&msg) };
         }
+        RAW_HWND.store(0, Ordering::Release);
         HOTPLUG_ACTIVE.store(false, Ordering::Release);
         if !dev_notify.is_null() {
             unsafe { UnregisterDeviceNotification(dev_notify) };

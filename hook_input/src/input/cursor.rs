@@ -697,6 +697,19 @@ pub fn cursor_suppressed() -> bool {
     STATE.recentering.load(Ordering::Relaxed) || STATE.hidden.load(Ordering::Relaxed)
 }
 
+/// Clears the latched raw-delta baseline on an active recentering anchor without exiting
+/// recentering mode, so mouse motion accumulated while the overlay is open or another
+/// pane has focus cannot cause a camera jump when focus returns.
+pub(super) fn reset_anchor_base() {
+    if !STATE.recentering.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut own = crate::sys::lock(&STATE.own);
+    if let Some(a) = own.anchor.as_mut() {
+        a.base = None;
+    }
+}
+
 /// Packs signed client `(x, y)` coordinates into a `WM_MOUSEMOVE` `lParam`, clamping to
 /// `i16` bounds so out-of-range coordinates never wrap.
 pub(super) fn pack_mouse_lparam(x: i32, y: i32) -> isize {
@@ -736,9 +749,11 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
         return lparam;
     }
     let Policy::Virtual(snap) = policy() else {
+        reset_anchor_base();
         return lparam;
     };
     if !snap.mouse.active {
+        reset_anchor_base();
         return lparam;
     }
     let h = hwnd as HWND;
@@ -1616,5 +1631,48 @@ mod tests {
             (clamped as u16 as i16, (clamped >> 16) as u16 as i16),
             (i16::MAX, i16::MIN)
         );
+    }
+
+    #[test]
+    fn reset_anchor_base_prevents_delta_jump_after_inactive_motion() {
+        let _turn = crate::overlay::test_turn();
+        let t0 = Instant::now();
+        {
+            let mut own = crate::sys::lock(&STATE.own);
+            own.recentering = true;
+            own.anchor = Some(Anchor {
+                x: 640,
+                y: 360,
+                base: Some((100, 200)),
+                at: t0,
+            });
+            STATE.recentering.store(true, Ordering::Relaxed);
+        }
+
+        // Simulates overlay open / BlockAll / pane deactivation clearing the baseline.
+        reset_anchor_base();
+
+        // Accumulated delta while inactive (100 -> 450, 200 -> 50) must re-latch at (450, 50)
+        // and report the anchor position (640, 360) instead of jumping by (+350, -150).
+        let snap = InputSnapshot {
+            mouse: peerparty_protocol::input_shm::VirtualMouse {
+                active: true,
+                delta_x: 450,
+                delta_y: 50,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let pos = {
+            let mut own = crate::sys::lock(&STATE.own);
+            assert!(own.recentering);
+            assert_eq!(own.anchor.as_ref().and_then(|a| a.base), None);
+            let res = recentered_move_screen_pos(&snap, &mut own, t0);
+            own.recentering = false;
+            own.anchor = None;
+            STATE.recentering.store(false, Ordering::Relaxed);
+            res
+        };
+        assert_eq!(pos, (Some((640, 360)), false));
     }
 }
