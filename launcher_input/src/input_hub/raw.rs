@@ -685,6 +685,9 @@ pub(crate) mod raw_win {
         (1usize | scan | ext | up | peerparty_protocol::session::FORWARDED_KEY as usize) as LPARAM
     }
 
+    /// Routes a keyboard event through `DirectEngine` (lock-free SHM + `WM_*` messages).
+    /// Returns `true` when the event triggered a per-keyboard overlay hotkey so callers
+    /// suppress it from `raw_kbm` and clear held keys for that keyboard.
     pub(crate) fn direct_keyboard(
         st: &mut ThreadState,
         device: u64,
@@ -692,18 +695,19 @@ pub(crate) mod raw_win {
         make: u16,
         flags: u16,
         down: bool,
-    ) {
-        let KbStep::Applied { target, is_alt } = st.engine.apply_keyboard(
+    ) -> bool {
+        let step = st.engine.apply_keyboard(
             device,
             vk,
             down,
             |v| v == 0x09 || crate::input::is_watched_hotkey(u32::from(v)),
             release_held_keys_state,
-        ) else {
-            return;
+        );
+        let KbStep::Applied { target, is_alt } = step else {
+            return matches!(step, KbStep::HotkeyTriggered);
         };
         if target.hwnd == 0 {
-            return;
+            return false;
         }
         let hwnd = target.hwnd as HWND;
         let msg = match (down, is_alt) {
@@ -740,6 +744,22 @@ pub(crate) mod raw_win {
                     }
                 }
             }
+        }
+        false
+    }
+
+    fn apply_kbm_keyboard_event(
+        kbm: &mut super::Kbm,
+        device: u64,
+        ev: RawEvent,
+        hotkey_triggered: bool,
+    ) {
+        if hotkey_triggered {
+            if let Some(state) = kbm.keyboards.get_mut(&device) {
+                state.keys = [0; peerparty_protocol::input_shm::KEY_WORDS];
+            }
+        } else {
+            kbm.apply(ev);
         }
     }
 
@@ -888,19 +908,25 @@ pub(crate) mod raw_win {
                         RIM_TYPEKEYBOARD => {
                             let k = unsafe { raw.data.keyboard };
                             if let Some(ev) = key_event(device, k.VKey, k.MakeCode, k.Flags) {
+                                let mut hotkey_triggered = false;
                                 if let RawEvent::Key { vk, down, .. } = ev {
                                     if down {
                                         note_activity(device, &vk_short_label(vk));
                                     }
                                     if session {
-                                        direct_keyboard(
+                                        hotkey_triggered = direct_keyboard(
                                             &mut st, device, vk, k.MakeCode, k.Flags, down,
                                         );
                                     }
                                 }
                                 if session {
                                     let mut kbm = super::raw_kbm().lock();
-                                    kbm.apply(ev);
+                                    apply_kbm_keyboard_event(
+                                        &mut kbm,
+                                        device,
+                                        ev,
+                                        hotkey_triggered,
+                                    );
                                 }
                             }
                         }
@@ -1067,6 +1093,86 @@ pub(crate) mod raw_win {
                 size_of::<RAWINPUTDEVICE>() as u32,
             );
             DestroyWindow(hwnd);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::input_hub::{DirectKbTarget, InputBlock, Kbm};
+
+        #[test]
+        fn overlay_hotkey_clears_held_keys_in_raw_kbm_only_for_triggering_keyboard() {
+            let dir = std::env::temp_dir();
+            let block = InputBlock::create_file(&dir, std::process::id()).expect("shm block");
+            let mapping = block.mapping();
+
+            let kb_dev = 0x1111_2222_3333_4444u64;
+            let other_dev = 0x5555_6666_7777_8888u64;
+            let mut routing = DirectRouting::default();
+            routing.keyboards.insert(
+                kb_dev,
+                DirectKbTarget {
+                    instance_idx: 1,
+                    mapping: mapping.clone(),
+                    hwnd: 0,
+                    active: true,
+                },
+            );
+            let mut st = ThreadState::default();
+            st.engine.routing = std::sync::Arc::new(routing);
+
+            let mut kbm = Kbm::default();
+            // Another keyboard holds a key; it must stay unaffected when `kb_dev` opens the overlay.
+            kbm.apply(RawEvent::Key {
+                device: other_dev,
+                vk: b'D',
+                down: true,
+            });
+
+            for vk in [b'W', 0xA0] {
+                let ev = RawEvent::Key {
+                    device: kb_dev,
+                    vk,
+                    down: true,
+                };
+                let triggered = direct_keyboard(&mut st, kb_dev, vk, 0, 0, true);
+                assert!(!triggered);
+                apply_kbm_keyboard_event(&mut kbm, kb_dev, ev, triggered);
+            }
+            assert!(
+                kbm.keyboards
+                    .get(&kb_dev)
+                    .is_some_and(|kb| kb.is_down(b'W'))
+            );
+            assert!(
+                kbm.keyboards
+                    .get(&kb_dev)
+                    .is_some_and(|kb| kb.is_down(0xA0))
+            );
+
+            // Shift+Tab triggers the per-keyboard overlay hotkey: direct_keyboard returns true,
+            // SHM held keys are released, and raw_kbm clears held keys without recording Tab.
+            let tab_ev = RawEvent::Key {
+                device: kb_dev,
+                vk: 0x09,
+                down: true,
+            };
+            let triggered = direct_keyboard(&mut st, kb_dev, 0x09, 0, 0, true);
+            assert!(triggered);
+            apply_kbm_keyboard_event(&mut kbm, kb_dev, tab_ev, triggered);
+
+            assert_eq!(
+                kbm.keyboards.get(&kb_dev).map(|kb| kb.keys),
+                Some([0; peerparty_protocol::input_shm::KEY_WORDS])
+            );
+            assert!(
+                kbm.keyboards
+                    .get(&other_dev)
+                    .is_some_and(|kb| kb.is_down(b'D'))
+            );
+            let fk = mapping.fast_keyboard().expect("fast keyboard");
+            assert!(!fk.read().expect("fk read").is_down(b'W'));
         }
     }
 }
