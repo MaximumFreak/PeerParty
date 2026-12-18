@@ -374,6 +374,9 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), S
     let _ = sock.set_write_timeout(Some(rem));
     let mut tls = TlsStream::connect(sock, host).map_err(|e| format!("TLS: {e}"))?;
     tls.write_all(raw).map_err(|e| format!("send: {e}"))?;
+    let head_request = raw
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"HEAD "));
     let mut got = Vec::new();
     let mut chunk = [0u8; 16384];
     loop {
@@ -405,12 +408,12 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), S
         if got.len() > MAX_ANSWER {
             return Err("answer too long".into());
         }
-        if parse_response_framed(&got).is_some_and(|(_, _, complete, _)| complete) {
+        if parse_response_framed(&got, head_request).is_some_and(|(_, _, complete, _)| complete) {
             break;
         }
     }
     let (status, body, complete, framed) =
-        parse_response_framed(&got).ok_or("not an HTTP answer")?;
+        parse_response_framed(&got, head_request).ok_or("not an HTTP answer")?;
     if framed && !complete {
         return Err("truncated HTTP answer".into());
     }
@@ -420,13 +423,13 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), S
 /// (status, body, whether the whole body is here) of an HTTP/1.1 answer read so far.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
-    let (status, body, complete, _) = parse_response_framed(got)?;
+    let (status, body, complete, _) = parse_response_framed(got, false)?;
     Some((status, body, complete))
 }
 
 /// Like `parse_response`, also reporting whether the response has explicit framing
 /// (`framed == false` means close-delimited, so EOF completes it).
-fn parse_response_framed(mut got: &[u8]) -> Option<(u16, String, bool, bool)> {
+fn parse_response_framed(mut got: &[u8], head_request: bool) -> Option<(u16, String, bool, bool)> {
     let (end, head, status) = loop {
         let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
         let head = std::str::from_utf8(&got[..end]).ok()?;
@@ -438,7 +441,7 @@ fn parse_response_framed(mut got: &[u8]) -> Option<(u16, String, bool, bool)> {
         }
         break (end, head, status);
     };
-    if status == 101 || status == 204 || status == 304 {
+    if head_request || status == 101 || status == 204 || status == 304 {
         return Some((status, String::new(), true, true));
     }
     let is_chunked = head
@@ -577,8 +580,25 @@ mod tests {
         assert_eq!(parse_response(no_content), Some((204, String::new(), true)));
         let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhi";
         assert_eq!(
-            parse_response_framed(truncated),
+            parse_response_framed(truncated, false),
             Some((200, "hi".into(), false, true))
+        );
+        // HEAD responses carry Content-Length / Transfer-Encoding metadata with no body.
+        let head_cl = b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n";
+        assert_eq!(
+            parse_response_framed(head_cl, true),
+            Some((200, String::new(), true, true))
+        );
+        let head_chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert_eq!(
+            parse_response_framed(head_chunked, true),
+            Some((200, String::new(), true, true))
+        );
+        let head_interim =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 512\r\n\r\n";
+        assert_eq!(
+            parse_response_framed(head_interim, true),
+            Some((200, String::new(), true, true))
         );
         // Interim 1xx responses are skipped so the final response is parsed instead.
         let interim_only = b"HTTP/1.1 100 Continue\r\n\r\n";
