@@ -75,12 +75,6 @@ impl MpsdState {
             .collect()
     }
 
-    fn etag_of(&self, id: &str) -> Option<(String, u64)> {
-        super::lock_sdk(&self.track, "xboxlive.mpsd.track")
-            .get(id)
-            .map(|t| (format!("{}:{}", t.branch, t.change_number), t.change_number))
-    }
-
     fn forget(&self, id: &str) {
         super::lock_sdk(&self.track, "xboxlive.mpsd.track").remove(id);
     }
@@ -125,21 +119,24 @@ impl MpsdState {
     }
 
     fn put_handle(&self, h: StoredHandle) {
+        let key = h.id.to_ascii_lowercase();
         let mut map = super::lock_sdk(&self.handles, "xboxlive.mpsd.handles");
-        if map.len() >= MAX_HANDLES && !map.contains_key(&h.id) {
+        if map.len() >= MAX_HANDLES && !map.contains_key(&key) {
             map.clear();
         }
-        map.insert(h.id.clone(), h);
+        map.insert(key, h);
     }
 
     fn get_handle(&self, id: &str) -> Option<StoredHandle> {
+        let key = id.to_ascii_lowercase();
         super::lock_sdk(&self.handles, "xboxlive.mpsd.handles")
-            .get(id)
+            .get(&key)
             .cloned()
     }
 
     fn remove_handle(&self, id: &str) -> Option<StoredHandle> {
-        super::lock_sdk(&self.handles, "xboxlive.mpsd.handles").remove(id)
+        let key = id.to_ascii_lowercase();
+        super::lock_sdk(&self.handles, "xboxlive.mpsd.handles").remove(&key)
     }
 }
 
@@ -702,9 +699,8 @@ fn put_session(
     let existing = find_lobby(&id);
 
     // Precondition checks: If-None-Match: * (CreateNew) and If-Match (UpdateExisting / SynchronizedUpdate).
-    if req.header("If-None-Match").is_some_and(|v| v.trim() == "*")
-        && let Some(ref lobby) = existing
-    {
+    let create_new = req.header("If-None-Match").is_some_and(|v| v.trim() == "*");
+    if create_new && let Some(ref lobby) = existing {
         return precondition_failed(&id, lobby);
     }
     if let Some(if_match) = req.header("If-Match") {
@@ -724,6 +720,26 @@ fn put_session(
         }
     }
 
+    if let Some(x) = body
+        .get("members")
+        .get("me")
+        .get("constants")
+        .get("system")
+        .get("xuid")
+        .as_str()
+        .and_then(super::mpa::parse_user_id)
+        .or_else(|| {
+            body.get("members")
+                .get("me")
+                .get("constants")
+                .get("system")
+                .get("xuid")
+                .as_u64()
+        })
+        && x != 0
+    {
+        super::learn(x);
+    }
     let my_xuid = super::xuid_of(lan.me());
     let my_name = lan.name().to_string();
     let title_id = super::title().map(|t| t.id).unwrap_or(0);
@@ -855,8 +871,9 @@ fn put_session(
             respond_session(201, &id, &created)
         }
         Err(_) => {
-            // Race: another peer created it concurrently; fetch and return 200.
+            // Race: another peer created it concurrently; honor If-None-Match: * or return 200.
             match find_lobby(&id) {
+                Some(l) if create_new => precondition_failed(&id, &l),
                 Some(l) => respond_session(200, &id, &l),
                 None => (409, String::new()),
             }
@@ -865,12 +882,16 @@ fn put_session(
 }
 
 fn current_etag_for(id: &str, lobby: &Lobby) -> String {
-    if let Some((etag, _)) = super::state().mpsd.etag_of(id) {
-        return etag;
-    }
     let m = meta(lobby);
+    let scid = text(&m, "scid");
+    let template = text(&m, "template");
+    let name = text(&m, "name");
     let branch = text(&m, "branch");
-    format!("{branch}:1")
+    let view = render_session_body(lobby, 0);
+    let (_, etag, _) = super::state()
+        .mpsd
+        .record_view(id, &scid, &template, &name, &branch, view);
+    etag
 }
 
 fn precondition_failed(id: &str, lobby: &Lobby) -> (u16, String) {
@@ -939,6 +960,23 @@ fn collect_handles(lobby: &Lobby) -> Vec<Json> {
     out
 }
 
+fn upsert_handle_in_list(list: &mut Vec<Json>, handle_json: &Json) {
+    if handle_json
+        .get("type")
+        .as_str()
+        .is_some_and(|t| t.eq_ignore_ascii_case("activity"))
+        && let Some(owner) = handle_json.get("ownerXuid").as_str()
+    {
+        list.retain(|h| {
+            !(h.get("type")
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case("activity"))
+                && h.get("ownerXuid").as_str() == Some(owner))
+        });
+    }
+    list.push(handle_json.clone());
+}
+
 fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) {
     let Some(lan) = net::lan() else { return };
     let Some(mut lobby) = lan.lobby(lobby_id) else {
@@ -946,7 +984,7 @@ fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) {
     };
     if lobby.owner == lan.me() {
         let mut list = jattr(&lobby.attrs, "handles").as_arr().to_vec();
-        list.push(handle_json.clone());
+        upsert_handle_in_list(&mut list, handle_json);
         set_attr(
             &mut lobby.attrs,
             attr_json("handles", &Json::Arr(list), true),
@@ -954,7 +992,7 @@ fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) {
         let _ = lan.update(lobby_id, Some(&lobby), &[], &[]);
     } else if let Some(me) = lobby.member(lan.me()) {
         let mut list = jattr(&me.attrs, "h").as_arr().to_vec();
-        list.push(handle_json.clone());
+        upsert_handle_in_list(&mut list, handle_json);
         let _ = lan.update(
             lobby_id,
             None,
@@ -972,7 +1010,11 @@ fn detach_handle_from_lobby(lobby_id: &str, handle_id: &str) {
     if lobby.owner == lan.me() {
         let mut list = jattr(&lobby.attrs, "handles").as_arr().to_vec();
         let before = list.len();
-        list.retain(|h| h.get("id").as_str() != Some(handle_id));
+        list.retain(|h| {
+            !h.get("id")
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(handle_id))
+        });
         if list.len() != before {
             set_attr(
                 &mut lobby.attrs,
@@ -984,7 +1026,11 @@ fn detach_handle_from_lobby(lobby_id: &str, handle_id: &str) {
     if let Some(me) = lobby.member(lan.me()) {
         let mut list = jattr(&me.attrs, "h").as_arr().to_vec();
         let before = list.len();
-        list.retain(|h| h.get("id").as_str() != Some(handle_id));
+        list.retain(|h| {
+            !h.get("id")
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(handle_id))
+        });
         if list.len() != before {
             let _ = lan.update(
                 lobby_id,
@@ -1097,7 +1143,7 @@ fn query_handles(q: &str, body: &Json) -> (u16, String) {
 
     let mut owner_filter: Option<Vec<u64>> = None;
     let owners = body.get("owners");
-    if !owners.get("xuids").as_arr().is_empty() {
+    if matches!(owners.get("xuids"), Json::Arr(_)) {
         owner_filter = Some(
             owners
                 .get("xuids")
@@ -1195,7 +1241,7 @@ fn query_sessions(
     q: &str,
     xuids_filter: Option<&[u64]>,
 ) -> (u16, String) {
-    let xuid_q = super::api::query(q, "xuid").and_then(|s| s.parse::<u64>().ok());
+    let xuid_q = super::api::query(q, "xuid").and_then(|s| super::mpa::parse_user_id(&s));
     let keyword_q = super::api::query(q, "keyword");
     let skip: usize = super::api::query(q, "skip")
         .and_then(|s| s.parse().ok())
@@ -1219,7 +1265,6 @@ fn query_sessions(
                 return false;
             }
             if let Some(xs) = xuids_filter
-                && !xs.is_empty()
                 && !xs.iter().any(|&x| lobby_has_xuid(l, x))
             {
                 return false;
@@ -1464,5 +1509,35 @@ mod tests {
 
         let (c3, e3, ch3) = state.record_view("s~t~n", "s", "t", "n", "br", v2);
         assert_eq!((c3, e3.as_str(), ch3), (2, "br:2", true));
+    }
+
+    #[test]
+    fn handles_are_case_insensitive_and_activity_handles_replace_per_owner() {
+        let state = MpsdState::new();
+        state.put_handle(StoredHandle {
+            id: "AbCd-1234".into(),
+            scid: "scid-1".into(),
+            template: "tpl".into(),
+            name: "sess".into(),
+        });
+        assert!(state.get_handle("abcd-1234").is_some());
+        assert!(state.get_handle("ABCD-1234").is_some());
+        assert!(state.remove_handle("ABCD-1234").is_some());
+        assert!(state.get_handle("abcd-1234").is_none());
+
+        let mut list = Vec::new();
+        let a1 = Json::parse(r#"{"id":"h1","type":"activity","ownerXuid":"1001"}"#).unwrap();
+        let a2 = Json::parse(r#"{"id":"h2","type":"activity","ownerXuid":"1001"}"#).unwrap();
+        let a_other = Json::parse(r#"{"id":"h3","type":"activity","ownerXuid":"1002"}"#).unwrap();
+        let inv = Json::parse(r#"{"id":"h4","type":"invite","ownerXuid":"1001"}"#).unwrap();
+        upsert_handle_in_list(&mut list, &a1);
+        upsert_handle_in_list(&mut list, &a_other);
+        upsert_handle_in_list(&mut list, &inv);
+        upsert_handle_in_list(&mut list, &a2);
+        assert_eq!(list.len(), 3);
+        assert!(!list.iter().any(|h| h.get("id").as_str() == Some("h1")));
+        assert!(list.iter().any(|h| h.get("id").as_str() == Some("h2")));
+        assert!(list.iter().any(|h| h.get("id").as_str() == Some("h3")));
+        assert!(list.iter().any(|h| h.get("id").as_str() == Some("h4")));
     }
 }
