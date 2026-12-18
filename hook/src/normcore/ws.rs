@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -15,11 +16,12 @@ use crate::https::Request;
 use crate::https::tls::TlsStream;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::json::Json;
 use crate::util::ws::{
     OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
 };
 
-use super::matcher::handle_matcher_message;
+use super::matcher::{error_json, handle_matcher_message, is_commerce_or_billing_path};
 use super::{AUDIO_SOCK, DATA_SOCK, SIG_SOCK};
 
 const POLL: Duration = Duration::from_millis(25);
@@ -90,21 +92,12 @@ pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
             {
                 st.search_waiters.remove(&first);
             }
-            st.search_waiters.insert(search_id, tx);
+            st.search_waiters.insert(search_id, tx.clone());
             None
         }
     };
     if let Some(found) = early {
-        let _ = {
-            let st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-            st.search_waiters.get(&search_id).cloned()
-        };
-        let (done_tx, done_rx) = mpsc::channel();
-        let _ = done_tx.send(found);
-        return SearchWaiter {
-            search_id,
-            rx: done_rx,
-        };
+        let _ = tx.send(found);
     }
     SearchWaiter { search_id, rx }
 }
@@ -174,10 +167,11 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             if let Some(lobby) = lan.lobby(&lobby_id)
                 && lobby.namespace == super::ROOM_NS
             {
-                let msg = format!(
-                    r#"{{"event":"RoomUpdated","lanId":"{}"}}"#,
-                    lobby.id.replace('"', "")
-                );
+                let msg = Json::obj(vec![
+                    ("event", Json::str("RoomUpdated")),
+                    ("lanId", Json::str(&lobby.id)),
+                ])
+                .to_string();
                 broadcast(&msg);
             }
         }
@@ -193,11 +187,58 @@ fn handle_lan_packet(socket: &str, data: &[u8]) {
     }
 }
 
+fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<String>) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(msg) => {
+                let out = frame(OP_TEXT, msg.as_bytes());
+                if stream.write_all(&out).is_err() || stream.flush().is_err() {
+                    return false;
+                }
+            }
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
 /// Upgrades a TLS connection on PeerParty's local HTTPS server into a Normcore Matcher WebSocket.
-pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
+pub fn serve_tls(tls: TlsStream, req: &Request, initial: Vec<u8>) {
+    let _ = tls.set_read_timeout(Some(POLL));
+    serve_stream(tls, req, initial);
+}
+
+/// Upgrades a plain HTTP/1.1 connection (port 80 or 3000) into a Normcore Matcher WebSocket.
+pub fn serve_plain(conn: TcpStream, req: &Request, initial: Vec<u8>) {
+    let _ = conn.set_read_timeout(Some(POLL));
+    serve_stream(conn, req, initial);
+}
+
+fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<u8>) {
     ensure_pump();
 
+    if is_commerce_or_billing_path(&req.path) {
+        let body = error_json(
+            403,
+            "ERR_COMMERCE_REFUSED",
+            "commerce, billing, store, payment, and entitlement endpoints are refused locally",
+        );
+        let resp = format!(
+            "HTTP/1.1 403 Forbidden\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+        return;
+    }
+
     let Some(key) = req.header("sec-websocket-key") else {
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        let _ = stream.flush();
         return;
     };
     let host = req
@@ -211,7 +252,7 @@ pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
          Connection: Upgrade\r\n\
          Sec-WebSocket-Accept: {accept}\r\n\r\n"
     );
-    if tls.write_all(handshake.as_bytes()).is_err() || tls.flush().is_err() {
+    if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
 
@@ -228,71 +269,200 @@ pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
     }
 
     let mut buf = initial;
+    let mut frag_op: u8 = 0;
+    let mut frag_buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
 
-    loop {
-        while let Ok(msg) = rx.try_recv() {
-            let out = frame(OP_TEXT, msg.as_bytes());
-            if tls.write_all(&out).is_err() || tls.flush().is_err() {
-                break;
-            }
-        }
-        if let Err(TryRecvError::Disconnected) = rx.try_recv() {
-            break;
+    'conn: loop {
+        if !drain_outgoing(&mut stream, &rx) {
+            break 'conn;
         }
 
-        if buf.len() > MESSAGE_MAX {
-            break;
-        }
-
-        match tls.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
-            {
-                std::thread::sleep(POLL);
-                continue;
-            }
-            Err(_) => break,
-        }
-
-        while let Some((_fin, opcode, payload, consumed)) = parse_frame(&buf) {
+        while let Some((fin, opcode, payload, consumed)) = parse_frame(&buf) {
             buf.drain(..consumed);
             match opcode {
                 OP_CLOSE => {
                     let close_frame = frame(OP_CLOSE, &[]);
-                    let _ = tls.write_all(&close_frame);
-                    let _ = tls.flush();
-                    let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-                    st.sockets.remove(&conn_id);
-                    return;
+                    let _ = stream.write_all(&close_frame);
+                    let _ = stream.flush();
+                    break 'conn;
                 }
                 OP_PING => {
                     let pong = frame(OP_PONG, &payload);
-                    if tls.write_all(&pong).is_err() || tls.flush().is_err() {
-                        let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-                        st.sockets.remove(&conn_id);
-                        return;
+                    if stream.write_all(&pong).is_err() || stream.flush().is_err() {
+                        break 'conn;
                     }
                 }
-                OP_TEXT | OP_BINARY => {
-                    if let Ok(text) = std::str::from_utf8(&payload)
-                        && let Some(reply) = handle_matcher_message(text, &host)
-                    {
-                        let out = frame(OP_TEXT, reply.as_bytes());
-                        if tls.write_all(&out).is_err() || tls.flush().is_err() {
-                            let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-                            st.sockets.remove(&conn_id);
-                            return;
+                OP_PONG => {}
+                0 | OP_TEXT | OP_BINARY => {
+                    let effective_op = if opcode == 0 { frag_op } else { opcode };
+                    if opcode != 0 {
+                        frag_op = opcode;
+                        frag_buf.clear();
+                    } else if frag_op == 0 {
+                        continue;
+                    }
+                    if frag_buf.len().saturating_add(payload.len()) > MESSAGE_MAX {
+                        let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
+                        let _ = stream.flush();
+                        break 'conn;
+                    }
+                    frag_buf.extend_from_slice(&payload);
+                    if fin {
+                        if (effective_op == OP_TEXT || effective_op == OP_BINARY)
+                            && let Ok(text) = std::str::from_utf8(&frag_buf)
+                            && let Some(reply) = handle_matcher_message(text, &host)
+                        {
+                            let out = frame(OP_TEXT, reply.as_bytes());
+                            if stream.write_all(&out).is_err() || stream.flush().is_err() {
+                                break 'conn;
+                            }
                         }
+                        frag_buf.clear();
+                        frag_op = 0;
                     }
                 }
                 _ => {}
             }
         }
+
+        if !drain_outgoing(&mut stream, &rx) {
+            break 'conn;
+        }
+
+        match stream.read(&mut chunk) {
+            Ok(0) => break 'conn,
+            Ok(n) => {
+                if buf.len().saturating_add(n) > MESSAGE_MAX {
+                    let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
+                    let _ = stream.flush();
+                    break 'conn;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => break 'conn,
+        }
     }
 
     let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
     st.sockets.remove(&conn_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    struct MockStream {
+        reader: Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl MockStream {
+        fn new(incoming: Vec<u8>) -> Self {
+            Self {
+                reader: Cursor::new(incoming),
+                written: Vec::new(),
+            }
+        }
+    }
+
+    impl Read for MockStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reader.read(buf)
+        }
+    }
+
+    impl Write for MockStream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn client_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
+        let mask = [0x12, 0x34, 0x56, 0x78];
+        let mut out = Vec::new();
+        out.push(if fin { 0x80 | opcode } else { opcode });
+        let len = payload.len();
+        if len < 126 {
+            out.push(0x80 | (len as u8));
+        } else {
+            out.push(0x80 | 126);
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+        }
+        out.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            out.push(b ^ mask[i % 4]);
+        }
+        out
+    }
+
+    fn ws_request(path: &str) -> Request {
+        Request {
+            method: "GET".into(),
+            path: path.into(),
+            headers: vec![
+                ("Host".into(), "normcore-matcher.normcore.io:3000".into()),
+                ("Upgrade".into(), "websocket".into()),
+                (
+                    "Sec-WebSocket-Key".into(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
+                ),
+            ],
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn refuses_commerce_paths_on_websocket_upgrade() {
+        let mut stream = MockStream::new(Vec::new());
+        let req = ws_request("/v1/billing/ws");
+        serve_stream(&mut stream, &req, Vec::new());
+        let resp = String::from_utf8_lossy(&stream.written);
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+        assert!(resp.contains("ERR_COMMERCE_REFUSED"));
+    }
+
+    #[test]
+    fn processes_pipelined_initial_and_fragmented_ws_frames() {
+        let msg = br#"{"requestGUID":"frag-1","action":"GetRegionsList"}"#;
+        let split = msg.len() / 2;
+        let initial = client_frame(false, OP_TEXT, &msg[..split]);
+        let mut incoming = client_frame(true, 0, &msg[split..]);
+        incoming.extend_from_slice(&client_frame(true, OP_CLOSE, &[]));
+
+        let mut stream = MockStream::new(incoming);
+        let req = ws_request("/");
+        serve_stream(&mut stream, &req, initial);
+
+        let sep = b"\r\n\r\n";
+        let head_end = stream
+            .written
+            .windows(sep.len())
+            .position(|w| w == sep)
+            .map(|p| p + sep.len())
+            .unwrap_or(0);
+        let head = String::from_utf8_lossy(&stream.written[..head_end]);
+        assert!(head.starts_with("HTTP/1.1 101 Switching Protocols"));
+
+        let (fin, op, payload, _) =
+            parse_frame(&stream.written[head_end..]).expect("expected RegionsList ws frame");
+        assert!(fin);
+        assert_eq!(op, OP_TEXT);
+        let text = String::from_utf8_lossy(&payload);
+        assert!(text.contains("\"requestGUID\":\"frag-1\""));
+        assert!(text.contains("\"responseType\":\"RegionsList\""));
+    }
 }

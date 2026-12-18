@@ -15,12 +15,18 @@ pub(crate) mod matcher;
 pub(crate) mod room;
 pub(crate) mod ws;
 
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::sync::OnceLock;
+
 use crate::config::HookConfig;
 use crate::https::{HttpsService, Request};
 use crate::net::dns::DnsService;
 
 /// PeerParty LAN lobby namespace for Normcore rooms and Quickmatch groups.
 pub const ROOM_NS: &str = "normcore.room";
+
+/// Default Normcore Matcher port (`normcore-matcher.normcore.io:3000`).
+const NORMCORE_PORT: u16 = 3000;
 
 /// PeerParty LAN P2P socket names for Normcore signaling, data, and audio.
 pub const SIG_SOCK: &str = "normcore:sig";
@@ -78,6 +84,30 @@ pub fn wanted() -> bool {
     }
 }
 
+/// Ensures a listener on `<ip>:3000` (Normcore Matcher's default port) is bound once,
+/// auto-detecting TLS vs plain HTTP/WS and registered with `peerparty_core::own::tcp`.
+fn ensure_port_3000(ip: Ipv4Addr) {
+    static BOUND: OnceLock<()> = OnceLock::new();
+    BOUND.get_or_init(
+        || match TcpListener::bind(SocketAddrV4::new(ip, NORMCORE_PORT)) {
+            Ok(listener) => {
+                if crate::https::spawn_accept_loop(
+                    listener,
+                    "peerparty-normcore-3000-accept",
+                    "peerparty-normcore-3000-conn",
+                    crate::https::server::serve_auto,
+                ) {
+                    peerparty_core::own::tcp(NORMCORE_PORT).forever();
+                    crate::log!("normcore service on {ip}:{NORMCORE_PORT} (HTTP/HTTPS + WS/WSS)");
+                }
+            }
+            Err(e) => {
+                crate::log!("normcore service could not listen on {ip}:{NORMCORE_PORT}: {e}");
+            }
+        },
+    );
+}
+
 /// Whether DNS lookups for Normcore hosts should redirect to PeerParty's local server.
 pub fn redirect(host: &str) -> Option<String> {
     if !crate::net::enabled()
@@ -89,6 +119,7 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
+    ensure_port_3000(ip);
     ws::ensure_pump();
     Some(ip.to_string())
 }
