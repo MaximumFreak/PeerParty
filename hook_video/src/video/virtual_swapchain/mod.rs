@@ -15,7 +15,7 @@ mod d3d12_ring;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_base::com::d3d11::IDXGIFactory1;
@@ -151,18 +151,45 @@ pub(crate) fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {
     }
 }
 
-/// Returns `true` unless `PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN` is explicitly disabled.
+/// Pure policy helper: returns `true` when virtual DXGI swapchain should be enabled
+/// given `PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN` and whether OBS Game Capture is loaded.
+/// Explicit `0`/`false`/`off`/`no` always disables; explicit `1`/`true`/`on`/`yes`
+/// forces it on even when OBS is loaded; unset/default auto-disables when OBS is loaded.
+pub(crate) fn virtual_swapchain_allowed_val(val: Option<&str>, obs_loaded: bool) -> bool {
+    if !is_virtual_swapchain_enabled_val(val) {
+        return false;
+    }
+    !obs_loaded || val.and_then(env::parse_bool) == Some(true)
+}
+
+static OBS_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` unless `PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN` is explicitly disabled or
+/// OBS Game Capture is loaded (unless explicitly forced on).
 pub(crate) fn is_virtual_swapchain_enabled() -> bool {
     let val = std::env::var(env::DXGI_VIRTUAL_SWAPCHAIN).ok();
-    is_virtual_swapchain_enabled_val(val.as_deref())
+    if !is_virtual_swapchain_enabled_val(val.as_deref()) {
+        return false;
+    }
+    let obs = super::obs_graphics_hook_loaded();
+    if !virtual_swapchain_allowed_val(val.as_deref(), obs) {
+        if !OBS_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
+            log!(
+                "video: OBS graphics hook detected; disabling virtual DXGI swapchain for coexistence (set {}=1 to force)",
+                env::DXGI_VIRTUAL_SWAPCHAIN
+            );
+        }
+        return false;
+    }
+    true
 }
 
 /// Fast gate before checking device/descriptor eligibility.
 pub(super) fn should_try() -> bool {
-    is_virtual_swapchain_enabled()
-        && !crate::sys::wine::is_wine()
+    !crate::sys::wine::is_wine()
         && capture::wanted()
         && !capture::pixels()
+        && is_virtual_swapchain_enabled()
 }
 
 /// Returns `true` when `format` is a standard swapchain format supported directly by the
@@ -924,5 +951,24 @@ pub(super) unsafe fn try_create_swap_chain(
             Some(fs),
             keep_windowed,
         )
+    }
+}
+
+#[cfg(test)]
+mod obs_tests {
+    use super::virtual_swapchain_allowed_val;
+
+    #[test]
+    fn obs_coexistence_disables_default_but_respects_explicit_override() {
+        assert!(virtual_swapchain_allowed_val(None, false));
+        assert!(!virtual_swapchain_allowed_val(None, true));
+        assert!(!virtual_swapchain_allowed_val(Some(""), true));
+        assert!(!virtual_swapchain_allowed_val(Some("  "), true));
+        assert!(virtual_swapchain_allowed_val(Some("1"), true));
+        assert!(virtual_swapchain_allowed_val(Some("true"), true));
+        assert!(virtual_swapchain_allowed_val(Some("ON"), true));
+        assert!(!virtual_swapchain_allowed_val(Some("0"), false));
+        assert!(!virtual_swapchain_allowed_val(Some("0"), true));
+        assert!(!virtual_swapchain_allowed_val(Some("false"), true));
     }
 }

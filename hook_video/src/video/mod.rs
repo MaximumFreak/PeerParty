@@ -206,6 +206,58 @@ impl VideoState {
 
 static VIDEO: VideoState = VideoState::new();
 
+const fn wide_ascii<const N: usize>(s: &[u8]) -> [u16; N] {
+    assert!(s.len() + 1 == N);
+    let mut out = [0u16; N];
+    let mut i = 0;
+    while i < s.len() {
+        out[i] = s[i] as u16;
+        i += 1;
+    }
+    out
+}
+
+#[cfg(target_pointer_width = "64")]
+const OBS_GRAPHICS_HOOK_DLL: [u16; 20] = wide_ascii(b"graphics-hook64.dll");
+#[cfg(target_pointer_width = "32")]
+const OBS_GRAPHICS_HOOK_DLL: [u16; 20] = wide_ascii(b"graphics-hook32.dll");
+
+#[cfg(target_pointer_width = "64")]
+const OBS_VULKAN_HOOK_DLL: [u16; 17] = wide_ascii(b"obs-vulkan64.dll");
+#[cfg(target_pointer_width = "32")]
+const OBS_VULKAN_HOOK_DLL: [u16; 17] = wide_ascii(b"obs-vulkan32.dll");
+
+fn module_loaded_w(name: &[u16]) -> bool {
+    let _last_err = crate::sys::win::LastErrorGuard::new();
+    unsafe { !windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name.as_ptr()).is_null() }
+}
+
+/// Returns `true` when `val` (e.g. `VK_LAYER_OBS_HOOK`) indicates an OBS Vulkan capture
+/// layer is active (present, non-empty, and not explicitly disabled).
+pub(crate) fn obs_vulkan_env_active(val: Option<&str>) -> bool {
+    let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    peerparty_protocol::env::parse_bool(v) != Some(false)
+}
+
+/// Returns `true` when OBS Game Capture's graphics hook DLL (`graphics-hook64.dll` on
+/// x64, `graphics-hook32.dll` on x86) is currently loaded in the game process.
+///
+/// Checked dynamically via `GetModuleHandleW` (never cached) so late injection of OBS
+/// after game startup is detected immediately.
+pub(crate) fn obs_graphics_hook_loaded() -> bool {
+    module_loaded_w(&OBS_GRAPHICS_HOOK_DLL)
+}
+
+/// Returns `true` when OBS Game Capture or its Vulkan implicit layer (`obs-vulkan64.dll`
+/// / `obs-vulkan32.dll`, or `VK_LAYER_OBS_HOOK` env var) is active in the game process.
+pub(crate) fn obs_vulkan_hook_loaded() -> bool {
+    obs_graphics_hook_loaded()
+        || module_loaded_w(&OBS_VULKAN_HOOK_DLL)
+        || obs_vulkan_env_active(std::env::var("VK_LAYER_OBS_HOOK").ok().as_deref())
+}
+
 fn skipped() -> bool {
     crate::net::skip("present") || crate::net::skip("video")
 }
@@ -964,5 +1016,20 @@ mod tests {
         assert_eq!(higher_layer_presents(hwnd_a), Some("d3d9"));
         super::capture::reset();
         assert_eq!(higher_layer_presents(hwnd_a), None);
+    }
+
+    #[test]
+    fn obs_vulkan_env_active_parses_values() {
+        assert!(!super::obs_vulkan_env_active(None));
+        assert!(!super::obs_vulkan_env_active(Some("")));
+        assert!(!super::obs_vulkan_env_active(Some("   ")));
+        assert!(!super::obs_vulkan_env_active(Some("0")));
+        assert!(!super::obs_vulkan_env_active(Some("false")));
+        assert!(!super::obs_vulkan_env_active(Some("OFF")));
+        assert!(!super::obs_vulkan_env_active(Some(" no ")));
+        assert!(super::obs_vulkan_env_active(Some("1")));
+        assert!(super::obs_vulkan_env_active(Some("true")));
+        assert!(super::obs_vulkan_env_active(Some("on")));
+        assert!(super::obs_vulkan_env_active(Some("yes")));
     }
 }

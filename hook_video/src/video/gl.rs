@@ -33,12 +33,14 @@ use crate::log;
 
 type Swap = unsafe extern "system" fn(usize) -> i32;
 type SwapLayer = unsafe extern "system" fn(usize, u32) -> i32;
+type DeleteContext = unsafe extern "system" fn(usize) -> i32;
 
-/// Detours installed for OpenGL swap entry points.
+/// Detours installed for OpenGL swap and context teardown entry points.
 struct GlHooks {
     swap: DetourSlot<Swap>,
     swap_layer: DetourSlot<SwapLayer>,
     gdi_swap: DetourSlot<Swap>,
+    delete_context: DetourSlot<DeleteContext>,
 }
 
 impl GlHooks {
@@ -47,6 +49,7 @@ impl GlHooks {
             swap: DetourSlot::new(),
             swap_layer: DetourSlot::new(),
             gdi_swap: DetourSlot::new(),
+            delete_context: DetourSlot::new(),
         }
     }
 }
@@ -158,7 +161,6 @@ impl<T> CtxTable<T> {
         self.entries.values().map(|(_, v)| v)
     }
 
-    #[cfg(test)]
     fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.entries.values_mut().map(|(_, v)| v)
     }
@@ -224,6 +226,7 @@ struct GlState {
     evict_counter: AtomicU32,
     skip_swap_enabled: OnceLock<bool>,
     skip_swap_logged: AtomicBool,
+    obs_skip_swap_logged: AtomicBool,
     swap_control: OnceLock<Option<SwapControl>>,
 }
 
@@ -237,6 +240,7 @@ impl GlState {
             evict_counter: AtomicU32::new(0),
             skip_swap_enabled: OnceLock::new(),
             skip_swap_logged: AtomicBool::new(false),
+            obs_skip_swap_logged: AtomicBool::new(false),
             swap_control: OnceLock::new(),
         }
     }
@@ -266,6 +270,13 @@ pub(crate) fn should_capture_gl(cap_enabled: bool, dmabuf_active: bool) -> bool 
 /// Returns `true` unless `PEERPARTY_GL_SKIP_SWAP` is explicitly disabled (`0`/`off`/`false`/`no`).
 pub(crate) fn check_gl_skip_swap(val: Option<&str>) -> bool {
     val.and_then(peerparty_protocol::env::parse_bool) != Some(false)
+}
+
+/// Returns `true` when hidden-window OpenGL swap skipping is allowed: not disabled by
+/// `PEERPARTY_GL_SKIP_SWAP` and OBS Game Capture is not loaded (so OBS's inner swap
+/// hook runs at full framerate rather than the ~1 FPS keepalive cadence).
+pub(crate) fn allow_gl_skip_swap(skip_enabled: bool, obs_loaded: bool) -> bool {
+    skip_enabled && !obs_loaded
 }
 
 fn gl_skip_swap_enabled() -> bool {
@@ -374,6 +385,7 @@ pub fn install() -> bool {
     let layer_addr = com::proc(m, c"wglSwapLayerBuffers").filter(|&a| a != swap);
     let gdi_addr = com::proc(com::module("gdi32.dll"), c"SwapBuffers")
         .filter(|&a| a != swap && Some(a) != layer_addr);
+    let delete_ctx_addr = com::proc(m, c"wglDeleteContext");
     crate::sys::detour::batch(|| {
         if !arm(&HOOKS.swap, Some(swap), "wglSwapBuffers", swap_hook as Swap) {
             return;
@@ -390,16 +402,24 @@ pub fn install() -> bool {
             "SwapBuffers",
             gdi_swap_hook as Swap,
         );
+        arm(
+            &HOOKS.delete_context,
+            delete_ctx_addr,
+            "wglDeleteContext",
+            delete_context_hook as DeleteContext,
+        );
     });
     if !HOOKS.swap.get().is_some_and(|h| h.is_enabled()) {
         return false;
     }
     let layer = HOOKS.swap_layer.get().is_some_and(|h| h.is_enabled());
     let gdi = HOOKS.gdi_swap.get().is_some_and(|h| h.is_enabled());
+    let del = HOOKS.delete_context.get().is_some_and(|h| h.is_enabled());
     log!(
-        "present: OpenGL's swaps hooked (wglSwapBuffers{}{})",
+        "present: OpenGL's swaps hooked (wglSwapBuffers{}{}{})",
         if layer { ", wglSwapLayerBuffers" } else { "" },
-        if gdi { ", gdi32 SwapBuffers" } else { "" }
+        if gdi { ", gdi32 SwapBuffers" } else { "" },
+        if del { ", wglDeleteContext" } else { "" }
     );
     true
 }
@@ -410,6 +430,14 @@ const UNSIGNED_BYTE: u32 = 0x1401;
 
 fn is_window(hwnd: usize) -> bool {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as _) != 0 }
+}
+
+fn real_delete_context(g: &Gl, hglrc: usize) -> i32 {
+    if let Some(d) = HOOKS.delete_context.get() {
+        unsafe { d.call(hglrc) }
+    } else {
+        unsafe { (g.delete_context)(hglrc) }
+    }
 }
 
 /// Lets go of `c`: its GL objects are freed only when their owning context is current
@@ -437,7 +465,7 @@ fn retire(g: &Gl, mut c: Ctx) {
         } else if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
             unsafe { (g.make_current)(old_dc, old_ctx) };
         }
-        unsafe { (g.delete_context)(c.ctx) };
+        real_delete_context(g, c.ctx);
     }
     // Any remaining capture/readback objects belong to a context that isn't current.
     if let Some(Some(cap)) = c.capture.take() {
@@ -730,7 +758,14 @@ fn swap_turn(
     }
     let skip_real = if let Some(c) = all.peek_mut(key) {
         let dims = size.map(|(w, h, _)| (w, h));
-        let skip_enabled = gl_skip_swap_enabled();
+        let env_skip_enabled = gl_skip_swap_enabled();
+        let obs_loaded = captured_gpu && env_skip_enabled && super::obs_graphics_hook_loaded();
+        if obs_loaded && !STATE.obs_skip_swap_logged.swap(true, Ordering::Relaxed) {
+            log!(
+                "video: OBS graphics hook detected; keeping real OpenGL SwapBuffers active for coexistence"
+            );
+        }
+        let skip_enabled = allow_gl_skip_swap(env_skip_enabled, obs_loaded);
         let live = captured_gpu && super::capture::compositor_live();
         let game_interval = if skip_enabled && captured_gpu && live && !pacing_wanted {
             current_swap_interval(g)
@@ -990,9 +1025,129 @@ fn flush_current_context() {
 thread_local! {
     /// Inside one of the swap hooks: a swap that calls another inside is seen once.
     static IN_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Inside `delete_context_hook`: prevents re-entrant lock acquisition on `STATE.ctx`.
+    static IN_DELETE_CONTEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether we suppressed the game's OpenGL VSync (`wglSwapIntervalEXT(0)`) while
     /// PeerParty's frame pacer is active, and the game's prior interval to restore.
     static SWAP_INTERVAL_STATE: std::cell::Cell<(bool, Option<i32>)> = const { std::cell::Cell::new((false, None)) };
+}
+
+struct DetachedCapture {
+    dc: usize,
+    hwnd: usize,
+    capture: Option<glcapture::GlCapture>,
+    readback: Option<glcapture::GlReadback>,
+}
+
+/// Detaches and clears any `capture` / `readback` state owned by `hglrc` across tracked
+/// windows, skipping PeerParty's own private context (`c.ctx == hglrc`). Always clears
+/// `c.capture_ctx = 0` and resets cached probe failures (`Some(None)`) on matching
+/// entries so a reused `HGLRC` handle value can never inherit destroyed GL objects.
+fn detach_capture_for_context(all: &mut CtxTable<Ctx>, hglrc: usize) -> Vec<DetachedCapture> {
+    if hglrc == 0 {
+        return Vec::new();
+    }
+    let mut detached = Vec::new();
+    for c in all.iter_mut() {
+        if c.capture_ctx == hglrc && c.ctx != hglrc {
+            c.capture_ctx = 0;
+            let capture = c.capture.take().flatten();
+            let readback = c.readback.take().flatten();
+            if capture.is_some() || readback.is_some() {
+                detached.push(DetachedCapture {
+                    dc: c.dc,
+                    hwnd: c.hwnd,
+                    capture,
+                    readback,
+                });
+            }
+        }
+    }
+    detached
+}
+
+fn teardown_detached(g: &Gl, hglrc: usize, detached: Vec<DetachedCapture>) {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+    if detached.is_empty() {
+        return;
+    }
+    let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
+    if old_ctx == hglrc {
+        // `hglrc` is already current on this thread: full GL + interop cleanup is safe.
+        drop(detached);
+        return;
+    }
+    // `hglrc` is not current (e.g. the game called `wglMakeCurrent(NULL, NULL)` before
+    // `wglDeleteContext`). Try making it current on a live DC for full cleanup, restoring
+    // the caller's context afterward; if that fails, close only the WGL/DX interop device
+    // handle and abandon GL object deletion so we never touch an unrelated context.
+    let mut temp_dc: Option<(usize, usize)> = None;
+    let mut made_current = false;
+    for item in &detached {
+        let (dc, owned_hwnd) = if item.hwnd != 0 && is_window(item.hwnd) {
+            let fresh = unsafe { GetDC(item.hwnd as _) } as usize;
+            if fresh != 0 {
+                (fresh, Some(item.hwnd))
+            } else {
+                (item.dc, None)
+            }
+        } else {
+            (item.dc, None)
+        };
+        if dc != 0 && unsafe { (g.make_current)(dc, hglrc) } != 0 {
+            made_current = true;
+            if let Some(hwnd) = owned_hwnd {
+                temp_dc = Some((hwnd, dc));
+            }
+            break;
+        }
+        if let Some(hwnd) = owned_hwnd {
+            unsafe { ReleaseDC(hwnd as _, dc as _) };
+        }
+    }
+    if made_current {
+        drop(detached);
+        unsafe { (g.make_current)(old_dc, old_ctx) };
+        if let Some((hwnd, dc)) = temp_dc {
+            unsafe { ReleaseDC(hwnd as _, dc as _) };
+        }
+    } else {
+        if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
+            unsafe { (g.make_current)(old_dc, old_ctx) };
+        }
+        for item in detached {
+            if let Some(cap) = item.capture {
+                cap.close_interop_and_abandon();
+            }
+            if let Some(rb) = item.readback {
+                rb.abandon();
+            }
+        }
+    }
+}
+
+struct DeleteContextGuard;
+
+impl Drop for DeleteContextGuard {
+    fn drop(&mut self) {
+        IN_DELETE_CONTEXT.with(|s| s.set(false));
+    }
+}
+
+fn on_delete_context(hglrc: usize) {
+    if hglrc == 0 || !STATE.has_ctx.load(Ordering::Acquire) {
+        return;
+    }
+    let _last_err = crate::sys::win::LastErrorGuard::new();
+    let detached = {
+        let mut all = crate::sys::lock(&STATE.ctx);
+        detach_capture_for_context(&mut all, hglrc)
+    };
+    if !detached.is_empty()
+        && let Some(g) = gl()
+    {
+        teardown_detached(g, hglrc, detached);
+    }
 }
 
 struct SwapGuard;
@@ -1062,6 +1217,20 @@ crate::sys::ffi::ffi_fn! {
         swapping(dc, || {
             HOOKS.gdi_swap.get().map_or(0, |d| unsafe { d.call(dc) })
         })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_context_hook(hglrc: usize) -> i32 {
+        let outer = !IN_DELETE_CONTEXT.with(|s| s.replace(true));
+        let _guard = outer.then_some(DeleteContextGuard);
+        if outer {
+            let _ = std::panic::catch_unwind(|| on_delete_context(hglrc));
+        }
+        HOOKS
+            .delete_context
+            .get()
+            .map_or(0, |d| unsafe { d.call(hglrc) })
     }
 }
 
@@ -1360,5 +1529,65 @@ mod tests {
             None,
             "destroyed window releases higher-layer suppression"
         );
+    }
+
+    #[test]
+    fn allow_gl_skip_swap_disables_skipping_when_obs_loaded() {
+        assert!(allow_gl_skip_swap(true, false));
+        assert!(!allow_gl_skip_swap(true, true));
+        assert!(!allow_gl_skip_swap(false, false));
+        assert!(!allow_gl_skip_swap(false, true));
+    }
+
+    #[test]
+    fn detach_capture_for_context_clears_matching_game_ctx_and_skips_private_ctx() {
+        let mk = |dc: usize, hwnd: usize, ctx: usize, capture_ctx: usize| Ctx {
+            dc,
+            hwnd,
+            ctx,
+            capture_ctx,
+            tex: 0,
+            size: (0, 0),
+            seq: None,
+            capture: Some(None),
+            readback: Some(None),
+            last_real_swap_size: Some((1280, 720)),
+            skipped_since_real: 5,
+        };
+        let mut table = CtxTable::new();
+        table.insert(CtxKey::Hwnd(0x100), mk(0x10, 0x100, 0, 0xAAA));
+        table.insert(CtxKey::Hwnd(0x200), mk(0x20, 0x200, 0x999, 0xAAA));
+        table.insert(CtxKey::Hwnd(0x300), mk(0x30, 0x300, 0xBBB, 0xBBB));
+        table.insert(CtxKey::Hwnd(0x400), mk(0x40, 0x400, 0, 0xCCC));
+
+        // Zero handle is a no-op.
+        assert!(detach_capture_for_context(&mut table, 0).is_empty());
+
+        // Deleting game context 0xAAA clears capture_ctx and cached tombstones on both
+        // windows that used it, without touching PeerParty's private context or 0xCCC.
+        let detached = detach_capture_for_context(&mut table, 0xAAA);
+        assert!(detached.is_empty());
+
+        let c1 = table.peek_mut(CtxKey::Hwnd(0x100)).unwrap();
+        assert_eq!(c1.capture_ctx, 0);
+        assert!(c1.capture.is_none());
+        assert!(c1.readback.is_none());
+
+        let c2 = table.peek_mut(CtxKey::Hwnd(0x200)).unwrap();
+        assert_eq!(c2.ctx, 0x999);
+        assert_eq!(c2.capture_ctx, 0);
+        assert!(c2.capture.is_none());
+        assert!(c2.readback.is_none());
+
+        // Deleting PeerParty's own private context 0xBBB via hook is ignored.
+        let _ = detach_capture_for_context(&mut table, 0xBBB);
+        let c3 = table.peek_mut(CtxKey::Hwnd(0x300)).unwrap();
+        assert_eq!(c3.capture_ctx, 0xBBB);
+        assert!(c3.capture.is_some());
+
+        // Unrelated game context 0xCCC is untouched.
+        let c4 = table.peek_mut(CtxKey::Hwnd(0x400)).unwrap();
+        assert_eq!(c4.capture_ctx, 0xCCC);
+        assert!(c4.capture.is_some());
     }
 }

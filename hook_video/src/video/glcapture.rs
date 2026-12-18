@@ -357,6 +357,18 @@ impl GlCapture {
         self.gl_gone = true;
     }
 
+    /// Releases GL ownership without issuing GL calls (when the owning context cannot be
+    /// made current during `wglDeleteContext`), while still closing the WGL/DX interop
+    /// device handle via `wglDXCloseDeviceNV` so it does not leak.
+    pub fn close_interop_and_abandon(mut self) {
+        self.gl_gone = true;
+        self.drop_ring();
+        if self.interop != 0 {
+            let interop = std::mem::replace(&mut self.interop, 0);
+            unsafe { (self.fns.close_device)(interop) };
+        }
+    }
+
     fn drop_ring(&mut self) {
         if !self.gl_gone && self.fbo_attached {
             let f = &self.fns;
@@ -806,7 +818,10 @@ impl Drop for GlCapture {
         if !self.gl_gone {
             unsafe {
                 (self.fns.delete_framebuffers)(SLOTS as i32, self.fbos.as_ptr());
-                (self.fns.close_device)(self.interop);
+                if self.interop != 0 {
+                    (self.fns.close_device)(self.interop);
+                    self.interop = 0;
+                }
             }
         }
     }
