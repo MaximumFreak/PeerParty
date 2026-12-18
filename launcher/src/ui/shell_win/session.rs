@@ -200,6 +200,7 @@ fn spawn_session_thread(
                         cur_players = req.split_players;
                         cur_started_wall = SystemTime::now();
                         cur_started = Instant::now();
+                        peerparty_launcher_rt::shell_state::reset_close_asked();
                         unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
                         continue;
                     }
