@@ -101,7 +101,13 @@ impl Layered {
         }
         let screen = unsafe { GetDC(std::ptr::null_mut()) };
         let dc = unsafe { CreateCompatibleDC(screen) };
-        unsafe { ReleaseDC(std::ptr::null_mut(), screen) };
+        if !screen.is_null() {
+            unsafe { ReleaseDC(std::ptr::null_mut(), screen) };
+        }
+        if dc.is_null() {
+            unsafe { DestroyWindow(hwnd) };
+            return None;
+        }
         Some(Layered {
             hwnd,
             dc,
@@ -158,7 +164,14 @@ impl Layered {
     /// the window moved or changed size.
     pub fn present(&mut self, canvas: &Canvas, x: i32, y: i32, dirty: &[[i32; 4]]) {
         let resized = self.size != (canvas.w, canvas.h);
-        if canvas.w == 0 || canvas.h == 0 || !self.ensure(canvas.w, canvas.h) {
+        if canvas.w == 0
+            || canvas.h == 0
+            || canvas
+                .w
+                .checked_mul(canvas.h)
+                .is_none_or(|n| canvas.px.len() < n)
+            || !self.ensure(canvas.w, canvas.h)
+        {
             return;
         }
         let full = resized || !self.shown || self.pos != (x, y);

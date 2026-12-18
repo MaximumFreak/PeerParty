@@ -181,6 +181,23 @@ pub(super) fn make_swap(
     make_swap_for(b, f, surface, size, sync_interval, old, false)
 }
 
+/// Resolves the Vulkan swapchain extent from `VkSurfaceCapabilitiesKHR` without panicking
+/// when a transitional or minimized surface reports `maxImageExtent == 0` or `min > max`.
+fn resolve_swapchain_extent(caps: &[u32; 13], size: (u32, u32)) -> Option<(u32, u32)> {
+    let extent = if caps[2] != u32::MAX {
+        (caps[2], caps[3])
+    } else {
+        if caps[6] == 0 || caps[7] == 0 || caps[4] > caps[6] || caps[5] > caps[7] {
+            return None;
+        }
+        (
+            size.0.clamp(caps[4], caps[6]),
+            size.1.clamp(caps[5], caps[7]),
+        )
+    };
+    (extent.0 > 0 && extent.1 > 0).then_some(extent)
+}
+
 /// Swap chain constructor allowing native Wayland to prefer `MAILBOX` over `FIFO` for all
 /// VSync intervals (`>= 1`) so saturated GPUs never accumulate a stale-frame FIFO backlog
 /// or deadlock inside KWin/Mesa `wl_surface.frame` present waits.
@@ -233,23 +250,19 @@ pub fn make_swap_for(
         cleanup_old(b, &mut old);
         return None;
     };
-    let extent = if caps[2] != u32::MAX {
-        (caps[2], caps[3])
-    } else {
-        (
-            size.0.clamp(caps[4], caps[6].max(1)),
-            size.1.clamp(caps[5], caps[7].max(1)),
-        )
-    };
-    if extent.0 == 0 || extent.1 == 0 {
+    let Some(extent) = resolve_swapchain_extent(&caps, size) else {
         cleanup_old(b, &mut old);
         return None;
-    }
+    };
     let alpha = if caps[11] & 1 != 0 {
         1
     } else {
         caps[11] & caps[11].wrapping_neg()
     };
+    if alpha == 0 {
+        cleanup_old(b, &mut old);
+        return None;
+    }
     let need_query = sync_interval == 0 || prefer_mailbox_vsync;
     let mode = if need_query && let Some(get_modes) = f.present_modes {
         let mut mc = 0u32;
@@ -373,5 +386,53 @@ pub fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {
             (b.fx.destroy_semaphore)(b.dev, sem, 0);
         }
         (f.destroy)(b.dev, s.swap, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_swapchain_extent;
+
+    #[test]
+    fn resolve_swapchain_extent_uses_current_extent_when_defined() {
+        let mut caps = [0u32; 13];
+        caps[2] = 1920;
+        caps[3] = 1080;
+        assert_eq!(
+            resolve_swapchain_extent(&caps, (640, 480)),
+            Some((1920, 1080))
+        );
+        caps[2] = 0;
+        assert_eq!(resolve_swapchain_extent(&caps, (640, 480)), None);
+    }
+
+    #[test]
+    fn resolve_swapchain_extent_rejects_inverted_or_zero_bounds() {
+        let mut caps = [0u32; 13];
+        caps[2] = u32::MAX;
+        caps[3] = u32::MAX;
+        // Minimized surface reporting min > max (e.g. min=2, max=0) must return None, not panic.
+        caps[4] = 2;
+        caps[5] = 2;
+        caps[6] = 0;
+        caps[7] = 0;
+        assert_eq!(resolve_swapchain_extent(&caps, (1280, 720)), None);
+
+        // Inverted non-zero bounds also return None cleanly.
+        caps[4] = 800;
+        caps[5] = 600;
+        caps[6] = 640;
+        caps[7] = 480;
+        assert_eq!(resolve_swapchain_extent(&caps, (700, 500)), None);
+
+        // Valid range clamps requested size.
+        caps[4] = 640;
+        caps[5] = 480;
+        caps[6] = 3840;
+        caps[7] = 2160;
+        assert_eq!(
+            resolve_swapchain_extent(&caps, (320, 4000)),
+            Some((640, 2160))
+        );
     }
 }
