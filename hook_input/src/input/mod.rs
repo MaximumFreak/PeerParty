@@ -221,6 +221,7 @@ type GetAsyncKeyStateFn = unsafe extern "system" fn(i32) -> i16;
 type GetKeyStateFn = unsafe extern "system" fn(i32) -> i16;
 type GetKeyboardStateFn = unsafe extern "system" fn(*mut u8) -> i32;
 type GetCursorPosFn = unsafe extern "system" fn(*mut POINT) -> i32;
+type SendInputFn = unsafe extern "system" fn(u32, *const u8, i32) -> u32;
 
 /// Each hooked function gets a slot of its own (its own detour function, so a call
 /// always goes on to the function it came from), kept for the life of the process.

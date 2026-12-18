@@ -79,6 +79,14 @@ pub(super) fn hook_kbm() -> usize {
             "GetCursorPos",
         );
     }
+    if let Some(a) = proc_addr(m, c"SendInput".as_ptr().cast()) {
+        n += arm_detour(
+            &GLOBALS.detours.kbm.send_input,
+            a,
+            send_input as SendInputFn,
+            "SendInput",
+        );
+    }
     n + cursor::hook()
 }
 
@@ -110,6 +118,7 @@ pub(super) struct KbmState {
     told_async_key: AtomicBool,
     told_key_state: AtomicBool,
     told_keyboard_state: AtomicBool,
+    told_send_input: AtomicBool,
 }
 
 impl KbmState {
@@ -122,6 +131,7 @@ impl KbmState {
             told_async_key: AtomicBool::new(false),
             told_key_state: AtomicBool::new(false),
             told_keyboard_state: AtomicBool::new(false),
+            told_send_input: AtomicBool::new(false),
         }
     }
 
@@ -457,5 +467,97 @@ crate::sys::ffi::ffi_fn! {
             note_cursor_answer(at.x, at.y);
         }
         rc
+    }
+}
+
+/// Pure helper: whether synthetic `SendInput` calls from the game process should be
+/// no-opped so toolkits (e.g. `winit`'s `force_window_active` injecting `VK_LMENU`)
+/// cannot leak key or mouse events into the real foreground window or other panes.
+pub(super) fn should_block_send_input(
+    shm_attached: bool,
+    focus_spoofed: bool,
+    policy: Policy,
+) -> bool {
+    shm_attached || focus_spoofed || matches!(policy, Policy::Virtual(_))
+}
+
+/// Pure helper: return value when `SendInput` is intercepted and no-opped.
+/// Preserves Win32's `0` failure return for empty or malformed calls, and reports
+/// `c_inputs` as accepted for valid synthetic input batches.
+pub(super) fn blocked_send_input_result(c_inputs: u32, p_inputs_null: bool, cb_size: i32) -> u32 {
+    if c_inputs == 0 || p_inputs_null || cb_size <= 0 {
+        0
+    } else {
+        c_inputs
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn send_input(
+        c_inputs: u32,
+        p_inputs: *const u8,
+        cb_size: i32,
+    ) -> u32 {
+        if should_block_send_input(shm::attached(), crate::window::focus_spoofed(), policy()) {
+            if !KBM_STATE.told_send_input.swap(true, Ordering::Relaxed) {
+                log!(
+                    "input: blocked synthetic SendInput ({c_inputs} event(s)) from contained pane to prevent cross-window leaks"
+                );
+            }
+            return blocked_send_input_result(c_inputs, p_inputs.is_null(), cb_size);
+        }
+        GLOBALS
+            .detours
+            .kbm
+            .send_input
+            .call_or(0, |h| unsafe { h.call(c_inputs, p_inputs, cb_size) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_input_blocked_when_isolated_or_focus_spoofed() {
+        let virt = Policy::Virtual(InputSnapshot {
+            mode: InputMode::Virtual,
+            ..Default::default()
+        });
+        assert!(!should_block_send_input(false, false, Policy::PassThrough));
+        assert!(!should_block_send_input(false, false, Policy::BlockAll));
+        assert!(should_block_send_input(true, false, Policy::PassThrough));
+        assert!(should_block_send_input(true, false, Policy::BlockAll));
+        assert!(should_block_send_input(false, true, Policy::PassThrough));
+        assert!(should_block_send_input(false, false, virt));
+        assert!(should_block_send_input(true, true, virt));
+    }
+
+    #[test]
+    fn blocked_send_input_returns_count_for_valid_batches_and_zero_otherwise() {
+        assert_eq!(blocked_send_input_result(2, false, 40), 2);
+        assert_eq!(blocked_send_input_result(1, false, 28), 1);
+        assert_eq!(blocked_send_input_result(0, false, 40), 0);
+        assert_eq!(blocked_send_input_result(2, true, 40), 0);
+        assert_eq!(blocked_send_input_result(2, false, 0), 0);
+        assert_eq!(blocked_send_input_result(2, false, -1), 0);
+    }
+
+    #[test]
+    fn send_input_detour_noops_and_returns_count_under_virtual_policy() {
+        let _turn = crate::overlay::test_turn();
+        *test_policy().lock() = Some(Policy::Virtual(InputSnapshot {
+            mode: InputMode::Virtual,
+            ..Default::default()
+        }));
+        let dummy = [0u8; 40];
+        let accepted = unsafe { send_input(2, dummy.as_ptr(), 40) };
+        let rejected_null = unsafe { send_input(2, std::ptr::null(), 40) };
+        let rejected_zero = unsafe { send_input(0, dummy.as_ptr(), 40) };
+        *test_policy().lock() = None;
+
+        assert_eq!(accepted, 2);
+        assert_eq!(rejected_null, 0);
+        assert_eq!(rejected_zero, 0);
     }
 }
