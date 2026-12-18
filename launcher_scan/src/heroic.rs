@@ -70,6 +70,7 @@ fn safe_app_name(app_name: &str) -> bool {
     !app_name.is_empty()
         && !app_name.contains('/')
         && !app_name.contains('\\')
+        && !app_name.contains(':')
         && !app_name.contains('\0')
         && app_name != "."
         && app_name != ".."
@@ -93,8 +94,8 @@ pub fn store_cache_titles(text: &str) -> HashMap<String, String> {
     };
     let Some(list) = v
         .get("games")
-        .or_else(|| v.get("library"))
-        .and_then(|l| l.as_array())
+        .and_then(serde_json::Value::as_array)
+        .or_else(|| v.get("library").and_then(serde_json::Value::as_array))
         .or_else(|| v.as_array())
     else {
         return HashMap::new();
@@ -136,6 +137,29 @@ pub fn game_config_target_exe(text: &str, app_name: &str) -> Option<String> {
     (!target.is_empty()).then(|| target.to_string())
 }
 
+fn resolve_exe_path(raw: &str, game_dir: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let expanded = expand_tilde(raw, home);
+    let candidate = if expanded.is_absolute() {
+        expanded
+    } else {
+        game_dir.join(expanded)
+    };
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+    if cfg!(unix) && raw.contains('\\') && !is_abs_path_str(raw) {
+        let normalized = game_dir.join(raw.replace('\\', "/"));
+        if normalized.is_file() {
+            return Some(normalized);
+        }
+    }
+    None
+}
+
 fn resolve_target_exe(
     heroic_dir: &Path,
     app_name: &str,
@@ -150,13 +174,7 @@ fn resolve_target_exe(
         .join(format!("{app_name}.json"));
     let text = fs::read_to_string(cfg_path).ok()?;
     let raw = game_config_target_exe(&text, app_name)?;
-    let expanded = expand_tilde(&raw, home);
-    let candidate = if expanded.is_absolute() {
-        expanded
-    } else {
-        game_dir.join(expanded)
-    };
-    candidate.is_file().then_some(candidate)
+    resolve_exe_path(&raw, game_dir, home)
 }
 
 /// legendary's `installed.json`: `{ "<app>": { "app_name", "title", "install_path",
@@ -215,13 +233,18 @@ pub fn heroic_gog_installed(text: &str, titles: &HashMap<String, String>) -> Vec
         return Vec::new();
     };
     list.iter()
+        .filter(|g| g.get("is_dlc").and_then(|v| v.as_bool()) != Some(true))
         .filter(|g| {
             g.get("platform")
                 .and_then(|p| p.as_str())
                 .is_none_or(|p| p.eq_ignore_ascii_case("windows"))
         })
         .filter_map(|g| {
-            let dir = PathBuf::from(g.get("install_path")?.as_str()?);
+            let dir_str = g.get("install_path")?.as_str()?.trim();
+            if dir_str.is_empty() {
+                return None;
+            }
+            let dir = PathBuf::from(dir_str);
             let app_name = g
                 .get("appName")
                 .or_else(|| g.get("app_name"))
@@ -254,7 +277,11 @@ pub fn heroic_nile_installed(text: &str, titles: &HashMap<String, String>) -> Ve
     };
     list.iter()
         .filter_map(|g| {
-            let dir = PathBuf::from(g.get("path")?.as_str()?);
+            let dir_str = g.get("path")?.as_str()?.trim();
+            if dir_str.is_empty() {
+                return None;
+            }
+            let dir = PathBuf::from(dir_str);
             let app_name = g
                 .get("id")
                 .or_else(|| g.get("app_name"))
@@ -356,9 +383,7 @@ pub fn emit_installed(
     let target_exe = heroic_dir
         .zip(g.app_name.as_deref())
         .and_then(|(cfg, app)| resolve_target_exe(cfg, app, &g.dir, home));
-    let named = (!g.exe.is_empty())
-        .then(|| g.dir.join(&g.exe))
-        .filter(|e| e.is_file());
+    let named = resolve_exe_path(&g.exe, &g.dir, home);
     let Some(exe) = target_exe.or(named).or_else(|| mainexe::find(&g.dir)) else {
         return;
     };
@@ -719,6 +744,52 @@ mod tests {
             PathBuf::from("/home/player/Games/Foo.exe")
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn filters_gog_dlc_rejects_empty_paths_and_normalizes_relative_backslashes() {
+        let gog_titles = store_cache_titles(
+            r#"{"games": [
+                {"app_name": "1001", "title": "Paper Comets"},
+                {"app_name": "1002", "title": "Paper Comets: Soundtrack DLC"},
+                {"app_name": "1003", "title": "Empty Path Game"}
+            ]}"#,
+        );
+        let gog_json = r#"{"installed": [
+            {"appName": "1002", "platform": "windows", "is_dlc": true, "install_path": "/games/paper_comets"},
+            {"appName": "1003", "platform": "windows", "is_dlc": false, "install_path": "   "},
+            {"appName": "1001", "platform": "windows", "is_dlc": false, "install_path": "/games/paper_comets"}
+        ]}"#;
+        let gog = heroic_gog_installed(gog_json, &gog_titles);
+        assert_eq!(gog.len(), 1);
+        assert_eq!(gog[0].app_name.as_deref(), Some("1001"));
+        assert_eq!(gog[0].title, "Paper Comets");
+
+        let nile_titles = store_cache_titles(
+            r#"{"games": null, "library": [{"app_name": "a1", "title": "Sky"}]}"#,
+        );
+        assert_eq!(nile_titles.get("a1").map(String::as_str), Some("Sky"));
+        assert!(heroic_nile_installed(r#"[{"id": "a1", "path": "  "}]"#, &nile_titles).is_empty());
+
+        assert!(safe_app_name("amzn1.adg.product.1234"));
+        assert!(!safe_app_name("C:evil"));
+        assert!(!safe_app_name("../escape"));
+        assert!(!safe_app_name("a/b"));
+        assert!(!safe_app_name(r"a\b"));
+
+        let root = std::env::temp_dir().join(format!(
+            "peerparty-heroic-backslash-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let bin_dir = root.join("Binaries").join("Win64");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("Moss.exe");
+        fs::write(&exe, "MZ").unwrap();
+
+        let resolved = resolve_exe_path(r"Binaries\Win64\Moss.exe", &root, None);
+        assert_eq!(resolved.as_deref(), Some(exe.as_path()));
         let _ = fs::remove_dir_all(&root);
     }
 }
