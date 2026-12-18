@@ -75,6 +75,12 @@ players on one PC, directly with friends, and after its online services have clo
     player files, leaderboards, and progressions run locally; store, catalog, currency,
     wallet, purchase, grant, loot-box, receipt verification, and server/admin endpoints
     are refused with `403` and never grant entitlements;
+  - Beamable Cloud sign-in (`*.beamable.com` or configured custom endpoints) succeeds
+    locally as this copy's player with PeerParty's own session tokens, while lobbies,
+    matchmaking, parties, friends, presence, chat, player stats, cloud saving, and
+    WebSocket notifications run over the local LAN; commerce, payment, store, purchase,
+    and entitlement endpoints are refused with `403` / `ERR_COMMERCE_REFUSED` and never
+    grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -181,6 +187,7 @@ compatible with.
 - Prism Ray Online Services (PROS) and Saber Interactive are trademarks of Saber Interactive Inc.
 - coherence is a trademark of coherence ApS.
 - LootLocker is a trademark of LootLocker AB.
+- Beamable is a trademark of Beamable, Inc.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

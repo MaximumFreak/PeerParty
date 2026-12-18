@@ -33,6 +33,7 @@ mod window;
 
 // The SDK layers.
 mod accelbyte;
+mod beamable;
 mod blaze;
 mod coherence;
 mod demonware;

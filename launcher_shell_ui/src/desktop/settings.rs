@@ -1437,6 +1437,7 @@ mod tests {
                 ("pros", "lan"),
                 ("coherence", "lan"),
                 ("lootlocker", "lan"),
+                ("beamable", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),

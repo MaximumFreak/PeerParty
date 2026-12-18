@@ -64,6 +64,8 @@ pub enum Front {
     Coherence,
     /// LootLocker Game API stand-in (lootlocker/).
     LootLocker,
+    /// Beamable Cloud REST, lobbies, matchmaking, parties, and WebSocket notifications (beamable/), drained from their own thread.
+    Beamable,
     /// Vivox voice chat (vivox.rs), drained from the game's message polling.
     Vivox,
     /// Games for Windows Live (gfwl/).
@@ -84,7 +86,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 21] = [
+    pub const ALL: [Front; 22] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -98,6 +100,7 @@ impl Front {
         Front::Pros,
         Front::Coherence,
         Front::LootLocker,
+        Front::Beamable,
         Front::Vivox,
         Front::Gfwl,
         Front::Shift,
@@ -124,6 +127,7 @@ impl Front {
             Front::Pros => "Pros",
             Front::Coherence => "Coherence",
             Front::LootLocker => "LootLocker",
+            Front::Beamable => "Beamable",
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",
