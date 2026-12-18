@@ -89,9 +89,102 @@ pub(super) fn is_sinkable_helper_window(h: isize) -> bool {
     should_sink_helper_window(false, is_dialog(hw), style, true, true)
 }
 
+pub(super) const SW_MAXIMIZE_CMD: i32 = 3;
+pub(super) const WM_SIZE: u32 = 0x0005;
+pub(super) const SIZE_RESTORED: usize = 0;
+pub(super) const MAXIMIZE_SIZE_COOLDOWN: Duration = Duration::from_millis(500);
+
+/// Pure helper: rate-limits synthetic `WM_SIZE` notifications posted when clamping
+/// `ShowWindow(SW_MAXIMIZE)` so a `WM_SIZE` handler that re-invokes `ShowWindow`
+/// cannot spin in an infinite message loop.
+pub(super) fn maximize_size_notify_due(last: &mut Option<Instant>, now: Instant) -> bool {
+    if last.is_some_and(|at| now.saturating_duration_since(at) < MAXIMIZE_SIZE_COOLDOWN) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+/// Pure helper: packs client `(width, height)` into a Win32 `WM_SIZE` `lParam`.
+pub(super) fn size_lparam(w: i32, h: i32) -> isize {
+    let w = w.clamp(0, u16::MAX as i32) as u32;
+    let h = h.clamp(0, u16::MAX as i32) as u32;
+    (w | (h << 16)) as usize as isize
+}
+
+/// Posts a synthetic `WM_SIZE` (`SIZE_RESTORED`) with the contained window's current
+/// client dimensions when `ShowWindow(SW_MAXIMIZE)` is clamped to `SW_SHOWNOACTIVATE`.
+/// Windows already sized to the pane at creation do not emit `WM_SIZE` on a clamped show,
+/// so frameworks relying on `WM_SIZE` / `OnResize` after maximizing would miss the update.
+fn notify_clamped_maximize_size(h: isize) {
+    if !crate::config::screen_on("windowed") {
+        return;
+    }
+    let due = maximize_size_notify_due(
+        &mut lock_ordered(
+            &PLACEMENT.maximize_size_last,
+            LockLevel::Window,
+            "window.maximize_size_last",
+        ),
+        Instant::now(),
+    );
+    if !due {
+        return;
+    }
+    let _err = LastErrorGuard::new();
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetClientRect(h as HWND, &mut r) } == 0 {
+        return;
+    }
+    let w = r.right.saturating_sub(r.left);
+    let ht = r.bottom.saturating_sub(r.top);
+    if w <= 0 || ht <= 0 {
+        return;
+    }
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+            h as HWND,
+            WM_SIZE,
+            SIZE_RESTORED,
+            size_lparam(w, ht),
+        );
+    }
+}
+
+/// Pure helper: resolves the target `HWND` for `user32!RedrawWindow`. When a split-screen
+/// copy calls `RedrawWindow(NULL, ...)` (for example when exiting soft fullscreen), scoping
+/// `NULL` to the copy's live primary window prevents a full-desktop repaint across all panes.
+pub(super) fn scoped_redraw_hwnd(hwnd: isize, in_pane: bool, primary: isize) -> isize {
+    if hwnd == 0 && in_pane && primary != 0 {
+        primary
+    } else {
+        hwnd
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_redraw_window(
+        h: isize,
+        lprc_update: *const RECT,
+        hrgn_update: isize,
+        flags: u32,
+    ) -> i32 {
+        let Some(hook) = REDRAW_WINDOW.get() else {
+            return 0;
+        };
+        let target = if h == 0 && in_pane() {
+            scoped_redraw_hwnd(h, true, live_primary())
+        } else {
+            h
+        };
+        unsafe { hook.call(target, lprc_update, hrgn_update, flags) }
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
         let Some(hook) = SHOW_WINDOW.get() else { return 0 };
+        let orig_cmd = cmd;
         let leaving = show_leaves_front(cmd);
         if !leaving {
             maybe_promote_contained(h);
@@ -121,7 +214,13 @@ crate::sys::ffi::ffi_fn! {
             // promotes a newly shown window to `HWND_TOP` above the fullscreen compositor.
             if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h as HWND) } == 0 {
                 let was_visible = unsafe { IsWindowVisible(h as HWND) } != 0;
-                if IN_SINK.with(|f| f.get()) || show_behind_compositor(h) {
+                if IN_SINK.with(|f| f.get()) {
+                    return i32::from(was_visible);
+                }
+                if show_behind_compositor(h) {
+                    if is_contained && orig_cmd == SW_MAXIMIZE_CMD {
+                        notify_clamped_maximize_size(h);
+                    }
                     return i32::from(was_visible);
                 }
             }
@@ -130,6 +229,9 @@ crate::sys::ffi::ffi_fn! {
         let rc = unsafe { hook.call(h, cmd) };
         if (is_contained || sink_helper) && !show_leaves_front(cmd) {
             sink_behind_compositor(h);
+        }
+        if is_contained && orig_cmd == SW_MAXIMIZE_CMD {
+            notify_clamped_maximize_size(h);
         }
         rc
     }

@@ -617,6 +617,10 @@ impl SpawnCtx {
             env.set_default("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
             env.set_default("SDL_JOYSTICK_RAWINPUT", "0");
             env.set_default("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");
+            // Keep FNA instances using window-local mouse coordinates instead of global
+            // desktop polling and suppress synchronous WM_PAINT redraws during pane moves.
+            env.set_default("FNA_MOUSE_DISABLE_GLOBAL_ACCESS", "1");
+            env.set_default("FNA_WIN32_IGNORE_WM_PAINT", "1");
         }
         if let Some(cores) = self.cpu_cores {
             env.set_default(penv::CPU_CORES, cores.to_string());

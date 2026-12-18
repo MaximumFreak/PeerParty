@@ -77,6 +77,7 @@ pub(super) struct PlacementState {
     pub(super) pending_pane: traced::Mutex<Option<(PaneRect, bool)>>,
     pub(super) repositioning: AtomicBool,
     pub(super) move_tell: traced::Mutex<MoveTell>,
+    pub(super) maximize_size_last: traced::Mutex<Option<Instant>>,
     told_move: AtomicUsize,
     told_kept: AtomicUsize,
 }
@@ -94,6 +95,7 @@ impl PlacementState {
                     told: 0,
                 },
             ),
+            maximize_size_last: traced::Mutex::new("window.maximize_size_last", None),
             told_move: AtomicUsize::new(0),
             told_kept: AtomicUsize::new(0),
         }
