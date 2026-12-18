@@ -66,6 +66,8 @@ pub enum Front {
     LootLocker,
     /// Beamable Cloud REST, lobbies, matchmaking, parties, and WebSocket notifications (beamable/), drained from their own thread.
     Beamable,
+    /// Normcore Matcher WebSocket, Quickmatch, and LAN room coordination (normcore/), drained from their own thread.
+    Normcore,
     /// Vivox voice chat (vivox.rs), drained from the game's message polling.
     Vivox,
     /// Games for Windows Live (gfwl/).
@@ -86,7 +88,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 22] = [
+    pub const ALL: [Front; 23] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -101,6 +103,7 @@ impl Front {
         Front::Coherence,
         Front::LootLocker,
         Front::Beamable,
+        Front::Normcore,
         Front::Vivox,
         Front::Gfwl,
         Front::Shift,
@@ -128,6 +131,7 @@ impl Front {
             Front::Coherence => "Coherence",
             Front::LootLocker => "LootLocker",
             Front::Beamable => "Beamable",
+            Front::Normcore => "Normcore",
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",
