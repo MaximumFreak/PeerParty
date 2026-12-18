@@ -222,7 +222,7 @@ pub fn start(
         || tree::Closer::process(pi.hProcess),
         |t| t.closer(pi.hProcess),
     );
-    listen_for_close(closer);
+    let close_listener = listen_for_close(closer);
     let fallback = loaded.map(|starter_loaded| tree::FallbackAttach {
         starter_loaded,
         dll: dll.clone(),
@@ -242,6 +242,7 @@ pub fn start(
     }
     unsafe {
         let waited = WaitForSingleObject(done, INFINITE) != WAIT_FAILED;
+        drop(close_listener);
         let ended = watch
             .as_ref()
             .and_then(|w| w.1.lock().take())
@@ -504,7 +505,7 @@ pub fn start_session(
     launch::remember(&t.listed);
     // Close all in the launcher's window goes through the session, as its own window's
     // Close does: each copy asked, then ended after a while.
-    listen_for_close_with(host::close_session);
+    let close_listener = listen_for_close_with(host::close_session);
     host::run_session(
         launches,
         host::SessionLook {
@@ -533,6 +534,7 @@ pub fn start_session(
         prefs,
         false,
     );
+    drop(close_listener);
 
     // PeerParty's exit code is the first player's, unless another player's game crashed:
     // a session is as good as its worst copy.
@@ -826,7 +828,7 @@ fn run_packaged(
     );
     let (process, pid) = packaged::wait_for_game(pkg, helper)
         .ok_or_else(|| LaunchError::Other("the game's process never appeared".into()))?;
-    listen_for_close(tree::Closer::process(process));
+    let close_listener = listen_for_close(tree::Closer::process(process));
     if let Some(pipe) = pipe {
         host::run(
             process,
@@ -842,6 +844,7 @@ fn run_packaged(
         let mut code = 0u32;
         let known = WaitForSingleObject(process, INFINITE) != WAIT_FAILED
             && GetExitCodeProcess(process, &mut code) != 0;
+        drop(close_listener);
         let ran = run_time(process);
         CloseHandle(process);
         Ok(launch::report_exit(
@@ -990,33 +993,95 @@ unsafe fn start_injected(
     }
 }
 
+/// Guard for the background `Close all` listener thread. Dropping it signals the thread
+/// to stop, joins it, and closes its handles so in-process sessions do not leak threads
+/// or leave `Local\peerparty-close-<pid>` open/signaled across consecutive sessions.
+struct CloseListener {
+    stop: HANDLE,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for CloseListener {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::SetEvent;
+        unsafe { SetEvent(self.stop) };
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        unsafe { CloseHandle(self.stop) };
+    }
+}
+
 /// Waits on a thread of its own for the window's Close all, then closes the game. The
 /// wait for the game to end goes on as usual and reports how it ended.
-fn listen_for_close(closer: tree::Closer) {
-    listen_for_close_with(move || closer.close());
+fn listen_for_close(closer: tree::Closer) -> Option<CloseListener> {
+    listen_for_close_with(move || closer.close())
 }
 
 /// Waits on a thread of its own for the window's Close all, then runs `close`.
-fn listen_for_close_with(close: impl FnOnce() + Send + 'static) {
-    use windows_sys::Win32::System::Threading::CreateEventW;
-    let event = unsafe {
-        CreateEventW(
-            ptr::null(),
-            1,
-            0,
-            super::invite::close_event(std::process::id()).as_ptr(),
-        )
+fn listen_for_close_with(close: impl FnOnce() + Send + 'static) -> Option<CloseListener> {
+    listen_for_close_named(super::invite::close_event(std::process::id()), close)
+}
+
+fn listen_for_close_named(
+    name: Vec<u16>,
+    close: impl FnOnce() + Send + 'static,
+) -> Option<CloseListener> {
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, ResetEvent, WaitForMultipleObjects,
     };
+    let event = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
     if event.is_null() {
-        return;
+        return None;
     }
-    let event = event as usize;
-    std::thread::spawn(move || unsafe {
-        if WaitForSingleObject(event as _, INFINITE) == 0 {
-            close();
+    // Clear any stale signal left by a previous session or external signaller.
+    unsafe { ResetEvent(event) };
+
+    let stop = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+    if stop.is_null() {
+        unsafe { CloseHandle(event) };
+        return None;
+    }
+    let me = unsafe { GetCurrentProcess() };
+    let mut stop_dup = ptr::null_mut();
+    if unsafe { DuplicateHandle(me, stop, me, &mut stop_dup, 0, 0, DUPLICATE_SAME_ACCESS) } == 0 {
+        unsafe {
+            CloseHandle(stop);
+            CloseHandle(event);
         }
-        CloseHandle(event as _);
-    });
+        return None;
+    }
+
+    let (event_addr, stop_dup_addr) = (event as usize, stop_dup as usize);
+    let spawned = std::thread::Builder::new()
+        .name("peerparty-close-listen".into())
+        .spawn(move || unsafe {
+            let handles = [stop_dup_addr as HANDLE, event_addr as HANDLE];
+            let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
+            // Index 0 (`stop`) wins if both are signaled simultaneously; only invoke
+            // `close` when the close event itself fired while the session is still active.
+            if r == WAIT_OBJECT_0 + 1 {
+                ResetEvent(event_addr as HANDLE);
+                close();
+            }
+            CloseHandle(event_addr as HANDLE);
+            CloseHandle(stop_dup_addr as HANDLE);
+        });
+    match spawned {
+        Ok(join) => Some(CloseListener {
+            stop,
+            join: Some(join),
+        }),
+        Err(_) => {
+            unsafe {
+                CloseHandle(stop_dup);
+                CloseHandle(stop);
+                CloseHandle(event);
+            }
+            None
+        }
+    }
 }
 
 /// The event the hook sets once it has loaded in process `pid` (hook/src/lib.rs).
@@ -1509,5 +1574,72 @@ mod tests {
         // Explicit `PEERPARTY_PLAYER_SLOT` still takes precedence over `PEERPARTY_INSTANCE.slot`.
         env.set(penv::PLAYER_SLOT, "3");
         assert_eq!(resolve_player_slot(&env), 3);
+    }
+
+    #[test]
+    fn close_listener_stops_on_drop_and_resets_across_sessions() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+
+        let name = wide(format!(
+            "Local\\peerparty.test.close_listener.{}",
+            std::process::id()
+        ));
+        let ev = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
+        assert!(!ev.is_null());
+
+        // Pre-signal the event to simulate a stale signal before a session starts.
+        unsafe { SetEvent(ev) };
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let calls = Arc::clone(&calls);
+            let listener = listen_for_close_named(name.clone(), move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+            });
+            assert!(listener.is_some());
+            assert_eq!(
+                unsafe { WaitForSingleObject(ev, 0) },
+                WAIT_TIMEOUT,
+                "listener should clear stale close signal on startup"
+            );
+            // Dropping without signaling should stop the thread without invoking `close`.
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Signaling while a listener is active invokes `close` once and resets the event.
+        let (tx, rx) = mpsc::channel();
+        {
+            let calls = Arc::clone(&calls);
+            let listener = listen_for_close_named(name.clone(), move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let _ = tx.send(());
+            });
+            assert!(listener.is_some());
+            unsafe { SetEvent(ev) };
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("close callback should run when event is signaled");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            unsafe { WaitForSingleObject(ev, 0) },
+            WAIT_TIMEOUT,
+            "close event should be reset after firing"
+        );
+
+        // A subsequent session on the same event name must not spuriously trigger.
+        {
+            let calls = Arc::clone(&calls);
+            let listener = listen_for_close_named(name, move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+            });
+            assert!(listener.is_some());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        unsafe { CloseHandle(ev) };
     }
 }
