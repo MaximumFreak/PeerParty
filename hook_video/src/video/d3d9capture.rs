@@ -36,7 +36,7 @@ use super::d3d9_com::{
     D3D12DeviceExt, D3D12ResourceExt, Direct3D9ExExt, Direct3DDevice9Ext, Direct3DDevice9On12Ext,
     Direct3DQuery9Ext, Direct3DSurface9Ext, Direct3DTexture9Ext, DxgiResourceExt,
     ID3D12CommandQueue, IDXGIResource, IDirect3D9Ex, IDirect3DDevice9, IDirect3DDevice9Ex,
-    IDirect3DDevice9On12, IDirect3DQuery9, IDirect3DSurface9,
+    IDirect3DDevice9On12, IDirect3DQuery9, IDirect3DSurface9, IDirect3DSwapChain9,
 };
 use crate::log;
 use crate::sys::detour::{Armed, DetourSlot};
@@ -595,13 +595,17 @@ fn valid_readback_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize
     (pitch >= min_pitch).then_some(pitch)
 }
 
-/// At present, after the overlay: copies `device`'s back buffer for the session.
-pub(super) fn capture(device: usize) {
+#[cfg(test)]
+fn capture(device: usize) {
+    capture_swap(device, None);
+}
+
+/// At present, after the overlay: copies `device`'s (or `secondary`'s) back buffer for the session.
+pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwapChain9>>) {
     let Some(dev_ref) = (unsafe { ComRef::<IDirect3DDevice9>::from_raw(device) }) else {
         return;
     };
-    // GetBackBuffer (18): swap chain 0, buffer 0, mono.
-    let Some(back) = dev_ref.get_back_buffer(0, 0, 0) else {
+    let Some(back) = super::back_buffer(&dev_ref, secondary) else {
         return;
     };
     // IDirect3DSurface9::GetDesc is slot 12.

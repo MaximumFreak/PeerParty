@@ -533,7 +533,7 @@ fn back_buffer(
     secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
 ) -> Option<ComPtr<IDirect3DSurface9>> {
     if let Some(sc) = secondary
-        && let Some(back) = com::com_call_ptr_opt!(sc.as_raw(), 5, (0u32 => u32, 0u32 => u32))
+        && let Some(back) = sc.get_back_buffer(0, 0)
     {
         return Some(back);
     }
@@ -709,7 +709,7 @@ fn presenting_swap(
         }
         // After the overlay: the session shows the frame as the window would.
         if super::capture::enabled() {
-            let _ = std::panic::catch_unwind(|| d3d9capture::capture(dev));
+            let _ = std::panic::catch_unwind(|| d3d9capture::capture_swap(dev, secondary));
         }
     }
     let hr = real();

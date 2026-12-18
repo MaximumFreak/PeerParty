@@ -504,10 +504,17 @@ impl Direct3DDevice9Ext for ComPtr<IDirect3DDevice9> {
 // --- IDirect3DSwapChain9 ---
 
 pub(super) trait Direct3DSwapChain9Ext {
+    fn get_back_buffer(&self, back_buffer: u32, kind: u32) -> Option<ComPtr<IDirect3DSurface9>>;
     fn get_device(&self) -> Option<ComPtr<IDirect3DDevice9>>;
 }
 
 impl Direct3DSwapChain9Ext for ComPtr<IDirect3DSwapChain9> {
+    /// `IDirect3DSwapChain9::GetBackBuffer` (slot 5).
+    #[inline]
+    fn get_back_buffer(&self, back_buffer: u32, kind: u32) -> Option<ComPtr<IDirect3DSurface9>> {
+        com_call_ptr_opt!(self.as_raw(), 5, (back_buffer => u32, kind => u32))
+    }
+
     /// `IDirect3DSwapChain9::GetDevice` (slot 8).
     #[inline]
     fn get_device(&self) -> Option<ComPtr<IDirect3DDevice9>> {
