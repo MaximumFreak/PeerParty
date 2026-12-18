@@ -82,7 +82,7 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
     } != 0;
     let child = if dup { child as usize } else { 0 };
     let image = image.to_string();
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("peerparty-follow".into())
         .spawn(move || {
             let handles: Vec<HANDLE> = [event, child]
@@ -119,7 +119,19 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
             for h in handles.into_iter().chain(grant.map(|g| g as HANDLE)) {
                 unsafe { CloseHandle(h) };
             }
-        });
+        })
+    {
+        log!("child: could not start hand-over waiter for pid {pid}: {e}");
+        let grant = STATE.remove_grant(pid);
+        for h in [event, child]
+            .into_iter()
+            .filter(|&h| h != 0)
+            .chain(grant)
+            .map(|h| h as HANDLE)
+        {
+            unsafe { CloseHandle(h) };
+        }
+    }
 }
 
 /// A starter that started its LAN before the game it started said it is the game (it
@@ -271,7 +283,7 @@ pub fn claim_later() -> bool {
     log!(
         "child: started by a starter that passed peerparty on; the overlay comes here once this is the game"
     );
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("peerparty-claim".into())
         .spawn(move || {
             let why = loop {
@@ -326,6 +338,16 @@ pub fn claim_later() -> bool {
                 return;
             }
             crate::ipc::start();
-        });
+        })
+    {
+        log!("child: could not start claim waiter: {e}; connecting IPC directly");
+        unsafe {
+            CloseHandle(event as _);
+            if let Some(p) = parent {
+                CloseHandle(p as _);
+            }
+        }
+        return false;
+    }
     true
 }
