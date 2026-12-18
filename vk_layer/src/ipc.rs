@@ -17,6 +17,7 @@ use peerparty_vk_proto::dmabuf::{
 use crate::pace::PaceRing;
 
 const MAX_SEND_FDS: usize = 8;
+const MAX_PENDING_FDS: usize = 16;
 const MAX_RECV_BUF: usize = 4096;
 
 fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usize> {
@@ -299,7 +300,7 @@ impl DmabufClient {
         self.send_buf.extend_from_slice(&[0u8; 4]);
         msg.encode_into(&mut self.send_buf);
         let payload_len = self.send_buf.len() - 4;
-        if payload_len == 0 || payload_len > MAX_RECV_BUF || fds.len() > MAX_SEND_FDS {
+        if payload_len == 0 || payload_len > MAX_MSG_BYTES || fds.len() > MAX_SEND_FDS {
             self.send_buf.clear();
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -432,6 +433,13 @@ impl DmabufClient {
                             "dmabuf recvmsg control data truncated",
                         ));
                     }
+                    if self.pending_fds.len() > MAX_PENDING_FDS {
+                        self.mark_dead();
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "dmabuf recvmsg exceeded max pending fds",
+                        ));
+                    }
                     self.recv_buf.extend_from_slice(&tmp[..n as usize]);
                 } else if n == 0 {
                     self.mark_dead();
@@ -473,18 +481,50 @@ impl DmabufClient {
                     Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
                     Some(DmabufMsg::SurfaceReject(rej)) => on_reject(rej),
                     Some(DmabufMsg::PaceRing) => {
-                        if let Some(ring_fd) = self.pending_fds.pop_front()
-                            && let Some(ring) = PaceRing::from_fd(ring_fd)
-                        {
+                        let Some(ring_fd) = self.pending_fds.pop_front() else {
+                            self.recv_buf.clear();
+                            self.mark_dead();
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "dmabuf pace ring missing fd",
+                            ));
+                        };
+                        if let Some(ring) = PaceRing::from_fd(ring_fd) {
                             self.pace_ring = Some(Arc::new(ring));
                         }
                     }
-                    _ => {}
+                    Some(other) => {
+                        for _ in 0..other.expected_fds() {
+                            if self.pending_fds.pop_front().is_none() {
+                                self.recv_buf.clear();
+                                self.mark_dead();
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "dmabuf missing expected fds",
+                                ));
+                            }
+                        }
+                    }
+                    None => {
+                        self.recv_buf.clear();
+                        self.mark_dead();
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid dmabuf message",
+                        ));
+                    }
                 }
                 consumed += 4 + len;
             }
             if consumed == self.recv_buf.len() {
                 self.recv_buf.clear();
+                if !self.pending_fds.is_empty() {
+                    self.mark_dead();
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "dmabuf unexpected excess fds",
+                    ));
+                }
             } else if consumed > 0 {
                 self.recv_buf.drain(..consumed);
             }
@@ -1128,5 +1168,59 @@ mod tests {
             .expect("empty second drain");
         assert!(got_releases.is_empty());
         assert!(got_rejects.is_empty());
+    }
+
+    #[test]
+    fn try_recv_messages_fails_closed_on_excess_missing_fd_or_corrupt_payload() {
+        use std::io::Write;
+
+        // 1. Unexpected excess fd attached to a 0-fd Release message must fail closed.
+        let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        let mut pipe_fds = [-1 as RawFd; 2];
+        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+        let rel = DmabufMsg::Release(DmabufRelease {
+            generation: 1,
+            slot: 0,
+        });
+        send_msg_with_fds(host_stream.as_raw_fd(), &rel.encode(), &[pipe_fds[0]])
+            .expect("send release with stray fd");
+        unsafe {
+            libc::close(pipe_fds[0]);
+            libc::close(pipe_fds[1]);
+        }
+        let err = client
+            .try_recv_releases(|_| {})
+            .expect_err("excess fd must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(client.is_dead());
+
+        // 2. PaceRing without an attached fd must fail closed.
+        let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::PaceRing.encode(), &[])
+            .expect("send pace ring without fd");
+        let err = client
+            .try_recv_releases(|_| {})
+            .expect_err("pace ring missing fd must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(client.is_dead());
+
+        // 3. Undecodable payload must fail closed instead of being silently ignored.
+        let (client_stream, mut host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        let garbage = *b"BAD!garbage!";
+        host_stream
+            .write_all(&(garbage.len() as u32).to_le_bytes())
+            .expect("write len");
+        host_stream.write_all(&garbage).expect("write garbage");
+        let err = client
+            .try_recv_releases(|_| {})
+            .expect_err("corrupt payload must fail closed");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(client.is_dead());
     }
 }
