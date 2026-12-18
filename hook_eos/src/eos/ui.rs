@@ -6,6 +6,8 @@
 //!
 //! Layouts: eos_ui_types.h (SDK 1.19).
 
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
 use super::abi::result::*;
 use super::abi::{CompletionId, CompletionTwoIds};
 use super::ids;
@@ -13,6 +15,28 @@ use super::{Kind, add_listener, call, for_each_listener, later, remove_listener}
 
 /// EOS_NotConfigured (31 is EOS_Invalid_Sandbox).
 const NOT_CONFIGURED: i32 = 14;
+/// EOS_UI_ENotificationLocation::EOS_UNL_TopRight.
+const NOTIFY_TOP_RIGHT: i32 = 1;
+
+struct UiState {
+    paused: AtomicBool,
+    notification_location: AtomicI32,
+    toggle_key: AtomicI32,
+    toggle_button: AtomicI32,
+}
+
+impl UiState {
+    const fn new() -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            notification_location: AtomicI32::new(NOTIFY_TOP_RIGHT),
+            toggle_key: AtomicI32::new(0),
+            toggle_button: AtomicI32::new(0),
+        }
+    }
+}
+
+static STATE: UiState = UiState::new();
 
 #[allow(non_snake_case)]
 #[repr(C)]
@@ -27,6 +51,34 @@ struct LocalTargetOptions {
     ApiVersion: i32,
     LocalUserId: usize,
     TargetUserId: usize,
+}
+
+#[allow(non_snake_case)]
+#[repr(C)]
+struct PauseOptions {
+    ApiVersion: i32,
+    bIsPaused: i32,
+}
+
+#[allow(non_snake_case)]
+#[repr(C)]
+struct DisplayPreferenceOptions {
+    ApiVersion: i32,
+    NotificationLocation: i32,
+}
+
+#[allow(non_snake_case)]
+#[repr(C)]
+struct KeyCombinationOptions {
+    ApiVersion: i32,
+    KeyCombination: i32,
+}
+
+#[allow(non_snake_case)]
+#[repr(C)]
+struct ButtonCombinationOptions {
+    ApiVersion: i32,
+    ButtonCombination: i32,
 }
 
 #[allow(non_snake_case)]
@@ -48,9 +100,21 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
         }
         "EOS_UI_AddNotifyDisplaySettingsUpdated" => notify_display as *const () as usize,
         "EOS_UI_RemoveNotifyDisplaySettingsUpdated" => remove_notify as *const () as usize,
-        "EOS_UI_SetToggleFriendsKey" | "EOS_UI_SetToggleFriendsButton" => {
+        "EOS_UI_AcknowledgeEventId" | "EOS_UI_PrePresent" | "EOS_UI_ReportInputState" => {
             success as *const () as usize
         }
+        "EOS_UI_PauseSocialOverlay" => pause_overlay as *const () as usize,
+        "EOS_UI_IsSocialOverlayPaused" => is_overlay_paused as *const () as usize,
+        "EOS_UI_SetDisplayPreference" => set_display_preference as *const () as usize,
+        "EOS_UI_GetNotificationLocationPreference" => {
+            get_notification_location as *const () as usize
+        }
+        "EOS_UI_SetToggleFriendsKey" => set_toggle_key as *const () as usize,
+        "EOS_UI_GetToggleFriendsKey" => get_toggle_key as *const () as usize,
+        "EOS_UI_IsValidKeyCombination" => is_valid_combination as *const () as usize,
+        "EOS_UI_SetToggleFriendsButton" => set_toggle_button as *const () as usize,
+        "EOS_UI_GetToggleFriendsButton" => get_toggle_button as *const () as usize,
+        "EOS_UI_IsValidButtonCombination" => is_valid_combination as *const () as usize,
         _ => return None,
     })
 }
@@ -112,6 +176,88 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn pause_overlay(_h: usize, o: *const PauseOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        STATE.paused.store(unsafe { (*o).bIsPaused } != 0, Ordering::Relaxed);
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn is_overlay_paused(_h: usize, _o: usize) -> i32 {
+        i32::from(STATE.paused.load(Ordering::Relaxed))
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_display_preference(
+        _h: usize,
+        o: *const DisplayPreferenceOptions,
+    ) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        STATE
+            .notification_location
+            .store(unsafe { (*o).NotificationLocation }, Ordering::Relaxed);
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_notification_location(_h: usize) -> i32 {
+        STATE.notification_location.load(Ordering::Relaxed)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_toggle_key(_h: usize, o: *const KeyCombinationOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        STATE
+            .toggle_key
+            .store(unsafe { (*o).KeyCombination }, Ordering::Relaxed);
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_toggle_key(_h: usize, _o: usize) -> i32 {
+        STATE.toggle_key.load(Ordering::Relaxed)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_toggle_button(
+        _h: usize,
+        o: *const ButtonCombinationOptions,
+    ) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        STATE
+            .toggle_button
+            .store(unsafe { (*o).ButtonCombination }, Ordering::Relaxed);
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_toggle_button(_h: usize, _o: usize) -> i32 {
+        STATE.toggle_button.load(Ordering::Relaxed)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn is_valid_combination(_h: usize, combo: i32) -> i32 {
+        i32::from(combo != 0)
+    }
+}
+
 /// PeerParty's overlay opened or closed (overlay.rs tells every `OverlayListener`):
 /// `DisplaySettingsUpdated` on the game's tick.
 pub(crate) fn overlay_visible(on: bool) {
@@ -144,12 +290,67 @@ mod tests {
             "EOS_UI_ShowReportPlayer",
             "EOS_UI_AddNotifyDisplaySettingsUpdated",
             "EOS_UI_RemoveNotifyDisplaySettingsUpdated",
+            "EOS_UI_AcknowledgeEventId",
+            "EOS_UI_PauseSocialOverlay",
+            "EOS_UI_IsSocialOverlayPaused",
+            "EOS_UI_SetDisplayPreference",
+            "EOS_UI_GetNotificationLocationPreference",
             "EOS_UI_SetToggleFriendsKey",
+            "EOS_UI_GetToggleFriendsKey",
+            "EOS_UI_IsValidKeyCombination",
             "EOS_UI_SetToggleFriendsButton",
+            "EOS_UI_GetToggleFriendsButton",
+            "EOS_UI_IsValidButtonCombination",
+            "EOS_UI_PrePresent",
+            "EOS_UI_ReportInputState",
         ] {
             assert!(resolve(name).is_some(), "missing {name}");
         }
         assert!(resolve("EOS_UI_Unknown").is_none());
+    }
+
+    #[test]
+    fn overlay_pause_preferences_and_toggle_bindings_round_trip() {
+        let _guard = super::super::test_lock();
+        assert_eq!(
+            unsafe { pause_overlay(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        let pause_on = PauseOptions {
+            ApiVersion: 1,
+            bIsPaused: 1,
+        };
+        let pause_off = PauseOptions {
+            ApiVersion: 1,
+            bIsPaused: 0,
+        };
+        assert_eq!(unsafe { pause_overlay(0, &pause_on) }, SUCCESS);
+        assert_eq!(unsafe { is_overlay_paused(0, 0) }, 1);
+        assert_eq!(unsafe { pause_overlay(0, &pause_off) }, SUCCESS);
+        assert_eq!(unsafe { is_overlay_paused(0, 0) }, 0);
+
+        let pref = DisplayPreferenceOptions {
+            ApiVersion: 1,
+            NotificationLocation: 2,
+        };
+        assert_eq!(unsafe { set_display_preference(0, &pref) }, SUCCESS);
+        assert_eq!(unsafe { get_notification_location(0) }, 2);
+
+        let key = KeyCombinationOptions {
+            ApiVersion: 1,
+            KeyCombination: 0x10028,
+        };
+        assert_eq!(unsafe { set_toggle_key(0, &key) }, SUCCESS);
+        assert_eq!(unsafe { get_toggle_key(0, 0) }, 0x10028);
+        assert_eq!(unsafe { is_valid_combination(0, 0x10028) }, 1);
+        assert_eq!(unsafe { is_valid_combination(0, 0) }, 0);
+
+        let btn = ButtonCombinationOptions {
+            ApiVersion: 1,
+            ButtonCombination: 0x10,
+        };
+        assert_eq!(unsafe { set_toggle_button(0, &btn) }, SUCCESS);
+        assert_eq!(unsafe { get_toggle_button(0, 0) }, 0x10);
     }
 
     #[test]

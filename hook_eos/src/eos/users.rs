@@ -25,6 +25,7 @@ use super::{
 struct UsersState {
     connected: AtomicBool,
     authed: AtomicBool,
+    device_id_created: AtomicBool,
 }
 
 impl UsersState {
@@ -32,6 +33,7 @@ impl UsersState {
         Self {
             connected: AtomicBool::new(false),
             authed: AtomicBool::new(false),
+            device_id_created: AtomicBool::new(false),
         }
     }
 }
@@ -43,6 +45,12 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_Connect_Login" => connect_login as *const () as usize,
         "EOS_Connect_Logout" => connect_logout as *const () as usize,
         "EOS_Connect_CreateUser" => connect_create_user as *const () as usize,
+        "EOS_Connect_CreateDeviceId" => connect_create_device_id as *const () as usize,
+        "EOS_Connect_DeleteDeviceId" => connect_delete_device_id as *const () as usize,
+        "EOS_Connect_TransferDeviceIdAccount"
+        | "EOS_Connect_LinkAccount"
+        | "EOS_Connect_UnlinkAccount" => connect_link_or_transfer as *const () as usize,
+        "EOS_Connect_VerifyIdToken" => connect_verify_id_token as *const () as usize,
         "EOS_Connect_GetLoggedInUsersCount" => connect_count as *const () as usize,
         "EOS_Connect_GetLoggedInUserByIndex" => connect_by_index as *const () as usize,
         "EOS_Connect_GetLoginStatus" => connect_status as *const () as usize,
@@ -62,6 +70,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_Connect_CopyProductUserExternalAccountByAccountType" => {
             connect_copy_by_account_type as *const () as usize
         }
+        "EOS_Connect_CopyProductUserExternalAccountByAccountId" => {
+            connect_copy_by_account_id as *const () as usize
+        }
         "EOS_Connect_GetExternalAccountMapping" => connect_get_mapping as *const () as usize,
         "EOS_Connect_ExternalAccountInfo_Release" => free as *const () as usize,
         "EOS_Connect_CopyIdToken" => connect_copy_id_token as *const () as usize,
@@ -72,8 +83,15 @@ pub fn resolve(name: &str) -> Option<usize> {
 
         "EOS_Auth_Login" => auth_login as *const () as usize,
         "EOS_Auth_Logout" => auth_logout as *const () as usize,
+        "EOS_Auth_CancelLogin" => auth_cancel_login as *const () as usize,
+        "EOS_Auth_DeletePersistentAuth" => auth_complete_ok as *const () as usize,
+        "EOS_Auth_LinkAccount" => auth_link_account as *const () as usize,
+        "EOS_Auth_QueryIdToken" => auth_query_id_token as *const () as usize,
+        "EOS_Auth_VerifyUserAuth" => auth_complete_ok as *const () as usize,
         "EOS_Auth_GetLoggedInAccountsCount" => auth_count as *const () as usize,
         "EOS_Auth_GetLoggedInAccountByIndex" => auth_by_index as *const () as usize,
+        "EOS_Auth_GetMergedAccountsCount" => auth_merged_count as *const () as usize,
+        "EOS_Auth_GetMergedAccountByIndex" => auth_merged_by_index as *const () as usize,
         "EOS_Auth_GetLoginStatus" => auth_status as *const () as usize,
         "EOS_Auth_GetSelectedAccountId" => auth_selected as *const () as usize,
         "EOS_Auth_CopyUserAuthToken" => auth_copy_token as *const () as usize,
@@ -92,10 +110,28 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_Friends_GetStatus" => friend_status as *const () as usize,
         "EOS_Friends_AddNotifyFriendsUpdate" => notify_never as *const () as usize,
         "EOS_Friends_RemoveNotifyFriendsUpdate" => remove_notify as *const () as usize,
+        "EOS_Friends_GetBlockedUsersCount" => friends_blocked_count as *const () as usize,
+        "EOS_Friends_GetBlockedUserAtIndex" => friends_blocked_at_index as *const () as usize,
+        "EOS_Friends_AddNotifyBlockedUsersUpdate" => notify_never as *const () as usize,
+        "EOS_Friends_RemoveNotifyBlockedUsersUpdate" => remove_notify as *const () as usize,
 
         "EOS_UserInfo_QueryUserInfo" => userinfo_query as *const () as usize,
+        "EOS_UserInfo_QueryUserInfoByDisplayName" => {
+            userinfo_query_by_display_name as *const () as usize
+        }
+        "EOS_UserInfo_QueryUserInfoByExternalAccount" => {
+            userinfo_query_by_external_account as *const () as usize
+        }
         "EOS_UserInfo_CopyUserInfo" => userinfo_copy as *const () as usize,
         "EOS_UserInfo_Release" => free as *const () as usize,
+        "EOS_UserInfo_GetLocalPlatformType" => userinfo_local_platform as *const () as usize,
+        "EOS_UserInfo_GetExternalUserInfoCount" => userinfo_external_count as *const () as usize,
+        "EOS_UserInfo_CopyExternalUserInfoByIndex"
+        | "EOS_UserInfo_CopyExternalUserInfoByAccountType"
+        | "EOS_UserInfo_CopyExternalUserInfoByAccountId" => {
+            userinfo_copy_external_not_found as *const () as usize
+        }
+        "EOS_UserInfo_ExternalUserInfo_Release" => free as *const () as usize,
         // Both options start with ApiVersion, LocalUserId, TargetUserId; the platform
         // asked for doesn't matter, a LAN player has one name.
         "EOS_UserInfo_CopyBestDisplayName" => userinfo_best_name as *const () as usize,
@@ -179,6 +215,102 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_create_user(_h: usize, _o: usize, cd: usize, cb: usize) {
         STATE.connected.store(me().is_some(), Ordering::Relaxed);
         complete_with_me(cd, cb, ids::puid);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_create_device_id(_h: usize, _o: usize, cd: usize, cb: usize) {
+        let already = STATE.device_id_created.swap(true, Ordering::Relaxed);
+        let r = if already { DUPLICATE_NOT_ALLOWED } else { SUCCESS };
+        later(move || {
+            let info = abi::Completion {
+                ResultCode: r,
+                ClientData: cd,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_delete_device_id(_h: usize, _o: usize, cd: usize, cb: usize) {
+        STATE.device_id_created.store(false, Ordering::Relaxed);
+        later(move || {
+            let info = abi::Completion {
+                ResultCode: SUCCESS,
+                ClientData: cd,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_link_or_transfer(_h: usize, _o: usize, cd: usize, cb: usize) {
+        STATE.connected.store(me().is_some(), Ordering::Relaxed);
+        complete_with_me(cd, cb, ids::puid);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_verify_id_token(
+        _h: usize,
+        o: *const abi::ConnectVerifyIdTokenOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let token_ptr = if o.is_null() {
+            std::ptr::null()
+        } else {
+            unsafe { (*o).IdToken }
+        };
+        let missing_token = token_ptr.is_null();
+        let peer = if missing_token {
+            None
+        } else {
+            let puid = unsafe { (*token_ptr).ProductUserId };
+            ids::peer_of_puid(puid).or_else(me)
+        };
+        later(move || {
+            let Some(peer) = peer else {
+                let info = abi::ConnectVerifyIdTokenInfo {
+                    ResultCode: if missing_token {
+                        INVALID_PARAMETERS
+                    } else {
+                        INVALID_USER
+                    },
+                    ClientData: cd,
+                    ProductUserId: 0,
+                    bIsAccountInfoPresent: 0,
+                    AccountIdType: EAT_EPIC,
+                    AccountId: c"".as_ptr(),
+                    Platform: c"".as_ptr(),
+                    DeviceType: c"".as_ptr(),
+                    ClientId: c"".as_ptr(),
+                    ProductId: c"".as_ptr(),
+                    SandboxId: c"".as_ptr(),
+                    DeploymentId: c"".as_ptr(),
+                };
+                unsafe { call(cb, &info) };
+                return;
+            };
+            let account_id = std::ffi::CString::new(peer.hex()).unwrap_or_default();
+            let info = abi::ConnectVerifyIdTokenInfo {
+                ResultCode: SUCCESS,
+                ClientData: cd,
+                ProductUserId: ids::puid(peer),
+                bIsAccountInfoPresent: 1,
+                AccountIdType: EAT_EPIC,
+                AccountId: account_id.as_ptr(),
+                Platform: c"WIN".as_ptr(),
+                DeviceType: c"".as_ptr(),
+                ClientId: c"peerparty".as_ptr(),
+                ProductId: c"peerparty".as_ptr(),
+                SandboxId: c"peerparty".as_ptr(),
+                DeploymentId: c"peerparty".as_ptr(),
+            };
+            unsafe { call(cb, &info) };
+        });
     }
 }
 
@@ -407,6 +539,48 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_copy_by_account_id(
+        _h: usize,
+        o: *const abi::CopyByAccountIdOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = ids::peer_of_puid(unsafe { (*o).TargetUserId }) else {
+            return INVALID_USER;
+        };
+        let account_ptr = unsafe { (*o).AccountId };
+        if account_ptr.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let wanted = crate::sys::read::cstr(account_ptr as usize).unwrap_or_default();
+        let wanted = wanted.trim();
+        let kind = if wanted.eq_ignore_ascii_case(&peer.hex()) {
+            EAT_EPIC
+        } else if wanted == external_id(peer, EAT_XBL) {
+            EAT_XBL
+        } else if wanted == external_id(peer, EAT_STEAM) {
+            EAT_STEAM
+        } else {
+            return NOT_FOUND;
+        };
+        let mut keep = Vec::new();
+        let info = abi::ExternalAccountInfo {
+            ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
+            ProductUserId: ids::puid(peer),
+            DisplayName: owned_str(&mut keep, &name_of(peer)),
+            AccountId: owned_str(&mut keep, &external_id(peer, kind)),
+            AccountIdType: kind,
+            LastLoginTime: -1,
+        };
+        unsafe { *out = hand_out(info, keep) };
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_copy_id_token(
         _h: usize,
         o: *const abi::LocalUserOptions,
@@ -525,6 +699,95 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn auth_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
         STATE.authed.store(false, Ordering::Relaxed);
         complete_with_me(cd, cb, ids::epic);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_cancel_login(_h: usize, _o: usize, cd: usize, cb: usize) {
+        later(move || {
+            let info = abi::Completion {
+                ResultCode: NO_CHANGE,
+                ClientData: cd,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_complete_ok(_h: usize, _o: usize, cd: usize, cb: usize) {
+        later(move || {
+            let info = abi::Completion {
+                ResultCode: SUCCESS,
+                ClientData: cd,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_link_account(_h: usize, _o: usize, cd: usize, cb: usize) {
+        let me = me();
+        STATE.authed.store(me.is_some(), Ordering::Relaxed);
+        later(move || {
+            let id = me.map_or(0, ids::epic);
+            let info = abi::AuthLinkAccountInfo {
+                ResultCode: if me.is_some() { SUCCESS } else { NO_CONNECTION },
+                ClientData: cd,
+                LocalUserId: id,
+                PinGrantInfo: 0,
+                SelectedAccountId: id,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_query_id_token(
+        _h: usize,
+        o: *const abi::AuthQueryIdTokenOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let (local, target) = if o.is_null() {
+            (0, 0)
+        } else {
+            unsafe { ((*o).LocalUserId, (*o).TargetAccountId) }
+        };
+        let r = if o.is_null() {
+            INVALID_PARAMETERS
+        } else if ids::peer_of_epic(target).is_some() {
+            SUCCESS
+        } else {
+            INVALID_USER
+        };
+        later(move || {
+            let info = abi::CompletionTwoIds {
+                ResultCode: r,
+                ClientData: cd,
+                First: local,
+                Second: target,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_merged_count(_h: usize, local: usize) -> u32 {
+        u32::from(ids::peer_of_epic(local).is_some())
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_merged_by_index(_h: usize, local: usize, index: u32) -> usize {
+        if index == 0 && ids::peer_of_epic(local).is_some() {
+            local
+        } else {
+            0
+        }
     }
 }
 
@@ -715,7 +978,142 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn friends_blocked_count(_h: usize, _o: usize) -> i32 {
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn friends_blocked_at_index(_h: usize, _o: usize) -> usize {
+        0
+    }
+}
+
 // ---- UserInfo ----
+
+fn find_peer_by_display_name(wanted: &str) -> Option<peerparty_core::PeerId> {
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut candidates = lan_friends();
+    if let Some(m) = me() {
+        candidates.push(m);
+    }
+    candidates
+        .into_iter()
+        .find(|p| name_of(*p).eq_ignore_ascii_case(wanted))
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn userinfo_query_by_display_name(
+        _h: usize,
+        o: *const abi::UserInfoByDisplayNameOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let (local, wanted) = if o.is_null() {
+            (0, String::new())
+        } else {
+            let ptr = unsafe { (*o).DisplayName };
+            let name = if ptr.is_null() {
+                String::new()
+            } else {
+                crate::sys::read::cstr(ptr as usize).unwrap_or_default()
+            };
+            (unsafe { (*o).LocalUserId }, name)
+        };
+        let found = find_peer_by_display_name(&wanted);
+        let r = if o.is_null() || wanted.trim().is_empty() {
+            INVALID_PARAMETERS
+        } else if found.is_some() {
+            SUCCESS
+        } else {
+            NOT_FOUND
+        };
+        let target = found.map_or(0, ids::epic);
+        let display_c = std::ffi::CString::new(found.map_or(wanted, name_of)).unwrap_or_default();
+        later(move || {
+            let info = abi::UserInfoByDisplayNameInfo {
+                ResultCode: r,
+                ClientData: cd,
+                LocalUserId: local,
+                TargetUserId: target,
+                DisplayName: display_c.as_ptr(),
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn userinfo_query_by_external_account(
+        _h: usize,
+        o: *const abi::UserInfoByExternalAccountOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let (local, ext_id, kind) = if o.is_null() {
+            (0, String::new(), 0)
+        } else {
+            let ptr = unsafe { (*o).ExternalAccountId };
+            let ext = if ptr.is_null() {
+                String::new()
+            } else {
+                crate::sys::read::cstr(ptr as usize).unwrap_or_default()
+            };
+            unsafe { ((*o).LocalUserId, ext, (*o).AccountType) }
+        };
+        let found = peer_of_external(kind, &ext_id);
+        let r = if o.is_null() || ext_id.trim().is_empty() {
+            INVALID_PARAMETERS
+        } else if found.is_some() {
+            SUCCESS
+        } else {
+            NOT_FOUND
+        };
+        let target = found.map_or(0, ids::epic);
+        let ext_c = std::ffi::CString::new(ext_id).unwrap_or_default();
+        later(move || {
+            let info = abi::UserInfoByExternalAccountInfo {
+                ResultCode: r,
+                ClientData: cd,
+                LocalUserId: local,
+                ExternalAccountId: ext_c.as_ptr(),
+                AccountType: kind,
+                TargetUserId: target,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn userinfo_local_platform(_h: usize, _o: usize) -> u32 {
+        PLATFORM_EPIC
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn userinfo_external_count(_h: usize, _o: usize) -> u32 {
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn userinfo_copy_external_not_found(
+        _h: usize,
+        o: usize,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o == 0 {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        NOT_FOUND
+    }
+}
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn userinfo_query(
@@ -1137,5 +1535,129 @@ mod tests {
         // Friends null option guards.
         assert_eq!(unsafe { super::friend_at_index(0, std::ptr::null()) }, 0);
         assert_eq!(unsafe { super::friend_status(0, std::ptr::null()) }, 0);
+        assert_eq!(unsafe { super::friends_blocked_count(0, 0) }, 0);
+        assert_eq!(unsafe { super::friends_blocked_at_index(0, 0) }, 0);
+        assert_eq!(
+            unsafe { super::userinfo_local_platform(0, 0) },
+            super::PLATFORM_EPIC
+        );
+        assert_eq!(unsafe { super::userinfo_external_count(0, 0) }, 0);
+    }
+
+    #[test]
+    fn eos_1_16_device_id_verify_token_cancel_login_and_merged_accounts() {
+        let _guard = super::super::test_lock();
+        use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+        for name in [
+            "EOS_Connect_CreateDeviceId",
+            "EOS_Connect_DeleteDeviceId",
+            "EOS_Connect_TransferDeviceIdAccount",
+            "EOS_Connect_LinkAccount",
+            "EOS_Connect_UnlinkAccount",
+            "EOS_Connect_VerifyIdToken",
+            "EOS_Connect_CopyProductUserExternalAccountByAccountId",
+            "EOS_Auth_CancelLogin",
+            "EOS_Auth_DeletePersistentAuth",
+            "EOS_Auth_LinkAccount",
+            "EOS_Auth_QueryIdToken",
+            "EOS_Auth_VerifyUserAuth",
+            "EOS_Auth_GetMergedAccountsCount",
+            "EOS_Auth_GetMergedAccountByIndex",
+            "EOS_Friends_GetBlockedUsersCount",
+            "EOS_Friends_GetBlockedUserAtIndex",
+            "EOS_Friends_AddNotifyBlockedUsersUpdate",
+            "EOS_Friends_RemoveNotifyBlockedUsersUpdate",
+            "EOS_UserInfo_GetLocalPlatformType",
+            "EOS_UserInfo_QueryUserInfoByDisplayName",
+            "EOS_UserInfo_QueryUserInfoByExternalAccount",
+            "EOS_UserInfo_GetExternalUserInfoCount",
+            "EOS_UserInfo_CopyExternalUserInfoByIndex",
+            "EOS_UserInfo_CopyExternalUserInfoByAccountType",
+            "EOS_UserInfo_CopyExternalUserInfoByAccountId",
+            "EOS_UserInfo_ExternalUserInfo_Release",
+        ] {
+            assert!(super::resolve(name).is_some(), "missing {name}");
+        }
+
+        // Device ID create -> duplicate -> delete -> create lifecycle.
+        static COMP_RES: AtomicI32 = AtomicI32::new(-1);
+        static COMP_CD: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn on_comp(info: *const abi::Completion) {
+            let info = unsafe { &*info };
+            COMP_RES.store(info.ResultCode, Ordering::SeqCst);
+            COMP_CD.store(info.ClientData, Ordering::SeqCst);
+        }
+        unsafe { super::connect_delete_device_id(0, 0, 1, on_comp as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(COMP_RES.load(Ordering::SeqCst), super::SUCCESS);
+
+        unsafe { super::connect_create_device_id(0, 0, 2, on_comp as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(COMP_RES.load(Ordering::SeqCst), super::SUCCESS);
+        assert_eq!(COMP_CD.load(Ordering::SeqCst), 2);
+
+        unsafe { super::connect_create_device_id(0, 0, 3, on_comp as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(
+            COMP_RES.load(Ordering::SeqCst),
+            super::DUPLICATE_NOT_ALLOWED
+        );
+
+        unsafe { super::connect_delete_device_id(0, 0, 4, on_comp as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(COMP_RES.load(Ordering::SeqCst), super::SUCCESS);
+
+        // Auth_CancelLogin completes with EOS_NoChange.
+        unsafe { super::auth_cancel_login(0, 0, 5, on_comp as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(COMP_RES.load(Ordering::SeqCst), super::NO_CHANGE);
+        assert_eq!(COMP_CD.load(Ordering::SeqCst), 5);
+
+        // Connect_VerifyIdToken validates a peer's ProductUserId token.
+        let p = peerparty_core::PeerId([0x77; 16]);
+        let pid = super::ids::puid(p);
+        let eid = super::ids::epic(p);
+        static VERIFY_RES: AtomicI32 = AtomicI32::new(-1);
+        static VERIFY_PUID: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn on_verify(info: *const abi::ConnectVerifyIdTokenInfo) {
+            let info = unsafe { &*info };
+            VERIFY_RES.store(info.ResultCode, Ordering::SeqCst);
+            VERIFY_PUID.store(info.ProductUserId, Ordering::SeqCst);
+        }
+        let tok = abi::ConnectIdToken {
+            ApiVersion: abi::CONNECT_IDTOKEN_API,
+            ProductUserId: pid,
+            JsonWebToken: c"peerparty.test".as_ptr(),
+        };
+        let vopts = abi::ConnectVerifyIdTokenOptions {
+            ApiVersion: 1,
+            IdToken: &tok,
+        };
+        unsafe { super::connect_verify_id_token(0, &vopts, 9, on_verify as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(VERIFY_RES.load(Ordering::SeqCst), super::SUCCESS);
+        assert_eq!(VERIFY_PUID.load(Ordering::SeqCst), pid);
+
+        // CopyProductUserExternalAccountByAccountId matches peer hex.
+        let hex_c = std::ffi::CString::new(p.hex()).unwrap();
+        let copy_id_opts = abi::CopyByAccountIdOptions {
+            ApiVersion: 1,
+            TargetUserId: pid,
+            AccountId: hex_c.as_ptr(),
+        };
+        let mut out = 0usize;
+        assert_eq!(
+            unsafe { super::connect_copy_by_account_id(0, &copy_id_opts, &mut out) },
+            super::SUCCESS
+        );
+        assert_ne!(out, 0);
+        unsafe { super::free(out) };
+
+        // Merged accounts return the EpicAccountId at index 0.
+        assert_eq!(unsafe { super::auth_merged_count(0, eid) }, 1);
+        assert_eq!(unsafe { super::auth_merged_by_index(0, eid, 0) }, eid);
+        assert_eq!(unsafe { super::auth_merged_by_index(0, eid, 1) }, 0);
+        assert_eq!(unsafe { super::auth_merged_count(0, 0xBAD) }, 0);
     }
 }
