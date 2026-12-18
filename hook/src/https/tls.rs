@@ -755,21 +755,26 @@ crate::sys::ffi::ffi_fn! {
         flags: u32,
         para: *const core::ffi::c_void,
     ) -> *mut core::ffi::c_void {
+        struct MakingGuard(bool);
+        impl Drop for MakingGuard {
+            fn drop(&mut self) {
+                MAKING.with(|m| m.set(self.0));
+            }
+        }
         // A system store opens its physical stores (.Default, .LocalMachine, .GroupPolicy and
         // so on) through CertOpenStore again: only the outermost call is the game's.
         let nested = MAKING.with(|m| m.replace(true));
+        let _guard = MakingGuard(nested);
         let store = STATE.open_store.call_or(ptr::null_mut(), |hook| unsafe {
             hook.call(provider, encoding, prov, flags, para)
         });
-        MAKING.with(|m| m.set(nested));
         if store.is_null() || nested || !opens_root(provider, flags, para) {
             return store;
         }
         let _err = LastErrorGuard::new();
-        MAKING.with(|m| m.set(true));
-        let ours = cert().map(|c| c.context as *const CERT_CONTEXT);
-        MAKING.with(|m| m.set(false));
-        let Some(ours) = ours else { return store };
+        let Some(ours) = cert().map(|c| c.context as *const CERT_CONTEXT) else {
+            return store;
+        };
         crate::log_throttled!(2, |n| {
             log!("tls: the game read the ROOT certificate store n={n}; PeerParty's certificate listed in this process only")
         });
@@ -1122,6 +1127,17 @@ impl TlsStream {
                         let _ = self.sock.set_nonblocking(true);
                     }
                     res?;
+                    let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
+                    if unsafe {
+                        QueryContextAttributesW(
+                            &self.ctx,
+                            SECPKG_ATTR_STREAM_SIZES,
+                            &mut sizes as *mut _ as *mut _,
+                        )
+                    } == SEC_E_OK
+                    {
+                        self.sizes = sizes;
+                    }
                 }
                 other => return Err(io::Error::other(format!("DecryptMessage {other:#x}"))),
             }

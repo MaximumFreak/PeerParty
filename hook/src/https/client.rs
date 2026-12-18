@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::ptr;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Security::Authentication::Identity::{
     AcquireCredentialsHandleW, DeleteSecurityContext, FreeContextBuffer, FreeCredentialsHandle,
@@ -355,29 +355,52 @@ pub fn request_bytes(host: &str, req: &Request) -> Vec<u8> {
 
 /// Sends `raw` to `host` on port 443 and reads the whole answer: (status, body).
 pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), String> {
+    let deadline = Instant::now() + waits.answer;
     let addr = (host, 443)
         .to_socket_addrs()
         .map_err(|e| format!("lookup: {e}"))?
         .find(|a| a.is_ipv4())
         .ok_or("no IPv4 address")?;
-    if addr.ip().is_loopback() {
+    if addr.ip().is_loopback() || addr.ip().is_unspecified() {
         return Err("the name points at this PC".into());
     }
     let sock = TcpStream::connect_timeout(&addr, waits.connect)
         .map_err(|e| format!("connect to {addr}: {e}"))?;
-    let _ = sock.set_read_timeout(Some(waits.answer));
-    let _ = sock.set_write_timeout(Some(waits.answer));
+    let rem = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| format!("no answer in {} s", waits.answer.as_secs()))?;
+    let _ = sock.set_read_timeout(Some(rem));
+    let _ = sock.set_write_timeout(Some(rem));
     let mut tls = TlsStream::connect(sock, host).map_err(|e| format!("TLS: {e}"))?;
     tls.write_all(raw).map_err(|e| format!("send: {e}"))?;
     let mut got = Vec::new();
     let mut chunk = [0u8; 16384];
     loop {
+        let Some(rem) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+        else {
+            return Err(format!("no answer in {} s", waits.answer.as_secs()));
+        };
+        let _ = tls.set_read_timeout(Some(rem));
         match tls.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => got.extend_from_slice(&chunk[..n]),
-            Err(e) if got.is_empty() => return Err(format!("receive: {e}")),
-            // A close-delimited answer may end with a reset; a framed one is checked below.
-            Err(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if !got.is_empty()
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::UnexpectedEof
+                    ) =>
+            {
+                // A close-delimited answer may end with a reset; a framed one is checked below.
+                break;
+            }
+            Err(e) => return Err(format!("receive: {e}")),
         }
         if got.len() > MAX_ANSWER {
             return Err("answer too long".into());

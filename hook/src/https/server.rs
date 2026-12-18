@@ -36,6 +36,13 @@ pub fn set_binary_body(content_type: &'static str, body: Vec<u8>) {
     BINARY.with(|b| *b.borrow_mut() = Some((content_type, body)));
 }
 
+fn connection_closes(req: &Request) -> bool {
+    req.header("Connection").is_some_and(|v| {
+        v.split(',')
+            .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
+    })
+}
+
 pub fn serve(conn: TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = conn.set_nodelay(true);
@@ -51,9 +58,7 @@ pub fn serve(conn: TcpStream) {
         let Some(req) = next_request(&mut tls, &mut pending, "https") else {
             return;
         };
-        let close = req
-            .header("Connection")
-            .is_some_and(|v| v.eq_ignore_ascii_case("close"));
+        let close = connection_closes(&req);
         let service = super::service_for(req.header("Host"));
         if let Some(upgrade) = service.upgrade
             && req
@@ -79,9 +84,7 @@ pub fn serve_plain(mut conn: TcpStream) {
         let Some(req) = next_request(&mut conn, &mut pending, "http") else {
             return;
         };
-        let close = req
-            .header("Connection")
-            .is_some_and(|v| v.eq_ignore_ascii_case("close"));
+        let close = connection_closes(&req);
         let service = super::service_for(req.header("Host"));
         if !dispatch_request(&mut conn, service, &req, close) {
             return;
@@ -141,19 +144,27 @@ fn dispatch_request<S: Write>(
             body.into_bytes(),
         ),
     };
+    let bodiless_status = status == 204 || status == 304;
+    let suppress_body = bodiless_status || req.method == "HEAD";
+    let content_length = if status == 204 {
+        String::new()
+    } else {
+        format!("Content-Length: {}\r\n", payload.len())
+    };
     let head = format!(
-        "HTTP/1.1 {status} {}\r\n{extra}{}Content-Length: {}\r\nX-RequestId: peerparty\r\n{}\r\n",
+        "HTTP/1.1 {status} {}\r\n{extra}{}{content_length}X-RequestId: peerparty\r\n{}\r\n",
         reason(status),
-        if content_type.is_empty() {
+        if content_type.is_empty() || bodiless_status {
             String::new()
         } else {
             format!("Content-Type: {content_type}\r\n")
         },
-        payload.len(),
         if close { "Connection: close\r\n" } else { "" }
     );
     let mut out = head.into_bytes();
-    out.extend_from_slice(&payload);
+    if !suppress_body {
+        out.extend_from_slice(&payload);
+    }
     stream.write_all(&out).is_ok() && !close
 }
 
@@ -174,6 +185,9 @@ fn read_request<S: Read + Write>(
     let mut chunk = [0u8; 8192];
     let head_end = loop {
         if let Some(i) = find(pending, b"\r\n\r\n") {
+            if i > MAX_HEAD {
+                return Err(too_big());
+            }
             break i;
         }
         if pending.len() > MAX_HEAD {
@@ -391,5 +405,68 @@ mod tests {
         let text = String::from_utf8_lossy(&resp);
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "got: {text}");
         assert!(text.contains("application/json"));
+    }
+
+    #[test]
+    fn head_and_204_suppress_body_and_connection_close_matches_token_list() {
+        fn ok_handler(_: &Request) -> (u16, String) {
+            (200, r#"{"ok":true}"#.into())
+        }
+        fn no_content_handler(_: &Request) -> (u16, String) {
+            (204, "ignored".into())
+        }
+        fn no_certs() -> Vec<&'static str> {
+            Vec::new()
+        }
+        fn never(_: &str) -> bool {
+            false
+        }
+        fn no_early() -> bool {
+            false
+        }
+        static OK_SVC: super::super::HttpsService = super::super::HttpsService {
+            name: "test-ok",
+            cert_names: no_certs,
+            is_host: never,
+            handle: ok_handler,
+            upgrade: None,
+            reads_root_early: no_early,
+        };
+        static NC_SVC: super::super::HttpsService = super::super::HttpsService {
+            name: "test-204",
+            cert_names: no_certs,
+            is_host: never,
+            handle: no_content_handler,
+            upgrade: None,
+            reads_root_early: no_early,
+        };
+        let head_req = Request {
+            method: "HEAD".into(),
+            path: "/check".into(),
+            headers: vec![("Connection".into(), "keep-alive, close".into())],
+            body: Vec::new(),
+        };
+        assert!(connection_closes(&head_req));
+        let mut out = Vec::new();
+        assert!(!dispatch_request(&mut out, &OK_SVC, &head_req, true));
+        let sep = find(&out, b"\r\n\r\n").expect("header separator");
+        let head = std::str::from_utf8(&out[..sep]).expect("utf8 head");
+        assert!(head.contains("Content-Length: 11\r\n"));
+        assert!(out[sep + 4..].is_empty(), "HEAD response must have no body");
+
+        let get_req = Request {
+            method: "GET".into(),
+            path: "/empty".into(),
+            headers: vec![("Connection".into(), "keep-alive".into())],
+            body: Vec::new(),
+        };
+        assert!(!connection_closes(&get_req));
+        let mut out2 = Vec::new();
+        assert!(dispatch_request(&mut out2, &NC_SVC, &get_req, false));
+        let sep2 = find(&out2, b"\r\n\r\n").expect("header separator");
+        let head2 = std::str::from_utf8(&out2[..sep2]).expect("utf8 head");
+        assert!(head2.starts_with("HTTP/1.1 204 No Content\r\n"));
+        assert!(!head2.contains("Content-Length:"));
+        assert!(out2[sep2 + 4..].is_empty());
     }
 }
