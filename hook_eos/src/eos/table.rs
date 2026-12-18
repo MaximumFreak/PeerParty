@@ -165,6 +165,7 @@ pub static TABLE: &[(&str, Class, u8)] = &[
     ("EOS_AntiCheatServer_UnprotectMessage", Result, 4),
     ("EOS_AntiCheatServer_UnregisterClient", Result, 2),
     ("EOS_Auth_AddNotifyLoginStatusChanged", AddNotify, 4),
+    ("EOS_Auth_CancelLogin", Async, 4),
     ("EOS_Auth_CopyIdToken", Copy(2), 3),
     ("EOS_Auth_CopyUserAuthToken", Copy(3), 4),
     ("EOS_Auth_DeletePersistentAuth", Async, 4),

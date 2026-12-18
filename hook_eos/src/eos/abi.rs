@@ -22,9 +22,10 @@ pub mod result {
     pub const INVALID_PARAMETERS: i32 = 10;
     pub const NOT_FOUND: i32 = 18;
     /// EOS_NoChange: what EOS_Platform_CheckForLauncherAndRestart answers when the game
-    /// may carry on.
+    /// may carry on, and what EOS_Auth_CancelLogin returns when no login is in flight.
     pub const NO_CHANGE: i32 = 20;
     pub const LIMIT_EXCEEDED: i32 = 22;
+    pub const DUPLICATE_NOT_ALLOWED: i32 = 24;
     pub const TIMED_OUT: i32 = 27;
     pub const ALREADY_PENDING: i32 = 9;
     pub const LOBBY_NOT_OWNER: i32 = 9000;
@@ -151,6 +152,38 @@ pub struct CopyByAccountTypeOptions {
     pub AccountIdType: i32,
 }
 
+/// EOS_Connect_CopyProductUserExternalAccountByAccountIdOptions.
+#[repr(C)]
+pub struct CopyByAccountIdOptions {
+    pub ApiVersion: i32,
+    pub TargetUserId: Id,
+    pub AccountId: *const c_char,
+}
+
+/// EOS_Connect_VerifyIdTokenOptions.
+#[repr(C)]
+pub struct ConnectVerifyIdTokenOptions {
+    pub ApiVersion: i32,
+    pub IdToken: *const ConnectIdToken,
+}
+
+/// EOS_Connect_VerifyIdTokenCallbackInfo.
+#[repr(C)]
+pub struct ConnectVerifyIdTokenInfo {
+    pub ResultCode: i32,
+    pub ClientData: usize,
+    pub ProductUserId: Id,
+    pub bIsAccountInfoPresent: Bool,
+    pub AccountIdType: i32,
+    pub AccountId: *const c_char,
+    pub Platform: *const c_char,
+    pub DeviceType: *const c_char,
+    pub ClientId: *const c_char,
+    pub ProductId: *const c_char,
+    pub SandboxId: *const c_char,
+    pub DeploymentId: *const c_char,
+}
+
 #[repr(C)]
 pub struct ExternalAccountInfo {
     pub ApiVersion: i32,
@@ -238,10 +271,66 @@ pub struct AuthCopyIdTokenOptions {
     pub AccountId: Id,
 }
 
+/// EOS_Auth_LinkAccountCallbackInfo.
+#[repr(C)]
+pub struct AuthLinkAccountInfo {
+    pub ResultCode: i32,
+    pub ClientData: usize,
+    pub LocalUserId: Id,
+    pub PinGrantInfo: usize,
+    pub SelectedAccountId: Id,
+}
+
+/// EOS_Auth_QueryIdTokenOptions.
+#[repr(C)]
+pub struct AuthQueryIdTokenOptions {
+    pub ApiVersion: i32,
+    pub LocalUserId: Id,
+    pub TargetAccountId: Id,
+}
+
 #[repr(C)]
 pub struct UserInfoTargetOptions {
     pub ApiVersion: i32,
     pub LocalUserId: Id,
+    pub TargetUserId: Id,
+}
+
+/// EOS_UserInfo_QueryUserInfoByDisplayNameOptions.
+#[repr(C)]
+pub struct UserInfoByDisplayNameOptions {
+    pub ApiVersion: i32,
+    pub LocalUserId: Id,
+    pub DisplayName: *const c_char,
+}
+
+/// EOS_UserInfo_QueryUserInfoByDisplayNameCallbackInfo.
+#[repr(C)]
+pub struct UserInfoByDisplayNameInfo {
+    pub ResultCode: i32,
+    pub ClientData: usize,
+    pub LocalUserId: Id,
+    pub TargetUserId: Id,
+    pub DisplayName: *const c_char,
+}
+
+/// EOS_UserInfo_QueryUserInfoByExternalAccountOptions.
+#[repr(C)]
+pub struct UserInfoByExternalAccountOptions {
+    pub ApiVersion: i32,
+    pub LocalUserId: Id,
+    pub ExternalAccountId: *const c_char,
+    pub AccountType: i32,
+}
+
+/// EOS_UserInfo_QueryUserInfoByExternalAccountCallbackInfo.
+#[repr(C)]
+pub struct UserInfoByExternalAccountInfo {
+    pub ResultCode: i32,
+    pub ClientData: usize,
+    pub LocalUserId: Id,
+    pub ExternalAccountId: *const c_char,
+    pub AccountType: i32,
     pub TargetUserId: Id,
 }
 
@@ -324,6 +413,32 @@ pub struct MemberActionOptions {
     pub ApiVersion: i32,
     pub LobbyId: *const c_char,
     pub LocalUserId: Id,
+    pub TargetUserId: Id,
+}
+
+/// EOS_Lobby_ParseConnectStringOptions.
+#[repr(C)]
+pub struct LobbyParseConnectStringOptions {
+    pub ApiVersion: i32,
+    pub ConnectString: *const c_char,
+}
+
+/// EOS_Lobby_HardMuteMemberOptions.
+#[repr(C)]
+pub struct LobbyHardMuteMemberOptions {
+    pub ApiVersion: i32,
+    pub LobbyId: *const c_char,
+    pub LocalUserId: Id,
+    pub TargetUserId: Id,
+    pub bHardMute: Bool,
+}
+
+/// EOS_Lobby_HardMuteMemberCallbackInfo.
+#[repr(C)]
+pub struct LobbyHardMuteMemberInfo {
+    pub ResultCode: i32,
+    pub ClientData: usize,
+    pub LobbyId: *const c_char,
     pub TargetUserId: Id,
 }
 
@@ -730,7 +845,22 @@ mod common_tests {
         assert_eq!(P2P_MAX_PACKET_SIZE, 1170);
         assert_eq!(SOCKET_NAME_SIZE, 33);
         assert_eq!(result::SUCCESS, 0);
+        assert_eq!(result::NO_CHANGE, 20);
+        assert_eq!(result::DUPLICATE_NOT_ALLOWED, 24);
         assert_ne!(result::INVALID_PARAMETERS, result::LIMIT_EXCEEDED);
         assert_ne!(result::NOT_FOUND, result::NO_CONNECTION);
+        assert_eq!(
+            std::mem::offset_of!(ConnectVerifyIdTokenInfo, ResultCode),
+            0
+        );
+        assert_eq!(std::mem::offset_of!(LobbyHardMuteMemberInfo, ResultCode), 0);
+        assert_eq!(
+            std::mem::offset_of!(UserInfoByDisplayNameInfo, ResultCode),
+            0
+        );
+        assert_eq!(
+            std::mem::offset_of!(UserInfoByExternalAccountInfo, ResultCode),
+            0
+        );
     }
 }

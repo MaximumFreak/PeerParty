@@ -75,6 +75,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_Lobby_UpdateLobby" => update_lobby as *const () as usize,
         "EOS_Lobby_PromoteMember" => promote_member as *const () as usize,
         "EOS_Lobby_KickMember" => kick_member as *const () as usize,
+        "EOS_Lobby_HardMuteMember" => hard_mute_member as *const () as usize,
+        "EOS_Lobby_GetConnectString" => get_connect_string as *const () as usize,
+        "EOS_Lobby_ParseConnectString" => parse_connect_string as *const () as usize,
         "EOS_Lobby_CreateLobbySearch" => create_search as *const () as usize,
         "EOS_Lobby_CopyLobbyDetailsHandle" => copy_details_handle as *const () as usize,
         "EOS_Lobby_QueryInvites" => query_invites as *const () as usize,
@@ -371,10 +374,110 @@ eos_fn! {
     kick_member(_h: usize, o: *const abi::MemberActionOptions, cd: usize, cb: usize) => {
         unsafe { member_action(o, cd, cb, |l, id, t| l.kick(id, t)) }
     };
+    hard_mute_member(_h: usize, o: *const abi::LobbyHardMuteMemberOptions, cd: usize, cb: usize) => {
+        let (id, target) = if o.is_null() {
+            (String::new(), 0)
+        } else {
+            unsafe {
+                (
+                    text((*o).LobbyId).unwrap_or_default(),
+                    (*o).TargetUserId,
+                )
+            }
+        };
+        let r = if o.is_null() || id.is_empty() || ids::peer_of_puid(target).is_none() {
+            INVALID_PARAMETERS
+        } else if lan().is_some_and(|l| l.lobby(&id).is_some()) {
+            SUCCESS
+        } else {
+            NOT_FOUND
+        };
+        let id_c = std::ffi::CString::new(id).unwrap_or_default();
+        later(move || {
+            let info = abi::LobbyHardMuteMemberInfo {
+                ResultCode: r,
+                ClientData: cd,
+                LobbyId: id_c.as_ptr(),
+                TargetUserId: target,
+            };
+            unsafe { call(cb, &info) };
+        });
+    };
     query_invites(_h: usize, o: *const abi::LocalUserOptions, cd: usize, cb: usize) => {
         let local = if o.is_null() { 0 } else { unsafe { (*o).LocalUserId } };
         NotifyRegistry::complete_local_user(cb, cd, local);
     };
+}
+
+const CONNECT_STRING_PREFIX: &str = "peerparty:lobby:";
+
+unsafe fn copy_connect_buffer(s: &str, out: *mut c_char, len: *mut u32) -> i32 {
+    if len.is_null() {
+        return INVALID_PARAMETERS;
+    }
+    let need = s.len() as u32 + 1;
+    unsafe {
+        if out.is_null() || *len < need {
+            *len = need;
+            return LIMIT_EXCEEDED;
+        }
+        std::ptr::copy_nonoverlapping(s.as_ptr(), out as *mut u8, s.len());
+        *out.add(s.len()) = 0;
+        *len = need;
+    }
+    SUCCESS
+}
+
+fn parse_connect_lobby_id(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let id = trimmed
+        .strip_prefix(CONNECT_STRING_PREFIX)
+        .unwrap_or(trimmed);
+    (!id.is_empty()).then_some(id)
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_connect_string(
+        _h: usize,
+        o: *const abi::LobbyIdOptions,
+        out: *mut c_char,
+        len: *mut u32,
+    ) -> i32 {
+        if o.is_null() || len.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let Some(id) = (unsafe { text((*o).LobbyId) }).filter(|s| !s.is_empty()) else {
+            return INVALID_PARAMETERS;
+        };
+        if !lan().is_some_and(|l| l.lobby(&id).is_some()) {
+            return NOT_FOUND;
+        }
+        let connect = format!("{CONNECT_STRING_PREFIX}{id}");
+        unsafe { copy_connect_buffer(&connect, out, len) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn parse_connect_string(
+        _h: usize,
+        o: *const abi::LobbyParseConnectStringOptions,
+        out: *mut c_char,
+        len: *mut u32,
+    ) -> i32 {
+        if o.is_null() || len.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let Some(raw) = (unsafe { text((*o).ConnectString) }) else {
+            return INVALID_PARAMETERS;
+        };
+        let Some(id) = parse_connect_lobby_id(&raw) else {
+            return INVALID_PARAMETERS;
+        };
+        unsafe { copy_connect_buffer(id, out, len) }
+    }
 }
 
 // ---- notifications ----
@@ -1967,5 +2070,58 @@ mod tests {
         let h = super::super::lock_sdk(&H, "eos.lobby.h");
         assert!(!h.delivering.contains_key(&token));
         assert!(!h.held.contains_key(&id));
+    }
+
+    #[test]
+    fn connect_string_parse_and_hard_mute_exports() {
+        let _guard = super::super::test_lock();
+        for name in [
+            "EOS_Lobby_GetConnectString",
+            "EOS_Lobby_ParseConnectString",
+            "EOS_Lobby_HardMuteMember",
+        ] {
+            assert!(resolve(name).is_some(), "missing {name}");
+        }
+
+        // Parse prefixed connect string into buffer, including LIMIT_EXCEEDED sizing.
+        let opts = abi::LobbyParseConnectStringOptions {
+            ApiVersion: 1,
+            ConnectString: c"peerparty:lobby:abc-123".as_ptr(),
+        };
+        let mut small = [0 as c_char; 4];
+        let mut len = 4u32;
+        assert_eq!(
+            unsafe { parse_connect_string(0, &opts, small.as_mut_ptr(), &mut len) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(len, 8);
+        let mut buf = [0 as c_char; 16];
+        len = 16;
+        assert_eq!(
+            unsafe { parse_connect_string(0, &opts, buf.as_mut_ptr(), &mut len) },
+            SUCCESS
+        );
+        assert_eq!(len, 8);
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+                .to_str()
+                .unwrap(),
+            "abc-123"
+        );
+
+        // Raw lobby IDs also parse cleanly; empty strings fail with INVALID_PARAMETERS.
+        assert_eq!(parse_connect_lobby_id("raw-lobby-id"), Some("raw-lobby-id"));
+        assert_eq!(parse_connect_lobby_id("peerparty:lobby:"), None);
+        assert_eq!(parse_connect_lobby_id("   "), None);
+
+        // Hard mute with null options completes with INVALID_PARAMETERS.
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static MUTE_RES: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_mute(info: *const abi::LobbyHardMuteMemberInfo) {
+            MUTE_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+        unsafe { hard_mute_member(0, std::ptr::null(), 1, on_mute as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(MUTE_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
     }
 }
