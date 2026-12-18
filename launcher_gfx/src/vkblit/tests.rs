@@ -1193,3 +1193,131 @@ fn partial_composite_propagates_dirty_to_higher_z_overlapping_pane() {
     assert_eq!(plan, render::PartialPlan::Full);
     assert_eq!(dirty, vec![true, true, true]);
 }
+
+#[test]
+fn blit_bgra_cpu_clips_offscreen_dest_without_squashing() {
+    // 4x2 source where each pixel encodes (x, y) in its B and G channels.
+    let mut src = vec![0u8; 4 * 2 * 4];
+    for y in 0..2usize {
+        for x in 0..4usize {
+            let i = (y * 4 + x) * 4;
+            src[i] = x as u8;
+            src[i + 1] = y as u8;
+            src[i + 2] = 0xAA;
+            src[i + 3] = 0xFF;
+        }
+    }
+
+    // Left half off-screen (`x = -2`, `width = 4`): visible x=0..2 must sample src x=2..4.
+    let mut dst = vec![0u8; 4 * 2 * 4];
+    cpu::blit_bgra_cpu(
+        &src,
+        4,
+        2,
+        [0.0, 0.0, 1.0, 1.0],
+        0,
+        &mut dst,
+        4,
+        2,
+        PaneRect {
+            x: -2,
+            y: 0,
+            width: 4,
+            height: 2,
+        },
+    );
+    assert_eq!(&dst[0..4], &[2, 0, 0xAA, 0xFF]);
+    assert_eq!(&dst[4..8], &[3, 0, 0xAA, 0xFF]);
+    assert_eq!(&dst[8..12], &[0, 0, 0, 0]);
+    assert_eq!(&dst[(4 * 4)..(4 * 4 + 4)], &[2, 1, 0xAA, 0xFF]);
+    assert_eq!(&dst[(4 * 4 + 4)..(4 * 4 + 8)], &[3, 1, 0xAA, 0xFF]);
+
+    // Overhanging right edge (`x = 2`, `width = 4`): visible x=2..4 must sample src x=0..2.
+    let mut dst_right = vec![0u8; 4 * 2 * 4];
+    cpu::blit_bgra_cpu(
+        &src,
+        4,
+        2,
+        [0.0, 0.0, 1.0, 1.0],
+        0,
+        &mut dst_right,
+        4,
+        2,
+        PaneRect {
+            x: 2,
+            y: 0,
+            width: 4,
+            height: 2,
+        },
+    );
+    assert_eq!(&dst_right[0..4], &[0, 0, 0, 0]);
+    assert_eq!(&dst_right[8..12], &[0, 0, 0xAA, 0xFF]);
+    assert_eq!(&dst_right[12..16], &[1, 0, 0xAA, 0xFF]);
+}
+
+#[test]
+fn clipped_blit_src_rect_clips_proportionally_and_avoids_degenerate_bounds() {
+    // Left half off-screen: dest [-50..50, 0..100] clipped to [0..50, 0..100] samples right half.
+    assert_eq!(
+        render::clipped_blit_src_rect(
+            PaneRect {
+                x: -50,
+                y: 0,
+                width: 100,
+                height: 100,
+            },
+            [0, 0, 50, 100],
+            [0.0, 0.0, 1.0, 1.0],
+            (200, 100),
+        ),
+        Some([100, 0, 200, 100])
+    );
+
+    // Sub-UV crop combined with bottom overhang.
+    assert_eq!(
+        render::clipped_blit_src_rect(
+            PaneRect {
+                x: 0,
+                y: 50,
+                width: 100,
+                height: 100,
+            },
+            [0, 50, 100, 100],
+            [0.25, 0.0, 0.75, 1.0],
+            (200, 100),
+        ),
+        Some([50, 0, 150, 50])
+    );
+
+    // Degenerate right-edge UV (`u0 == 1.0`) still yields a valid 1px-wide non-zero blit region.
+    assert_eq!(
+        render::clipped_blit_src_rect(
+            PaneRect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+            },
+            [0, 0, 100, 100],
+            [1.0, 0.0, 1.0, 1.0],
+            (100, 100),
+        ),
+        Some([99, 0, 100, 100])
+    );
+
+    // Zero-size source returns None.
+    assert_eq!(
+        render::clipped_blit_src_rect(
+            PaneRect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+            },
+            [0, 0, 100, 100],
+            [0.0, 0.0, 1.0, 1.0],
+            (0, 100),
+        ),
+        None
+    );
+}

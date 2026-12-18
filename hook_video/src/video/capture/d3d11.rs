@@ -10,7 +10,9 @@ use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HANDLE;
 
 use super::super::pixels::CpuFrames;
-use super::ring::{has_free_slot, pick_ready, pick_ready_except, publish, report, retire};
+use super::ring::{
+    has_free_slot, pick_ready, pick_ready_except, publish, report_replacing, retire,
+};
 use super::{Kind, epoch, next_generation, pixels, typed, typeless};
 use crate::log;
 
@@ -177,13 +179,18 @@ impl D3d11Ring {
 
     /// Tells the session about this set.
     pub fn report(&self, api: &str) {
+        self.report_replacing(None, api);
+    }
+
+    pub(super) fn report_replacing(&self, replacing: Option<u32>, api: &str) {
         let k = Kind {
             width: self.width,
             height: self.height,
             format: self.format,
             color_space: self.color_space,
         };
-        report(
+        report_replacing(
+            replacing,
             self.generation,
             &self.handles[..SLOTS],
             self.handles[SLOTS],
@@ -453,12 +460,13 @@ impl D3d11Capture {
             epoch(),
         );
         if self.made_for != want {
+            let prev_gen = self.generation();
             self.ring = None;
             self.made_for = want;
             self.ring = D3d11Ring::new(device, src.width, src.height, fmt, 0x08 | 0x20);
             if let Some(r) = &mut self.ring {
                 r.color_space = color_space;
-                r.report("d3d11");
+                r.report_replacing(prev_gen, "d3d11");
             }
         }
         let Some(r) = self.ring.as_mut() else { return };

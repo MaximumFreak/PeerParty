@@ -820,3 +820,90 @@ fn clear_surface_for_preserves_other_generations_and_take_over_reannounces_on_ze
     assert!(ring::take_over(g2));
     assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g2);
 }
+
+#[test]
+fn announce_surface_guards_active_capture_against_smaller_secondary_swapchain() {
+    let _turn = scoped_capture_test();
+    let main_gen = next_generation();
+    let small_gen = next_generation();
+
+    ring::announce_surface(
+        SurfaceMsg {
+            generation: main_gen,
+            width: 1920,
+            height: 1080,
+            ..SurfaceMsg::default()
+        },
+        None,
+    );
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), main_gen);
+
+    // A smaller secondary swap chain announcing while the primary swap chain is actively
+    // presenting must not steal `current`, but must still be recorded for fallback takeover.
+    ring::announce_surface(
+        SurfaceMsg {
+            generation: small_gen,
+            width: 640,
+            height: 360,
+            ..SurfaceMsg::default()
+        },
+        None,
+    );
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), main_gen);
+    assert!(!ring::take_over(small_gen));
+    assert!(
+        crate::sys::lock(&STATE.reported)
+            .iter()
+            .any(|m| m.generation == small_gen)
+    );
+
+    // Once the primary swap chain goes quiet past TAKE_OVER_MS, the recorded secondary
+    // swap chain can take over cleanly.
+    std::thread::sleep(std::time::Duration::from_millis(TAKE_OVER_MS + 50));
+    assert!(ring::take_over(small_gen));
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), small_gen);
+}
+
+#[test]
+fn announce_surface_allows_same_swapchain_downward_resize_and_larger_takeover() {
+    let _turn = scoped_capture_test();
+    let g1 = next_generation();
+    let g2 = next_generation();
+    let g3 = next_generation();
+
+    ring::announce_surface(
+        SurfaceMsg {
+            generation: g1,
+            width: 1920,
+            height: 1080,
+            ..SurfaceMsg::default()
+        },
+        None,
+    );
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g1);
+
+    // Downward resize of the active swap chain itself (`replacing = Some(g1)`) takes over
+    // immediately without waiting for TAKE_OVER_MS.
+    ring::announce_surface(
+        SurfaceMsg {
+            generation: g2,
+            width: 1280,
+            height: 720,
+            ..SurfaceMsg::default()
+        },
+        Some(g1),
+    );
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g2);
+
+    // A larger swap chain (e.g. main window replacing a smaller splash) takes over immediately.
+    ring::announce_surface(
+        SurfaceMsg {
+            generation: g3,
+            width: 2560,
+            height: 1440,
+            ..SurfaceMsg::default()
+        },
+        None,
+    );
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g3);
+}

@@ -153,21 +153,64 @@ const KEEP_REPORTED: usize = 8;
 /// presents is drawn instead.
 pub(super) const TAKE_OVER_MS: u64 = 250;
 
+fn record_reported(m: SurfaceMsg) {
+    let cur = STATE.atomics.current.load(Ordering::Acquire);
+    let mut r = crate::sys::lock(&STATE.reported);
+    r.retain(|s| s.generation != m.generation);
+    if r.len() >= KEEP_REPORTED {
+        if let Some(idx) = r.iter().position(|s| s.generation != cur) {
+            r.remove(idx);
+        } else {
+            r.remove(0);
+        }
+    }
+    r.push(m);
+}
+
 /// Sends a set's `surface`, and makes it the set the session draws.
 pub(in crate::video) fn send_surface(m: SurfaceMsg) {
     STATE.atomics.current.store(m.generation, Ordering::Release);
     STATE.atomics.current_at.store(now_ms(), Ordering::Release);
-    {
-        let mut r = crate::sys::lock(&STATE.reported);
-        r.retain(|s| s.generation != m.generation);
-        if r.len() >= KEEP_REPORTED {
-            r.remove(0);
-        }
-        r.push(m.clone());
-    }
+    record_reported(m.clone());
     if crate::ipc::connected() {
         crate::ipc::send(HookMsg::Surface(m));
     }
+}
+
+/// Announces a newly created capture surface, keeping the currently active surface if it
+/// is still presenting and strictly larger than `m` (unless `replacing == Some(cur)`,
+/// which indicates the active swap chain itself was resized or recreated).
+///
+/// The deferred surface is still recorded in `STATE.reported` so `take_over` can promote
+/// it if the active surface stops presenting or is cleared.
+pub(super) fn announce_surface(m: SurfaceMsg, replacing: Option<u32>) {
+    let cur = STATE.atomics.current.load(Ordering::Acquire);
+    let defer = if cur != 0 && cur != m.generation && replacing != Some(cur) {
+        let quiet = now_ms().saturating_sub(STATE.atomics.current_at.load(Ordering::Acquire));
+        if quiet < TAKE_OVER_MS {
+            let cur_area = crate::sys::lock(&STATE.reported)
+                .iter()
+                .find(|s| s.generation == cur)
+                .map(|s| u64::from(s.width) * u64::from(s.height));
+            let new_area = u64::from(m.width) * u64::from(m.height);
+            cur_area.is_some_and(|a| new_area < a)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if defer {
+        log!(
+            "video: keeping active set {cur} over smaller set {} ({}x{}); will switch if set {cur} stops presenting",
+            m.generation,
+            m.width,
+            m.height
+        );
+        record_reported(m);
+        return;
+    }
+    send_surface(m);
 }
 
 /// Tells the session that the active capture surface is gone when it belongs to one
@@ -381,6 +424,21 @@ pub(in crate::video) fn report(
     k: Kind,
     api: &str,
 ) {
+    report_replacing(None, generation, textures, content, release, k, api);
+}
+
+/// Tells the session about a new set of textures, optionally naming the previous
+/// generation of the same swap chain being replaced so a downward resize of the active
+/// swap chain still takes over immediately.
+pub(super) fn report_replacing(
+    replacing: Option<u32>,
+    generation: u32,
+    textures: &[HANDLE],
+    content: HANDLE,
+    release: HANDLE,
+    k: Kind,
+    api: &str,
+) {
     let Kind {
         width,
         height,
@@ -390,18 +448,21 @@ pub(in crate::video) fn report(
     log!(
         "video: frames for the session's window in {width}x{height} textures (format {format}, colour space {color_space}, {api}, set {generation})"
     );
-    send_surface(SurfaceMsg {
-        pid: std::process::id(),
-        generation,
-        textures: textures.iter().map(|h| *h as usize as u64).collect(),
-        content: content as usize as u64,
-        release: release as usize as u64,
-        width,
-        height,
-        format,
-        api: api.to_string(),
-        color_space,
-        pixels: None,
-        stride: 0,
-    });
+    announce_surface(
+        SurfaceMsg {
+            pid: std::process::id(),
+            generation,
+            textures: textures.iter().map(|h| *h as usize as u64).collect(),
+            content: content as usize as u64,
+            release: release as usize as u64,
+            width,
+            height,
+            format,
+            api: api.to_string(),
+            color_space,
+            pixels: None,
+            stride: 0,
+        },
+        replacing,
+    );
 }
