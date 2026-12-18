@@ -349,6 +349,73 @@ fn is_umu_command(command: &[OsString]) -> bool {
     false
 }
 
+/// Whether `command` invokes a Proton launcher (`proton`) before the Windows `.exe`.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn is_proton_command(command: &[OsString]) -> bool {
+    for arg in command {
+        if is_exe_name(arg) {
+            break;
+        }
+        if Path::new(arg)
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("proton"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Ensures `STEAM_COMPAT_CLIENT_INSTALL_PATH` is non-empty on Proton launches when
+/// `SteamGameId` is set. Recent Proton calls `sync_appcache()` unconditionally on every
+/// verb (including `proton run`) and reads `os.environ["STEAM_COMPAT_CLIENT_INSTALL_PATH"]`
+/// without `.get()` whenever `SteamGameId` is non-empty, raising `KeyError` if unset.
+/// Because `sync_appcache()` checks `os.path.exists()` before copying, any non-empty
+/// fallback path safely no-ops when `appcache/librarycache/<id>` does not exist.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn ensure_proton_client_install_path(
+    env: &mut crate::launch::ChildEnv,
+    command: &[OsString],
+    steam_root: Option<&Path>,
+    home: Option<&Path>,
+    data_dir: &Path,
+) {
+    if !env.get("SteamGameId").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let is_proton = is_proton_command(command)
+        || env
+            .get("STEAM_COMPAT_DATA_PATH")
+            .is_some_and(|v| !v.is_empty());
+    if !is_proton {
+        return;
+    }
+    if env
+        .get("STEAM_COMPAT_CLIENT_INSTALL_PATH")
+        .is_some_and(|v| !v.is_empty())
+    {
+        return;
+    }
+    let fallback = steam_root
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            env.get("STEAM_COMPAT_DATA_PATH")
+                .filter(|v| !v.is_empty())
+                .and_then(|v| std::path::PathBuf::from(v).parent().map(Path::to_path_buf))
+                .filter(|p| !p.as_os_str().is_empty())
+        })
+        .or_else(|| {
+            home.filter(|p| !p.as_os_str().is_empty())
+                .map(|h| h.join(".local/share/Steam"))
+        })
+        .unwrap_or_else(|| data_dir.to_path_buf());
+    env.set(
+        "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+        fallback.to_string_lossy().into_owned(),
+    );
+}
+
 /// Appends `:`-separated mount paths from `extra` to an optional `existing`
 /// `PRESSURE_VESSEL_FILESYSTEMS_RW` value, preserving order and deduplicating entries.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -682,6 +749,26 @@ mod run {
                         );
                     }
                 }
+                let steam_root = if env.get("SteamGameId").is_some_and(|v| !v.is_empty())
+                    && env
+                        .get("STEAM_COMPAT_CLIENT_INSTALL_PATH")
+                        .is_none_or(|v| v.is_empty())
+                {
+                    home.as_deref().and_then(|h| {
+                        crate::backend::linux::proton::default_steam_roots(h)
+                            .into_iter()
+                            .next()
+                    })
+                } else {
+                    None
+                };
+                super::ensure_proton_client_install_path(
+                    env,
+                    &out,
+                    steam_root.as_deref(),
+                    home.as_deref(),
+                    &data_dir,
+                );
                 out
             }
             (game, _) => {
@@ -2212,5 +2299,114 @@ mod tests {
         let pfx = compat.join("pfx");
         assert_eq!(slot_wineprefix_path(compat, &pfx, true), compat);
         assert_eq!(slot_wineprefix_path(compat, &pfx, false), pfx.as_path());
+    }
+
+    #[test]
+    fn proton_client_install_path_fallback_populates_missing_and_preserves_existing() {
+        let proton_cmd = os(&[
+            "/opt/proton/proton",
+            "run",
+            "/games/Lantern Keep/Lantern.exe",
+        ]);
+        let wine_cmd = os(&["wine", "/games/Lantern Keep/Lantern.exe"]);
+        let steam_root = Path::new("/home/player/.local/share/Steam");
+        let home = Path::new("/home/player");
+        let data_dir = Path::new("/var/lib/peerparty");
+
+        assert!(is_proton_command(&proton_cmd));
+        assert!(!is_proton_command(&wine_cmd));
+
+        // Missing STEAM_COMPAT_CLIENT_INSTALL_PATH with SteamGameId set -> uses discovered steam_root.
+        let mut env = crate::launch::ChildEnv::default();
+        env.set("SteamGameId", "48000");
+        env.remove("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+        env.remove("STEAM_COMPAT_DATA_PATH");
+        ensure_proton_client_install_path(
+            &mut env,
+            &proton_cmd,
+            Some(steam_root),
+            Some(home),
+            data_dir,
+        );
+        assert_eq!(
+            env.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"),
+            Some(OsString::from("/home/player/.local/share/Steam"))
+        );
+
+        // Empty STEAM_COMPAT_CLIENT_INSTALL_PATH with no steam_root -> falls back to compatdata parent.
+        let mut env_compat = crate::launch::ChildEnv::default();
+        env_compat.set("SteamGameId", "48000");
+        env_compat.set("STEAM_COMPAT_CLIENT_INSTALL_PATH", "");
+        env_compat.set("STEAM_COMPAT_DATA_PATH", "/mnt/ssd/compatdata/48000");
+        ensure_proton_client_install_path(&mut env_compat, &proton_cmd, None, Some(home), data_dir);
+        assert_eq!(
+            env_compat.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"),
+            Some(OsString::from("/mnt/ssd/compatdata"))
+        );
+
+        // No steam_root and no compatdata -> falls back to $HOME/.local/share/Steam, then data_dir.
+        let mut env_home = crate::launch::ChildEnv::default();
+        env_home.set("SteamGameId", "48000");
+        env_home.remove("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+        env_home.remove("STEAM_COMPAT_DATA_PATH");
+        ensure_proton_client_install_path(&mut env_home, &proton_cmd, None, Some(home), data_dir);
+        assert_eq!(
+            env_home.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"),
+            Some(OsString::from(
+                home.join(".local/share/Steam").to_string_lossy().as_ref()
+            ))
+        );
+
+        let mut env_data = crate::launch::ChildEnv::default();
+        env_data.set("SteamGameId", "48000");
+        env_data.remove("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+        env_data.remove("STEAM_COMPAT_DATA_PATH");
+        ensure_proton_client_install_path(&mut env_data, &proton_cmd, None, None, data_dir);
+        assert_eq!(
+            env_data.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"),
+            Some(OsString::from("/var/lib/peerparty"))
+        );
+
+        // Existing non-empty STEAM_COMPAT_CLIENT_INSTALL_PATH is preserved verbatim.
+        let mut env_existing = crate::launch::ChildEnv::default();
+        env_existing.set("SteamGameId", "48000");
+        env_existing.set("STEAM_COMPAT_CLIENT_INSTALL_PATH", "/custom/steam");
+        ensure_proton_client_install_path(
+            &mut env_existing,
+            &proton_cmd,
+            Some(steam_root),
+            Some(home),
+            data_dir,
+        );
+        assert_eq!(
+            env_existing.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"),
+            Some(OsString::from("/custom/steam"))
+        );
+
+        // Without SteamGameId (or for plain wine without STEAM_COMPAT_DATA_PATH), stays unset.
+        let mut env_no_id = crate::launch::ChildEnv::default();
+        env_no_id.remove("SteamGameId");
+        env_no_id.remove("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+        ensure_proton_client_install_path(
+            &mut env_no_id,
+            &proton_cmd,
+            Some(steam_root),
+            Some(home),
+            data_dir,
+        );
+        assert_eq!(env_no_id.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"), None);
+
+        let mut env_wine = crate::launch::ChildEnv::default();
+        env_wine.set("SteamGameId", "48000");
+        env_wine.remove("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+        env_wine.remove("STEAM_COMPAT_DATA_PATH");
+        ensure_proton_client_install_path(
+            &mut env_wine,
+            &wine_cmd,
+            Some(steam_root),
+            Some(home),
+            data_dir,
+        );
+        assert_eq!(env_wine.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"), None);
     }
 }

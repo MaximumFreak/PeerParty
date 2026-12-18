@@ -56,7 +56,7 @@ pub use placement::sync_window_size;
 pub use placement::{
     helper_window_pos_zorder, kept_style, kept_style_for, kept_window_placement, kept_window_pos,
     kept_window_pos_zorder, should_contain_created_window, should_defer_create_visible,
-    should_noop_display_affinity, should_sink_helper_window,
+    should_noop_display_affinity, should_sink_helper_window, workspace_origin_offset,
 };
 pub use placement::{kept_show, restore_from_compositor};
 #[cfg(test)]

@@ -978,20 +978,59 @@ crate::sys::ffi::ffi_fn! {
 pub(super) const WDA_MONITOR: u32 = 0x0000_0001;
 pub(super) const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
-/// Pure helper: sanitizes a `WINDOWPLACEMENT` for a contained game window in `pane`:
-/// overwrites `rc_normal_position` with the pane rect and maps activating, maximizing,
-/// and minimizing `show_cmd` values through `kept_show` to `SW_SHOWNOACTIVATE` (4).
+/// Pure helper: returns the `(dx, dy)` offset between screen and workspace coordinates
+/// for `WINDOWPLACEMENT::rcNormalPosition`. Top-level windows without `WS_CHILD` or
+/// `WS_EX_TOOLWINDOW` interpret `rcNormalPosition` relative to the monitor's work-area
+/// origin (`rcWork.left - rcMonitor.left`, `rcWork.top - rcMonitor.top`), while child
+/// and tool windows use screen coordinates directly (`(0, 0)`).
+pub fn workspace_origin_offset(
+    style: u32,
+    ex_style: u32,
+    rc_monitor: RECT,
+    rc_work: RECT,
+) -> (i32, i32) {
+    if (style & WS_CHILD) != 0 || (ex_style & WS_EX_TOOLWINDOW) != 0 {
+        return (0, 0);
+    }
+    (
+        rc_work.left.saturating_sub(rc_monitor.left),
+        rc_work.top.saturating_sub(rc_monitor.top),
+    )
+}
+
+fn window_placement_work_offset(h: isize, pane: PaneRect) -> (i32, i32) {
+    let _err = LastErrorGuard::new();
+    let style = unsafe { GetWindowLongW(h as HWND, GWL_STYLE) } as u32;
+    let ex_style = unsafe { GetWindowLongW(h as HWND, GWL_EXSTYLE) } as u32;
+    if (style & WS_CHILD) != 0 || (ex_style & WS_EX_TOOLWINDOW) != 0 {
+        return (0, 0);
+    }
+    let Some((rc_monitor, rc_work)) = real_monitor_rects_for_pane(h, pane) else {
+        return (0, 0);
+    };
+    workspace_origin_offset(style, ex_style, rc_monitor, rc_work)
+}
+
+/// Pure helper: sanitizes a `WINDOWPLACEMENT` for a contained game window in `pane`,
+/// converting `pane`'s screen coordinates into workspace coordinates by subtracting
+/// `work_offset` (`(rcWork.left - rcMonitor.left, rcWork.top - rcMonitor.top)` for
+/// top-level non-tool windows, or `(0, 0)` for `WS_CHILD` / `WS_EX_TOOLWINDOW`), and
+/// maps activating, maximizing, and minimizing `show_cmd` values through `kept_show`
+/// to `SW_SHOWNOACTIVATE` (4).
 pub fn kept_window_placement(
     mut wp: WindowPlacement,
     pane: PaneRect,
     exclusive: Option<(u32, u32)>,
+    work_offset: (i32, i32),
 ) -> WindowPlacement {
     let (tw, th) = target_window_size(pane, exclusive);
+    let left = pane.x.saturating_sub(work_offset.0);
+    let top = pane.y.saturating_sub(work_offset.1);
     wp.rc_normal_position = RECT {
-        left: pane.x,
-        top: pane.y,
-        right: pane.x.saturating_add(tw),
-        bottom: pane.y.saturating_add(th),
+        left,
+        top,
+        right: left.saturating_add(tw),
+        bottom: top.saturating_add(th),
     };
     wp.show_cmd = kept_show(wp.show_cmd as i32) as u32;
     wp
@@ -1030,10 +1069,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(pane) = contained(h) else {
             return unsafe { hook.call(h, lpwndpl) };
         };
+        let work_offset = window_placement_work_offset(h, pane);
         let patched = kept_window_placement(
             orig,
             pane,
             crate::video::fullscreen::frame_window_size(),
+            work_offset,
         );
         let moved = (orig.rc_normal_position.left, orig.rc_normal_position.top)
             != (patched.rc_normal_position.left, patched.rc_normal_position.top);
@@ -1051,7 +1092,10 @@ crate::sys::ffi::ffi_fn! {
         if rc != 0 && moved {
             tell_true_place(
                 h,
-                (orig.rc_normal_position.left, orig.rc_normal_position.top),
+                (
+                    orig.rc_normal_position.left.saturating_add(work_offset.0),
+                    orig.rc_normal_position.top.saturating_add(work_offset.1),
+                ),
             );
         }
         rc

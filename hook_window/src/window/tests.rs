@@ -1507,7 +1507,7 @@ fn window_placement_layout_and_sanitization_keep_pane_bounds() {
     for clamped in [1u32, 2, 3, 5, 6, 7, 9, 10, 11] {
         let mut wp = base;
         wp.show_cmd = clamped;
-        let out = kept_window_placement(wp, pane, None);
+        let out = kept_window_placement(wp, pane, None, (0, 0));
         assert_eq!(out.show_cmd, 4, "show_cmd {clamped} -> SW_SHOWNOACTIVATE");
         assert_eq!(
             (
@@ -1525,7 +1525,7 @@ fn window_placement_layout_and_sanitization_keep_pane_bounds() {
     for kept in [0u32, 4, 8] {
         let mut wp = base;
         wp.show_cmd = kept;
-        let out = kept_window_placement(wp, pane, Some((800, 600)));
+        let out = kept_window_placement(wp, pane, Some((800, 600)), (0, 0));
         assert_eq!(out.show_cmd, kept);
         assert_eq!(
             (
@@ -1537,6 +1537,86 @@ fn window_placement_layout_and_sanitization_keep_pane_bounds() {
             (960, 0, 1760, 600)
         );
     }
+}
+
+#[test]
+fn window_placement_converts_screen_and_workspace_coords() {
+    let rect = |left, top, right, bottom| RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let base = WindowPlacement {
+        length: 44,
+        flags: 0,
+        show_cmd: 4,
+        pt_min_position: POINT { x: -1, y: -1 },
+        pt_max_position: POINT { x: -1, y: -1 },
+        rc_normal_position: rect(0, 0, 1920, 1080),
+    };
+
+    // Primary monitor with a 32px top bar and 48px left dock: top-level non-tool windows
+    // subtract (rcWork.left - rcMonitor.left, rcWork.top - rcMonitor.top) = (48, 32).
+    let primary_mon = rect(0, 0, 1920, 1080);
+    let primary_work = rect(48, 32, 1920, 1080);
+    let offset = workspace_origin_offset(WS_POPUP, 0, primary_mon, primary_work);
+    assert_eq!(offset, (48, 32));
+    let pane_primary = PaneRect {
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let out = kept_window_placement(base, pane_primary, None, offset);
+    assert_eq!(
+        (
+            out.rc_normal_position.left,
+            out.rc_normal_position.top,
+            out.rc_normal_position.right,
+            out.rc_normal_position.bottom,
+        ),
+        (-48, -32, 912, 1048)
+    );
+
+    // Secondary monitor at x=1920 with no taskbar: rcWork == rcMonitor -> offset (0, 0),
+    // keeping pane_secondary at x=1920 instead of shifting it onto the primary monitor.
+    let secondary_mon = rect(1920, 0, 3840, 1080);
+    let secondary_work_none = rect(1920, 0, 3840, 1080);
+    assert_eq!(
+        workspace_origin_offset(WS_POPUP, 0, secondary_mon, secondary_work_none),
+        (0, 0)
+    );
+    // Secondary monitor with a 40px top panel -> offset (0, 40).
+    let secondary_work_top = rect(1920, 40, 3840, 1080);
+    let sec_offset = workspace_origin_offset(WS_POPUP, 0, secondary_mon, secondary_work_top);
+    assert_eq!(sec_offset, (0, 40));
+    let pane_secondary = PaneRect {
+        x: 1920,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let out_sec = kept_window_placement(base, pane_secondary, None, sec_offset);
+    assert_eq!(
+        (
+            out_sec.rc_normal_position.left,
+            out_sec.rc_normal_position.top,
+            out_sec.rc_normal_position.right,
+            out_sec.rc_normal_position.bottom,
+        ),
+        (1920, -40, 2880, 1040)
+    );
+
+    // WS_EX_TOOLWINDOW and WS_CHILD windows use screen coordinates directly (offset (0, 0)).
+    assert_eq!(
+        workspace_origin_offset(WS_POPUP, WS_EX_TOOLWINDOW, primary_mon, primary_work),
+        (0, 0)
+    );
+    assert_eq!(
+        workspace_origin_offset(WS_CHILD, 0, primary_mon, primary_work),
+        (0, 0)
+    );
 }
 
 #[test]

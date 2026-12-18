@@ -673,6 +673,66 @@ pub fn monitor_device_name(mon: isize) -> Option<[u8; 32]> {
     (ok != 0 && info.sz_device[0] != 0).then_some(info.sz_device)
 }
 
+/// Returns the real (unhooked) `(rcMonitor, rcWork)` for the monitor containing
+/// `pane` (falling back to `h`'s monitor), bypassing PeerParty's `MonitorFrom*`
+/// and `GetMonitorInfoW` detours.
+pub(super) fn real_monitor_rects_for_pane(h: isize, pane: PaneRect) -> Option<(RECT, RECT)> {
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    let rect = RECT {
+        left: pane.x,
+        top: pane.y,
+        right: pane.x.saturating_add(clamp_i32(pane.width)),
+        bottom: pane.y.saturating_add(clamp_i32(pane.height)),
+    };
+    let mut mon = match MONITOR_FROM_RECT.get() {
+        Some(hook) => unsafe { hook.call(&rect, MONITOR_DEFAULTTONEAREST) },
+        None => unsafe {
+            windows_sys::Win32::Graphics::Gdi::MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)
+                as isize
+        },
+    };
+    if mon == 0 && h != 0 {
+        mon = match MONITOR_FROM_WINDOW.get() {
+            Some(hook) => unsafe { hook.call(h, MONITOR_DEFAULTTONEAREST) },
+            None => unsafe {
+                windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(
+                    h as HWND,
+                    MONITOR_DEFAULTTONEAREST,
+                ) as isize
+            },
+        };
+    }
+    if mon == 0 {
+        return None;
+    }
+    let mut info = MonitorInfo {
+        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+        rc_monitor: RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        rc_work: RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        dw_flags: 0,
+    };
+    let ok = match MONITOR_INFO_W.get() {
+        Some(hook) => unsafe { hook.call(mon, &mut info) },
+        None => unsafe {
+            windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(
+                mon as _,
+                (&mut info as *mut MonitorInfo).cast(),
+            )
+        },
+    };
+    (ok != 0).then_some((info.rc_monitor, info.rc_work))
+}
+
 /// Pure helper: computes the virtual-pane rect passed to `EnumDisplayMonitors`'s callback
 /// when `hdc == 0`—the full `(0, 0, w, h)` pane rect when `clip` is `None`, or its
 /// non-empty intersection with `clip` when `Some`. Returns `None` if `clip` is empty,
