@@ -810,6 +810,85 @@ impl Server {
             return;
         };
         match cache_op {
+            1 if targets.is_none() && receivers != 2 => {
+                // Legacy PUN Classic MergeCache: merge into existing (code, sender == me)
+                // entry if present (merging Hashtables when both are Hashtables), else add.
+                let total_bytes: usize = g.cache.iter().map(|e| e.weight).sum();
+                if let Some(pos) = g
+                    .cache
+                    .iter()
+                    .position(|e| e.code == code && e.sender == me)
+                {
+                    let delete_null = g.flags & flag::DELETE_NULL_PROPS != 0;
+                    let old_weight = g.cache[pos].weight;
+                    let merged = match (&g.cache[pos].data, &data) {
+                        (Some(Value::Hashtable(existing)), Some(Value::Hashtable(incoming))) => {
+                            let mut table = existing.clone();
+                            for (k, v) in incoming {
+                                if v.is_null() && delete_null {
+                                    table_remove(&mut table, k);
+                                } else {
+                                    table_set(&mut table, k.clone(), v.clone());
+                                }
+                            }
+                            Some(Value::Hashtable(table))
+                        }
+                        _ => data.clone(),
+                    };
+                    let new_weight = merged.as_ref().map_or(0, Value::weight);
+                    if total_bytes.saturating_sub(old_weight) + new_weight <= CACHE_BYTES {
+                        let entry = &mut g.cache[pos];
+                        entry.data = merged;
+                        entry.weight = new_weight;
+                        entry.channel = channel;
+                        entry.reliable = true;
+                    }
+                } else {
+                    let weight = data.as_ref().map_or(0, Value::weight);
+                    if g.cache.len() < CACHE_EVENTS && total_bytes + weight <= CACHE_BYTES {
+                        let slice = param(&req.params, key::CACHE_SLICE_INDEX)
+                            .and_then(Value::as_i32)
+                            .unwrap_or(g.cache_slice);
+                        g.cache.push(Cached {
+                            code,
+                            sender: me,
+                            data: data.clone(),
+                            weight,
+                            channel,
+                            reliable: true,
+                            slice,
+                        });
+                    }
+                }
+            }
+            2 if targets.is_none() && receivers != 2 => {
+                // Legacy PUN Classic ReplaceCache: replace all (code, sender == me) entries.
+                g.cache.retain(|e| !(e.code == code && e.sender == me));
+                let weight = data.as_ref().map_or(0, Value::weight);
+                if g.cache.len() < CACHE_EVENTS
+                    && g.cache.iter().map(|e| e.weight).sum::<usize>() + weight <= CACHE_BYTES
+                {
+                    let slice = param(&req.params, key::CACHE_SLICE_INDEX)
+                        .and_then(Value::as_i32)
+                        .unwrap_or(g.cache_slice);
+                    g.cache.push(Cached {
+                        code,
+                        sender: me,
+                        data: data.clone(),
+                        weight,
+                        channel,
+                        reliable: true,
+                        slice,
+                    });
+                }
+            }
+            3 => {
+                // Legacy PUN Classic RemoveCache: remove cached events by (code, sender == me);
+                // code 0 matches any event code from this sender. Does not broadcast.
+                g.cache
+                    .retain(|e| !(e.sender == me && (code == 0 || e.code == code)));
+                return;
+            }
             6 => {
                 // RemoveFromRoomCache: by code (0 = any), sender list and data subset.
                 g.cache.retain(|e| {
@@ -1031,6 +1110,13 @@ fn apply_room_options(g: &mut Game, p: &Params, log: &mut Vec<String>) {
                 ));
             }
             g.fusion = Some(super::super::fusion::Plugin::with_name(name.clone()));
+        } else if let Some(name) = plugins.iter().find(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.contains("quantum") || lower.contains("deterministic")
+        }) {
+            log.push(format!(
+                "gap: photon room requested Photon Quantum deterministic simulation plugin '{name}', which is not yet implemented (set PEERPARTY_PHOTON_TRACE=1 to capture protocol traffic)"
+            ));
         } else if !plugins.is_empty() {
             log.push(format!(
                 "gap: photon room requested unsupported plugin(s): {}",
