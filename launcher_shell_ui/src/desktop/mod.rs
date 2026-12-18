@@ -819,8 +819,12 @@ impl DesktopState {
         self.lib.reload_recent();
         let loaded = Settings::load();
         let modified = store::Settings::modified();
-        self.settings_sync
-            .sync_after_inprocess_session(&mut self.settings, loaded, modified);
+        if self
+            .settings_sync
+            .sync_after_inprocess_session(&mut self.settings, loaded, modified)
+        {
+            self.save_settings();
+        }
         self.lib.rebuild(&self.settings);
         let (exit_code, stderr, user_closed) = match &result {
             Ok(code) => (Some(*code as i32), String::new(), *code == 0),

@@ -801,7 +801,7 @@ fn remaining_wait_ms(deadline: Instant, now: Instant) -> u32 {
 
 fn is_unified_launch_canceled() -> bool {
     peerparty_launcher_rt::shell_state::is_unified_shell_mode()
-        && peerparty_launcher_rt::shell_state::is_close_asked()
+        && peerparty_launcher_rt::shell_state::take_close_asked()
 }
 
 /// One copy of a split-screen session: the program started, and the wait for all of its
@@ -1744,5 +1744,22 @@ mod tests {
         let far = now + Duration::from_secs(u64::from(u32::MAX));
         assert_eq!(remaining_wait_ms(far, now), u32::MAX - 1);
         assert_ne!(remaining_wait_ms(far, now), INFINITE);
+    }
+
+    #[test]
+    fn unified_launch_cancel_consumes_close_asked() {
+        use peerparty_launcher_rt::shell_state;
+        shell_state::set_unified_shell_mode(true);
+        shell_state::reset_close_asked();
+        assert!(!is_unified_launch_canceled());
+
+        shell_state::close_session();
+        assert!(is_unified_launch_canceled());
+        // Subsequent launch must not see a stale cancel from the prior session.
+        assert!(!is_unified_launch_canceled());
+        assert!(!shell_state::is_close_asked());
+
+        shell_state::set_unified_shell_mode(false);
+        shell_state::reset_close_asked();
     }
 }

@@ -304,7 +304,7 @@ pub fn run_session(
     let total = look.total_count.max(copies.len());
     if !peerparty_launcher_rt::shell_state::is_unified_shell_mode() {
         peerparty_launcher_rt::shell_state::reset_close_asked();
-    } else if peerparty_launcher_rt::shell_state::is_close_asked() {
+    } else if peerparty_launcher_rt::shell_state::take_close_asked() {
         // User clicked Cancel Launch while hooks/copy 0 were preparing: tear down cleanly
         // without opening a compositor window.
         for c in &copies {
