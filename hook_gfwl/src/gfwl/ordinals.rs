@@ -839,6 +839,8 @@ crate::sys::ffi::ffi_fn! {
         ov: *mut c_void,
     ) -> u32 {
         const XUSER_PROPERTY_SIZE: usize = 24;
+        const XUSER_DATA_TYPE_UNICODE: u8 = 4;
+        const XUSER_DATA_TYPE_BINARY: u8 = 6;
         if cb_buf.is_null() {
             return ERROR_INVALID_PARAMETER;
         }
@@ -848,27 +850,35 @@ crate::sys::ffi::ffi_fn! {
             return ERROR_INSUFFICIENT_BUFFER;
         }
         let prop_id = unsafe { prop.cast::<u32>().read_unaligned() };
+        // XUSER_PROPERTY (24B): +0 dwPropertyId, +8 XUSER_DATA.type, +16 value union.
+        // UNICODE (4) and BINARY (6) always use the `{ cbData (+16), ptr (+20) }` union
+        // arm even when the payload is <= 8 bytes; scalar types always store inline.
+        let data_type: u8 = ((prop_id >> 28) & 0xF) as u8;
+        let ptr_backed = matches!(data_type, XUSER_DATA_TYPE_UNICODE | XUSER_DATA_TYPE_BINARY);
         let data = state::get_user_property(prop_id).unwrap_or_default();
-        let inline = data.len() <= 8;
-        let needed = if inline { XUSER_PROPERTY_SIZE } else { XUSER_PROPERTY_SIZE + data.len() };
+        let needed = if ptr_backed {
+            XUSER_PROPERTY_SIZE + data.len()
+        } else {
+            XUSER_PROPERTY_SIZE
+        };
         unsafe { cb_buf.write_unaligned(needed as u32) };
         if cap < needed {
             return ERROR_INSUFFICIENT_BUFFER;
         }
         unsafe {
             std::ptr::write_bytes(prop.add(4), 0, needed - 4);
-            // XUSER_PROPERTY (24B): +0 dwPropertyId, +8 XUSER_DATA.type, +16 value union.
-            let data_type: u8 = ((prop_id >> 28) & 0xF) as u8;
             prop.add(8).write(data_type);
-            if inline {
-                if !data.is_empty() {
-                    std::ptr::copy_nonoverlapping(data.as_ptr(), prop.add(16), data.len());
-                }
-            } else {
+            if ptr_backed {
                 prop.add(16).cast::<u32>().write_unaligned(data.len() as u32);
-                let payload_ptr = prop.add(XUSER_PROPERTY_SIZE);
-                prop.add(20).cast::<u32>().write_unaligned(payload_ptr as usize as u32);
-                std::ptr::copy_nonoverlapping(data.as_ptr(), payload_ptr, data.len());
+                if !data.is_empty() {
+                    let payload_ptr = prop.add(XUSER_PROPERTY_SIZE);
+                    prop.add(20)
+                        .cast::<u32>()
+                        .write_unaligned(payload_ptr as usize as u32);
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), payload_ptr, data.len());
+                }
+            } else if !data.is_empty() {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), prop.add(16), data.len().min(8));
             }
         }
         unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
@@ -1451,6 +1461,93 @@ mod tests {
         assert_eq!(ptr_field, (unsafe { buf.as_ptr().add(6) }) as usize as u32);
         assert_eq!(&buf[6..14], &[0u8; 8]);
         assert_eq!(&buf[14..18], &[0xCC; 4]);
+    }
+
+    #[test]
+    fn xuser_get_property_uses_pointer_layout_for_short_unicode_and_binary() {
+        // Short (<= 8 bytes) UNICODE property must use { cbData, pwszData } layout, not inline.
+        let unicode_id: u32 = 0x4000_7701;
+        let utf16_hi: [u8; 6] = [b'H', 0, b'i', 0, 0, 0];
+        unsafe {
+            xuser_set_property(
+                0,
+                unicode_id,
+                utf16_hi.len() as u32,
+                utf16_hi.as_ptr().cast(),
+            )
+        };
+
+        let mut buf = [0u8; 32];
+        buf[..4].copy_from_slice(&unicode_id.to_le_bytes());
+        let mut cb = 24u32;
+        assert_eq!(
+            unsafe { xuser_get_property(0, &mut cb, buf.as_mut_ptr(), std::ptr::null_mut()) },
+            ERROR_INSUFFICIENT_BUFFER
+        );
+        assert_eq!(cb, 30);
+
+        cb = buf.len() as u32;
+        assert_eq!(
+            unsafe { xuser_get_property(0, &mut cb, buf.as_mut_ptr(), std::ptr::null_mut()) },
+            ERROR_SUCCESS
+        );
+        assert_eq!(cb, 30);
+        assert_eq!(buf[8], 4);
+        assert_eq!(u32::from_le_bytes(buf[16..20].try_into().unwrap()), 6);
+        assert_eq!(
+            u32::from_le_bytes(buf[20..24].try_into().unwrap()),
+            (unsafe { buf.as_ptr().add(24) }) as usize as u32
+        );
+        assert_eq!(&buf[24..30], &utf16_hi);
+
+        // Short (<= 8 bytes) BINARY property also uses { cbData, pbData }.
+        let bin_id: u32 = 0x6000_7702;
+        let blob: [u8; 4] = [0xDE, 0xAD, 0xBE, 0xEF];
+        unsafe { xuser_set_property(0, bin_id, blob.len() as u32, blob.as_ptr().cast()) };
+        let mut bbuf = [0u8; 32];
+        bbuf[..4].copy_from_slice(&bin_id.to_le_bytes());
+        let mut bcb = bbuf.len() as u32;
+        assert_eq!(
+            unsafe { xuser_get_property(0, &mut bcb, bbuf.as_mut_ptr(), std::ptr::null_mut()) },
+            ERROR_SUCCESS
+        );
+        assert_eq!(bcb, 28);
+        assert_eq!(bbuf[8], 6);
+        assert_eq!(u32::from_le_bytes(bbuf[16..20].try_into().unwrap()), 4);
+        assert_eq!(
+            u32::from_le_bytes(bbuf[20..24].try_into().unwrap()),
+            (unsafe { bbuf.as_ptr().add(24) }) as usize as u32
+        );
+        assert_eq!(&bbuf[24..28], &blob);
+
+        // Unset/empty UNICODE property reports cbData=0, pwszData=0, needed=24.
+        let empty_id: u32 = 0x4000_7703;
+        let mut ebuf = [0xFFu8; 24];
+        ebuf[..4].copy_from_slice(&empty_id.to_le_bytes());
+        let mut ecb = ebuf.len() as u32;
+        assert_eq!(
+            unsafe { xuser_get_property(0, &mut ecb, ebuf.as_mut_ptr(), std::ptr::null_mut()) },
+            ERROR_SUCCESS
+        );
+        assert_eq!(ecb, 24);
+        assert_eq!(ebuf[8], 4);
+        assert_eq!(u32::from_le_bytes(ebuf[16..20].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(ebuf[20..24].try_into().unwrap()), 0);
+
+        // Scalar INT32 property remains inline at +16.
+        let int_id: u32 = 0x1000_7704;
+        let val = 42i32.to_le_bytes();
+        unsafe { xuser_set_property(0, int_id, val.len() as u32, val.as_ptr().cast()) };
+        let mut ibuf = [0u8; 24];
+        ibuf[..4].copy_from_slice(&int_id.to_le_bytes());
+        let mut icb = ibuf.len() as u32;
+        assert_eq!(
+            unsafe { xuser_get_property(0, &mut icb, ibuf.as_mut_ptr(), std::ptr::null_mut()) },
+            ERROR_SUCCESS
+        );
+        assert_eq!(icb, 24);
+        assert_eq!(ibuf[8], 1);
+        assert_eq!(i32::from_le_bytes(ibuf[16..20].try_into().unwrap()), 42);
     }
 
     #[test]

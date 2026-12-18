@@ -479,6 +479,7 @@ pub unsafe fn enumerate(
 ) -> u32 {
     let mut enums = super::lock_sdk(&ENUMS, "gfwl.state.enums");
     let Some(kind) = enums.get_mut(&handle) else {
+        drop(enums);
         if !count_out.is_null() {
             unsafe { count_out.write_unaligned(0) };
         }
@@ -550,6 +551,7 @@ pub unsafe fn enumerate(
             }
         }
     };
+    drop(enums);
     if !count_out.is_null() {
         unsafe { count_out.write_unaligned(written) };
     }
