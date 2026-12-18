@@ -94,22 +94,48 @@ pub fn redirect(host: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
-/// Returns true for store, entitlement, wallet, order, payment, IAP, and season-pass
-/// endpoints that must be refused in local play (`LEGAL.md`).
+/// Returns true for store, entitlement, wallet, order, payment, IAP, inventory, and
+/// season-pass endpoints that must be refused in local play (`LEGAL.md`).
+///
+/// Normalizes percent-encoding, case, and duplicate slashes so variants like
+/// `//platform/...`, `/Platform/...`, or `/%70latform/...` cannot bypass refusal.
 fn is_store_or_iap_path(path: &str) -> bool {
-    path.starts_with("/platform/")
-        || path == "/platform"
-        || path.starts_with("/ecommerce/")
-        || path == "/ecommerce"
-        || path.starts_with("/seasonpass/")
-        || path == "/seasonpass"
-        || path.contains("/entitlements")
-        || path.contains("/orders")
-        || path.contains("/wallets")
-        || path.contains("/payments")
-        || path.contains("/iap/")
-        || path.ends_with("/iap")
-        || path.contains("/fulfillment")
+    let norm_segs: Vec<String> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| auth::percent_decode(s).to_ascii_lowercase())
+        .collect();
+    if matches!(
+        norm_segs.first().map(String::as_str),
+        Some("platform" | "ecommerce" | "seasonpass" | "inventory" | "payment" | "payments")
+    ) {
+        return true;
+    }
+    norm_segs.iter().any(|seg| {
+        matches!(
+            seg.as_str(),
+            "entitlement"
+                | "entitlements"
+                | "order"
+                | "orders"
+                | "wallet"
+                | "wallets"
+                | "payment"
+                | "payments"
+                | "iap"
+                | "fulfillment"
+                | "fulfillments"
+                | "subscription"
+                | "subscriptions"
+                | "dlc"
+                | "checkout"
+                | "purchase"
+                | "purchases"
+                | "receipt"
+                | "receipts"
+                | "redeem"
+        )
+    })
 }
 
 /// Dispatches AccelByte Gaming Services REST API requests.
@@ -159,7 +185,7 @@ pub fn handle(req: &Request) -> (u16, String) {
 
     // 8. Friends & Lobby REST (presence, blocked list, notifications)
     if segs.first() == Some(&"friends") {
-        let ns = segs.get(2).copied().unwrap_or("peerparty");
+        let ns = extract_namespace(&segs).unwrap_or("peerparty");
         if segs.last() == Some(&"incoming") || segs.last() == Some(&"outgoing") {
             return (200, r#"{"data":[],"paging":{}}"#.to_string());
         }
@@ -396,8 +422,8 @@ fn handle_cloudsave(segs: &[&str], req: &Request) -> (u16, String) {
     let tail = &segs[ns_pos.min(segs.len())..];
 
     match tail {
-        ["users", uid, "records"] => storage::list_player_records(ns, uid),
-        ["users", uid, "records", "public"] => storage::list_player_records(ns, uid),
+        ["users", uid, "records"] => storage::list_player_records(ns, uid, false),
+        ["users", uid, "records", "public"] => storage::list_player_records(ns, uid, true),
         ["users", uid, "records", "bulk"] | ["users", uid, "records", "public", "bulk"] => {
             storage::bulk_player_records(ns, uid, req)
         }
@@ -430,6 +456,12 @@ mod tests {
             "/platform/public/namespaces/demo/users/me/iap/steam/sync",
             "/ecommerce/v1/namespaces/demo/orders",
             "/seasonpass/public/namespaces/demo/users/me/passes",
+            "//platform/public/namespaces/demo/stores",
+            "/Platform/public/namespaces/demo/items",
+            "/%70latform/public/namespaces/demo/stores",
+            "/inventory/v1/public/namespaces/demo/users/me/items",
+            "/iam/v3/public/namespaces/demo/users/me/ENTITLEMENTS",
+            "/session/v1/public/namespaces/demo/users/me/dlc",
         ] {
             let req = Request {
                 method: "GET".into(),

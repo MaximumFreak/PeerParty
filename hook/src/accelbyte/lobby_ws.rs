@@ -42,8 +42,12 @@ const MAX_RELAY_PAYLOAD: usize = 64 * 1024;
 /// Bounds for internal state tables.
 const MAX_SOCKETS: usize = 32;
 const MAX_PENDING_JOINS: usize = 64;
+const MAX_WAITERS_PER_LOBBY: usize = 16;
 const MAX_PENDING_SEARCHES: usize = 128;
+const MAX_EARLY_SEARCHES: usize = 32;
+const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 const MAX_TICKETS: usize = 32;
+const MAX_TRACKED_LOBBIES: usize = 64;
 const MAX_SESSION_ATTRS: usize = 64;
 const MAX_FRIENDS: usize = 256;
 
@@ -70,15 +74,22 @@ pub struct MatchTicket {
 struct LobbyState {
     sockets: HashMap<u64, Sender<Out>>,
     /// One-shot waiters for HTTP `POST .../join` waiting on `Event::JoinDone`.
-    join_waiters: HashMap<String, Vec<Sender<JoinResult>>>,
+    join_waiters: HashMap<String, Vec<(u64, Sender<JoinResult>)>>,
     /// One-shot waiters for HTTP `POST .../gamesessions` or `join/code` waiting on `Event::SearchDone`.
     search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
+    /// `Event::SearchDone` results that arrived before `register_search_waiter` ran
+    /// (e.g. synchronous solo search completion when no peers are connected).
+    early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
     /// Search IDs initiated by the background matchmaker pump.
     mm_searches: HashSet<u64>,
     /// Active Match2 tickets keyed by `ticket_id`.
     tickets: HashMap<String, MatchTicket>,
     /// Matched `MM_NS` lobbies scheduled to be left after `MM_LEAVE_GRACE`.
     pending_mm_leaves: Vec<(Instant, String)>,
+    /// Game session and party IDs created or joined locally (so `INVITE_ONLY` lobbies
+    /// still appear in `users/me/gamesessions` and `users/me/parties`).
+    joined_sessions: HashSet<String>,
+    joined_parties: HashSet<String>,
     /// Local user presence availability (`offline` / `online` / `busy` / `invisible`) and activity.
     availability: String,
     activity: String,
@@ -166,8 +177,56 @@ pub fn push_message_notif(topic: &str, payload: &Json) {
     broadcast_raw(msg);
 }
 
+/// RAII guard for a pending `Event::JoinDone` waiter; removes the waiter on drop so
+/// timeouts or `join_by_id` errors never leak entries.
+pub struct JoinWaiter {
+    lobby_id: String,
+    token: u64,
+    rx: Receiver<JoinResult>,
+}
+
+impl JoinWaiter {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<JoinResult, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for JoinWaiter {
+    fn drop(&mut self) {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+        if let Some(list) = st.join_waiters.get_mut(&self.lobby_id) {
+            list.retain(|(tok, _)| *tok != self.token);
+            if list.is_empty() {
+                st.join_waiters.remove(&self.lobby_id);
+            }
+        }
+    }
+}
+
+/// RAII guard for a pending `Event::SearchDone` waiter; removes the waiter on drop so
+/// timeouts never leak entries.
+pub struct SearchWaiter {
+    search_id: u64,
+    rx: Receiver<Vec<Lobby>>,
+}
+
+impl SearchWaiter {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for SearchWaiter {
+    fn drop(&mut self) {
+        lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws")
+            .search_waiters
+            .remove(&self.search_id);
+    }
+}
+
 /// Registers a bounded one-shot waiter for `Event::JoinDone` on `lobby_id`.
-pub fn register_join_waiter(lobby_id: &str) -> Receiver<JoinResult> {
+pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
+    let token = next_conn_id();
     let (tx, rx) = mpsc::channel();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
     if st.join_waiters.len() >= MAX_PENDING_JOINS
@@ -176,29 +235,86 @@ pub fn register_join_waiter(lobby_id: &str) -> Receiver<JoinResult> {
     {
         st.join_waiters.remove(&first);
     }
-    st.join_waiters
-        .entry(lobby_id.to_string())
-        .or_default()
-        .push(tx);
-    rx
+    let list = st.join_waiters.entry(lobby_id.to_string()).or_default();
+    if list.len() >= MAX_WAITERS_PER_LOBBY {
+        list.remove(0);
+    }
+    list.push((token, tx));
+    JoinWaiter {
+        lobby_id: lobby_id.to_string(),
+        token,
+        rx,
+    }
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
-pub fn register_search_waiter(search_id: u64) -> Receiver<Vec<Lobby>> {
+///
+/// If `Event::SearchDone` already arrived before registration (e.g. a synchronous solo
+/// search with no connected peers), the buffered results are delivered immediately.
+pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
     let (tx, rx) = mpsc::channel();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-    if st.search_waiters.len() >= MAX_PENDING_SEARCHES
-        && let Some(first) = st.search_waiters.keys().next().copied()
-    {
-        st.search_waiters.remove(&first);
+    let early = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+        if let Some((_, results)) = st.early_searches.remove(&search_id) {
+            Some(results)
+        } else {
+            if st.search_waiters.len() >= MAX_PENDING_SEARCHES
+                && let Some(first) = st.search_waiters.keys().next().copied()
+            {
+                st.search_waiters.remove(&first);
+            }
+            st.search_waiters.insert(search_id, tx.clone());
+            None
+        }
+    };
+    if let Some(results) = early {
+        let _ = tx.send(results);
     }
-    st.search_waiters.insert(search_id, tx);
-    rx
+    SearchWaiter { search_id, rx }
+}
+
+/// Records a locally created or joined game session or party ID.
+pub fn note_joined_lobby(is_party: bool, lobby_id: &str) {
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+    let set = if is_party {
+        &mut st.joined_parties
+    } else {
+        &mut st.joined_sessions
+    };
+    if set.len() < MAX_TRACKED_LOBBIES {
+        set.insert(lobby_id.to_string());
+    }
+}
+
+/// Removes a game session or party ID from local tracking.
+pub fn forget_joined_lobby(is_party: bool, lobby_id: &str) {
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+    if is_party {
+        st.joined_parties.remove(lobby_id);
+    } else {
+        st.joined_sessions.remove(lobby_id);
+    }
+}
+
+/// Returns tracked local game session or party IDs.
+pub fn tracked_lobbies(is_party: bool) -> Vec<String> {
+    let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+    if is_party {
+        st.joined_parties.iter().cloned().collect()
+    } else {
+        st.joined_sessions.iter().cloned().collect()
+    }
 }
 
 /// Stores a Match2 ticket and schedules matchmaking discovery.
+///
+/// Prunes already-matched tickets when the table is full so completed matches never
+/// permanently block future matchmaking.
 pub fn insert_match_ticket(ticket: MatchTicket) -> bool {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+    if st.tickets.len() >= MAX_TICKETS {
+        st.tickets.retain(|_, t| t.matched_session_id.is_none());
+    }
     if st.tickets.len() >= MAX_TICKETS {
         return false;
     }
@@ -346,7 +462,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
                 st.join_waiters.remove(&lobby)
             };
             if let Some(list) = waiters {
-                for tx in list {
+                for (_, tx) in list {
                     let _ = tx.send(result);
                 }
             }
@@ -355,20 +471,33 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            let waiter = {
+            let action = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-                st.search_waiters.remove(&search)
+                if let Some(tx) = st.search_waiters.remove(&search) {
+                    Some(Ok(tx))
+                } else if st.mm_searches.remove(&search) {
+                    Some(Err(()))
+                } else {
+                    let now = Instant::now();
+                    st.early_searches
+                        .retain(|_, (at, _)| now.duration_since(*at) < EARLY_SEARCH_TTL);
+                    if st.early_searches.len() >= MAX_EARLY_SEARCHES
+                        && let Some(first) = st.early_searches.keys().next().copied()
+                    {
+                        st.early_searches.remove(&first);
+                    }
+                    st.early_searches.insert(search, (now, results.clone()));
+                    None
+                }
             };
-            if let Some(tx) = waiter {
-                let _ = tx.send(results);
-                return;
-            }
-            let is_mm = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-                st.mm_searches.remove(&search)
-            };
-            if is_mm {
-                try_complete_matchmaking(lan, &results);
+            match action {
+                Some(Ok(tx)) => {
+                    let _ = tx.send(results);
+                }
+                Some(Err(())) => {
+                    try_complete_matchmaking(lan, &results);
+                }
+                None => {}
             }
         }
         Event::LobbyUpdated { lobby } => {
@@ -526,6 +655,7 @@ fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
                 attrs: Vec::new(),
             }];
             let _ = lan.create_lobby(lobby);
+            note_joined_lobby(false, &session_id);
         }
 
         let matched_now = {
@@ -865,8 +995,13 @@ pub(crate) fn handle_lobby_message(text: &str) -> Option<String> {
                 }];
                 let _ = lan.create_lobby(lobby);
             }
-            lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws").ws_party_id =
-                Some(party_id.clone());
+            {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                st.ws_party_id = Some(party_id.clone());
+                if st.joined_parties.len() < MAX_TRACKED_LOBBIES {
+                    st.joined_parties.insert(party_id.clone());
+                }
+            }
             let members = format!("[{me_uid}]");
             Some(encode_lobby_message(&[
                 ("type", "partyCreateResponse"),
@@ -917,9 +1052,14 @@ pub(crate) fn handle_lobby_message(text: &str) -> Option<String> {
             }
         }
         "partyLeaveRequest" => {
-            let pid = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws")
-                .ws_party_id
-                .take();
+            let pid = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                let taken = st.ws_party_id.take();
+                if let Some(ref p) = taken {
+                    st.joined_parties.remove(p);
+                }
+                taken
+            };
             if let Some(pid) = pid
                 && let Some(lan) = crate::net::lan()
             {
@@ -950,8 +1090,14 @@ pub(crate) fn handle_lobby_message(text: &str) -> Option<String> {
             let lobby = crate::net::lan().and_then(|lan| lan.lobby(pid));
             match lobby {
                 Some(l) => {
-                    lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws").ws_party_id =
-                        Some(l.id.clone());
+                    {
+                        let mut st =
+                            lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                        st.ws_party_id = Some(l.id.clone());
+                        if st.joined_parties.len() < MAX_TRACKED_LOBBIES {
+                            st.joined_parties.insert(l.id.clone());
+                        }
+                    }
                     let leader = peer_user_id(l.owner);
                     let members: Vec<String> =
                         l.members.iter().map(|m| peer_user_id(m.id)).collect();
@@ -1076,7 +1222,7 @@ pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
                     return;
                 }
                 OP_PING => {
-                    if tls.write_all(&frame(OP_PONG, &payload)).is_err() {
+                    if tls.write_all(&frame(OP_PONG, &payload)).is_err() || tls.flush().is_err() {
                         cleanup_socket(conn_id);
                         return;
                     }
@@ -1097,12 +1243,14 @@ pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
                         if frag_op == OP_TEXT
                             && let Ok(text) = std::str::from_utf8(&frag_buf)
                             && let Some(reply) = handle_lobby_message(text)
-                            && tls.write_all(&frame(OP_TEXT, reply.as_bytes())).is_err()
+                            && (tls.write_all(&frame(OP_TEXT, reply.as_bytes())).is_err()
+                                || tls.flush().is_err())
                         {
                             cleanup_socket(conn_id);
                             return;
                         }
                         frag_buf.clear();
+                        frag_op = 0;
                     }
                 }
                 _ => {}
@@ -1177,5 +1325,63 @@ mod tests {
                 .unwrap();
         let gp = parse_lobby_message(&get_reply);
         assert_eq!(gp.get("value").map(String::as_str), Some("lan"));
+    }
+
+    #[test]
+    fn waiters_clean_up_on_drop_and_deliver_early_search_results() {
+        let lobby_id = "waiter-drop-test-lobby";
+        {
+            let _w = register_join_waiter(lobby_id);
+            let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+            assert!(st.join_waiters.contains_key(lobby_id));
+        }
+        {
+            let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+            assert!(!st.join_waiters.contains_key(lobby_id));
+        }
+
+        let sid = 987_654_321u64;
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+            let mut l = Lobby::new(GAME_SESSION_NS);
+            l.id = "early-sess".into();
+            st.early_searches.insert(sid, (Instant::now(), vec![l]));
+        }
+        let waiter = register_search_waiter(sid);
+        let got = waiter.recv_timeout(Duration::from_millis(50)).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "early-sess");
+    }
+
+    #[test]
+    fn insert_match_ticket_prunes_matched_tickets_when_full() {
+        let prefix = "prune-test-";
+        for i in 0..MAX_TICKETS {
+            let tid = format!("{prefix}{i}");
+            assert!(insert_match_ticket(MatchTicket {
+                ticket_id: tid,
+                match_pool: "quick".into(),
+                namespace: "ns".into(),
+                lobby_id: format!("mm-{i}"),
+                created_at: String::new(),
+                min_players: 2,
+                max_players: 4,
+                attributes_json: "{}".into(),
+                matched_session_id: Some(format!("sess-{i}")),
+            }));
+        }
+        let extra = format!("{prefix}extra");
+        assert!(insert_match_ticket(MatchTicket {
+            ticket_id: extra.clone(),
+            match_pool: "quick".into(),
+            namespace: "ns".into(),
+            lobby_id: "mm-extra".into(),
+            created_at: String::new(),
+            min_players: 2,
+            max_players: 4,
+            attributes_json: "{}".into(),
+            matched_session_id: None,
+        }));
+        assert!(remove_match_ticket(&extra).is_some());
     }
 }

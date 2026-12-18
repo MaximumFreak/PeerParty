@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use peerparty_core::{Attr, JoinResult, Lobby, Member, PeerId, Permission, Query, Value};
+use peerparty_core::{Attr, JoinResult, Lobby, Member, Permission, Query, Value};
 
 use crate::https::Request;
 use crate::util::encoding::uuid;
@@ -12,9 +12,10 @@ use crate::util::time::now_iso;
 
 use super::auth::{form_get, local_identity, note_namespace, peer_from_user_id, peer_user_id};
 use super::lobby_ws::{
-    MatchTicket, all_friend_ids, ensure_pump, generate_join_code, get_match_ticket,
-    insert_match_ticket, list_match_tickets, local_presence, mutate_friend, push_message_notif,
-    register_join_waiter, register_search_waiter, remove_match_ticket,
+    MatchTicket, all_friend_ids, ensure_pump, forget_joined_lobby, generate_join_code,
+    get_match_ticket, insert_match_ticket, list_match_tickets, local_presence, mutate_friend,
+    note_joined_lobby, push_message_notif, register_join_waiter, register_search_waiter,
+    remove_match_ticket, tracked_lobbies,
 };
 use super::{GAME_SESSION_NS, MM_NS, NOTIF_SOCK, PARTY_NS};
 
@@ -193,6 +194,7 @@ fn join_lan_sync(ns: &str, lobby_id: &str) -> Option<Lobby> {
     ensure_pump();
     let lan = crate::net::lan()?;
     if let Some(existing) = lan.lobby(lobby_id) {
+        note_joined_lobby(ns == PARTY_NS, &existing.id);
         return Some(existing);
     }
     let rx = register_join_waiter(lobby_id);
@@ -200,7 +202,11 @@ fn join_lan_sync(ns: &str, lobby_id: &str) -> Option<Lobby> {
         return None;
     }
     match rx.recv_timeout(LAN_WAIT_TIMEOUT) {
-        Ok(JoinResult::Ok) => lan.lobby(lobby_id),
+        Ok(JoinResult::Ok) => {
+            let lobby = lan.lobby(lobby_id)?;
+            note_joined_lobby(ns == PARTY_NS, &lobby.id);
+            Some(lobby)
+        }
         _ => None,
     }
 }
@@ -284,7 +290,9 @@ fn create_lan_session(lan_ns: &str, default_max: u32, req: &Request) -> Option<L
         id: lan.me(),
         attrs: Vec::new(),
     }];
-    Some(lan.create_lobby(lobby.clone()).unwrap_or(lobby))
+    let created = lan.create_lobby(lobby.clone()).unwrap_or(lobby);
+    note_joined_lobby(lan_ns == PARTY_NS, &created.id);
+    Some(created)
 }
 
 fn update_lan_session(lobby_id: &str, req: &Request, patch_merge: bool) -> Option<Lobby> {
@@ -363,16 +371,40 @@ pub fn query_game_sessions(ns: &str) -> (u16, String) {
     )
 }
 
+/// Collects all local joined lobbies for `lan_ns` (both tracked local IDs—including
+/// `INVITE_ONLY` lobbies that `lan.search` omits—and searchable LAN lobbies).
+fn my_joined_lobbies(lan_ns: &str) -> Vec<Lobby> {
+    let is_party = lan_ns == PARTY_NS;
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(lan) = crate::net::lan() {
+        let me = lan.me();
+        for id in tracked_lobbies(is_party) {
+            if let Some(l) = lan.lobby(&id)
+                && l.namespace == lan_ns
+                && l.member(me).is_some()
+            {
+                if seen.insert(l.id.clone()) {
+                    out.push(l);
+                }
+            } else {
+                forget_joined_lobby(is_party, &id);
+            }
+        }
+        for l in search_lan_sync(lan_ns) {
+            if l.member(me).is_some() && seen.insert(l.id.clone()) {
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
 /// `GET /session/v1/public/namespaces/{ns}/users/me/gamesessions`.
 pub fn my_game_sessions(ns: &str) -> (u16, String) {
     note_namespace(ns);
-    let lobbies = search_lan_sync(GAME_SESSION_NS);
-    let me = crate::net::lan()
-        .map(|lan| lan.me())
-        .unwrap_or(PeerId([0xAB; 16]));
-    let data: Vec<Json> = lobbies
+    let data: Vec<Json> = my_joined_lobbies(GAME_SESSION_NS)
         .iter()
-        .filter(|l| l.member(me).is_some())
         .map(|l| lobby_to_game_session_json(ns, l))
         .collect();
     (
@@ -415,6 +447,7 @@ pub fn update_game_session(
 /// `DELETE /session/v1/public/namespaces/{ns}/gamesessions/{sessionId}` or `.../leave`.
 pub fn leave_game_session(ns: &str, session_id: &str) -> (u16, String) {
     note_namespace(ns);
+    forget_joined_lobby(false, session_id);
     if let Some(lan) = crate::net::lan() {
         let _ = lan.leave(session_id);
     }
@@ -575,13 +608,8 @@ pub fn create_party(ns: &str, req: &Request) -> (u16, String) {
 /// `GET /session/v1/public/namespaces/{ns}/users/me/parties`.
 pub fn my_parties(ns: &str) -> (u16, String) {
     note_namespace(ns);
-    let lobbies = search_lan_sync(PARTY_NS);
-    let me = crate::net::lan()
-        .map(|lan| lan.me())
-        .unwrap_or(PeerId([0xAB; 16]));
-    let data: Vec<Json> = lobbies
+    let data: Vec<Json> = my_joined_lobbies(PARTY_NS)
         .iter()
-        .filter(|l| l.member(me).is_some())
         .map(|l| lobby_to_party_json(ns, l))
         .collect();
     (
@@ -649,6 +677,7 @@ pub fn join_party_by_code(ns: &str, req: &Request) -> (u16, String) {
 /// `DELETE /session/v1/public/namespaces/{ns}/parties/{partyId}/users/me/leave`.
 pub fn leave_party(ns: &str, party_id: &str) -> (u16, String) {
     note_namespace(ns);
+    forget_joined_lobby(true, party_id);
     if let Some(lan) = crate::net::lan() {
         let _ = lan.leave(party_id);
     }
@@ -875,6 +904,7 @@ pub fn get_users_presence(ns: &str, query: &[(String, String)]) -> (u16, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use peerparty_core::PeerId;
 
     #[test]
     fn serializes_game_session_and_party_json() {
