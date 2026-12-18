@@ -25,7 +25,7 @@
 //! shared SteamID are told apart on the network (steamids.rs).
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{CString, c_char};
+use std::ffi::c_char;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -67,7 +67,7 @@ fn init_book() -> Mutex<crate::steam::ids::Book> {
     Mutex::new("steam.lan.book", Default::default())
 }
 
-fn init_strings() -> Mutex<HashMap<String, CString>> {
+fn init_strings() -> Mutex<HashMap<String, Box<[u8]>>> {
     Mutex::new("steam.lan.strings", HashMap::new())
 }
 
@@ -83,7 +83,7 @@ pub(super) struct LanState {
     pub(super) my_presence: Mutex<BTreeMap<String, String>>,
     /// What each LAN player is shown as, and whether we clash (steamids.rs).
     pub(super) book: LazyLock<Mutex<crate::steam::ids::Book>>,
-    strings: LazyLock<Mutex<HashMap<String, CString>>>,
+    strings: LazyLock<Mutex<HashMap<String, Box<[u8]>>>>,
     /// Our SteamID once settled (0 until then).
     pub(super) me: AtomicU64,
     /// Whether `steamown` has been checked against `steam_api`'s SteamID after `me` settled.
@@ -351,18 +351,38 @@ fn resolve(name: &str) -> Option<usize> {
 /// Caps interned Steam LAN C-strings so dynamic remote presence values cannot grow unboundedly.
 const MAX_INTERNED_STRINGS: usize = 20_000;
 
+/// Trailing zero guard bytes appended after every interned Steam C-string's NUL terminator.
+/// Some Steamworks callers copy returned `GetLobbyData` / `GetLobbyMemberData` / persona
+/// pointers with fixed-size SIMD or `memmove` reads (up to 512 bytes) before parsing, which
+/// faults if a short heap allocation sits right against an unmapped page boundary.
+const CSTR_GUARD_BYTES: usize = 512;
+
+/// Static zero-padded fallback returned for empty strings or when the intern pool is full.
+static EMPTY_PADDED_CSTR: [c_char; 1 + CSTR_GUARD_BYTES] = [0; 1 + CSTR_GUARD_BYTES];
+
+fn padded_c_bytes(s: &str) -> Box<[u8]> {
+    let mut bytes = Vec::with_capacity(s.len() + 1 + CSTR_GUARD_BYTES);
+    bytes.extend(s.bytes().filter(|&b| b != 0));
+    bytes.resize(bytes.len() + 1 + CSTR_GUARD_BYTES, 0);
+    bytes.into_boxed_slice()
+}
+
 pub fn c_str(s: &str) -> *const c_char {
+    if s.is_empty() {
+        return EMPTY_PADDED_CSTR.as_ptr();
+    }
     let mut m = crate::steam::lock_sdk(&STATE.strings, "steam.lan.strings");
     // Most are asked for again and again: no new key then.
     if let Some(c) = m.get(s) {
-        return c.as_ptr();
+        return c.as_ptr().cast::<c_char>();
     }
     if m.len() >= MAX_INTERNED_STRINGS {
-        return c"".as_ptr();
+        return EMPTY_PADDED_CSTR.as_ptr();
     }
     m.entry(s.to_string())
-        .or_insert_with(|| CString::new(s.replace('\0', "")).unwrap_or_default())
+        .or_insert_with(|| padded_c_bytes(s))
         .as_ptr()
+        .cast::<c_char>()
 }
 
 fn real(name: &str) -> Option<usize> {

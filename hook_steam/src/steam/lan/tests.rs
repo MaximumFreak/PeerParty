@@ -207,3 +207,20 @@ fn steam_id_cached_is_safe_under_sdk_state_lock() {
     let peer = PeerId([0x42; 16]);
     assert_eq!(steam_id_cached(peer), lan_steam_id(peer));
 }
+
+#[test]
+fn c_str_pads_with_zero_guard_bytes() {
+    for (input, expected) in [
+        ("", b"".as_slice()),
+        ("peerparty_guard_test", b"peerparty_guard_test".as_slice()),
+        ("a\0b\0c", b"abc".as_slice()),
+    ] {
+        let p = c_str(input);
+        let slice = unsafe {
+            std::slice::from_raw_parts(p.cast::<u8>(), expected.len() + 1 + CSTR_GUARD_BYTES)
+        };
+        assert_eq!(&slice[..expected.len()], expected);
+        assert!(slice[expected.len()..].iter().all(|&b| b == 0));
+    }
+    assert_eq!(c_str("peerparty_guard_test"), c_str("peerparty_guard_test"));
+}
