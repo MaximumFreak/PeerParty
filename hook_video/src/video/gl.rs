@@ -224,13 +224,16 @@ struct GlState {
     dmabuf_bypass: AtomicBool,
     /// Swap counter used to throttle `evict_gone`.
     evict_counter: AtomicU32,
-    /// Swap counter used to throttle `obs_graphics_hook_loaded` (`GetModuleHandleW`).
+    /// Swap counter used to throttle `obs_graphics_hook_loaded` / `reshade_loaded`.
     obs_check_counter: AtomicU32,
     /// Cached result of the most recent OBS graphics-hook check.
     obs_loaded: AtomicBool,
+    /// Cached result of the most recent ReShade check.
+    reshade_loaded: AtomicBool,
     skip_swap_enabled: OnceLock<bool>,
     skip_swap_logged: AtomicBool,
     obs_skip_swap_logged: AtomicBool,
+    reshade_skip_swap_logged: AtomicBool,
     swap_control: OnceLock<Option<SwapControl>>,
 }
 
@@ -244,9 +247,11 @@ impl GlState {
             evict_counter: AtomicU32::new(0),
             obs_check_counter: AtomicU32::new(0),
             obs_loaded: AtomicBool::new(false),
+            reshade_loaded: AtomicBool::new(false),
             skip_swap_enabled: OnceLock::new(),
             skip_swap_logged: AtomicBool::new(false),
             obs_skip_swap_logged: AtomicBool::new(false),
+            reshade_skip_swap_logged: AtomicBool::new(false),
             swap_control: OnceLock::new(),
         }
     }
@@ -672,17 +677,22 @@ fn swap_turn(
     }
     let Some(g) = gl() else { return false };
     let env_skip_enabled = gl_skip_swap_enabled();
-    let obs_loaded = if cap && env_skip_enabled {
+    let (obs_loaded, reshade_loaded) = if cap && env_skip_enabled {
         let tick = STATE.obs_check_counter.fetch_add(1, Ordering::Relaxed);
         if should_check_obs(tick) {
-            let loaded = super::obs_graphics_hook_loaded();
-            STATE.obs_loaded.store(loaded, Ordering::Relaxed);
-            loaded
+            let obs = super::obs_graphics_hook_loaded();
+            let reshade = super::reshade_loaded();
+            STATE.obs_loaded.store(obs, Ordering::Relaxed);
+            STATE.reshade_loaded.store(reshade, Ordering::Relaxed);
+            (obs, reshade)
         } else {
-            STATE.obs_loaded.load(Ordering::Relaxed)
+            (
+                STATE.obs_loaded.load(Ordering::Relaxed),
+                STATE.reshade_loaded.load(Ordering::Relaxed),
+            )
         }
     } else {
-        false
+        (false, false)
     };
     let key = CtxKey::of(dc, hwnd);
     let mut all = crate::sys::lock(&STATE.ctx);
@@ -791,7 +801,11 @@ fn swap_turn(
                 "video: OBS graphics hook detected; keeping real OpenGL SwapBuffers active for coexistence"
             );
         }
-        let skip_enabled = allow_gl_skip_swap(env_skip_enabled, obs_active);
+        let reshade_active = captured_gpu && reshade_loaded;
+        if reshade_active && !STATE.reshade_skip_swap_logged.swap(true, Ordering::Relaxed) {
+            log!("video: ReShade detected; keeping real OpenGL SwapBuffers active for coexistence");
+        }
+        let skip_enabled = allow_gl_skip_swap(env_skip_enabled, obs_active || reshade_active);
         let live = captured_gpu && super::capture::compositor_live();
         let game_interval = if skip_enabled && captured_gpu && live && !pacing_wanted {
             current_swap_interval(g)

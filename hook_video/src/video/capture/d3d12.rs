@@ -85,8 +85,10 @@ impl D3d12Capture {
         height: u32,
         format: u32,
     ) -> Option<D3d12Capture> {
-        let device = unsafe { ComPtr::<ID3D12Device>::from_borrowed(device) }?;
-        let queue = unsafe { ComPtr::<ID3D12CommandQueue>::from_borrowed(queue) }?;
+        let device = unsafe { super::super::com::unwrap_reshade::<ID3D12Device>(device) }
+            .or_else(|| unsafe { ComPtr::<ID3D12Device>::from_borrowed(device) })?;
+        let queue = unsafe { super::super::com::unwrap_reshade::<ID3D12CommandQueue>(queue) }
+            .or_else(|| unsafe { ComPtr::<ID3D12CommandQueue>::from_borrowed(queue) })?;
         let mut c = D3d12Capture {
             lists: Vec::new(),
             textures: [const { None }; SLOTS],

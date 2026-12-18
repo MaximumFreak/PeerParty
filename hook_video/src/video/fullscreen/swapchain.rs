@@ -2,7 +2,7 @@
 //! `GetFullscreenState`, `ResizeTarget`, `MakeWindowAssociation`, `CreateSwapChain`,
 //! `CreateSwapChainForHwnd`, `CreateSwapChainForComposition`).
 
-use peerparty_base::com::ComRef;
+use peerparty_base::com::{ComPtr, ComRef};
 
 use crate::log;
 use crate::sys::detour::DetourSlot;
@@ -96,7 +96,9 @@ pub(in crate::video) fn keep_flags(flags: u32, windowed: bool) -> u32 {
 /// Hooks the fullscreen calls of DXGI's swap chains, factories, and outputs, found through
 /// the throwaway swap chain `swap` (dxgi.rs): every swap chain, factory and output shares them.
 pub fn install_dxgi(swap: usize) -> usize {
-    let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap) }) else {
+    let unwrapped_swap = unsafe { crate::video::com::unwrap_reshade::<IDXGISwapChain>(swap) };
+    let swap_raw = unwrapped_swap.as_ref().map_or(swap, ComPtr::as_raw);
+    let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap_raw) }) else {
         return 0;
     };
     let mut n = 0;
@@ -119,28 +121,34 @@ pub fn install_dxgi(swap: usize) -> usize {
         "IDXGISwapChain::ResizeTarget",
     );
     if let Some(factory) = swap_ref.parent::<IDXGIFactory>() {
+        let unwrapped_factory =
+            unsafe { crate::video::com::unwrap_reshade::<IDXGIFactory>(factory.as_raw()) };
+        let target_factory = unwrapped_factory.as_ref().unwrap_or(&factory);
         n += arm(
             &SWAPCHAIN_HOOKS.create_swap_chain,
-            factory.create_swap_chain_slot(),
+            target_factory.create_swap_chain_slot(),
             create_swap_chain as CreateSwapChain,
             "IDXGIFactory::CreateSwapChain",
         );
         n += arm(
             &SWAPCHAIN_HOOKS.make_association,
-            factory.make_window_association_slot(),
+            target_factory.make_window_association_slot(),
             make_window_association as MakeWindowAssociation,
             "IDXGIFactory::MakeWindowAssociation",
         );
-        if let Some(f2) = factory.query::<IDXGIFactory2>() {
+        if let Some(f2) = target_factory.query::<IDXGIFactory2>() {
+            let unwrapped_f2 =
+                unsafe { crate::video::com::unwrap_reshade::<IDXGIFactory2>(f2.as_raw()) };
+            let target_f2 = unwrapped_f2.as_ref().unwrap_or(&f2);
             n += arm(
                 &SWAPCHAIN_HOOKS.create_for_hwnd,
-                f2.create_swap_chain_for_hwnd_slot(),
+                target_f2.create_swap_chain_for_hwnd_slot(),
                 create_for_hwnd as CreateForHwnd,
                 "IDXGIFactory2::CreateSwapChainForHwnd",
             );
             n += arm(
                 &SWAPCHAIN_HOOKS.create_for_composition,
-                f2.create_swap_chain_for_composition_slot(),
+                target_f2.create_swap_chain_for_composition_slot(),
                 create_for_composition as CreateForComposition,
                 "IDXGIFactory2::CreateSwapChainForComposition",
             );

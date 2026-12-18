@@ -275,6 +275,34 @@ pub const IID_ID3D12GRAPHICSCOMMANDLIST: Guid = Guid(
     [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55],
 );
 
+/// ReShade's `IID_UnwrappedObject` (`{7F2C9A11-3B4E-4D6A-812F-5E9CD37A1B42}`).
+///
+/// Querying this IID on a ReShade COM proxy returns an `AddRef`'d pointer to the
+/// underlying runtime COM object so vtable hooks and `D3D11On12CreateDevice` target the
+/// real DirectX/DXGI object rather than ReShade's wrapper.
+pub const IID_UNWRAPPED_OBJECT: Guid = Guid(
+    0x7F2C9A11,
+    0x3B4E,
+    0x4D6A,
+    [0x81, 0x2F, 0x5E, 0x9C, 0xD3, 0x7A, 0x1B, 0x42],
+);
+
+/// Queries `obj` for ReShade's `IID_UNWRAPPED_OBJECT` (`IUnknown::QueryInterface`, slot 0).
+///
+/// Returns `Some(ComPtr<T>)` owning the `AddRef`'d underlying COM object when `obj` is a
+/// ReShade proxy, or `None` when `obj == 0` or the object does not implement
+/// `IID_UNWRAPPED_OBJECT`. The returned `ComPtr<T>` calls `Release` on drop.
+///
+/// # Safety
+/// If non-zero, `obj` must be a valid COM interface pointer whose vtable starts with
+/// `IUnknown` and whose unwrapped target implements `T`.
+pub(crate) unsafe fn unwrap_reshade<T: ComInterface>(obj: usize) -> Option<ComPtr<T>> {
+    if obj == 0 {
+        return None;
+    }
+    com_call_ptr_opt!(obj, 0, (&IID_UNWRAPPED_OBJECT => *const Guid))
+}
+
 pub fn module(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
@@ -1360,5 +1388,100 @@ mod tests {
         );
         assert_eq!(com_call_out_opt!(raw, 6, (0 => u32) => [u32; 2]), None);
         assert_eq!(com_call_sret!(raw, 7 => [u32; 2]), [0x1234, 5]);
+    }
+
+    #[test]
+    fn iid_unwrapped_object_matches_reshade_guid() {
+        let g = super::IID_UNWRAPPED_OBJECT;
+        assert_eq!(
+            (g.0, g.1, g.2, g.3),
+            (
+                0x7F2C9A11,
+                0x3B4E,
+                0x4D6A,
+                [0x81, 0x2F, 0x5E, 0x9C, 0xD3, 0x7A, 0x1B, 0x42],
+            )
+        );
+    }
+
+    #[test]
+    fn unwrap_reshade_handles_null_proxy_and_non_proxy() {
+        const E_NOINTERFACE: i32 = -2147467262; // 0x80004002
+
+        #[repr(C)]
+        struct ProxyVtbl {
+            query_interface:
+                unsafe extern "system" fn(usize, *const super::Guid, *mut usize) -> i32,
+            add_ref: unsafe extern "system" fn(usize) -> u32,
+            release: unsafe extern "system" fn(usize) -> u32,
+        }
+
+        #[repr(C)]
+        struct ProxyObj {
+            vtbl: *const ProxyVtbl,
+            refs: AtomicU32,
+            inner: usize,
+        }
+
+        unsafe extern "system" fn proxy_qi(
+            this: usize,
+            iid: *const super::Guid,
+            out: *mut usize,
+        ) -> i32 {
+            let proxy = unsafe { &*(this as *const ProxyObj) };
+            let got = unsafe { &*iid };
+            let want = super::IID_UNWRAPPED_OBJECT;
+            if (got.0, got.1, got.2, got.3) == (want.0, want.1, want.2, want.3) {
+                unsafe { fake_add_ref(proxy.inner) };
+                unsafe { *out = proxy.inner };
+                S_OK
+            } else {
+                if !out.is_null() {
+                    unsafe { *out = 0 };
+                }
+                E_NOINTERFACE
+            }
+        }
+
+        unsafe extern "system" fn proxy_add_ref(this: usize) -> u32 {
+            let proxy = unsafe { &*(this as *const ProxyObj) };
+            proxy.refs.fetch_add(1, Ordering::Relaxed) + 1
+        }
+
+        unsafe extern "system" fn proxy_release(this: usize) -> u32 {
+            let proxy = unsafe { &*(this as *const ProxyObj) };
+            proxy.refs.fetch_sub(1, Ordering::Relaxed).saturating_sub(1)
+        }
+
+        static PROXY_VTBL: ProxyVtbl = ProxyVtbl {
+            query_interface: proxy_qi,
+            add_ref: proxy_add_ref,
+            release: proxy_release,
+        };
+
+        // Null pointer returns None without dereferencing.
+        assert!(unsafe { super::unwrap_reshade::<IFakeCom>(0) }.is_none());
+
+        // Non-proxy object (QI fails) returns None without altering refcount.
+        let inner = make_fake();
+        let inner_raw = (&*inner as *const FakeObj) as usize;
+        assert!(unsafe { super::unwrap_reshade::<IFakeCom>(inner_raw) }.is_none());
+        assert_eq!(inner.refs.load(Ordering::Relaxed), 1);
+
+        // ReShade proxy returns AddRef'd inner pointer and releases it on drop.
+        let proxy = Box::new(ProxyObj {
+            vtbl: &PROXY_VTBL,
+            refs: AtomicU32::new(1),
+            inner: inner_raw,
+        });
+        let proxy_raw = (&*proxy as *const ProxyObj) as usize;
+        let unwrapped = unsafe { super::unwrap_reshade::<IFakeCom>(proxy_raw) }
+            .expect("proxy unwraps to inner COM object");
+        assert_eq!(unwrapped.as_raw(), inner_raw);
+        assert_eq!(inner.refs.load(Ordering::Relaxed), 2);
+        assert_eq!(proxy.refs.load(Ordering::Relaxed), 1);
+        drop(unwrapped);
+        assert_eq!(inner.refs.load(Ordering::Relaxed), 1);
+        assert_eq!(proxy.refs.load(Ordering::Relaxed), 1);
     }
 }

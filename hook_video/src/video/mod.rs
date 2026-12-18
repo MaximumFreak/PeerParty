@@ -227,9 +227,84 @@ const OBS_VULKAN_HOOK_DLL: [u16; 17] = wide_ascii(b"obs-vulkan64.dll");
 #[cfg(target_pointer_width = "32")]
 const OBS_VULKAN_HOOK_DLL: [u16; 17] = wide_ascii(b"obs-vulkan32.dll");
 
+#[cfg(target_pointer_width = "64")]
+const RESHADE_DLL: [u16; 14] = wide_ascii(b"ReShade64.dll");
+#[cfg(target_pointer_width = "32")]
+const RESHADE_DLL: [u16; 14] = wide_ascii(b"ReShade32.dll");
+
+const RESHADE_PROXY_DXGI: [u16; 9] = wide_ascii(b"dxgi.dll");
+const RESHADE_PROXY_D3D11: [u16; 10] = wide_ascii(b"d3d11.dll");
+const RESHADE_PROXY_D3D12: [u16; 10] = wide_ascii(b"d3d12.dll");
+const RESHADE_PROXY_D3D9: [u16; 9] = wide_ascii(b"d3d9.dll");
+const RESHADE_PROXY_OPENGL32: [u16; 13] = wide_ascii(b"opengl32.dll");
+const RESHADE_PROXY_DINPUT8: [u16; 12] = wide_ascii(b"dinput8.dll");
+
+const RESHADE_PROXY_DLLS: &[&[u16]] = &[
+    &RESHADE_PROXY_DXGI,
+    &RESHADE_PROXY_D3D11,
+    &RESHADE_PROXY_D3D12,
+    &RESHADE_PROXY_D3D9,
+    &RESHADE_PROXY_OPENGL32,
+    &RESHADE_PROXY_DINPUT8,
+];
+
+const RESHADE_CHECK_INTERVAL_MS: u64 = 1_000;
+static RESHADE_DETECTED: AtomicBool = AtomicBool::new(false);
+static RESHADE_LAST_CHECK_MS: AtomicU64 = AtomicU64::new(0);
+
 fn module_loaded_w(name: &[u16]) -> bool {
     let _last_err = crate::sys::win::LastErrorGuard::new();
     unsafe { !windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name.as_ptr()).is_null() }
+}
+
+fn module_exports_proc_w(name: &[u16], proc: &std::ffi::CStr) -> bool {
+    let _last_err = crate::sys::win::LastErrorGuard::new();
+    unsafe {
+        let h = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        windows_sys::Win32::System::LibraryLoader::GetProcAddress(h, proc.as_ptr().cast()).is_some()
+    }
+}
+
+/// Pure throttling decision for `reshade_loaded`: once detected, never re-probes;
+/// otherwise probes immediately on first call (`last_check_ms == 0`) or once
+/// `RESHADE_CHECK_INTERVAL_MS` has elapsed since the previous check.
+pub(crate) fn should_probe_reshade(detected: bool, last_check_ms: u64, now_ms: u64) -> bool {
+    !detected
+        && (last_check_ms == 0 || now_ms.saturating_sub(last_check_ms) >= RESHADE_CHECK_INTERVAL_MS)
+}
+
+fn probe_reshade_modules() -> bool {
+    module_loaded_w(&RESHADE_DLL)
+        || RESHADE_PROXY_DLLS
+            .iter()
+            .any(|dll| module_exports_proc_w(dll, c"ReShadeVersion"))
+}
+
+/// Returns `true` when ReShade is loaded in the game process — either directly as
+/// `ReShade64.dll` / `ReShade32.dll` or as a renamed graphics/input proxy DLL
+/// (`dxgi.dll`, `d3d11.dll`, `d3d12.dll`, `d3d9.dll`, `opengl32.dll`, `dinput8.dll`)
+/// exporting `ReShadeVersion`.
+///
+/// Latches `true` once detected; while undetected, throttles `GetModuleHandleW` /
+/// `GetProcAddress` re-probes to at most once per `RESHADE_CHECK_INTERVAL_MS`.
+pub(crate) fn reshade_loaded() -> bool {
+    if RESHADE_DETECTED.load(Ordering::Acquire) {
+        return true;
+    }
+    let now_ms = video_now_ms();
+    let last = RESHADE_LAST_CHECK_MS.load(Ordering::Relaxed);
+    if !should_probe_reshade(false, last, now_ms) {
+        return false;
+    }
+    let detected = probe_reshade_modules();
+    if detected {
+        RESHADE_DETECTED.store(true, Ordering::Release);
+    }
+    RESHADE_LAST_CHECK_MS.store(now_ms, Ordering::Relaxed);
+    detected
 }
 
 /// Returns `true` when `val` (e.g. `VK_LAYER_OBS_HOOK`) indicates an OBS Vulkan capture
@@ -1031,5 +1106,23 @@ mod tests {
         assert!(super::obs_vulkan_env_active(Some("true")));
         assert!(super::obs_vulkan_env_active(Some("on")));
         assert!(super::obs_vulkan_env_active(Some("yes")));
+    }
+
+    #[test]
+    fn should_probe_reshade_latches_and_throttles() {
+        assert!(!super::should_probe_reshade(true, 0, 1));
+        assert!(!super::should_probe_reshade(true, 1, 10_000));
+        assert!(super::should_probe_reshade(false, 0, 1));
+        assert!(!super::should_probe_reshade(
+            false,
+            100,
+            100 + super::RESHADE_CHECK_INTERVAL_MS - 1
+        ));
+        assert!(super::should_probe_reshade(
+            false,
+            100,
+            100 + super::RESHADE_CHECK_INTERVAL_MS
+        ));
+        assert!(!super::should_probe_reshade(false, 500, 100));
     }
 }

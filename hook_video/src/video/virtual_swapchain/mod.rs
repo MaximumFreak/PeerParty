@@ -152,30 +152,40 @@ pub(crate) fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {
 }
 
 /// Pure policy helper: returns `true` when virtual DXGI swapchain should be enabled
-/// given `PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN` and whether OBS Game Capture is loaded.
+/// given `PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN` and whether a conflicting graphics hook
+/// (OBS Game Capture or ReShade) is loaded.
 /// Explicit `0`/`false`/`off`/`no` always disables; explicit `1`/`true`/`on`/`yes`
-/// forces it on even when OBS is loaded; unset/default auto-disables when OBS is loaded.
-pub(crate) fn virtual_swapchain_allowed_val(val: Option<&str>, obs_loaded: bool) -> bool {
+/// forces it on even when a conflicting hook is loaded; unset/default auto-disables when
+/// one is loaded.
+pub(crate) fn virtual_swapchain_allowed_val(val: Option<&str>, conflict_hook_loaded: bool) -> bool {
     if !is_virtual_swapchain_enabled_val(val) {
         return false;
     }
-    !obs_loaded || val.and_then(env::parse_bool) == Some(true)
+    !conflict_hook_loaded || val.and_then(env::parse_bool) == Some(true)
 }
 
 static OBS_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
+static RESHADE_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Returns `true` unless `PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN` is explicitly disabled or
-/// OBS Game Capture is loaded (unless explicitly forced on).
+/// OBS Game Capture / ReShade is loaded (unless explicitly forced on).
 pub(crate) fn is_virtual_swapchain_enabled() -> bool {
     let val = std::env::var(env::DXGI_VIRTUAL_SWAPCHAIN).ok();
     if !is_virtual_swapchain_enabled_val(val.as_deref()) {
         return false;
     }
     let obs = super::obs_graphics_hook_loaded();
-    if !virtual_swapchain_allowed_val(val.as_deref(), obs) {
-        if !OBS_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
+    let reshade = super::reshade_loaded();
+    if !virtual_swapchain_allowed_val(val.as_deref(), obs || reshade) {
+        if obs && !OBS_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
             log!(
                 "video: OBS graphics hook detected; disabling virtual DXGI swapchain for coexistence (set {}=1 to force)",
+                env::DXGI_VIRTUAL_SWAPCHAIN
+            );
+        }
+        if reshade && !RESHADE_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
+            log!(
+                "video: ReShade detected; disabling virtual DXGI swapchain for coexistence (set {}=1 to force)",
                 env::DXGI_VIRTUAL_SWAPCHAIN
             );
         }
