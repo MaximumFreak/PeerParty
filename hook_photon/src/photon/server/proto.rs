@@ -170,14 +170,30 @@ pub const TCP_BASE: usize = 6;
 
 /// WebSocket ports (`ConnectionProtocol.WebSocket`), as Photon Cloud's: name server
 /// 9093 (and 80, where older Realtime clients dial it), master 9090, game 9091. Their
-/// connections use socket indexes `WS_BASE..WS_BASE + 3`.
+/// connections use socket indexes `WS_BASE..WS_BASE + 3` (plain `ws://`) and
+/// `WSS_BASE..WSS_BASE + 3` (`wss://` terminated by wss.rs).
 pub const WS_PORTS: [u16; 3] = [9093, 9090, 9091];
 pub const WS_NAME_PORT_OLD: u16 = 80;
 pub const WS_BASE: usize = 9;
+pub const WSS_BASE: usize = 12;
 
-/// Whether a socket index is a WebSocket one.
+/// Direct Photon Chat FrontEnd ports (for clients with `UseNameServer = false`).
+pub const CHAT_UDP_PORT: u16 = 5057;
+pub const CHAT_TCP_PORT: u16 = 4532;
+pub const CHAT_WS_PORT: u16 = 9092;
+pub const CHAT_WSS_PORT: u16 = 19092;
+
+/// RFC 5389 STUN Binding responder port for Fusion.
+pub const STUN_UDP_PORT: u16 = 3478;
+
+/// Whether a socket index is a WebSocket one (plain `ws://` or `wss://`).
 pub fn is_ws(index: usize) -> bool {
     index >= WS_BASE
+}
+
+/// Whether a socket index is a secure WebSocket (`wss://`) one.
+pub fn is_wss(index: usize) -> bool {
+    index >= WSS_BASE
 }
 
 pub fn socket_index(role: Role, alt: bool) -> usize {
@@ -265,6 +281,13 @@ mod tests {
             assert_eq!(socket_role(ws), (role, false));
             assert!(is_tcp(ws));
             assert!(is_ws(ws));
+            assert!(!is_wss(ws));
+
+            let wss = WSS_BASE + i;
+            assert_eq!(socket_role(wss), (role, false));
+            assert!(is_tcp(wss));
+            assert!(is_ws(wss));
+            assert!(is_wss(wss));
         }
     }
 

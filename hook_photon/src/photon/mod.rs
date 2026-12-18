@@ -154,10 +154,14 @@ pub fn is_server_target(dest: std::net::SocketAddrV4, is_udp: bool) -> bool {
     let port = dest.port();
     if is_udp {
         server::PORTS.iter().flatten().any(|&p| p == port)
+            || port == server::CHAT_UDP_PORT
+            || port == server::STUN_UDP_PORT
     } else {
         server::TCP_PORTS.contains(&port)
             || server::WS_PORTS.contains(&port)
             || port == server::WS_NAME_PORT_OLD
+            || port == server::CHAT_TCP_PORT
+            || port == server::CHAT_WS_PORT
             || wss::PORTS.contains(&port)
     }
 }
@@ -911,7 +915,7 @@ mod glue_tests {
             true
         ));
         note_given(ip);
-        for p in [5058, 5055, 5056, 27000, 27001, 27002] {
+        for p in [5058, 5055, 5056, 5057, 27000, 27001, 27002, 3478] {
             assert!(
                 is_server_target(std::net::SocketAddrV4::new(ip, p), true),
                 "udp {p}"
@@ -922,7 +926,7 @@ mod glue_tests {
             );
         }
         for p in [
-            4533, 4530, 4531, 9093, 9090, 9091, 80, 443, 19093, 19090, 19091,
+            4533, 4530, 4531, 4532, 9093, 9090, 9091, 9092, 80, 443, 19093, 19090, 19091, 19092,
         ] {
             assert!(
                 is_server_target(std::net::SocketAddrV4::new(ip, p), false),
