@@ -5,11 +5,16 @@
 //! can construct isolated instances via [`XboxLiveState::new`] without colliding
 //! on process-global statics.
 
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use super::Title;
+use super::Waits;
+use super::mpa::MpaState;
+use super::mpsd::MpsdState;
 use super::real::RealPrivacyState;
+use super::rta::RtaState;
 use super::ui::UiState;
 use super::winhttp::WinHttpState;
 
@@ -17,7 +22,12 @@ use super::winhttp::WinHttpState;
 pub struct XboxLiveState {
     pub(crate) title: OnceLock<Option<Title>>,
     pub(crate) me: AtomicU64,
+    pub(crate) pump_started: OnceLock<()>,
+    pub(crate) waits: (Mutex<Waits>, Condvar),
     pub(crate) real: RealPrivacyState,
+    pub(crate) rta: RtaState,
+    pub(crate) mpsd: MpsdState,
+    pub(crate) mpa: MpaState,
     pub(crate) ui: UiState,
     pub(crate) winhttp: WinHttpState,
 }
@@ -28,7 +38,15 @@ impl XboxLiveState {
         Self {
             title: OnceLock::new(),
             me: AtomicU64::new(0),
+            pump_started: OnceLock::new(),
+            waits: (
+                Mutex::new("xboxlive.waits", Waits::default()),
+                Condvar::new(),
+            ),
             real: RealPrivacyState::new(),
+            rta: RtaState::new(),
+            mpsd: MpsdState::new(),
+            mpa: MpaState::new(),
             ui: UiState::new(),
             winhttp: WinHttpState::new(),
         }

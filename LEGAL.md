@@ -37,8 +37,10 @@ players on one PC, directly with friends, and after its online services have clo
   - the sign-in between players (Steam's auth tickets, a game server approving a player)
     accepts every player PeerParty connects you to, as the owner of their copy, without
     asking Steam;
-  - Xbox Live friends, presence and privacy queries are answered for the players
-    PeerParty connects you to, with every permission allowed;
+  - Xbox Live friends, profile, presence, privacy, Multiplayer Session Directory (MPSD)
+    sessions and handles, Real-Time Activity (RTA) notifications, and Multiplayer Activity
+    (MPA) queries are answered locally for the players PeerParty connects you to, with
+    real privacy block/mute lists merged when reachable;
   - EOS sessions report sanctions as disabled, with no sanctioned players (Epic's
     sanctions query itself still fails as offline);
   - Demonware sign-in, lobby authentication and token requests succeed locally with

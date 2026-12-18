@@ -496,6 +496,12 @@ pub const FRONTS: &[FrontEntry] = &[
         layer: "shift",
         invite_carrier: false,
     },
+    FrontEntry {
+        name: "XboxLive",
+        label: "Xbox Live",
+        layer: "xboxlive",
+        invite_carrier: false,
+    },
 ];
 
 /// A front end by its name.

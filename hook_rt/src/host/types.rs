@@ -60,11 +60,13 @@ pub enum Front {
     Gfwl,
     /// Gearbox SHiFT (shift/), drained from its HTTP/XMPP handlers.
     Shift,
+    /// Xbox Live MPSD sessions & RTA (xboxlive/), drained from its own thread.
+    XboxLive,
 }
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 11] = [
+    pub const ALL: [Front; 12] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -76,6 +78,7 @@ impl Front {
         Front::Vivox,
         Front::Gfwl,
         Front::Shift,
+        Front::XboxLive,
     ];
 
     /// Its name in the overlay state's `sdks` and in the catalog (`catalog::FRONTS`).
@@ -92,6 +95,7 @@ impl Front {
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",
+            Front::XboxLive => "XboxLive",
         }
     }
 
