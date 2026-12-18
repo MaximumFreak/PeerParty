@@ -191,6 +191,10 @@ impl Server {
         self.conns.len()
     }
 
+    pub fn has_conn(&self, sock: usize, addr: SocketAddr) -> bool {
+        self.by_addr.contains_key(&(sock, addr))
+    }
+
     fn wss_address(role: Role) -> String {
         match role {
             Role::Name => "wss://ns.photonengine.io:19093".into(),
@@ -256,7 +260,9 @@ impl Server {
                 if self.conns.len() >= MAX_CONNS {
                     return Vec::new();
                 }
-                let n = &mut self.next_peer_id[sock];
+                let Some(n) = self.next_peer_id.get_mut(sock) else {
+                    return Vec::new();
+                };
                 *n = if *n >= 32000 { 1 } else { *n + 1 };
                 let Some(peer) = Peer::accept(&hdr, &cmds, *n, now) else {
                     return Vec::new();
@@ -1146,5 +1152,22 @@ mod tests {
             assert!(!addrs.is_empty());
             assert!(addrs.iter().all(|a| a == want), "got {addrs:?}");
         }
+    }
+
+    #[test]
+    fn on_datagram_ignores_out_of_range_socket_index() {
+        let mut srv = test_server();
+        let peer = SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 47100);
+        let mut client = Peer::connect(0x1234_5678, 255, 0);
+        let dgs = client.flush(0);
+        assert!(!dgs.is_empty());
+
+        assert!(srv.on_datagram(WSS_BASE + 3, peer, &dgs[0], 0).is_empty());
+        assert!(!srv.has_conn(WSS_BASE + 3, peer));
+        assert_eq!(srv.connection_count(), 0);
+
+        let outs = srv.on_datagram(1, peer, &dgs[0], 0);
+        assert!(!outs.is_empty());
+        assert!(srv.has_conn(1, peer));
     }
 }

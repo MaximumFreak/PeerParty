@@ -374,6 +374,10 @@ impl UdpSenders {
             let _ = s.send_to(data, to);
         }
     }
+
+    fn prune_chat_peers(&mut self, keep: impl Fn(SocketAddr) -> bool) {
+        self.chat_peers.retain(|addr| keep(*addr));
+    }
 }
 
 /// Hands the server's datagrams to UDP sockets or to TCP adapters, and the adapters'
@@ -787,11 +791,13 @@ impl Host {
                         route(&mut server, &mut adapters, &udp_senders, outs, t);
                     }
                     Some(Input::ChatUdp(from, data)) => {
-                        if udp_senders.chat_peers.len() > 4096 {
-                            udp_senders.chat_peers.clear();
+                        if udp_senders.chat_peers.len() >= 1024 {
+                            udp_senders.prune_chat_peers(|addr| server.has_conn(1, addr));
                         }
-                        udp_senders.chat_peers.insert(from);
                         let outs = server.on_datagram(1, from, &data, t);
+                        if server.has_conn(1, from) {
+                            udp_senders.chat_peers.insert(from);
+                        }
                         route(&mut server, &mut adapters, &udp_senders, outs, t);
                     }
                     Some(Input::TcpOpen(sock, from, stream)) => {
@@ -864,6 +870,7 @@ impl Host {
                 if t >= next {
                     let outs = server.tick(t);
                     route(&mut server, &mut adapters, &udp_senders, outs, t);
+                    udp_senders.prune_chat_peers(|addr| server.has_conn(1, addr));
                     // The adapters' own acks and pings.
                     let keys: Vec<(usize, SocketAddr)> = adapters.keys().copied().collect();
                     for k in keys {
@@ -1002,5 +1009,19 @@ mod tests {
         assert!(stun_binding_response(&bad_cookie, peer).is_none());
         let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, 54321));
         assert!(stun_binding_response(&req, v6).is_none());
+    }
+
+    #[test]
+    fn udp_senders_prune_chat_peers_keeps_only_active_connections() {
+        let active = SocketAddr::from((Ipv4Addr::LOCALHOST, 51001));
+        let stale = SocketAddr::from((Ipv4Addr::LOCALHOST, 51002));
+        let mut senders = UdpSenders {
+            sockets: Vec::new(),
+            chat: None,
+            chat_peers: HashSet::from([active, stale]),
+        };
+        senders.prune_chat_peers(|addr| addr == active);
+        assert!(senders.chat_peers.contains(&active));
+        assert!(!senders.chat_peers.contains(&stale));
     }
 }
