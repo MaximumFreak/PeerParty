@@ -14,6 +14,7 @@ pub(crate) mod vlan;
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use peerparty_core::{Event, Lan};
@@ -37,6 +38,9 @@ fn init_queues() -> Mutex<HashMap<Front, VecDeque<Event>>> {
 
 struct NetState {
     lan: OnceLock<Option<Lan>>,
+    /// Non-blocking guard serializing `poll_events` + queue insertion so concurrent
+    /// callers never drain/deliver LAN events out of order or block on SDK locks.
+    polling: AtomicBool,
     queues: LazyLock<Mutex<HashMap<Front, VecDeque<Event>>>>,
     /// Each front end's part of our LAN presence ("steam", "eos").
     presence: Mutex<BTreeMap<&'static str, Vec<(String, String)>>>,
@@ -51,6 +55,7 @@ impl NetState {
     const fn new() -> Self {
         Self {
             lan: OnceLock::new(),
+            polling: AtomicBool::new(false),
             queues: LazyLock::new(init_queues),
             presence: Mutex::new("net.presence", BTreeMap::new()),
             dedicated: OnceLock::new(),
@@ -773,11 +778,8 @@ pub fn take(front: Front) -> Vec<Event> {
     let Some(lan) = STATE.lan.get().and_then(|l| l.as_ref()) else {
         return Vec::new();
     };
-    let events = poll_events(lan);
+    poll_and_distribute(lan);
     let mut q = crate::sys::lock(&STATE.queues);
-    for ev in events {
-        distribute(&mut q, ev);
-    }
     q.get_mut(&front)
         .map(|q| q.drain(..).collect())
         .unwrap_or_default()
@@ -795,11 +797,8 @@ pub fn take_one(
     others: impl Fn(&Event) -> bool,
 ) -> Option<Event> {
     let lan = STATE.lan.get().and_then(|l| l.as_ref())?;
-    let events = poll_events(lan);
+    poll_and_distribute(lan);
     let mut q = crate::sys::lock(&STATE.queues);
-    for ev in events {
-        distribute(&mut q, ev);
-    }
     pick(q.get_mut(&front)?, want, others)
 }
 
@@ -824,13 +823,64 @@ pub fn pump() {
     let Some(lan) = STATE.lan.get().and_then(|l| l.as_ref()) else {
         return;
     };
+    poll_and_distribute(lan);
+}
+
+struct PollGuard<'a>(&'a AtomicBool);
+
+impl<'a> PollGuard<'a> {
+    fn try_acquire(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for PollGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+enum Target {
+    All,
+    One(Front),
+}
+
+/// Drains newly arrived LAN events and enqueues them onto front-end queues in FIFO order.
+///
+/// Serialized via a non-blocking guard (`STATE.polling`) so concurrent `take`/`take_one`/`pump`
+/// callers never process disjoint `lan.poll()` batches out of order across `ipfwd::event`,
+/// `check_version`, `invite::arrived`, and queue insertion, while avoiding any blocking wait
+/// that could deadlock with callers holding SDK locks.
+fn poll_and_distribute(lan: &Lan) {
+    let Some(_guard) = PollGuard::try_acquire(&STATE.polling) else {
+        return;
+    };
     let events = poll_events(lan);
     if events.is_empty() {
         return;
     }
+    let fronts_snap = events
+        .iter()
+        .any(|ev| matches!(ev, Event::Invite { .. }))
+        .then(fronts);
+    let routed: Vec<(Target, Event)> = events
+        .into_iter()
+        .filter_map(|ev| {
+            let target = match fronts_snap.as_deref() {
+                Some(f) => resolve_target(&ev, f)?,
+                None => Target::All,
+            };
+            Some((target, ev))
+        })
+        .collect();
+    if routed.is_empty() {
+        return;
+    }
     let mut q = crate::sys::lock(&STATE.queues);
-    for ev in events {
-        distribute(&mut q, ev);
+    for (target, ev) in routed {
+        enqueue(&mut q, target, ev);
     }
 }
 
@@ -889,16 +939,23 @@ fn poll_events(lan: &Lan) -> Vec<Event> {
     out
 }
 
-fn distribute(q: &mut HashMap<Front, VecDeque<Event>>, ev: Event) {
-    let fronts: Vec<Front> = q.keys().copied().collect();
-    for f in &fronts {
-        if wants(*f, &ev, &fronts)
-            && let Some(queue) = q.get_mut(f)
-        {
-            if queue.len() >= QUEUE_LIMIT {
-                queue.pop_front();
+fn enqueue(q: &mut HashMap<Front, VecDeque<Event>>, target: Target, ev: Event) {
+    match target {
+        Target::All => {
+            for queue in q.values_mut() {
+                if queue.len() >= QUEUE_LIMIT {
+                    queue.pop_front();
+                }
+                queue.push_back(ev.clone());
             }
-            queue.push_back(ev.clone());
+        }
+        Target::One(front) => {
+            if let Some(queue) = q.get_mut(&front) {
+                if queue.len() >= QUEUE_LIMIT {
+                    queue.pop_front();
+                }
+                queue.push_back(ev);
+            }
         }
     }
 }
@@ -911,8 +968,17 @@ pub fn redeliver(ev: Event) {
     {
         return;
     }
+    let target = if matches!(ev, Event::Invite { .. }) {
+        let fronts = fronts();
+        let Some(t) = resolve_target(&ev, &fronts) else {
+            return;
+        };
+        t
+    } else {
+        Target::All
+    };
     let mut q = crate::sys::lock(&STATE.queues);
-    distribute(&mut q, ev);
+    enqueue(&mut q, target, ev);
 }
 
 /// An invite to a lobby we're already in, or to the place our own rich presence
@@ -932,16 +998,17 @@ fn already_there(connect: &str, lobby: Option<&peerparty_core::Lobby>) -> bool {
 }
 
 /// An invite is accepted through one SDK only, or the game would join twice.
-fn wants(front: Front, ev: &Event, fronts: &[Front]) -> bool {
+/// Resolved outside `STATE.queues` because `invite::taker` queries SDK front-end locks.
+fn resolve_target(ev: &Event, fronts: &[Front]) -> Option<Target> {
     let Event::Invite { connect, lobby, .. } = ev else {
-        return true;
+        return Some(Target::All);
     };
     // One front end takes it (invite/mod.rs `taker`): an EOS custom invite or request
     // to join is EOS's alone, a PlayFab lobby's connection string the PlayFab
     // Multiplayer library's; else Steam for a Steam lobby or a connect string the game
     // listens for, then Galaxy's join requests, then EOS's lobbies, sessions and presence.
     let ns = lobby.as_ref().map(|l| l.namespace.as_str());
-    crate::invite::taker(connect, ns, fronts) == Some(front)
+    crate::invite::taker(connect, ns, fronts).map(Target::One)
 }
 
 #[cfg(test)]
@@ -1223,5 +1290,64 @@ mod tests {
         assert!(says_version(true, None));
         assert!(says_version(true, Some("0.1.0.8")));
         assert!(says_version(false, Some("0.1.0.8")));
+    }
+
+    #[test]
+    fn poll_guard_serializes_and_releases_on_drop_and_panic() {
+        use std::sync::atomic::AtomicBool;
+
+        let flag = AtomicBool::new(false);
+        let guard = super::PollGuard::try_acquire(&flag);
+        assert!(guard.is_some());
+        assert!(super::PollGuard::try_acquire(&flag).is_none());
+        drop(guard);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = super::PollGuard::try_acquire(&flag).expect("re-acquired");
+            panic!("simulated panic during poll");
+        }));
+        assert!(panicked.is_err());
+        assert!(super::PollGuard::try_acquire(&flag).is_some());
+    }
+
+    #[test]
+    fn enqueue_routes_all_and_single_targets_in_fifo_order() {
+        use peerparty_core::Event;
+        use std::collections::{HashMap, VecDeque};
+
+        let mut queues: HashMap<Front, VecDeque<Event>> = HashMap::from([
+            (Front::Steam, VecDeque::new()),
+            (Front::Eos, VecDeque::new()),
+        ]);
+
+        super::enqueue(
+            &mut queues,
+            super::Target::All,
+            Event::LobbyUpdated { lobby: "l1".into() },
+        );
+        super::enqueue(
+            &mut queues,
+            super::Target::One(Front::Steam),
+            Event::LobbyUpdated { lobby: "l2".into() },
+        );
+        super::enqueue(
+            &mut queues,
+            super::Target::One(Front::Galaxy),
+            Event::LobbyUpdated { lobby: "l3".into() },
+        );
+
+        let lobbies = |f: Front| -> Vec<String> {
+            queues
+                .get(&f)
+                .into_iter()
+                .flatten()
+                .filter_map(|ev| match ev {
+                    Event::LobbyUpdated { lobby } => Some(lobby.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(lobbies(Front::Steam), vec!["l1", "l2"]);
+        assert_eq!(lobbies(Front::Eos), vec!["l1"]);
     }
 }
