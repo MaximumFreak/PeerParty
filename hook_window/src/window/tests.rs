@@ -1237,3 +1237,36 @@ fn forwarded_input_clamps_out_of_range_i16_values() {
     assert_eq!(lp as u16 as i16, i16::MAX);
     assert_eq!((lp >> 16) as u16 as i16, i16::MIN);
 }
+
+#[test]
+fn enum_display_monitors_clips_virtual_pane_rect() {
+    let rect = |l, t, r, b| RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    let eq = |a: Option<RECT>, b: Option<(i32, i32, i32, i32)>| {
+        a.map(|r| (r.left, r.top, r.right, r.bottom)) == b
+    };
+
+    let clipped = |c| display::clipped_pane_monitor_rect(960, 540, c);
+    // NULL clip yields full virtual pane rect.
+    assert!(eq(clipped(None), Some((0, 0, 960, 540))));
+    // Exact zeroed-origin clip (e.g. from patched DEVMODE.dmPosition) intersects the pane.
+    assert!(eq(
+        clipped(Some(rect(0, 0, 960, 540))),
+        Some((0, 0, 960, 540))
+    ));
+    // Partial overlap returns the intersection rect per Win32 EnumDisplayMonitors semantics.
+    assert!(eq(
+        clipped(Some(rect(-100, 50, 400, 900))),
+        Some((0, 50, 400, 540))
+    ));
+    // Disjoint and edge-touching clip rects yield None (no fallback to physical monitors).
+    assert!(clipped(Some(rect(1920, 0, 3840, 1080))).is_none());
+    assert!(clipped(Some(rect(-960, 0, 0, 540))).is_none());
+    // Empty and inverted clip rects yield None safely.
+    assert!(clipped(Some(rect(100, 100, 100, 200))).is_none());
+    assert!(clipped(Some(rect(400, 100, 200, 300))).is_none());
+}

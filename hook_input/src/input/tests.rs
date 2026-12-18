@@ -1569,3 +1569,49 @@ fn last_error_guard_preserves_thread_last_error() {
     }
     assert_eq!(unsafe { GetLastError() }, 0x1337);
 }
+
+#[test]
+fn blocked_raw_mouse_data_zeroes_payload_instead_of_returning_error() {
+    let len = RAW_HEADER + RAWMOUSE_SIZE;
+    let mut mouse = vec![0u8; len];
+    mouse[0..4].copy_from_slice(&RIM_TYPEMOUSE.to_le_bytes());
+    let m = RAW_HEADER;
+    mouse[m..m + 2].copy_from_slice(&MOUSE_MOVE_ABSOLUTE.to_le_bytes());
+    mouse[m + 4..m + 6].copy_from_slice(&0x0001u16.to_le_bytes());
+    mouse[m + 6..m + 8].copy_from_slice(&120u16.to_le_bytes());
+    mouse[m + 8..m + 12].copy_from_slice(&0xFFFFu32.to_le_bytes());
+    mouse[m + 12..m + 16].copy_from_slice(&42i32.to_le_bytes());
+    mouse[m + 16..m + 20].copy_from_slice(&(-17i32).to_le_bytes());
+    mouse[m + 20..m + 24].copy_from_slice(&0xCAFEu32.to_le_bytes());
+
+    // Kept mouse report is returned unchanged.
+    let mut kept_mouse = mouse.clone();
+    assert_eq!(
+        finalize_raw_input_data(&mut kept_mouse, RAW_HEADER, len as u32, true),
+        len as u32
+    );
+    assert_eq!(kept_mouse, mouse);
+
+    // Blocked mouse report zeroes RAWMOUSE and returns rc instead of u32::MAX.
+    let rc = finalize_raw_input_data(&mut mouse, RAW_HEADER, len as u32, false);
+    assert_eq!(rc, len as u32);
+    assert_eq!(&mouse[m..m + RAWMOUSE_SIZE], &[0u8; RAWMOUSE_SIZE]);
+
+    // Truncated blocked mouse report still returns u32::MAX safely.
+    let mut short_mouse = vec![0u8; RAW_HEADER + 8];
+    short_mouse[0..4].copy_from_slice(&RIM_TYPEMOUSE.to_le_bytes());
+    assert_eq!(
+        finalize_raw_input_data(&mut short_mouse, RAW_HEADER, (RAW_HEADER + 8) as u32, false),
+        u32::MAX
+    );
+
+    // Blocked keyboard and HID reports still return u32::MAX.
+    for kind in [RIM_TYPEKEYBOARD, RIM_TYPEHID] {
+        let mut other = vec![0x5Au8; len];
+        other[0..4].copy_from_slice(&kind.to_le_bytes());
+        assert_eq!(
+            finalize_raw_input_data(&mut other, RAW_HEADER, len as u32, false),
+            u32::MAX
+        );
+    }
+}

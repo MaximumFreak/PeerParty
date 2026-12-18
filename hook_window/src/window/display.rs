@@ -605,20 +605,52 @@ pub fn monitor_device_name(mon: isize) -> Option<[u8; 32]> {
     (ok != 0 && info.sz_device[0] != 0).then_some(info.sz_device)
 }
 
+/// Pure helper: computes the virtual-pane rect passed to `EnumDisplayMonitors`'s callback
+/// when `hdc == 0`—the full `(0, 0, w, h)` pane rect when `clip` is `None`, or its
+/// non-empty intersection with `clip` when `Some`. Returns `None` if `clip` is empty,
+/// inverted, or disjoint from the virtual pane.
+pub(super) fn clipped_pane_monitor_rect(w: u32, h: u32, clip: Option<RECT>) -> Option<RECT> {
+    let pane = RECT {
+        left: 0,
+        top: 0,
+        right: clamp_i32(w),
+        bottom: clamp_i32(h),
+    };
+    let inter = match clip {
+        None => pane,
+        Some(c) => {
+            if c.left >= c.right || c.top >= c.bottom {
+                return None;
+            }
+            RECT {
+                left: pane.left.max(c.left),
+                top: pane.top.max(c.top),
+                right: pane.right.min(c.right),
+                bottom: pane.bottom.min(c.bottom),
+            }
+        }
+    };
+    (inter.left < inter.right && inter.top < inter.bottom).then_some(inter)
+}
+
 crate::sys::ffi::ffi_fn! {
     /// `EnumDisplayMonitors` of the whole desktop in a pane: one monitor, the one the pane
-    /// is on, the pane's size (as `GetMonitorInfo` says it). A game that lists monitors to
-    /// pick the biggest, or to span them, finds only its pane.
+    /// is on, the pane's size (as `GetMonitorInfo` says it), intersected with any `clip`
+    /// rect when `hdc == 0`. A game that lists monitors to pick the biggest, or probes
+    /// `EnumDisplayMonitors(NULL, &rect, ...)` using zeroed `DEVMODE.dmPosition` on a
+    /// secondary monitor, finds only its pane.
     pub(super) unsafe extern "system" fn detour_enum_display_monitors(hdc: isize, clip: *const RECT, f: Option<MonitorEnumProc>, data: isize) -> i32 {
         let Some(hook) = ENUM_MONITORS.get() else { return 0 };
         let (Some(mon), Some((w, h)), Some(f)) = (pane_monitor(), screen_for_caller(), f) else {
             return unsafe { hook.call(hdc, clip, f, data) };
         };
-        if hdc != 0 || !clip.is_null() {
+        if hdc != 0 {
             return unsafe { hook.call(hdc, clip, Some(f), data) };
         }
-        let mut r = RECT { left: 0, top: 0, right: clamp_i32(w), bottom: clamp_i32(h) };
-        unsafe { f(mon, 0, &mut r, data) };
+        let clip_rect = (!clip.is_null()).then(|| unsafe { *clip });
+        if let Some(mut r) = clipped_pane_monitor_rect(w, h, clip_rect) {
+            unsafe { f(mon, 0, &mut r, data) };
+        }
         1
     }
 }

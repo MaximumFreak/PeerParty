@@ -15,8 +15,11 @@ use super::device_hooks::{
     set_data_format, set_property,
 };
 use super::state::{DETOURS, Dev, Kind, STATE, allow_standby_guid, dev, probe_dev};
-use crate::input::{Policy, arm, arm_detour, device, module, proc_addr, release, slot, topology};
+use crate::input::{
+    GLOBALS, Policy, arm, arm_detour, device, module, proc_addr, release, slot, topology,
+};
 use crate::log;
+use peerparty_protocol::input_shm::InputSnapshot;
 
 /// dinput8.dll or dinput.dll is there (loaded, or at the hooks' install): its creation
 /// exports are hooked without calling into it (safe under the loader lock). Off the
@@ -271,6 +274,37 @@ struct EnumCtx {
     dropped: u32,
 }
 
+/// Pure helper: whether DirectInput should expose the cloaked standby/virtual carrier
+/// anchor for a joystick device.
+///
+/// On Windows, only `&IG_` (XInput-side) devices serve as the carrier so dual-API
+/// libraries (which deduplicate DirectInput against XInput via `IG_`) never register a
+/// duplicate joystick. On Wine/Proton, HID paths often lack `&IG_`, so non-`&IG_`
+/// carriers are allowed for DirectInput-only games—except when XInput standby is already
+/// active for the unseated copy, where exposing a non-`&IG_` DirectInput carrier would
+/// register a duplicate joystick alongside XInput slot 0.
+pub(super) fn allow_dinput_carrier_anchor(
+    carrier_needed: bool,
+    xinput_side: bool,
+    is_wine: bool,
+    xinput_standby_active: bool,
+) -> bool {
+    if !carrier_needed {
+        return false;
+    }
+    if xinput_side {
+        return true;
+    }
+    is_wine && !xinput_standby_active
+}
+
+/// Whether the game has actively polled XInput while this copy is unseated in Standby.
+fn xinput_standby_active(snap: &InputSnapshot) -> bool {
+    !snap.any_pad_connected()
+        && snap.is_pad_standby()
+        && GLOBALS.xinput.standby.load(Ordering::Relaxed) > 0
+}
+
 /// Whether DirectInput device `info` matches the single shared cloaked `&IG_` carrier
 /// anchor (agreeing with `device::standby_anchor()` used by Raw Input and `CreateFileW`,
 /// falling back to the first DirectInput GUID when HID placement isn't available).
@@ -304,9 +338,12 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
         return false;
     }
     let carrier_needed = device::needs_carrier_anchor(&snap);
-    if carrier_needed
-        && (info.xinput_side || crate::sys::wine::is_wine())
-        && is_dinput_carrier_anchor(&info, guid)
+    if allow_dinput_carrier_anchor(
+        carrier_needed,
+        info.xinput_side,
+        crate::sys::wine::is_wine(),
+        xinput_standby_active(&snap),
+    ) && is_dinput_carrier_anchor(&info, guid)
     {
         return false;
     }
@@ -375,8 +412,12 @@ fn create_device(
         let d = dev(made);
         let carrier_needed = device::needs_carrier_anchor(&snap);
         if d.kind == Kind::Joystick
-            && (d.xinput_side || crate::sys::wine::is_wine())
-            && carrier_needed
+            && allow_dinput_carrier_anchor(
+                carrier_needed,
+                d.xinput_side,
+                crate::sys::wine::is_wine(),
+                xinput_standby_active(&snap),
+            )
             && is_dinput_carrier_anchor(&d, guid)
         {
             let _ =
