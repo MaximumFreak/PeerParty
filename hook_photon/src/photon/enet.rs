@@ -594,13 +594,13 @@ impl Peer {
         }
     }
 
-    /// Parses an incoming datagram for this peer, decrypting `ty == 1` when configured.
+    /// Parses an incoming datagram for this peer, requiring `ty == 1` once datagram
+    /// encryption is active.
     pub fn parse_datagram(&self, data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
-        if data.len() >= 3 && data[2] == ENCRYPTED_TYPE {
-            let Some(crypto) = &self.datagram_crypto else {
-                return Err("encrypted datagram without keys");
-            };
+        if let Some(crypto) = &self.datagram_crypto {
             parse_encrypted(data, &crypto.aes, &crypto.hmac_key)
+        } else if data.len() >= 3 && data[2] == ENCRYPTED_TYPE {
+            Err("encrypted datagram without keys")
         } else {
             parse(data)
         }
@@ -1646,6 +1646,18 @@ mod tests {
             server.handle(&h, cmds, 11);
             assert_eq!(server.dispatch().unwrap().payload, b"init-with-token");
             server.enable_datagram_encryption(enc_key, hmac_key, random_seq);
+            // Once datagram encryption is active, plaintext and CRC datagrams are rejected.
+            assert!(server.parse_datagram(&init_dgs[0]).is_err());
+            let plain_crc = build(
+                &Header {
+                    peer_id: server.peer_id,
+                    crc: true,
+                    sent_time: 12,
+                    challenge: server.challenge,
+                },
+                &[],
+            );
+            assert!(server.parse_datagram(&plain_crc).is_err());
             assert!(server.send(0, b"init-response", true, false));
 
             let resp_dgs = server.flush(12);

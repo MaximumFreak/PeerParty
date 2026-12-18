@@ -58,6 +58,7 @@ impl Server {
             return;
         };
         let sock = c.sock;
+        let role = c.role();
         c.proto = Some(proto);
         c.init_app = hello.init.app_id.clone();
         let v = hello.init.version;
@@ -81,7 +82,8 @@ impl Server {
         // If this UDP connection's token negotiated datagram encryption, switch the
         // ENet peer over before queuing InitResponse so InitResponse and everything
         // after it go out encrypted (matching EnetPeer's VerifyConnect -> Init flow).
-        if !is_tcp(sock)
+        if role != Role::Name
+            && !is_tcp(sock)
             && let Some(token) = hello.token.as_deref()
             && let Some(Persist {
                 encryption:
