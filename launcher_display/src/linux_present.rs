@@ -1016,14 +1016,15 @@ impl PresentLoop {
         let (swap_handle, swap_size, swap_format, can_render_target) =
             (s.swap, s.size, s.format, s.can_render_target);
         let mut index = 0u32;
-        let r = unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
-        if r == OUT_OF_DATE {
+        let acquire_res =
+            unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
+        if acquire_res == OUT_OF_DATE {
             recreate_swap(b, swap);
             self.last_present = None;
             self.dirty = true;
             return true;
         }
-        if r != 0 && r != SUBOPTIMAL {
+        if acquire_res != 0 && acquire_res != SUBOPTIMAL {
             return true;
         }
         build_blit_panes(
@@ -1092,17 +1093,17 @@ impl PresentLoop {
             indices: &index,
             results: std::ptr::null_mut(),
         };
-        let r = unsafe { (f.present)(b.queue, &pi) };
+        let present_res = unsafe { (f.present)(b.queue, &pi) };
         if let Some(s) = swap.as_mut()
             && let Some(l) = s.image_layouts.get_mut(index as usize)
         {
-            *l = if r == 0 || r == SUBOPTIMAL {
+            *l = if present_res == 0 || present_res == SUBOPTIMAL {
                 PRESENT_SRC
             } else {
                 UNDEFINED
             };
         }
-        if r == 0 || r == SUBOPTIMAL {
+        if present_res == 0 || present_res == SUBOPTIMAL {
             self.last_present = Some(next_present_timestamp(
                 is_mailbox,
                 cur_sync,
@@ -1123,10 +1124,10 @@ impl PresentLoop {
         );
         self.coalescer.on_present(self.dirty);
         self.dirty = false;
-        if r == OUT_OF_DATE || r == SUBOPTIMAL {
+        if swapchain_needs_recreate_after_present(acquire_res, present_res) {
             b.wait();
             let resized = recreate_swap(b, swap);
-            if r == OUT_OF_DATE || resized {
+            if present_res == OUT_OF_DATE || resized {
                 self.last_present = None;
                 self.dirty = true;
             }
@@ -1139,9 +1140,24 @@ impl PresentLoop {
     }
 }
 
+fn swapchain_needs_recreate_after_present(acquire_res: i32, present_res: i32) -> bool {
+    acquire_res == SUBOPTIMAL || present_res == OUT_OF_DATE || present_res == SUBOPTIMAL
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swapchain_recreate_preserves_acquire_suboptimal() {
+        assert!(!swapchain_needs_recreate_after_present(0, 0));
+        assert!(swapchain_needs_recreate_after_present(SUBOPTIMAL, 0));
+        assert!(swapchain_needs_recreate_after_present(0, SUBOPTIMAL));
+        assert!(swapchain_needs_recreate_after_present(0, OUT_OF_DATE));
+        assert!(swapchain_needs_recreate_after_present(
+            SUBOPTIMAL, SUBOPTIMAL
+        ));
+    }
 
     #[test]
     fn sample_frame_nonblack_detects_content() {

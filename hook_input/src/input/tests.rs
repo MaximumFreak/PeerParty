@@ -1615,3 +1615,25 @@ fn blocked_raw_mouse_data_zeroes_payload_instead_of_returning_error() {
         );
     }
 }
+
+#[test]
+fn block_all_packet_number_bumps_once_and_skips_zero() {
+    let last_pkt = AtomicU32::new(41);
+    let active = AtomicBool::new(false);
+
+    // First blocked poll advances dwPacketNumber so packet-gated games read rest state.
+    assert_eq!(block_all_packet_number(&last_pkt, &active, None), 42);
+    // Subsequent blocked polls keep the latched packet number stable.
+    assert_eq!(block_all_packet_number(&last_pkt, &active, None), 42);
+
+    // Resuming normal routing clears `active`; next block bumps from latest packet.
+    active.store(false, Ordering::Release);
+    last_pkt.store(u32::MAX, Ordering::Relaxed);
+    assert_eq!(block_all_packet_number(&last_pkt, &active, None), 1);
+
+    // Cold PassThrough entry (last_pkt == 0) uses the real pad's current packet number.
+    let cold_pkt = AtomicU32::new(0);
+    let cold_active = AtomicBool::new(false);
+    assert_eq!(block_all_packet_number(&cold_pkt, &cold_active, Some(7)), 8);
+    assert_eq!(block_all_packet_number(&cold_pkt, &cold_active, Some(7)), 8);
+}

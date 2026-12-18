@@ -322,6 +322,36 @@ pub(super) fn note_xinput_active(out: *mut u8) {
     }
 }
 
+/// Returns a `dwPacketNumber` for `Policy::BlockAll` rest state on an XInput port.
+///
+/// On the first blocked poll, advances `last_pkt` by 1 (skipping 0 so games that treat
+/// `dwPacketNumber == 0` as uninitialized still process the update) so packet-gated
+/// readers observe the transition to rest instead of keeping held buttons, triggers, or
+/// sticks stuck while the overlay is open. Subsequent blocked polls keep returning the
+/// latched packet number until normal routing resumes.
+pub(super) fn block_all_packet_number(
+    last_pkt: &AtomicU32,
+    block_all_active: &AtomicBool,
+    fallback_pkt: Option<u32>,
+) -> u32 {
+    if !block_all_active.swap(true, Ordering::AcqRel) {
+        let prev = last_pkt.load(Ordering::Relaxed);
+        let base = if prev != 0 {
+            prev
+        } else {
+            fallback_pkt.unwrap_or(0)
+        };
+        let next = match base.wrapping_add(1) {
+            0 => 1,
+            n => n,
+        };
+        last_pkt.store(next, Ordering::Release);
+        next
+    } else {
+        last_pkt.load(Ordering::Acquire).max(1)
+    }
+}
+
 pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
     if in_xinput() {
         GLOBALS.xinput.reentrant.fetch_add(1, Ordering::Relaxed);
@@ -332,13 +362,23 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
     }
     match pad_policy() {
         Policy::PassThrough => {
+            let port = (pad as usize).min(3);
+            GLOBALS.xinput.block_all_active[port].store(false, Ordering::Release);
             let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
                 return ERROR_DEVICE_NOT_CONNECTED;
             };
-            let _g = XInputCall::enter();
-            unsafe { h.call(pad, out) }
+            let rc = {
+                let _g = XInputCall::enter();
+                unsafe { h.call(pad, out) }
+            };
+            if rc == 0 && !out.is_null() {
+                let pkt = unsafe { u32::from_le_bytes(*(out as *const [u8; 4])) };
+                GLOBALS.xinput.last_pkt[port].store(pkt, Ordering::Relaxed);
+            }
+            rc
         }
         Policy::BlockAll => {
+            let port = (pad as usize).min(3);
             let Some(h) = GLOBALS.detours.xinput.states.hooks[i].get() else {
                 return ERROR_DEVICE_NOT_CONNECTED;
             };
@@ -355,7 +395,11 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     prime_xinput14();
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        let pkt = GLOBALS.xinput.last_pkt[0].load(Ordering::Relaxed).max(1);
+                        let pkt = block_all_packet_number(
+                            &GLOBALS.xinput.last_pkt[port],
+                            &GLOBALS.xinput.block_all_active[port],
+                            None,
+                        );
                         buf[0..4].copy_from_slice(&pkt.to_le_bytes());
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                     }
@@ -369,13 +413,12 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     prime_xinput14();
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        pack_xinput_state(
-                            &VirtualPad {
-                                connected: true,
-                                ..Default::default()
-                            },
-                            &mut buf,
+                        let pkt = block_all_packet_number(
+                            &GLOBALS.xinput.last_pkt[port],
+                            &GLOBALS.xinput.block_all_active[port],
+                            None,
                         );
+                        buf[0..4].copy_from_slice(&pkt.to_le_bytes());
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                     }
                     GLOBALS
@@ -390,8 +433,17 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                 unsafe { h.call(real, out) }
             };
             if rc == 0 && !out.is_null() {
-                // XINPUT_STATE: packet number (kept), then the 12-byte XINPUT_GAMEPAD.
-                unsafe { std::ptr::write_bytes(out.add(4), 0, 12) };
+                // XINPUT_STATE: bumped rest packet number, then zeroed 12-byte XINPUT_GAMEPAD.
+                let real_pkt = unsafe { u32::from_le_bytes(*(out as *const [u8; 4])) };
+                let pkt = block_all_packet_number(
+                    &GLOBALS.xinput.last_pkt[port],
+                    &GLOBALS.xinput.block_all_active[port],
+                    Some(real_pkt),
+                );
+                unsafe {
+                    std::ptr::copy_nonoverlapping(pkt.to_le_bytes().as_ptr(), out, 4);
+                    std::ptr::write_bytes(out.add(4), 0, 12);
+                }
                 GLOBALS
                     .overlay_hold
                     .held_xinput
@@ -400,6 +452,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             rc
         }
         Policy::Virtual(snap) => {
+            GLOBALS.xinput.block_all_active[(pad as usize).min(3)].store(false, Ordering::Release);
             GLOBALS.xinput.calls.fetch_add(1, Ordering::Relaxed);
             if pad == 0 {
                 GLOBALS
