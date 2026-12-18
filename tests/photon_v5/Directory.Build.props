@@ -1,0 +1,10 @@
+<Project>
+  <!-- Build output stays in %TEMP%, out of the source folder. One tree per set of Photon
+       v5 DLLs (run.ps1 passes PPTEST_STAMP), so builds for two sets can run side by side. -->
+  <PropertyGroup>
+    <PPTEST_STAMP Condition="'$(PPTEST_STAMP)' == ''">default</PPTEST_STAMP>
+    <BaseOutputPath>$(TEMP)\pp-photon-v5-test\$(PPTEST_STAMP)\bin\$(MSBuildProjectName)\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(TEMP)\pp-photon-v5-test\$(PPTEST_STAMP)\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+</Project>
