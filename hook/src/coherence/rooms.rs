@@ -132,7 +132,7 @@ fn room_from_lan_lobby(lobby: &Lobby) -> Option<RoomRecord> {
             .map(|a| a.value.text())
     };
     let unique_id: u64 = attr_str("coh_uid")?.parse().ok()?;
-    let room_id = (unique_id & 0xFFFF) as u16;
+    let room_id = (unique_id & 0xFFFF).max(1) as u16;
     let (rs_ip, rs_port) = rs::rs_endpoint();
     let region = attr_str("coh_region").unwrap_or_else(|| DEFAULT_REGION.to_string());
     let rs_version = attr_str("coh_rs_ver").unwrap_or_default();
@@ -572,17 +572,25 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
             let Ok(uid) = uid_str.parse::<u64>() else {
                 return (400, error_json("ERR_INVALID_INPUT", "invalid room uid"));
             };
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-            let Some(room) = st.rooms.get_mut(&uid) else {
-                return (404, error_json("ERR_ROOMS_NOT_FOUND", "room not found"));
+            let lan_id = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+                let Some(room) = st.rooms.get_mut(&uid) else {
+                    return (404, error_json("ERR_ROOMS_NOT_FOUND", "room not found"));
+                };
+                room.unlisted = true;
+                room.lan_lobby_id.clone()
             };
-            room.unlisted = true;
-            if let Some(lid) = room.lan_lobby_id.as_deref()
+            if let Some(lid) = lan_id.as_deref()
                 && let Some(lan) = crate::net::lan_if_started()
                 && let Some(mut lob) = lan.lobby(lid)
             {
                 lob.permission = Permission::InviteOnly;
-                let _ = lan.update(lid, Some(&lob), &[], &[]);
+                let unlisted_attr = Attr {
+                    key: "coh_unlisted".to_string(),
+                    value: Value::Str("1".to_string()),
+                    public: true,
+                };
+                let _ = lan.update(lid, Some(&lob), &[unlisted_attr], &[]);
             }
             (200, "{}".to_string())
         }

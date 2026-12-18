@@ -8,12 +8,14 @@
 //! 8-byte `room_uid` u64 LE, followed by 2-byte LE length-prefixed frames).
 
 use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
@@ -293,8 +295,10 @@ impl RsClient {
         if diff < 1024 {
             // Newer sequence
             let shift = u32::from(diff);
-            self.in_mask = if shift >= 32 {
+            self.in_mask = if shift > 32 {
                 0
+            } else if shift == 32 {
+                1u32 << 31
             } else {
                 (self.in_mask << shift) | (1u32 << (shift - 1))
             };
@@ -543,11 +547,19 @@ fn handle_oob(
             None
         }
         OOB_KICK_REQUEST => {
-            if payload.len() >= 4 {
+            if let Some(sender_cid) = existing_client_id
+                && payload.len() >= 4
+            {
                 let target_cid =
                     u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
                 let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
-                if let Some(removed) = st.clients.remove(&target_cid)
+                let same_room = st
+                    .clients
+                    .get(&sender_cid)
+                    .zip(st.clients.get(&target_cid))
+                    .is_some_and(|(s, t)| s.room_uid == t.room_uid);
+                if same_room
+                    && let Some(removed) = st.clients.remove(&target_cid)
                     && let ClientSink::Udp(a) = removed.sink
                 {
                     st.udp_by_addr.remove(&a);
@@ -753,6 +765,26 @@ pub fn ping_endpoint() -> (String, u16) {
     PING.get_or_init(spawn_ping_servers).clone()
 }
 
+fn drain_tcp_outgoing(stream: &mut TcpStream, rx: &Receiver<Vec<u8>>) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(pkt) => {
+                if pkt.len() <= MAX_RS_PACKET {
+                    let len_le = (pkt.len() as u16).to_le_bytes();
+                    if stream.write_all(&len_le).is_err()
+                        || stream.write_all(&pkt).is_err()
+                        || stream.flush().is_err()
+                    {
+                        return false;
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
 fn serve_tcp_rs_client(mut stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(25)));
@@ -796,23 +828,15 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
     let mut in_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
 
-    loop {
-        while let Ok(pkt) = rx.try_recv() {
-            if pkt.len() <= MAX_RS_PACKET {
-                let len_le = (pkt.len() as u16).to_le_bytes();
-                if stream.write_all(&len_le).is_err()
-                    || stream.write_all(&pkt).is_err()
-                    || stream.flush().is_err()
-                {
-                    break;
-                }
-            }
+    'conn: loop {
+        if !drain_tcp_outgoing(&mut stream, &rx) {
+            break 'conn;
         }
 
         while in_buf.len() >= 2 {
             let pkt_len = usize::from(u16::from_le_bytes([in_buf[0], in_buf[1]]));
             if pkt_len > MAX_RS_PACKET {
-                return;
+                break 'conn;
             }
             if in_buf.len() < 2 + pkt_len {
                 break;
@@ -822,11 +846,15 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
                 handle_rs_packet(&payload, ClientSink::Tcp(tx.clone()), client_id, room_uid);
         }
 
+        if !drain_tcp_outgoing(&mut stream, &rx) {
+            break 'conn;
+        }
+
         match stream.read(&mut tmp) {
-            Ok(0) => break,
+            Ok(0) => break 'conn,
             Ok(n) => {
                 if in_buf.len().saturating_add(n) > MAX_RS_PACKET * 2 {
-                    break;
+                    break 'conn;
                 }
                 in_buf.extend_from_slice(&tmp[..n]);
             }
@@ -835,7 +863,7 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
                     e.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) => {}
-            Err(_) => break,
+            Err(_) => break 'conn,
         }
     }
 
@@ -900,10 +928,23 @@ pub fn rs_endpoint() -> (String, u16) {
     RS.get_or_init(spawn_rs_servers).clone()
 }
 
-/// Allocates a globally unique 64-bit room UID.
+/// Allocates a globally unique 64-bit room UID seeded with a per-process random
+/// high prefix so separate LAN peers and split-screen instances do not collide.
 pub fn next_room_uid() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(100_001);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    static NEXT: OnceLock<AtomicU64> = OnceLock::new();
+    let counter = NEXT.get_or_init(|| {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        h.write_u64(nanos);
+        // 47-bit random prefix shifted left 16 bits, bit 63 cleared so it stays positive in i64.
+        let prefix = (h.finish() & 0x0000_7FFF_FFFF_FFFF).max(1);
+        AtomicU64::new((prefix << 16) | 1)
+    });
+    counter.fetch_add(1, Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -993,5 +1034,153 @@ mod tests {
         let (n, _) = client.recv_from(&mut buf).expect("recv");
         assert_eq!(n, 1);
         assert_eq!(buf[0], 0x42);
+    }
+
+    #[test]
+    fn record_incoming_reliable_sets_bit_31_at_distance_32() {
+        let (tx, _rx) = mpsc::channel();
+        let mut client = RsClient {
+            room_uid: 1,
+            send_freq: DEFAULT_SEND_FREQ,
+            next_out_seq: 1,
+            last_in_seq: 0,
+            in_mask: 0,
+            has_in_seq: false,
+            last_seen: Instant::now(),
+            sink: ClientSink::Tcp(tx),
+        };
+        client.record_incoming_reliable(10);
+        client.record_incoming_reliable(42);
+        assert_eq!(client.last_in_seq, 42);
+        assert_eq!(client.in_mask, 1u32 << 31);
+    }
+
+    #[test]
+    fn kick_request_requires_same_room_authenticated_sender() {
+        let make_connect = |room_uid: u64| {
+            let mut req = Vec::new();
+            TendHeader {
+                is_reliable: false,
+                packet_id: 0,
+                received_id: 0,
+                receive_mask: 0,
+            }
+            .encode(&mut req);
+            req.push(BRISK_MODE_OOB);
+            req.push(OOB_CONNECT_REQ);
+            req.extend_from_slice(&12u32.to_le_bytes());
+            req.extend_from_slice(&room_uid.to_le_bytes());
+            req.push(0);
+            req.extend_from_slice(&0u16.to_le_bytes());
+            req.push(0);
+            req.push(0);
+            req.extend_from_slice(&0u32.to_le_bytes());
+            req.push(0);
+            req.extend_from_slice(&DEFAULT_MTU.to_le_bytes());
+            req.extend_from_slice(&0u16.to_le_bytes());
+            req
+        };
+
+        let room_a = next_room_uid();
+        let room_b = next_room_uid();
+        let (tx_a, _rx_a) = mpsc::channel();
+        let (tx_b, _rx_b) = mpsc::channel();
+        let cid_a = handle_rs_packet(
+            &make_connect(room_a),
+            ClientSink::Tcp(tx_a.clone()),
+            None,
+            0,
+        )
+        .expect("cid_a");
+        let cid_b = handle_rs_packet(
+            &make_connect(room_b),
+            ClientSink::Tcp(tx_b.clone()),
+            None,
+            0,
+        )
+        .expect("cid_b");
+
+        let mut kick = Vec::new();
+        TendHeader {
+            is_reliable: false,
+            packet_id: 0,
+            received_id: 0,
+            receive_mask: 0,
+        }
+        .encode(&mut kick);
+        kick.push(BRISK_MODE_OOB);
+        kick.push(OOB_KICK_REQUEST);
+        kick.extend_from_slice(&cid_a.to_le_bytes());
+
+        // Unauthenticated sender and cross-room sender must not kick cid_a.
+        handle_rs_packet(&kick, ClientSink::Tcp(tx_b.clone()), None, room_a);
+        assert_eq!(connected_players_for_room(room_a), 1);
+        handle_rs_packet(&kick, ClientSink::Tcp(tx_b), Some(cid_b), room_b);
+        assert_eq!(connected_players_for_room(room_a), 1);
+
+        // Same-room sender can kick cid_a.
+        handle_rs_packet(&kick, ClientSink::Tcp(tx_a), Some(cid_a), room_a);
+        assert_eq!(connected_players_for_room(room_a), 0);
+
+        // Cleanup cid_b
+        lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs")
+            .clients
+            .remove(&cid_b);
+    }
+
+    #[test]
+    fn tcp_oversized_frame_cleans_up_client_entry() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                serve_tcp_rs_client(stream);
+            }
+        });
+
+        let room_uid = next_room_uid();
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+
+        let mut hs = Vec::with_capacity(10);
+        hs.extend_from_slice(&TCP_MAGIC_CODE.to_le_bytes());
+        hs.extend_from_slice(&room_uid.to_le_bytes());
+        client.write_all(&hs).expect("handshake");
+
+        // Send minimal ConnectRequest so serve_tcp_rs_client registers a client_id.
+        let mut connect = Vec::new();
+        TendHeader {
+            is_reliable: false,
+            packet_id: 0,
+            received_id: 0,
+            receive_mask: 0,
+        }
+        .encode(&mut connect);
+        connect.push(BRISK_MODE_OOB);
+        connect.push(OOB_CONNECT_REQ);
+        client
+            .write_all(&(connect.len() as u16).to_le_bytes())
+            .expect("len");
+        client.write_all(&connect).expect("connect");
+        client.flush().expect("flush");
+
+        // Wait for ConnectResponse so client_id is definitely registered.
+        let mut resp_len = [0u8; 2];
+        client.read_exact(&mut resp_len).expect("resp len");
+        let rlen = usize::from(u16::from_le_bytes(resp_len));
+        let mut resp = vec![0u8; rlen];
+        client.read_exact(&mut resp).expect("resp body");
+        assert_eq!(connected_players_for_room(room_uid), 1);
+
+        // Send an oversized length prefix (> MAX_RS_PACKET); server must disconnect and clean up.
+        let bad_len = (MAX_RS_PACKET as u16 + 1).to_le_bytes();
+        let _ = client.write_all(&bad_len);
+        let _ = client.flush();
+        drop(client);
+
+        server.join().expect("server thread");
+        assert_eq!(connected_players_for_room(room_uid), 0);
     }
 }
