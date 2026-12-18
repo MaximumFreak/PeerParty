@@ -645,6 +645,43 @@ pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
     rc != 0
 }
 
+unsafe fn create_capture_cmd_pool(
+    device: vk::VkDevice,
+    funcs: &CaptureFuncs,
+    queue_family: u32,
+    slot_count: usize,
+) -> Option<(vk::VkCommandPool, Vec<vk::VkCommandBuffer>)> {
+    let pool_info = vk::VkCommandPoolCreateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        p_next: ptr::null(),
+        flags: vk::VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        queue_family_index: queue_family,
+    };
+    let mut cmd_pool: vk::VkCommandPool = 0;
+    if unsafe { (funcs.create_command_pool)(device, &pool_info, ptr::null(), &mut cmd_pool) }
+        != vk::VK_SUCCESS
+        || cmd_pool == 0
+    {
+        return None;
+    }
+
+    let alloc_info = vk::VkCommandBufferAllocateInfo {
+        s_type: vk::VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        p_next: ptr::null(),
+        command_pool: cmd_pool,
+        level: vk::VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        command_buffer_count: slot_count as u32,
+    };
+    let mut cmds = vec![ptr::null_mut(); slot_count];
+    if unsafe { (funcs.allocate_command_buffers)(device, &alloc_info, cmds.as_mut_ptr()) }
+        != vk::VK_SUCCESS
+    {
+        unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
+        return None;
+    }
+    Some((cmd_pool, cmds))
+}
+
 impl SwapchainCapture {
     /// Allocates `SLOTS` DMA-BUF-exportable images and announces them to the host
     /// compositor via `DmabufMsg::Surface`. Prefers mutually negotiated tiled/compressed
@@ -673,34 +710,8 @@ impl SwapchainCapture {
             return None;
         }
 
-        let pool_info = vk::VkCommandPoolCreateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: vk::VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-            queue_family_index: queue_family,
-        };
-        let mut cmd_pool: vk::VkCommandPool = 0;
-        if unsafe { (funcs.create_command_pool)(device, &pool_info, ptr::null(), &mut cmd_pool) }
-            != vk::VK_SUCCESS
-            || cmd_pool == 0
-        {
-            return None;
-        }
-
-        let alloc_info = vk::VkCommandBufferAllocateInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            p_next: ptr::null(),
-            command_pool: cmd_pool,
-            level: vk::VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            command_buffer_count: SLOTS as u32,
-        };
-        let mut cmds = [ptr::null_mut(); SLOTS];
-        if unsafe { (funcs.allocate_command_buffers)(device, &alloc_info, cmds.as_mut_ptr()) }
-            != vk::VK_SUCCESS
-        {
-            unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
-            return None;
-        }
+        let (cmd_pool, cmds) =
+            unsafe { create_capture_cmd_pool(device, funcs, queue_family, SLOTS) }?;
 
         let use_fence_fd = has_external_fence_fd && funcs.get_fence_fd.is_some();
         let can_drm_mod =
@@ -865,34 +876,81 @@ impl SwapchainCapture {
         slot.sync.poll_ready(device, funcs, slot.export_fence)
     }
 
-    /// Records and submits a GPU-only copy of `swapchain_image` into the next free slot.
+    fn ensure_queue_family_with(
+        &mut self,
+        queue_family: u32,
+        create_pool: impl FnOnce(u32, usize) -> Option<(vk::VkCommandPool, Vec<vk::VkCommandBuffer>)>,
+    ) -> Result<Option<vk::VkCommandPool>, ()> {
+        if self.queue_family == queue_family {
+            return Ok(None);
+        }
+        let Some((new_pool, new_cmds)) = create_pool(queue_family, self.slots.len()) else {
+            return Err(());
+        };
+        debug_assert_eq!(new_cmds.len(), self.slots.len());
+        let retired = (self.cmd_pool != 0).then_some(self.cmd_pool);
+        self.cmd_pool = new_pool;
+        self.queue_family = queue_family;
+        for (slot, cmd) in self.slots.iter_mut().zip(new_cmds) {
+            slot.cmd = cmd;
+        }
+        Ok(retired)
+    }
+
+    /// Ensures `cmd_pool` and every slot's `VkCommandBuffer` belong to `queue_family`.
+    ///
+    /// On a queue-family switch, returns `Ok(Some(old_pool))` so the caller can drain GPU
+    /// work and destroy the retired pool outside `DeviceState::inner` under
+    /// `DeviceState::with_all_queues_locked`. Returns `Err(())` if pool or command-buffer
+    /// allocation fails (leaving existing state intact).
+    unsafe fn ensure_queue_family(
+        &mut self,
+        device: vk::VkDevice,
+        funcs: &CaptureFuncs,
+        queue_family: u32,
+    ) -> Result<Option<vk::VkCommandPool>, ()> {
+        self.ensure_queue_family_with(queue_family, |qf, count| unsafe {
+            create_capture_cmd_pool(device, funcs, qf, count)
+        })
+    }
+
+    /// Records and submits a GPU-only copy of `target.0` (`swapchain_image`) into the next
+    /// free slot on `target.1` (`queue_family`).
     ///
     /// Caller must drain the shared device-level `DmabufClient` before calling so
     /// `on_release`/`on_surface_reject` and `client.host_caps()` are up to date without
     /// dropping messages belonging to sibling swapchains.
     ///
-    /// Returns `(Some(done_semaphore), PresentAction::Keep)` when our submission consumed
-    /// `present_info.p_wait_semaphores`, telling the caller to pass `done_semaphore` as
-    /// `vkQueuePresentKHR`'s single wait semaphore. Returns `(None, RebuildLinear)` when the
-    /// host rejected this generation's tiled modifier, `(None, UpgradeTiled)` when late
-    /// `HostCaps` arrived with mutually supported tiled modifiers for an early linear ring,
-    /// or `(None, Keep)` when the frame was skipped (original `present_info` passed through).
+    /// Returns `(Some(done_semaphore), PresentAction::Keep, retired_pool)` when our
+    /// submission consumed `present_info.p_wait_semaphores`, telling the caller to pass
+    /// `done_semaphore` as `vkQueuePresentKHR`'s single wait semaphore. Returns
+    /// `(None, RebuildLinear, None)` when the host rejected this generation's tiled
+    /// modifier, `(None, UpgradeTiled, None)` when late `HostCaps` arrived with mutually
+    /// supported tiled modifiers for an early linear ring, or `(None, Keep, retired_pool)`
+    /// when the frame was skipped (original `present_info` passed through). Any returned
+    /// `retired_pool` from a queue-family switch must be drained and destroyed outside
+    /// `DeviceState::inner` under `DeviceState::with_all_queues_locked`.
     pub(crate) unsafe fn on_present(
         &mut self,
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
-        swapchain_image: vk::VkImage,
+        target: (vk::VkImage, u32),
         present_info: &vk::VkPresentInfoKHR,
         local_mods: Option<&LocalModifierSupport>,
         client: &mut DmabufClient,
         submit_queue: impl FnOnce(&vk::VkSubmitInfo, vk::VkFence) -> vk::VkResult,
-    ) -> (Option<vk::VkSemaphore>, PresentAction) {
+    ) -> (
+        Option<vk::VkSemaphore>,
+        PresentAction,
+        Option<vk::VkCommandPool>,
+    ) {
+        let (swapchain_image, queue_family) = target;
         if client.is_dead() {
-            return (None, PresentAction::Keep);
+            return (None, PresentAction::Keep, None);
         }
         if self.pending_linear_rebuild {
             self.pending_linear_rebuild = false;
-            return (None, PresentAction::RebuildLinear);
+            return (None, PresentAction::RebuildLinear, None);
         }
         if !self.negotiated_with_caps && client.host_caps().is_some() {
             // Mark caps observed once so cross-GPU or linear-only hosts never re-check.
@@ -905,22 +963,27 @@ impl SwapchainCapture {
                 client.host_caps(),
                 self.capture_vk_format,
             ) {
-                return (None, PresentAction::UpgradeTiled);
+                return (None, PresentAction::UpgradeTiled, None);
             }
         }
+
+        let Ok(retired_pool) = (unsafe { self.ensure_queue_family(device, funcs, queue_family) })
+        else {
+            return (None, PresentAction::Keep, None);
+        };
 
         let Some(slot_idx) = pick_round_robin_slot(self.slots.len(), self.seq as usize, |idx| {
             self.is_slot_ready(device, funcs, idx)
         }) else {
-            return (None, PresentAction::Keep);
+            return (None, PresentAction::Keep, retired_pool);
         };
         let slot = &mut self.slots[slot_idx];
 
         if unsafe { (funcs.reset_command_buffer)(slot.cmd, 0) } != vk::VK_SUCCESS {
-            return (None, PresentAction::Keep);
+            return (None, PresentAction::Keep, retired_pool);
         }
         if unsafe { (funcs.reset_fences)(device, 1, &slot.export_fence) } != vk::VK_SUCCESS {
-            return (None, PresentAction::Keep);
+            return (None, PresentAction::Keep, retired_pool);
         }
 
         let begin_info = vk::VkCommandBufferBeginInfo {
@@ -930,7 +993,7 @@ impl SwapchainCapture {
             p_inheritance_info: ptr::null(),
         };
         if unsafe { (funcs.begin_command_buffer)(slot.cmd, &begin_info) } != vk::VK_SUCCESS {
-            return (None, PresentAction::Keep);
+            return (None, PresentAction::Keep, retired_pool);
         }
 
         let barriers =
@@ -974,7 +1037,7 @@ impl SwapchainCapture {
         }
 
         if unsafe { (funcs.end_command_buffer)(slot.cmd) } != vk::VK_SUCCESS {
-            return (None, PresentAction::Keep);
+            return (None, PresentAction::Keep, retired_pool);
         }
 
         let wait_stages = PresentWaitStages::new(
@@ -1001,7 +1064,7 @@ impl SwapchainCapture {
         };
 
         if submit_queue(&submit_info, slot.export_fence) != vk::VK_SUCCESS {
-            return (None, PresentAction::Keep);
+            return (None, PresentAction::Keep, retired_pool);
         }
 
         let (sync_fd, exported_sync_fd) = unsafe {
@@ -1036,7 +1099,7 @@ impl SwapchainCapture {
         };
 
         self.seq = self.seq.wrapping_add(1);
-        (Some(slot.done_semaphore), PresentAction::Keep)
+        (Some(slot.done_semaphore), PresentAction::Keep, retired_pool)
     }
 
     /// Destroys all Vulkan capture resources for this swapchain.
@@ -1192,5 +1255,83 @@ mod tests {
         close_fds(&[r, r, -1, w, w]);
         assert_eq!(unsafe { libc::fcntl(r, libc::F_GETFD) }, -1);
         assert_eq!(unsafe { libc::fcntl(w, libc::F_GETFD) }, -1);
+    }
+
+    fn dummy_capture(queue_family: u32, cmd_pool: vk::VkCommandPool) -> SwapchainCapture {
+        let slots = (0..SLOTS)
+            .map(|i| CaptureSlot {
+                image: (i + 1) as vk::VkImage,
+                memory: (i + 10) as vk::VkDeviceMemory,
+                cmd: (0x1000 + i) as vk::VkCommandBuffer,
+                done_semaphore: (i + 20) as vk::VkSemaphore,
+                export_fence: (i + 30) as vk::VkFence,
+                sync: SlotSync::Ready,
+                host_busy: false,
+            })
+            .collect();
+        SwapchainCapture {
+            generation: 1,
+            width: 1280,
+            height: 720,
+            capture_vk_format: 44,
+            queue_family,
+            can_drm_mod: false,
+            negotiated_with_caps: true,
+            pending_linear_rebuild: false,
+            has_external_fence_fd: false,
+            cmd_pool,
+            slots,
+            seq: 0,
+        }
+    }
+
+    #[test]
+    fn ensure_queue_family_is_noop_when_family_matches() {
+        let mut cap = dummy_capture(1, 0xAA);
+        let mut called = false;
+        let res = cap.ensure_queue_family_with(1, |_, _| {
+            called = true;
+            None
+        });
+        assert_eq!(res, Ok(None));
+        assert!(!called);
+        assert_eq!(cap.queue_family, 1);
+        assert_eq!(cap.cmd_pool, 0xAA);
+        assert_eq!(cap.slots[0].cmd, 0x1000 as vk::VkCommandBuffer);
+    }
+
+    #[test]
+    fn ensure_queue_family_swaps_pool_and_cmds_and_retires_old_pool() {
+        let mut cap = dummy_capture(0, 0xAA);
+        let res = cap.ensure_queue_family_with(2, |qf, count| {
+            assert_eq!(qf, 2);
+            assert_eq!(count, SLOTS);
+            let cmds = (0..count)
+                .map(|i| (0x2000 + i) as vk::VkCommandBuffer)
+                .collect();
+            Some((0xBB, cmds))
+        });
+        assert_eq!(res, Ok(Some(0xAA)));
+        assert_eq!(cap.queue_family, 2);
+        assert_eq!(cap.cmd_pool, 0xBB);
+        for (i, slot) in cap.slots.iter().enumerate() {
+            assert_eq!(slot.cmd, (0x2000 + i) as vk::VkCommandBuffer);
+        }
+    }
+
+    #[test]
+    fn ensure_queue_family_preserves_existing_state_on_alloc_failure() {
+        let mut cap = dummy_capture(0, 0xAA);
+        let res = cap.ensure_queue_family_with(3, |qf, count| {
+            assert_eq!(qf, 3);
+            assert_eq!(count, SLOTS);
+            None
+        });
+        assert_eq!(res, Err(()));
+        assert_eq!(cap.queue_family, 0);
+        assert_eq!(cap.cmd_pool, 0xAA);
+        for (i, slot) in cap.slots.iter().enumerate() {
+            assert_eq!(slot.cmd, (0x1000 + i) as vk::VkCommandBuffer);
+        }
     }
 }
