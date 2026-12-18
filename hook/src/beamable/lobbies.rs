@@ -13,7 +13,7 @@ use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
 
-use super::auth::{error_json, iso_utc, local_identity, unix_secs};
+use super::auth::{error_json, gamer_tag_of, iso_utc, local_identity, unix_secs};
 use super::{LOBBY_NS, MATCH_NS, ws};
 
 const PASSCODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -69,6 +69,7 @@ impl LobbyPlayerRec {
 struct LobbyRec {
     lobby_id: String,
     lan_id: Option<String>,
+    lan_lobby: Option<Lobby>,
     match_type: String,
     created: String,
     name: String,
@@ -137,6 +138,16 @@ impl LobbyRec {
                 }
             }
         }
+        for m in &l.members {
+            let pid = gamer_tag_of(m.id).to_string();
+            if !players.iter().any(|p| p.player_id == pid) {
+                players.push(LobbyPlayerRec {
+                    player_id: pid,
+                    tags: BTreeMap::new(),
+                    joined: created.clone(),
+                });
+            }
+        }
         let mut data = BTreeMap::new();
         if let Some(dj) = attr_str(l, "beam_data")
             && let Some(parsed) = Json::parse(&dj)
@@ -155,6 +166,7 @@ impl LobbyRec {
         Some(Self {
             lobby_id,
             lan_id: Some(l.id.clone()),
+            lan_lobby: Some(l.clone()),
             match_type,
             created,
             name,
@@ -314,9 +326,23 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) {
     lob.permission = Permission::Public;
     lob.attrs = lobby_to_lan_attrs(rec);
     if let Some(lan_id) = rec.lan_id.as_deref() {
-        let _ = lan.update(lan_id, Some(&lob), &[], &[]);
+        if lan.is_owner(lan_id) {
+            let _ = lan.update(lan_id, Some(&lob), &[], &[]);
+        }
     } else if let Ok(created) = lan.create_lobby(lob) {
         rec.lan_id = Some(created.id);
+    }
+}
+
+fn sync_lobby_lan_id(lobby_id: &str, lan_id: Option<&str>) {
+    let Some(lid) = lan_id else {
+        return;
+    };
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+    if let Some(lobby) = st.lobbies.get_mut(lobby_id)
+        && lobby.lan_id.is_none()
+    {
+        lobby.lan_id = Some(lid.to_string());
     }
 }
 
@@ -330,8 +356,13 @@ fn discover_all_lobbies() -> Vec<LobbyRec> {
         let waiter = ws::register_search_waiter(sid);
         if let Ok(found) = waiter.recv_timeout(SEARCH_TIMEOUT) {
             for l in found {
+                let is_owned = lan.is_owner(&l.id);
                 if let Some(rec) = LobbyRec::from_lan_lobby(&l) {
-                    by_id.entry(rec.lobby_id.clone()).or_insert(rec);
+                    if is_owned {
+                        by_id.entry(rec.lobby_id.clone()).or_insert(rec);
+                    } else {
+                        by_id.insert(rec.lobby_id.clone(), rec);
+                    }
                 }
             }
         }
@@ -451,6 +482,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
             let mut rec = LobbyRec {
                 lobby_id: lobby_id.clone(),
                 lan_id: None,
+                lan_lobby: None,
                 match_type,
                 created: now,
                 name,
@@ -578,6 +610,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                 );
             };
             publish_lobby_to_lan(&mut snap);
+            sync_lobby_lan_id(id, snap.lan_id.as_deref());
             let resp = snap.to_json().to_string();
             emit_lobby_event("DataChanged", id);
             (200, resp)
@@ -615,6 +648,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                 );
             };
             publish_lobby_to_lan(&mut snap);
+            sync_lobby_lan_id(id, snap.lan_id.as_deref());
             let resp = snap.to_json().to_string();
             emit_lobby_event("DataChanged", id);
             (200, resp)
@@ -646,6 +680,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                 );
             };
             publish_lobby_to_lan(&mut snap);
+            sync_lobby_lan_id(id, snap.lan_id.as_deref());
             let resp = snap.to_json().to_string();
             emit_lobby_event("DataChanged", id);
             (200, resp)
@@ -678,7 +713,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                     .map(|l| l.lobby_id.clone())
             };
             if let Some(id) = lobby_id {
-                let _ = remove_player_from_lobby(&id, player_id, false);
+                let _ = remove_player_from_lobby(&id, player_id, *player_id != local_pid);
             }
             (200, "{}".to_string())
         }
@@ -704,11 +739,15 @@ fn join_lobby_by_rec(
             joined: iso_utc(unix_secs()),
         });
     }
-    if let Some(lan_id) = rec.lan_id.as_deref()
-        && let Some(lan) = crate::net::lan_if_started()
-        && let Some(target) = lan.lobby(lan_id)
-    {
-        let _ = lan.join(&target);
+    if let Some(lan) = crate::net::lan_if_started() {
+        let already_owner = rec.lan_id.as_deref().is_some_and(|id| lan.is_owner(id));
+        if !already_owner {
+            if let Some(ref target) = rec.lan_lobby {
+                let _ = lan.join(target);
+            } else if let Some(lan_id) = rec.lan_id.as_deref() {
+                let _ = lan.join_by_id(LOBBY_NS, lan_id);
+            }
+        }
     }
     publish_lobby_to_lan(&mut rec);
     let lobby_id = rec.lobby_id.clone();
@@ -722,7 +761,7 @@ fn join_lobby_by_rec(
 }
 
 fn remove_player_from_lobby(id: &str, target_pid: &str, kicked: bool) -> (u16, String) {
-    let (disbanded, destroy_lan_id, snap) = {
+    let (disbanded, left_lan_id, destroy_lan_id, snap) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         let Some(lobby) = st.lobbies.get_mut(id) else {
             return (
@@ -733,14 +772,17 @@ fn remove_player_from_lobby(id: &str, target_pid: &str, kicked: bool) -> (u16, S
         lobby.players.retain(|p| p.player_id != target_pid);
         if lobby.players.is_empty() {
             let removed = st.lobbies.remove(id);
-            (true, removed.and_then(|r| r.lan_id), None)
+            (true, None, removed.and_then(|r| r.lan_id), None)
+        } else if !kicked {
+            let removed = st.lobbies.remove(id);
+            (false, removed.and_then(|r| r.lan_id), None, None)
         } else {
             if lobby.host == target_pid
                 && let Some(first) = lobby.players.first()
             {
                 lobby.host = first.player_id.clone();
             }
-            (false, None, Some(lobby.clone()))
+            (false, None, None, Some(lobby.clone()))
         }
     };
 
@@ -751,9 +793,17 @@ fn remove_player_from_lobby(id: &str, target_pid: &str, kicked: bool) -> (u16, S
             let _ = lan.destroy(&lan_id);
         }
         emit_lobby_event("LobbyDisbanded", id);
+    } else if let Some(lan_id) = left_lan_id {
+        if let Some(lan) = crate::net::lan_if_started() {
+            let _ = lan.leave(&lan_id);
+        }
+        emit_lobby_event("PlayerLeft", id);
     } else if let Some(mut s) = snap {
         publish_lobby_to_lan(&mut s);
-        emit_lobby_event(if kicked { "PlayerKicked" } else { "PlayerLeft" }, id);
+        sync_lobby_lan_id(id, s.lan_id.as_deref());
+        emit_lobby_event("PlayerKicked", id);
+    } else {
+        emit_lobby_event("PlayerLeft", id);
     }
     (200, "{}".to_string())
 }
@@ -1014,5 +1064,28 @@ mod tests {
 
         let (c3, _) = handle_matchmaking("DELETE", &format!("/api/matchmaking/tickets/{tid}"), "");
         assert_eq!(c3, 204);
+    }
+
+    #[test]
+    fn from_lan_lobby_preserves_remote_lobby_and_members() {
+        let mut lob = Lobby::new(LOBBY_NS);
+        lob.id = "remote-lob-1".to_string();
+        lob.max_members = 4;
+        lob.attrs = vec![
+            pub_attr("beam_lobby_id", "remote-lob-1"),
+            pub_attr("beam_name", "Remote Room"),
+            pub_attr("beam_host", "1000000001"),
+        ];
+        let peer = peerparty_core::PeerId([0x11; 16]);
+        lob.members.push(peerparty_core::Member {
+            id: peer,
+            attrs: Vec::new(),
+        });
+
+        let rec = LobbyRec::from_lan_lobby(&lob).expect("parsed lobby");
+        assert_eq!(rec.lan_id.as_deref(), Some("remote-lob-1"));
+        assert!(rec.lan_lobby.is_some());
+        let peer_tag = gamer_tag_of(peer).to_string();
+        assert!(rec.players.iter().any(|p| p.player_id == peer_tag));
     }
 }

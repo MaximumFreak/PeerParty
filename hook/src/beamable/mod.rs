@@ -219,6 +219,10 @@ fn handle(req: &Request) -> (u16, String) {
             );
         }
         let (status, bytes) = storage::handle_cloudsave_blob(&req.method, key, &req.body);
+        if status == 200 && req.method == "GET" {
+            crate::https::server::set_binary_body("application/octet-stream", bytes);
+            return (200, String::new());
+        }
         return (status, String::from_utf8_lossy(&bytes).into_owned());
     }
 
