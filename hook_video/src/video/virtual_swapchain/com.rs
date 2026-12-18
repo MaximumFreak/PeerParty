@@ -943,19 +943,31 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_set_private_data(this: usize, name: *const Guid, size: u32, data: *const c_void) -> i32 {
-        if name.is_null() {
+        if name.is_null() || (size > 0 && data.is_null()) {
             return E_INVALIDARG;
         }
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
         let key = unsafe { *name };
-        let mut inner = crate::sys::lock(&com.inner);
-        inner.private_data.retain(|(k, _)| *k != key);
-        if size > 0 && !data.is_null() {
-            let slice = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
-            inner.private_data.push((key, PrivateData::Bytes(slice.to_vec())));
-        }
+        let bytes = if size > 0 {
+            Some(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) }.to_vec())
+        } else {
+            None
+        };
+        let removed = {
+            let mut inner = crate::sys::lock(&com.inner);
+            let old = inner
+                .private_data
+                .iter()
+                .position(|(k, _)| *k == key)
+                .map(|idx| inner.private_data.swap_remove(idx));
+            if let Some(bytes) = bytes {
+                inner.private_data.push((key, PrivateData::Bytes(bytes)));
+            }
+            old
+        };
+        drop(removed);
         S_OK
     }
 }
@@ -969,11 +981,20 @@ crate::sys::ffi::ffi_fn! {
             return E_INVALIDARG;
         };
         let key = unsafe { *name };
-        let mut inner = crate::sys::lock(&com.inner);
-        inner.private_data.retain(|(k, _)| *k != key);
-        if let Some(unk_ptr) = unsafe { ComPtr::<IUnknown>::from_borrowed(unk) } {
-            inner.private_data.push((key, PrivateData::Interface(unk_ptr)));
-        }
+        let new_unk = unsafe { ComPtr::<IUnknown>::from_borrowed(unk) };
+        let removed = {
+            let mut inner = crate::sys::lock(&com.inner);
+            let old = inner
+                .private_data
+                .iter()
+                .position(|(k, _)| *k == key)
+                .map(|idx| inner.private_data.swap_remove(idx));
+            if let Some(unk_ptr) = new_unk {
+                inner.private_data.push((key, PrivateData::Interface(unk_ptr)));
+            }
+            old
+        };
+        drop(removed);
         S_OK
     }
 }
@@ -987,42 +1008,45 @@ crate::sys::ffi::ffi_fn! {
             return E_INVALIDARG;
         };
         let key = unsafe { *name };
-        let inner = crate::sys::lock(&com.inner);
-        let Some((_, entry)) = inner.private_data.iter().find(|(k, _)| *k == key) else {
-            return DXGI_ERROR_NOT_FOUND;
+        let raw_unk = {
+            let inner = crate::sys::lock(&com.inner);
+            let Some((_, entry)) = inner.private_data.iter().find(|(k, _)| *k == key) else {
+                return DXGI_ERROR_NOT_FOUND;
+            };
+            match entry {
+                PrivateData::Bytes(bytes) => {
+                    let needed = bytes.len() as u32;
+                    if data.is_null() {
+                        unsafe { *p_size = needed };
+                        return S_OK;
+                    }
+                    let cap = unsafe { *p_size };
+                    unsafe { *p_size = needed };
+                    if cap < needed {
+                        return DXGI_ERROR_MORE_DATA;
+                    }
+                    if !bytes.is_empty() {
+                        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len()) };
+                    }
+                    return S_OK;
+                }
+                PrivateData::Interface(unk) => {
+                    let needed = std::mem::size_of::<usize>() as u32;
+                    if data.is_null() {
+                        unsafe { *p_size = needed };
+                        return S_OK;
+                    }
+                    let cap = unsafe { *p_size };
+                    unsafe { *p_size = needed };
+                    if cap < needed {
+                        return DXGI_ERROR_MORE_DATA;
+                    }
+                    unk.clone().into_raw()
+                }
+            }
         };
-        match entry {
-            PrivateData::Bytes(bytes) => {
-                let needed = bytes.len() as u32;
-                if data.is_null() {
-                    unsafe { *p_size = needed };
-                    return S_OK;
-                }
-                let cap = unsafe { *p_size };
-                unsafe { *p_size = needed };
-                if cap < needed {
-                    return DXGI_ERROR_MORE_DATA;
-                }
-                if !bytes.is_empty() {
-                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len()) };
-                }
-                S_OK
-            }
-            PrivateData::Interface(unk) => {
-                let needed = std::mem::size_of::<usize>() as u32;
-                if data.is_null() {
-                    unsafe { *p_size = needed };
-                    return S_OK;
-                }
-                let cap = unsafe { *p_size };
-                unsafe { *p_size = needed };
-                if cap < needed {
-                    return DXGI_ERROR_MORE_DATA;
-                }
-                unsafe { data.cast::<usize>().write(unk.clone().into_raw()) };
-                S_OK
-            }
-        }
+        unsafe { data.cast::<usize>().write_unaligned(raw_unk) };
+        S_OK
     }
 }
 

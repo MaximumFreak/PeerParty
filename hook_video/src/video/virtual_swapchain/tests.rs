@@ -1748,3 +1748,142 @@ fn drop_closes_slot_event_handle() {
         "VirtualSwapChainInner::drop must close slot_event"
     );
 }
+
+#[test]
+fn private_data_interface_releases_outside_lock_and_writes_unaligned() {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[repr(C)]
+    struct ReentrantUnkVtbl {
+        qi: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32,
+        add_ref: unsafe extern "system" fn(usize) -> u32,
+        release: unsafe extern "system" fn(usize) -> u32,
+    }
+
+    #[repr(C)]
+    struct ReentrantUnk {
+        vtable: *const ReentrantUnkVtbl,
+        refs: AtomicU32,
+        swapchain: usize,
+        reentered_hr: AtomicU32,
+    }
+
+    unsafe extern "system" fn fake_qi(_this: usize, _riid: *const Guid, out: *mut usize) -> i32 {
+        if !out.is_null() {
+            unsafe { *out = 0 };
+        }
+        E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn fake_add_ref(this: usize) -> u32 {
+        let obj = unsafe { &*(this as *const ReentrantUnk) };
+        obj.refs.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    unsafe extern "system" fn fake_release(this: usize) -> u32 {
+        let obj = unsafe { &*(this as *const ReentrantUnk) };
+        let prev = obj.refs.fetch_sub(1, Ordering::AcqRel);
+        // Re-enter the swapchain's private data while releasing: deadlocks if `com.inner` is held.
+        let mut sz = 0u32;
+        let probe_key = Guid(0xdead_beef, 1, 2, [3; 8]);
+        let hr = unsafe {
+            (VTABLE.get_private_data)(obj.swapchain, &probe_key, &mut sz, std::ptr::null_mut())
+        };
+        obj.reentered_hr.store(hr as u32, Ordering::Release);
+        prev.saturating_sub(1)
+    }
+
+    static FAKE_VTBL: ReentrantUnkVtbl = ReentrantUnkVtbl {
+        qi: fake_qi,
+        add_ref: fake_add_ref,
+        release: fake_release,
+    };
+
+    let com = VirtualSwapChainCom {
+        vtable: &VTABLE,
+        refcount: AtomicU32::new(1),
+        inner: peerparty_base::sync::traced::Mutex::new(
+            "test.vsc.private_data",
+            VirtualSwapChainInner {
+                factory: None,
+                device: None,
+                backend: Backend::D3d12 {
+                    queue: None,
+                    ring: None,
+                    overlay: None,
+                },
+                hwnd: 0,
+                desc: sample_desc(),
+                fs_desc: FullscreenDesc {
+                    refresh_num: 60,
+                    refresh_den: 1,
+                    scanline: 0,
+                    scaling: 0,
+                    windowed: 1,
+                },
+                want_fullscreen: false,
+                color_space: COLOR_SPACE_SRGB,
+                background_color: [0.0, 0.0, 0.0, 1.0],
+                rotation: DXGI_MODE_ROTATION_IDENTITY,
+                source_size: (1280, 720),
+                max_frame_latency: 1,
+                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                waitable_sem: std::ptr::null_mut(),
+                slot_event: std::ptr::null_mut(),
+                reported_epoch: 0,
+                current_slot: 0,
+                present_count: 0,
+                last_vsync_at: None,
+                private_data: Vec::new(),
+            },
+        ),
+    };
+    let this = (&com as *const VirtualSwapChainCom) as usize;
+    let obj = ReentrantUnk {
+        vtable: &FAKE_VTBL,
+        refs: AtomicU32::new(1),
+        swapchain: this,
+        reentered_hr: AtomicU32::new(0),
+    };
+    let unk_raw = (&obj as *const ReentrantUnk) as usize;
+    let key = Guid(0x1122_3344, 5, 6, [7; 8]);
+
+    // Non-zero size with null data must return E_INVALIDARG.
+    assert_eq!(
+        unsafe { (VTABLE.set_private_data)(this, &key, 4, std::ptr::null()) },
+        E_INVALIDARG
+    );
+
+    assert_eq!(
+        unsafe { (VTABLE.set_private_data_interface)(this, &key, unk_raw) },
+        S_OK
+    );
+    assert_eq!(obj.refs.load(Ordering::Acquire), 2);
+
+    // GetPrivateData with an unaligned byte buffer must succeed without UB.
+    let mut raw_buf = [0u8; std::mem::size_of::<usize>() + 1];
+    let unaligned_ptr = unsafe { raw_buf.as_mut_ptr().add(1) }.cast::<c_void>();
+    let mut size = std::mem::size_of::<usize>() as u32;
+    assert_eq!(
+        unsafe { (VTABLE.get_private_data)(this, &key, &mut size, unaligned_ptr) },
+        S_OK
+    );
+    assert_eq!(size, std::mem::size_of::<usize>() as u32);
+    assert_eq!(
+        unsafe { unaligned_ptr.cast::<usize>().read_unaligned() },
+        unk_raw
+    );
+    assert_eq!(obj.refs.load(Ordering::Acquire), 3);
+
+    // Clearing the interface drops the stored ComPtr outside `com.inner`, allowing reentrant calls.
+    assert_eq!(
+        unsafe { (VTABLE.set_private_data_interface)(this, &key, 0) },
+        S_OK
+    );
+    assert_eq!(
+        obj.reentered_hr.load(Ordering::Acquire),
+        DXGI_ERROR_NOT_FOUND as u32
+    );
+    assert_eq!(obj.refs.load(Ordering::Acquire), 2);
+}

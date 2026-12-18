@@ -295,11 +295,16 @@ impl Drop for D3d12Capture {
                 )
             };
             if !ev.is_null() {
-                if let Some(content) = self.content.as_ref() {
-                    content.set_event_on_completion(last, ev);
+                if self
+                    .content
+                    .as_ref()
+                    .is_some_and(|content| content.set_event_on_completion(last, ev) >= 0)
+                {
+                    unsafe {
+                        windows_sys::Win32::System::Threading::WaitForSingleObject(ev, 1000);
+                    }
                 }
                 unsafe {
-                    windows_sys::Win32::System::Threading::WaitForSingleObject(ev, 1000);
                     CloseHandle(ev);
                 }
             }
@@ -433,6 +438,8 @@ impl D3d12Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn fence_device_removed_detects_u64_max() {
@@ -440,5 +447,71 @@ mod tests {
         assert!(!is_fence_device_removed(0));
         assert!(!is_fence_device_removed(42));
         assert!(!is_fence_device_removed(u64::MAX - 1));
+    }
+
+    #[test]
+    fn drop_skips_wait_when_set_event_on_completion_fails() {
+        #[repr(C)]
+        struct FakeFenceVtbl {
+            _pad: [usize; 8],
+            get_completed_value: unsafe extern "system" fn(usize) -> u64,
+            set_event_on_completion: unsafe extern "system" fn(usize, u64, HANDLE) -> i32,
+        }
+
+        #[repr(C)]
+        struct FakeFence {
+            vtable: *const FakeFenceVtbl,
+            set_event_calls: AtomicU32,
+        }
+
+        unsafe extern "system" fn get_completed_value(_this: usize) -> u64 {
+            0
+        }
+
+        unsafe extern "system" fn set_event_on_completion(
+            this: usize,
+            _value: u64,
+            _event: HANDLE,
+        ) -> i32 {
+            let fence = unsafe { &*(this as *const FakeFence) };
+            fence.set_event_calls.fetch_add(1, Ordering::AcqRel);
+            -2147467259 // E_FAIL
+        }
+
+        static VTBL: FakeFenceVtbl = FakeFenceVtbl {
+            _pad: [0; 8],
+            get_completed_value,
+            set_event_on_completion,
+        };
+
+        let fake = FakeFence {
+            vtable: &VTBL,
+            set_event_calls: AtomicU32::new(0),
+        };
+        let fence_ptr =
+            unsafe { ComPtr::<ID3D12Fence>::from_raw((&fake as *const FakeFence) as usize) }
+                .expect("non-null fake fence");
+        let cap = D3d12Capture {
+            lists: Vec::new(),
+            textures: [const { None }; SLOTS],
+            content: Some(fence_ptr),
+            release_fence: None,
+            queue: None,
+            device: None,
+            handles: Vec::new(),
+            generation: 1,
+            width: 64,
+            height: 64,
+            format: 87,
+            value: 1,
+            device_removed: false,
+        };
+        let start = Instant::now();
+        drop(cap);
+        assert_eq!(fake.set_event_calls.load(Ordering::Acquire), 1);
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "D3d12Capture::drop stalled on failed SetEventOnCompletion"
+        );
     }
 }
