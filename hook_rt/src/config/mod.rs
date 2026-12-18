@@ -125,6 +125,7 @@ pub struct SdkConfig {
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
     pub blaze: Option<bool>,
+    pub ubisoft: Option<bool>,
     pub vivox: Option<bool>,
     /// `PEERPARTY_XBL_REAL`: pass the privacy calls on to the real Xbox Live.
     pub xbl_real: Option<bool>,
@@ -158,6 +159,7 @@ pub struct LoggingConfig {
     pub xbl_trace: bool,
     pub shift_trace: bool,
     pub blaze_trace: bool,
+    pub ubisoft_trace: bool,
     /// `PEERPARTY_HTTP_TRACE`: log the game's HTTP calls to known services (curl/).
     pub http_trace: bool,
 }
@@ -312,6 +314,7 @@ impl HookConfig {
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
                 blaze: switch(env::BLAZE),
+                ubisoft: switch(env::UBISOFT),
                 vivox: switch(env::VIVOX),
                 xbl_real: switch(env::XBL_REAL),
                 steam_accounts: switch(env::STEAM_ACCOUNTS),
@@ -335,6 +338,7 @@ impl HookConfig {
                 xbl_trace: switch(env::XBL_TRACE) == Some(true),
                 shift_trace: switch(env::SHIFT_TRACE) == Some(true),
                 blaze_trace: switch(env::BLAZE_TRACE) == Some(true),
+                ubisoft_trace: switch(env::UBISOFT_TRACE) == Some(true),
                 http_trace: switch(env::HTTP_TRACE) == Some(true),
             },
         }

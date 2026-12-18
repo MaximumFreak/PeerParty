@@ -1045,3 +1045,41 @@ fn blaze_parsers_reject_hostile_bytes() {
         .join();
     assert!(deep.is_ok(), "blaze TDF deep nesting overflowed the stack");
 }
+
+#[test]
+fn ubisoft_parsers_reject_hostile_bytes() {
+    let peer: SocketAddr = "127.0.0.1:21035".parse().unwrap();
+    let mut ep =
+        crate::ubisoft::quazal::QuazalEndpoint::new(true, std::net::Ipv4Addr::LOCALHOST, 21036);
+    survives("ubisoft::prudp::PrudpPacket::parse", |b| {
+        let _ = crate::ubisoft::prudp::PrudpPacket::parse(b);
+        let _ = ep.handle_datagram(b, peer);
+    });
+    survives("ubisoft::rmc::parse_rmc_request", |b| {
+        let _ = crate::ubisoft::rmc::parse_rmc_request(b);
+        let mut r = crate::ubisoft::rmc::DdlReader::new(b);
+        let _ = r.read_u32();
+        let _ = r.read_string();
+        let _ = r.read_list_len();
+    });
+    survives("ubisoft::storm", |b| {
+        let _ = crate::ubisoft::storm::handle_storm_udp(b, peer);
+        let text = String::from_utf8_lossy(b);
+        let _ = crate::ubisoft::is_host(&text);
+        let _ = crate::ubisoft::storm::handle_http(
+            &Request {
+                method: if b.len().is_multiple_of(2) {
+                    "POST".into()
+                } else {
+                    "GET".into()
+                },
+                path: "/v1/spaces/fuzz/sessions".into(),
+                headers: vec![("Host".into(), "public-ubiservices.ubi.com".into())],
+                body: b.to_vec(),
+            },
+            std::net::Ipv4Addr::LOCALHOST,
+            21035,
+            21037,
+        );
+    });
+}

@@ -66,6 +66,8 @@ pub enum Front {
     Shift,
     /// EA Blaze / DirtySDK (blaze/), drained from its Fire2/TDF RPC pump.
     Blaze,
+    /// Ubisoft Connect / Quazal / Storm (ubisoft/), drained from its LAN pump.
+    Ubisoft,
     /// Xbox Live MPSD sessions & RTA (xboxlive/), drained from its own thread.
     XboxLive,
     /// Discord Game SDK (discord/), drained from the game's RunCallbacks.
@@ -74,7 +76,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 16] = [
+    pub const ALL: [Front; 17] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -89,6 +91,7 @@ impl Front {
         Front::Gfwl,
         Front::Shift,
         Front::Blaze,
+        Front::Ubisoft,
         Front::XboxLive,
         Front::Discord,
     ];
@@ -110,6 +113,7 @@ impl Front {
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",
             Front::Blaze => "Blaze",
+            Front::Ubisoft => "Ubisoft",
             Front::XboxLive => "XboxLive",
             Front::Discord => "Discord",
         }

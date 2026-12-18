@@ -609,6 +609,29 @@ has no game or SDK code in it.
 - `PEERPARTY_BLAZE=0`, `PEERPARTY_MODE_BLAZE=official`, or `PEERPARTY_SKIP=blaze` turns it
   off; `PEERPARTY_BLAZE_TRACE=1` logs RPC traffic.
 
+### Ubisoft Connect / Quazal / Storm (`hook/src/ubisoft/`)
+
+- Ubisoft multiplayer services, Quazal / Rendez-Vous (PRUDP V0/V1 + RMC + DDL), and Storm
+  NAT/P2P helpers. Lookups of Ubisoft multiplayer, OnlineConfigService, Quazal, and Storm
+  hosts (`public-ubiservices.ubi.com`, `*.ubiservices.ubi.com`, `onlineconfigservice.ubi.com`,
+  `orbitservice.ubi.com`, `gconnect.ubi.com`, `gsconnect.ubisoft.com`, `*.quazal.net`,
+  `*.quazal.ubi.com`, `*.rdv.ubi.com`, `*.storm.ubi.com`, `*.nat.ubi.com`,
+  `*.matchmaking.ubi.com`) resolve to PeerParty's loopback address. Account, login,
+  launcher, store, DRM, and telemetry hosts (`connect.ubisoft.com`, `account.ubisoft.com`,
+  `accounts.ubisoft.com`, `store.ubisoft.com`, `store.ubi.com`, `uplay.ubi.com`,
+  `dmx.upc.ubisoft.com`, `ubisoftconnect.com`, `telemetry.ubi.com`) are never intercepted.
+- OnlineConfigService points clients to the local Quazal Auth UDP server (`21035`) and
+  Secure UDP server (`21036`), which handle `TicketGranting`, `SecureConnection`,
+  `NATTraversal`, `GameSession` / `MatchMaking` (backed by PeerParty's LAN engine in
+  `ubisoft.session`), `Privileges` (basic online multiplayer only), and
+  `UbiAccountManagement`. Storm REST and UDP NAT/Echo (`21037`) share the same LAN session
+  store and report Open NAT.
+- Store, purchase, checkout, wallet, and subscription routes strictly return `403 Forbidden`,
+  and entitlement, inventory, ownership, reward, and unlock routes return empty lists
+  (`LEGAL.md`).
+- `PEERPARTY_UBISOFT=0`, `PEERPARTY_MODE_UBISOFT=official`, or `PEERPARTY_SKIP=ubisoft`
+  turns it off; `PEERPARTY_UBISOFT_TRACE=1` logs HTTP and RMC traffic.
+
 ## Trust for the local HTTPS service
 
 The local service (`hook/src/playfab/http.rs`, `tls.rs`) uses a self-signed certificate

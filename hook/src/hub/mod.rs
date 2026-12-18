@@ -32,6 +32,7 @@ pub static DNS: &[&DnsService] = &[
     &crate::demonware::DNS,
     &crate::shift::DNS,
     &crate::blaze::DNS,
+    &crate::ubisoft::DNS,
     &crate::steam::web::DNS,
 ];
 
@@ -40,6 +41,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::demonware::HTTPS,
     &crate::shift::HTTPS,
     &crate::blaze::HTTPS,
+    &crate::ubisoft::HTTPS,
     &crate::xboxlive::HTTPS,
     &crate::steam::web::HTTPS,
     &crate::photon::wss::HTTPS,
@@ -67,6 +69,7 @@ pub static OTHER_LOBBIES: &[&str] = &[
     crate::accelbyte::PARTY_NS,
     crate::shift::session::NS,
     crate::blaze::NS,
+    crate::ubisoft::NS,
 ];
 
 pub static OVERLAY: &[&OverlayListener] = &[
@@ -122,6 +125,7 @@ mod tests {
             ("title-pc-auth3.prod.demonware.net", "demonware"),
             ("discovery.services.gearboxsoftware.com", "shift"),
             ("gosredirector.ea.com", "blaze"),
+            ("public-ubiservices.ubi.com", "ubisoft"),
             ("api.steampowered.com", "steam"),
         ] {
             let owners: Vec<&str> = DNS

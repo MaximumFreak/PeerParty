@@ -1437,6 +1437,7 @@ mod tests {
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),
+                ("ubisoft", "lan"),
                 ("steam", "lan"),
                 ("galaxy", "lan"),
                 ("discord", "lan"),
