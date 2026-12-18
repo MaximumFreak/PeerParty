@@ -357,9 +357,20 @@ fn serve(up: Up, down: impl Read) {
             .phase
             .store(IpcPhase::Connected as u8, Ordering::Release);
     }
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("peerparty-ipc-out".into())
-        .spawn(move || writer(up, rx));
+        .spawn(move || writer(up, rx))
+    {
+        log!("ipc: could not start writer thread: {e}");
+        let _ = STATE.phase.compare_exchange(
+            IpcPhase::Connected as u8,
+            IpcPhase::Disconnected as u8,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        *crate::sys::lock(&STATE.out) = None;
+        return;
+    }
     let mut reader = BufReader::new(down);
     let mut line = Vec::new();
     while read_line_capped(&mut reader, &mut line, MAX_HOST_LINE) {
@@ -506,7 +517,10 @@ fn command(cmd: HostMsg) {
                     .find(|(q, _)| *q == p)
                     .map(|(_, f)| f.clone());
                 match fp.map(|fp| lan.unblock(&fp)) {
-                    Some(Ok(_)) => log!("ipc: unblocked public player {p}"),
+                    Some(Ok(_)) => {
+                        crate::sys::lock(&STATE.blocked).retain(|(q, _)| *q != p);
+                        log!("ipc: unblocked public player {p}");
+                    }
                     Some(Err(e)) => log!("ipc: can't unblock {p}: {e}"),
                     None => log!("ipc: can't unblock {p}: not blocked in this run"),
                 }

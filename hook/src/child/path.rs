@@ -81,13 +81,7 @@ pub(super) fn detect_unreal_root() -> Option<String> {
     if !is_unreal_starter_dir(dir) {
         return None;
     }
-    let mut s = dir
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .replace('/', "\\");
-    if !s.ends_with('\\') {
-        s.push('\\');
-    }
+    let s = norm_dir(&dir.to_string_lossy())?;
     log!(
         "child: {} is Unreal's starter; the game it starts gets peerparty",
         exe.display()
@@ -148,24 +142,17 @@ pub(super) fn detect_package_roots() -> Vec<String> {
     if unsafe { get(&mut len, buf.as_mut_ptr()) } != 0 {
         return Vec::new();
     }
-    let norm = |s: String| {
-        let mut s = s.to_ascii_lowercase().replace('/', "\\");
-        if !s.ends_with('\\') {
-            s.push('\\');
-        }
-        s
+    let used = (len as usize).saturating_sub(1).min(buf.len());
+    let Some(pkg) = norm_dir(&String::from_utf16_lossy(&buf[..used])) else {
+        return Vec::new();
     };
-    let mut roots = vec![norm(String::from_utf16_lossy(
-        &buf[..len.saturating_sub(1) as usize],
-    ))];
+    let mut roots = vec![pkg];
     if let Some(dir) = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+        .and_then(|p| p.parent().and_then(|d| norm_dir(&d.to_string_lossy())))
+        && !roots.iter().any(|r| dir.starts_with(r.as_str()))
     {
-        let dir = norm(dir);
-        if !roots.iter().any(|r| dir.starts_with(r.as_str())) {
-            roots.push(dir);
-        }
+        roots.push(dir);
     }
     roots
 }

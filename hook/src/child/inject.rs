@@ -210,7 +210,7 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
     use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx,
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
     };
     use windows_sys::Win32::System::Threading::QueueUserAPC;
     let child_x86 = is_x86(pi.process).ok_or("its bitness is unknown")?;
@@ -228,36 +228,44 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
             PAGE_READWRITE,
         )
     };
-    if remote.is_null()
-        || unsafe {
-            WriteProcessMemory(
-                pi.process as _,
-                remote,
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                std::ptr::null_mut(),
-            )
-        } == 0
-    {
+    if remote.is_null() {
         return Err(format!(
             "writing the path failed: {}",
             std::io::Error::last_os_error()
         ));
     }
+    let free_remote = || unsafe {
+        VirtualFreeEx(pi.process as _, remote, 0, MEM_RELEASE);
+    };
+    if unsafe {
+        WriteProcessMemory(
+            pi.process as _,
+            remote,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        let err = std::io::Error::last_os_error();
+        free_remote();
+        return Err(format!("writing the path failed: {err}"));
+    }
     let k32: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
-    let load = unsafe {
+    let Some(load) = (unsafe {
         GetProcAddress(
             GetModuleHandleW(k32.as_ptr()),
             c"LoadLibraryW".as_ptr().cast(),
         )
-    }
-    .ok_or("no LoadLibraryW")?;
+    }) else {
+        free_remote();
+        return Err("no LoadLibraryW".into());
+    };
     let apc: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(load) };
     if unsafe { QueueUserAPC(Some(apc), pi.thread as _, remote as usize) } == 0 {
-        return Err(format!(
-            "QueueUserAPC failed: {}",
-            std::io::Error::last_os_error()
-        ));
+        let err = std::io::Error::last_os_error();
+        free_remote();
+        return Err(format!("QueueUserAPC failed: {err}"));
     }
     Ok(())
 }
