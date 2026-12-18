@@ -531,9 +531,7 @@ pub unsafe fn enumerate(
                         unsafe {
                             std::ptr::write_bytes(dst, 0, ENTRY_SIZE);
                             dst.cast::<u64>().write_unaligned(*xuid);
-                            let bytes = name.as_bytes();
-                            let copy_len = bytes.len().min(15);
-                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.add(8), copy_len);
+                            crate::sys::ffi::copy_cstr(dst.add(8), 16, name);
                             dst.add(24)
                                 .cast::<u32>()
                                 .write_unaligned(0x0000_0001 | 0x0000_0002);
