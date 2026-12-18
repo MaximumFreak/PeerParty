@@ -96,6 +96,8 @@ struct SwapState {
     /// The generation the last full pass of each kind finished at with nothing left unbound.
     get_proc_done: AtomicU64,
     imports_done: AtomicU64,
+    /// Nesting depth for `pause()` / `pause_guard()`, serialized under `hook_lock`.
+    pause_depth: AtomicUsize,
     chain_next: [AtomicUsize; CHAINS],
     chain_lock: Mutex<()>,
 }
@@ -116,6 +118,7 @@ impl SwapState {
             generation: AtomicU64::new(1),
             get_proc_done: AtomicU64::new(0),
             imports_done: AtomicU64::new(0),
+            pause_depth: AtomicUsize::new(0),
             chain_next: [const { AtomicUsize::new(0) }; CHAINS],
             chain_lock: Mutex::new("sys.swap.chain_lock", ()),
         }
@@ -147,6 +150,7 @@ pub fn on_unload(base: usize) {
     crate::sys::lock(&STATE.leave_alone).remove(&base);
     crate::sys::lock(&STATE.patched).retain(|&(m, sdk)| m != base && sdk != base);
     crate::sys::lock(&STATE.importers).retain(|&(m, sdk)| m != base && sdk != base);
+    crate::sys::hook::evict_swapped(base);
     STATE.generation.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -236,7 +240,11 @@ pub fn patch_get_proc_imports() {
             pending = true;
             continue;
         }
-        crate::sys::lock(&STATE.iat_done).insert(base);
+        if STATE.generation.load(Ordering::Acquire) == generation {
+            crate::sys::lock(&STATE.iat_done).insert(base);
+        } else {
+            pending = true;
+        }
         if n > 0 {
             log!("swap {full}: GetProcAddress comes to peerparty");
         }
@@ -350,15 +358,55 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
 
 /// Takes the GetProcAddress detours out (or puts them back) while a packed module
 /// starts, for compatibility: some games won't start with GetProcAddress patched.
+///
+/// Refcounted under `hook_lock` so nested packed DLLs (`DllMain` loading another
+/// packed DLL) keep detours disabled until the outermost packed module finishes.
 pub fn pause(paused: bool) {
     with_lock(|| unsafe {
-        for d in [STATE.get_proc.get()].into_iter().flatten() {
-            let _ = if paused { d.disable() } else { d.enable() };
-        }
-        for d in [STATE.get_proc_for_caller.get()].into_iter().flatten() {
-            let _ = if paused { d.disable() } else { d.enable() };
+        if paused {
+            if STATE.pause_depth.fetch_add(1, Ordering::AcqRel) > 0 {
+                return;
+            }
+            for d in [STATE.get_proc.get()].into_iter().flatten() {
+                let _ = d.disable();
+            }
+            for d in [STATE.get_proc_for_caller.get()].into_iter().flatten() {
+                let _ = d.disable();
+            }
+        } else {
+            let prev = STATE.pause_depth.load(Ordering::Acquire);
+            if prev == 0 {
+                return;
+            }
+            let next = prev - 1;
+            STATE.pause_depth.store(next, Ordering::Release);
+            if next > 0 {
+                return;
+            }
+            for d in [STATE.get_proc.get()].into_iter().flatten() {
+                let _ = d.enable();
+            }
+            for d in [STATE.get_proc_for_caller.get()].into_iter().flatten() {
+                let _ = d.enable();
+            }
         }
     });
+}
+
+/// RAII guard that pauses `GetProcAddress` detours until dropped.
+pub struct PauseGuard {
+    _private: (),
+}
+
+pub fn pause_guard() -> PauseGuard {
+    pause(true);
+    PauseGuard { _private: () }
+}
+
+impl Drop for PauseGuard {
+    fn drop(&mut self) {
+        pause(false);
+    }
 }
 
 fn substitute(module: usize, name: *const u8) -> Option<usize> {
@@ -516,7 +564,7 @@ pub fn patch_imports() {
             continue;
         }
         for (base, sdk, resolve) in &sdks {
-            if module == *base || !crate::sys::lock(&STATE.patched).insert((module, *base)) {
+            if module == *base || crate::sys::lock(&STATE.patched).contains(&(module, *base)) {
                 continue;
             }
             let mut cache: HashMap<String, Option<usize>> = HashMap::new();
@@ -530,7 +578,6 @@ pub fn patch_imports() {
                 let now = unsafe { i.slot.read() };
                 now == i.unbound || now < 0x1_0000
             }) {
-                crate::sys::lock(&STATE.patched).remove(&(module, *base));
                 pending = true;
                 continue;
             }
@@ -541,10 +588,12 @@ pub fn patch_imports() {
                     .iter()
                     .any(|i| module_of(unsafe { i.slot.read() }) == *base)
             {
+                if STATE.generation.load(Ordering::Acquire) == generation {
+                    crate::sys::lock(&STATE.patched).insert((module, *base));
+                } else {
+                    pending = true;
+                }
                 continue;
-            }
-            if !theirs.is_empty() {
-                crate::sys::lock(&STATE.importers).insert((module, *base));
             }
             for imp in theirs {
                 let f = *cache
@@ -555,6 +604,14 @@ pub fn patch_imports() {
                 {
                     n += 1;
                 }
+            }
+            if STATE.generation.load(Ordering::Acquire) == generation {
+                if !cache.is_empty() {
+                    crate::sys::lock(&STATE.importers).insert((module, *base));
+                }
+                crate::sys::lock(&STATE.patched).insert((module, *base));
+            } else {
+                pending = true;
             }
             if n > 0 {
                 log!("swap patched {n} imports of {sdk} in module {module:#x}");
@@ -634,5 +691,24 @@ mod tests {
         assert!(!crate::sys::lock(&STATE.importers).contains(&(kept, unloaded)));
 
         on_unload(kept);
+    }
+
+    #[test]
+    fn pause_depth_is_refcounted_for_nested_guards() {
+        assert_eq!(STATE.pause_depth.load(Ordering::Acquire), 0);
+        // Extra unpause at depth 0 does not underflow.
+        pause(false);
+        assert_eq!(STATE.pause_depth.load(Ordering::Acquire), 0);
+
+        {
+            let _outer = pause_guard();
+            assert_eq!(STATE.pause_depth.load(Ordering::Acquire), 1);
+            {
+                let _inner = pause_guard();
+                assert_eq!(STATE.pause_depth.load(Ordering::Acquire), 2);
+            }
+            assert_eq!(STATE.pause_depth.load(Ordering::Acquire), 1);
+        }
+        assert_eq!(STATE.pause_depth.load(Ordering::Acquire), 0);
     }
 }

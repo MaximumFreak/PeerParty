@@ -558,18 +558,27 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
     out
 }
 
+static WRITE_SLOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Overwrites one import slot, which normally sits in a read-only page.
+///
+/// Serializes `VirtualProtect` page-permission transitions across threads so two
+/// concurrent IAT writes on the same page cannot restore `PAGE_READONLY` while
+/// another thread is mid-write (or leave the page permanently writable), and stores
+/// the replacement pointer atomically.
 ///
 /// # Safety
 /// `slot` must point to a valid, aligned IAT slot in the current process.
 pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+    let _guard = WRITE_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         let mut old = 0u32;
         if VirtualProtect(slot.cast(), size_of::<usize>(), PAGE_READWRITE, &mut old) == 0 {
             return false;
         }
-        slot.write(value);
+        AtomicUsize::from_ptr(slot).store(value, Ordering::Release);
         VirtualProtect(slot.cast(), size_of::<usize>(), old, &mut old);
         true
     }
@@ -727,5 +736,47 @@ mod tests {
         // Truncated optional header (opt_size < 60) is rejected by code_ranges.
         img[coff + 16..coff + 18].copy_from_slice(&32u16.to_le_bytes());
         assert!(unsafe { code_ranges(img.as_ptr()) }.is_err());
+    }
+
+    #[test]
+    fn write_slot_serializes_concurrent_writes_on_readonly_page() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_READONLY,
+            VirtualAlloc, VirtualFree, VirtualQuery,
+        };
+
+        let page = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READONLY,
+            )
+        };
+        assert!(!page.is_null());
+        let base = page as usize;
+
+        std::thread::scope(|s| {
+            for tid in 0..8usize {
+                s.spawn(move || {
+                    let slot = (base + tid * size_of::<usize>()) as *mut usize;
+                    for iter in 1..=200usize {
+                        let val = (tid << 16) | iter;
+                        assert!(unsafe { write_slot(slot, val) });
+                    }
+                });
+            }
+        });
+
+        for tid in 0..8usize {
+            let slot = (base + tid * size_of::<usize>()) as *const usize;
+            assert_eq!(unsafe { slot.read() }, (tid << 16) | 200);
+        }
+        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let queried =
+            unsafe { VirtualQuery(page, &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        assert_ne!(queried, 0);
+        assert_eq!(mbi.Protect & 0xff, PAGE_READONLY);
+        unsafe { VirtualFree(page, 0, MEM_RELEASE) };
     }
 }
