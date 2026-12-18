@@ -659,6 +659,7 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
             prev.store(true, AtomicOrdering::SeqCst);
         }
     }
+    let cancel_flag_thread = Arc::clone(&cancel_flag);
     let wake = Arc::new(Mutex::new(wake));
     let wake_thread = Arc::clone(&wake);
     if let Err(e) = std::thread::Builder::new()
@@ -680,7 +681,7 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
                     last_update = Instant::now();
                     if set_if_download_active(
                         gen_id,
-                        &cancel_flag,
+                        &cancel_flag_thread,
                         Status::Downloading(r.clone(), downloaded, http_total.or(expected_size)),
                     ) {
                         (wake_thread.lock())();
@@ -692,14 +693,14 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
                 &staging,
                 max_bytes,
                 &mut on_progress,
-                &cancel_flag,
+                &cancel_flag_thread,
             );
             match dl {
                 Err(e) => {
                     let _ = std::fs::remove_file(&staging);
                     if set_if_download_active(
                         gen_id,
-                        &cancel_flag,
+                        &cancel_flag_thread,
                         Status::Failed(t!("update.download_failed", why = e)),
                     ) {
                         (wake_thread.lock())();
@@ -709,7 +710,7 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
                     Ok(()) => {
                         if set_if_download_active(
                             gen_id,
-                            &cancel_flag,
+                            &cancel_flag_thread,
                             Status::Ready(r, staging.clone()),
                         ) {
                             (wake_thread.lock())();
@@ -721,7 +722,7 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
                         let _ = std::fs::remove_file(&staging);
                         if set_if_download_active(
                             gen_id,
-                            &cancel_flag,
+                            &cancel_flag_thread,
                             Status::Failed(t!("update.download_failed", why = e)),
                         ) {
                             (wake_thread.lock())();
