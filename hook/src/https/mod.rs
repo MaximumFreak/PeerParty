@@ -270,6 +270,8 @@ mod tests {
             service_for(Some("studio-game.prod.gamingservices.accelbyte.io")).name,
             "accelbyte"
         );
+        assert_eq!(service_for(Some("global-eds.prismray.io")).name, "pros");
+        assert_eq!(service_for(Some("local.prismray.io:443")).name, "pros");
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");

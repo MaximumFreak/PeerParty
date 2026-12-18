@@ -58,6 +58,11 @@ players on one PC, directly with friends, and after its online services have clo
     with PeerParty's own JWTs, while sessions, parties, matchmaking, cloud saves, friends,
     and Lobby WebSocket notifications run over the local LAN; store, entitlement, wallet,
     order, payment, and e-commerce endpoints are refused.
+  - Prism Ray Online Services (PROS / Hydra) endpoint discovery and sign-in succeed locally
+    as this copy's player with PeerParty's own session tokens, while parties, sessions,
+    join codes, friends, presence, cloud storage, async messaging, and Push WebSocket
+    signaling run over the local LAN; entitlement and economy/offer endpoints are refused
+    with `403` / `PERMISSION_DENIED` and never grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -161,6 +166,7 @@ compatible with.
 - Gearbox and SHiFT are trademarks of Gearbox Software, LLC.
 - Heroic Labs and Nakama are trademarks of Heroic Labs Ltd.
 - AccelByte and AccelByte Gaming Services are trademarks of AccelByte Inc.
+- Prism Ray Online Services (PROS) and Saber Interactive are trademarks of Saber Interactive Inc.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

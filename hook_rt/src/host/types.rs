@@ -58,6 +58,8 @@ pub enum Front {
     Nakama,
     /// AccelByte Gaming Services sessions, parties, and lobby notifications (accelbyte/), drained from their own thread.
     AccelByte,
+    /// Prism Ray Online Services (PROS / Hydra) sessions, parties, and push notifications (pros/), drained from their own thread.
+    Pros,
     /// Vivox voice chat (vivox.rs), drained from the game's message polling.
     Vivox,
     /// Games for Windows Live (gfwl/).
@@ -78,7 +80,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 18] = [
+    pub const ALL: [Front; 19] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -89,6 +91,7 @@ impl Front {
         Front::RallyHere,
         Front::Nakama,
         Front::AccelByte,
+        Front::Pros,
         Front::Vivox,
         Front::Gfwl,
         Front::Shift,
@@ -112,6 +115,7 @@ impl Front {
             Front::RallyHere => "RallyHere",
             Front::Nakama => "Nakama",
             Front::AccelByte => "AccelByte",
+            Front::Pros => "Pros",
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",

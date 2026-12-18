@@ -1,0 +1,197 @@
+//! Prism Ray Online Services (PROS / Hydra 5) local LAN stand-in.
+//!
+//! Answers PROS / Hydra 5 gRPC-over-HTTP/TLS services (`GlobalEndpointDispatcherApi`,
+//! `AuthorizationApi`, `ProsSdkConfigurationApi`, `HydraSdkConfigurationApi`,
+//! `PresenceApi`, `FriendServiceApi`, `AsyncMessagingApi`, `AbstractDataApi`,
+//! `ProsLeaderboardsApi`, `RatingApi`, and auxiliary telemetry/account/turn stubs)
+//! plus the binary Protobuf Push WebSocket (`wss://push.prismray.io/...`) over
+//! PeerParty's local HTTPS/WSS server. Parties, game sessions, join codes, chat, and
+//! P2P/Redstone signaling run over PeerParty's LAN engine; `AbstractDataApi` persists
+//! per-player on disk; entitlement and economy endpoints are strictly refused (`LEGAL.md`).
+
+pub(crate) mod auth;
+pub(crate) mod config;
+pub(crate) mod pb;
+pub(crate) mod presence;
+pub(crate) mod push_ws;
+pub(crate) mod storage;
+
+use crate::config::HookConfig;
+use crate::https::{HttpsService, Request, server};
+use crate::net::dns::DnsService;
+
+/// PeerParty LAN lobby namespaces for PROS game sessions and parties.
+pub const SESSION_NS: &str = "pros.session";
+pub const PARTY_NS: &str = "pros.party";
+
+/// PeerParty LAN P2P channel socket names for PROS realtime traffic.
+pub const SIG_SOCK: &str = "pros:sig";
+pub const CHAT_SOCK: &str = "pros:chat";
+pub const INVITE_SOCK: &str = "pros:invite";
+
+/// Wildcard SANs covering PROS (`*.prismray.io`) and Hydra (`*.hydrapi.net`) plus any
+/// custom hosts configured via `PEERPARTY_PROS_HOSTS` or `config.json`.
+fn cert_names() -> Vec<&'static str> {
+    let mut names = vec![
+        "*.prismray.io",
+        "*.hydrapi.net",
+        "global-eds.prismray.io",
+        "local.prismray.io",
+        "push.prismray.io",
+    ];
+    for host in config::custom_hosts() {
+        if !names.contains(&host.as_str()) {
+            names.push(host.as_str());
+        }
+    }
+    names
+}
+
+/// PROS / Hydra gRPC and Push WebSocket service on PeerParty's local HTTPS server.
+pub static HTTPS: HttpsService = HttpsService {
+    name: "pros",
+    cert_names,
+    is_host: config::is_host,
+    handle,
+    upgrade: Some(push_ws::serve_tls),
+    reads_root_early: wanted,
+};
+
+/// DNS redirection for PROS / Hydra cloud and configured custom hosts.
+pub static DNS: DnsService = DnsService {
+    layer: "pros",
+    is_host: config::is_host,
+    redirect,
+};
+
+/// Whether the PROS stand-in should activate early for this game.
+pub fn wanted() -> bool {
+    if !crate::net::enabled() || crate::net::skip("pros") || crate::config::modes::official("pros")
+    {
+        return false;
+    }
+    match HookConfig::global().sdk.pros {
+        Some(false) => false,
+        Some(true) => true,
+        None => !config::custom_hosts().is_empty() || config::sdk_detected(),
+    }
+}
+
+/// Redirects PROS / Hydra hosts to PeerParty's local loopback HTTPS/WSS server.
+pub fn redirect(host: &str) -> Option<String> {
+    if !crate::net::enabled()
+        || crate::net::skip("pros")
+        || crate::config::modes::official("pros")
+        || HookConfig::global().sdk.pros == Some(false)
+        || !config::is_host(host)
+    {
+        return None;
+    }
+    let ip = crate::https::server()?;
+    push_ws::ensure_pump();
+    Some(ip.to_string())
+}
+
+/// Parses `/<Service>/<Method>` from a gRPC HTTP path (ignoring query strings and
+/// duplicate slashes).
+fn split_grpc_path(path: &str) -> Option<(&str, &str)> {
+    let clean = path.split('?').next().unwrap_or(path);
+    let mut segs = clean.split('/').filter(|s| !s.is_empty());
+    let service = segs.next()?;
+    let method = segs.next()?;
+    Some((service, method))
+}
+
+/// Dispatches an unframed Protobuf payload for `(service, method)` and returns the
+/// serialized Protobuf response.
+fn dispatch_rpc(service: &str, method: &str, body: &[u8]) -> Vec<u8> {
+    match service {
+        "Hydra.Api.GlobalEndpointDispatcher.GlobalEndpointDispatcherApi" => {
+            auth::handle_get_environment_info(body)
+        }
+        "Hydra.Api.Authorization.AuthorizationApi" => auth::handle_authorization(method, body),
+        "Pros.Api.Configuration.ProsSdkConfigurationApi"
+        | "Hydra.Api.Configuration.HydraSdkConfigurationApi" => {
+            auth::handle_get_configuration(body)
+        }
+        "Hydra.Api.AbstractData.AbstractDataApi" => storage::handle_abstract_data(method, body),
+        "Pros.Api.Leaderboards.ProsLeaderboardsApi" | "Hydra.Api.Rating.RatingApi" => {
+            storage::handle_leaderboards_or_rating(method, body)
+        }
+        "Hydra.Api.Presence.PresenceApi" => presence::handle_presence(method, body),
+        "Hydra.Api.Friends.FriendServiceApi" => presence::handle_friends(method, body),
+        "Hydra.Api.Messaging.AsyncMessagingApi" => presence::handle_messaging(method, body),
+        _ => auth::handle_auxiliary(service, method, body),
+    }
+}
+
+/// Answers PROS / Hydra gRPC-over-HTTPS requests on PeerParty's local HTTPS server.
+pub fn handle(req: &Request) -> (u16, String) {
+    if auth::is_store_or_entitlement_path(&req.path) {
+        server::set_binary_body("application/grpc", Vec::new());
+        server::add_header("grpc-status", "7");
+        server::add_header(
+            "grpc-message",
+            "entitlement and economy endpoints are disabled in local play",
+        );
+        return (403, String::new());
+    }
+
+    let Some((service, method)) = split_grpc_path(&req.path) else {
+        server::set_binary_body("application/grpc", Vec::new());
+        server::add_header("grpc-status", "12");
+        server::add_header("grpc-message", "unimplemented");
+        return (404, String::new());
+    };
+
+    let payload = pb::grpc_unframe(&req.body).unwrap_or(&req.body);
+    let resp_pb = dispatch_rpc(service, method, payload);
+    let framed = pb::grpc_frame(&resp_pb);
+    server::set_binary_body("application/grpc", framed);
+    server::add_header("grpc-status", "0");
+    (200, String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_req(path: &str, body: Vec<u8>) -> Request {
+        Request {
+            method: "POST".to_string(),
+            path: path.to_string(),
+            headers: Vec::new(),
+            body,
+        }
+    }
+
+    #[test]
+    fn refuses_entitlement_and_economy_rpcs_with_403() {
+        let (code1, _) = handle(&make_req(
+            "/Pros.Api.Entitlement.EntitlementApi/GetEntitlements",
+            pb::grpc_frame(&[]),
+        ));
+        assert_eq!(code1, 403);
+
+        let (code2, _) = handle(&make_req(
+            "/Hydra.Api.User.EconomyApi/GetUserBalances",
+            pb::grpc_frame(&[]),
+        ));
+        assert_eq!(code2, 403);
+    }
+
+    #[test]
+    fn handles_bootstrap_and_sign_in_rpcs() {
+        let (code1, _) = handle(&make_req(
+            "/Hydra.Api.GlobalEndpointDispatcher.GlobalEndpointDispatcherApi/GetEnvironmentInfo",
+            pb::grpc_frame(&[]),
+        ));
+        assert_eq!(code1, 200);
+
+        let (code2, _) = handle(&make_req(
+            "/Hydra.Api.Authorization.AuthorizationApi/SignInSteam",
+            pb::grpc_frame(&[]),
+        ));
+        assert_eq!(code2, 200);
+    }
+}

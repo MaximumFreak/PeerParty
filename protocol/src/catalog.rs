@@ -167,6 +167,12 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::None,
         )
     },
+    // Prism Ray Online Services (*.prismray.io, *.hydrapi.net) or custom hosts (hook/src/pros/).
+    SdkEntry {
+        layer: Some("pros"),
+        uses_https: true,
+        ..sdk("pros", "PROS", env::MODE_PROS, AutoProbe::None)
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -391,6 +397,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("pros", true)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -579,6 +589,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Pros",
+        label: "PROS",
+        layer: "pros",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -690,6 +706,7 @@ mod tests {
                 "rallyhere",
                 "nakama",
                 "accelbyte",
+                "pros",
                 "demonware",
                 "shift",
                 "blaze",
@@ -710,6 +727,7 @@ mod tests {
                 "rallyhere",
                 "nakama",
                 "accelbyte",
+                "pros",
                 "demonware",
                 "shift",
                 "blaze",
@@ -728,6 +746,7 @@ mod tests {
                 "rallyhere",
                 "nakama",
                 "accelbyte",
+                "pros",
                 "demonware",
                 "shift",
                 "blaze",
@@ -860,6 +879,7 @@ mod tests {
                 "pfmp",
                 "photon",
                 "playfab",
+                "pros",
                 "rallyhere",
                 "steam",
                 "ubisoft",

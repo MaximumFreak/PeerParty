@@ -1434,6 +1434,7 @@ mod tests {
                 ("rallyhere", "lan"),
                 ("nakama", "lan"),
                 ("accelbyte", "lan"),
+                ("pros", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),
