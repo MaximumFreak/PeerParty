@@ -126,11 +126,13 @@ macro_rules! pf_getter {
 pub(crate) use pf_getter;
 
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::net::ToSocketAddrs;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::log;
+use crate::sys::pe::Export;
 
 pub use api::{entity_id, entity_of};
 
@@ -201,8 +203,11 @@ fn ships_sdk() -> bool {
                 let name = e.file_name().to_string_lossy().to_ascii_lowercase();
                 let sdk = name.ends_with(".dll")
                     && (name.starts_with("party")
+                        || name.starts_with("playfabparty")
                         || name.starts_with("playfabmultiplayer")
-                        || name.starts_with("playfabcore"));
+                        || name.starts_with("playfabcore")
+                        || name.starts_with("playfabservices")
+                        || name.starts_with("playfabgamesave"));
                 if sdk {
                     log!(
                         "playfab: the game ships {}: PlayFab's web API comes to peerparty",
@@ -217,12 +222,125 @@ fn ships_sdk() -> bool {
 }
 
 static CORE: AtomicBool = AtomicBool::new(false);
+static ENTITY_KEY_SIZE_FN: AtomicUsize = AtomicUsize::new(0);
+static ENTITY_KEY_FN: AtomicUsize = AtomicUsize::new(0);
 
-/// The game loaded PlayFab's C SDK (PlayFabCore): its sign-in comes to the service.
-pub fn core_loaded(module: &str) {
+#[repr(C)]
+struct CoreEntityKey {
+    id: *const std::ffi::c_char,
+    ty: *const std::ffi::c_char,
+}
+
+type EntityKeySizeFn = unsafe extern "system" fn(usize, *mut usize) -> i32;
+type EntityKeyFn = unsafe extern "system" fn(
+    usize,
+    usize,
+    *mut c_void,
+    *mut *const CoreEntityKey,
+    *mut usize,
+) -> i32;
+
+/// Whether PlayFab's C SDK (PlayFabCore / PlayFabServices / PlayFabGameSave) has loaded.
+pub(crate) fn core_is_loaded() -> bool {
+    CORE.load(Ordering::Relaxed)
+}
+
+/// The game loaded PlayFab's C SDK (PlayFabCore, PlayFabServices, or PlayFabGameSave):
+/// its sign-in comes to the service, and PlayFabCore's entity-key getters are captured
+/// so PlayFab Unified SDK v2 `PFEntityHandle` parameters can be resolved locally.
+pub fn core_loaded(module: &str, exports: &[Export]) {
+    for e in exports {
+        match e.name.as_str() {
+            "PFEntityGetEntityKeySize" => {
+                ENTITY_KEY_SIZE_FN.store(e.addr as usize, Ordering::Release);
+            }
+            "PFEntityGetEntityKey" => {
+                ENTITY_KEY_FN.store(e.addr as usize, Ordering::Release);
+            }
+            _ => {}
+        }
+    }
     if !CORE.swap(true, Ordering::Relaxed) {
         log!("playfab {module}: PlayFab's C SDK signs in through PeerParty's PlayFab service");
     }
+}
+
+/// Whether the PE module at `base` imports `PlayFabCore*.dll` (distinguishes PlayFab
+/// Unified SDK v2 binaries from Standalone SDK v1 binaries).
+pub(crate) fn imports_playfab_core(base: usize) -> bool {
+    if base == 0 {
+        return false;
+    }
+    unsafe { crate::sys::pe::imports(base as *const u8) }
+        .into_iter()
+        .any(|imp| imp.dll.to_ascii_lowercase().starts_with("playfabcore"))
+}
+
+/// Resolves a PlayFab Unified SDK v2 `PFEntityHandle` into `(entity_id, entity_type)`.
+///
+/// When `PlayFabCore.dll` is loaded, queries `PFEntityGetEntityKeySize` /
+/// `PFEntityGetEntityKey` directly from that module. When no `PlayFabCore` export is
+/// registered (e.g. a unit test or a build where Core was statically linked), falls back
+/// to the local player's PlayFab entity for any non-null handle.
+pub(crate) fn resolve_entity_handle(entity_handle: usize) -> Option<(String, String)> {
+    if entity_handle == 0 {
+        return None;
+    }
+    let size_addr = ENTITY_KEY_SIZE_FN.load(Ordering::Acquire);
+    let key_addr = ENTITY_KEY_FN.load(Ordering::Acquire);
+    if size_addr != 0 && key_addr != 0 {
+        let get_size = unsafe { std::mem::transmute::<usize, EntityKeySizeFn>(size_addr) };
+        let get_key = unsafe { std::mem::transmute::<usize, EntityKeyFn>(key_addr) };
+        let mut size: usize = 0;
+        let hr = unsafe { get_size(entity_handle, &mut size) };
+        if hr < 0 || size == 0 || size > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u8; size];
+        let mut key_ptr: *const CoreEntityKey = std::ptr::null();
+        let hr = unsafe {
+            get_key(
+                entity_handle,
+                buf.len(),
+                buf.as_mut_ptr().cast(),
+                &mut key_ptr,
+                std::ptr::null_mut(),
+            )
+        };
+        if hr < 0 || key_ptr.is_null() {
+            return None;
+        }
+        let k = unsafe { &*key_ptr };
+        let id = if k.id.is_null() {
+            String::new()
+        } else {
+            crate::sys::read::cstr(k.id as usize).unwrap_or_default()
+        };
+        if id.is_empty() {
+            return None;
+        }
+        let ty = if k.ty.is_null() {
+            String::new()
+        } else {
+            crate::sys::read::cstr(k.ty as usize).unwrap_or_default()
+        };
+        let ty = if ty.is_empty() {
+            "title_player_account".to_string()
+        } else {
+            ty
+        };
+        return Some((id, ty));
+    }
+    Some((entity_id(), "title_player_account".to_string()))
+}
+
+#[cfg(test)]
+pub(crate) static ENTITY_KEY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn set_entity_key_fns_for_test(size_addr: usize, key_addr: usize) {
+    ENTITY_KEY_SIZE_FN.store(size_addr, Ordering::Release);
+    ENTITY_KEY_FN.store(key_addr, Ordering::Release);
 }
 
 thread_local! {

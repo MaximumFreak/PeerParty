@@ -64,6 +64,7 @@ const ARRANGED_HEAD_START: Duration = Duration::from_secs(2);
 
 const S_OK: i32 = 0;
 const E_NOTIMPL: i32 = 0x8000_4001_u32 as i32;
+const E_POINTER: i32 = 0x8000_4003_u32 as i32;
 const E_ABORT: i32 = 0x8000_4004_u32 as i32;
 const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 const E_ACCESSDENIED: i32 = 0x8007_0005_u32 as i32;
@@ -76,6 +77,7 @@ const E_LOBBY_FULL: i32 = 0x8007_0091_u32 as i32;
 const CREATE_AND_JOIN_COMPLETED: u32 = 0;
 const JOIN_COMPLETED: u32 = 1;
 const MEMBER_ADDED: u32 = 2;
+const ADD_MEMBER_COMPLETED: u32 = 3;
 const MEMBER_REMOVED: u32 = 4;
 const FORCE_REMOVE_COMPLETED: u32 = 5;
 const LEAVE_COMPLETED: u32 = 6;
@@ -88,6 +90,7 @@ const FIND_LOBBIES_COMPLETED: u32 = 12;
 const INVITE_RECEIVED: u32 = 13;
 const INVITE_LISTENER_CHANGED: u32 = 14;
 const SEND_INVITE_COMPLETED: u32 = 15;
+const CONNECT_TO_LOBBY_COMPLETED: u32 = 23;
 
 // PFLobbyMemberRemovedReason
 const LOCAL_LEFT: u32 = 0;
@@ -122,6 +125,12 @@ const TICKET_STATUS_CHANGED: u32 = 0;
 const TICKET_COMPLETED: u32 = 1;
 
 // ---- the library's structs ----
+
+#[repr(C)]
+struct MpInitConfig {
+    title_id: *const c_char,
+    task_queue: usize,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -244,6 +253,16 @@ struct MatchDetails {
 struct LobbyCompleted {
     ty: u32,
     result: i32,
+    ctx: usize,
+    lobby: usize,
+}
+
+#[repr(C)]
+struct ConnectCompleted {
+    ty: u32,
+    result: i32,
+    new_member: EntityKey,
+    lobby_id: usize,
     ctx: usize,
     lobby: usize,
 }
@@ -769,6 +788,7 @@ fn diff(old: &View, new: &View) -> Diff {
 enum JoinKind {
     Join,
     Arranged,
+    Connect,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -901,6 +921,7 @@ static STATE: LazyLock<Mutex<State>> =
     LazyLock::new(|| Mutex::new("playfab.mp.state", Default::default()));
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x504D_0000);
 static LOADED: AtomicBool = AtomicBool::new(false);
+static UNIFIED: AtomicBool = AtomicBool::new(false);
 const MP_HANDLE: usize = 0x504D_5048;
 
 fn handle() -> usize {
@@ -922,12 +943,22 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         );
         return HashSet::new();
     }
+    let unified = exports
+        .iter()
+        .any(|e| e.name.ends_with("WithEntityHandle") || e.name.ends_with("WithEntityHandles"))
+        || crate::playfab::imports_playfab_core(base);
+    UNIFIED.store(unified, Ordering::Relaxed);
     crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::PfLobby);
     LOADED.store(true, Ordering::Relaxed);
     let ours = exports.iter().filter(|e| e.name.starts_with("PF")).count();
+    let abi = if unified {
+        "Unified SDK v2"
+    } else {
+        "Standalone SDK v1"
+    };
     log!(
-        "pfmp-lan on for {module_name}: {ours} PlayFab Lobby & Matchmaking functions are PeerParty's"
+        "pfmp-lan on for {module_name} ({abi}): {ours} PlayFab Lobby & Matchmaking functions are PeerParty's"
     );
     HashSet::new()
 }

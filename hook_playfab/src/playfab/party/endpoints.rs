@@ -688,6 +688,17 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn party_endpoint_get_entity_type(ep: usize, out: *mut *const c_char) -> u32 {
+        let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        if !s.endpoints.contains_key(&ep) {
+            return E_BAD_HANDLE;
+        }
+        unsafe { put(out, c"title_player_account".as_ptr()) };
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_endpoint_is_local(ep: usize, out: *mut u8) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {

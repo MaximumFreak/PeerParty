@@ -55,20 +55,36 @@ impl State {
             },
             Vec::new(),
         );
-        self.lobby_changes.push(
-            JoinCompleted {
-                ty: if kind == JoinKind::Arranged {
-                    JOIN_ARRANGED_COMPLETED
-                } else {
-                    JOIN_COMPLETED
+        if kind == JoinKind::Connect {
+            let id_c = Box::new(cstring(&id));
+            let id_ptr = id_c.as_ptr() as usize;
+            self.lobby_changes.push(
+                ConnectCompleted {
+                    ty: CONNECT_TO_LOBBY_COMPLETED,
+                    result: S_OK,
+                    new_member: me,
+                    lobby_id: id_ptr,
+                    ctx,
+                    lobby: h,
                 },
-                result: S_OK,
-                member: me,
-                ctx,
-                lobby: h,
-            },
-            Vec::new(),
-        );
+                vec![id_c],
+            );
+        } else {
+            self.lobby_changes.push(
+                JoinCompleted {
+                    ty: if kind == JoinKind::Arranged {
+                        JOIN_ARRANGED_COMPLETED
+                    } else {
+                        JOIN_COMPLETED
+                    },
+                    result: S_OK,
+                    member: me,
+                    ctx,
+                    lobby: h,
+                },
+                Vec::new(),
+            );
+        }
         if let Some((view, d)) = snapshot {
             if d.updated() {
                 self.push_updated(h, &id, &d);
@@ -84,21 +100,38 @@ impl State {
         };
         l.phase = Phase::Gone;
         let me = key(&l.entity, &l.ty);
-        log!("pfmp-lan could not join lobby {}: {:#x}", l.id, result);
-        self.lobby_changes.push(
-            JoinCompleted {
-                ty: if kind == JoinKind::Arranged {
-                    JOIN_ARRANGED_COMPLETED
-                } else {
-                    JOIN_COMPLETED
+        let id = l.id.clone();
+        log!("pfmp-lan could not join lobby {id}: {result:#x}");
+        if kind == JoinKind::Connect {
+            let id_c = Box::new(cstring(&id));
+            let id_ptr = id_c.as_ptr() as usize;
+            self.lobby_changes.push(
+                ConnectCompleted {
+                    ty: CONNECT_TO_LOBBY_COMPLETED,
+                    result,
+                    new_member: me,
+                    lobby_id: id_ptr,
+                    ctx,
+                    lobby: h,
                 },
-                result,
-                member: me,
-                ctx,
-                lobby: h,
-            },
-            Vec::new(),
-        );
+                vec![id_c],
+            );
+        } else {
+            self.lobby_changes.push(
+                JoinCompleted {
+                    ty: if kind == JoinKind::Arranged {
+                        JOIN_ARRANGED_COMPLETED
+                    } else {
+                        JOIN_COMPLETED
+                    },
+                    result,
+                    member: me,
+                    ctx,
+                    lobby: h,
+                },
+                Vec::new(),
+            );
+        }
         self.lobby_changes.forget.push(h);
     }
 

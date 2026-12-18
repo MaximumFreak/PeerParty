@@ -311,3 +311,135 @@ fn local_departure_handles_closed_kicked_left_and_disconnected() {
     assert!(!events::is_local_departure(me, other, MemberStatus::Left));
     assert!(!events::is_local_departure(me, other, MemberStatus::Closed));
 }
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn unified_sdk_v2_exports_and_layouts() {
+    assert_eq!(offset_of!(ConnectCompleted, new_member), 8);
+    assert_eq!(offset_of!(ConnectCompleted, lobby_id), 24);
+    assert_eq!(offset_of!(ConnectCompleted, ctx), 32);
+    assert_eq!(offset_of!(ConnectCompleted, lobby), 40);
+
+    let unsup = exports::unsupported as *const () as usize;
+    for name in [
+        "PFMultiplayerCreateAndJoinLobbyWithEntityHandle",
+        "PFMultiplayerJoinLobbyWithEntityHandle",
+        "PFMultiplayerJoinArrangedLobbyWithEntityHandle",
+        "PFMultiplayerConnectToLobby",
+        "PFMultiplayerConnectToLobbyWithEntityHandle",
+        "PFMultiplayerFindLobbiesWithEntityHandle",
+        "PFMultiplayerStartListeningForLobbyInvitesWithEntityHandle",
+        "PFMultiplayerStopListeningForLobbyInvitesWithEntityHandle",
+        "PFMultiplayerGetLobbyInviteListenerStatusWithEntityHandle",
+        "PFMultiplayerCreateMatchmakingTicketWithEntityHandles",
+        "PFMultiplayerJoinMatchmakingTicketFromId",
+        "PFMultiplayerJoinMatchmakingTicketFromIdWithEntityHandles",
+        "PFLobbyAddMember",
+        "PFLobbyAddMemberWithEntityHandle",
+        "PFLobbyLeaveWithEntityHandle",
+        "PFLobbyPostUpdateWithEntityHandle",
+        "PFLobbySendInviteWithEntityHandle",
+        "PFLobbyGetRestrictInvitesToLobbyOwner",
+    ] {
+        let addr = exports::resolve(name).expect(name);
+        assert_ne!(addr, unsup, "{name} should not fall back to unsupported");
+    }
+}
+
+#[test]
+fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
+    #[repr(C)]
+    struct MockKey {
+        id: *const c_char,
+        ty: *const c_char,
+    }
+    unsafe extern "system" fn mock_size(handle: usize, size: *mut usize) -> i32 {
+        if handle != 0xBEEF {
+            return -1;
+        }
+        unsafe { *size = std::mem::size_of::<MockKey>() };
+        0
+    }
+    unsafe extern "system" fn mock_key(
+        handle: usize,
+        buf_size: usize,
+        buf: *mut std::ffi::c_void,
+        key: *mut *const std::ffi::c_void,
+        _used: *mut usize,
+    ) -> i32 {
+        if handle != 0xBEEF || buf_size < std::mem::size_of::<MockKey>() {
+            return -1;
+        }
+        let slot = buf.cast::<MockKey>();
+        unsafe {
+            *slot = MockKey {
+                id: c"MP-UNIFIED-1".as_ptr(),
+                ty: c"title_player_account".as_ptr(),
+            };
+            *key = slot.cast();
+        }
+        0
+    }
+
+    let _guard = crate::playfab::ENTITY_KEY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::playfab::set_entity_key_fns_for_test(
+        mock_size as *const () as usize,
+        mock_key as *const () as usize,
+    );
+
+    UNIFIED.store(true, Ordering::Relaxed);
+    let cfg = MpInitConfig {
+        title_id: c"5678".as_ptr(),
+        task_queue: 0,
+    };
+    let mut handle: usize = 0;
+    assert_eq!(
+        unsafe { exports::mp_initialize(&cfg as *const MpInitConfig as usize, &mut handle) },
+        S_OK
+    );
+    assert_eq!(handle, MP_HANDLE);
+
+    let mut restricted: u8 = 1;
+    assert_eq!(unsafe { exports::zero_byte_out(0, &mut restricted) }, S_OK);
+    assert_eq!(restricted, 0);
+
+    assert_eq!(
+        exports::mp_start_listening_with_entity_handle(handle, 0xBEEF),
+        S_OK
+    );
+    let mut status: u32 = 0;
+    assert_eq!(
+        unsafe { exports::mp_listener_status_with_entity_handle(handle, 0xBEEF, &mut status) },
+        S_OK
+    );
+    assert_eq!(status, 1);
+    assert_eq!(
+        exports::mp_stop_listening_with_entity_handle(handle, 0xBEEF),
+        S_OK
+    );
+    assert_eq!(
+        unsafe { exports::mp_listener_status_with_entity_handle(handle, 0xBEEF, &mut status) },
+        S_OK
+    );
+    assert_eq!(status, 0);
+
+    // Invalid handle rejected.
+    assert_eq!(
+        exports::mp_start_listening_with_entity_handle(handle, 0xDEAD),
+        E_INVALIDARG
+    );
+
+    // Standalone v1 still works when UNIFIED is false.
+    UNIFIED.store(false, Ordering::Relaxed);
+    let mut handle_v1: usize = 0;
+    assert_eq!(
+        unsafe { exports::mp_initialize(c"1234".as_ptr() as usize, &mut handle_v1) },
+        S_OK
+    );
+    assert_eq!(handle_v1, MP_HANDLE);
+
+    let _ = exports::mp_uninitialize(handle_v1);
+    crate::playfab::set_entity_key_fns_for_test(0, 0);
+}

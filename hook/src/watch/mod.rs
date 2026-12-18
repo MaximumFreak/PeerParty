@@ -519,7 +519,7 @@ fn attach_sdk_layer(
                 && !crate::net::skip("playfab")
                 && !crate::config::modes::official_now("playfab")
             {
-                crate::playfab::core_loaded(&m.name);
+                crate::playfab::core_loaded(&m.name, exports);
             }
         }
         sdk::Sdk::PlayFabMultiplayer => {

@@ -1070,3 +1070,172 @@ fn local_departure_reason_handles_closed_kicked_left_and_disconnected() {
         None
     );
 }
+
+#[test]
+fn unified_sdk_v2_party_init_and_entity_handles() {
+    #[repr(C)]
+    struct MockKey {
+        id: *const c_char,
+        ty: *const c_char,
+    }
+    unsafe extern "system" fn mock_size(handle: usize, size: *mut usize) -> i32 {
+        if handle != 0xCAFE {
+            return -1;
+        }
+        unsafe { *size = std::mem::size_of::<MockKey>() };
+        0
+    }
+    unsafe extern "system" fn mock_key(
+        handle: usize,
+        buf_size: usize,
+        buf: *mut std::ffi::c_void,
+        key: *mut *const std::ffi::c_void,
+        _used: *mut usize,
+    ) -> i32 {
+        if handle != 0xCAFE || buf_size < std::mem::size_of::<MockKey>() {
+            return -1;
+        }
+        let slot = buf.cast::<MockKey>();
+        unsafe {
+            *slot = MockKey {
+                id: c"UNIFIED-USER-1".as_ptr(),
+                ty: c"title_player_account".as_ptr(),
+            };
+            *key = slot.cast();
+        }
+        0
+    }
+
+    let _guard = crate::playfab::ENTITY_KEY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::playfab::set_entity_key_fns_for_test(
+        mock_size as *const () as usize,
+        mock_key as *const () as usize,
+    );
+
+    // Unified SDK v2: PartyInitialize takes *const PartyInitConfig, PartyCreateLocalUser takes PFEntityHandle.
+    UNIFIED.store(true, Ordering::Relaxed);
+    let cfg = PartyInitConfig {
+        title_id: c"ABCD".as_ptr(),
+        audio_task_queue: 0,
+        networking_task_queue: 0,
+    };
+    let mut handle: usize = 0;
+    assert_eq!(
+        unsafe { party_initialize(&cfg as *const PartyInitConfig as usize, &mut handle) },
+        OK
+    );
+    assert_eq!(handle, PARTY_HANDLE);
+
+    let mut user_v2: usize = 0;
+    assert_eq!(
+        unsafe {
+            party_create_local_user(
+                handle,
+                0xCAFE,
+                &mut user_v2 as *mut usize as usize,
+                std::ptr::null_mut(),
+            )
+        },
+        OK
+    );
+    assert_ne!(user_v2, 0);
+    let mut id_ptr: *const c_char = std::ptr::null();
+    let mut ty_ptr: *const c_char = std::ptr::null();
+    assert_eq!(
+        unsafe { party_local_user_get_entity_id(user_v2, &mut id_ptr) },
+        OK
+    );
+    assert_eq!(
+        unsafe { party_local_user_get_entity_type(user_v2, &mut ty_ptr) },
+        OK
+    );
+    assert_eq!(unsafe { text(id_ptr) }, "UNIFIED-USER-1");
+    assert_eq!(unsafe { text(ty_ptr) }, "title_player_account");
+    // Invalid handle fails cleanly.
+    let mut bad_user: usize = 0;
+    assert_eq!(
+        unsafe {
+            party_create_local_user(
+                handle,
+                0xBAD,
+                &mut bad_user as *mut usize as usize,
+                std::ptr::null_mut(),
+            )
+        },
+        E_BAD_ARG
+    );
+
+    // Standalone SDK v1: PartyInitialize takes *const c_char, PartyCreateLocalUser takes 4 args.
+    assert_eq!(party_cleanup(handle), OK);
+    UNIFIED.store(false, Ordering::Relaxed);
+    let mut handle_v1: usize = 0;
+    assert_eq!(
+        unsafe { party_initialize(c"EF01".as_ptr() as usize, &mut handle_v1) },
+        OK
+    );
+    let mut user_v1: usize = 0;
+    assert_eq!(
+        unsafe {
+            party_create_local_user(
+                handle_v1,
+                c"LEGACY-USER-1".as_ptr() as usize,
+                c"tok".as_ptr() as usize,
+                &mut user_v1,
+            )
+        },
+        OK
+    );
+    assert_eq!(
+        unsafe { party_local_user_get_entity_id(user_v1, &mut id_ptr) },
+        OK
+    );
+    assert_eq!(unsafe { text(id_ptr) }, "LEGACY-USER-1");
+
+    // PartyCreateLocalUserWithEntityType sets custom entity type.
+    let mut user_typed: usize = 0;
+    assert_eq!(
+        unsafe {
+            party_create_local_user_with_entity_type(
+                handle_v1,
+                c"TYPED-USER".as_ptr(),
+                c"master_player_account".as_ptr(),
+                c"tok".as_ptr(),
+                &mut user_typed,
+            )
+        },
+        OK
+    );
+    assert_eq!(
+        unsafe { party_local_user_get_entity_type(user_typed, &mut ty_ptr) },
+        OK
+    );
+    assert_eq!(unsafe { text(ty_ptr) }, "master_player_account");
+
+    // Endpoint entity type returns title_player_account.
+    {
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        s.endpoints.insert(
+            0x9990,
+            Endpoint {
+                network: NET,
+                peer: None,
+                entity: cstring("EP-1"),
+                uid: 1,
+                device: 0,
+                user: user_v2,
+            },
+        );
+    }
+    let mut ep_ty: *const c_char = std::ptr::null();
+    assert_eq!(
+        unsafe { party_endpoint_get_entity_type(0x9990, &mut ep_ty) },
+        OK
+    );
+    assert_eq!(unsafe { text(ep_ty) }, "title_player_account");
+
+    // Clean up global state.
+    let _ = party_cleanup(handle_v1);
+    crate::playfab::set_entity_key_fns_for_test(0, 0);
+}
