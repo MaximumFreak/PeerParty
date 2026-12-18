@@ -1231,11 +1231,7 @@ vtable_group! {
                     *time = m.2;
                 }
             }
-            if buf.is_null() || len == 0 {
-                return 0;
-            }
-            copy_out(&m.3, buf, len);
-            (m.3.len() as u32).min(len.saturating_sub(1))
+            unsafe { crate::sys::ffi::copy_cstr(buf.cast::<u8>(), len as usize, &m.3) as u32 }
         }
         "GetChatRoomMemberCount" fn chat_member_count(_this: usize, room: u64) -> u32 { ours(); if crate::galaxy::lock_sdk(&X, "galaxy.ext.x").rooms.contains_key(&room) { 2 } else { 0 } }
         "GetChatRoomMemberUserIDByIndex" fn chat_member_at(_this: usize, ret: *mut u64, room: u64, index: u32) -> *mut u64 {
@@ -1675,6 +1671,25 @@ mod tests {
             )
         };
         assert_eq!(n, 5);
+
+        showing(100, &[(11, 42, 456, "日本語".into())]);
+        let mut utf8 = [0x7F as c_char; 6];
+        let n = unsafe {
+            chat_message_at(
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                utf8.as_mut_ptr(),
+                utf8.len() as u32,
+            )
+        };
+        assert_eq!(n, 3);
+        let raw: Vec<u8> = utf8.iter().map(|&b| b as u8).collect();
+        assert_eq!(std::str::from_utf8(&raw[..n as usize]), Ok("日"));
+        assert_eq!(raw[n as usize], 0);
     }
 }
 
