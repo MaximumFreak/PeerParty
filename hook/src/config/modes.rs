@@ -119,7 +119,7 @@ pub fn start() {
     if auto.is_empty() {
         return;
     }
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("peerparty-modes".into())
         .spawn(move || {
             // This thread's own lookups must reach the real hosts.
@@ -142,7 +142,12 @@ pub fn start() {
                 );
                 STATE.record_probe(s.id, up);
             }
-        });
+        })
+    {
+        STATE.started.store(false, Ordering::Release);
+        STATE.probed_cv.notify_all();
+        log!("modes: failed to spawn probe thread ({err}); using LAN");
+    }
 }
 
 fn reachable(host: &str, port: u16) -> bool {
@@ -251,10 +256,14 @@ fn decide(sdk: &'static str, wait: bool) -> bool {
             }
         }
     };
+    let mut decided = crate::sys::lock(&STATE.decided);
+    if let Some((_, v)) = decided.iter().find(|(s, _)| *s == sdk) {
+        return *v;
+    }
     if mode(sdk) == Mode::Official {
         log!("modes: {sdk} uses its official servers");
     }
-    crate::sys::lock(&STATE.decided).push((sdk, official));
+    decided.push((sdk, official));
     official
 }
 
