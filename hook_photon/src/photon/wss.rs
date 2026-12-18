@@ -27,10 +27,36 @@ pub const PORTS: [u16; 4] = [443, 19093, 19090, 19091];
 /// Certificate SANs for Photon's hosts on the local HTTPS server.
 pub fn cert_names() -> Vec<&'static str> {
     vec![
+        "photonengine.io",
+        "photonengine.com",
+        "exitgames.com",
+        "exitgamescloud.com",
+        "photonengine.cn",
+        "exitgames.net",
         "*.photonengine.io",
+        "*.photonengine.com",
         "*.exitgames.com",
         "*.exitgamescloud.com",
         "*.photonengine.cn",
+        "*.exitgames.net",
+        "*.eu.photonengine.io",
+        "*.us.photonengine.io",
+        "*.usw.photonengine.io",
+        "*.ussc.photonengine.io",
+        "*.cae.photonengine.io",
+        "*.sa.photonengine.io",
+        "*.asia.photonengine.io",
+        "*.jp.photonengine.io",
+        "*.au.photonengine.io",
+        "*.in.photonengine.io",
+        "*.kr.photonengine.io",
+        "*.ru.photonengine.io",
+        "*.rue.photonengine.io",
+        "*.za.photonengine.io",
+        "*.tr.photonengine.io",
+        "*.hk.photonengine.io",
+        "*.cn.photonengine.io",
+        "*.cn.photonengine.cn",
     ]
 }
 
@@ -41,7 +67,7 @@ pub fn is_wss_host(h: &str) -> bool {
 
 /// UnityTls may read the ROOT store before the first connection comes here.
 pub fn reads_root_early() -> bool {
-    super::wanted() && ships_realtime_v5()
+    super::wanted() && ships_photon_unity()
 }
 
 /// A `Host` header without its port.
@@ -51,23 +77,45 @@ fn host_name(h: &str) -> &str {
         .map_or(h, |(n, _)| n)
 }
 
-/// Whether the game ships Photon's v5 client, whose name server is `wss://` (a Mono
-/// build's Managed folder, or an IL2CPP build's ScriptingAssemblies.json).
-fn ships_realtime_v5() -> bool {
+const PHOTON_UNITY_DLLS: [&str; 3] = [
+    "PhotonClient.dll",
+    "Photon3Unity3D.dll",
+    "PhotonRealtime.dll",
+];
+
+fn detect_photon_assembly(data: &std::path::Path) -> Option<&'static str> {
+    let managed = data.join("Managed");
+    if let Some(dll) = PHOTON_UNITY_DLLS
+        .iter()
+        .copied()
+        .find(|dll| managed.join(dll).is_file())
+    {
+        return Some(dll);
+    }
+    let assemblies = std::fs::read_to_string(data.join("ScriptingAssemblies.json")).ok()?;
+    PHOTON_UNITY_DLLS
+        .iter()
+        .copied()
+        .find(|dll| assemblies.contains(&format!("\"{dll}\"")))
+}
+
+/// Whether the game ships a Unity Photon client assembly that may use `wss://`
+/// (a Mono build's Managed folder, or an IL2CPP build's ScriptingAssemblies.json).
+fn ships_photon_unity() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
-        let Ok(exe) = std::env::current_exe() else { return false };
-        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else { return false };
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else {
+            return false;
+        };
         let data = dir.join(format!("{}_Data", stem.to_string_lossy()));
-        let mono = data.join("Managed").join("PhotonClient.dll").is_file();
-        let il2cpp = !mono
-            && std::fs::read_to_string(data.join("ScriptingAssemblies.json"))
-                .is_ok_and(|s| s.contains("\"PhotonClient.dll\""));
-        let found = mono || il2cpp;
-        if found {
-            log!("photon: the game ships PhotonClient.dll (Realtime v5): its wss:// name server is served too");
+        let found = detect_photon_assembly(&data);
+        if let Some(dll) = found {
+            log!("photon: the game ships {dll}: its wss:// connections are served too");
         }
-        found
+        found.is_some()
     })
 }
 
@@ -406,14 +454,75 @@ mod tests {
         for h in [
             "ns.photonengine.io",
             "ns.photonengine.io:443",
+            "ns.photonengine.com",
+            "ns.photonengine.com:443",
             "NS.EXITGAMES.COM:19093",
+            "ns.exitgames.net:19093",
+            "gc.eu.photonengine.io:19091",
             "ns.photonengine.cn",
         ] {
             assert!(is_wss_host(h), "{h}");
         }
         assert!(!is_wss_host("lobby.services.api.unity.com"));
         let names = cert_names();
-        assert!(names.contains(&"*.photonengine.io") && names.contains(&"*.exitgames.com"));
+        for required in [
+            "photonengine.io",
+            "photonengine.com",
+            "exitgames.com",
+            "exitgamescloud.com",
+            "photonengine.cn",
+            "exitgames.net",
+            "*.photonengine.io",
+            "*.photonengine.com",
+            "*.exitgames.com",
+            "*.exitgamescloud.com",
+            "*.photonengine.cn",
+            "*.exitgames.net",
+            "*.eu.photonengine.io",
+            "*.us.photonengine.io",
+        ] {
+            assert!(names.contains(&required), "missing SAN {required}");
+        }
+    }
+
+    #[test]
+    fn detects_photon_unity_assemblies_for_early_root_hook() {
+        let base =
+            std::env::temp_dir().join(format!("pp-photon-wss-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Mono Managed folder detection across v4, Realtime, and v5 assemblies.
+        for dll in PHOTON_UNITY_DLLS {
+            let data = base.join(format!("mono_{dll}_Data"));
+            let managed = data.join("Managed");
+            std::fs::create_dir_all(&managed).unwrap();
+            std::fs::write(managed.join(dll), b"").unwrap();
+            assert_eq!(detect_photon_assembly(&data), Some(dll));
+        }
+
+        // IL2CPP ScriptingAssemblies.json detection.
+        for dll in PHOTON_UNITY_DLLS {
+            let data = base.join(format!("il2cpp_{dll}_Data"));
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::write(
+                data.join("ScriptingAssemblies.json"),
+                format!("{{\"names\":[\"Assembly-CSharp.dll\",\"{dll}\"]}}"),
+            )
+            .unwrap();
+            assert_eq!(detect_photon_assembly(&data), Some(dll));
+        }
+
+        // Unrelated Unity project returns None.
+        let empty = base.join("other_Data");
+        std::fs::create_dir_all(empty.join("Managed")).unwrap();
+        std::fs::write(
+            empty.join("ScriptingAssemblies.json"),
+            "{\"names\":[\"Assembly-CSharp.dll\"]}",
+        )
+        .unwrap();
+        assert_eq!(detect_photon_assembly(&empty), None);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
