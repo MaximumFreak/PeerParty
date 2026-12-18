@@ -612,3 +612,80 @@ fn quazal_v0_nex_nonzero_checksum_and_rc4_resilience() {
         })
     ));
 }
+
+#[test]
+fn quazal_leave_session_removes_local_non_host_and_keeps_host_on_remote_leave() {
+    let local = super::quazal::local_pid();
+    let remote = local.wrapping_add(500);
+
+    super::quazal::upsert_session_for_test(super::quazal::SessionRecord {
+        session_id: 910_001,
+        type_id: 1,
+        host_pid: remote,
+        host_url: "prudp:/address=127.0.0.1;port=21036".to_string(),
+        name: "remote-hosted".to_string(),
+        max_players: 4,
+        participants: vec![remote, local],
+        lobby_id: Some("ubisoft-test-lobby-1".to_string()),
+        attrs: std::collections::HashMap::new(),
+    });
+    assert!(super::quazal::leave_session(910_001, local, false));
+    assert!(super::quazal::find_session(910_001).is_none());
+
+    super::quazal::upsert_session_for_test(super::quazal::SessionRecord {
+        session_id: 910_002,
+        type_id: 1,
+        host_pid: local,
+        host_url: "prudp:/address=127.0.0.1;port=21036".to_string(),
+        name: "local-hosted".to_string(),
+        max_players: 4,
+        participants: vec![local, remote],
+        lobby_id: Some("ubisoft-test-lobby-2".to_string()),
+        attrs: std::collections::HashMap::new(),
+    });
+    assert!(super::quazal::leave_session(910_002, remote, false));
+    let remaining = super::quazal::find_session(910_002).expect("host session should remain");
+    assert_eq!(remaining.participants, vec![local]);
+    assert!(super::quazal::leave_session(910_002, local, true));
+}
+
+#[test]
+fn quazal_member_status_removes_session_on_local_departure_or_empty() {
+    super::quazal::upsert_session_for_test(super::quazal::SessionRecord {
+        session_id: 910_003,
+        type_id: 1,
+        host_pid: 2001,
+        host_url: "prudp:/address=127.0.0.1;port=21036".to_string(),
+        name: "kicked-local".to_string(),
+        max_players: 4,
+        participants: vec![2001, 2002],
+        lobby_id: Some("ubisoft-test-lobby-3".to_string()),
+        attrs: std::collections::HashMap::new(),
+    });
+    super::quazal::apply_member_status_for_test(
+        "ubisoft-test-lobby-3",
+        2002,
+        2002,
+        peerparty_core::MemberStatus::Kicked,
+    );
+    assert!(super::quazal::find_session(910_003).is_none());
+
+    super::quazal::upsert_session_for_test(super::quazal::SessionRecord {
+        session_id: 910_004,
+        type_id: 1,
+        host_pid: 2001,
+        host_url: "prudp:/address=127.0.0.1;port=21036".to_string(),
+        name: "emptied-session".to_string(),
+        max_players: 4,
+        participants: vec![2001],
+        lobby_id: Some("ubisoft-test-lobby-4".to_string()),
+        attrs: std::collections::HashMap::new(),
+    });
+    super::quazal::apply_member_status_for_test(
+        "ubisoft-test-lobby-4",
+        2001,
+        2002,
+        peerparty_core::MemberStatus::Disconnected,
+    );
+    assert!(super::quazal::find_session(910_004).is_none());
+}

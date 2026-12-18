@@ -590,11 +590,16 @@ fn local_leave_reason_covers_all_local_departures() {
     );
 }
 
+static QUEUE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn drain_queue_bounds_reentrant_callbacks() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    let _guard = QUEUE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::galaxy::lock_sdk(&S, "galaxy.s").queue.clear();
     let runs = Arc::new(AtomicUsize::new(0));
     fn requeue(runs: Arc<AtomicUsize>) {
@@ -610,4 +615,74 @@ fn drain_queue_bounds_reentrant_callbacks() {
     assert_eq!(runs.load(Ordering::Relaxed), MAX_PUMP_ROUNDS);
     assert_eq!(crate::galaxy::lock_sdk(&S, "galaxy.s").queue.len(), 1);
     crate::galaxy::lock_sdk(&S, "galaxy.s").queue.clear();
+}
+
+#[test]
+fn join_targets_deduplicates_specific_and_global_listeners() {
+    let mut st = State::default();
+    if let Some(kind) = listener_type(LOBBY_ENTERED) {
+        st.listeners.entry(kind).or_default().push(0x2000);
+    }
+    assert_eq!(
+        join_targets(&st, &[0, 0x1000, 0x2000, 0x1000]),
+        vec![0x1000, 0x2000]
+    );
+}
+
+#[test]
+fn cancel_pending_joins_enqueues_error_and_clears_entry() {
+    let mut st = State::default();
+    st.joins.insert("lobby-1".to_string(), vec![0x1000, 0x2000]);
+
+    cancel_pending_joins(&mut st, "lobby-1", 42);
+    assert!(!st.joins.contains_key("lobby-1"));
+    assert_eq!(st.queue.len(), 1);
+
+    // Second cancellation is a no-op once the pending join is cleared.
+    cancel_pending_joins(&mut st, "lobby-1", 42);
+    assert_eq!(st.queue.len(), 1);
+}
+
+#[test]
+fn stale_join_done_is_ignored_after_cancellation() {
+    let _guard = QUEUE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let id = 99u64;
+    let lobby = core_id(id);
+    {
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        st.queue.clear();
+        st.joins.remove(&lobby);
+        st.owners.remove(&id);
+    }
+
+    on_event(&peerparty_core::Event::JoinDone {
+        lobby,
+        result: peerparty_core::JoinResult::Ok,
+    });
+
+    let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    assert!(st.queue.is_empty());
+    assert!(!st.owners.contains_key(&id));
+}
+
+#[test]
+fn pump_drains_queued_callbacks_without_lan() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _guard = QUEUE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::galaxy::lock_sdk(&S, "galaxy.s").queue.clear();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let ran_cb = Arc::clone(&ran);
+    later(move || {
+        ran_cb.fetch_add(1, Ordering::Relaxed);
+    });
+
+    pump();
+    assert_eq!(ran.load(Ordering::Relaxed), 1);
+    assert!(crate::galaxy::lock_sdk(&S, "galaxy.s").queue.is_empty());
 }

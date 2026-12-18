@@ -354,14 +354,15 @@ pub fn leave_session(session_id: u32, pid: u32, delete: bool) -> bool {
         return false;
     };
     rec.participants.retain(|&p| p != pid);
-    let remove = delete || rec.participants.is_empty() || rec.host_pid == pid;
+    let is_local = pid == local_pid();
+    let remove = delete || is_local || rec.participants.is_empty() || rec.host_pid == pid;
     let lobby_id = rec.lobby_id.clone();
     if remove {
         s.sessions.remove(&session_id);
         s.order.retain(|&id| id != session_id);
     }
     drop(s);
-    if (remove || pid == local_pid())
+    if (remove || is_local)
         && let (Some(lan), Some(lid)) = (crate::net::lan_if_started(), lobby_id.as_deref())
     {
         let _ = lan.leave(lid);
@@ -1038,6 +1039,70 @@ pub fn ensure_pump() {
     });
 }
 
+fn apply_member_status(
+    s: &mut SessionStore,
+    lobby: &str,
+    pid: u32,
+    local: u32,
+    status: MemberStatus,
+) {
+    if matches!(status, MemberStatus::Closed) {
+        let closed_ids: Vec<u32> = s
+            .sessions
+            .iter()
+            .filter_map(|(&sid, rec)| (rec.lobby_id.as_deref() == Some(lobby)).then_some(sid))
+            .collect();
+        for sid in closed_ids {
+            s.sessions.remove(&sid);
+            s.order.retain(|&id| id != sid);
+        }
+        return;
+    }
+    let mut remove_ids = Vec::new();
+    for (&sid, rec) in s.sessions.iter_mut() {
+        if rec.lobby_id.as_deref() != Some(lobby) {
+            continue;
+        }
+        match status {
+            MemberStatus::Joined => {
+                if !rec.participants.contains(&pid) {
+                    rec.participants.push(pid);
+                }
+            }
+            MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
+                rec.participants.retain(|&p| p != pid);
+                if rec.participants.is_empty() || pid == local {
+                    remove_ids.push(sid);
+                }
+            }
+            MemberStatus::Promoted => {
+                rec.host_pid = pid;
+            }
+            MemberStatus::Closed => {}
+        }
+    }
+    for sid in remove_ids {
+        s.sessions.remove(&sid);
+        s.order.retain(|&id| id != sid);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn upsert_session_for_test(rec: SessionRecord) {
+    store().lock().upsert_session(rec);
+}
+
+#[cfg(test)]
+pub(super) fn apply_member_status_for_test(
+    lobby: &str,
+    pid: u32,
+    local: u32,
+    status: MemberStatus,
+) {
+    let mut s = store().lock();
+    apply_member_status(&mut s, lobby, pid, local, status);
+}
+
 fn pump_loop() {
     loop {
         for ev in crate::net::take(Front::Ubisoft) {
@@ -1058,41 +1123,7 @@ fn pump_loop() {
                 } => {
                     let pid = pid_from_peer(member);
                     let mut s = store().lock();
-                    if matches!(status, MemberStatus::Closed) {
-                        let closed_ids: Vec<u32> = s
-                            .sessions
-                            .iter()
-                            .filter_map(|(&sid, rec)| {
-                                (rec.lobby_id.as_deref() == Some(lobby.as_str())).then_some(sid)
-                            })
-                            .collect();
-                        for sid in closed_ids {
-                            s.sessions.remove(&sid);
-                            s.order.retain(|&id| id != sid);
-                        }
-                        continue;
-                    }
-                    for rec in s.sessions.values_mut() {
-                        if rec.lobby_id.as_deref() != Some(lobby.as_str()) {
-                            continue;
-                        }
-                        match status {
-                            MemberStatus::Joined => {
-                                if !rec.participants.contains(&pid) {
-                                    rec.participants.push(pid);
-                                }
-                            }
-                            MemberStatus::Left
-                            | MemberStatus::Disconnected
-                            | MemberStatus::Kicked => {
-                                rec.participants.retain(|&p| p != pid);
-                            }
-                            MemberStatus::Promoted => {
-                                rec.host_pid = pid;
-                            }
-                            MemberStatus::Closed => {}
-                        }
-                    }
+                    apply_member_status(&mut s, &lobby, pid, local_pid(), status);
                 }
                 _ => {}
             }
