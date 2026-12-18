@@ -145,13 +145,36 @@ pub fn on_unload(base: usize) {
     if base == 0 {
         return;
     }
+    // Advance generation before evicting sets so any concurrent pass that began at an
+    // older generation observes the mismatch while holding each set's lock and refuses
+    // to re-insert stale entries after our removals.
+    STATE.generation.fetch_add(1, Ordering::AcqRel);
     crate::sys::lock(&STATE.modules).retain(|m| m.base != base);
     crate::sys::lock(&STATE.iat_done).remove(&base);
     crate::sys::lock(&STATE.leave_alone).remove(&base);
     crate::sys::lock(&STATE.patched).retain(|&(m, sdk)| m != base && sdk != base);
     crate::sys::lock(&STATE.importers).retain(|&(m, sdk)| m != base && sdk != base);
     crate::sys::hook::evict_swapped(base);
+    // Advance again after eviction so a pass that started mid-unload cannot stamp
+    // `get_proc_done` / `imports_done` as current for the post-unload state.
     STATE.generation.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Inserts `value` into `set` only if `STATE.generation` still equals `generation`
+/// while holding `set`'s lock, preventing a stale pass from re-inserting an entry
+/// evicted by a concurrent `on_unload`.
+fn insert_if_generation<T: Eq + std::hash::Hash>(
+    set: &Mutex<HashSet<T>>,
+    value: T,
+    generation: u64,
+) -> bool {
+    let mut guard = crate::sys::lock(set);
+    if STATE.generation.load(Ordering::Acquire) == generation {
+        guard.insert(value);
+        true
+    } else {
+        false
+    }
 }
 
 /// A packed module: its import table stays as the loader left it, for compatibility.
@@ -240,9 +263,7 @@ pub fn patch_get_proc_imports() {
             pending = true;
             continue;
         }
-        if STATE.generation.load(Ordering::Acquire) == generation {
-            crate::sys::lock(&STATE.iat_done).insert(base);
-        } else {
+        if !insert_if_generation(&STATE.iat_done, base, generation) {
             pending = true;
         }
         if n > 0 {
@@ -588,9 +609,7 @@ pub fn patch_imports() {
                     .iter()
                     .any(|i| module_of(unsafe { i.slot.read() }) == *base)
             {
-                if STATE.generation.load(Ordering::Acquire) == generation {
-                    crate::sys::lock(&STATE.patched).insert((module, *base));
-                } else {
+                if !insert_if_generation(&STATE.patched, (module, *base), generation) {
                     pending = true;
                 }
                 continue;
@@ -605,12 +624,12 @@ pub fn patch_imports() {
                     n += 1;
                 }
             }
-            if STATE.generation.load(Ordering::Acquire) == generation {
-                if !cache.is_empty() {
-                    crate::sys::lock(&STATE.importers).insert((module, *base));
-                }
-                crate::sys::lock(&STATE.patched).insert((module, *base));
-            } else {
+            if !cache.is_empty()
+                && !insert_if_generation(&STATE.importers, (module, *base), generation)
+            {
+                pending = true;
+            }
+            if !insert_if_generation(&STATE.patched, (module, *base), generation) {
                 pending = true;
             }
             if n > 0 {
@@ -710,5 +729,19 @@ mod tests {
             assert_eq!(STATE.pause_depth.load(Ordering::Acquire), 1);
         }
         assert_eq!(STATE.pause_depth.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn insert_if_generation_rejects_stale_pass_after_on_unload() {
+        let base = 0xCAFE_9460usize;
+        let gen_before = STATE.generation.load(Ordering::Acquire);
+        assert!(insert_if_generation(&STATE.iat_done, base, gen_before));
+        assert!(crate::sys::lock(&STATE.iat_done).contains(&base));
+
+        on_unload(base);
+        assert!(!crate::sys::lock(&STATE.iat_done).contains(&base));
+        // A stale pass from before `on_unload` must not re-insert the evicted base.
+        assert!(!insert_if_generation(&STATE.iat_done, base, gen_before));
+        assert!(!crate::sys::lock(&STATE.iat_done).contains(&base));
     }
 }
