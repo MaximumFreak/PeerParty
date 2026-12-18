@@ -87,6 +87,25 @@ impl InputStage {
         self.wizard.is_some()
     }
 
+    /// Advances the guided wizard to the next player slot, or finishes it on the last slot.
+    /// Returns `true` if a wizard was active.
+    pub fn advance_wizard(&mut self, count: usize) -> bool {
+        let Some(wiz) = self.wizard.as_mut() else {
+            return false;
+        };
+        let total = count
+            .clamp(2, SplitScreen::MAX_INSTANCES as usize)
+            .max(self.count);
+        if wiz.slot + 1 >= total {
+            self.wizard = None;
+        } else {
+            wiz.slot += 1;
+            wiz.last_pad_id = None;
+            wiz.pad_armed = false;
+        }
+        true
+    }
+
     /// Steps through the modal's staged Esc/B hierarchy (wizard -> selected device -> close).
     /// Returns `true` when the modal itself should begin closing.
     pub fn dismiss_step(&mut self) -> bool {
@@ -279,6 +298,31 @@ mod tests {
         // Calling begin_close again keeps it in Closing.
         stage.begin_close();
         assert!(stage.is_closing());
+    }
+
+    #[test]
+    fn advance_wizard_steps_slots_disarms_pad_and_finishes_on_last_slot() {
+        let mut stage = InputStage::open("k".into(), "Game".into(), 3);
+        assert!(!stage.advance_wizard(3));
+
+        stage.wizard = Some(WizardState {
+            slot: 0,
+            kbm_seen_active: HashMap::new(),
+            last_pad_id: Some("xi:0".into()),
+            pad_armed: true,
+        });
+        assert!(stage.advance_wizard(3));
+        let wiz = stage.wizard.as_ref().expect("wizard active on slot 1");
+        assert_eq!(wiz.slot, 1);
+        assert!(wiz.last_pad_id.is_none());
+        assert!(!wiz.pad_armed);
+
+        assert!(stage.advance_wizard(3));
+        assert_eq!(stage.wizard.as_ref().expect("slot 2").slot, 2);
+
+        // Advancing past the last slot finishes the wizard.
+        assert!(stage.advance_wizard(3));
+        assert!(!stage.wizard_active());
     }
 
     #[test]

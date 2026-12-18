@@ -105,6 +105,13 @@ impl PadGate {
         (ok, pressed)
     }
 
+    /// Latches currently held buttons so returning from an internal binding, wizard, or
+    /// chord-recording capture mode requires a fresh press before triggering navigation.
+    pub fn latch_buttons(&mut self, held: u32) {
+        self.latched |= held;
+        self.prev &= !held;
+    }
+
     /// Latches currently held triggers so returning from an internal overlay, modal,
     /// popup, or focused control requires a fresh trigger press before page-jumping.
     pub fn latch_triggers(&mut self, held: u8) {
@@ -245,5 +252,19 @@ mod tests {
             g.filter_triggers(true, pad::TRIG_RT, ms(t, 700)),
             (pad::TRIG_RT, pad::TRIG_RT)
         );
+    }
+
+    #[test]
+    fn latched_buttons_require_fresh_press_after_capture_mode() {
+        let mut g = PadGate::default();
+        let t = Instant::now();
+        g.filter(true, 0, t);
+        // Past settle window; button held while exiting bind/wizard/chord capture.
+        g.latch_buttons(SOUTH);
+        assert_eq!(g.filter(true, SOUTH, ms(t, 500)), (0, 0));
+        assert_eq!(g.filter(true, SOUTH, ms(t, 600)), (0, 0));
+        // Releasing clears the latch; next press fires cleanly.
+        assert_eq!(g.filter(true, 0, ms(t, 650)), (0, 0));
+        assert_eq!(g.filter(true, SOUTH, ms(t, 700)), (SOUTH, SOUTH));
     }
 }

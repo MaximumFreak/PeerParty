@@ -120,7 +120,17 @@ impl ShellUi {
         self.ensure_fonts();
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);
-        let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
+        let dpi = if dpi_scale.is_finite() {
+            dpi_scale.clamp(0.75, 3.0)
+        } else {
+            1.0
+        };
+        let ov_scale = if overlay_scale.is_finite() {
+            overlay_scale.clamp(0.75, 1.5)
+        } else {
+            1.0
+        };
+        let ppp = (dpi * ov_scale).clamp(0.75, 3.0);
         self.ppp = ppp;
         let raw_inputs = if accept_input {
             input::take()
@@ -170,6 +180,7 @@ impl ShellUi {
             || self.is_animating()
             || self.tab != self.cache.last_tab
             || accept_input != self.cache.last_accept_input
+            || (!accept_input && (self.pointer.down || self.inputs_tab.input_drag.is_some()))
             || !raw_inputs.is_empty()
             || alt_now != self.input.alt_down
             || self.input.esc_prev.would_rise(esc_now)
@@ -332,12 +343,26 @@ impl ShellUi {
             stick_active,
         };
 
+        let mut synthetic_release = false;
         if !accept_input {
             self.input.shift_down = false;
             self.input.ctrl_down = false;
             self.input.shift_from_os = false;
             self.input.ctrl_from_os = false;
             self.input.tab_armed = true;
+            if self.inputs_tab.input_drag.take().is_some() {
+                self.cache.dirty = true;
+            }
+            if std::mem::take(&mut self.pointer.down) {
+                synthetic_release = true;
+                events.push(egui::Event::PointerButton {
+                    pos: self.pointer.cursor,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.cache.dirty = true;
+            }
         } else if global_poll {
             if !self.input.tab_armed && !desktop::key_down(0x09) {
                 self.input.tab_armed = true;
@@ -457,7 +482,7 @@ impl ShellUi {
                 cursor,
                 pointer_down,
                 ptr.pressed_now,
-                ptr.released_now,
+                ptr.released_now || synthetic_release,
                 alt_down,
                 &mut studio_actions,
                 &mut actions,
