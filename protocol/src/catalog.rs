@@ -194,6 +194,16 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::Process("galaxyclient.exe"),
         )
     },
+    SdkEntry {
+        layer: Some("discord"),
+        is_lobby_carrier: true,
+        ..sdk(
+            "discord",
+            "Discord",
+            env::MODE_DISCORD,
+            AutoProbe::Process("discord.exe"),
+        )
+    },
     // Always PeerParty's while its layer is on: there is no mode to read.
     SdkEntry {
         layer: Some("xboxlive"),
@@ -285,6 +295,10 @@ pub const LAYERS: &[LayerEntry] = &[
     service("pfmp", true),
     service("playfab", true),
     service("galaxy", true),
+    LayerEntry {
+        on_game_page: false,
+        ..service("discord", true)
+    },
     service("photon", true),
     service("ugs", true),
     service("rallyhere", true),
@@ -467,6 +481,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: true,
     },
     FrontEntry {
+        name: "Discord",
+        label: "Discord",
+        layer: "discord",
+        invite_carrier: true,
+    },
+    FrontEntry {
         name: "Ugs",
         label: "Unity Gaming Services",
         layer: "ugs",
@@ -574,6 +594,7 @@ mod tests {
                 "shift",
                 "steam",
                 "galaxy",
+                "discord",
                 "steamid"
             ]
         );
@@ -636,6 +657,7 @@ mod tests {
             "ugs",
             "playfab",
             "galaxy",
+            "discord",
             "demonware",
             "shift",
             "xboxlive",
@@ -714,6 +736,7 @@ mod tests {
         assert_eq!(
             lobbies,
             [
+                "discord",
                 "eos",
                 "galaxy",
                 "party",
@@ -733,6 +756,7 @@ mod tests {
             "pfmp",
             "playfab",
             "galaxy",
+            "discord",
             "photon",
             "ugs",
             "rallyhere",
@@ -769,7 +793,7 @@ mod tests {
             .filter(|f| f.invite_carrier)
             .map(|f| f.name)
             .collect();
-        assert_eq!(carriers, ["Eos", "Steam", "PfLobby", "Galaxy"]);
+        assert_eq!(carriers, ["Eos", "Steam", "PfLobby", "Galaxy", "Discord"]);
         for f in FRONTS {
             assert!(
                 layer(f.layer).is_some_and(|l| l.carries_lobbies || !f.invite_carrier),

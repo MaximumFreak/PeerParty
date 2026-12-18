@@ -1436,6 +1436,7 @@ mod tests {
                 ("shift", "lan"),
                 ("steam", "lan"),
                 ("galaxy", "lan"),
+                ("discord", "lan"),
                 ("steamid", "auto")
             ]
         );

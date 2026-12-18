@@ -140,6 +140,7 @@ compatible with.
 - Microsoft, Windows, Xbox, PlayFab and DirectX are trademarks of the Microsoft group of
   companies.
 - GOG and GOG Galaxy are trademarks of GOG sp. z o.o.
+- Discord is a trademark of Discord Inc.
 - Photon, PUN, Bolt and Fusion are trademarks of Exit Games GmbH.
 - Unity and Vivox are trademarks of Unity Technologies.
 - EA is a trademark of Electronic Arts Inc.

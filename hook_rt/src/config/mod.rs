@@ -538,6 +538,7 @@ mod tests {
             "ugs",
             "playfab",
             "galaxy",
+            "discord",
             "demonware",
             "shift",
             "xboxlive",

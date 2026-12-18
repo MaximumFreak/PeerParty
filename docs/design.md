@@ -424,6 +424,14 @@ has no game or SDK code in it.
   over a missing list can crash. PlayFab's C SDK (PlayFabCore) uses the same service
   through its own HTTP stack.
 
+### Discord Game SDK (`hook/src/discord.rs`, `hook_discord/`)
+
+- `DiscordCreate` (SDK v2 and v3) hands out a stand-in `IDiscordCore` whose managers back
+  the current user, relationships, rich presence, activity invites and joins, lobbies
+  (metadata, members, search, and lobby P2P messaging), direct peer networking, overlay
+  toggle callbacks, local file storage, and achievements over PeerParty's LAN mesh.
+- `IDiscordStoreManager` answers as offline (no SKUs or entitlements unlocked).
+
 ### GOG Galaxy (`hook/src/galaxy.rs`, `galaxy/`)
 
 - `galaxy::api::User()`, `Friends()`, `Matchmaking()`, `Networking()` and the listener
@@ -1010,6 +1018,7 @@ its licence beside it (LEGAL.md).
   (github.com/PlayFab/CSharpSDK, PlayFabCSdk, PlayFabPartyUnity,
   PlayFabMultiplayerUnreal) and libHttpClient, the Party C++ SDK's public headers.
 - GOG Galaxy: GOG's SDK documentation and SDK headers (every version's layout).
+- Discord Game SDK: Discord's public Game SDK C header (`discord_game_sdk.h`, v2 and v3).
 - Photon: Luxon and Luxon Server (github.com/niansa/LuxonServer,
   gitlab.com/luxon_project/Luxon, BSD-3-Clause), ported; the behaviour of Photon's own
   .NET client.

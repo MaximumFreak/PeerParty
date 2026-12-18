@@ -40,6 +40,7 @@ pub const MODE_DEMONWARE: &str = "PEERPARTY_MODE_DEMONWARE";
 pub const MODE_SHIFT: &str = "PEERPARTY_MODE_SHIFT";
 pub const MODE_STEAM: &str = "PEERPARTY_MODE_STEAM";
 pub const MODE_GALAXY: &str = "PEERPARTY_MODE_GALAXY";
+pub const MODE_DISCORD: &str = "PEERPARTY_MODE_DISCORD";
 pub const MODE_XBOXLIVE: &str = "PEERPARTY_MODE_XBOXLIVE";
 pub const MODE_STEAMID: &str = "PEERPARTY_MODE_STEAMID";
 /// The game's network for the run: `official` (Official Servers: every networking layer

@@ -17,6 +17,8 @@ pub enum Sdk {
     Vivox,
     /// Gearbox SHiFT / Bifrost client SDK (bifrost.dll).
     Shift,
+    /// Discord Game SDK (discord_game_sdk.dll).
+    Discord,
 }
 
 pub fn label(sdk: Sdk) -> &'static str {
@@ -31,6 +33,7 @@ pub fn label(sdk: Sdk) -> &'static str {
         Sdk::Galaxy => "gog-galaxy",
         Sdk::Vivox => "vivox",
         Sdk::Shift => "shift",
+        Sdk::Discord => "discord",
     }
 }
 
@@ -46,6 +49,7 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     let mut galaxy = false;
     let mut vivox = false;
     let mut shift = false;
+    let mut discord = false;
     for name in names {
         if name.starts_with("?ProcessData@api@galaxy@@") {
             galaxy = true;
@@ -63,6 +67,7 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
             "EOS_Platform_Create" => eos = true,
             "vx_initialize3" => vivox = true,
             "bifrost_session_loginLegacy" | "bifrost_messaging_isInitialized" => shift = true,
+            "DiscordCreate" => discord = true,
             _ => {}
         }
     }
@@ -97,6 +102,9 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     }
     if shift {
         return Some(Sdk::Shift);
+    }
+    if discord {
+        return Some(Sdk::Discord);
     }
     None
 }
