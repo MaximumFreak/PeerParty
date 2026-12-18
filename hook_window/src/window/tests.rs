@@ -1297,3 +1297,21 @@ fn finish_wrap_old_preserves_concurrent_wndproc_update() {
     assert!(!focus::finish_wrap_old(&mut wrapped, 0x42, p2, 0, wrap));
     assert!(wrapped.is_empty());
 }
+
+#[test]
+fn system_parameters_info_noops_mouse_trails_only_in_pane() {
+    assert_eq!(display::SPI_SETMOUSETRAILS, 0x005D);
+    assert!(display::should_noop_system_parameters_info(
+        display::SPI_SETMOUSETRAILS,
+        true
+    ));
+    assert!(!display::should_noop_system_parameters_info(
+        display::SPI_SETMOUSETRAILS,
+        false
+    ));
+    // Non-mouse-trail SPI actions (e.g. SPI_GETWORKAREA = 0x0030, SPI_GETMOUSETRAILS = 0x005E)
+    // always forward untouched.
+    assert!(!display::should_noop_system_parameters_info(0x0030, true));
+    assert!(!display::should_noop_system_parameters_info(0x005E, true));
+    assert!(!display::should_noop_system_parameters_info(0, true));
+}

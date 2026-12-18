@@ -861,3 +861,13 @@ fn dxgi_output_hooks_install_on_real_adapter() {
         let _ = n;
     }
 }
+
+#[test]
+fn composition_swapchain_rejected_only_in_pane() {
+    assert_eq!(
+        swapchain::reject_composition_swapchain(true),
+        Some(swapchain::DXGI_ERROR_UNSUPPORTED)
+    );
+    assert_eq!(swapchain::DXGI_ERROR_UNSUPPORTED, 0x887A_0004_u32 as i32);
+    assert_eq!(swapchain::reject_composition_swapchain(false), None);
+}

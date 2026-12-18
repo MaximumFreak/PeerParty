@@ -1001,6 +1001,7 @@ impl DxgiFactory1Ext for ComPtr<IDXGIFactory1> {
 
 pub(crate) trait DxgiFactory2Ext {
     fn create_swap_chain_for_hwnd_slot(&self) -> usize;
+    fn create_swap_chain_for_composition_slot(&self) -> usize;
     #[cfg(test)]
     fn create_swap_chain_for_hwnd(
         &self,
@@ -1014,6 +1015,12 @@ impl DxgiFactory2Ext for ComPtr<IDXGIFactory2> {
     #[inline]
     fn create_swap_chain_for_hwnd_slot(&self) -> usize {
         slot(self.as_raw(), 15)
+    }
+
+    /// `IDXGIFactory2::CreateSwapChainForComposition` (slot 24).
+    #[inline]
+    fn create_swap_chain_for_composition_slot(&self) -> usize {
+        slot(self.as_raw(), 24)
     }
 
     /// `IDXGIFactory2::CreateSwapChainForHwnd` (slot 15).

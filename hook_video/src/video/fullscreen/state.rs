@@ -31,6 +31,8 @@ pub(super) struct FullscreenAtomics {
     pub(super) told: AtomicBool,
     /// Logged once that DXGI's Alt+Enter switch to fullscreen was disabled.
     pub(super) told_alt: AtomicBool,
+    /// Logged once that a composition swap chain was rejected in a pane.
+    pub(super) told_composition: AtomicBool,
 }
 
 impl FullscreenAtomics {
@@ -43,6 +45,7 @@ impl FullscreenAtomics {
             last_look_ms: AtomicU64::new(0),
             told: AtomicBool::new(false),
             told_alt: AtomicBool::new(false),
+            told_composition: AtomicBool::new(false),
         }
     }
 }
@@ -106,6 +109,9 @@ impl FullscreenState {
         self.atomics.last_look_ms.store(0, Ordering::Relaxed);
         self.atomics.told.store(false, Ordering::Relaxed);
         self.atomics.told_alt.store(false, Ordering::Relaxed);
+        self.atomics
+            .told_composition
+            .store(false, Ordering::Relaxed);
     }
 }
 
@@ -159,6 +165,16 @@ pub(super) fn told_alt_enter(hwnd: usize) {
     if !STATE.atomics.told_alt.swap(true, Ordering::Relaxed) {
         log!(
             "video: DXGI's Alt+Enter switch to fullscreen is off for the game's window (0x{hwnd:x}): it stays in its pane"
+        );
+    }
+}
+
+/// Says once that `CreateSwapChainForComposition` was rejected in a pane so the game
+/// falls back to `CreateSwapChainForHwnd`.
+pub(super) fn told_composition() {
+    if !STATE.atomics.told_composition.swap(true, Ordering::Relaxed) {
+        log!(
+            "video: the game asks for a composition swap chain (CreateSwapChainForComposition): returning DXGI_ERROR_UNSUPPORTED in a pane so it falls back to CreateSwapChainForHwnd"
         );
     }
 }
