@@ -1168,18 +1168,23 @@ impl State {
         let Some(held) = self.lobbies.get_mut(&id) else {
             return;
         };
-        // Asked again by a member (its JoinReply was lost): answered, but the
-        // others aren't told it joined twice.
+        // Asked again by a member (its JoinReply or State was lost): re-send both
+        // to the requester so its roster/attrs catch up, without telling others it
+        // joined twice.
         if held.lobby.member(from).is_some() {
-            let claim = held.lobby.claim;
+            let lobby = held.lobby.clone();
+            let secret = held.secret;
             self.send_to(
                 from,
                 &Msg::JoinReply {
                     lobby: id,
                     result: JoinResult::Ok,
-                    claim,
+                    claim: lobby.claim,
                 },
             );
+            let stranger = self.peers.get(&from).is_none_or(|p| p.stranger);
+            let secret = secret_for_member(&lobby, from, stranger, secret);
+            self.send_to(from, &Msg::State { lobby, secret });
             return;
         }
         let allowed = known || held.lobby.permission.open_to_strangers();
