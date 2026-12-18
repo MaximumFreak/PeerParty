@@ -88,9 +88,21 @@ impl SettingsSaver {
 
     pub(crate) fn poll_done(&mut self) -> Option<(Settings, Option<std::time::SystemTime>)> {
         let mut latest = None;
-        while let Ok((seq, saved, modified)) = self.done.try_recv() {
-            self.done_seq = seq;
-            latest = Some((saved, modified));
+        loop {
+            match self.done.try_recv() {
+                Ok((seq, saved, modified)) => {
+                    self.done_seq = seq;
+                    latest = Some((saved, modified));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    // Worker exited early; clear any in-flight marker so `reload_prefs`
+                    // isn't permanently blocked and future saves fall back to sync I/O.
+                    self.done_seq = self.sent_seq;
+                    self.tx = None;
+                    break;
+                }
+            }
         }
         latest
     }
@@ -125,6 +137,31 @@ impl SettingsSync {
             seen: store::Settings::modified(),
             saver,
             reset_undo: None,
+        }
+    }
+
+    /// Reconciles `settings` with `ui.json` loaded after an in-process session exits.
+    /// Drains any stale pre-session save completions so `reload_prefs()` cannot later
+    /// overwrite in-session edits with a pre-session snapshot, and keeps the background
+    /// saver's 3-way merge baseline aligned with disk.
+    #[cfg(any(windows, test))]
+    pub(crate) fn sync_after_inprocess_session(
+        &mut self,
+        settings: &mut Settings,
+        loaded: Settings,
+        modified: Option<std::time::SystemTime>,
+    ) {
+        let _ = self.saver.poll_done();
+        if loaded.unread {
+            return;
+        }
+        if !self.saver.in_flight() {
+            *settings = loaded.clone();
+            self.base = loaded.clone();
+            self.seen = modified;
+            self.saver.set_base(loaded);
+        } else {
+            *settings = settings.merged_with(&self.base, &loaded);
         }
     }
 }
@@ -188,5 +225,76 @@ mod tests {
         };
         assert!(!saver.save(Settings::default()));
         assert!(!saver.in_flight());
+    }
+
+    #[test]
+    fn settings_saver_clears_in_flight_on_worker_disconnect() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let mut saver = SettingsSaver {
+            tx: Some(tx),
+            done: done_rx,
+            sent_seq: 0,
+            done_seq: 0,
+            thread: None,
+        };
+        assert!(saver.save(Settings::default()));
+        assert!(saver.in_flight());
+
+        drop(done_tx);
+        assert!(saver.poll_done().is_none());
+        assert!(!saver.in_flight());
+        assert!(!saver.save(Settings::default()));
+    }
+
+    #[test]
+    fn sync_after_inprocess_session_drains_stale_save_and_updates_saver_base() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let pre_session = Settings {
+            prefs: store::Prefs {
+                overlay: true,
+                ..store::Prefs::default()
+            },
+            ..Settings::default()
+        };
+        let mut in_session = pre_session.clone();
+        in_session.prefs.overlay = false;
+
+        let mut saver = SettingsSaver {
+            tx: Some(tx),
+            done: done_rx,
+            sent_seq: 0,
+            done_seq: 0,
+            thread: None,
+        };
+        // Simulate a pre-session save (e.g., `save_window_place`) that finished while
+        // the in-process session was running.
+        assert!(saver.save(pre_session.clone()));
+        let _ = rx.try_recv().expect("queued pre-session save");
+        done_tx.send((1, pre_session.clone(), None)).unwrap();
+
+        let mut settings = pre_session.clone();
+        let mut sync = SettingsSync {
+            base: pre_session,
+            seen: None,
+            saver,
+            reset_undo: None,
+        };
+
+        let mtime = Some(std::time::SystemTime::UNIX_EPOCH);
+        sync.sync_after_inprocess_session(&mut settings, in_session, mtime);
+
+        assert!(!settings.prefs.overlay);
+        assert!(!sync.base.prefs.overlay);
+        assert_eq!(sync.seen, mtime);
+        // Stale completion was drained so a follow-up `reload_prefs` will not revert `settings`.
+        assert!(sync.saver.poll_done().is_none());
+        assert!(!sync.saver.in_flight());
+        // Background saver also received the updated baseline.
+        match rx.try_recv().expect("SetBase command") {
+            SaveCmd::SetBase(b) => assert!(!b.prefs.overlay),
+            SaveCmd::Save(_, _) => panic!("expected SetBase"),
+        }
     }
 }
