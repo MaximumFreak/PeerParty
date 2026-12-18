@@ -1392,3 +1392,18 @@ fn disjoint_panes_on_same_coordinate_do_not_create_shared_divider() {
         "horizontally disjoint panes must not create a phantom horizontal divider"
     );
 }
+
+#[test]
+fn keep_aspect_ignores_non_finite_or_non_positive_aspect() {
+    let screen = (1920, 1080);
+    let start = NormRect::clamped(0, 0, 5000, 10000);
+    let next = NormRect::clamped(0, 0, 4000, 8000);
+    let corner = Edges {
+        right: true,
+        bottom: true,
+        ..Default::default()
+    };
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -1.0] {
+        assert_eq!(keep_aspect(start, next, corner, bad, screen), next);
+    }
+}

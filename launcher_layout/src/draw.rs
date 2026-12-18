@@ -811,6 +811,7 @@ impl LayoutStudio {
                     let aspect = (locked && !self.kbm.alt_down)
                         .then(|| picture(pane))
                         .flatten()
+                        .filter(|(w, h)| *w > 0 && *h > 0)
                         .map(|(w, h)| w as f32 / h as f32);
                     self.drag = Some(DragMode::Resize {
                         pane,

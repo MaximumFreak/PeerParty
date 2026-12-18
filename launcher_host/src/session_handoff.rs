@@ -107,6 +107,7 @@ mod tests {
             name: "Game Two".into(),
             args: vec!["--split".into()],
             split_players: 2,
+            solo_slot: None,
         });
         let req = handoff
             .take_pending_switch()

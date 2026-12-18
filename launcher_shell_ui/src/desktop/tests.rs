@@ -2646,3 +2646,68 @@ fn library_cache_tracks_mutations_and_lookups() {
     assert!(app.visible_is_empty());
     assert!(app.lib.game(&first_key).is_none());
 }
+
+#[test]
+fn plan_strips_audio_split_flags_when_adding_copy_to_running_game() {
+    let command: Vec<String> = [
+        "--split-screen",
+        "--instances",
+        "2",
+        "--layout",
+        "horizontal",
+        "--audio-per-display",
+        "--audio-outputs",
+        "dev-a,dev-b",
+        "--set",
+        "network=official",
+        r"C:\Games\Sample\Sample.exe",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let planned = plan(command, 2, true, true, false);
+    assert_eq!(
+        planned,
+        Plan {
+            now: vec![
+                "--multi-instance".into(),
+                "--set".into(),
+                "network=official".into(),
+                r"C:\Games\Sample\Sample.exe".into(),
+            ],
+            later: None,
+        }
+    );
+}
+
+#[test]
+fn play_solo_queues_switch_game_during_embedded_live_session() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(
+        ctx.clone(),
+        Settings::default(),
+        false,
+        Arc::new(SpawnOkBackend),
+    );
+    app.lib.scanned = vec![game("Sample", Source::Steam)];
+    app.rebuild();
+    let key = app.lib.entry_key(0).to_string();
+    app.shell.embedded_live_session = true;
+
+    app.saves_op(&ctx, &key, saves::Op::PlaySolo(1));
+
+    assert!(
+        app.sessions.sessions.is_empty(),
+        "play solo must not spawn a second process on top of an active embedded session"
+    );
+    let req = app
+        .modals
+        .pending_switch_game
+        .as_ref()
+        .expect("embedded play solo should queue a switch-game confirmation");
+    assert_eq!(req.key, key);
+    assert_eq!(req.split_players, 0);
+    assert_eq!(req.solo_slot, Some(1));
+    assert!(req.args.windows(2).any(|w| w == ["--player", "2"]));
+}

@@ -523,7 +523,7 @@ pub(super) fn keep_aspect(
     aspect: f32,
     screen: (u32, u32),
 ) -> NormRect {
-    if aspect.is_nan() || aspect <= 0.0 || screen.0 == 0 || screen.1 == 0 {
+    if !aspect.is_finite() || aspect <= 0.0 || screen.0 == 0 || screen.1 == 0 {
         return next;
     }
     // Width over height in the screen's units, which aren't square.
