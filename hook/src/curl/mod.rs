@@ -449,11 +449,16 @@ fn install(
         }
         hooked.extend([setopt, cleanup, reset].into_iter().filter(|a| *a != 0));
     }
-    let i = STATE.used.fetch_add(1, Ordering::Relaxed);
-    if i >= COPIES_MAX {
+    let Ok(i) = STATE
+        .used
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |u| {
+            (u < COPIES_MAX).then_some(u + 1)
+        })
+    else {
+        crate::sys::lock(&STATE.hooked).retain(|a| *a != setopt && *a != cleanup && *a != reset);
         log!("curl {module}: more than {COPIES_MAX} copies of curl; not hooked");
         return 0;
-    }
+    };
     let copy = &STATE.copies[i];
     let _ = copy.what.set((kind, module.to_string()));
     let arm = |slot: &DetourSlot<Cleanup>, at: usize, detour: Cleanup, label: &str| {
@@ -466,11 +471,15 @@ fn install(
         return 0;
     }
     let mut n = 1 + usize::from(arm(&copy.reset, reset, RESETS[i], "curl_easy_reset"));
-    n += usize::from(
-        copy.setopt
-            .try_arm_at(setopt, SETOPTS[i], "curl", "curl_easy_setopt", late)
-            == Armed::Hooked,
-    );
+    let setopt_armed = copy
+        .setopt
+        .try_arm_at(setopt, SETOPTS[i], "curl", "curl_easy_setopt", late)
+        == Armed::Hooked;
+    if setopt_armed {
+        n += 1;
+    } else {
+        crate::sys::lock(&STATE.hooked).retain(|a| *a != setopt);
+    }
     let what = match kind {
         Kind::XCurl => "its calls are traced",
         _ if trace() => "PeerParty's hosts take PeerParty's certificate; calls traced",
@@ -521,13 +530,14 @@ fn new_slot(h: usize) -> &'static Slot {
 
 /// A body option set on a handle (`func`: its callback, else its data pointer): what
 /// curl is given instead, and the other option of the pair to set too when this one
-/// starts or ends the wrapping.
+/// starts or ends the wrapping (`after`: whether the paired option must be set after
+/// this option so curl never transiently holds `(wrapper, game_data)`).
 fn body_option(
     slot: &'static Slot,
     write: bool,
     func: bool,
     value: usize,
-) -> (usize, Option<(u32, usize)>) {
+) -> (usize, Option<(u32, usize, bool)>) {
     let (side, wrapper, func_opt, data_opt) = if write {
         (
             &slot.write,
@@ -559,10 +569,12 @@ fn body_option(
         (false, _) => value,
     };
     let other = match (was, now, func) {
-        (false, true, true) => Some((data_opt, ours)),
-        (false, true, false) => Some((func_opt, wrapper)),
-        // The callback set back to curl's own: the game's data pointer goes back too.
-        (true, false, true) => Some((data_opt, s.data)),
+        // Set our data pointer before installing our wrapper callback.
+        (false, true, true) => Some((data_opt, ours, false)),
+        // This call sets our data pointer; install our wrapper callback after it.
+        (false, true, false) => Some((func_opt, wrapper, true)),
+        // Clear our wrapper callback first, then restore the game's data pointer.
+        (true, false, true) => Some((data_opt, s.data, true)),
         _ => None,
     };
     (value, other)
@@ -602,6 +614,10 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
     if kind != Kind::XCurl {
         if let Some(url) = &url {
             certificates(copy, h, url);
+        } else if option == OPT_URL {
+            if crate::sys::lock(&STATE.tls).is_ours(h) {
+                certificates(copy, h, "");
+            }
         } else if tls::is_option(option) {
             let text = (option == tls::OPT_PINNEDPUBLICKEY && value != 0)
                 .then(|| crate::sys::read::utf8(value, URL_MAX).and_then(|t| CString::new(t).ok()))
@@ -671,7 +687,10 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
                     }
                 }
             }
-            _ if body_opt && (harvesting || trace()) => {
+            _ if body_opt
+                && (harvesting || trace())
+                && (c.slots.len() < KEEP || c.slots.contains_key(&h)) =>
+            {
                 let slot: &'static Slot = c.slots.entry(h).or_insert_with(|| new_slot(h));
                 let write = matches!(option, OPT_WRITEFUNCTION | OPT_WRITEDATA);
                 let func = matches!(option, OPT_READFUNCTION | OPT_WRITEFUNCTION);
@@ -683,10 +702,13 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
     if let Some(call) = over {
         finish(copy, kind, call);
     }
-    if let Some((opt, v)) = also {
+    if let Some((opt, v, false)) = also {
         unsafe { hook.call(h, opt, v, 0) };
     }
     let result = unsafe { hook.call(h, option, value, high) };
+    if let Some((opt, v, true)) = also {
+        unsafe { hook.call(h, opt, v, 0) };
+    }
     drop(text_value);
     result
 }
@@ -695,11 +717,14 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
 /// key; when it was and isn't any more, the game's settings go back (tls.rs).
 fn certificates(copy: &Copy, h: usize, url: &str) {
     let local = tls::https_host(url).is_some_and(|host| answered_here(&host));
-    let Some(pin) = (if local || crate::sys::lock(&STATE.tls).is_ours(h) {
-        crate::https::tls::curl_pin()
-    } else {
+    let pin = if local {
+        let Some(pin) = crate::https::tls::curl_pin() else {
+            return;
+        };
+        Some(pin)
+    } else if crate::sys::lock(&STATE.tls).is_ours(h) {
         None
-    }) else {
+    } else {
         return;
     };
     let plan = crate::sys::lock(&STATE.tls).url(h, local, pin);
@@ -1115,7 +1140,7 @@ mod tests {
         assert_eq!(body_option(s, true, true, 0x1111), (0x1111, None));
         assert_eq!(
             body_option(s, true, false, 0x2222),
-            (ours(s), Some((OPT_WRITEFUNCTION, wrapper)))
+            (ours(s), Some((OPT_WRITEFUNCTION, wrapper, true)))
         );
         assert_eq!(
             original(ours(s), true).map(|(h, f, d)| (h, f as usize, d)),
@@ -1126,12 +1151,12 @@ mod tests {
         assert_eq!(body_option(s, true, false, 0x2222), (0x2222, None));
         assert_eq!(
             body_option(s, true, true, 0x1111),
-            (wrapper, Some((OPT_WRITEDATA, ours(s))))
+            (wrapper, Some((OPT_WRITEDATA, ours(s), false)))
         );
-        // Back to curl's own callback: the game's data pointer goes back too.
+        // Back to curl's own callback: the game's data pointer goes back after the callback clears.
         assert_eq!(
             body_option(s, true, true, 0),
-            (0, Some((OPT_WRITEDATA, 0x2222)))
+            (0, Some((OPT_WRITEDATA, 0x2222, true)))
         );
         // Data alone never becomes the slot (curl's default callback would write to it).
         let s = new_slot(3);

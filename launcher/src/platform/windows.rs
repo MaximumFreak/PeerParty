@@ -296,12 +296,25 @@ pub fn physical_on_screen(x: i32, y: i32) -> bool {
 /// now: a window put back where it was on a monitor since unplugged would be out of reach.
 #[allow(dead_code)]
 pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
     let scale = dpi.filter(|&d| (48..=576).contains(&d)).map_or_else(
         || unsafe { GetDpiForSystem() } as f32 / 96.0,
         |d| d as f32 / 96.0,
     );
-    physical_on_screen((x * scale).round() as i32, (y * scale).round() as i32)
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let px = (x * scale).round();
+    let py = (y * scale).round();
+    if !px.is_finite() || !py.is_finite() {
+        return false;
+    }
+    physical_on_screen(px as i32, py as i32)
 }
 
 /// How many other processes run the program `exe` (by its full path, case ignored).
