@@ -534,20 +534,32 @@ impl Lan {
             i.stop();
         }
         self.mesh.stop();
-        let peers: Vec<Arc<Conn>> = {
+        let (peers, priors): (Vec<Arc<Conn>>, Vec<Arc<Conn>>) = {
             let mut s = self.inner.state.lock();
             for p in s.peers.values_mut() {
                 p.bye = true;
             }
-            s.peers
+            let peers = s
+                .peers
                 .values()
                 .filter(|p| p.connected())
                 .map(|p| p.conn.clone())
-                .collect()
+                .collect();
+            let priors = s
+                .peers
+                .values()
+                .flat_map(|p| p.prior.iter().filter(|x| !x.done).map(|x| x.conn.clone()))
+                .collect();
+            relay::shutdown(&mut s);
+            (peers, priors)
         };
+        self.inner.wake.notify_all();
         // Leaving for good: peers drop us at once rather than wait for us (LINK_GRACE).
         for c in peers {
             c.bye();
+        }
+        for c in priors {
+            c.close();
         }
     }
 

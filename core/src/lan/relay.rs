@@ -1025,6 +1025,17 @@ pub(super) fn peer_gone(s: &mut State, me: PeerId, peer: PeerId) {
     s.relay.tries.remove(&peer);
 }
 
+/// Drops all relay state on engine shutdown: dropping each `End::tx` closes the
+/// `peerparty-relay-in` thread and loopback socket, and clearing `ends` lets any
+/// `peerparty-relay` pump blocked in `Out::Wait` exit as soon as `Inner::wake` is
+/// signalled.
+pub(super) fn shutdown(s: &mut State) {
+    s.relay.ends.clear();
+    s.relay.hops.clear();
+    s.relay.tries.clear();
+    s.relay.inbox.clear();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1141,5 +1152,67 @@ mod tests {
         drop(rx);
         assert!(!enqueue_end(&tx, &queued, vec![2u8; 32]));
         assert_eq!(queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn shutdown_wakes_and_stops_waiting_relay_pump_while_lan_stays_alive() {
+        let port = crate::test_ports::claim(1);
+        let lan = crate::lan::Lan::start(crate::lan::Options {
+            game: "test-relay-shutdown".into(),
+            identity: crate::id::Identity::ephemeral("host"),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: false,
+            public_voice: None,
+        })
+        .expect("start lan");
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("read timeout");
+
+        let key: EndKey = (PeerId([1; 16]), PeerId([2; 16]), 42);
+        let (tx, rx) = mpsc::channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        lan.inner.state.lock().relay.ends.insert(
+            key,
+            End {
+                tx,
+                queued: queued.clone(),
+                crypt: Crypt::Offered(Ephemeral::new()),
+            },
+        );
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let weak = Arc::downgrade(&lan.inner);
+        let handle = thread::spawn(move || {
+            pump(weak, key, addr, server, rx, queued);
+            let _ = done_tx.send(());
+        });
+
+        // Push data so `pump` reads it and parks in `Out::Wait` on `inner.wake`.
+        client.write_all(b"mesh-bytes").expect("write");
+        thread::sleep(Duration::from_millis(25));
+
+        // Keep `lan` alive (as `GLOBAL` does) while shutting it down.
+        lan.shutdown();
+
+        assert!(lan.inner.state.lock().relay.ends.is_empty());
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
+            "relay pump stayed stuck after Lan::shutdown()"
+        );
+        let mut buf = [0u8; 16];
+        let closed = matches!(client.read(&mut buf), Ok(0) | Err(_));
+        assert!(closed, "loopback relay socket stayed open after shutdown");
+        handle.join().expect("join relay pump");
+        drop(lan);
     }
 }
