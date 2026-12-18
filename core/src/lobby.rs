@@ -355,7 +355,7 @@ pub fn matches(lobby: &Lobby, q: &Query) -> bool {
         Filter::MinSlots(n) => lobby.open_slots() as i64 >= *n,
         Filter::Attr { key, op, value } => match lobby.attr(key) {
             Some(a) if a.public => compare(&a.value, *op, value),
-            _ => *op == Op::NotAnyOf || *op == Op::Ne,
+            _ => matches!(*op, Op::NotAnyOf | Op::Ne | Op::Distance),
         },
     })
 }
@@ -572,5 +572,25 @@ mod tests {
             value: Value::Int(1i64 << 53),
         });
         assert!(matches(&l, &gt));
+    }
+
+    #[test]
+    fn distance_filter_never_excludes_missing_or_private_attributes() {
+        let l = lobby();
+        let mut missing = Query::new(&l.namespace);
+        missing.filters.push(Filter::Attr {
+            key: "NONEXISTENT".into(),
+            op: Op::Distance,
+            value: Value::Int(50),
+        });
+        assert!(matches(&l, &missing));
+
+        let mut private = Query::new(&l.namespace);
+        private.filters.push(Filter::Attr {
+            key: "secret".into(),
+            op: Op::Distance,
+            value: Value::Str("y".into()),
+        });
+        assert!(matches(&l, &private));
     }
 }

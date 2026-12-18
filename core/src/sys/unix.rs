@@ -56,25 +56,34 @@ pub fn lock_exclusive(path: &Path) -> io::Result<File> {
 /// locked beside `path` and renamed over it, so nobody finds it unlocked and takes its
 /// copy for gone.
 pub fn open_board(path: &Path) -> io::Result<File> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BOARD_NONCE: AtomicU64 = AtomicU64::new(0);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let fresh = path.with_file_name(format!("{name}.{}.new", std::process::id()));
-    let made = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&fresh)
-        .and_then(|f| {
-            flock_now(f.as_raw_fd())?;
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let n = BOARD_NONCE.fetch_add(1, Ordering::Relaxed);
+        let fresh = path.with_file_name(format!("{name}.{pid}.{n}.new"));
+        let f = match OpenOptions::new().create_new(true).write(true).open(&fresh) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let res = flock_now(f.as_raw_fd()).and_then(|()| {
             fs::rename(&fresh, path)?;
             Ok(f)
         });
-    if made.is_err() {
-        let _ = fs::remove_file(&fresh);
+        if res.is_err() {
+            let _ = fs::remove_file(&fresh);
+        }
+        return res;
     }
-    made
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "failed to allocate unique board temp file",
+    ))
 }
 
 /// Deletes a peer board file whose copy has gone (nobody holds its lock); false while
@@ -236,7 +245,7 @@ fn sockaddr_from_storage(
             Some(SocketAddr::V6(SocketAddrV6::new(
                 ip,
                 port,
-                sin6.sin6_flowinfo,
+                u32::from_be(sin6.sin6_flowinfo),
                 sin6.sin6_scope_id,
             )))
         }
