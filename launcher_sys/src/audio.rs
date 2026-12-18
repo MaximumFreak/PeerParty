@@ -235,8 +235,9 @@ impl AudioMixer {
 impl Drop for AudioMixer {
     fn drop(&mut self) {
         #[cfg(windows)]
-        for &pid in &self.muted {
-            win::apply_pid_mute(pid, false);
+        if !self.muted.is_empty() {
+            let pids: Vec<u32> = self.muted.iter().copied().collect();
+            win::apply_pids_mute_sync(&pids, false);
         }
         #[cfg(unix)]
         self.router.shutdown();
@@ -349,6 +350,7 @@ mod unix_audio {
         unmatched_log_count: u8,
         last_unmatched_log: Option<Instant>,
         pending_toast: Option<String>,
+        subscribe_alive: bool,
         dirty_sinks: bool,
         dirty_streams: bool,
         stop: bool,
@@ -369,6 +371,7 @@ mod unix_audio {
                 unmatched_log_count: 0,
                 last_unmatched_log: None,
                 pending_toast: None,
+                subscribe_alive: false,
                 dirty_sinks: true,
                 dirty_streams: true,
                 stop: false,
@@ -769,73 +772,128 @@ mod unix_audio {
         }
     }
 
+    /// Classifies one line of `pactl subscribe` output into `(dirty_sinks, dirty_streams)`.
+    fn classify_pactl_event(line: &str) -> (bool, bool) {
+        let lower = line.to_ascii_lowercase();
+        let is_sink_input = lower.contains("on sink-input")
+            && (lower.contains("'new'") || lower.contains("'change'"));
+        let is_sink = lower.contains("on sink ")
+            && !lower.contains("on sink-input")
+            && (lower.contains("'new'")
+                || lower.contains("'change'")
+                || lower.contains("'remove'"));
+        let is_server = lower.contains("on server") && lower.contains("'change'");
+        let is_card = lower.contains("on card")
+            && (lower.contains("'new'")
+                || lower.contains("'change'")
+                || lower.contains("'remove'"));
+        let dirty_sinks = is_sink || is_server || is_card;
+        let dirty_streams = dirty_sinks || is_sink_input;
+        (dirty_sinks, dirty_streams)
+    }
+
+    /// Whether the worker should fall back to periodic sink+stream polling when
+    /// `pactl subscribe` is not currently connected.
+    fn should_periodic_poll(subscribe_alive: bool, last_poll: Instant, now: Instant) -> bool {
+        !subscribe_alive && now.duration_since(last_poll) >= Duration::from_secs(2)
+    }
+
     fn subscribe_loop(
         state: Arc<(Mutex<SharedState>, Condvar)>,
         child_slot: Arc<Mutex<Option<Child>>>,
     ) {
-        if state.0.lock().stop {
-            return;
-        }
-        let Ok(mut child) = Command::new("pactl")
-            .args(["subscribe"])
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            peerparty_launcher_rt::logging::shell_note(
-                "[audio-route] pactl subscribe unavailable; using periodic polling",
-            );
-            return;
-        };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return;
-        };
-        // Atomically check `stop` under `child_slot` so `shutdown()` can never miss `child`
-        // and deadlock in `sub_thread.join()`.
-        {
-            let mut cg = child_slot.lock();
+        let mut logged_unavailable = false;
+        loop {
             if state.0.lock().stop {
+                return;
+            }
+            let Ok(mut child) = Command::new("pactl")
+                .args(["subscribe"])
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                if !logged_unavailable {
+                    logged_unavailable = true;
+                    peerparty_launcher_rt::logging::shell_note(
+                        "[audio-route] pactl subscribe unavailable; using periodic polling",
+                    );
+                }
+                let mut g = state.0.lock();
+                g.subscribe_alive = false;
+                if g.stop {
+                    return;
+                }
+                let (ng, _) = state.1.wait_timeout(g, Duration::from_secs(5));
+                if ng.stop {
+                    return;
+                }
+                continue;
+            };
+            let Some(stdout) = child.stdout.take() else {
                 let _ = child.kill();
                 let _ = child.wait();
                 return;
+            };
+            // Atomically check `stop` under `child_slot` so `shutdown()` can never miss `child`
+            // and deadlock in `sub_thread.join()`.
+            {
+                let mut cg = child_slot.lock();
+                let mut g = state.0.lock();
+                if g.stop {
+                    drop(g);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                g.subscribe_alive = true;
+                g.dirty_sinks = true;
+                g.dirty_streams = true;
+                *cg = Some(child);
+                state.1.notify_all();
             }
-            *cg = Some(child);
-        }
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            let lower = line.to_ascii_lowercase();
-            let is_sink_input = lower.contains("on sink-input")
-                && (lower.contains("'new'") || lower.contains("'change'"));
-            let is_sink = lower.contains("on sink ")
-                && !lower.contains("on sink-input")
-                && (lower.contains("'new'")
-                    || lower.contains("'change'")
-                    || lower.contains("'remove'"));
-            if !is_sink_input && !is_sink {
-                continue;
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                let (is_sink, is_stream) = classify_pactl_event(&line);
+                if !is_sink && !is_stream {
+                    continue;
+                }
+                let mut g = state.0.lock();
+                if g.stop {
+                    break;
+                }
+                if is_sink {
+                    g.dirty_sinks = true;
+                }
+                if is_stream {
+                    g.dirty_streams = true;
+                }
+                state.1.notify_all();
+            }
+            if let Some(mut c) = child_slot.lock().take() {
+                let _ = c.kill();
+                let _ = c.wait();
             }
             let mut g = state.0.lock();
+            g.subscribe_alive = false;
             if g.stop {
-                break;
+                return;
             }
-            if is_sink {
-                g.dirty_sinks = true;
+            peerparty_launcher_rt::logging::shell_note(
+                "[audio-route] pactl subscribe disconnected; polling and retrying",
+            );
+            let (ng, _) = state.1.wait_timeout(g, Duration::from_secs(2));
+            if ng.stop {
+                return;
             }
-            g.dirty_streams = true;
-            state.1.notify_all();
-        }
-        if let Some(mut c) = child_slot.lock().take() {
-            let _ = c.kill();
-            let _ = c.wait();
         }
     }
 
     fn worker_loop(state: Arc<(Mutex<SharedState>, Condvar)>) {
         let (lock, cv) = &*state;
+        let mut last_sink_poll = Instant::now();
         loop {
             let (refresh_sinks, refresh_streams) = {
                 let mut g = lock.lock();
@@ -848,6 +906,10 @@ mod unix_audio {
                     if g.stop {
                         return;
                     }
+                }
+                if should_periodic_poll(g.subscribe_alive, last_sink_poll, Instant::now()) {
+                    g.dirty_sinks = true;
+                    g.dirty_streams = true;
                 }
                 let ds = g.dirty_sinks;
                 let dr = g.dirty_streams || ds;
@@ -869,6 +931,7 @@ mod unix_audio {
                 drop(g);
 
                 if do_sinks {
+                    last_sink_poll = Instant::now();
                     let snap = audio_map::resolve_live_snapshot();
                     let sig = format!(
                         "{}|{}|{}",
@@ -1590,6 +1653,110 @@ mod unix_audio {
             assert!(offline_default_desired[0].toast.is_some());
             assert!(!offline_default_desired[0].pinned_available);
         }
+
+        #[test]
+        fn pactl_event_classification_and_periodic_fallback_polling() {
+            assert_eq!(
+                classify_pactl_event("Event 'new' on sink-input #42"),
+                (false, true)
+            );
+            assert_eq!(
+                classify_pactl_event("Event 'remove' on sink-input #42"),
+                (false, false)
+            );
+            assert_eq!(
+                classify_pactl_event("Event 'new' on sink #43"),
+                (true, true)
+            );
+            assert_eq!(
+                classify_pactl_event("Event 'remove' on sink #43"),
+                (true, true)
+            );
+            assert_eq!(
+                classify_pactl_event("Event 'change' on server #0"),
+                (true, true)
+            );
+            assert_eq!(
+                classify_pactl_event("Event 'change' on card #12"),
+                (true, true)
+            );
+            assert_eq!(
+                classify_pactl_event("Event 'new' on client #7"),
+                (false, false)
+            );
+
+            let base = Instant::now();
+            assert!(!should_periodic_poll(
+                true,
+                base,
+                base + Duration::from_secs(10)
+            ));
+            assert!(!should_periodic_poll(
+                false,
+                base,
+                base + Duration::from_secs(1)
+            ));
+            assert!(should_periodic_poll(
+                false,
+                base,
+                base + Duration::from_secs(2)
+            ));
+        }
+    }
+}
+
+/// Serializes Windows WASAPI mute passes so a background `refresh()` pass can never
+/// pile up threads or overwrite a subsequent synchronous unmute / `Drop` cleanup.
+#[cfg(any(windows, test))]
+struct AsyncMuteGate {
+    generation: std::sync::atomic::AtomicU64,
+    in_flight: std::sync::atomic::AtomicBool,
+    lock: peerparty_base::sync::Mutex<()>,
+}
+
+#[cfg(any(windows, test))]
+impl AsyncMuteGate {
+    const fn new() -> Self {
+        Self {
+            generation: std::sync::atomic::AtomicU64::new(0),
+            in_flight: std::sync::atomic::AtomicBool::new(false),
+            lock: peerparty_base::sync::Mutex::new(()),
+        }
+    }
+
+    fn run_sync<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _guard = self.lock.lock();
+        f()
+    }
+
+    fn try_begin_async(&self) -> Option<u64> {
+        if self
+            .in_flight
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return None;
+        }
+        Some(self.generation.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    fn end_async(&self) {
+        self.in_flight
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    fn is_current(&self, expected_gen: u64) -> bool {
+        self.generation.load(std::sync::atomic::Ordering::Acquire) == expected_gen
+    }
+
+    fn run_async_if_current(&self, expected_gen: u64, f: impl FnOnce()) -> bool {
+        let _guard = self.lock.lock();
+        if !self.is_current(expected_gen) {
+            return false;
+        }
+        f();
+        true
     }
 }
 
@@ -1690,22 +1857,52 @@ mod win {
         }
     }
 
+    static MUTE_GATE: super::AsyncMuteGate = super::AsyncMuteGate::new();
+
     /// Sets mute on every active WASAPI render session belonging to `pid`.
     pub(super) fn apply_pid_mute(pid: u32, mute: bool) {
-        apply_pids_mute(&[pid], mute);
+        apply_pids_mute_sync(&[pid], mute);
+    }
+
+    /// Synchronously sets mute on every active WASAPI render session belonging to any PID
+    /// in `pids`, preempting any in-flight background `refresh()` pass.
+    pub(super) fn apply_pids_mute_sync(pids: &[u32], mute: bool) {
+        if pids.is_empty() {
+            return;
+        }
+        MUTE_GATE.run_sync(|| apply_pids_mute(pids, mute, None));
     }
 
     /// Runs a batched WASAPI mute pass off the main host thread so periodic refreshes
-    /// never stall the 60 Hz / 1000 Hz compositor input loop.
+    /// never stall the 60 Hz / 1000 Hz compositor input loop, while coalescing concurrent
+    /// refreshes and aborting if a synchronous mute/unmute supersedes it.
     pub(super) fn apply_pids_mute_async(pids: Vec<u32>, mute: bool) {
-        let _ = std::thread::Builder::new()
+        if pids.is_empty() {
+            return;
+        }
+        let Some(expected_gen) = MUTE_GATE.try_begin_async() else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
             .name("peerparty-audio-mute".into())
             .spawn(move || {
-                apply_pids_mute(&pids, mute);
+                struct Reset;
+                impl Drop for Reset {
+                    fn drop(&mut self) {
+                        MUTE_GATE.end_async();
+                    }
+                }
+                let _reset = Reset;
+                MUTE_GATE.run_async_if_current(expected_gen, || {
+                    apply_pids_mute(&pids, mute, Some(expected_gen));
+                });
             });
+        if spawned.is_err() {
+            MUTE_GATE.end_async();
+        }
     }
 
-    fn apply_device_mute(device: usize, pids: &[u32], mute: bool) {
+    fn apply_device_mute(device: usize, pids: &[u32], mute: bool, expected_gen: Option<u64>) {
         let mut mgr = 0usize;
         // IMMDevice::Activate (slot 3).
         if vcall!(
@@ -1726,6 +1923,9 @@ mod win {
                 // IAudioSessionEnumerator::GetCount (slot 3).
                 if vcall!(list, 3, fn(*mut i32) -> i32, &mut count) >= 0 {
                     for i in 0..count.max(0) {
+                        if expected_gen.is_some_and(|g| !MUTE_GATE.is_current(g)) {
+                            break;
+                        }
                         let mut ctl = 0usize;
                         // IAudioSessionEnumerator::GetSession (slot 4).
                         if vcall!(list, 4, fn(i32, *mut usize) -> i32, i, &mut ctl) < 0 || ctl == 0
@@ -1741,14 +1941,16 @@ mod win {
                             {
                                 let vol = query(ctl, &IID_ISIMPLE_AUDIO_VOLUME);
                                 if vol != 0 {
-                                    // ISimpleAudioVolume::SetMute (slot 5).
-                                    vcall!(
-                                        vol,
-                                        5,
-                                        fn(i32, *const Guid) -> i32,
-                                        i32::from(mute),
-                                        std::ptr::null()
-                                    );
+                                    if expected_gen.is_none_or(|g| MUTE_GATE.is_current(g)) {
+                                        // ISimpleAudioVolume::SetMute (slot 5).
+                                        vcall!(
+                                            vol,
+                                            5,
+                                            fn(i32, *const Guid) -> i32,
+                                            i32::from(mute),
+                                            std::ptr::null()
+                                        );
+                                    }
                                     release(vol);
                                 }
                             }
@@ -1765,7 +1967,7 @@ mod win {
 
     /// Sets mute on every active WASAPI render session belonging to any PID in `pids`
     /// across all active render endpoints in a single COM / `IMMDeviceEnumerator` pass.
-    fn apply_pids_mute(pids: &[u32], mute: bool) {
+    fn apply_pids_mute(pids: &[u32], mute: bool, expected_gen: Option<u64>) {
         if pids.is_empty() {
             return;
         }
@@ -1803,12 +2005,15 @@ mod win {
                 // IMMDeviceCollection::GetCount (slot 3).
                 if vcall!(collection, 3, fn(*mut u32) -> i32, &mut dev_count) >= 0 {
                     for di in 0..dev_count {
+                        if expected_gen.is_some_and(|g| !MUTE_GATE.is_current(g)) {
+                            break;
+                        }
                         let mut device = 0usize;
                         // IMMDeviceCollection::Item (slot 4).
                         if vcall!(collection, 4, fn(u32, *mut usize) -> i32, di, &mut device) >= 0
                             && device != 0
                         {
-                            apply_device_mute(device, pids, mute);
+                            apply_device_mute(device, pids, mute, expected_gen);
                             release(device);
                         }
                     }
@@ -1872,5 +2077,30 @@ mod tests {
         let sample = "Sink Input #42\n\tDriver: PipeWire\n\tProperties:\n\t\tapplication.process.id = \"1024\"\nSink Input #43\n\tProperties:\n\t\tapplication.process.id = \"2048\"\n";
         let pids: HashSet<u32> = [1000, 1024].into_iter().collect();
         assert_eq!(parse_pactl_sink_inputs(sample, &pids), vec![42]);
+    }
+
+    #[test]
+    fn async_mute_gate_coalesces_refreshes_and_cancels_stale_pass_on_sync_unmute() {
+        let gate = AsyncMuteGate::new();
+
+        // Only one async refresh may be in flight at a time.
+        let gen0 = gate.try_begin_async().expect("first async claim succeeds");
+        assert!(gate.try_begin_async().is_none());
+        assert!(gate.is_current(gen0));
+
+        // A synchronous mute/unmute bumps generation and invalidates the in-flight refresh.
+        gate.run_sync(|| {});
+        assert!(!gate.is_current(gen0));
+        let mut stale_ran = false;
+        assert!(!gate.run_async_if_current(gen0, || stale_ran = true));
+        assert!(!stale_ran);
+        gate.end_async();
+
+        // A fresh async refresh after the sync operation runs normally.
+        let gen1 = gate.try_begin_async().expect("new async claim succeeds");
+        let mut fresh_ran = false;
+        assert!(gate.run_async_if_current(gen1, || fresh_ran = true));
+        assert!(fresh_ran);
+        gate.end_async();
     }
 }
