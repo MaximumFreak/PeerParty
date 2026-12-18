@@ -43,6 +43,7 @@ mod gfwl;
 mod nakama;
 mod photon;
 mod playfab;
+mod pros;
 mod rallyhere;
 mod shift;
 mod steam;

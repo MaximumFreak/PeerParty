@@ -121,6 +121,9 @@ pub struct SdkConfig {
     pub accelbyte: Option<bool>,
     /// `PEERPARTY_ACCELBYTE_HOSTS`: custom AccelByte API/WebSocket hosts, as written (empty when unset).
     pub accelbyte_hosts: Vec<String>,
+    pub pros: Option<bool>,
+    /// `PEERPARTY_PROS_HOSTS`: custom PROS/Hydra hosts, as written (empty when unset).
+    pub pros_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -144,6 +147,7 @@ pub struct SdkConfig {
     pub rallyhere_dir: Option<PathBuf>,
     pub nakama_dir: Option<PathBuf>,
     pub accelbyte_dir: Option<PathBuf>,
+    pub pros_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -312,6 +316,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                pros: switch(env::PROS),
+                pros_hosts: env::parse_list(&get(env::PROS_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -331,6 +340,7 @@ impl HookConfig {
                 rallyhere_dir: dir(env::RALLYHERE_DIR),
                 nakama_dir: dir(env::NAKAMA_DIR),
                 accelbyte_dir: dir(env::ACCELBYTE_DIR),
+                pros_dir: dir(env::PROS_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -438,6 +448,10 @@ impl HookConfig {
         Self::live_dir(env::ACCELBYTE_DIR, self.sdk.accelbyte_dir.as_ref())
     }
 
+    pub fn pros_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::PROS_DIR, self.sdk.pros_dir.as_ref())
+    }
+
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
@@ -534,6 +548,9 @@ mod tests {
             ("PEERPARTY_ACCELBYTE", "1"),
             ("PEERPARTY_ACCELBYTE_HOSTS", "ags.example.test, *.ags.test"),
             ("PEERPARTY_ACCELBYTE_DIR", r"C:\ags"),
+            ("PEERPARTY_PROS", "1"),
+            ("PEERPARTY_PROS_HOSTS", "pros.example.test, *.pros.test"),
+            ("PEERPARTY_PROS_DIR", r"C:\pros"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
             ("PEERPARTY_SHIFT", "1"),
@@ -565,6 +582,9 @@ mod tests {
         assert_eq!(c.sdk.accelbyte, Some(true));
         assert_eq!(c.sdk.accelbyte_hosts, ["ags.example.test", "*.ags.test"]);
         assert_eq!(c.sdk.accelbyte_dir, Some(PathBuf::from(r"C:\ags")));
+        assert_eq!(c.sdk.pros, Some(true));
+        assert_eq!(c.sdk.pros_hosts, ["pros.example.test", "*.pros.test"]);
+        assert_eq!(c.sdk.pros_dir, Some(PathBuf::from(r"C:\pros")));
         assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);

@@ -1,0 +1,718 @@
+//! PROS / Hydra 5 Push WebSocket (`wss://push.prismray.io/...`) and background
+//! `Front::Pros` LAN event/packet pump.
+//!
+//! The Hydra Push protocol runs binary Protobuf frames over TLS WebSocket:
+//! 1. Client connects and sends `PushAuthorizationData` / `PushClientData`.
+//! 2. Server replies with `PushToken` (`1: instance_key; 3: user_key`) followed by
+//!    a `PushMessageHeader(CONFIGURATION = 9)` + `PushConfigurationMessage` frame.
+//! 3. Client sends `PushClientMessage` frames (`SIGNALING = 1`, `HEARTBEAT = 2`,
+//!    `SET_KEY_VALUES = 3`). Server answers `HEARTBEAT` with `SERVER_PONG = 12` and
+//!    relays `SignalingMessage` packets across PeerParty's LAN P2P channel (`SIG_SOCK`).
+//! 4. Server pushes `PresencePartyUpdate`, `PresenceSessionUpdate`, `PresenceUserUpdate`,
+//!    `FriendsUpdate`, and `MessagingUserUpdate` frames as LAN lobbies/peers change.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read, Write};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
+
+use peerparty_core::sync::traced::Mutex;
+use peerparty_core::{Event, JoinResult, Lan, Lobby, MemberStatus, PeerId};
+
+use crate::https::Request;
+use crate::https::tls::TlsStream;
+use crate::net::Front;
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::encoding::random_text;
+use crate::util::ws::{
+    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
+};
+
+use super::auth::{local_identity, peer_from_user_id};
+use super::pb::{PbReader, PbWriter, WIRE_LEN, WIRE_VARINT, encode_duration};
+use super::{CHAT_SOCK, INVITE_SOCK, PARTY_NS, SESSION_NS, SIG_SOCK};
+
+/// WebSocket read poll interval.
+const POLL: Duration = Duration::from_millis(25);
+/// Background LAN pump interval.
+const PUMP_POLL: Duration = Duration::from_millis(20);
+/// Maximum assembled WebSocket message size (1 MiB).
+const MESSAGE_MAX: usize = 1 << 20;
+/// Maximum payload bytes relayed over LAN P2P channels.
+const MAX_RELAY_PAYLOAD: usize = 64 * 1024;
+/// Bounds for internal state tables.
+const MAX_SOCKETS: usize = 32;
+const MAX_PENDING_JOINS: usize = 64;
+const MAX_WAITERS_PER_LOBBY: usize = 16;
+const MAX_PENDING_SEARCHES: usize = 128;
+const MAX_EARLY_SEARCHES: usize = 32;
+const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
+const MAX_TRACKED_LOBBIES: usize = 64;
+
+/// `PushMessageType` enum values from Hydra Push proto.
+pub const PUSH_MSG_PRESENCE_USER_UPDATE: i32 = 1;
+pub const PUSH_MSG_PRESENCE_PARTY_UPDATE: i32 = 2;
+pub const PUSH_MSG_PRESENCE_SESSION_UPDATE: i32 = 3;
+pub const PUSH_MSG_SIGNALING: i32 = 5;
+pub const PUSH_MSG_MESSAGING_USER_UPDATE: i32 = 6;
+pub const PUSH_MSG_CONFIGURATION: i32 = 9;
+pub const PUSH_MSG_SERVER_PONG: i32 = 12;
+
+/// `PushClientMessageType` enum values from Hydra Push proto.
+const CLIENT_MSG_SIGNALING: i32 = 1;
+const CLIENT_MSG_HEARTBEAT: i32 = 2;
+const CLIENT_MSG_SET_KEY_VALUES: i32 = 3;
+
+const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+enum Out {
+    Binary(Vec<u8>),
+}
+
+#[derive(Default)]
+struct PushState {
+    sockets: HashMap<u64, Sender<Out>>,
+    join_waiters: HashMap<String, Vec<(u64, Sender<JoinResult>)>>,
+    search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
+    early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
+    joined_sessions: HashSet<String>,
+    joined_parties: HashSet<String>,
+    user_static_data: String,
+    user_dynamic_data: String,
+    key_values: HashMap<String, String>,
+}
+
+fn state() -> &'static Mutex<PushState> {
+    static STATE: OnceLock<Mutex<PushState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new("pros.push_ws", PushState::default()))
+}
+
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Generates a random 6-character uppercase join code for PROS parties and sessions.
+pub fn generate_join_code() -> String {
+    random_text(6, CODE_ALPHABET)
+}
+
+/// Encodes `PushToken` (`1: int32 instance_key; 3: string user_key`).
+pub fn encode_push_token(instance_key: i32, user_key: &str) -> Vec<u8> {
+    let mut w = PbWriter::new();
+    w.write_i32(1, instance_key);
+    w.write_string(3, user_key);
+    w.into_bytes()
+}
+
+/// Encodes `PushMessageHeader` (`1: PushToken; 2: PushMessageType; 3: int32 version`).
+pub fn encode_push_header(token: &[u8], msg_type: i32, version: i32) -> Vec<u8> {
+    let mut w = PbWriter::new();
+    w.write_message_always(1, token);
+    w.write_i32(2, msg_type);
+    w.write_i32(3, version);
+    w.into_bytes()
+}
+
+/// Encodes `PushConfigurationMessage` (`1: Duration heartbeat_interval`).
+pub fn encode_push_config(heartbeat_secs: i64) -> Vec<u8> {
+    let mut w = PbWriter::new();
+    w.write_message_always(1, &encode_duration(heartbeat_secs));
+    w.into_bytes()
+}
+
+/// Broadcasts a two-part Hydra Push server notification (`header` frame followed by
+/// optional `payload` frame) to all connected Push WebSocket clients.
+pub fn broadcast_push(msg_type: i32, payload: Option<&[u8]>) {
+    let (uid, _) = local_identity();
+    let token = encode_push_token(1, &uid);
+    let header = encode_push_header(&token, msg_type, 1);
+
+    let txs: Vec<Sender<Out>> = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+        st.sockets.values().cloned().collect()
+    };
+    for tx in txs {
+        let _ = tx.send(Out::Binary(header.clone()));
+        if let Some(body) = payload {
+            let _ = tx.send(Out::Binary(body.to_vec()));
+        }
+    }
+}
+
+/// RAII guard for a pending `Event::JoinDone` waiter; removes the waiter on drop.
+pub struct JoinWaiter {
+    lobby_id: String,
+    token: u64,
+    rx: Receiver<JoinResult>,
+}
+
+impl JoinWaiter {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<JoinResult, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for JoinWaiter {
+    fn drop(&mut self) {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+        if let Some(list) = st.join_waiters.get_mut(&self.lobby_id) {
+            list.retain(|(tok, _)| *tok != self.token);
+            if list.is_empty() {
+                st.join_waiters.remove(&self.lobby_id);
+            }
+        }
+    }
+}
+
+/// RAII guard for a pending `Event::SearchDone` waiter; removes the waiter on drop.
+pub struct SearchWaiter {
+    search_id: u64,
+    rx: Receiver<Vec<Lobby>>,
+}
+
+impl SearchWaiter {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for SearchWaiter {
+    fn drop(&mut self) {
+        lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+            .search_waiters
+            .remove(&self.search_id);
+    }
+}
+
+/// Registers a bounded one-shot waiter for `Event::JoinDone` on `lobby_id`.
+pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
+    let token = next_id();
+    let (tx, rx) = mpsc::channel();
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+    if st.join_waiters.len() >= MAX_PENDING_JOINS
+        && !st.join_waiters.contains_key(lobby_id)
+        && let Some(first) = st.join_waiters.keys().next().cloned()
+    {
+        st.join_waiters.remove(&first);
+    }
+    let list = st.join_waiters.entry(lobby_id.to_string()).or_default();
+    if list.len() >= MAX_WAITERS_PER_LOBBY {
+        list.remove(0);
+    }
+    list.push((token, tx));
+    JoinWaiter {
+        lobby_id: lobby_id.to_string(),
+        token,
+        rx,
+    }
+}
+
+/// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
+pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
+    let (tx, rx) = mpsc::channel();
+    let early = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+        if let Some((_, results)) = st.early_searches.remove(&search_id) {
+            Some(results)
+        } else {
+            if st.search_waiters.len() >= MAX_PENDING_SEARCHES
+                && let Some(first) = st.search_waiters.keys().next().copied()
+            {
+                st.search_waiters.remove(&first);
+            }
+            st.search_waiters.insert(search_id, tx.clone());
+            None
+        }
+    };
+    if let Some(results) = early {
+        let _ = tx.send(results);
+    }
+    SearchWaiter { search_id, rx }
+}
+
+pub fn note_joined_session(id: &str) {
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+    if st.joined_sessions.len() >= MAX_TRACKED_LOBBIES
+        && !st.joined_sessions.contains(id)
+        && let Some(first) = st.joined_sessions.iter().next().cloned()
+    {
+        st.joined_sessions.remove(&first);
+    }
+    st.joined_sessions.insert(id.to_string());
+}
+
+pub fn note_left_session(id: &str) {
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+        .joined_sessions
+        .remove(id);
+}
+
+pub fn joined_sessions() -> Vec<String> {
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+        .joined_sessions
+        .iter()
+        .cloned()
+        .collect()
+}
+
+pub fn note_joined_party(id: &str) {
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+    if st.joined_parties.len() >= MAX_TRACKED_LOBBIES
+        && !st.joined_parties.contains(id)
+        && let Some(first) = st.joined_parties.iter().next().cloned()
+    {
+        st.joined_parties.remove(&first);
+    }
+    st.joined_parties.insert(id.to_string());
+}
+
+pub fn note_left_party(id: &str) {
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+        .joined_parties
+        .remove(id);
+}
+
+pub fn joined_parties() -> Vec<String> {
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+        .joined_parties
+        .iter()
+        .cloned()
+        .collect()
+}
+
+pub fn set_local_static_data(data: String) {
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws").user_static_data = data;
+}
+
+pub fn set_local_dynamic_data(data: String) {
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws").user_dynamic_data = data;
+}
+
+pub fn local_user_data() -> (String, String) {
+    let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+    (st.user_static_data.clone(), st.user_dynamic_data.clone())
+}
+
+/// Ensures the background `Front::Pros` LAN event/packet pump thread is running.
+pub fn ensure_pump() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        crate::net::subscribe(Front::Pros);
+        if let Err(e) = std::thread::Builder::new()
+            .name("peerparty-pros-pump".into())
+            .spawn(pump_loop)
+        {
+            crate::log!("pros: could not start event pump: {e}");
+        }
+    });
+}
+
+fn pump_loop() {
+    loop {
+        if let Some(lan) = crate::net::lan_if_started() {
+            for ev in crate::net::take(Front::Pros) {
+                handle_lan_event(lan, ev);
+            }
+            while let Some(pkt) = lan.receive_where(None, |s| {
+                s == SIG_SOCK || s == CHAT_SOCK || s == INVITE_SOCK
+            }) {
+                handle_lan_packet(pkt.peer, &pkt.socket, &pkt.data);
+            }
+        }
+        std::thread::sleep(PUMP_POLL);
+    }
+}
+
+fn handle_lan_event(lan: &Lan, ev: Event) {
+    match ev {
+        Event::ChanRequest { peer, socket } => {
+            if socket == SIG_SOCK || socket == CHAT_SOCK || socket == INVITE_SOCK {
+                lan.accept(peer, &socket);
+            }
+        }
+        Event::JoinDone { lobby, result } => {
+            let waiters = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+                st.join_waiters.remove(&lobby)
+            };
+            if let Some(list) = waiters {
+                for (_, tx) in list {
+                    let _ = tx.send(result);
+                }
+            }
+            if result == JoinResult::Ok {
+                notify_lobby_updated(lan, &lobby);
+            }
+        }
+        Event::SearchDone { search, results } => {
+            let waiter = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+                if let Some(tx) = st.search_waiters.remove(&search) {
+                    Some(tx)
+                } else {
+                    let now = Instant::now();
+                    st.early_searches
+                        .retain(|_, (at, _)| now.duration_since(*at) < EARLY_SEARCH_TTL);
+                    if st.early_searches.len() >= MAX_EARLY_SEARCHES
+                        && let Some(first) = st.early_searches.keys().next().copied()
+                    {
+                        st.early_searches.remove(&first);
+                    }
+                    st.early_searches.insert(search, (now, results.clone()));
+                    None
+                }
+            };
+            if let Some(tx) = waiter {
+                let _ = tx.send(results);
+            }
+        }
+        Event::LobbyUpdated { lobby } => {
+            notify_lobby_updated(lan, &lobby);
+        }
+        Event::MemberStatus {
+            lobby,
+            member: _,
+            status: MemberStatus::Joined | MemberStatus::Left,
+        } => {
+            notify_lobby_updated(lan, &lobby);
+        }
+        Event::PeerJoined(peer) | Event::PresenceChanged(peer) => {
+            let payload = super::presence::encode_user_presence_update(peer, true);
+            broadcast_push(PUSH_MSG_PRESENCE_USER_UPDATE, Some(&payload));
+        }
+        Event::PeerLeft(peer) => {
+            let payload = super::presence::encode_user_presence_update(peer, false);
+            broadcast_push(PUSH_MSG_PRESENCE_USER_UPDATE, Some(&payload));
+        }
+        _ => {}
+    }
+}
+
+fn notify_lobby_updated(lan: &Lan, lobby_id: &str) {
+    let Some(lobby) = lan.lobby(lobby_id) else {
+        return;
+    };
+    if lobby.namespace == SESSION_NS {
+        let payload = super::presence::encode_session_update(&lobby, None);
+        broadcast_push(PUSH_MSG_PRESENCE_SESSION_UPDATE, Some(&payload));
+    } else if lobby.namespace == PARTY_NS {
+        let payload = super::presence::encode_party_update(&lobby, None);
+        broadcast_push(PUSH_MSG_PRESENCE_PARTY_UPDATE, Some(&payload));
+    }
+}
+
+fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
+    if data.is_empty() || data.len() > MAX_RELAY_PAYLOAD {
+        return;
+    }
+    if socket == SIG_SOCK {
+        // Relay raw SignalingMessage protobuf directly to local Push WebSocket listeners.
+        broadcast_push(PUSH_MSG_SIGNALING, Some(data));
+    } else if socket == CHAT_SOCK {
+        super::presence::ingest_lan_chat(from, data);
+    } else if socket == INVITE_SOCK {
+        // Re-notify on invite packet if the peer referenced a lobby.
+        let text = String::from_utf8_lossy(data);
+        if let Some(lan) = crate::net::lan_if_started()
+            && !text.is_empty()
+        {
+            notify_lobby_updated(lan, text.trim());
+        }
+    }
+}
+
+/// Parsed `SignalingMessage` target user ID for LAN P2P routing.
+fn signaling_target_user_id(raw: &[u8]) -> Option<String> {
+    let mut r = PbReader::new(raw);
+    while let Some((f, wire)) = r.next_tag() {
+        if f == 4 && wire == WIRE_LEN {
+            return r.read_string();
+        }
+        r.skip(wire)?;
+    }
+    None
+}
+
+/// Rewrites `user_id_from` (field 3) on a `SignalingMessage` if absent so the remote
+/// peer always sees the sender's PROS user ID.
+fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Vec<u8> {
+    let mut has_from = false;
+    let mut r = PbReader::new(raw);
+    while let Some((f, wire)) = r.next_tag() {
+        if f == 3 && wire == WIRE_LEN {
+            if let Some(s) = r.read_string()
+                && !s.is_empty()
+            {
+                has_from = true;
+            }
+        } else if r.skip(wire).is_none() {
+            break;
+        }
+    }
+    if has_from {
+        return raw.to_vec();
+    }
+    let mut out = raw.to_vec();
+    let mut patch = PbWriter::new();
+    patch.write_string(3, sender_uid);
+    out.extend_from_slice(&patch.into_bytes());
+    out
+}
+
+fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
+    let (uid, _) = local_identity();
+    if !*authed {
+        // First binary frame on a Hydra Push WebSocket is `PushAuthorizationData` or
+        // `PushClientData`. Reply with `PushToken` + `PushConfigurationMessage`.
+        *authed = true;
+        let token = encode_push_token(1, &uid);
+        let _ = tx.send(Out::Binary(token.clone()));
+        let header = encode_push_header(&token, PUSH_MSG_CONFIGURATION, 1);
+        let cfg = encode_push_config(15);
+        let _ = tx.send(Out::Binary(header));
+        let _ = tx.send(Out::Binary(cfg));
+        return;
+    }
+
+    // Subsequent binary frames are `PushClientMessage`:
+    // 1: PushClientMessageType (SIGNALING=1, HEARTBEAT=2, SET_KEY_VALUES=3)
+    // 2: SignalingMessage signal
+    // 3: PushHeartbeatMessage heartbeat
+    // 4: PushSetKeyValues key_values
+    let mut msg_type = 0i32;
+    let mut signal_bytes: Option<&[u8]> = None;
+    let mut r = PbReader::new(payload);
+    while let Some((f, wire)) = r.next_tag() {
+        match (f, wire) {
+            (1, WIRE_VARINT) => {
+                if let Some(t) = r.read_i32() {
+                    msg_type = t;
+                }
+            }
+            (2, WIRE_LEN) => {
+                signal_bytes = r.read_bytes();
+            }
+            _ => {
+                if r.skip(wire).is_none() {
+                    break;
+                }
+            }
+        }
+    }
+
+    match msg_type {
+        CLIENT_MSG_HEARTBEAT => {
+            let token = encode_push_token(1, &uid);
+            let header = encode_push_header(&token, PUSH_MSG_SERVER_PONG, 1);
+            let _ = tx.send(Out::Binary(header));
+        }
+        CLIENT_MSG_SIGNALING => {
+            if let Some(sig) = signal_bytes
+                && sig.len() <= MAX_RELAY_PAYLOAD
+                && let Some(target_uid) = signaling_target_user_id(sig)
+            {
+                let patched = ensure_signaling_sender(sig, &uid);
+                if target_uid == uid {
+                    let token = encode_push_token(1, &uid);
+                    let header = encode_push_header(&token, PUSH_MSG_SIGNALING, 1);
+                    let _ = tx.send(Out::Binary(header));
+                    let _ = tx.send(Out::Binary(patched));
+                } else if let Some(target_peer) = peer_from_user_id(&target_uid)
+                    && let Some(lan) = crate::net::lan()
+                {
+                    let _ = lan.send(target_peer, SIG_SOCK, 0, &patched, true, true, true);
+                }
+            }
+        }
+        CLIENT_MSG_SET_KEY_VALUES => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+            if st.key_values.len() < 64 {
+                st.key_values
+                    .insert("last_update".to_string(), payload.len().to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Serves an upgraded TLS WebSocket connection for PROS / Hydra Push.
+pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
+    ensure_pump();
+
+    let Some(key) = req.header("sec-websocket-key") else {
+        return;
+    };
+    let accept = accept_key(key);
+    let handshake = format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    if tls.write_all(handshake.as_bytes()).is_err() || tls.flush().is_err() {
+        return;
+    }
+
+    let conn_id = next_id();
+    let (tx, rx) = mpsc::channel::<Out>();
+
+    let registered = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+        if st.sockets.len() >= MAX_SOCKETS {
+            false
+        } else {
+            st.sockets.insert(conn_id, tx.clone());
+            true
+        }
+    };
+    if !registered {
+        let _ = tls.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
+        return;
+    }
+
+    let _ = tls.set_read_timeout(Some(POLL));
+
+    let mut read_buf = initial;
+    let mut frag_op: u8 = 0;
+    let mut frag_buf: Vec<u8> = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let mut authed = false;
+
+    'conn: loop {
+        loop {
+            match rx.try_recv() {
+                Ok(Out::Binary(bytes)) => {
+                    if tls.write_all(&frame(OP_BINARY, &bytes)).is_err() || tls.flush().is_err() {
+                        break 'conn;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break 'conn,
+            }
+        }
+
+        while let Some((fin, op, payload, consumed)) = parse_frame(&read_buf) {
+            read_buf.drain(..consumed);
+
+            if op == OP_PING {
+                if tls.write_all(&frame(OP_PONG, &payload)).is_err() || tls.flush().is_err() {
+                    break 'conn;
+                }
+                continue;
+            }
+            if op == OP_PONG {
+                continue;
+            }
+            if op == OP_CLOSE {
+                let _ = tls.write_all(&frame(OP_CLOSE, &[]));
+                let _ = tls.flush();
+                break 'conn;
+            }
+
+            let effective_op = if op == 0 { frag_op } else { op };
+            if op != 0 {
+                frag_op = op;
+                frag_buf.clear();
+            }
+            if frag_buf.len().saturating_add(payload.len()) > MESSAGE_MAX {
+                let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
+                break 'conn;
+            }
+            frag_buf.extend_from_slice(&payload);
+
+            if fin {
+                if effective_op == OP_BINARY || effective_op == OP_TEXT {
+                    handle_client_binary(&frag_buf, &tx, &mut authed);
+                }
+                frag_buf.clear();
+                frag_op = 0;
+            }
+        }
+
+        match tls.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                if read_buf.len().saturating_add(n) > MESSAGE_MAX {
+                    break;
+                }
+                read_buf.extend_from_slice(&tmp[..n]);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => break,
+        }
+    }
+
+    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
+        .sockets
+        .remove(&conn_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handshake_sends_push_token_and_config_and_heartbeat_replies_pong() {
+        let (tx, rx) = mpsc::channel();
+        let mut authed = false;
+
+        // First frame triggers PushToken + PushMessageHeader(CONFIG) + PushConfigurationMessage.
+        handle_client_binary(b"\x08\x01", &tx, &mut authed);
+        assert!(authed);
+        let f1 = rx.try_recv().unwrap();
+        let f2 = rx.try_recv().unwrap();
+        let f3 = rx.try_recv().unwrap();
+        assert!(matches!(f1, Out::Binary(ref b) if !b.is_empty()));
+        assert!(matches!(f2, Out::Binary(ref b) if !b.is_empty()));
+        assert!(matches!(f3, Out::Binary(ref b) if !b.is_empty()));
+
+        // Heartbeat frame -> SERVER_PONG header.
+        let mut hb = PbWriter::new();
+        hb.write_i32(1, CLIENT_MSG_HEARTBEAT);
+        handle_client_binary(&hb.into_bytes(), &tx, &mut authed);
+        let Out::Binary(pong) = rx.try_recv().unwrap();
+        let mut r = PbReader::new(&pong);
+        let mut msg_type = 0;
+        while let Some((f, wire)) = r.next_tag() {
+            if f == 2 && wire == WIRE_VARINT {
+                msg_type = r.read_i32().unwrap();
+            } else {
+                r.skip(wire);
+            }
+        }
+        assert_eq!(msg_type, PUSH_MSG_SERVER_PONG);
+    }
+
+    #[test]
+    fn join_waiter_cleans_up_on_drop() {
+        let lobby_id = "pros-test-drop-lobby";
+        {
+            let _guard = register_join_waiter(lobby_id);
+            let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+            assert!(st.join_waiters.contains_key(lobby_id));
+        }
+        let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+        assert!(!st.join_waiters.contains_key(lobby_id));
+    }
+
+    #[test]
+    fn signaling_target_extracts_field_4() {
+        let mut sig = PbWriter::new();
+        sig.write_string(1, "msg-1");
+        sig.write_i32(2, 10); // REDSTONE
+        sig.write_string(4, "0123456789abcdef0123456789abcdef");
+        sig.write_bytes(5, b"offer");
+        let raw = sig.into_bytes();
+        assert_eq!(
+            signaling_target_user_id(&raw).as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+    }
+}
