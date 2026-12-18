@@ -798,11 +798,33 @@ mod unix_audio {
         !subscribe_alive && now.duration_since(last_poll) >= Duration::from_secs(2)
     }
 
+    /// Waits for `duration` unless `SharedState::stop` is set, ignoring unrelated
+    /// `notify_all()` wakeups from `wake()` / UI actions and spurious condvar wakeups.
+    /// Returns `true` when shutdown was requested.
+    fn wait_backoff_or_stop(state: &(Mutex<SharedState>, Condvar), duration: Duration) -> bool {
+        let deadline = Instant::now() + duration;
+        let mut g = state.0.lock();
+        loop {
+            if g.stop {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (ng, _) = state
+                .1
+                .wait_timeout(g, deadline.saturating_duration_since(now));
+            g = ng;
+        }
+    }
+
     fn subscribe_loop(
         state: Arc<(Mutex<SharedState>, Condvar)>,
         child_slot: Arc<Mutex<Option<Child>>>,
     ) {
         let mut logged_unavailable = false;
+        let mut logged_disconnected = false;
         loop {
             if state.0.lock().stop {
                 return;
@@ -821,13 +843,14 @@ mod unix_audio {
                         "[audio-route] pactl subscribe unavailable; using periodic polling",
                     );
                 }
-                let mut g = state.0.lock();
-                g.subscribe_alive = false;
-                if g.stop {
-                    return;
+                {
+                    let mut g = state.0.lock();
+                    g.subscribe_alive = false;
+                    if g.stop {
+                        return;
+                    }
                 }
-                let (ng, _) = state.1.wait_timeout(g, Duration::from_secs(5));
-                if ng.stop {
+                if wait_backoff_or_stop(&state, Duration::from_secs(5)) {
                     return;
                 }
                 continue;
@@ -854,8 +877,10 @@ mod unix_audio {
                 *cg = Some(child);
                 state.1.notify_all();
             }
+            let started = Instant::now();
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
+                logged_disconnected = false;
                 let (is_sink, is_stream) = classify_pactl_event(&line);
                 if !is_sink && !is_stream {
                     continue;
@@ -872,20 +897,27 @@ mod unix_audio {
                 }
                 state.1.notify_all();
             }
+            if started.elapsed() >= Duration::from_secs(2) {
+                logged_disconnected = false;
+            }
             if let Some(mut c) = child_slot.lock().take() {
                 let _ = c.kill();
                 let _ = c.wait();
             }
-            let mut g = state.0.lock();
-            g.subscribe_alive = false;
-            if g.stop {
-                return;
+            {
+                let mut g = state.0.lock();
+                g.subscribe_alive = false;
+                if g.stop {
+                    return;
+                }
             }
-            peerparty_launcher_rt::logging::shell_note(
-                "[audio-route] pactl subscribe disconnected; polling and retrying",
-            );
-            let (ng, _) = state.1.wait_timeout(g, Duration::from_secs(2));
-            if ng.stop {
+            if !logged_disconnected {
+                logged_disconnected = true;
+                peerparty_launcher_rt::logging::shell_note(
+                    "[audio-route] pactl subscribe disconnected; polling and retrying",
+                );
+            }
+            if wait_backoff_or_stop(&state, Duration::from_secs(2)) {
                 return;
             }
         }
@@ -1701,6 +1733,35 @@ mod unix_audio {
                 base,
                 base + Duration::from_secs(2)
             ));
+        }
+
+        #[test]
+        fn subscribe_backoff_ignores_unrelated_wakeups_and_wakes_on_stop() {
+            let state = Arc::new((Mutex::new(SharedState::default()), Condvar::new()));
+
+            // Unrelated notify_all() wakeups (e.g. periodic wake() / UI actions) must not cut
+            // the reconnect backoff short.
+            let st_wake = Arc::clone(&state);
+            let waker = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(15));
+                st_wake.1.notify_all();
+            });
+            let t0 = Instant::now();
+            assert!(!wait_backoff_or_stop(&state, Duration::from_millis(75)));
+            let _ = waker.join();
+            assert!(t0.elapsed() >= Duration::from_millis(60));
+
+            // Setting stop + notify_all() must wake immediately without waiting out the backoff.
+            let st_stop = Arc::clone(&state);
+            let stopper = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(15));
+                st_stop.0.lock().stop = true;
+                st_stop.1.notify_all();
+            });
+            let t1 = Instant::now();
+            assert!(wait_backoff_or_stop(&state, Duration::from_secs(5)));
+            let _ = stopper.join();
+            assert!(t1.elapsed() < Duration::from_secs(1));
         }
     }
 }
