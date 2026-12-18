@@ -84,6 +84,9 @@ pub fn resolve(
     // A packaged game's program can only be run, not read (its files allow execute but not
     // read data), and `--attach` works out its bitness from the running process.
     let pkg = packaged::find(&exe);
+    if is_fake_epic_launcher_stub(&exe) {
+        env.set_default(penv::FOLLOW, "1");
+    }
     Ok(Target {
         listed,
         exe,
@@ -91,6 +94,13 @@ pub fn resolve(
         cwd,
         pkg,
     })
+}
+
+/// Whether `exe` is Legendary/Heroic's fake `EpicGamesLauncher.exe` stub, which lives
+/// outside the game folder and spawns the real game executable as a child process.
+fn is_fake_epic_launcher_stub(exe: &Path) -> bool {
+    exe.file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("EpicGamesLauncher.exe"))
 }
 
 /// Whether `PEERPARTY_FOLLOW` is enabled in the child environment (matching `hook_rt`).
@@ -160,7 +170,7 @@ pub fn attach(rest: &[String]) -> Result<u32, LaunchError> {
 /// `root`, every program started from it) has ended.
 pub fn start(
     t: Target,
-    env: ChildEnv,
+    mut env: ChildEnv,
     pipe: Option<host::pipe::Pipe>,
     prefs: Prefs,
     log_dir: &Path,
@@ -173,6 +183,9 @@ pub fn start(
         return run_packaged(pkg, &t.exe, &expanded_args, &env, pipe, prefs, log_dir);
     }
     let exe = t.exe;
+    if is_fake_epic_launcher_stub(&exe) {
+        env.set_default(penv::FOLLOW, "1");
+    }
     let x86 = match pe_machine(&exe)?.0 {
         0x8664 => false,
         0x014c => true,
@@ -684,6 +697,9 @@ impl SpawnCtx {
         // the game) ends once its game runs, and the copy is the game's programs from the
         // game's folder (or any followed child when PEERPARTY_FOLLOW=1) until the last of
         // them ends, as a game started alone is (tree.rs).
+        if is_fake_epic_launcher_stub(&self.exe) {
+            env.set_default(penv::FOLLOW, "1");
+        }
         let tree = tree::Tree::new(self.root.as_deref(), follow_all_env(&env));
         let preferred_cpus = self.cpu_sets.get(slot as usize).map(Vec::as_slice);
         // A console program started from a program without a console gets a new console
@@ -1552,6 +1568,22 @@ mod tests {
         assert!(!follow_all_env(&env));
         env.set(penv::FOLLOW, "off");
         assert!(!follow_all_env(&env));
+    }
+
+    #[test]
+    fn is_fake_epic_launcher_stub_matches_case_insensitively() {
+        assert!(is_fake_epic_launcher_stub(Path::new(
+            r"C:\Users\player\AppData\Roaming\heroic\tools\EpicGamesLauncher.exe"
+        )));
+        assert!(is_fake_epic_launcher_stub(Path::new(
+            r"D:\Stubs\epicgameslauncher.EXE"
+        )));
+        assert!(!is_fake_epic_launcher_stub(Path::new(
+            r"C:\Games\Lantern\Lantern.exe"
+        )));
+        assert!(!is_fake_epic_launcher_stub(Path::new(
+            r"C:\Games\EpicGamesLauncher.exe\Game.exe"
+        )));
     }
 
     #[test]

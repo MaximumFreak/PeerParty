@@ -331,6 +331,111 @@ fn resolve_initial_display_sink(
     routes.get(mon_idx).and_then(|r| r.sink_name.clone())
 }
 
+/// Whether `command` launches through `umu-run` (by basename of the executable or any
+/// wrapper argument before the Windows `.exe`).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn is_umu_command(command: &[OsString]) -> bool {
+    for arg in command {
+        if is_exe_name(arg) {
+            break;
+        }
+        if Path::new(arg)
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("umu-run"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Appends `:`-separated mount paths from `extra` to an optional `existing`
+/// `PRESSURE_VESSEL_FILESYSTEMS_RW` value, preserving order and deduplicating entries.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn merge_pressure_vessel_rw(existing: Option<&str>, extra: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for raw in existing.into_iter().chain(std::iter::once(extra)) {
+        for entry in raw.split(':') {
+            let trimmed = entry.trim();
+            if !trimmed.is_empty() && !out.contains(&trimmed) {
+                out.push(trimmed);
+            }
+        }
+    }
+    out.join(":")
+}
+
+/// Whether the current desktop/session environment is Gamescope (`XDG_CURRENT_DESKTOP` or
+/// `XDG_SESSION_DESKTOP` contains `"gamescope"`, case-insensitive).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn is_gamescope_desktop(current_desktop: Option<&str>, session_desktop: Option<&str>) -> bool {
+    [current_desktop, session_desktop]
+        .into_iter()
+        .flatten()
+        .any(|v| {
+            v.split(':')
+                .any(|part| part.trim().eq_ignore_ascii_case("gamescope"))
+        })
+}
+
+/// Appends `;`-separated Wine DLL override entries to an optional existing
+/// `WINEDLLOVERRIDES` value without clobbering existing overrides or duplicating entries.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn append_wine_dll_overrides(existing: Option<&str>, extra: &[&str]) -> String {
+    let mut entries: Vec<String> = existing
+        .unwrap_or("")
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    for &item in extra {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !entries.iter().any(|e| e.eq_ignore_ascii_case(trimmed)) {
+            entries.push(trimmed.to_string());
+        }
+    }
+    entries.join(";")
+}
+
+/// Applies `umu-run`-specific environment adjustments for a launch slot:
+/// - Sets `PROTON_VERB=run` for secondary or simultaneous split slots (`umu_run.py` reads
+///   `PROTON_VERB` from the environment and ignores CLI `waitforexitandrun` -> `run` rewrites).
+/// - Sets `UMU_RUNTIME_UPDATE=0` on split-screen launches (`count >= 2`) to prevent
+///   concurrent `umu.lock` contention and network checks across slots.
+/// - Preserves `STEAM_COMPAT_INSTALL_PATH` pointing to the game's directory so `umu-run`
+///   does not infer it from `peerparty.exe`'s parent directory.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn apply_umu_env(
+    env: &mut crate::launch::ChildEnv,
+    game_exe: &Path,
+    slot: u32,
+    count: u32,
+    simultaneous: bool,
+) {
+    if count >= 2 {
+        env.set_default("UMU_RUNTIME_UPDATE", "0");
+        if slot > 0 || simultaneous {
+            env.set("PROTON_VERB", "run");
+        }
+    }
+    if env
+        .get("STEAM_COMPAT_INSTALL_PATH")
+        .is_none_or(|v| v.is_empty())
+        && let Some(game_dir) = game_exe.parent().filter(|p| !p.as_os_str().is_empty())
+    {
+        env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
+    }
+}
+
+/// Returns the `WINEPREFIX` path for an isolated split-screen slot: `<slot_compat>` under
+/// `umu-run` (preventing `umu_run.py` from creating a nested `<slot_compat>/pfx/pfx -> .`),
+/// and `<slot_compat>/pfx` under direct Proton.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn slot_wineprefix_path<'a>(slot_compat: &'a Path, slot_pfx: &'a Path, is_umu: bool) -> &'a Path {
+    if is_umu { slot_compat } else { slot_pfx }
+}
+
 #[cfg(unix)]
 pub use run::{attach, resolve, start, start_session};
 
@@ -489,7 +594,7 @@ mod run {
                 // Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris) so SteamOS/Linux
                 // GUI launches work out of the box without bare `wine`.
                 let custom_wine = env.get(WINE_VAR).filter(|v| !v.is_empty());
-                if game == 0 && custom_wine.is_none() {
+                let out = if game == 0 && custom_wine.is_none() {
                     let home_dir = home.clone().unwrap_or_default();
                     let steam_roots = crate::backend::linux::proton::default_steam_roots(&home_dir);
                     if let Some(runner) = crate::backend::linux::proton::resolve_for_exe(
@@ -526,11 +631,58 @@ mod run {
                         out.push("--hosted".into());
                         out.push(linux_to_wine_path(&t.exe).into());
                         out.extend(t.command[1..].iter().cloned());
-                        return out;
+                        out
+                    } else {
+                        merge_host_mounts(env);
+                        inject_via(&t.command, game, &pp, custom_wine.as_deref())
+                    }
+                } else {
+                    merge_host_mounts(env);
+                    inject_via(&t.command, game, &pp, custom_wine.as_deref())
+                };
+                if super::is_umu_command(&out) {
+                    // `umu_run.py` unconditionally overwrites `STEAM_COMPAT_MOUNTS`; mirror
+                    // PeerParty's bind mounts via `PRESSURE_VESSEL_FILESYSTEMS_RW` so they
+                    // survive into the container.
+                    if let Some(mounts) = env
+                        .get("STEAM_COMPAT_MOUNTS")
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                    {
+                        let existing_rw = env
+                            .get("PRESSURE_VESSEL_FILESYSTEMS_RW")
+                            .map(|s| s.to_string_lossy().into_owned());
+                        let merged_rw =
+                            super::merge_pressure_vessel_rw(existing_rw.as_deref(), &mounts);
+                        if !merged_rw.is_empty() {
+                            env.set("PRESSURE_VESSEL_FILESYSTEMS_RW", merged_rw);
+                        }
+                    }
+                    // Preserve `STEAM_COMPAT_INSTALL_PATH` as the game's directory so
+                    // `umu-run` does not infer it from `peerparty.exe`'s parent folder.
+                    if env
+                        .get("STEAM_COMPAT_INSTALL_PATH")
+                        .is_none_or(|v| v.is_empty())
+                        && let Some(game_dir) = t.exe.parent().filter(|p| !p.as_os_str().is_empty())
+                    {
+                        env.set("STEAM_COMPAT_INSTALL_PATH", game_dir);
+                    }
+                    let current_desktop = env
+                        .get("XDG_CURRENT_DESKTOP")
+                        .map(|s| s.to_string_lossy().into_owned());
+                    let session_desktop = env
+                        .get("XDG_SESSION_DESKTOP")
+                        .map(|s| s.to_string_lossy().into_owned());
+                    if super::is_gamescope_desktop(
+                        current_desktop.as_deref(),
+                        session_desktop.as_deref(),
+                    ) {
+                        eprintln!(
+                            "peerparty: umu-run clears LD_PRELOAD under Gamescope (OpenGL DMA-BUF capture falls back to SHM; launching directly from PeerParty avoids this)"
+                        );
                     }
                 }
-                merge_host_mounts(env);
-                inject_via(&t.command, game, &pp, custom_wine.as_deref())
+                out
             }
             (game, _) => {
                 let what = if game.is_some() {
@@ -869,10 +1021,15 @@ mod run {
             let home = env::var_os("HOME")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from);
+            let is_umu = super::is_umu_command(&self.command);
+            if is_umu {
+                super::apply_umu_env(env, &self.game_exe, slot, self.count, self.simultaneous);
+            }
             let mut extra_mounts: Vec<PathBuf> = Vec::new();
             let has_compat = env
                 .get("STEAM_COMPAT_DATA_PATH")
-                .is_some_and(|v| !v.is_empty());
+                .is_some_and(|v| !v.is_empty())
+                || (is_umu && env.get("WINEPREFIX").is_some_and(|v| !v.is_empty()));
             if let Some((slot_compat, slot_pfx)) =
                 crate::backend::linux::proton::compat_data_for_split_slot(
                     &self.game_exe,
@@ -888,7 +1045,8 @@ mod run {
                     "STEAM_COMPAT_DATA_PATH",
                     slot_compat.to_string_lossy().into_owned(),
                 );
-                env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
+                let wineprefix = super::slot_wineprefix_path(&slot_compat, &slot_pfx, is_umu);
+                env.set("WINEPREFIX", wineprefix.to_string_lossy().into_owned());
             }
             if slot > 0 {
                 // Under Flatpak Steam, secondary split-screen slots launching concurrently
@@ -913,15 +1071,36 @@ mod run {
                     disable_wine_x11_pointer_grab(&pfx);
                 }
 
+                // Force XWayland/X11 over native Wine Wayland (overriding any
+                // `PROTON_ENABLE_WAYLAND=1` inherited from Heroic) so split-screen window
+                // positioning and capture continue to work.
+                env.set("PROTON_ENABLE_WAYLAND", "0");
+                if slot == 0 && env.get("DISPLAY").is_none_or(|v| v.is_empty()) {
+                    eprintln!(
+                        "peerparty: DISPLAY is empty while forcing PROTON_ENABLE_WAYLAND=0 for split-screen; XWayland/X11 is required for split-screen positioning and capture"
+                    );
+                }
+
                 // Keep Steam's Vulkan overlay layer, preloaded `gameoverlayrenderer.so`,
-                // MangoHud's Vulkan/OpenGL overlay hooks, and host steamclient overlay
-                // callbacks from conflicting with split-screen slots, and disable Proton's
-                // Xalia gamepad-to-UI shim so launchers don't react across slots.
+                // MangoHud/vkBasalt/Proton FSR scaling, Heroic's EOS Overlay, and host
+                // steamclient overlay callbacks from conflicting with split-screen slots,
+                // and disable Proton's Xalia gamepad-to-UI shim so launchers don't react
+                // across slots.
                 env.set_default("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
                 env.set_default("PRESSURE_VESSEL_REMOVE_GAME_OVERLAY", "1");
                 env.set_default("DISABLE_MANGOHUD", "1");
+                env.set_default("DISABLE_VKBASALT", "1");
+                env.set_default("WINE_FULLSCREEN_FSR", "0");
                 env.set_if_not_explicit("SteamOverlayGameId", "");
                 env.set_default("PROTON_USE_XALIA", "0");
+                let existing_overrides = env
+                    .get("WINEDLLOVERRIDES")
+                    .map(|v| v.to_string_lossy().into_owned());
+                let merged_overrides = super::append_wine_dll_overrides(
+                    existing_overrides.as_deref(),
+                    &["EOSOVH-Win64-Shipping=d", "EOSOVH-Win32-Shipping=d"],
+                );
+                env.set("WINEDLLOVERRIDES", merged_overrides);
                 if let Some(existing_preload) = env
                     .get("LD_PRELOAD")
                     .map(|v| v.to_string_lossy().into_owned())
@@ -997,6 +1176,16 @@ mod run {
                     );
                     if !merged.is_empty() {
                         env.set("STEAM_COMPAT_MOUNTS", merged);
+                    }
+                    if is_umu {
+                        let existing_rw = env
+                            .get("PRESSURE_VESSEL_FILESYSTEMS_RW")
+                            .map(|s| s.to_string_lossy().into_owned());
+                        let merged_rw =
+                            super::merge_pressure_vessel_rw(existing_rw.as_deref(), &mounts);
+                        if !merged_rw.is_empty() {
+                            env.set("PRESSURE_VESSEL_FILESYSTEMS_RW", merged_rw);
+                        }
                     }
                 }
             }
@@ -1899,5 +2088,127 @@ mod tests {
             resolve_initial_display_sink(&routes, &unnamed, 1).as_deref(),
             Some("tv-hdmi")
         );
+    }
+
+    #[test]
+    fn is_umu_command_detects_umu_run_before_game_exe() {
+        assert!(is_umu_command(&os(&[
+            "/usr/bin/umu-run",
+            "/games/Lantern/Lantern.exe"
+        ])));
+        assert!(is_umu_command(&os(&[
+            "umu-run",
+            "/opt/peerparty/peerparty.exe",
+            "--hosted",
+            r"Z:\games\Lantern\Lantern.exe",
+        ])));
+        assert!(is_umu_command(&os(&[
+            "gamemoderun",
+            "/home/player/.local/share/umu/umu-run",
+            "/games/Lantern/Lantern.exe",
+        ])));
+        // `umu-run` appearing after the Windows `.exe` is a game argument, not the runner.
+        assert!(!is_umu_command(&os(&[
+            "/home/player/.local/share/Steam/steamapps/common/Proton 9.0/proton",
+            "waitforexitandrun",
+            "/games/Lantern/Lantern.exe",
+            "umu-run",
+        ])));
+        assert!(!is_umu_command(&os(&[
+            "wine",
+            "/games/Lantern/Lantern.exe"
+        ])));
+        assert!(!is_umu_command(&[]));
+    }
+
+    #[test]
+    fn merge_pressure_vessel_rw_preserves_order_and_deduplicates() {
+        assert_eq!(
+            merge_pressure_vessel_rw(None, "/mnt/data:/mnt/logs"),
+            "/mnt/data:/mnt/logs"
+        );
+        assert_eq!(
+            merge_pressure_vessel_rw(Some("/mnt/existing:/mnt/data:"), "/mnt/data:/mnt/logs:"),
+            "/mnt/existing:/mnt/data:/mnt/logs"
+        );
+        assert_eq!(merge_pressure_vessel_rw(Some(""), ""), "");
+    }
+
+    #[test]
+    fn is_gamescope_desktop_matches_current_or_session_case_insensitively() {
+        assert!(is_gamescope_desktop(Some("gamescope"), None));
+        assert!(is_gamescope_desktop(Some("Steam:Gamescope"), None));
+        assert!(is_gamescope_desktop(Some("KDE"), Some("GAMESCOPE")));
+        assert!(!is_gamescope_desktop(Some("KDE"), Some("plasma")));
+        assert!(!is_gamescope_desktop(None, None));
+    }
+
+    #[test]
+    fn append_wine_dll_overrides_preserves_existing_and_deduplicates() {
+        let eos = ["EOSOVH-Win64-Shipping=d", "EOSOVH-Win32-Shipping=d"];
+        assert_eq!(
+            append_wine_dll_overrides(None, &eos),
+            "EOSOVH-Win64-Shipping=d;EOSOVH-Win32-Shipping=d"
+        );
+        assert_eq!(
+            append_wine_dll_overrides(Some("d3d11=n,b;winmm=n,b;"), &eos),
+            "d3d11=n,b;winmm=n,b;EOSOVH-Win64-Shipping=d;EOSOVH-Win32-Shipping=d"
+        );
+        assert_eq!(
+            append_wine_dll_overrides(Some("d3d11=n,b;eosovh-win64-shipping=d"), &eos),
+            "d3d11=n,b;eosovh-win64-shipping=d;EOSOVH-Win32-Shipping=d"
+        );
+    }
+
+    #[test]
+    fn umu_env_and_wineprefix_rules_apply_for_split_slots() {
+        let game = Path::new("/games/Lantern Keep/Lantern.exe");
+
+        // Solo launch: preserves STEAM_COMPAT_INSTALL_PATH without setting split vars.
+        let mut solo_env = crate::launch::ChildEnv::default();
+        apply_umu_env(&mut solo_env, game, 0, 1, false);
+        assert_eq!(solo_env.get("UMU_RUNTIME_UPDATE"), None);
+        assert_eq!(solo_env.get("PROTON_VERB"), None);
+        assert_eq!(
+            solo_env.get("STEAM_COMPAT_INSTALL_PATH"),
+            Some(OsString::from("/games/Lantern Keep"))
+        );
+
+        // Split-screen slot 0 (staggered): sets UMU_RUNTIME_UPDATE=0, leaves PROTON_VERB alone,
+        // and preserves an already-set STEAM_COMPAT_INSTALL_PATH.
+        let mut p1_env = crate::launch::ChildEnv::default();
+        p1_env.set("STEAM_COMPAT_INSTALL_PATH", "/custom/game/root");
+        apply_umu_env(&mut p1_env, game, 0, 2, false);
+        assert_eq!(p1_env.get("UMU_RUNTIME_UPDATE"), Some(OsString::from("0")));
+        assert_eq!(p1_env.get("PROTON_VERB"), None);
+        assert_eq!(
+            p1_env.get("STEAM_COMPAT_INSTALL_PATH"),
+            Some(OsString::from("/custom/game/root"))
+        );
+
+        // Split-screen slot 0 (simultaneous): overrides PROTON_VERB=run.
+        let mut sim_env = crate::launch::ChildEnv::default();
+        sim_env.set("PROTON_VERB", "waitforexitandrun");
+        apply_umu_env(&mut sim_env, game, 0, 2, true);
+        assert_eq!(sim_env.get("PROTON_VERB"), Some(OsString::from("run")));
+        assert_eq!(sim_env.get("UMU_RUNTIME_UPDATE"), Some(OsString::from("0")));
+
+        // Split-screen secondary slot: overrides PROTON_VERB=run and fills empty install path.
+        let mut p2_env = crate::launch::ChildEnv::default();
+        p2_env.set("PROTON_VERB", "waitforexitandrun");
+        p2_env.set("STEAM_COMPAT_INSTALL_PATH", "");
+        apply_umu_env(&mut p2_env, game, 1, 2, false);
+        assert_eq!(p2_env.get("PROTON_VERB"), Some(OsString::from("run")));
+        assert_eq!(p2_env.get("UMU_RUNTIME_UPDATE"), Some(OsString::from("0")));
+        assert_eq!(
+            p2_env.get("STEAM_COMPAT_INSTALL_PATH"),
+            Some(OsString::from("/games/Lantern Keep"))
+        );
+
+        // WINEPREFIX uses <slot_compat> under umu-run, and <slot_compat>/pfx under Proton.
+        let compat = Path::new("/home/player/.local/share/peerparty/prefixes/game-p2");
+        let pfx = compat.join("pfx");
+        assert_eq!(slot_wineprefix_path(compat, &pfx, true), compat);
+        assert_eq!(slot_wineprefix_path(compat, &pfx, false), pfx.as_path());
     }
 }
