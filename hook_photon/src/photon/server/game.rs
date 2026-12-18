@@ -109,6 +109,8 @@ pub(super) struct Game {
     pub(super) keep_until: i64,
     /// Rooms that asked for Photon's Fusion plugin get PeerParty's (fusion.rs).
     pub(super) fusion: Option<super::super::fusion::Plugin>,
+    /// Rooms using Photon Quantum's deterministic plugin get PeerParty's (quantum.rs).
+    pub(super) quantum: Option<super::super::quantum::Plugin>,
 }
 
 impl Game {
@@ -132,6 +134,7 @@ impl Game {
             cache_slice: 0,
             keep_until: now + PENDING_GAME_TTL,
             fusion: None,
+            quantum: None,
         }
     }
 

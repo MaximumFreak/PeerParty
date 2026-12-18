@@ -2436,11 +2436,20 @@ fn photon_chat_set_properties_and_multi_channel_subscribe() {
     host.stop();
 }
 
-/// Requesting a Quantum/Deterministic plugin logs a clear `gap:` diagnostic hint.
+/// Requesting a Quantum/Deterministic plugin attaches the Quantum deterministic plugin
+/// and completes the Join -> Joined + config request handshake over event 100.
 #[test]
-fn quantum_plugin_logs_diagnostic_gap_hint() {
+fn quantum_plugin_attaches_and_completes_join_handshake() {
     let (host, logs) = start();
     let ns = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host.ports[0][0]);
+
+    // Captured Quantum 1.2.2.0 Join packet (event 100, TargetActors = [0]).
+    let join_v122: Vec<u8> = vec![
+        0x01, 0x48, 0x00, 0xca, 0x60, 0x70, 0x64, 0x72, 0x70, 0x6e, 0x70, 0x5a, 0x72, 0x66, 0x72,
+        0xca, 0x5a, 0x68, 0x68, 0x62, 0xc6, 0x5a, 0xc4, 0x60, 0x6a, 0xc4, 0x5a, 0x62, 0x6c, 0xc2,
+        0xc2, 0x6a, 0xcc, 0xc4, 0x68, 0x64, 0x6a, 0x72, 0x68, 0x1c, 0x00, 0xc4, 0xb8, 0xc8, 0xb8,
+        0xc8, 0xb8, 0xc0, 0x04, 0x00, 0x00, 0x00, 0x00,
+    ];
 
     for (room, plugin) in [("q-det", "DeterministicPlugin"), ("q-plg", "QuantumPlugin")] {
         let mut m = auth_to_master("Q", ns, room, Proto::V18);
@@ -2462,16 +2471,36 @@ fn quantum_plugin_logs_diagnostic_gap_hint() {
                 (key::PLUGINS, Value::Strs(vec![plugin.into()])),
             ],
         );
+        g.raise_to(100, Value::Bytes(join_v122.clone()), &[0], true);
+        let mut got_joined = false;
+        let mut got_session_req = false;
+        let mut got_runtime_req = false;
+        for _ in 0..3 {
+            let ev = g.event(100);
+            if let Some(Value::Bytes(b)) = param(&ev.params, key::DATA)
+                && let Some(&msg_id) = b.first()
+            {
+                match msg_id {
+                    2 => got_joined = true,
+                    3 => got_session_req = true,
+                    4 => got_runtime_req = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            got_joined && got_session_req && got_runtime_req,
+            "expected Joined + SessionConfig(req) + RuntimeConfig(req) for {plugin}"
+        );
         g.leave();
     }
 
     std::thread::sleep(Duration::from_millis(100));
     let logs = logs.lock().join("\n");
     assert!(
-        logs.contains("gap:")
+        logs.contains("attaching Quantum deterministic plugin")
             && logs.contains("DeterministicPlugin")
-            && logs.contains("QuantumPlugin")
-            && logs.contains("PEERPARTY_PHOTON_TRACE=1"),
+            && logs.contains("QuantumPlugin"),
         "{logs}"
     );
     host.stop();

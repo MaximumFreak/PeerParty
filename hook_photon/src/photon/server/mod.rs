@@ -355,7 +355,52 @@ impl Server {
             }
             self.send_relay(&gk, out);
         }
+        let qkeys: Vec<GameKey> = self
+            .games
+            .iter()
+            .filter(|(_, g)| g.quantum.is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for gk in qkeys {
+            let mut lines = Vec::new();
+            let out = self
+                .games
+                .get_mut(&gk)
+                .and_then(|g| g.quantum.as_mut())
+                .map(|q| q.tick(now, &mut lines))
+                .unwrap_or_default();
+            for l in lines {
+                self.log(&l);
+            }
+            self.send_quantum(&gk, out);
+        }
         self.flush(now)
+    }
+
+    pub(super) fn send_quantum(&mut self, gk: &GameKey, out: super::quantum::Out) {
+        for ev in out {
+            if trace() {
+                self.log(&format!(
+                    "photon-trace quantum event {} 0 -> {}: {}",
+                    ev.code,
+                    ev.to,
+                    head(&ev.payload)
+                ));
+            }
+            let e = EventMsg {
+                code: ev.code,
+                params: vec![(key::DATA, Value::Bytes(ev.payload))],
+            };
+            let channel = if ev.reliable { 1 } else { 0 };
+            self.deliver(
+                gk,
+                0,
+                Receivers::Actors(vec![ev.to]),
+                &e,
+                channel,
+                ev.reliable,
+            );
+        }
     }
 
     /// Fusion Shared server packets, as event 101 from actor 0 (unreliable).
@@ -388,6 +433,9 @@ impl Server {
         }
         for g in self.games.values() {
             if let Some(n) = g.fusion.as_ref().and_then(|f| f.next_tick(now)) {
+                t = t.min(n);
+            }
+            if let Some(n) = g.quantum.as_ref().and_then(|q| q.next_tick(now)) {
                 t = t.min(n);
             }
         }

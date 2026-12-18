@@ -56,6 +56,9 @@ pub mod host;
 mod loopback;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod message;
+/// Photon Quantum deterministic simulation plugin (actor 0 in a Quantum room).
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod quantum;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod server;
 /// Fusion's Shared mode server (actor 0 in a Shared room).

@@ -280,6 +280,11 @@ impl Server {
             .as_mut()
             .map(|f| f.left(nr, &mut fusion_lines))
             .unwrap_or_default();
+        let quantum_out = g
+            .quantum
+            .as_mut()
+            .map(|q| q.left(nr, &mut fusion_lines))
+            .unwrap_or_default();
         if !g.has_active_actors() {
             g.keep_until = now + g.empty_ttl.max(0) as i64;
         }
@@ -331,6 +336,7 @@ impl Server {
             );
         }
         self.send_fusion_protocol(gk, fusion_out);
+        self.send_quantum(gk, quantum_out);
         self.list_changed(gk);
     }
 
@@ -349,6 +355,11 @@ impl Server {
             .fusion
             .as_mut()
             .map(|f| f.left(nr, &mut fusion_lines))
+            .unwrap_or_default();
+        let quantum_out = g
+            .quantum
+            .as_mut()
+            .map(|q| q.left(nr, &mut fusion_lines))
             .unwrap_or_default();
         if g.flags & flag::DELETE_CACHE_ON_LEAVE != 0 {
             g.cache.retain(|e| e.sender != nr);
@@ -404,6 +415,7 @@ impl Server {
             );
         }
         self.send_fusion_protocol(gk, fusion_out);
+        self.send_quantum(gk, quantum_out);
         self.list_changed(gk);
     }
 
@@ -739,9 +751,69 @@ impl Server {
         let receivers = param(&req.params, key::RECEIVER_GROUP)
             .and_then(Value::as_u8)
             .unwrap_or(0);
+        // Photon Quantum deterministic plugin (actor 0): protocol (100), simulation (101),
+        // and input (102/103) events. Clients send event 100 to actor 0 and events 101/102
+        // with no explicit target list (intercepted server-side by DeterministicPlugin).
+        // Rooms that omit the plugin name in CreateGame auto-attach on a valid Join.
+        let mut targets = targets;
+        if (super::super::quantum::PROTOCOL_EVENT..=super::super::quantum::VERIFIED_INPUT_EVENT)
+            .contains(&code)
+        {
+            let targets_zero = targets.as_ref().is_some_and(|t| t.contains(&0));
+            let mut quantum_handled = false;
+            let mut quantum_out = Vec::new();
+            let mut quantum_lines = Vec::new();
+            if let (Some(g), Some(Value::Bytes(bytes))) = (self.games.get_mut(&gk), data.as_ref()) {
+                if g.quantum.is_none()
+                    && g.fusion.is_none()
+                    && code == super::super::quantum::PROTOCOL_EVENT
+                    && targets_zero
+                {
+                    match super::super::quantum::probe_event_100(bytes) {
+                        super::super::quantum::Probe::SupportedJoin { version } => {
+                            quantum_lines.push(format!(
+                                "photon: auto-attached Quantum deterministic plugin to room '{}' (protocol {version})",
+                                gk.1
+                            ));
+                            g.quantum = Some(super::super::quantum::Plugin::new());
+                        }
+                        super::super::quantum::Probe::UnsupportedVersion { version } => {
+                            quantum_lines.push(format!(
+                                "gap: photon room '{}' got Photon Quantum protocol event {code} (version '{version}', only 1.2.x is currently implemented; {})",
+                                gk.1,
+                                head(bytes)
+                            ));
+                            quantum_handled = true;
+                        }
+                        super::super::quantum::Probe::NotQuantum => {}
+                    }
+                }
+                if let Some(plugin) = g.quantum.as_mut() {
+                    quantum_out = plugin.handle(me, code, bytes, now, &mut quantum_lines);
+                    quantum_handled = true;
+                }
+            }
+            for l in quantum_lines {
+                self.log(&l);
+            }
+            if !quantum_out.is_empty() {
+                self.send_quantum(&gk, quantum_out);
+            }
+            if quantum_handled {
+                let rest: Vec<i32> = targets
+                    .take()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|a| *a != 0)
+                    .collect();
+                if rest.is_empty() {
+                    return;
+                }
+                targets = Some(rest);
+            }
+        }
         // Fusion Shared mode: relayed connection packets to the plugin (actor 0) go to
         // PeerParty's Shared server.
-        let mut targets = targets;
         if code == super::super::fusion::RELAY_EVENT
             && targets.as_ref().is_some_and(|t| t.contains(&0))
         {
@@ -1128,13 +1200,14 @@ fn apply_room_options(g: &mut Game, p: &Params, log: &mut Vec<String>) {
                 ));
             }
             g.fusion = Some(super::super::fusion::Plugin::with_name(name.clone()));
-        } else if let Some(name) = plugins.iter().find(|n| {
-            let lower = n.to_ascii_lowercase();
-            lower.contains("quantum") || lower.contains("deterministic")
-        }) {
+        } else if let Some(name) = plugins
+            .iter()
+            .find(|n| super::super::quantum::is_plugin_name(n))
+        {
             log.push(format!(
-                "gap: photon room requested Photon Quantum deterministic simulation plugin '{name}', which is not yet implemented (set PEERPARTY_PHOTON_TRACE=1 to capture protocol traffic)"
+                "photon: attaching Quantum deterministic plugin for requested plugin '{name}'"
             ));
+            g.quantum = Some(super::super::quantum::Plugin::new());
         } else if !plugins.is_empty() {
             log.push(format!(
                 "gap: photon room requested unsupported plugin(s): {}",
