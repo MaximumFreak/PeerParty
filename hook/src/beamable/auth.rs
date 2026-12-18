@@ -43,6 +43,30 @@ const REFUSED_PATH_SEGMENTS: &[&str] = &[
     "/coupons",
 ];
 
+const REFUSED_EXACT_SEGMENTS: &[&str] = &[
+    "payments",
+    "payment",
+    "commerce",
+    "store",
+    "stores",
+    "purchase",
+    "purchases",
+    "entitlement",
+    "entitlements",
+    "billing",
+    "checkout",
+    "receipt",
+    "receipts",
+    "subscription",
+    "subscriptions",
+    "sku",
+    "skus",
+    "wallet",
+    "wallets",
+    "coupon",
+    "coupons",
+];
+
 /// Current Unix timestamp in seconds.
 pub fn unix_secs() -> i64 {
     SystemTime::now()
@@ -134,6 +158,12 @@ pub fn error_json(status: u16, code: &str, detail: &str) -> String {
 pub fn is_commerce_or_payment_path(path: &str) -> bool {
     let clean = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
     if REFUSED_PATH_PREFIXES.iter().any(|p| clean.starts_with(p)) {
+        return true;
+    }
+    if clean
+        .split('/')
+        .any(|seg| REFUSED_EXACT_SEGMENTS.contains(&seg))
+    {
         return true;
     }
     REFUSED_PATH_SEGMENTS.iter().any(|seg| clean.contains(seg))
@@ -464,6 +494,7 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
         ),
         ("GET", "/basic/accounts/search" | "/basic/accounts/find") => {
             let mut accounts = vec![account_view_json(&st, tag, &default_name)];
+            drop(st);
             if let Some(lan) = crate::net::lan_if_started() {
                 for (peer_id, peer_name) in lan.peers() {
                     let pt = gamer_tag_of(peer_id);
@@ -705,9 +736,13 @@ mod tests {
         assert!(is_commerce_or_payment_path(
             "/basic/payments/steam/purchase/begin"
         ));
+        assert!(is_commerce_or_payment_path("/basic/payments"));
+        assert!(is_commerce_or_payment_path("/basic/commerce"));
         assert!(is_commerce_or_payment_path("/basic/commerce/catalog"));
         assert!(is_commerce_or_payment_path("/object/commerce/123/purchase"));
         assert!(is_commerce_or_payment_path("/api/store/items"));
+        assert!(is_commerce_or_payment_path("/api/store"));
+        assert!(is_commerce_or_payment_path("/api/stores"));
         assert!(!is_commerce_or_payment_path("/api/lobbies"));
         assert!(!is_commerce_or_payment_path("/basic/cloudsaving/"));
     }

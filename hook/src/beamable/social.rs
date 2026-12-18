@@ -21,6 +21,8 @@ use super::{CHAT_SOCK, INVITE_SOCK, PARTY_NS, ws};
 const MAX_PARTIES: usize = 64;
 const MAX_CHAT_ROOMS: usize = 64;
 const MAX_INVITES: usize = 64;
+const MAX_PRESENCE: usize = 256;
+const MAX_FRIENDS: usize = 512;
 const MAX_MESSAGE_LEN: usize = 2048;
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -28,6 +30,7 @@ const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
 struct PartyRec {
     id: String,
     lan_id: Option<String>,
+    lan_lobby: Option<Lobby>,
     restriction: String,
     leader: String,
     members: Vec<String>,
@@ -69,9 +72,16 @@ impl PartyRec {
                 }
             }
         }
+        for m in &l.members {
+            let pid = gamer_tag_of(m.id).to_string();
+            if !members.iter().any(|x| x == &pid) {
+                members.push(pid);
+            }
+        }
         Some(Self {
             id,
             lan_id: Some(l.id.clone()),
+            lan_lobby: Some(l.clone()),
             restriction,
             leader,
             members,
@@ -174,9 +184,23 @@ fn publish_party_to_lan(rec: &mut PartyRec) {
         pub_attr("beam_party_members", members_json.as_str()),
     ];
     if let Some(lan_id) = rec.lan_id.as_deref() {
-        let _ = lan.update(lan_id, Some(&lob), &[], &[]);
+        if lan.is_owner(lan_id) {
+            let _ = lan.update(lan_id, Some(&lob), &[], &[]);
+        }
     } else if let Ok(created) = lan.create_lobby(lob) {
         rec.lan_id = Some(created.id);
+    }
+}
+
+fn sync_party_lan_id(party_id: &str, lan_id: Option<&str>) {
+    let Some(lid) = lan_id else {
+        return;
+    };
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+    if let Some(party) = st.parties.get_mut(party_id)
+        && party.lan_id.is_none()
+    {
+        party.lan_id = Some(lid.to_string());
     }
 }
 
@@ -190,8 +214,13 @@ fn discover_all_parties() -> Vec<PartyRec> {
         let waiter = ws::register_search_waiter(sid);
         if let Ok(found) = waiter.recv_timeout(SEARCH_TIMEOUT) {
             for l in found {
+                let is_owned = lan.is_owner(&l.id);
                 if let Some(rec) = PartyRec::from_lan_lobby(&l) {
-                    by_id.entry(rec.id.clone()).or_insert(rec);
+                    if is_owned {
+                        by_id.entry(rec.id.clone()).or_insert(rec);
+                    } else {
+                        by_id.insert(rec.id.clone(), rec);
+                    }
                 }
             }
         }
@@ -237,6 +266,12 @@ pub fn on_lan_peer_presence(peer_tag: i64, online: bool) {
     let now = iso_utc(unix_secs());
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        if st.presence.len() >= MAX_PRESENCE
+            && !st.presence.contains_key(&pid)
+            && let Some(first) = st.presence.keys().next().cloned()
+        {
+            st.presence.remove(&first);
+        }
         st.presence.insert(
             pid.clone(),
             PresenceRec {
@@ -290,6 +325,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             let mut rec = PartyRec {
                 id: id.clone(),
                 lan_id: None,
+                lan_lobby: None,
                 restriction,
                 leader: leader.clone(),
                 members: vec![leader],
@@ -334,11 +370,15 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 rec.members.push(local_pid.clone());
             }
             rec.pending_invites.retain(|p| p != &local_pid);
-            if let Some(lan_id) = rec.lan_id.as_deref()
-                && let Some(lan) = crate::net::lan_if_started()
-                && let Some(target) = lan.lobby(lan_id)
-            {
-                let _ = lan.join(&target);
+            if let Some(lan) = crate::net::lan_if_started() {
+                let already_owner = rec.lan_id.as_deref().is_some_and(|lid| lan.is_owner(lid));
+                if !already_owner {
+                    if let Some(ref target) = rec.lan_lobby {
+                        let _ = lan.join(target);
+                    } else if let Some(lan_id) = rec.lan_id.as_deref() {
+                        let _ = lan.join_by_id(PARTY_NS, lan_id);
+                    }
+                }
             }
             publish_party_to_lan(&mut rec);
             let resp = rec.to_json().to_string();
@@ -371,6 +411,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 );
             };
             publish_party_to_lan(&mut s);
+            sync_party_lan_id(id, s.lan_id.as_deref());
             let resp = s.to_json().to_string();
             emit_party_event("PartyUpdated", id);
             (200, resp)
@@ -394,6 +435,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                 );
             };
             publish_party_to_lan(&mut s);
+            sync_party_lan_id(id, s.lan_id.as_deref());
             let resp = s.to_json().to_string();
             emit_party_event("PlayerPromotedToLeader", id);
             (200, resp)
@@ -465,7 +507,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                     .map(|p| p.id.clone())
             };
             if let Some(id) = party_id {
-                let _ = remove_member_from_party(&id, player_id, false);
+                let _ = remove_member_from_party(&id, player_id, *player_id != local_pid);
             }
             (200, "{}".to_string())
         }
@@ -497,7 +539,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
 }
 
 fn remove_member_from_party(id: &str, target: &str, kicked: bool) -> (u16, String) {
-    let (destroy_lan_id, snap) = {
+    let (left_lan_id, destroy_lan_id, snap) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
         let Some(p) = st.parties.get_mut(id) else {
             return (
@@ -508,22 +550,30 @@ fn remove_member_from_party(id: &str, target: &str, kicked: bool) -> (u16, Strin
         p.members.retain(|m| m != target);
         if p.members.is_empty() {
             let removed = st.parties.remove(id);
-            (removed.and_then(|r| r.lan_id), None)
+            (None, removed.and_then(|r| r.lan_id), None)
+        } else if !kicked {
+            let removed = st.parties.remove(id);
+            (removed.and_then(|r| r.lan_id), None, None)
         } else {
             if p.leader == target
                 && let Some(first) = p.members.first()
             {
                 p.leader = first.clone();
             }
-            (None, Some(p.clone()))
+            (None, None, Some(p.clone()))
         }
     };
     if let Some(lid) = destroy_lan_id
         && let Some(lan) = crate::net::lan_if_started()
     {
         let _ = lan.destroy(&lid);
+    } else if let Some(lid) = left_lan_id
+        && let Some(lan) = crate::net::lan_if_started()
+    {
+        let _ = lan.leave(&lid);
     } else if let Some(mut s) = snap {
         publish_party_to_lan(&mut s);
+        sync_party_lan_id(id, s.lan_id.as_deref());
     }
     emit_party_event(if kicked { "PlayerKicked" } else { "PlayerLeft" }, id);
     (200, "{}".to_string())
@@ -554,6 +604,12 @@ pub fn handle_presence(method: &str, path: &str, body: &str) -> (u16, String) {
         ("PUT", ["api", "players", player_id, "presence"]) => {
             let now = iso_utc(unix_secs());
             let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+            if st.presence.len() >= MAX_PRESENCE
+                && !st.presence.contains_key(*player_id)
+                && let Some(first) = st.presence.keys().next().cloned()
+            {
+                st.presence.remove(&first);
+            }
             let entry = st.presence.entry((*player_id).to_string()).or_default();
             entry.online = true;
             entry.last_online = now;
@@ -576,6 +632,12 @@ pub fn handle_presence(method: &str, path: &str, body: &str) -> (u16, String) {
             };
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+                if st.presence.len() >= MAX_PRESENCE
+                    && !st.presence.contains_key(*player_id)
+                    && let Some(first) = st.presence.keys().next().cloned()
+                {
+                    st.presence.remove(&first);
+                }
                 st.presence.insert((*player_id).to_string(), rec.clone());
             }
             let notif = Json::obj(vec![
@@ -623,12 +685,18 @@ pub fn handle_social(method: &str, path: &str, body: &str) -> (u16, String) {
 
     match (method, clean) {
         ("GET", "/basic/social/my" | "/basic/social") => {
-            let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-            let mut friend_ids = st.friends.clone();
+            let (mut friend_ids, blocked_ids, friend_invites) = {
+                let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+                (
+                    st.friends.clone(),
+                    st.blocked.clone(),
+                    st.friend_invites.clone(),
+                )
+            };
             if let Some(lan) = crate::net::lan_if_started() {
                 for (peer_id, _) in lan.peers() {
                     let pt = gamer_tag_of(peer_id).to_string();
-                    if pt != local_pid && !st.blocked.contains(&pt) {
+                    if pt != local_pid && !blocked_ids.contains(&pt) {
                         friend_ids.insert(pt);
                     }
                 }
@@ -642,13 +710,11 @@ pub fn handle_social(method: &str, path: &str, body: &str) -> (u16, String) {
                     ])
                 })
                 .collect();
-            let blocked: Vec<Json> = st
-                .blocked
+            let blocked: Vec<Json> = blocked_ids
                 .iter()
                 .map(|pid| Json::obj(vec![("playerId", Json::str(pid))]))
                 .collect();
-            let invites: Vec<Json> = st
-                .friend_invites
+            let invites: Vec<Json> = friend_invites
                 .iter()
                 .map(|(pid, dir)| {
                     Json::obj(vec![
@@ -674,7 +740,9 @@ pub fn handle_social(method: &str, path: &str, body: &str) -> (u16, String) {
                 .unwrap_or_default();
             if !target.is_empty() && target != local_pid {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                st.friends.insert(target.clone());
+                if st.friends.len() < MAX_FRIENDS {
+                    st.friends.insert(target.clone());
+                }
                 st.blocked.remove(&target);
             }
             if let Ok(ft) = target.parse::<i64>() {
@@ -725,7 +793,9 @@ pub fn handle_social(method: &str, path: &str, body: &str) -> (u16, String) {
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                 st.friends.remove(&target);
-                st.blocked.insert(target);
+                if st.blocked.len() < MAX_FRIENDS {
+                    st.blocked.insert(target);
+                }
             }
             (
                 200,
@@ -762,7 +832,8 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
     let parsed = Json::parse(body).unwrap_or(Json::Null);
 
     match (method, segs.as_slice()) {
-        ("GET", ["object", "chatV2", _, "rooms"]) | ("GET", ["object", "chatV2", _]) => {
+        ("GET", ["object", "chatV2" | "chatv2", _, "rooms"])
+        | ("GET", ["object", "chatV2" | "chatv2", _]) => {
             let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
             let rooms: Vec<Json> = st.chat_rooms.values().map(ChatRoomRec::to_json).collect();
             (
@@ -770,7 +841,7 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
                 Json::obj(vec![("rooms", Json::Arr(rooms))]).to_string(),
             )
         }
-        ("POST", ["object", "chatV2", _, "rooms"]) => {
+        ("POST", ["object", "chatV2" | "chatv2", _, "rooms"]) => {
             let id = uuid();
             let name = parsed
                 .get_str("roomName")
@@ -805,7 +876,7 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
             }
             (200, Json::obj(vec![("room", room_json)]).to_string())
         }
-        ("DELETE", ["object", "chatV2", _, "rooms"]) => {
+        ("DELETE", ["object", "chatV2" | "chatv2", _, "rooms"]) => {
             if let Some(id) = parsed.get_str("roomId") {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                 st.chat_rooms.remove(id);
@@ -815,7 +886,7 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
                 Json::obj(vec![("result", Json::str("ok"))]).to_string(),
             )
         }
-        ("POST", ["object", "chatV2", _, "messages"]) => {
+        ("POST", ["object", "chatV2" | "chatv2", _, "messages"]) => {
             let room_id = parsed.get_str("roomId").unwrap_or("global").to_string();
             let content: String = parsed
                 .get_str("content")
@@ -907,5 +978,30 @@ mod tests {
                 .get_str("content"),
             Some("hello lan")
         );
+
+        let (c3, _) = handle_chat("GET", "/object/chatv2/1001/rooms", "");
+        assert_eq!(c3, 200);
+    }
+
+    #[test]
+    fn from_lan_lobby_preserves_remote_party_and_members() {
+        let mut lob = Lobby::new(PARTY_NS);
+        lob.id = "remote-party-1".to_string();
+        lob.max_members = 4;
+        lob.attrs = vec![
+            pub_attr("beam_party_id", "remote-party-1"),
+            pub_attr("beam_party_leader", "1000000001"),
+        ];
+        let peer = peerparty_core::PeerId([0x22; 16]);
+        lob.members.push(peerparty_core::Member {
+            id: peer,
+            attrs: Vec::new(),
+        });
+
+        let rec = PartyRec::from_lan_lobby(&lob).expect("parsed party");
+        assert_eq!(rec.lan_id.as_deref(), Some("remote-party-1"));
+        assert!(rec.lan_lobby.is_some());
+        let peer_tag = gamer_tag_of(peer).to_string();
+        assert!(rec.members.iter().any(|m| m == &peer_tag));
     }
 }

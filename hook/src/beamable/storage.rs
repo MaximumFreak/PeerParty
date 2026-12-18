@@ -4,8 +4,9 @@
 //! `config::storage_dir()` so saves survive restarts in local LAN play.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use peerparty_core::sync::traced::Mutex;
 
@@ -77,11 +78,15 @@ fn blob_path_for(key: &str) -> Option<PathBuf> {
     Some(saves_dir().join(format!("{flat}.bin")))
 }
 
-fn atomic_write(path: &PathBuf, bytes: &[u8]) {
+fn atomic_write(path: &Path, bytes: &[u8]) {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = path.with_extension("tmp");
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp_name);
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
@@ -292,14 +297,34 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
             )
         }
         ("GET", ["basic", "stats", "client", "batch"]) | ("POST", ["basic", "stats", "batch"]) => {
-            let ids_csv = query
+            let mut ids: Vec<String> = query
                 .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("objectIds=")))
-                .unwrap_or("");
+                .unwrap_or("")
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if ids.is_empty()
+                && let Some(parsed) = Json::parse(body)
+            {
+                let field = parsed.get("objectIds");
+                if let Some(csv) = field.as_str() {
+                    ids.extend(csv.split(',').filter(|s| !s.is_empty()).map(String::from));
+                } else {
+                    for item in field.as_arr() {
+                        if let Some(s) = item.as_str()
+                            && !s.is_empty()
+                        {
+                            ids.push(s.to_string());
+                        }
+                    }
+                }
+            }
             let mut results = Vec::new();
-            for raw_id in ids_csv.split(',').filter(|s| !s.is_empty()) {
+            for raw_id in &ids {
                 let tag = extract_tag_from_object_id(raw_id, local_tag);
                 let empty = BTreeMap::new();
-                let map = st.stats.get(raw_id).unwrap_or(&empty);
+                let map = st.stats.get(raw_id.as_str()).unwrap_or(&empty);
                 results.push(Json::obj(vec![
                     ("id", Json::int(tag)),
                     ("stats", filter_stats_map(map, query)),
@@ -409,7 +434,11 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         {
                             continue;
                         }
-                        let size = req.get("sizeInBytes").as_u64().unwrap_or(0);
+                        let size = req
+                            .get("sizeInBytes")
+                            .as_u64()
+                            .or_else(|| st.saves.get(&clean_key).map(|e| e.size))
+                            .unwrap_or(0);
                         let lm = req.get("lastModified").as_i64().unwrap_or(now);
                         let etag = req
                             .get_str("checksum")
@@ -674,5 +703,36 @@ mod tests {
                 .and_then(|v| v.get_str("url")),
             Some("https://api.beamable.com/pp-cloudsave/slot1/save.dat")
         );
+    }
+
+    #[test]
+    fn stats_batch_post_reads_json_body_object_ids() {
+        let obj = "client.public.player.54321";
+        let (c1, _) = handle_stats(
+            "POST",
+            &format!("/object/stats/{obj}/client"),
+            r#"{"set":{"rank":"gold"}}"#,
+        );
+        assert_eq!(c1, 200);
+
+        let (c2, b2) = handle_stats(
+            "POST",
+            "/basic/stats/batch",
+            &format!(r#"{{"objectIds":["{obj}"]}}"#),
+        );
+        assert_eq!(c2, 200);
+        let j2 = Json::parse(&b2).expect("json");
+        let first = j2.get("results").as_arr().first().expect("result");
+        assert_eq!(first.get("stats").get_str("rank"), Some("gold"));
+    }
+
+    #[test]
+    fn cloudsave_binary_blob_roundtrips_without_utf8_corruption() {
+        let raw = vec![0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe, 0x00, 0x42];
+        let (c1, _) = handle_cloudsave_blob("PUT", "slot_bin/save.bin", &raw);
+        assert_eq!(c1, 200);
+        let (c2, got) = handle_cloudsave_blob("GET", "slot_bin/save.bin", &[]);
+        assert_eq!(c2, 200);
+        assert_eq!(got, raw);
     }
 }
