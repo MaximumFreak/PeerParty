@@ -6,6 +6,7 @@ pub mod op {
     pub const LEAVE: u8 = 254;
     pub const RAISE_EVENT: u8 = 253;
     pub const SET_PROPERTIES: u8 = 252;
+    pub const GET_PROPERTIES: u8 = 251;
     pub const CHANGE_GROUPS: u8 = 248;
     pub const AUTHENTICATE_ONCE: u8 = 231;
     pub const AUTHENTICATE: u8 = 230;
@@ -72,6 +73,7 @@ pub mod key {
     pub const LOBBY_TYPE: u8 = 212;
     pub const LOBBY_STATS: u8 = 211;
     pub const REGION: u8 = 210;
+    pub const CACHE_SLICE_INDEX: u8 = 205;
     pub const PLUGINS: u8 = 204;
     pub const MASTER_CLIENT_ID: u8 = 203;
     pub const ENCRYPTION_DATA: u8 = 192;
@@ -121,6 +123,8 @@ pub mod prop {
     pub const ACTOR_INACTIVE: u8 = 254;
 }
 
+/// JoinMode JoinOrRejoin: rejoin an inactive actor if one exists, else join normally.
+pub(super) const JOIN_MODE_JOIN_OR_REJOIN: u8 = 2;
 /// JoinMode Rejoin: take back this user's inactive actor.
 pub(super) const JOIN_MODE_REJOIN: u8 = 3;
 

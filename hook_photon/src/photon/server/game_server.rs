@@ -65,7 +65,9 @@ impl Server {
                 "A game with the specified id already exist.",
             );
         }
-        let rejoin = g.created && mode == JOIN_MODE_REJOIN;
+        let rejoin = g.created
+            && (mode == JOIN_MODE_REJOIN
+                || (mode == JOIN_MODE_JOIN_OR_REJOIN && g.validate_rejoin(&user, player).is_ok()));
         let mut joined_props = param(&req.params, key::PLAYER_PROPERTIES)
             .and_then(Value::as_table)
             .cloned()
@@ -102,10 +104,11 @@ impl Server {
                 let why = why.to_owned();
                 return self.gs_fail(id, code, ret, &why);
             }
-            // Next free actor number, 1..=254, wrapping (Luxon `Game::add_actor`).
+            // Next free actor number, 1..=MAX_CONNS, wrapping (supports MaxPlayers > 255).
+            let max_actors = MAX_CONNS as i32;
             let mut nr = g.last_actor;
             loop {
-                nr = nr % 254 + 1;
+                nr = nr % max_actors + 1;
                 if g.actor(nr).is_none() {
                     break;
                 }
@@ -545,14 +548,89 @@ impl Server {
         self.deliver(gk, 0, Receivers::All, &e, 0, true);
     }
 
+    /// Photon `GetProperties` (op 251): returns game and/or actor properties, optionally
+    /// filtered by key list and actor list.
+    pub(super) fn on_get_properties(&mut self, id: u64, req: &Request) {
+        let (gk, me) = {
+            let c = &self.conns[&id];
+            (c.game.clone(), if c.left { 0 } else { c.actor })
+        };
+        let code = op::GET_PROPERTIES;
+        let Some(gk) = gk.filter(|_| me != 0) else {
+            return self.gs_fail(id, code, err::OPERATION_INVALID, "Not in a game");
+        };
+        let Some(g) = self.games.get(&gk) else {
+            return self.gs_fail(id, code, err::GAME_DOES_NOT_EXIST, "Game does not exist");
+        };
+        let prop_type = param(&req.params, key::PROPERTIES)
+            .and_then(Value::as_u8)
+            .unwrap_or(3);
+        let mut out = Vec::new();
+        if prop_type & 1 != 0 {
+            let gp = if let Some(keys) =
+                param(&req.params, key::GAME_PROPERTIES).and_then(prop_filter_keys)
+            {
+                let mut t = Vec::new();
+                for k in &keys {
+                    if let Some(v) = g.prop(k) {
+                        table_set(&mut t, k.clone(), v);
+                    }
+                }
+                t
+            } else {
+                g.props()
+            };
+            out.push((key::GAME_PROPERTIES, Value::Hashtable(gp)));
+        }
+        if prop_type & 2 != 0 {
+            let actor_filter = param(&req.params, key::ACTOR_LIST).and_then(Value::as_ints);
+            let key_filter = param(&req.params, key::PLAYER_PROPERTIES).and_then(prop_filter_keys);
+            let mut actors = Vec::new();
+            for a in &g.actors {
+                if actor_filter.as_ref().is_some_and(|l| !l.contains(&a.nr)) {
+                    continue;
+                }
+                let mut full = a.props.clone();
+                if a.inactive_until.is_some() {
+                    table_set(
+                        &mut full,
+                        Value::Byte(prop::ACTOR_INACTIVE),
+                        Value::Bool(true),
+                    );
+                }
+                let ap = if let Some(keys) = &key_filter {
+                    let mut t = Vec::new();
+                    for k in keys {
+                        if let Some(v) = table_get(&full, k) {
+                            table_set(&mut t, k.clone(), v.clone());
+                        }
+                    }
+                    t
+                } else {
+                    full
+                };
+                actors.push((Value::Int(a.nr), Value::Hashtable(ap)));
+            }
+            out.push((key::PLAYER_PROPERTIES, Value::Hashtable(actors)));
+        }
+        self.respond(id, resp(code, err::OK, None, out), 0, false);
+    }
+
     /// Luxon `GameServer::handle_change_groups`: an empty array means every group.
     pub(super) fn on_change_groups(&mut self, id: u64, req: &Request) {
         let (gk, me) = {
             let c = &self.conns[&id];
             (c.game.clone(), if c.left { 0 } else { c.actor })
         };
+        if me == 0 {
+            return self.gs_fail(
+                id,
+                op::CHANGE_GROUPS,
+                err::OPERATION_INVALID,
+                "Not in a game",
+            );
+        }
         if let Some(a) = gk
-            .filter(|_| me != 0)
             .and_then(|gk| self.games.get_mut(&gk))
             .and_then(|g| g.actors.iter_mut().find(|a| a.nr == me))
         {
@@ -643,7 +721,7 @@ impl Server {
             let Some(g) = self.games.get_mut(&gk) else {
                 return;
             };
-            let (players, master) = (g.max_players as usize, g.master);
+            let (players, master) = (g.max_players.max(0) as usize, g.master);
             if let (Some(plugin), Some(Value::Bytes(bytes))) = (g.fusion.as_mut(), data.as_ref()) {
                 let mut lines = Vec::new();
                 let out = plugin.relay(me, bytes, now, players, master, &mut lines);
@@ -754,17 +832,46 @@ impl Server {
                 g.cache.retain(|e| e.sender == 0 || ids.contains(&e.sender));
                 return;
             }
-            10..=13 => {
-                self.log(&format!("photon: event cache slice op {cache_op} ignored"));
+            10 => {
+                // SliceIncreaseIndex.
+                g.cache_slice = g.cache_slice.saturating_add(1);
                 return;
             }
-            4 | 5 if targets.is_none() && receivers != 2 && group == 0 => {
+            11 => {
+                // SliceSetIndex.
+                if let Some(idx) =
+                    param(&req.params, key::CACHE_SLICE_INDEX).and_then(Value::as_i32)
+                {
+                    g.cache_slice = idx;
+                }
+                return;
+            }
+            12 => {
+                // SlicePurgeIndex.
+                let idx = param(&req.params, key::CACHE_SLICE_INDEX)
+                    .and_then(Value::as_i32)
+                    .unwrap_or(g.cache_slice);
+                g.cache.retain(|e| e.slice != idx);
+                return;
+            }
+            13 => {
+                // SlicePurgeUpToIndex.
+                let idx = param(&req.params, key::CACHE_SLICE_INDEX)
+                    .and_then(Value::as_i32)
+                    .unwrap_or(g.cache_slice);
+                g.cache.retain(|e| e.slice > idx);
+                return;
+            }
+            4 | 5 if targets.is_none() && receivers != 2 => {
                 // Past the limits the event still goes to who is here, and isn't kept
                 // for who comes later.
                 let weight = data.as_ref().map_or(0, Value::weight);
                 if g.cache.len() < CACHE_EVENTS
                     && g.cache.iter().map(|e| e.weight).sum::<usize>() + weight <= CACHE_BYTES
                 {
+                    let slice = param(&req.params, key::CACHE_SLICE_INDEX)
+                        .and_then(Value::as_i32)
+                        .unwrap_or(g.cache_slice);
                     g.cache.push(Cached {
                         code,
                         sender: if cache_op == 5 { 0 } else { me },
@@ -772,6 +879,7 @@ impl Server {
                         weight,
                         channel,
                         reliable: true,
+                        slice,
                     });
                 }
             }
@@ -858,6 +966,17 @@ impl Server {
     }
 }
 
+/// Extracts a list of property keys from a `GetProperties` filter parameter.
+fn prop_filter_keys(v: &Value) -> Option<Vec<Value>> {
+    match v {
+        Value::Strs(s) => Some(s.iter().map(|x| Value::Str(x.clone())).collect()),
+        Value::Objects(o) => Some(o.clone()),
+        Value::Bytes(b) => Some(b.iter().map(|x| Value::Byte(*x)).collect()),
+        Value::Ints(i) => Some(i.iter().map(|x| Value::Int(*x)).collect()),
+        _ => None,
+    }
+}
+
 /// A game property key that lands in `Game::custom`, not one of the room's own settings
 /// (`Game::apply` takes those, or ignores them when their value has the wrong type).
 pub(super) fn is_custom(k: &Value) -> bool {
@@ -866,6 +985,7 @@ pub(super) fn is_custom(k: &Value) -> bool {
         Value::Null
             | Value::Byte(
                 prop::MAX_PLAYERS
+                    | prop::MAX_PLAYERS_INT
                     | prop::IS_VISIBLE
                     | prop::IS_OPEN
                     | prop::PLAYER_TTL
@@ -904,7 +1024,7 @@ fn apply_room_options(g: &mut Game, p: &Params, log: &mut Vec<String>) {
             .iter()
             .find(|n| super::super::fusion::is_plugin_name(n))
         {
-            if name != super::super::fusion::PLUGIN_NAME {
+            if name != super::super::fusion::PLUGIN_NAME && name != "FusionPlugin21" {
                 log.push(format!(
                     "gap: photon room requested Fusion plugin '{name}' (PeerParty implements '{}'); attaching with diagnostic logging",
                     super::super::fusion::PLUGIN_NAME
@@ -934,12 +1054,6 @@ fn apply_room_options(g: &mut Game, p: &Params, log: &mut Vec<String>) {
             t.remove(pos);
         }
         g.apply(&t);
-        if g.max_players == 0
-            && let Some(n) =
-                table_get(&t, &Value::Byte(prop::MAX_PLAYERS_INT)).and_then(Value::as_i32)
-        {
-            g.max_players = n.clamp(0, 255) as u8;
-        }
     }
 }
 

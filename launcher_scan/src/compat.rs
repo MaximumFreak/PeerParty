@@ -124,7 +124,13 @@ pub fn classify_filename(name: &str) -> Option<DetectedSdk> {
     {
         return Some(DetectedSdk::PlayFab);
     }
-    if is_dll && (lower.starts_with("photon") || lower == "fusion.runtime.dll") {
+    if is_dll
+        && (lower.starts_with("photon")
+            || lower == "fusion.runtime.dll"
+            || lower.starts_with("quantum.")
+            || lower == "bolt.dll"
+            || lower == "udpkit.platform.photon.dll")
+    {
         return Some(DetectedSdk::Photon);
     }
     if lower.starts_with("vivoxsdk")
@@ -253,6 +259,15 @@ mod tests {
         );
         assert_eq!(
             classify_filename("Fusion.Runtime.dll"),
+            Some(DetectedSdk::Photon)
+        );
+        assert_eq!(
+            classify_filename("Quantum.Deterministic.dll"),
+            Some(DetectedSdk::Photon)
+        );
+        assert_eq!(classify_filename("bolt.dll"), Some(DetectedSdk::Photon));
+        assert_eq!(
+            classify_filename("udpkit.platform.photon.dll"),
             Some(DetectedSdk::Photon)
         );
         assert_eq!(

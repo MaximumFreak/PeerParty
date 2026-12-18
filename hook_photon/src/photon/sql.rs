@@ -91,6 +91,18 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
             while i < b.len() && (b[i].is_ascii_digit() || b[i] == '.') {
                 i += 1;
             }
+            if i < b.len() && matches!(b[i], 'e' | 'E') {
+                let mut j = i + 1;
+                if j < b.len() && matches!(b[j], '+' | '-') {
+                    j += 1;
+                }
+                if j < b.len() && b[j].is_ascii_digit() {
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    i = j;
+                }
+            }
             let text: String = b[start..i].iter().collect();
             out.push(Tok::Num(
                 text.parse().map_err(|_| format!("bad number {text}"))?,
@@ -148,7 +160,7 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
             }
         } else {
             let two: String = b[i..(i + 2).min(b.len())].iter().collect();
-            let op = ["<=", ">=", "<>", "!=", "=="]
+            let op = ["<=", ">=", "<>", "!=", "==", "||"]
                 .into_iter()
                 .find(|o| *o == two);
             if let Some(op) = op {
@@ -177,10 +189,12 @@ enum Expr {
     Or(Box<Expr>, Box<Expr>),
     Cmp(&'static str, Box<Expr>, Box<Expr>),
     Arith(&'static str, Box<Expr>, Box<Expr>),
+    Concat(Box<Expr>, Box<Expr>),
     Like(Box<Expr>, Box<Expr>, bool),
     In(Box<Expr>, Vec<Expr>, bool),
     Between(Box<Expr>, Box<Expr>, Box<Expr>, bool),
     IsNull(Box<Expr>, bool),
+    IsBool(Box<Expr>, bool, bool),
     Call(String, Vec<Expr>),
 }
 
@@ -275,10 +289,16 @@ impl P {
         }
         if self.eat_word("IS") {
             let negated = self.eat_word("NOT");
-            if !self.eat_word("NULL") {
-                return Err("expected NULL after IS".into());
+            if self.eat_word("NULL") {
+                return Ok(Expr::IsNull(Box::new(left), negated));
             }
-            return Ok(Expr::IsNull(Box::new(left), negated));
+            if self.eat_word("TRUE") {
+                return Ok(Expr::IsBool(Box::new(left), true, negated));
+            }
+            if self.eat_word("FALSE") {
+                return Ok(Expr::IsBool(Box::new(left), false, negated));
+            }
+            return Err("expected NULL, TRUE or FALSE after IS".into());
         }
         let negated = self.eat_word("NOT");
         if self.eat_word("LIKE") {
@@ -331,7 +351,7 @@ impl P {
         Ok(e)
     }
     fn mul(&mut self) -> Result<Expr, String> {
-        let mut e = self.unary()?;
+        let mut e = self.concat()?;
         loop {
             let o = if self.eat_op("*") {
                 "*"
@@ -342,7 +362,14 @@ impl P {
             } else {
                 break;
             };
-            e = Expr::Arith(o, Box::new(e), Box::new(self.unary()?));
+            e = Expr::Arith(o, Box::new(e), Box::new(self.concat()?));
+        }
+        Ok(e)
+    }
+    fn concat(&mut self) -> Result<Expr, String> {
+        let mut e = self.unary()?;
+        while self.eat_op("||") {
+            e = Expr::Concat(Box::new(e), Box::new(self.unary()?));
         }
         Ok(e)
     }
@@ -469,6 +496,10 @@ fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
             },
             _ => V::Null,
         },
+        Expr::Concat(a, b) => match (eval(a, col), eval(b, col)) {
+            (V::Null, _) | (_, V::Null) => V::Null,
+            (a, b) => V::Text(format!("{}{}", text(&a), text(&b))),
+        },
         Expr::Like(a, p, negated) => match (eval(a, col), eval(p, col)) {
             (V::Null, _) | (_, V::Null) => V::Null,
             (a, p) => bool_v(Some(like(&text(&a), &text(&p)) != *negated)),
@@ -503,6 +534,10 @@ fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
             bool_v(Some(inside != *negated))
         }
         Expr::IsNull(a, negated) => bool_v(Some((eval(a, col) == V::Null) != *negated)),
+        Expr::IsBool(a, want, negated) => {
+            let is_match = eval(a, col).truth() == Some(*want);
+            bool_v(Some(is_match != *negated))
+        }
         Expr::Call(f, args) => {
             let vals: Vec<V> = args.iter().map(|a| eval(a, col)).collect();
             match (f.as_str(), vals.as_slice()) {
@@ -533,11 +568,28 @@ fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
                     .cloned()
                     .min_by(|a, b| a.order(b))
                     .unwrap_or(V::Null),
-                ("MAX", v) if v.len() > 1 => v
+                ("MAX", v) if v.len() > 1 => {
+                    if v.contains(&V::Null) {
+                        V::Null
+                    } else {
+                        v.iter()
+                            .cloned()
+                            .max_by(|a, b| a.order(b))
+                            .unwrap_or(V::Null)
+                    }
+                }
+                ("COALESCE", v) if !v.is_empty() => v
                     .iter()
+                    .find(|x| **x != V::Null)
                     .cloned()
-                    .max_by(|a, b| a.order(b))
                     .unwrap_or(V::Null),
+                ("IFNULL", [a, b]) => {
+                    if *a != V::Null {
+                        a.clone()
+                    } else {
+                        b.clone()
+                    }
+                }
                 _ => V::Null,
             }
         }
@@ -838,5 +890,49 @@ mod tests {
         assert!(!like("abc", "a_"));
         assert!(like("ABC", "abc"));
         assert!(like("", "%"));
+    }
+
+    #[test]
+    fn sqlite_extensions_max_null_coalesce_is_bool_concat_scientific() {
+        let r = [
+            ("C0", Value::Int(10)),
+            ("C1", Value::Str("Map".into())),
+            ("C2", Value::Bool(true)),
+            ("C3", Value::Bool(false)),
+        ];
+        let r = room(&r);
+        for (f, want) in [
+            // MAX with NULL returns NULL (SQLite scalar semantics).
+            ("MAX(C0, C5) IS NULL", true),
+            ("MAX(C0, 25) = 25", true),
+            ("MIN(C0, C5) IS NULL", true),
+            // COALESCE & IFNULL.
+            ("COALESCE(C5, C6, 42) = 42", true),
+            ("COALESCE(C0, 99) = 10", true),
+            ("COALESCE(C5, C6) IS NULL", true),
+            ("IFNULL(C5, 'fallback') = 'fallback'", true),
+            ("IFNULL(C0, 99) = 10", true),
+            // IS [NOT] TRUE / FALSE.
+            ("C2 IS TRUE", true),
+            ("C3 IS FALSE", true),
+            ("C5 IS TRUE", false),
+            ("C5 IS FALSE", false),
+            ("C5 IS NOT TRUE", true),
+            ("C5 IS NOT FALSE", true),
+            ("C2 IS NOT FALSE", true),
+            ("C3 IS NOT TRUE", true),
+            // || string concatenation (NULL propagates).
+            ("C1 || '_2' = 'Map_2'", true),
+            ("C1 || C0 = 'Map10'", true),
+            ("(C1 || C5) IS NULL", true),
+            // Scientific notation numbers.
+            ("1e3 = 1000", true),
+            ("1.5e-2 = 0.015", true),
+            ("2E+3 > 1999", true),
+            (".5e2 = 50", true),
+        ] {
+            assert_eq!(Filter::parse(f).unwrap().matches(&r), want, "{f}");
+        }
+        assert!(Filter::parse("C0 IS MAYBE").is_err());
     }
 }

@@ -47,6 +47,7 @@ pub mod ev {
     pub const UNSUBSCRIBE: u8 = 6;
     pub const USER_SUBSCRIBED: u8 = 8;
     pub const USER_UNSUBSCRIBED: u8 = 9;
+    pub const PROPERTIES_CHANGED: u8 = 10;
 }
 
 pub mod key {
@@ -65,6 +66,8 @@ pub mod key {
     pub const SUBSCRIBE_RESULTS: u8 = 15;
     pub const PROPERTIES: u8 = 22;
     pub const CHANNEL_SUBSCRIBERS: u8 = 23;
+    pub const EXPECTED_VALUES: u8 = 25;
+    pub const BROADCAST: u8 = 26;
     pub const USER_ID: u8 = 225;
 }
 
@@ -89,6 +92,8 @@ struct Channel {
     last_id: i32,
     max_subscribers: i32,
     publish_subscribers: bool,
+    props: Table,
+    user_props: HashMap<String, Table>,
     /// When something last happened in it (for IDLE_KEEP).
     active: std::time::Instant,
 }
@@ -101,6 +106,8 @@ impl Default for Channel {
             last_id: 0,
             max_subscribers: 0,
             publish_subscribers: false,
+            props: Vec::new(),
+            user_props: HashMap::new(),
             active: std::time::Instant::now(),
         }
     }
@@ -266,6 +273,22 @@ impl Chat {
         out
     }
 
+    /// Unique user ids subscribed to `ch`, in deterministic connection order.
+    fn subscriber_ids(&self, ch: &Channel) -> Vec<String> {
+        let mut who = Vec::new();
+        for id in ch
+            .subscribers
+            .iter()
+            .filter_map(|s| self.users.get(s))
+            .map(|u| &u.id)
+        {
+            if !who.contains(id) {
+                who.push(id.clone());
+            }
+        }
+        who
+    }
+
     /// A Chat operation from a signed-in connection: the result code and the events.
     pub fn op(&mut self, conn: u64, req: &Request) -> (i16, Events) {
         let Some(u) = self.users.get(&conn) else {
@@ -284,6 +307,7 @@ impl Chat {
                     .and_then(Value::as_i32)
                     .unwrap_or(0);
                 let after = param(p, key::MSG_IDS).and_then(Value::as_ints);
+                let raw_props = param(p, key::PROPERTIES).and_then(table_of);
                 let props = param(p, key::PROPERTIES).and_then(props_of);
                 let mut results = Vec::new();
                 for (i, name) in names.iter().enumerate() {
@@ -306,12 +330,23 @@ impl Chat {
                     }
                     let ch = self.channels.entry(key).or_default();
                     ch.active = std::time::Instant::now();
-                    if ch.subscribers.is_empty()
-                        && names.len() == 1
-                        && let Some((max, publish)) = props
-                    {
-                        ch.max_subscribers = max;
-                        ch.publish_subscribers = publish;
+                    if ch.subscribers.is_empty() {
+                        if let Some((max, publish)) = props {
+                            ch.max_subscribers = max;
+                            ch.publish_subscribers = publish;
+                        }
+                        if let Some(pairs) = &raw_props {
+                            for (k, v) in pairs {
+                                if !matches!(
+                                    k.as_u8(),
+                                    Some(PROP_MAX_SUBSCRIBERS | PROP_PUBLISH_SUBSCRIBERS)
+                                ) && !v.is_null()
+                                    && ch.props.len() < 256
+                                {
+                                    table_set(&mut ch.props, k.clone(), v.clone());
+                                }
+                            }
+                        }
                     }
                     let full = ch.max_subscribers > 0
                         && ch.subscribers.len() as i32 >= ch.max_subscribers
@@ -351,32 +386,59 @@ impl Chat {
                         out.push((conn, messages_event(name, &past)));
                     }
                 }
-                let ok_single = results == [true];
-                let mut params = vec![
-                    (key::CHANNELS, Value::Strs(names.clone())),
-                    (key::SUBSCRIBE_RESULTS, Value::Bools(results)),
-                ];
-                if names.len() == 1
-                    && ok_single
-                    && let Some(ch) = self.channels.get(&(app.clone(), names[0].clone()))
-                    && ch.publish_subscribers
-                {
-                    params.push((key::PROPERTIES, props_value(ch)));
-                    let mut who = Vec::new();
-                    for id in ch
-                        .subscribers
+                let has_extra = names.iter().zip(results.iter()).any(|(n, ok)| {
+                    *ok && self
+                        .channels
+                        .get(&(app.clone(), n.clone()))
+                        .is_some_and(|ch| ch.publish_subscribers || !ch.props.is_empty())
+                });
+                let sub_events: Vec<(u64, EventMsg)> = if names.len() > 1 && has_extra {
+                    names
                         .iter()
-                        .filter_map(|s| self.users.get(s))
-                        .map(|u| &u.id)
+                        .zip(results.iter())
+                        .map(|(n, ok)| {
+                            let mut params = vec![
+                                (key::CHANNELS, Value::Strs(vec![n.clone()])),
+                                (key::SUBSCRIBE_RESULTS, Value::Bools(vec![*ok])),
+                            ];
+                            if *ok
+                                && let Some(ch) = self.channels.get(&(app.clone(), n.clone()))
+                                && (ch.publish_subscribers || !ch.props.is_empty())
+                            {
+                                params.push((key::PROPERTIES, props_value(ch)));
+                                if ch.publish_subscribers {
+                                    params.push((
+                                        key::CHANNEL_SUBSCRIBERS,
+                                        Value::Strs(self.subscriber_ids(ch)),
+                                    ));
+                                }
+                            }
+                            (conn, event(ev::SUBSCRIBE, params))
+                        })
+                        .collect()
+                } else {
+                    let ok_single = results == [true];
+                    let mut params = vec![
+                        (key::CHANNELS, Value::Strs(names.clone())),
+                        (key::SUBSCRIBE_RESULTS, Value::Bools(results)),
+                    ];
+                    if names.len() == 1
+                        && ok_single
+                        && let Some(ch) = self.channels.get(&(app.clone(), names[0].clone()))
+                        && (ch.publish_subscribers || !ch.props.is_empty())
                     {
-                        if !who.contains(id) {
-                            who.push(id.clone());
+                        params.push((key::PROPERTIES, props_value(ch)));
+                        if ch.publish_subscribers {
+                            params.push((
+                                key::CHANNEL_SUBSCRIBERS,
+                                Value::Strs(self.subscriber_ids(ch)),
+                            ));
                         }
                     }
-                    params.push((key::CHANNEL_SUBSCRIBERS, Value::Strs(who)));
-                }
-                // The subscribe event comes before any history for it.
-                out.insert(0, (conn, event(ev::SUBSCRIBE, params)));
+                    vec![(conn, event(ev::SUBSCRIBE, params))]
+                };
+                // Subscribe events come before any history for them.
+                out.splice(0..0, sub_events);
             }
             op::UNSUBSCRIBE => {
                 let names = param(p, key::CHANNELS)
@@ -514,11 +576,22 @@ impl Chat {
                 if let Some(u) = self.users.get_mut(&conn) {
                     u.friends.extend(friends.iter().cloned());
                 }
-                // Friends already online say so at once.
+                // Friends already online say so at once; offline friends report OFFLINE (0).
                 for f in &friends {
                     if let Some(c) = self.conns_of(&app, f).first() {
                         let fu = &self.users[c];
                         out.push((conn, Self::status_event(fu, fu.status, fu.message.as_ref())));
+                    } else {
+                        out.push((
+                            conn,
+                            event(
+                                ev::STATUS_UPDATE,
+                                vec![
+                                    (key::SENDER, Value::Str(f.clone())),
+                                    (key::STATUS, Value::Int(OFFLINE)),
+                                ],
+                            ),
+                        ));
                     }
                 }
             }
@@ -553,7 +626,119 @@ impl Chat {
                     }
                 }
             }
-            op::SET_PROPERTIES => {}
+            op::SET_PROPERTIES => {
+                let Some(name) = param(p, key::CHANNEL)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    return (-6, out);
+                };
+                let Some(update) = param(p, key::PROPERTIES).and_then(table_of) else {
+                    return (-6, out);
+                };
+                let target_user = param(p, key::USER_ID)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let expected = param(p, key::EXPECTED_VALUES).and_then(table_of);
+                let broadcast = param(p, key::BROADCAST)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let Some(ch) = self
+                    .channels
+                    .get_mut(&(app.clone(), name.clone()))
+                    .filter(|c| c.subscribers.contains(&conn))
+                else {
+                    return (-3, out);
+                };
+                ch.active = std::time::Instant::now();
+                if let Some(target) = &target_user {
+                    let cur = ch.user_props.entry(target.clone()).or_default();
+                    if let Some(exp) = &expected {
+                        let ok = exp
+                            .iter()
+                            .all(|(k, v)| table_get(cur, k).map_or(v.is_null(), |h| h == v));
+                        if !ok {
+                            return (-6, out);
+                        }
+                    }
+                    let mut next = cur.clone();
+                    for (k, v) in &update {
+                        if v.is_null() {
+                            table_remove(&mut next, k);
+                        } else {
+                            table_set(&mut next, k.clone(), v.clone());
+                        }
+                    }
+                    if next.len() > 256 {
+                        return (-6, out);
+                    }
+                    *cur = next;
+                } else {
+                    if let Some(exp) = &expected {
+                        let ok = exp.iter().all(|(k, v)| {
+                            let have = match k.as_u8() {
+                                Some(PROP_MAX_SUBSCRIBERS) => Some(Value::Int(ch.max_subscribers)),
+                                Some(PROP_PUBLISH_SUBSCRIBERS) => {
+                                    Some(Value::Bool(ch.publish_subscribers))
+                                }
+                                _ => table_get(&ch.props, k).cloned(),
+                            };
+                            have.map_or(v.is_null(), |h| h == *v)
+                        });
+                        if !ok {
+                            return (-6, out);
+                        }
+                    }
+                    let mut next = ch.props.clone();
+                    let (mut max_sub, mut pub_sub) = (ch.max_subscribers, ch.publish_subscribers);
+                    for (k, v) in &update {
+                        match k.as_u8() {
+                            Some(PROP_MAX_SUBSCRIBERS) => {
+                                if let Some(n) = v.as_i32() {
+                                    max_sub = n;
+                                }
+                            }
+                            Some(PROP_PUBLISH_SUBSCRIBERS) => {
+                                if let Some(b) = v.as_bool() {
+                                    pub_sub = b;
+                                }
+                            }
+                            _ if v.is_null() => table_remove(&mut next, k),
+                            _ => table_set(&mut next, k.clone(), v.clone()),
+                        }
+                    }
+                    if next.len() > 256 {
+                        return (-6, out);
+                    }
+                    ch.props = next;
+                    ch.max_subscribers = max_sub;
+                    ch.publish_subscribers = pub_sub;
+                }
+                if broadcast {
+                    let mut ev_params = vec![
+                        (key::CHANNEL, Value::Str(name)),
+                        (
+                            key::PROPERTIES,
+                            Value::Dict(
+                                DictTy {
+                                    key: Ty::Any,
+                                    val: Ty::Any,
+                                },
+                                update,
+                            ),
+                        ),
+                        (key::SENDER, Value::Str(me)),
+                    ];
+                    if let Some(target) = target_user {
+                        ev_params.push((key::USER_ID, Value::Str(target)));
+                    }
+                    let e = event(ev::PROPERTIES_CHANGED, ev_params);
+                    for s in &ch.subscribers {
+                        out.push((*s, e.clone()));
+                    }
+                }
+            }
             _ => return (-2, out),
         }
         (0, out)
@@ -587,13 +772,17 @@ fn messages_event(channel: &str, msgs: &[&(i32, String, Value)]) -> EventMsg {
     )
 }
 
+fn table_of(v: &Value) -> Option<Vec<(Value, Value)>> {
+    match v {
+        Value::Hashtable(t) => Some(t.clone()),
+        Value::Dict(_, d) => Some(d.clone()),
+        _ => None,
+    }
+}
+
 /// MaxSubscribers and PublishSubscribers from a Subscribe's channel properties.
 fn props_of(v: &Value) -> Option<(i32, bool)> {
-    let pairs: Vec<(Value, Value)> = match v {
-        Value::Hashtable(t) => t.clone(),
-        Value::Dict(_, d) => d.clone(),
-        _ => return None,
-    };
+    let pairs = table_of(v)?;
     let get = |k: u8| {
         pairs
             .iter()
@@ -611,21 +800,23 @@ fn props_of(v: &Value) -> Option<(i32, bool)> {
 }
 
 fn props_value(ch: &Channel) -> Value {
+    let mut pairs = ch.props.clone();
+    table_set(
+        &mut pairs,
+        Value::Byte(PROP_MAX_SUBSCRIBERS),
+        Value::Int(ch.max_subscribers),
+    );
+    table_set(
+        &mut pairs,
+        Value::Byte(PROP_PUBLISH_SUBSCRIBERS),
+        Value::Bool(ch.publish_subscribers),
+    );
     Value::Dict(
         DictTy {
             key: Ty::Any,
             val: Ty::Any,
         },
-        vec![
-            (
-                Value::Byte(PROP_MAX_SUBSCRIBERS),
-                Value::Int(ch.max_subscribers),
-            ),
-            (
-                Value::Byte(PROP_PUBLISH_SUBSCRIBERS),
-                Value::Bool(ch.publish_subscribers),
-            ),
-        ],
+        pairs,
     )
 }
 
@@ -734,7 +925,7 @@ mod tests {
             param(&mine.params, key::USER_ID),
             Some(&Value::Str("bob".into()))
         );
-        // Friends: Bob is online at once; his status change and his leaving reach Ann.
+        // Friends: Bob is online at once; offline friend reports OFFLINE (0).
         let (_, e) = chat.op(
             1,
             &req(
@@ -745,7 +936,19 @@ mod tests {
                 )],
             ),
         );
-        assert_eq!(codes(&e, 1), vec![ev::STATUS_UPDATE]);
+        assert_eq!(codes(&e, 1), vec![ev::STATUS_UPDATE, ev::STATUS_UPDATE]);
+        assert_eq!(
+            param(&e[0].1.params, key::STATUS),
+            Some(&Value::Int(ONLINE))
+        );
+        assert_eq!(
+            param(&e[1].1.params, key::SENDER),
+            Some(&Value::Str("nobody".into()))
+        );
+        assert_eq!(
+            param(&e[1].1.params, key::STATUS),
+            Some(&Value::Int(OFFLINE))
+        );
         let (_, e) = chat.op(
             2,
             &req(
@@ -926,5 +1129,80 @@ mod tests {
             ),
         );
         assert!(!unsub.iter().any(|(_, e)| e.code == ev::USER_UNSUBSCRIBED));
+    }
+
+    #[test]
+    fn set_properties_and_multi_channel_subscribe() {
+        let mut chat = Chat::default();
+        chat.signed_in(1, "app", "ann", None);
+        chat.signed_in(2, "app", "bob", None);
+
+        // Ann subscribes to two channels with PublishSubscribers enabled.
+        let props = Value::Dict(
+            DictTy {
+                key: Ty::Any,
+                val: Ty::Any,
+            },
+            vec![
+                (Value::Byte(PROP_PUBLISH_SUBSCRIBERS), Value::Bool(true)),
+                (Value::Str("topic".into()), Value::Str("general".into())),
+            ],
+        );
+        let (r, e) = chat.op(
+            1,
+            &req(
+                op::SUBSCRIBE,
+                vec![
+                    (key::CHANNELS, Value::Strs(vec!["c1".into(), "c2".into()])),
+                    (key::PROPERTIES, props),
+                ],
+            ),
+        );
+        assert_eq!(r, 0);
+        // Multi-channel subscribe with PublishSubscribers emits per-channel SUBSCRIBE events
+        // carrying CHANNEL_SUBSCRIBERS and PROPERTIES.
+        let subs: Vec<&EventMsg> = e
+            .iter()
+            .filter(|(c, ev)| *c == 1 && ev.code == ev::SUBSCRIBE)
+            .map(|(_, ev)| ev)
+            .collect();
+        assert_eq!(subs.len(), 2);
+        assert_eq!(
+            param(&subs[0].params, key::CHANNEL_SUBSCRIBERS),
+            Some(&Value::Strs(vec!["ann".into()]))
+        );
+        assert!(param(&subs[0].params, key::PROPERTIES).is_some());
+
+        // Bob subscribes to c1, then Ann updates a channel property via SET_PROPERTIES.
+        chat.op(
+            2,
+            &req(
+                op::SUBSCRIBE,
+                vec![(key::CHANNELS, Value::Strs(vec!["c1".into()]))],
+            ),
+        );
+        let (r, e) = chat.op(
+            1,
+            &req(
+                op::SET_PROPERTIES,
+                vec![
+                    (key::CHANNEL, Value::Str("c1".into())),
+                    (
+                        key::PROPERTIES,
+                        Value::Hashtable(vec![(
+                            Value::Str("topic".into()),
+                            Value::Str("updated".into()),
+                        )]),
+                    ),
+                ],
+            ),
+        );
+        assert_eq!(r, 0);
+        assert_eq!(codes(&e, 1), vec![ev::PROPERTIES_CHANGED]);
+        assert_eq!(codes(&e, 2), vec![ev::PROPERTIES_CHANGED]);
+        assert_eq!(
+            param(&e[0].1.params, key::CHANNEL),
+            Some(&Value::Str("c1".into()))
+        );
     }
 }

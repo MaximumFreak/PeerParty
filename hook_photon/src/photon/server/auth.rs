@@ -187,13 +187,32 @@ impl Server {
                 (Role::Master, op::FIND_FRIENDS) => return self.on_find_friends(id, &req),
                 (Role::Master, op::GET_GAME_LIST) => return self.on_get_game_list(id, &req),
                 (Role::Master | Role::Game, op::SETTINGS) => {
-                    return self.respond(id, resp(op::SETTINGS, err::OK, None, vec![]), 0, false);
+                    self.respond(id, resp(op::SETTINGS, err::OK, None, vec![]), 0, false);
+                    if role == Role::Master
+                        && param(&req.params, key::LOBBY_STATS).and_then(Value::as_bool)
+                            == Some(true)
+                    {
+                        let app = self.conns[&id].app.clone().unwrap_or_default();
+                        let stats = self.lobby_stats(&app, |_| true);
+                        self.send(
+                            id,
+                            &Msg::Event(EventMsg {
+                                code: ev::LOBBY_STATS,
+                                params: stats,
+                            }),
+                            0,
+                            false,
+                            false,
+                        );
+                    }
+                    return;
                 }
                 (Role::Game, op::JOIN | op::CREATE_GAME | op::JOIN_GAME) => {
                     return self.on_gs_join(id, &req, now);
                 }
                 (Role::Game, op::LEAVE) => return self.on_leave(id, &req, now),
                 (Role::Game, op::SET_PROPERTIES) => return self.on_set_properties(id, &req),
+                (Role::Game, op::GET_PROPERTIES) => return self.on_get_properties(id, &req),
                 (Role::Game, op::CHANGE_GROUPS) => return self.on_change_groups(id, &req),
                 _ => {}
             }
@@ -337,7 +356,7 @@ impl Server {
                     _ => random_string(32, b"0123456789ABCDEF"),
                 };
                 let t = new_token();
-                let secret = (code == op::AUTHENTICATE_ONCE).then(|| {
+                let secret = (role == Role::Name && code == op::AUTHENTICATE_ONCE).then(|| {
                     let mut s = [0u8; 32];
                     let r = random_bytes(32);
                     let n = r.len().min(s.len());
