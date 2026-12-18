@@ -760,7 +760,7 @@ fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
     if !crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").insert(key) {
         return;
     }
-    let real_root = real_root(&layout::normalize_cow(full), rel, &seed);
+    let real_root = real_root(&st.roots, zone, &layout::normalize_cow(full), rel, &seed);
     let mine = layout::sandbox_path(&st.fs, zone, &seed);
     if mine.exists() {
         log!(
@@ -827,10 +827,15 @@ fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
 }
 
 /// The real seed root: the path the game gave (`norm`, normalized), up to the end of
-/// `seed`, `rel`'s first folders. `rel` comes without trailing backslashes (`classify`)
-/// and the game's path may have them (a folder named as `...\Game\`): cut where `rel`
-/// starts without them, or the cut lands that many characters late (`...\Local\GGame`).
-fn real_root(norm: &str, rel: &str, seed: &str) -> Option<String> {
+/// `seed`, `rel`'s first folders. `Zone::Other` prefixes `rel` and `seed` with the
+/// extra-root index (`0\...`), so it resolves directly through `layout::real_path`.
+/// Otherwise `rel` comes without trailing backslashes (`classify`) and the game's path
+/// may have them (a folder named as `...\Game\`): cut where `rel` starts without them,
+/// or the cut lands that many characters late (`...\Local\GGame`).
+fn real_root(roots: &Roots, zone: Zone, norm: &str, rel: &str, seed: &str) -> Option<String> {
+    if zone == Zone::Other {
+        return layout::real_path(roots, zone, seed);
+    }
     let at = norm.trim_end_matches('\\').len().checked_sub(rel.len())?;
     Some(format!("{}{seed}", norm.get(..at)?))
 }
@@ -870,7 +875,7 @@ fn watch(st: &State, path: &str) {
         let Some(seed) = layout::seed_root(zone, &rel) else {
             return;
         };
-        let real = real_root(&norm, &rel, &seed).unwrap_or_default();
+        let real = real_root(&st.roots, zone, &norm, &rel, &seed).unwrap_or_default();
         Discovered::Files {
             zone,
             rel: seed,
@@ -975,21 +980,45 @@ pub(crate) mod tests {
     /// named without: player 1's saves are copied from where they are.
     #[test]
     fn a_seed_root_named_with_a_trailing_backslash_is_found() {
+        let roots = Roots::default();
         let (rel, seed) = ("Some Game", "Some Game");
         assert_eq!(
-            real_root(r"C:\Users\p\AppData\Local\Some Game", rel, seed).as_deref(),
-            Some(r"C:\Users\p\AppData\Local\Some Game")
-        );
-        assert_eq!(
-            real_root(r"C:\Users\p\AppData\Local\Some Game\", rel, seed).as_deref(),
-            Some(r"C:\Users\p\AppData\Local\Some Game")
-        );
-        assert_eq!(
-            real_root(r"C:\Users\p\AppData\Local\Some Game\\", rel, seed).as_deref(),
+            real_root(
+                &roots,
+                Zone::Local,
+                r"C:\Users\p\AppData\Local\Some Game",
+                rel,
+                seed
+            )
+            .as_deref(),
             Some(r"C:\Users\p\AppData\Local\Some Game")
         );
         assert_eq!(
             real_root(
+                &roots,
+                Zone::Local,
+                r"C:\Users\p\AppData\Local\Some Game\",
+                rel,
+                seed
+            )
+            .as_deref(),
+            Some(r"C:\Users\p\AppData\Local\Some Game")
+        );
+        assert_eq!(
+            real_root(
+                &roots,
+                Zone::Local,
+                r"C:\Users\p\AppData\Local\Some Game\\",
+                rel,
+                seed
+            )
+            .as_deref(),
+            Some(r"C:\Users\p\AppData\Local\Some Game")
+        );
+        assert_eq!(
+            real_root(
+                &roots,
+                Zone::Local,
                 r"C:\Users\p\AppData\Local\Some Game\Saves\slot1.sav",
                 r"Some Game\Saves\slot1.sav",
                 seed
@@ -997,7 +1026,44 @@ pub(crate) mod tests {
             .as_deref(),
             Some(r"C:\Users\p\AppData\Local\Some Game")
         );
-        assert_eq!(real_root("short", "a longer rel", seed), None);
+        assert_eq!(
+            real_root(&roots, Zone::Local, "short", "a longer rel", seed),
+            None
+        );
+    }
+
+    #[test]
+    fn real_root_resolves_zone_other_extra_paths() {
+        let mut extra = vec![r"D:\CustomSaves\".to_string()];
+        for i in 1..=10 {
+            extra.push(format!(r"E:\Extra{i}"));
+        }
+        let roots = Roots {
+            extra,
+            ..Roots::default()
+        };
+        assert_eq!(
+            real_root(
+                &roots,
+                Zone::Other,
+                r"D:\CustomSaves\Profile1\save.dat",
+                r"0\Profile1\save.dat",
+                r"0\Profile1",
+            )
+            .as_deref(),
+            Some(r"D:\CustomSaves\Profile1")
+        );
+        assert_eq!(
+            real_root(
+                &roots,
+                Zone::Other,
+                r"E:\Extra10\SlotA\world.bin",
+                r"10\SlotA\world.bin",
+                r"10\SlotA",
+            )
+            .as_deref(),
+            Some(r"E:\Extra10\SlotA")
+        );
     }
 
     /// A later player's state over folders of a test's own.
