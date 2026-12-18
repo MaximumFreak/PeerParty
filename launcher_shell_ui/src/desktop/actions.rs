@@ -152,9 +152,9 @@ impl App {
             {
                 args.push("--audio-per-display".into());
             }
-            if o.split_audio_outputs.iter().any(|s| !s.trim().is_empty()) {
+            if let Some(outputs) = o.split_audio_outputs_arg() {
                 args.push("--audio-outputs".into());
-                args.push(o.split_audio_outputs.join(","));
+                args.push(outputs);
             }
         } else if o.players >= 2 && g.source != GameSource::Xbox {
             args.push("--multi-instance".into());

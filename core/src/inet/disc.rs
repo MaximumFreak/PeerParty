@@ -323,7 +323,7 @@ pub(super) fn save_nodes(path: &Option<PathBuf>, nodes: &[([u8; 20], SocketAddr)
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(p, text);
+    let _ = super::write_file_atomic(p, text.as_bytes());
 }
 
 pub(super) fn unix_now() -> u64 {
