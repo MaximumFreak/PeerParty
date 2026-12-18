@@ -424,13 +424,20 @@ has no game or SDK code in it.
   over a missing list can crash. PlayFab's C SDK (PlayFabCore) uses the same service
   through its own HTTP stack.
 
-### Discord Game SDK (`hook/src/discord.rs`, `hook_discord/`)
+### Discord Game SDK & Social SDK (`hook/src/discord.rs`, `hook_discord/`)
 
-- `DiscordCreate` (SDK v2 and v3) hands out a stand-in `IDiscordCore` whose managers back
-  the current user, relationships, rich presence, activity invites and joins, lobbies
-  (metadata, members, search, and lobby P2P messaging), direct peer networking, overlay
-  toggle callbacks, local file storage, and achievements over PeerParty's LAN mesh.
-- `IDiscordStoreManager` answers as offline (no SKUs or entitlements unlocked).
+- **Discord Game SDK** (`discord_game_sdk.dll`): `DiscordCreate` (SDK v2 and v3) hands
+  out a stand-in `IDiscordCore` whose managers back the current user, relationships, rich
+  presence, activity invites and joins, lobbies (metadata, members, search, and lobby P2P
+  messaging), direct peer networking, overlay toggle callbacks, local file storage, and
+  achievements over PeerParty's LAN mesh. `IDiscordStoreManager` answers as offline (no
+  SKUs or entitlements unlocked).
+- **Discord Social SDK** (`discord_partner_sdk.dll`): detected by `Discord_RunCallbacks`
+  and `Discord_Client_Init` / `Discord_Client_Connect`, and wired through export-name
+  swap (`sys::swap`) while reusing the DLL's own `Discord_Alloc` / `Discord_Free` for
+  allocated strings and spans. Backs `Discord_Client` auth/provisional accounts, LAN
+  friends/relationships, rich presence and activity invites, secret-based lobbies with
+  metadata, lobby and direct messaging over LAN channels, and local voice call state.
 
 ### GOG Galaxy (`hook/src/galaxy.rs`, `galaxy/`)
 
@@ -1018,7 +1025,7 @@ its licence beside it (LEGAL.md).
   (github.com/PlayFab/CSharpSDK, PlayFabCSdk, PlayFabPartyUnity,
   PlayFabMultiplayerUnreal) and libHttpClient, the Party C++ SDK's public headers.
 - GOG Galaxy: GOG's SDK documentation and SDK headers (every version's layout).
-- Discord Game SDK: Discord's public Game SDK C header (`discord_game_sdk.h`, v2 and v3).
+- Discord Game SDK & Social SDK: Discord's public Game SDK C header (`discord_game_sdk.h`, v2 and v3) and Social SDK C header (`cdiscord.h`).
 - Photon: Luxon and Luxon Server (github.com/niansa/LuxonServer,
   gitlab.com/luxon_project/Luxon, BSD-3-Clause), ported; the behaviour of Photon's own
   .NET client.

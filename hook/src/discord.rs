@@ -1,4 +1,4 @@
-pub use peerparty_hook_discord::attach;
+pub use peerparty_hook_discord::{attach, attach_social};
 
 pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
     front: crate::net::Front::Discord,
