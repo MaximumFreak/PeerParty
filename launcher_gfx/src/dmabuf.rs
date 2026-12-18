@@ -217,6 +217,7 @@ mod imp {
     /// stalls mid-frame (`sent > 0`), the remainder is buffered and flushed before any
     /// subsequent message so the peer never sees a truncated frame.
     struct SendQueue {
+        active_peer_id: u64,
         frame: Vec<u8>,
         pending: Vec<u8>,
         pending_off: usize,
@@ -225,6 +226,7 @@ mod imp {
     impl SendQueue {
         fn new() -> Self {
             Self {
+                active_peer_id: 0,
                 frame: Vec::with_capacity(4 + 64),
                 pending: Vec::new(),
                 pending_off: 0,
@@ -234,6 +236,15 @@ mod imp {
         fn clear_pending(&mut self) {
             self.pending.clear();
             self.pending_off = 0;
+        }
+
+        fn set_active_peer(&mut self, peer_id: u64) {
+            self.active_peer_id = peer_id;
+            self.clear_pending();
+        }
+
+        fn clear_peer(&mut self) {
+            self.set_active_peer(0);
         }
 
         fn flush_pending(&mut self, fd: RawFd) -> io::Result<()> {
@@ -251,13 +262,25 @@ mod imp {
             Ok(())
         }
 
-        fn flush_if_pending(&mut self, fd: RawFd) {
-            if self.pending_off < self.pending.len() {
+        fn flush_if_pending(&mut self, peer_id: u64, fd: RawFd) {
+            if self.active_peer_id == peer_id && self.pending_off < self.pending.len() {
                 let _ = self.flush_pending(fd);
             }
         }
 
-        fn send_msg(&mut self, fd: RawFd, msg: &DmabufMsg, fds: &[RawFd]) -> io::Result<()> {
+        fn send_msg(
+            &mut self,
+            peer_id: u64,
+            fd: RawFd,
+            msg: &DmabufMsg,
+            fds: &[RawFd],
+        ) -> io::Result<()> {
+            if peer_id == 0 || self.active_peer_id != peer_id {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "dmabuf peer disconnected",
+                ));
+            }
             self.flush_pending(fd)?;
             self.frame.clear();
             self.frame.extend_from_slice(&[0u8; 4]);
@@ -614,6 +637,18 @@ mod imp {
 
     type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
+    #[derive(Clone)]
+    struct PeerHandle {
+        id: u64,
+        stream: Arc<UnixStream>,
+    }
+
+    impl PeerHandle {
+        fn as_raw_fd(&self) -> RawFd {
+            self.stream.as_raw_fd()
+        }
+    }
+
     struct ReceiverInner {
         slot: u32,
         shutdown: AtomicBool,
@@ -623,15 +658,18 @@ mod imp {
         surface: Mutex<Option<Arc<DmabufSurfaceSet>>>,
         latest_frame: Mutex<Option<(DmabufFrame, Option<OwnedFd>)>>,
         ring: Mutex<Option<Arc<RingBlock>>>,
-        peer: Mutex<Option<Arc<UnixStream>>>,
+        peer: Mutex<Option<PeerHandle>>,
         send_buf: Mutex<SendQueue>,
         host_caps: Mutex<Option<DmabufHostCaps>>,
         wake: Mutex<Option<WakeFn>>,
     }
 
     impl ReceiverInner {
-        fn send_msg_on_peer(&self, peer: &UnixStream, msg: &DmabufMsg, fds: &[RawFd]) {
-            let _ = self.send_buf.lock().send_msg(peer.as_raw_fd(), msg, fds);
+        fn send_msg_on_peer(&self, peer: &PeerHandle, msg: &DmabufMsg, fds: &[RawFd]) {
+            let _ = self
+                .send_buf
+                .lock()
+                .send_msg(peer.id, peer.as_raw_fd(), msg, fds);
         }
 
         fn fire_wake(&self) {
@@ -643,7 +681,7 @@ mod imp {
 
         fn clear_on_disconnect(&self) {
             *self.peer.lock() = None;
-            self.send_buf.lock().clear_pending();
+            self.send_buf.lock().clear_peer();
             self.active.store(false, Ordering::Release);
             self.imported.store(false, Ordering::Release);
             *self.surface.lock() = None;
@@ -665,7 +703,7 @@ mod imp {
         thread: Option<JoinHandle<()>>,
     }
 
-    fn send_release_on(inner: &ReceiverInner, peer: &UnixStream, generation: u32, slot: u8) {
+    fn send_release_on(inner: &ReceiverInner, peer: &PeerHandle, generation: u32, slot: u8) {
         inner.send_msg_on_peer(
             peer,
             &DmabufMsg::Release(DmabufRelease { generation, slot }),
@@ -673,19 +711,19 @@ mod imp {
         );
     }
 
-    fn send_latest_host_caps_on(inner: &ReceiverInner, peer: &UnixStream) {
+    fn send_latest_host_caps_on(inner: &ReceiverInner, peer: &PeerHandle) {
         // Hold `send_buf` across the `host_caps` snapshot and wire write so a concurrent
         // `Hello` and `set_host_caps` can never serialize older capabilities after newer ones.
         let mut queue = inner.send_buf.lock();
         let Some(caps) = inner.host_caps.lock().clone() else {
             return;
         };
-        let _ = queue.send_msg(peer.as_raw_fd(), &DmabufMsg::HostCaps(caps), &[]);
+        let _ = queue.send_msg(peer.id, peer.as_raw_fd(), &DmabufMsg::HostCaps(caps), &[]);
     }
 
     fn send_surface_reject_on(
         inner: &ReceiverInner,
-        peer: &UnixStream,
+        peer: &PeerHandle,
         generation: u32,
         force_linear: bool,
     ) {
@@ -699,7 +737,7 @@ mod imp {
         );
     }
 
-    fn send_latest_pace_ring_on(inner: &ReceiverInner, peer: &UnixStream) {
+    fn send_latest_pace_ring_on(inner: &ReceiverInner, peer: &PeerHandle) {
         // Hold `send_buf` across the `ring` snapshot and wire write so a concurrent `Hello`
         // and `bind_ring` can never serialize an older ring fd after a newer one.
         let mut queue = inner.send_buf.lock();
@@ -707,7 +745,7 @@ mod imp {
             return;
         };
         let Some(fd) = ring.file_raw_fd() else { return };
-        let _ = queue.send_msg(peer.as_raw_fd(), &DmabufMsg::PaceRing, &[fd]);
+        let _ = queue.send_msg(peer.id, peer.as_raw_fd(), &DmabufMsg::PaceRing, &[fd]);
     }
 
     impl DmabufReceiver {
@@ -910,6 +948,7 @@ mod imp {
 
     fn run_listener(listener: UnixListener, inner: Arc<ReceiverInner>) {
         let mut logged_hello = false;
+        let mut next_peer_id: u64 = 0;
         let mut reader = MsgReader::new();
         while !inner.shutdown.load(Ordering::Acquire) {
             let rc = poll_readable(listener.as_raw_fd(), 50);
@@ -934,12 +973,20 @@ mod imp {
             }
             let _ = stream.set_nonblocking(false);
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-            let peer = Arc::new(stream);
+            next_peer_id = next_peer_id.wrapping_add(1).max(1);
+            let peer = PeerHandle {
+                id: next_peer_id,
+                stream: Arc::new(stream),
+            };
+            inner.send_buf.lock().set_active_peer(peer.id);
             *inner.peer.lock() = Some(peer.clone());
             reader.reset();
 
             while !inner.shutdown.load(Ordering::Acquire) {
-                inner.send_buf.lock().flush_if_pending(peer.as_raw_fd());
+                inner
+                    .send_buf
+                    .lock()
+                    .flush_if_pending(peer.id, peer.as_raw_fd());
                 if !reader.has_buffered() {
                     let ready = poll_readable(peer.as_raw_fd(), 50);
                     if ready == 0 {
@@ -1635,6 +1682,7 @@ mod imp {
             }
 
             let mut queue = SendQueue::new();
+            queue.set_active_peer(1);
             let mut accepted = Vec::new();
             let mut hit_wouldblock = false;
             for generation in 1..=4096u32 {
@@ -1642,7 +1690,7 @@ mod imp {
                     generation,
                     slot: (generation % 3) as u8,
                 });
-                match queue.send_msg(tx.as_raw_fd(), &msg, &[]) {
+                match queue.send_msg(1, tx.as_raw_fd(), &msg, &[]) {
                     Ok(()) => accepted.push(generation),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         hit_wouldblock = true;
@@ -1668,6 +1716,7 @@ mod imp {
             let final_gen = 9999u32;
             queue
                 .send_msg(
+                    1,
                     tx.as_raw_fd(),
                     &DmabufMsg::Release(DmabufRelease {
                         generation: final_gen,
@@ -1684,6 +1733,118 @@ mod imp {
                     Ok(n) => raw.extend_from_slice(&tmp[..n]),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(e) => panic!("rx read error: {e}"),
+                }
+            }
+
+            let mut off = 0usize;
+            let mut decoded = Vec::new();
+            while off < raw.len() {
+                let len = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as usize;
+                let payload = &raw[off + 4..off + 4 + len];
+                match DmabufMsg::decode(payload) {
+                    Some(DmabufMsg::Release(r)) => decoded.push(r.generation),
+                    other => panic!("unexpected or corrupt message: {other:?}"),
+                }
+                off += 4 + len;
+            }
+            assert_eq!(decoded, accepted);
+        }
+
+        #[test]
+        fn send_queue_rejects_stale_peer_without_corrupting_active_pending() {
+            use std::io::Read;
+
+            let (tx1, rx1) = UnixStream::pair().expect("socketpair 1");
+            drop(rx1); // Closed peer 1 would return EPIPE if written.
+
+            let (tx2, mut rx2) = UnixStream::pair().expect("socketpair 2");
+            let sndbuf: libc::c_int = 4096;
+            unsafe {
+                libc::setsockopt(
+                    tx2.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDBUF,
+                    (&sndbuf as *const libc::c_int).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+            }
+
+            let mut queue = SendQueue::new();
+            queue.set_active_peer(1);
+            queue.clear_peer();
+            let err = queue
+                .send_msg(
+                    1,
+                    tx1.as_raw_fd(),
+                    &DmabufMsg::Release(DmabufRelease {
+                        generation: 1,
+                        slot: 0,
+                    }),
+                    &[],
+                )
+                .expect_err("disconnected peer must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+
+            queue.set_active_peer(2);
+            let mut accepted = Vec::new();
+            for generation in 1..=4096u32 {
+                let msg = DmabufMsg::Release(DmabufRelease {
+                    generation,
+                    slot: (generation % 3) as u8,
+                });
+                match queue.send_msg(2, tx2.as_raw_fd(), &msg, &[]) {
+                    Ok(()) => accepted.push(generation),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("unexpected send error on peer 2: {e}"),
+                }
+            }
+
+            // A concurrent stale send from peer 1 must neither flush peer 2's pending
+            // remainder onto peer 1 nor clear peer 2's pending buffer on EPIPE.
+            let stale_err = queue
+                .send_msg(
+                    1,
+                    tx1.as_raw_fd(),
+                    &DmabufMsg::Release(DmabufRelease {
+                        generation: 777,
+                        slot: 0,
+                    }),
+                    &[],
+                )
+                .expect_err("stale peer 1 must be rejected while peer 2 is active");
+            assert_eq!(stale_err.kind(), io::ErrorKind::BrokenPipe);
+
+            rx2.set_nonblocking(true).expect("rx2 nonblocking");
+            let mut raw = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                match rx2.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => raw.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("rx2 read error: {e}"),
+                }
+            }
+
+            queue
+                .send_msg(
+                    2,
+                    tx2.as_raw_fd(),
+                    &DmabufMsg::Release(DmabufRelease {
+                        generation: 8888,
+                        slot: 2,
+                    }),
+                    &[],
+                )
+                .expect("peer 2 send after drain");
+            accepted.push(8888);
+
+            loop {
+                match rx2.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => raw.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("rx2 read error: {e}"),
                 }
             }
 
