@@ -460,38 +460,56 @@ fn set_state(s: &mut State, h: u32, state: i32) {
     s.pending.push_back((cb, ev, server));
 }
 
+const MAX_FLUSH_ROUNDS: usize = 8;
+
 /// Delivers queued status changes. Runs on the game's thread, with no lock held while
 /// the game's code runs (it may call straight back in).
 fn flush() {
-    loop {
-        let next = {
-            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-            // Nothing comes for a handle once the game has closed it (Steam promises
-            // that, and the game may have freed what its user data points at).
-            let s = &mut *s;
-            while s
-                .pending
-                .front()
-                .is_some_and(|(_, ev, _)| !s.conns.contains_key(&ev.conn))
-            {
-                s.pending.pop_front();
+    flush_state(&STATE.inner);
+}
+
+fn flush_state(state: &Mutex<State>) {
+    // A status callback may call back into GNS (e.g. closing and reconnecting) and queue
+    // more transitions; bound the rounds per tick so a re-entrant loop cannot hang the frame.
+    for _ in 0..MAX_FLUSH_ROUNDS {
+        let mut remaining = crate::steam::lock_sdk(state, "steam.gns.s").pending.len();
+        if remaining == 0 {
+            return;
+        }
+        while remaining > 0 {
+            let next = {
+                let mut s = crate::steam::lock_sdk(state, "steam.gns.s");
+                // Nothing comes for a handle once the game has closed it (Steam promises
+                // that, and the game may have freed what its user data points at).
+                let mut popped = None;
+                while remaining > 0 {
+                    remaining -= 1;
+                    let Some(item) = s.pending.pop_front() else {
+                        break;
+                    };
+                    if s.conns.contains_key(&item.1.conn) {
+                        popped = Some(item);
+                        break;
+                    }
+                }
+                popped
+            };
+            let Some((cb, mut ev, server)) = next else {
+                break;
+            };
+            log!(
+                "steam-lan gns connection {:#x} state {} -> {}",
+                ev.conn,
+                ev.old,
+                ev.info.state
+            );
+            if cb != 0 {
+                let f: unsafe extern "C" fn(*mut StatusChanged) =
+                    unsafe { std::mem::transmute(cb) };
+                unsafe { f(&mut ev) };
+            } else {
+                crate::steam::inject_to(server, STATUS_CHANGED, bytes(&ev));
             }
-            s.pending.pop_front()
-        };
-        let Some((cb, mut ev, server)) = next else {
-            break;
-        };
-        log!(
-            "steam-lan gns connection {:#x} state {} -> {}",
-            ev.conn,
-            ev.old,
-            ev.info.state
-        );
-        if cb != 0 {
-            let f: unsafe extern "C" fn(*mut StatusChanged) = unsafe { std::mem::transmute(cb) };
-            unsafe { f(&mut ev) };
-        } else {
-            crate::steam::inject_to(server, STATUS_CHANGED, bytes(&ev));
         }
     }
 }
@@ -3033,6 +3051,104 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&buf6[..nul6]).expect("valid utf8"),
             "a😀"
+        );
+    }
+
+    #[test]
+    fn flush_bounds_reentrant_callbacks_and_skips_closed_handles() {
+        use std::sync::atomic::AtomicUsize;
+
+        static TEST_STATE: LazyLock<Mutex<State>> = LazyLock::new(init_gns_state);
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        static CLOSED_HITS: AtomicUsize = AtomicUsize::new(0);
+        static LIVE_HITS: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "C" fn requeue_cb(ev: *mut StatusChanged) {
+            RUNS.fetch_add(1, Ordering::Relaxed);
+            let h = unsafe { (*ev).conn };
+            let mut s = crate::steam::lock_sdk(&TEST_STATE, "steam.gns.s");
+            let next = s.conns.get(&h).map(|c| {
+                if c.state == CONNECTING {
+                    CONNECTED
+                } else {
+                    CONNECTING
+                }
+            });
+            if let Some(next) = next {
+                set_state(&mut s, h, next);
+            }
+        }
+
+        unsafe extern "C" fn close_self_cb(ev: *mut StatusChanged) {
+            CLOSED_HITS.fetch_add(1, Ordering::Relaxed);
+            let h = unsafe { (*ev).conn };
+            crate::steam::lock_sdk(&TEST_STATE, "steam.gns.s")
+                .conns
+                .remove(&h);
+        }
+
+        unsafe extern "C" fn live_cb(_ev: *mut StatusChanged) {
+            LIVE_HITS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        // 1. Re-entrant callback loop is bounded to MAX_FLUSH_ROUNDS per tick.
+        let h_loop = {
+            let mut s = crate::steam::lock_sdk(&TEST_STATE, "steam.gns.s");
+            let h = new_handle(&mut s);
+            let c = new_conn(
+                None,
+                format!("{PREFIX}test:{h:x}"),
+                0,
+                requeue_cb as *const () as usize,
+                IpAddr::default(),
+            );
+            s.conns.insert(h, c);
+            set_state(&mut s, h, CONNECTING);
+            h
+        };
+        flush_state(&TEST_STATE);
+        assert_eq!(RUNS.load(Ordering::Relaxed), MAX_FLUSH_ROUNDS);
+        {
+            let mut s = crate::steam::lock_sdk(&TEST_STATE, "steam.gns.s");
+            assert_eq!(s.pending.len(), 1);
+            s.conns.remove(&h_loop);
+            s.pending.clear();
+        }
+
+        // 2. Closing a handle inside a callback skips subsequent queued events for that handle
+        //    while still delivering events for other live handles in the same round.
+        {
+            let mut s = crate::steam::lock_sdk(&TEST_STATE, "steam.gns.s");
+            let h_close = new_handle(&mut s);
+            let c_close = new_conn(
+                None,
+                format!("{PREFIX}test:{h_close:x}"),
+                0,
+                close_self_cb as *const () as usize,
+                IpAddr::default(),
+            );
+            s.conns.insert(h_close, c_close);
+            set_state(&mut s, h_close, CONNECTING);
+            set_state(&mut s, h_close, CONNECTED);
+
+            let h_live = new_handle(&mut s);
+            let c_live = new_conn(
+                None,
+                format!("{PREFIX}test:{h_live:x}"),
+                0,
+                live_cb as *const () as usize,
+                IpAddr::default(),
+            );
+            s.conns.insert(h_live, c_live);
+            set_state(&mut s, h_live, CONNECTING);
+        }
+        flush_state(&TEST_STATE);
+        assert_eq!(CLOSED_HITS.load(Ordering::Relaxed), 1);
+        assert_eq!(LIVE_HITS.load(Ordering::Relaxed), 1);
+        assert!(
+            crate::steam::lock_sdk(&TEST_STATE, "steam.gns.s")
+                .pending
+                .is_empty()
         );
     }
 }
