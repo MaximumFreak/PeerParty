@@ -603,6 +603,55 @@ fn is_safe_rel(rel: &str) -> bool {
             .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(':'))
 }
 
+/// Normalizes a POSIX absolute path (`/a/b/../c/` -> `/a/c`), preserving the leading `/`.
+fn normalize_posix(path: &str) -> String {
+    let mut stack: Vec<&str> = Vec::new();
+    for comp in path.split(['/', '\\']) {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            c => stack.push(c),
+        }
+    }
+    if stack.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", stack.join("/"))
+    }
+}
+
+/// Joins a normalized zone root with a safe relative path, preserving POSIX `/` paths on
+/// Unix (e.g., Wine/Proton prefix paths) and `\` paths on Windows.
+fn join_root(root: &str, rel: &str) -> String {
+    if root.starts_with('/') && !root.starts_with("//") {
+        let base = normalize_posix(root);
+        if rel.is_empty() {
+            return base;
+        }
+        let tail = rel.replace('\\', "/");
+        let tail = tail.trim_matches('/');
+        if base == "/" {
+            format!("/{tail}")
+        } else {
+            format!("{base}/{tail}")
+        }
+    } else {
+        let base = normalize(root);
+        if rel.is_empty() {
+            base
+        } else {
+            let tail = rel.replace('/', "\\");
+            format!(
+                "{}\\{}",
+                base.trim_end_matches('\\'),
+                tail.trim_matches('\\')
+            )
+        }
+    }
+}
+
 /// The real path for `rel` in `zone` (None for Steam's userdata, whose folder only a
 /// recorded path knows, and a zone whose root isn't known).
 pub fn real_path(roots: &Roots, zone: Zone, rel: &str) -> Option<String> {
@@ -617,22 +666,13 @@ pub fn real_path(roots: &Roots, zone: Zone, rel: &str) -> Option<String> {
         Zone::SavedGames => roots.saved_games.clone(),
         Zone::GameDir => roots.game_dir.clone(),
         Zone::Other => {
-            let (i, rest) = rel.split_once('\\').unwrap_or((rel, ""));
-            let base = normalize(roots.extra.get(i.parse::<usize>().ok()?)?);
-            return Some(if rest.is_empty() {
-                base
-            } else {
-                format!("{}\\{rest}", base.trim_end_matches('\\'))
-            });
+            let (i, rest) = rel.split_once(['\\', '/']).unwrap_or((rel, ""));
+            let base = roots.extra.get(i.parse::<usize>().ok()?)?;
+            return Some(join_root(base, rest));
         }
         Zone::SteamUserdata => None,
     }?;
-    let root = normalize(&root);
-    Some(if rel.is_empty() {
-        root
-    } else {
-        format!("{}\\{rel}", root.trim_end_matches('\\'))
-    })
+    Some(join_root(&root, rel))
 }
 
 /// A later player's path for `rel` in `zone`.
@@ -1032,6 +1072,42 @@ mod tests {
             real_path(&r, Zone::LocalLow, r"Co\Game").as_deref(),
             Some(r"C:\Users\a\AppData\LocalLow\Co\Game")
         );
+        // POSIX roots (e.g., Wine/Proton prefixes on Linux) must keep leading `/` and `/`
+        // separators rather than degrading into relative backslash paths.
+        let posix = Roots {
+            local_low: Some(
+                "/home/deck/.local/share/Steam/steamapps/compatdata/48000/pfx/drive_c/users/steamuser/AppData/LocalLow/"
+                    .into(),
+            ),
+            game_dir: Some("/home/deck/games/a/../MyGame".into()),
+            extra: vec!["/mnt/saves/custom/".into()],
+            ..Roots::default()
+        };
+        assert_eq!(
+            real_path(&posix, Zone::LocalLow, r"Co\Game").as_deref(),
+            Some(
+                "/home/deck/.local/share/Steam/steamapps/compatdata/48000/pfx/drive_c/users/steamuser/AppData/LocalLow/Co/Game"
+            )
+        );
+        assert_eq!(
+            real_path(&posix, Zone::LocalLow, "").as_deref(),
+            Some(
+                "/home/deck/.local/share/Steam/steamapps/compatdata/48000/pfx/drive_c/users/steamuser/AppData/LocalLow"
+            )
+        );
+        assert_eq!(
+            real_path(&posix, Zone::GameDir, r"Saves\slot1.sav").as_deref(),
+            Some("/home/deck/games/MyGame/Saves/slot1.sav")
+        );
+        assert_eq!(
+            real_path(&posix, Zone::Other, r"0\slot1.dat").as_deref(),
+            Some("/mnt/saves/custom/slot1.dat")
+        );
+        assert_eq!(
+            real_path(&posix, Zone::Other, "0/slot1.dat").as_deref(),
+            Some("/mnt/saves/custom/slot1.dat")
+        );
+        assert_eq!(real_path(&posix, Zone::LocalLow, r"..\escape"), None);
         // A game kept in AppData is its folder, read through, not a save zone.
         let mut inside = r.clone();
         inside.game_dir = Some(r"C:\Users\a\AppData\Local\Programs\Game".into());
