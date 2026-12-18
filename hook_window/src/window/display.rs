@@ -707,6 +707,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// `SPI_GETWORKAREA`: retrieves the primary display's work area (`RECT`), spoofed to the
+/// virtual pane rect `(0, 0, w, h)` to match `GetMonitorInfo`'s `rcWork`.
+pub(super) const SPI_GETWORKAREA: u32 = 0x0030;
+
 /// `SPI_SETMOUSETRAILS`: mutates the global desktop mouse-trail setting, which should
 /// not leak out of a split-screen pane when an engine toggles it on cursor hide/show.
 pub(super) const SPI_SETMOUSETRAILS: u32 = 0x005D;
@@ -717,6 +721,26 @@ pub(super) fn should_noop_system_parameters_info(action: u32, in_pane: bool) -> 
     in_pane && action == SPI_SETMOUSETRAILS
 }
 
+/// Pure helper: returns the spoofed `SPI_GETWORKAREA` `RECT` (`(0, 0, w, h)`, matching
+/// `GetMonitorInfo`'s `rcWork`) when `action == SPI_GETWORKAREA`, `pv_param != 0`, and
+/// virtual-screen spoofing is active (`screen` is `Some((w, h))`).
+pub(super) fn spoofed_work_area_rect(
+    action: u32,
+    pv_param: usize,
+    screen: Option<(u32, u32)>,
+) -> Option<RECT> {
+    if action != SPI_GETWORKAREA || pv_param == 0 {
+        return None;
+    }
+    let (w, h) = screen?;
+    Some(RECT {
+        left: 0,
+        top: 0,
+        right: clamp_i32(w),
+        bottom: clamp_i32(h),
+    })
+}
+
 fn system_parameters_info_impl(
     cell: &DetourSlot<SystemParametersInfoFn>,
     action: u32,
@@ -725,6 +749,15 @@ fn system_parameters_info_impl(
     win_ini: u32,
 ) -> i32 {
     if should_noop_system_parameters_info(action, in_pane()) {
+        return 1;
+    }
+    if action == SPI_GETWORKAREA
+        && pv_param != 0
+        && in_pane()
+        && let Some(r) = spoofed_work_area_rect(action, pv_param, screen_for_caller())
+    {
+        // SAFETY: Win32 `SPI_GETWORKAREA` expects a non-null `PRECT` in `pvParam`.
+        unsafe { (pv_param as *mut RECT).write_unaligned(r) };
         return 1;
     }
     cell.get()

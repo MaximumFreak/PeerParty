@@ -1365,11 +1365,63 @@ fn system_parameters_info_noops_mouse_trails_only_in_pane() {
         display::SPI_SETMOUSETRAILS,
         false
     ));
-    // Non-mouse-trail SPI actions (e.g. SPI_GETWORKAREA = 0x0030, SPI_GETMOUSETRAILS = 0x005E)
-    // always forward untouched.
+    // Non-mouse-trail SPI actions are not no-oped by `should_noop_system_parameters_info`
+    // (`SPI_GETWORKAREA` is spoofed separately; other actions forward untouched).
     assert!(!display::should_noop_system_parameters_info(0x0030, true));
     assert!(!display::should_noop_system_parameters_info(0x005E, true));
     assert!(!display::should_noop_system_parameters_info(0, true));
+}
+
+#[test]
+fn system_parameters_info_spoofs_work_area_to_virtual_pane() {
+    assert_eq!(display::SPI_GETWORKAREA, 0x0030);
+    let r = display::spoofed_work_area_rect(display::SPI_GETWORKAREA, 0x1000, Some((960, 1080)))
+        .expect("SPI_GETWORKAREA with non-null buffer and active screen should spoof");
+    assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, 960, 1080));
+
+    // Null output pointer, inactive screen spoofing, or other actions return None.
+    assert!(
+        display::spoofed_work_area_rect(display::SPI_GETWORKAREA, 0, Some((960, 1080))).is_none()
+    );
+    assert!(display::spoofed_work_area_rect(display::SPI_GETWORKAREA, 0x1000, None).is_none());
+    assert!(
+        display::spoofed_work_area_rect(display::SPI_SETMOUSETRAILS, 0x1000, Some((960, 1080)))
+            .is_none()
+    );
+}
+
+#[test]
+fn redraw_window_scopes_null_hwnd_to_live_primary_in_pane() {
+    assert_eq!(zorder::scoped_redraw_hwnd(0, true, 0x1234), 0x1234);
+    assert_eq!(zorder::scoped_redraw_hwnd(0, true, 0), 0);
+    assert_eq!(zorder::scoped_redraw_hwnd(0, false, 0x1234), 0);
+    assert_eq!(zorder::scoped_redraw_hwnd(0x5678, true, 0x1234), 0x5678);
+}
+
+#[test]
+fn maximize_size_notify_rate_limits_and_packs_lparam() {
+    let t0 = Instant::now();
+    let mut last = None;
+    assert!(zorder::maximize_size_notify_due(&mut last, t0));
+    // Immediate re-invocation (e.g. WM_SIZE -> ShowWindow(SW_MAXIMIZE)) is suppressed.
+    assert!(!zorder::maximize_size_notify_due(
+        &mut last,
+        t0 + Duration::from_millis(50)
+    ));
+    assert!(!zorder::maximize_size_notify_due(
+        &mut last,
+        t0 + zorder::MAXIMIZE_SIZE_COOLDOWN - Duration::from_millis(1)
+    ));
+    assert!(zorder::maximize_size_notify_due(
+        &mut last,
+        t0 + zorder::MAXIMIZE_SIZE_COOLDOWN
+    ));
+
+    assert_eq!(
+        zorder::size_lparam(960, 1080),
+        (960 | (1080 << 16)) as isize
+    );
+    assert_eq!(zorder::size_lparam(-10, 0), 0);
 }
 
 #[test]

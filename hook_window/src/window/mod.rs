@@ -134,6 +134,7 @@ type SetWindowLongPtrFn = unsafe extern "system" fn(isize, i32, isize) -> isize;
 /// `GetWindowLongPtrW/A`, or on x86 `GetWindowLongW/A` (the same call there).
 type GetWindowLongPtrFn = unsafe extern "system" fn(isize, i32) -> isize;
 type ShowWindowFn = unsafe extern "system" fn(isize, i32) -> i32;
+type RedrawWindowFn = unsafe extern "system" fn(isize, *const RECT, isize, u32) -> i32;
 type DestroyWindowFn = unsafe extern "system" fn(isize) -> i32;
 type EnumDisplaySettingsExWFn = unsafe extern "system" fn(*const u16, u32, *mut u8, u32) -> i32;
 type EnumDisplaySettingsExAFn = unsafe extern "system" fn(*const u8, u32, *mut u8, u32) -> i32;
@@ -239,6 +240,7 @@ detours! {
     GET_LONG_PTR_W: GetWindowLongPtrFn;
     GET_LONG_PTR_A: GetWindowLongPtrFn;
     SHOW_WINDOW: ShowWindowFn;
+    REDRAW_WINDOW: RedrawWindowFn;
     DESTROY_WINDOW: DestroyWindowFn;
     ENUM_DISP_EX_W: EnumDisplaySettingsExWFn;
     ENUM_DISP_EX_A: EnumDisplaySettingsExAFn;
@@ -922,6 +924,12 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
         );
     }
     one!(SHOW_WINDOW, c"ShowWindow", ShowWindowFn, detour_show_window);
+    one!(
+        REDRAW_WINDOW,
+        c"RedrawWindow",
+        RedrawWindowFn,
+        detour_redraw_window
+    );
     one!(
         DESTROY_WINDOW,
         c"DestroyWindow",
