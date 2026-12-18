@@ -37,7 +37,7 @@ use crate::sys::lock_order::{LockLevel, lock_ordered};
 use d3d9_com::{
     Direct3D9ExExt, Direct3D9Ext, Direct3DDevice9Ext, Direct3DStateBlock9Ext, Direct3DSurface9Ext,
     Direct3DSwapChain9Ext, Direct3DTexture9Ext, IDirect3D9, IDirect3D9Ex, IDirect3DDevice9,
-    IDirect3DStateBlock9, IDirect3DSwapChain9, IDirect3DTexture9, Viewport9,
+    IDirect3DStateBlock9, IDirect3DSurface9, IDirect3DSwapChain9, IDirect3DTexture9, Viewport9,
 };
 
 type Present = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> i32;
@@ -128,6 +128,9 @@ struct D3d9State {
     /// True once the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and `d3d9modes`)
     /// have been installed.
     split_hooked: AtomicBool,
+    /// True once swap chain 0 (or `IDirect3DDevice9::Present`/`PresentEx`) has presented,
+    /// so secondary `IDirect3DSwapChain9` fallback presents don't double-present.
+    implicit_presented: AtomicBool,
 }
 
 impl D3d9State {
@@ -137,6 +140,7 @@ impl D3d9State {
             has_tex: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),
             split_hooked: AtomicBool::new(false),
+            implicit_presented: AtomicBool::new(false),
         }
     }
 }
@@ -162,6 +166,13 @@ fn device_lost_after_present(was_lost: bool, hr: i32) -> (bool, bool) {
     } else {
         (was_lost, false)
     }
+}
+
+/// Whether an `IDirect3DSwapChain9::Present` call should drive overlay/capture: always
+/// for swap chain 0 (the implicit swap chain), or as a fallback for a secondary swap
+/// chain when swap chain 0 has never presented.
+fn should_present_swapchain(is_implicit: bool, implicit_has_presented: bool) -> bool {
+    is_implicit || !implicit_has_presented
 }
 
 fn wants_split_hooks() -> bool {
@@ -515,10 +526,27 @@ fn device_hwnd(device: &ComPtr<IDirect3DDevice9>, wnd: usize) -> usize {
         .map_or(0, |cp| cp.focus_window)
 }
 
+/// Gets back buffer 0 from a secondary swap chain (`IDirect3DSwapChain9::GetBackBuffer`,
+/// slot 5) when presenting through one, else from the device's implicit swap chain 0.
+fn back_buffer(
+    device: &ComPtr<IDirect3DDevice9>,
+    secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
+) -> Option<ComPtr<IDirect3DSurface9>> {
+    if let Some(sc) = secondary
+        && let Some(back) = com::com_call_ptr_opt!(sc.as_raw(), 5, (0u32 => u32, 0u32 => u32))
+    {
+        return Some(back);
+    }
+    device.get_back_buffer(0, 0, 0)
+}
+
 /// The first back buffer's size, as the game's viewport (`super::report_viewport`).
-fn report_size(device: &ComPtr<IDirect3DDevice9>, wnd: usize) {
-    // IDirect3DDevice9::GetBackBuffer (slot 18).
-    let Some(back) = device.get_back_buffer(0, 0, 0) else {
+fn report_size(
+    device: &ComPtr<IDirect3DDevice9>,
+    wnd: usize,
+    secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
+) {
+    let Some(back) = back_buffer(device, secondary) else {
         return;
     };
     let desc = back.get_desc().unwrap_or_default();
@@ -530,7 +558,11 @@ fn report_size(device: &ComPtr<IDirect3DDevice9>, wnd: usize) {
     super::report_viewport(desc.width, desc.height, hwnd, "d3d9");
 }
 
-fn draw(device: &ComPtr<IDirect3DDevice9>, wnd: usize) {
+fn draw(
+    device: &ComPtr<IDirect3DDevice9>,
+    wnd: usize,
+    secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
+) {
     let Some(f) = frame() else {
         // Don't keep a D3DPOOL_DEFAULT texture + state block + device ref alive when
         // no overlay/toast is showing: exclusive-fullscreen D3D9 devices lose their
@@ -548,7 +580,7 @@ fn draw(device: &ComPtr<IDirect3DDevice9>, wnd: usize) {
         return;
     }
     let old_rt = device.get_render_target(0);
-    if let Some(back) = device.get_back_buffer(0, 0, 0) {
+    if let Some(back) = back_buffer(device, secondary) {
         let desc = back.get_desc().unwrap_or_default();
         super::report_viewport(desc.width, desc.height, device_hwnd(device, wnd), "d3d9");
         let (w, h) = (desc.width as f32, desc.height as f32);
@@ -635,6 +667,16 @@ pub(super) fn in_present() -> bool {
 }
 
 fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
+    STATE.implicit_presented.store(true, Ordering::Release);
+    presenting_swap(dev, wnd, None, real)
+}
+
+fn presenting_swap(
+    dev: usize,
+    wnd: usize,
+    secondary: Option<&ComPtr<IDirect3DSwapChain9>>,
+    real: impl FnOnce() -> i32,
+) -> i32 {
     let guard = super::FlagGuard::enter(&IN_PRESENT);
     let outer = guard.is_outer();
     let lost = STATE.device_lost.load(Ordering::Acquire);
@@ -649,7 +691,7 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
         // other APIs do: the pane is fitted to it. In single-instance play with no
         // overlay showing, avoid touching the device's back buffer every frame (`draw`
         // still reports the viewport whenever an overlay frame is active).
-        let _ = std::panic::catch_unwind(|| report_size(dev_ref, wnd));
+        let _ = std::panic::catch_unwind(|| report_size(dev_ref, wnd, secondary));
     }
     // Drawn with Vulkan underneath (DXVK): drawn into and copied there.
     let lower = outer
@@ -663,7 +705,7 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
         super::note_higher_layer_present(hwnd, "d3d9");
         super::presented();
         if let Some(dev_ref) = dev_ref.as_ref() {
-            let _ = std::panic::catch_unwind(|| draw(dev_ref, wnd));
+            let _ = std::panic::catch_unwind(|| draw(dev_ref, wnd, secondary));
         }
         // After the overlay: the session shows the frame as the window would.
         if super::capture::enabled() {
@@ -722,8 +764,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    /// A present through the device's swap chain: drawn and copied as the device's own when
-    /// it is the device's first (implicit) swap chain, whose back buffer those use.
+    /// A present through a Direct3D 9 swap chain: drawn and copied as the device's own
+    /// when it is swap chain 0 (implicit), or as a fallback for a secondary swap chain
+    /// when swap chain 0 has never presented.
     unsafe extern "system" fn swap_present_hook(sc: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
         let real = || {
             HOOKS.swap_present.call_or(E_FAIL, |h| unsafe { h.call(sc, src, dst, wnd, dirty, flags) })
@@ -743,7 +786,11 @@ crate::sys::ffi::ffi_fn! {
             .get_swap_chain(0)
             .is_some_and(|first| first.as_raw() == sc);
         if implicit {
-            presenting(dev.as_raw(), wnd, real)
+            STATE.implicit_presented.store(true, Ordering::Release);
+        }
+        if should_present_swapchain(implicit, STATE.implicit_presented.load(Ordering::Acquire)) {
+            let secondary = (!implicit).then_some(&*sc_ref);
+            presenting_swap(dev.as_raw(), wnd, secondary, real)
         } else {
             real()
         }
@@ -753,6 +800,7 @@ crate::sys::ffi::ffi_fn! {
 fn finish_d3d9_reset(dev: usize, want_fs: bool, hr: i32) -> i32 {
     if hr >= 0 {
         STATE.device_lost.store(false, Ordering::Release);
+        STATE.implicit_presented.store(false, Ordering::Release);
         super::fullscreen::note_d3d9_fullscreen(dev, want_fs);
         if crate::window::in_pane() {
             crate::window::sync_window_size();
@@ -786,6 +834,7 @@ fn finish_d3d9_create(out: *mut usize, want_fs: bool, hr: i32) -> i32 {
     if hr >= 0 && !out.is_null() {
         let dev = unsafe { *out };
         if dev != 0 {
+            STATE.implicit_presented.store(false, Ordering::Release);
             super::fullscreen::note_d3d9_fullscreen(dev, want_fs);
         }
     }
@@ -1060,6 +1109,14 @@ mod tests {
         assert_eq!(valid_locked_pitch(buf.as_ptr(), 28, 8), None);
         assert_eq!(valid_locked_pitch(buf.as_ptr(), 32, 8), Some(32));
         assert_eq!(valid_locked_pitch(buf.as_ptr(), 64, 8), Some(64));
+    }
+
+    #[test]
+    fn secondary_swapchain_only_presents_before_implicit_swapchain() {
+        assert!(should_present_swapchain(true, false));
+        assert!(should_present_swapchain(true, true));
+        assert!(should_present_swapchain(false, false));
+        assert!(!should_present_swapchain(false, true));
     }
 
     #[cfg(target_arch = "x86")]

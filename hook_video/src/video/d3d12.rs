@@ -55,10 +55,18 @@ impl D3d12Hooks {
     }
 }
 
-/// Bounded map of direct command queues (`queue -> (device, insertion_order)`), avoiding
-/// hot-path linear scans and tracking FIFO eviction order cleanly.
+#[derive(Clone, Copy)]
+struct DirectQueueEntry {
+    device: usize,
+    order: u64,
+    in_present: bool,
+}
+
+/// Bounded map of direct command queues (`queue -> DirectQueueEntry`), avoiding
+/// hot-path linear scans, preferring queues observed during `dxgi::in_present()`, and
+/// tracking FIFO eviction order cleanly.
 struct DirectQueueTable {
-    entries: BTreeMap<usize, (usize, u64)>,
+    entries: BTreeMap<usize, DirectQueueEntry>,
     clock: u64,
 }
 
@@ -74,15 +82,28 @@ impl DirectQueueTable {
         self.entries.contains_key(&queue)
     }
 
-    fn insert(&mut self, queue: usize, device: usize) -> Option<usize> {
-        if self.entries.contains_key(&queue) {
+    fn mark_in_present(&mut self, queue: usize) -> bool {
+        if let Some(entry) = self.entries.get_mut(&queue) {
+            entry.in_present = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn insert(&mut self, queue: usize, device: usize, in_present: bool) -> Option<usize> {
+        if let Some(entry) = self.entries.get_mut(&queue) {
+            if in_present {
+                entry.in_present = true;
+            }
             return None;
         }
         let evicted = if self.entries.len() >= MAX_QUEUES {
+            // Prefer evicting the oldest non-presenting queue before any queue seen in Present.
             let oldest = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (_, order))| *order)
+                .min_by_key(|(_, e)| (e.in_present, e.order))
                 .map(|(q, _)| *q);
             if let Some(q) = oldest {
                 self.entries.remove(&q);
@@ -92,27 +113,34 @@ impl DirectQueueTable {
             None
         };
         self.clock = self.clock.wrapping_add(1);
-        self.entries.insert(queue, (device, self.clock));
+        self.entries.insert(
+            queue,
+            DirectQueueEntry {
+                device,
+                order: self.clock,
+                in_present,
+            },
+        );
         evicted
     }
 
     fn first_for_device(&self, device: usize) -> Option<usize> {
         self.entries
             .iter()
-            .filter(|(_, (dev, _))| *dev == device)
-            .min_by_key(|(_, (_, order))| *order)
+            .filter(|(_, e)| e.device == device)
+            .min_by_key(|(_, e)| (!e.in_present, e.order))
             .map(|(queue, _)| *queue)
     }
 
     fn has_device(&self, device: usize) -> bool {
-        self.entries.values().any(|(dev, _)| *dev == device)
+        self.entries.values().any(|e| e.device == device)
     }
 
     fn remove_device(&mut self, device: usize) -> Vec<usize> {
         let removed: Vec<usize> = self
             .entries
             .iter()
-            .filter(|(_, (dev, _))| *dev == device)
+            .filter(|(_, e)| e.device == device)
             .map(|(queue, _)| *queue)
             .collect();
         for queue in &removed {
@@ -123,6 +151,17 @@ impl DirectQueueTable {
 
     fn sync_direct(&self, slots: &[AtomicUsize; MAX_QUEUES]) {
         let mut iter = self.entries.keys().copied();
+        for slot in slots {
+            slot.store(iter.next().unwrap_or(0), Ordering::Relaxed);
+        }
+    }
+
+    fn sync_present_direct(&self, slots: &[AtomicUsize; MAX_QUEUES]) {
+        let mut iter = self
+            .entries
+            .iter()
+            .filter(|(_, e)| e.in_present)
+            .map(|(q, _)| *q);
         for slot in slots {
             slot.store(iter.next().unwrap_or(0), Ordering::Relaxed);
         }
@@ -199,6 +238,8 @@ struct D3d12State {
     has_queues: AtomicBool,
     /// Lock-free mirror of `queues`'s keys so `ExecuteCommandLists` skips locking on hits.
     direct: [AtomicUsize; MAX_QUEUES],
+    /// Lock-free mirror of `queues`'s keys already observed during `dxgi::in_present()`.
+    present_direct: [AtomicUsize; MAX_QUEUES],
     ignored: [AtomicUsize; MAX_IGNORED],
     ignored_next: AtomicUsize,
     /// Swap chains and the queue each was made on (AddRef'd, kept).
@@ -212,6 +253,7 @@ impl D3d12State {
             queues: Mutex::new("video.d3d12.queues", DirectQueueTable::new()),
             has_queues: AtomicBool::new(false),
             direct: [const { AtomicUsize::new(0) }; MAX_QUEUES],
+            present_direct: [const { AtomicUsize::new(0) }; MAX_QUEUES],
             ignored: [const { AtomicUsize::new(0) }; MAX_IGNORED],
             ignored_next: AtomicUsize::new(0),
             swap_queues: Mutex::new("video.d3d12.swap_queues", SwapQueueTable::new()),
@@ -221,6 +263,12 @@ impl D3d12State {
 
     fn is_direct(&self, queue: usize) -> bool {
         self.direct
+            .iter()
+            .any(|d| d.load(Ordering::Relaxed) == queue)
+    }
+
+    fn is_present_direct(&self, queue: usize) -> bool {
+        self.present_direct
             .iter()
             .any(|d| d.load(Ordering::Relaxed) == queue)
     }
@@ -295,8 +343,16 @@ fn install_now() {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize) {
-        if queue != 0 && !STATE.is_direct(queue) && !STATE.is_ignored(queue) {
-            let _ = std::panic::catch_unwind(|| note_queue(queue));
+        if queue != 0 && !STATE.is_ignored(queue) {
+            let in_present = super::dxgi::in_present();
+            let need_note = if in_present {
+                !STATE.is_present_direct(queue)
+            } else {
+                !STATE.is_direct(queue)
+            };
+            if need_note {
+                let _ = std::panic::catch_unwind(|| note_queue(queue, in_present));
+            }
         }
         HOOKS
             .execute
@@ -304,8 +360,22 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-fn note_queue(queue: usize) {
-    if STATE.is_direct(queue) || STATE.is_ignored(queue) {
+fn note_queue(queue: usize, in_present: bool) {
+    if STATE.is_ignored(queue) {
+        return;
+    }
+    if in_present {
+        if STATE.is_present_direct(queue) {
+            return;
+        }
+        if STATE.is_direct(queue) {
+            let mut q = crate::sys::lock(&STATE.queues);
+            if q.mark_in_present(queue) {
+                q.sync_present_direct(&STATE.present_direct);
+                return;
+            }
+        }
+    } else if STATE.is_direct(queue) {
         return;
     }
     let Some(queue_ref) = (unsafe { ComRef::<ID3D12CommandQueue>::from_raw(queue) }) else {
@@ -319,13 +389,21 @@ fn note_queue(queue: usize) {
     let (old, dev) = {
         let mut q = crate::sys::lock(&STATE.queues);
         if q.contains(queue) {
+            if in_present && q.mark_in_present(queue) {
+                q.sync_present_direct(&STATE.present_direct);
+            }
             return;
         }
         let Some(dev) = queue_ref.device() else {
             return;
         };
-        let old = q.insert(queue_ref.to_owned_ptr().into_raw(), dev.as_raw());
+        let old = q.insert(
+            queue_ref.to_owned_ptr().into_raw(),
+            dev.as_raw(),
+            in_present,
+        );
         q.sync_direct(&STATE.direct);
+        q.sync_present_direct(&STATE.present_direct);
         STATE.has_queues.store(!q.is_empty(), Ordering::Release);
         (old, dev)
     };
@@ -410,6 +488,7 @@ pub fn forget_device(device: usize) {
         let mut q = crate::sys::lock(&STATE.queues);
         let out = q.remove_device(device);
         q.sync_direct(&STATE.direct);
+        q.sync_present_direct(&STATE.present_direct);
         STATE.has_queues.store(!q.is_empty(), Ordering::Release);
         out
     } else {
@@ -635,15 +714,15 @@ mod tests {
         let mut table = DirectQueueTable::new();
         for i in 1..=MAX_QUEUES {
             let dev = if i <= 2 { 0xD1 } else { 0xD2 };
-            assert_eq!(table.insert(0x100 + i, dev), None);
+            assert_eq!(table.insert(0x100 + i, dev, false), None);
         }
         // Duplicate insert is a no-op.
-        assert_eq!(table.insert(0x101, 0xD1), None);
+        assert_eq!(table.insert(0x101, 0xD1, false), None);
         assert_eq!(table.first_for_device(0xD1), Some(0x101));
         assert!(table.has_device(0xD1));
 
         // Exceeding MAX_QUEUES evicts the oldest queue (0x101).
-        assert_eq!(table.insert(0x200, 0xD3), Some(0x101));
+        assert_eq!(table.insert(0x200, 0xD3, false), Some(0x101));
         assert!(!table.contains(0x101));
         assert_eq!(table.first_for_device(0xD1), Some(0x102));
 
@@ -656,6 +735,39 @@ mod tests {
         table.sync_direct(&slots);
         assert!(slots.iter().any(|s| s.load(Ordering::Relaxed) == 0x200));
         assert!(!slots.iter().any(|s| s.load(Ordering::Relaxed) == 0x102));
+    }
+
+    #[test]
+    fn direct_queue_table_prefers_present_queue_over_earlier_queue() {
+        let mut table = DirectQueueTable::new();
+        assert_eq!(table.insert(0x101, 0xD1, false), None);
+        assert_eq!(table.insert(0x102, 0xD1, false), None);
+        assert_eq!(table.first_for_device(0xD1), Some(0x101));
+
+        // Promoting 0x102 when observed during IN_PRESENT makes it preferred over 0x101.
+        assert!(table.mark_in_present(0x102));
+        assert_eq!(table.first_for_device(0xD1), Some(0x102));
+
+        let present_slots = [const { AtomicUsize::new(0) }; MAX_QUEUES];
+        table.sync_present_direct(&present_slots);
+        assert!(
+            present_slots
+                .iter()
+                .any(|s| s.load(Ordering::Relaxed) == 0x102)
+        );
+        assert!(
+            !present_slots
+                .iter()
+                .any(|s| s.load(Ordering::Relaxed) == 0x101)
+        );
+
+        // Fill table to capacity and confirm non-present 0x101 is evicted before presenting 0x102.
+        for i in 3..=MAX_QUEUES {
+            assert_eq!(table.insert(0x100 + i, 0xD2, false), None);
+        }
+        assert_eq!(table.insert(0x200, 0xD3, false), Some(0x101));
+        assert!(table.contains(0x102));
+        assert_eq!(table.first_for_device(0xD1), Some(0x102));
     }
 
     #[test]

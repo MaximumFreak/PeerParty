@@ -68,6 +68,23 @@ pub(crate) fn register_host_services() {
     peerparty_hook_rt::host::set_host(&host::HookHost);
 }
 
+/// Pins the hook DLL in process memory so an unexpected `FreeLibrary` can never unmap
+/// active detours while game threads are executing through them.
+fn pin_self() {
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+    };
+    let mut pinned: HMODULE = std::ptr::null_mut();
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            DllMain as *const () as *const u16,
+            &mut pinned,
+        );
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn DllMain(
     module: *mut core::ffi::c_void,
@@ -78,6 +95,7 @@ pub extern "system" fn DllMain(
         // LoadLibrary of the hook runs on the game's main thread, under the
         // loader lock, before the entry point. Keep going even if init panics
         // so a bug here doesn't fail the load with an empty error.
+        pin_self();
         // Before any lock of core's traced mutexes is taken: what a wait on one finds goes to the log
         // (`deadlock: ...` for a cycle or a lock held twice, `lock: ...` for a gone holder or a long wait).
         peerparty_core::sync::set_reporter(|text| log!("{text}"));

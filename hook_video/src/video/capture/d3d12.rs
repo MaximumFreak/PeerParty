@@ -10,7 +10,7 @@ use super::super::d3d12::d3d12_com::{
     ID3D12CommandAllocator, ID3D12CommandQueue, ID3D12Device, ID3D12Fence,
     ID3D12GraphicsCommandList, ID3D12Resource, IDXGISwapChain3,
 };
-use super::d3d11::GENERIC_ALL;
+use super::d3d11::{GENERIC_ALL, is_fence_device_removed};
 use super::ring::{pick_ready, publish, report, retire};
 use super::{Kind, epoch, next_generation, typeless};
 use crate::log;
@@ -72,6 +72,7 @@ pub struct D3d12Capture {
     height: u32,
     format: u32,
     value: u64,
+    device_removed: bool,
 }
 
 unsafe impl Send for D3d12Capture {}
@@ -99,8 +100,14 @@ impl D3d12Capture {
             height,
             format,
             value: 0,
+            device_removed: false,
         };
         c.make().then_some(c)
+    }
+
+    /// Whether a fence reported device removal (`GetCompletedValue() == u64::MAX`).
+    pub(in crate::video) fn is_device_removed(&self) -> bool {
+        self.device_removed
     }
 
     pub(in crate::video) fn report_as(&self, color_space: u32, api: &str) {
@@ -220,8 +227,13 @@ impl D3d12Capture {
         let release_fence = self.release_fence.as_ref()?;
         let queue = self.queue.as_ref()?;
         let done = content.completed_value();
+        let released = release_fence.completed_value();
+        if is_fence_device_removed(done) || is_fence_device_removed(released) {
+            self.device_removed = true;
+            return None;
+        }
         let li = self.lists.iter().position(|l| l.value <= done)?;
-        let slot = pick_ready(self.generation, release_fence.completed_value(), done)?;
+        let slot = pick_ready(self.generation, released, done)?;
         let dst = self.textures[slot].as_ref()?;
         let entry = &mut self.lists[li];
         if entry.allocator.reset() < 0 || entry.list.reset(&entry.allocator, 0) < 0 {
@@ -398,6 +410,25 @@ impl D3d12Frames {
         }
         if let Some(c) = self.cap.as_mut() {
             c.capture(buffer.as_raw());
+            if c.is_device_removed() {
+                log!(
+                    "video: Direct3D 12 fence reported device removed (u64::MAX); tearing down capture"
+                );
+                self.cap = None;
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fence_device_removed_detects_u64_max() {
+        assert!(is_fence_device_removed(u64::MAX));
+        assert!(!is_fence_device_removed(0));
+        assert!(!is_fence_device_removed(42));
+        assert!(!is_fence_device_removed(u64::MAX - 1));
     }
 }
