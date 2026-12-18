@@ -67,11 +67,12 @@ impl BitWriter {
     pub fn f64(&mut self, v: f64) {
         self.u64(v.to_bits());
     }
-    /// A PlayerRef from its raw value (index + 1, 0 = none).
+    /// A PlayerRef from its raw value (index + 1, 0 = none, -1 = MasterClient).
     pub fn player(&mut self, raw: i32) {
-        self.bool(raw > 0);
-        if raw > 0 {
-            self.leb((raw - 1) as u32);
+        let valid = raw == -1 || raw > 0;
+        self.bool(valid);
+        if valid {
+            self.leb(raw.wrapping_sub(1) as u32);
         }
     }
 }
@@ -110,10 +111,11 @@ impl BitReader<'_> {
     pub fn f64(&mut self) -> Option<f64> {
         self.u64().map(f64::from_bits)
     }
-    /// A PlayerRef, as its raw value.
+    /// A PlayerRef, as its raw value (index + 1, 0 = none, -1 = MasterClient).
     pub fn player(&mut self) -> Option<i32> {
         if self.bool()? {
-            i32::try_from(self.leb()?).ok()?.checked_add(1)
+            let raw = self.leb()?.wrapping_add(1) as i32;
+            (raw == -1 || raw > 0).then_some(raw)
         } else {
             Some(0)
         }
@@ -235,6 +237,8 @@ struct Object {
     words: Vec<i32>,
     /// The server tick each word last changed at (0 = never).
     changed: Vec<i32>,
+    /// When the state authority last moved: its new holder gets what changed until then.
+    authority_tick: i32,
     /// Where this Fusion version's header keeps the state authority and the flags.
     authority_at: usize,
     flags_at: usize,
@@ -246,6 +250,7 @@ impl Object {
         Object {
             words,
             changed: vec![0; n],
+            authority_tick: 0,
             authority_at: word::STATE_AUTHORITY,
             flags_at: word::FLAGS,
         }
@@ -262,6 +267,11 @@ impl Object {
             self.changed[i] = tick;
         }
     }
+    fn set_authority(&mut self, raw: i32, tick: i32) {
+        let at = self.authority_at;
+        self.set(at, raw, tick);
+        self.authority_tick = tick;
+    }
 }
 
 /// msg flags (SimulationMessage.FLAG_*).
@@ -272,6 +282,7 @@ mod msg {
     pub const TARGET_PLAYER: u32 = 16;
     pub const TARGET_SERVER: u32 = 32;
     pub const INTERNAL: u32 = 64;
+    pub const ALLOW_ROUNDTRIP: u32 = 128;
     pub const SCENE_LOAD: i32 = 1;
     pub const SCENE_OBJECT_DATA: i32 = 2;
     pub const REQUEST_STATE_AUTHORITY: i32 = 4;
@@ -405,6 +416,7 @@ impl Ema {
 struct Sent {
     tick: i32,
     create_unconfirmed: bool,
+    create_in_flight: bool,
 }
 
 /// What one sent packet carried, for when it's acknowledged or lost.
@@ -431,6 +443,7 @@ struct Conn {
     fragments: Option<(u16, u8, Vec<u8>)>,
     // simulation
     objects: HashMap<u32, Sent>,
+    object_cursor: u32,
     destroys: Vec<u32>,
     acked_globals: [i32; 32],
     out: VecDeque<Message>,
@@ -790,6 +803,7 @@ impl Server {
                     window: VecDeque::new(),
                     fragments: None,
                     objects: HashMap::new(),
+                    object_cursor: 0,
                     destroys: Vec::new(),
                     acked_globals: [0; 32],
                     out: VecDeque::new(),
@@ -830,6 +844,9 @@ impl Server {
             self.core.started_ms = Some(now);
             self.core.tick = 1;
             for o in self.objects.values_mut() {
+                if o.authority_tick > 1 {
+                    o.authority_tick = 1;
+                }
                 for t in &mut o.changed {
                     if *t > 1 {
                         *t = 1;
@@ -912,8 +929,7 @@ impl Server {
                 self.destroy(id, None);
                 gone += 1;
             } else if let Some(o) = self.objects.get_mut(&id) {
-                let at = o.authority_at;
-                o.set(at, 0, tick);
+                o.set_authority(0, tick);
                 kept += 1;
             }
         }
@@ -979,7 +995,10 @@ impl Server {
             return;
         };
         let d = distance(h.seq, c.recv_seq);
-        if d <= 0 || d > 1024 {
+        if d == 0 || d > 1024 || d <= -64 {
+            return;
+        }
+        if d < 0 && (c.recv_mask & (1u64 << (-d) as u32)) != 0 {
             return;
         }
         let whole = if h.fragment != 0 {
@@ -1005,12 +1024,15 @@ impl Server {
                 _ => return,
             }
         } else {
-            c.fragments = None;
             std::borrow::Cow::Borrowed(data)
         };
-        c.recv_seq = h.seq;
-        c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
-        self.acks(actor, h, now);
+        if d > 0 {
+            c.recv_seq = h.seq;
+            c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
+            self.acks(actor, h, now);
+        } else {
+            c.recv_mask |= 1u64 << (-d) as u32;
+        }
         if h.kind == packet::NOTIFY_RELIABLE {
             if self.v2.is_some() {
                 self.reliable_v2(actor, &whole[packet::HEADER..]);
@@ -1045,15 +1067,28 @@ impl Server {
             for (id, _) in e.objects {
                 if let Some(s) = c.objects.get_mut(&id) {
                     s.create_unconfirmed = false;
+                    s.create_in_flight = false;
                 }
             }
         }
+        if !lost.is_empty() {
+            self.requeue_lost(actor, lost);
+        }
+    }
+
+    fn requeue_lost(&mut self, actor: i32, lost: Vec<Envelope>) {
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         let mut lost_messages = Vec::new();
         let mut lost_reliable = Vec::new();
         for e in lost {
             for (id, reset) in e.objects {
                 if let Some(s) = c.objects.get_mut(&id) {
                     s.tick = s.tick.min(reset);
+                    if reset == 0 {
+                        s.create_in_flight = false;
+                    }
                 }
             }
             for id in e.destroys {
@@ -1067,10 +1102,14 @@ impl Server {
             }
         }
         for m in lost_messages.into_iter().rev() {
-            c.out.push_front(m);
+            if c.out.len() < OUT_MAX {
+                c.out.push_front(m);
+            }
         }
         for s in lost_reliable.into_iter().rev() {
-            c.reliable_out.push_front(s);
+            if c.reliable_out.len() < OUT_MAX {
+                c.reliable_out.push_front(s);
+            }
         }
     }
 
@@ -1106,8 +1145,11 @@ impl Server {
     fn state(&mut self, actor: i32, r: &mut BitReader, now: i64) -> Option<()> {
         // Inputs: the ticks the client simulated.
         let n = r.u32()? as i32;
+        if !(0..=1024).contains(&n) {
+            return None;
+        }
         let mut ticks = Vec::new();
-        for _ in 0..n.clamp(0, 1024) {
+        for _ in 0..n {
             ticks.push(r.varlen(8)? as i32);
         }
         let aoi = r.u8()?;
@@ -1119,7 +1161,10 @@ impl Server {
         let mut destroys = Vec::new();
         if r.bool()? {
             let n = r.varlen(8)?;
-            for _ in 0..n.min(4096) {
+            if n > 4096 {
+                return None;
+            }
+            for _ in 0..n {
                 destroys.push(r.varlen(8)? as u32);
             }
         }
@@ -1183,8 +1228,18 @@ impl Server {
                 w[word::FLAGS] = fl;
                 let mut o = Object::new(w);
                 // The creator holds state authority until it says otherwise.
-                o.set(word::STATE_AUTHORITY, raw, tick);
+                o.set_authority(raw, tick);
                 self.objects.insert(id, o);
+                if let Some(c) = self.conns.get_mut(&actor) {
+                    c.objects.insert(
+                        id,
+                        Sent {
+                            tick,
+                            create_unconfirmed: false,
+                            create_in_flight: false,
+                        },
+                    );
+                }
             }
             let Some(o) = self.objects.get_mut(&id) else {
                 continue;
@@ -1214,16 +1269,17 @@ impl Server {
         let tick_ms = self.tick_ms();
         let c = self.conns.get_mut(&actor)?;
         for t in ticks {
-            if t > c.input_tick {
+            if t > 0 && (t > c.input_tick || c.input_tick.saturating_sub(t) > 8) {
                 c.input_tick = t;
                 let due = started as f64 + f64::from(t - 1) * tick_ms;
                 c.input_offset.add((due - now as f64) / 1000.0);
             }
         }
-        if let Some(last) = c.last_packet_ms
-            && now - last >= 10
-        {
-            c.packet_interval.add((now - last) as f64 / 1000.0);
+        if let Some(last) = c.last_packet_ms {
+            let dt = now - last;
+            if (10..=500).contains(&dt) {
+                c.packet_interval.add(dt as f64 / 1000.0);
+            }
         }
         if c.last_packet_ms.is_none_or(|l| now - l >= 10) {
             c.last_packet_ms = Some(now);
@@ -1264,27 +1320,42 @@ impl Server {
         if m.flags & msg::TARGET_SERVER != 0 {
             return;
         }
-        if m.flags & msg::TARGET_PLAYER != 0 {
-            let target = m.target;
-            let mut full = Vec::new();
-            if let Some((a, c)) = self
-                .conns
-                .iter_mut()
-                .find(|(_, c)| c.raw_player() == target)
-            {
-                let mut f = m;
-                f.target = 0;
-                if !c.queue(f) {
-                    full.push(*a);
+        let roundtrip = m.flags & msg::ALLOW_ROUNDTRIP != 0;
+        let to = if m.flags & msg::TARGET_PLAYER != 0 {
+            match m.target {
+                -1 => {
+                    let r = if self.v2.is_some() {
+                        self.master_raw()
+                    } else {
+                        self.core.resolve_master_raw(
+                            0,
+                            self.conns.get(&master).map(Conn::raw_player),
+                            self.conns.values().map(Conn::raw_player),
+                        )
+                    };
+                    if r > 0 { Some(r) } else { return }
                 }
+                t if t > 0 => Some(t),
+                _ => return,
             }
-            self.log_full(full);
-            return;
-        }
+        } else {
+            None
+        };
+        let mut targets: Vec<i32> = self
+            .conns
+            .iter()
+            .filter(|(a, c)| (**a != actor || roundtrip) && to.is_none_or(|t| c.raw_player() == t))
+            .map(|(a, _)| *a)
+            .collect();
+        targets.sort();
         let mut full = Vec::new();
-        for (a, c) in self.conns.iter_mut() {
-            if *a != actor && !c.queue(m.clone()) {
-                full.push(*a);
+        for a in targets {
+            let mut f = m.clone();
+            if to.is_some() {
+                f.target = 0;
+            }
+            if self.conns.get_mut(&a).is_some_and(|c| !c.queue(f)) {
+                full.push(a);
             }
         }
         self.log_full(full);
@@ -1305,7 +1376,7 @@ impl Server {
         let player = self.conns[&actor].player;
         let tick = self.core.tick + 1;
         match kind {
-            msg::SCENE_LOAD => {
+            msg::SCENE_LOAD if actor == master || master == 0 => {
                 if let Some(scene) = m.i32_at(4) {
                     self.log.push(format!(
                         "photon: Fusion Shared scene {scene} (from actor {actor})"
@@ -1363,10 +1434,10 @@ impl Server {
                         || now == raw
                         || o.flags() & flags::ALLOW_STATE_AUTHORITY_OVERRIDE != 0
                     {
-                        o.set(word::STATE_AUTHORITY, raw, tick);
+                        o.set_authority(raw, tick);
                     }
                 } else if now == raw {
-                    o.set(word::STATE_AUTHORITY, 0, tick);
+                    o.set_authority(0, tick);
                 }
             }
             msg::SET_PLAYER_OBJECT => {
@@ -1458,11 +1529,17 @@ impl Server {
         };
         carried.seq = c.send_seq;
         c.window.push_back(carried);
+        let mut evicted = Vec::new();
         while c.window.len() > 1024 {
-            c.window.pop_front();
+            if let Some(e) = c.window.pop_front() {
+                evicted.push(e);
+            }
         }
         let mut bytes = h.bytes().to_vec();
         bytes.extend_from_slice(body);
+        if !evicted.is_empty() {
+            self.requeue_lost(actor, evicted);
+        }
         let parts = fragments(&bytes);
         if parts.is_empty() {
             self.log.push(format!(
@@ -1503,18 +1580,39 @@ impl Server {
                 w.varlen(u64::from(*id), 8);
             }
         }
+        let raw = c.raw_player();
         let mut sent = Vec::new();
-        for (id, o) in self.objects.iter() {
+        let cursor = c.object_cursor.max(INTERNAL_STATE);
+        let reserved = self.objects.range(..=INTERNAL_STATE);
+        let tail = self.objects.range((
+            std::ops::Bound::Excluded(cursor),
+            std::ops::Bound::Unbounded,
+        ));
+        let head = (cursor > INTERNAL_STATE).then(|| {
+            self.objects.range((
+                std::ops::Bound::Excluded(INTERNAL_STATE),
+                std::ops::Bound::Included(cursor),
+            ))
+        });
+        let mut hit_budget = false;
+        let mut last_dynamic = c.object_cursor;
+        for (id, o) in reserved.chain(tail).chain(head.into_iter().flatten()) {
             if w.bit_len() >= OBJECT_BITS {
+                hit_budget = true;
                 break;
             }
             let s = c.objects.entry(*id).or_insert(Sent {
                 tick: 0,
                 create_unconfirmed: true,
+                create_in_flight: false,
             });
-            if s.tick == tick {
+            if s.tick == tick || (s.create_unconfirmed && s.create_in_flight) {
+                if *id > INTERNAL_STATE {
+                    last_dynamic = *id;
+                }
                 continue;
             }
+            let owner = o.authority() == raw;
             let start = w.bit_len();
             let mut since = s.tick;
             w.bool(true);
@@ -1545,6 +1643,13 @@ impl Server {
             let mut wrote = false;
             for i in word::FIRST_DELTA..o.words.len() {
                 if o.changed[i] > since {
+                    if owner
+                        && !s.create_unconfirmed
+                        && i != word::STATE_AUTHORITY
+                        && (i < word::HEADER || o.changed[i] > o.authority_tick)
+                    {
+                        continue;
+                    }
                     w.bool(true);
                     w.varlen((i - prev) as u64, 4);
                     w.varlen(zigzag(i64::from(o.words[i])), 6);
@@ -1556,12 +1661,22 @@ impl Server {
                 // Nothing (Fusion drops an object whose only word is the first one too).
                 truncate(&mut w, start);
                 s.tick = tick;
+                if *id > INTERNAL_STATE {
+                    last_dynamic = *id;
+                }
                 continue;
             }
             w.bool(false);
-            sent.push((*id, s.tick));
+            sent.push((*id, if s.create_unconfirmed { 0 } else { s.tick }));
+            if s.create_unconfirmed {
+                s.create_in_flight = true;
+            }
             s.tick = tick;
+            if *id > INTERNAL_STATE {
+                last_dynamic = *id;
+            }
         }
+        c.object_cursor = if hit_budget { last_dynamic } else { 0 };
         w.bool(false);
         // Messages.
         w.pad();
@@ -1869,6 +1984,11 @@ mod tests {
             destroys: &[u32],
             msgs: Vec<Message>,
         ) -> Out {
+            for (id, words, create) in objects {
+                if *create {
+                    self.objects.insert(*id, words.clone());
+                }
+            }
             let pkts = self.packets(objects, destroys, msgs);
             self.base.send_packets(s, now, pkts)
         }
@@ -2431,5 +2551,262 @@ mod tests {
             s.objects[&id].changed.iter().all(|&t| t <= 1),
             "surviving object change ticks should be clamped to 1 on session restart"
         );
+    }
+
+    #[test]
+    fn master_client_player_ref_roundtrip_and_routing() {
+        let mut w = BitWriter::default();
+        w.player(-1);
+        w.player(0);
+        w.player(3);
+        let mut r = BitReader::new(&w.data);
+        assert_eq!(r.player(), Some(-1));
+        assert_eq!(r.player(), Some(0));
+        assert_eq!(r.player(), Some(3));
+
+        let mut s = Server::new(30, 4);
+        let (mut a, mut b) = (Client::new(1), Client::new(2));
+        a.connect(&mut s, 0);
+        b.connect(&mut s, 0);
+        let init = s.tick(40);
+        a.recv(&init);
+        b.recv(&init);
+        a.ack(&mut s, 41);
+        b.ack(&mut s, 41);
+
+        // b sends RPC targeted to MasterClient (-1) -> resolves to a (actor 1).
+        let to_master = rpc(b"to_master", Some(-1));
+        // a sends broadcast RPC with ALLOW_ROUNDTRIP -> reaches both a and b.
+        let mut rt = rpc(b"roundtrip", None);
+        rt.flags |= msg::ALLOW_ROUNDTRIP;
+        // Non-internal TARGET_SERVER is dropped.
+        let mut to_srv = rpc(b"srv", None);
+        to_srv.flags |= msg::TARGET_SERVER;
+
+        b.send(&mut s, 50, &[], &[], vec![to_master, to_srv]);
+        a.send(&mut s, 51, &[], &[], vec![rt]);
+        let out = s.tick(80);
+        a.recv(&out);
+        b.recv(&out);
+        assert_eq!(a.rpcs, vec![b"to_master".to_vec(), b"roundtrip".to_vec()]);
+        assert_eq!(b.rpcs, vec![b"roundtrip".to_vec()]);
+    }
+
+    #[test]
+    fn owner_echo_suppressed_and_cursor_prevents_starvation() {
+        let mut s = Server::new(60, 2);
+        let (mut a, mut b) = (Client::new(1), Client::new(2));
+        a.connect(&mut s, 0);
+        b.connect(&mut s, 0);
+        let init = s.tick(20);
+        a.recv(&init);
+        b.recv(&init);
+        a.ack(&mut s, 21);
+        b.ack(&mut s, 21);
+
+        // a creates an object and mutates it: server must not echo its own updates back to a.
+        let id = a.counter << 19 | 10;
+        let o1 = object(id, a.player, 30, 100, 0);
+        a.send(&mut s, 30, &[(id, o1.clone(), true)], &[], vec![]);
+        let out1 = s.tick(40);
+        b.recv(&out1);
+        assert_eq!(b.objects[&id][word::HEADER], 100);
+        // Tamper a's local copy so any echoed update from server would overwrite it.
+        a.objects.get_mut(&id).unwrap()[word::HEADER] = 999;
+        a.recv(&out1);
+        assert_eq!(
+            a.objects[&id][word::HEADER],
+            999,
+            "creator must not receive echoed create"
+        );
+        a.ack(&mut s, 41);
+        b.ack(&mut s, 41);
+        let mut o2 = o1;
+        o2[word::HEADER] = 200;
+        a.send(&mut s, 45, &[(id, o2, false)], &[], vec![]);
+        let out2 = s.tick(60);
+        a.recv(&out2);
+        b.recv(&out2);
+        assert_eq!(
+            a.objects[&id][word::HEADER],
+            999,
+            "owner must not receive its own mutations echoed back"
+        );
+        assert_eq!(b.objects[&id][word::HEADER], 200);
+        b.ack(&mut s, 61);
+
+        // Many mutating objects exceeding OBJECT_BITS per tick: rotating cursor delivers all of them.
+        let ids: Vec<u32> = (100..260).map(|n| a.counter << 19 | n).collect();
+        for (idx, &oid) in ids.iter().enumerate() {
+            let mut o = object(oid, a.player, 60, 1000 + idx as i32, 0);
+            for (k, v) in o.iter_mut().enumerate().skip(word::HEADER + 1) {
+                *v = (idx as i32) * 31 + k as i32;
+            }
+            a.send(&mut s, 70, &[(oid, o, true)], &[], vec![]);
+        }
+        let mut now = 80;
+        for _ in 0..20 {
+            let out = s.tick(now);
+            b.recv(&out);
+            b.ack(&mut s, now + 1);
+            now += 20;
+        }
+        assert!(
+            ids.iter().all(|oid| b.objects.contains_key(oid)),
+            "rotating cursor must deliver all objects without starving higher IDs"
+        );
+    }
+
+    #[test]
+    fn notify_accepts_out_of_order_preserves_fragments_and_eviction_requeues() {
+        let mut s = Server::new(30, 4);
+        let (mut a, mut b) = (Client::new(1), Client::new(2));
+        a.connect(&mut s, 0);
+        b.connect(&mut s, 0);
+        let init = s.tick(40);
+        b.recv(&init);
+        b.ack(&mut s, 41);
+
+        // Build two packets from a: seq1 (rpc "first") and seq2 (rpc "second").
+        // Deliver seq2 before seq1 (out-of-order within 64-bit recv_mask).
+        let pkts1 = a.packets(&[], &[], vec![rpc(b"first", None)]);
+        let pkts2 = a.packets(&[], &[], vec![rpc(b"second", None)]);
+        assert_eq!(pkts1.len(), 1);
+        assert_eq!(pkts2.len(), 1);
+        s.packet(a.actor, &pkts2[0], 50, 1);
+        s.packet(a.actor, &pkts1[0], 51, 1);
+        let out = s.tick(80);
+        b.recv(&out);
+        assert_eq!(b.rpcs, vec![b"first".to_vec(), b"second".to_vec()]);
+
+        // Unrelated unfragmented packet must not wipe in-progress fragments.
+        let big_objs: Vec<(u32, Vec<i32>, bool)> = (1..12)
+            .map(|i| {
+                let id = a.counter << 19 | (100 + i);
+                let mut o = object(id, a.player, 60, 0, 0);
+                for (k, v) in o.iter_mut().enumerate().skip(word::HEADER) {
+                    *v = 2000 + (i as i32) * 13 + k as i32;
+                }
+                (id, o, true)
+            })
+            .collect();
+        let frag_pkts = a.packets(&big_objs, &[], vec![]);
+        assert!(frag_pkts.len() >= 2, "expected fragmented packet");
+        let unfrag_pkts = a.packets(&[], &[], vec![rpc(b"interleaved", None)]);
+        assert_eq!(unfrag_pkts.len(), 1);
+        // Send fragment 1, then an unrelated unfragmented packet, then remaining fragments.
+        s.packet(a.actor, &frag_pkts[0], 90, 1);
+        s.packet(a.actor, &unfrag_pkts[0], 91, 1);
+        for p in &frag_pkts[1..] {
+            s.packet(a.actor, p, 92, 1);
+        }
+        assert!(
+            s.objects.contains_key(&(a.counter << 19 | 101)),
+            "in-progress fragments must survive interleaved unfragmented packet"
+        );
+
+        // Window eviction past 1024 re-queues reliable messages instead of dropping them.
+        let mut msg = rpc(b"evicted", None);
+        msg.seq = 999;
+        let c = s.conns.get_mut(&b.actor).unwrap();
+        c.window.clear();
+        c.out.clear();
+        c.window.push_back(Envelope {
+            seq: 1,
+            objects: Vec::new(),
+            destroys: Vec::new(),
+            messages: vec![msg.clone()],
+            globals: None,
+            reliable: None,
+        });
+        for i in 2..=1024u16 {
+            c.window.push_back(Envelope {
+                seq: i,
+                objects: Vec::new(),
+                destroys: Vec::new(),
+                messages: Vec::new(),
+                globals: None,
+                reliable: None,
+            });
+        }
+        let mut dummy_out = Out::new();
+        s.send_notify(
+            b.actor,
+            &[0],
+            Envelope {
+                seq: 0,
+                objects: Vec::new(),
+                destroys: Vec::new(),
+                messages: Vec::new(),
+                globals: None,
+                reliable: None,
+            },
+            &mut dummy_out,
+        );
+        assert_eq!(s.conns[&b.actor].out.front(), Some(&msg));
+    }
+
+    #[test]
+    fn bitstream_bounds_scene_load_master_and_timing_parity() {
+        let mut s = Server::new(60, 4);
+        let (mut a, mut b) = (Client::new(1), Client::new(2));
+        a.connect(&mut s, 0);
+        b.connect(&mut s, 0);
+
+        // Oversized tick count (> 1024) returns None instead of clamping/desyncing.
+        let mut bad_ticks = BitWriter::default();
+        bad_ticks.u32(1025);
+        assert_eq!(
+            s.state(a.actor, &mut BitReader::new(&bad_ticks.data), 20),
+            None
+        );
+
+        // Oversized destroy count (> 4096) returns None instead of clamping/desyncing.
+        let mut bad_destroys = BitWriter::default();
+        bad_destroys.u32(0);
+        bad_destroys.u8(0);
+        bad_destroys.bool(true);
+        bad_destroys.varlen(4097, 8);
+        assert_eq!(
+            s.state(a.actor, &mut BitReader::new(&bad_destroys.data), 20),
+            None
+        );
+
+        // Non-master SCENE_LOAD is ignored; master SCENE_LOAD updates globals[0].
+        let mut scene_msg = Message::internal(msg::SCENE_LOAD, &[7], 1, None);
+        scene_msg.flags |= msg::TARGET_SERVER;
+        b.send(&mut s, 25, &[], &[], vec![scene_msg.clone()]);
+        assert_eq!(s.globals[0], 0);
+        a.send(&mut s, 26, &[], &[], vec![scene_msg]);
+        assert_eq!(s.globals[0], 7);
+
+        // Timing: backward tick jump > 8 resets input_tick, and > 500ms stall is ignored.
+        let make_tick_state = |t: u64| {
+            let mut w = BitWriter::default();
+            w.u32(1);
+            w.varlen(t, 8);
+            w.u8(0);
+            w.bool(false);
+            w.bool(false);
+            w.data
+        };
+        assert!(
+            s.state(a.actor, &mut BitReader::new(&make_tick_state(40)), 1000)
+                .is_some()
+        );
+        assert_eq!(s.conns[&a.actor].input_tick, 40);
+        // 1200ms stall should not start packet_interval.
+        assert!(
+            s.state(a.actor, &mut BitReader::new(&make_tick_state(41)), 2200)
+                .is_some()
+        );
+        assert!(!s.conns[&a.actor].packet_interval.started);
+        // Backward jump from 41 -> 20 (> 8) resets input_tick.
+        assert!(
+            s.state(a.actor, &mut BitReader::new(&make_tick_state(20)), 2250)
+                .is_some()
+        );
+        assert_eq!(s.conns[&a.actor].input_tick, 20);
+        assert!((s.conns[&a.actor].packet_interval.val - 0.050).abs() < 1e-6);
     }
 }

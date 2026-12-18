@@ -689,6 +689,8 @@ impl RoomTopology {
 pub struct Plugin {
     peers: HashMap<i32, Peer>,
     topology: RoomTopology,
+    /// High-water mark of player indices assigned in this session (monotonic).
+    player_counter: i32,
     /// The host's network config, as it sent it (Shared mode: the first peer's).
     config: Option<String>,
     /// Fusion 2 Shared: the session's relayed packets, whole (capture.rs below).
@@ -776,8 +778,12 @@ const CAPTURE_MAX: u64 = 64 << 20;
 impl Capture {
     fn open(now: i64, log: &mut Vec<String>) -> Option<Capture> {
         use std::io::Write;
+        let cfg = &crate::config::HookConfig::global().log;
+        if !cfg.photon_trace {
+            return None;
+        }
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let dir = crate::config::HookConfig::global().log.log_dir.clone()?;
+        let dir = cfg.log_dir.clone()?;
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("fusion2-{}-{n}.bin", std::process::id()));
         let mut w = std::io::BufWriter::new(std::fs::File::create(&path).ok()?);
@@ -968,7 +974,7 @@ impl Plugin {
                     out.push((
                         sender,
                         encode(&Message::new(
-                            v,
+                            shared_v,
                             Body::Disconnect {
                                 reason: INCOMPATIBLE_CONFIGURATION,
                             },
@@ -985,7 +991,7 @@ impl Plugin {
                     out.push((
                         sender,
                         encode(&Message::new(
-                            v,
+                            shared_v,
                             Body::Disconnect {
                                 reason: SERVER_ALREADY_IN_ROOM,
                             },
@@ -1001,7 +1007,7 @@ impl Plugin {
                     out.push((
                         sender,
                         encode(&Message::new(
-                            v,
+                            shared_v,
                             Body::Disconnect {
                                 reason: SERVER_ALREADY_IN_ROOM,
                             },
@@ -1089,7 +1095,8 @@ impl Plugin {
                 }
             }
             Body::NetworkConfig { config, .. } => {
-                if let Some(cfg) = config.as_deref()
+                if crate::config::HookConfig::global().log.photon_trace
+                    && let Some(cfg) = config.as_deref()
                     && (self.plugin_name() != PLUGIN_NAME || m.version.fusion >= (2, 1, 0))
                 {
                     let (a, b, c) = m.version.fusion;
@@ -1154,6 +1161,7 @@ impl Plugin {
                 kind: 1,
                 ..
             } if self.topology.host() == Some(sender) => {
+                let sv = self.peers.get(&sender).map_or(shared_v, |p| p.version);
                 let confirm = Body::Snapshot {
                     tick,
                     network_id,
@@ -1162,7 +1170,7 @@ impl Plugin {
                     crc: 0,
                     data: None,
                 };
-                out.push((sender, encode(&Message::new(v, confirm))));
+                out.push((sender, encode(&Message::new(sv, confirm))));
             }
             Body::ChangeMasterClient { candidate } if self.topology.is_shared() => {
                 log.push(format!("photon: Fusion Shared actor {sender} asks for actor {candidate} as the master client"));
@@ -1181,22 +1189,20 @@ impl Plugin {
 
     /// A peer's player index: the one it had (an actor that joins again keeps it), else
     /// the lowest free one.
-    fn player_for(&self, actor: i32, v: Version) -> usize {
-        match self.peers.get(&actor).and_then(|p| p.player) {
+    fn player_for(&mut self, actor: i32, v: Version) -> usize {
+        let p = match self.peers.get(&actor).and_then(|p| p.player) {
             Some(p) => p,
             None => (first_player(v)..)
                 .find(|i| !self.peers.values().any(|p| p.player == Some(*i)))
                 .unwrap_or_else(|| first_player(v)),
-        }
+        };
+        self.player_counter = self.player_counter.max(p as i32);
+        p
     }
 
     /// The highest player index given so far (Join's player counter, protocol 12).
     fn player_counter(&self) -> i32 {
-        self.peers
-            .values()
-            .filter_map(|p| p.player)
-            .max()
-            .map_or(0, |p| p as i32)
+        self.player_counter
     }
 
     /// Fusion 2.1 Host mode: tells the host which player a client is (by its actor and
@@ -1208,6 +1214,9 @@ impl Plugin {
         let Some(h) = self.peers.get(&host) else {
             return;
         };
+        if h.version.protocol < 8 {
+            return;
+        }
         let Some(c) = self.peers.get(&client) else {
             return;
         };
@@ -2238,5 +2247,82 @@ mod tests {
         old.relay(1, &c, 10, 4, 1, &mut log);
         let out = old.tick(100, &mut log);
         assert!(out.iter().all(|(_, s)| s[0] != 250));
+    }
+
+    #[test]
+    fn fusion_protocol_and_hygiene_fixes() {
+        let mut log = Vec::new();
+        // 1. Pre-protocol-8 host must not receive PlayerRefMapping when a protocol-12 client joins.
+        let mut mixed = Plugin::default();
+        let _ = mixed.handle(1, &join(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        let out = mixed.handle(2, &join21(PEER_CLIENT, CLIENT_SERVER), || [2; 8], &mut log);
+        assert!(
+            !bodies(&out, 1)
+                .iter()
+                .any(|b| matches!(b, Body::PlayerRefMapping { .. })),
+            "protocol 6 host must not receive PlayerRefMapping"
+        );
+
+        // 2. player_counter is monotonically non-decreasing across peer leaves.
+        let mut p = Plugin::with_name("FusionPlugin21".into());
+        let _ = p.handle(1, &join21(PEER_CLIENT, SHARED), || [1; 8], &mut log);
+        let _ = p.handle(2, &join21(PEER_CLIENT, SHARED), || [2; 8], &mut log);
+        p.left(2);
+        let out = p.handle(3, &join21(PEER_CLIENT, SHARED), || [3; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 3)[0],
+            Body::Join {
+                kind: 2,
+                player_ref: 2,
+                player_counter: 2,
+                ..
+            }
+        ));
+        p.left(2);
+        p.left(3);
+        let out = p.handle(4, &join21(PEER_CLIENT, SHARED), || [4; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 4)[0],
+            Body::Join {
+                kind: 2,
+                player_counter: 2,
+                ..
+            }
+        ));
+
+        // 3. Disconnect and Snapshot ACK preserve the peer's negotiated protocol version.
+        let mut hp = Plugin::with_name("FusionPlugin21".into());
+        let _ = hp.handle(1, &join21(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        let snap = encode(&Message::new(
+            V21,
+            Body::Snapshot {
+                tick: 10,
+                network_id: 1,
+                kind: 1,
+                size: 0,
+                crc: 0,
+                data: None,
+            },
+        ));
+        let out = hp.handle(1, &snap, || [1; 8], &mut log);
+        let ack_msgs: Vec<Message> = out
+            .iter()
+            .filter(|(a, _)| *a == 1)
+            .flat_map(|(_, d)| decode(d))
+            .collect();
+        assert_eq!(ack_msgs.len(), 1);
+        assert_eq!(ack_msgs[0].version.protocol, 12);
+        let disc_out = hp.handle(2, &join21(PEER_SERVER, CLIENT_SERVER), || [2; 8], &mut log);
+        let disc_msgs: Vec<Message> = disc_out
+            .iter()
+            .filter(|(a, _)| *a == 2)
+            .flat_map(|(_, d)| decode(d))
+            .collect();
+        assert_eq!(disc_msgs.len(), 1);
+        assert_eq!(disc_msgs[0].version.protocol, 12);
+        assert!(matches!(disc_msgs[0].body, Body::Disconnect { .. }));
+
+        // 4. Capture::open stays disabled when photon_trace is false (default).
+        assert!(Capture::open(0, &mut log).is_none());
     }
 }

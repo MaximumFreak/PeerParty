@@ -255,6 +255,7 @@ impl Object {
         Object {
             words,
             changed: vec![0; n],
+            authority_tick: 0,
             authority_at: w::STATE_AUTHORITY,
             flags_at: w::FLAGS,
         }
@@ -366,6 +367,15 @@ impl Server {
         };
         if o.words[rc::MASTER] != raw {
             o.set(rc::MASTER, raw, tick);
+            // Objects owned by MasterClient now belong to the new master, who needs what
+            // changed up to now.
+            for o in self
+                .objects
+                .values_mut()
+                .filter(|o| o.authority() == MASTER_CLIENT)
+            {
+                o.authority_tick = tick;
+            }
             let actor = self
                 .conns
                 .iter()
@@ -380,7 +390,7 @@ impl Server {
     /// The master client's PlayerRef: the room's master; while that one isn't connected
     /// to Fusion, the one RuntimeConfig names if it still is, else the first player. A
     /// session without one has nobody to write its scene.
-    fn master_raw(&self) -> i32 {
+    pub(super) fn master_raw(&self) -> i32 {
         let named = self
             .objects
             .get(&RUNTIME_CONFIG)
@@ -452,12 +462,15 @@ impl Server {
 
     /// The client's tick against the session clock, for the time feedback.
     fn timing_v2(&mut self, actor: i32, tick: i32, now: i64) {
+        if tick <= 0 {
+            return;
+        }
         let started = self.core.started_ms.unwrap_or(now);
         let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
         let Some(c) = self.conns.get_mut(&actor) else {
             return;
         };
-        if tick > c.input_tick {
+        if tick > c.input_tick || c.input_tick.saturating_sub(tick) > 8 {
             c.input_tick = tick;
             let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
             c.input_offset.add((due - now as f64) / 1000.0);
@@ -579,7 +592,19 @@ impl Server {
                 } else {
                     raw
                 };
-                self.objects.insert(oid, Object::new_v2(ws));
+                let mut obj = Object::new_v2(ws);
+                obj.authority_tick = tick;
+                self.objects.insert(oid, obj);
+                if let Some(c) = self.conns.get_mut(&actor) {
+                    c.objects.insert(
+                        oid,
+                        Sent {
+                            tick,
+                            create_unconfirmed: false,
+                            create_in_flight: false,
+                        },
+                    );
+                }
             }
             let Some(o) = self.objects.get_mut(&oid) else {
                 continue;
@@ -680,7 +705,7 @@ impl Server {
                     now
                 };
                 if next != now {
-                    o.set(w::STATE_AUTHORITY, next, tick);
+                    o.set_authority(next, tick);
                     self.log.push(format!("photon: Fusion 2 Shared: object {id}'s state authority {now} -> {next} (asked by player {})", raw - 1));
                 } else if acquire != 0 && !mine {
                     self.log.push(format!(
@@ -713,9 +738,11 @@ impl Server {
 
     pub(super) fn send_state_v2(&mut self, actor: i32, out: &mut Out) {
         let tick = self.core.tick;
+        let master_raw = self.master_raw();
         let Some(c) = self.conns.get_mut(&actor) else {
             return;
         };
+        let raw = c.raw_player();
         let mut head = Head {
             tick,
             ..Head::default()
@@ -753,31 +780,61 @@ impl Server {
             wr.varlen(u64::from(*id), 8);
         }
         head.destroys = destroys.len() as u8;
-        // Objects: the server's structs (the lowest ids) first, as Fusion sends them.
+        // Objects: the server's structs (the lowest ids) first, then dynamic objects from a
+        // rotating cursor so >255 objects or >4 KB/tick churn can't starve higher-id objects.
         let state_at = wr.bit_len();
         let mut sent = Vec::new();
         let mut prev_id: i64 = 0;
-        for (id, o) in self.objects.iter() {
+        let cursor = c.object_cursor.max(MAX_RESERVED_ID);
+        let reserved = self.objects.range(..=MAX_RESERVED_ID);
+        let tail = self.objects.range((
+            std::ops::Bound::Excluded(cursor),
+            std::ops::Bound::Unbounded,
+        ));
+        let head_iter = (cursor > MAX_RESERVED_ID).then(|| {
+            self.objects.range((
+                std::ops::Bound::Excluded(MAX_RESERVED_ID),
+                std::ops::Bound::Included(cursor),
+            ))
+        });
+        let mut hit_budget = false;
+        let mut last_dynamic = c.object_cursor;
+        for (id, o) in reserved.chain(tail).chain(head_iter.into_iter().flatten()) {
             if sent.len() >= PER_PACKET || wr.bit_len() - state_at >= OBJECT_BITS {
+                hit_budget = true;
                 break;
             }
             let s = c.objects.entry(*id).or_insert(Sent {
                 tick: 0,
                 create_unconfirmed: true,
+                create_in_flight: false,
             });
-            if s.tick == tick {
+            if s.tick == tick || (s.create_unconfirmed && s.create_in_flight) {
+                if *id > MAX_RESERVED_ID {
+                    last_dynamic = *id;
+                }
                 continue;
             }
             let create = s.create_unconfirmed;
-            // An update sends what changed since; nothing changed, nothing goes. A create
-            // goes again only when its packet was lost (its sent tick back to 0) or the
-            // object changed meanwhile, and then with every word that was ever set.
-            let changed = o.changed[w::READ_ONLY..].iter().any(|t| *t > s.tick);
-            if !changed && !(create && s.tick == 0) {
+            let owner = o.authority() == raw
+                || (o.authority() == MASTER_CLIENT && raw == master_raw && raw != 0);
+            let since = if create { 0 } else { s.tick };
+            let word_due = |i: usize, t: i32| {
+                t > since
+                    && !(owner
+                        && !create
+                        && i != w::STATE_AUTHORITY
+                        && (i < w::HEADER || t > o.authority_tick))
+            };
+            let has_update = (w::READ_ONLY..o.words.len())
+                .any(|i| i != w::PLAYER_DATA && word_due(i, o.changed[i]));
+            if !has_update && !(create && s.tick == 0) {
                 s.tick = tick;
+                if *id > MAX_RESERVED_ID {
+                    last_dynamic = *id;
+                }
                 continue;
             }
-            let since = if create { 0 } else { s.tick };
             wr.varlen(zigzag(i64::from(*id) - prev_id), 6);
             prev_id = i64::from(*id);
             wr.bool(create);
@@ -800,7 +857,12 @@ impl Server {
             let mut i = if create { w::HEADER } else { w::READ_ONLY };
             while i < o.words.len() {
                 if block && i == w::TRSP {
-                    if o.changed[w::TRSP..=w::TRSP_LAST].iter().any(|t| *t > since) {
+                    let trsp_changed = o.changed[w::TRSP..=w::TRSP_LAST]
+                        .iter()
+                        .copied()
+                        .max()
+                        .unwrap_or(0);
+                    if word_due(w::TRSP, trsp_changed) {
                         wr.varlen((w::TRSP - prev) as u64, 4);
                         for k in 0..3 {
                             wr.varlen(zigzag(i64::from(o.words[w::TRSP + k])), 4);
@@ -811,7 +873,7 @@ impl Server {
                     i = w::TRSP_LAST + 1;
                     continue;
                 }
-                if i != w::PLAYER_DATA && o.changed[i] > since {
+                if i != w::PLAYER_DATA && word_due(i, o.changed[i]) {
                     wr.varlen((i - prev) as u64, 4);
                     wr.varlen(zigzag(i64::from(o.words[i])), 6);
                     prev = i;
@@ -821,8 +883,15 @@ impl Server {
             wr.varlen(0, 4);
             // A lost create is sent again whichever of its packets went missing.
             sent.push((*id, if create { 0 } else { s.tick }));
+            if create {
+                s.create_in_flight = true;
+            }
             s.tick = tick;
+            if *id > MAX_RESERVED_ID {
+                last_dynamic = *id;
+            }
         }
+        c.object_cursor = if hit_budget { last_dynamic } else { 0 };
         head.updates = sent.len() as u8;
         wr.data[..8].copy_from_slice(&head.bytes());
         self.send_notify(
@@ -1008,10 +1077,16 @@ impl Server {
                 globals: None,
                 reliable: Some(slice),
             });
+            let mut evicted = Vec::new();
             while c.window.len() > 1024 {
-                c.window.pop_front();
+                if let Some(e) = c.window.pop_front() {
+                    evicted.push(e);
+                }
             }
             out.push((actor, bytes));
+            if !evicted.is_empty() {
+                self.requeue_lost(actor, evicted);
+            }
         }
     }
 }
@@ -1073,6 +1148,11 @@ mod tests {
             destroys: &[u32],
             msgs: Vec<Message>,
         ) -> Out {
+            for (id, words, create) in objects {
+                if *create {
+                    self.objects.insert(*id, words.clone());
+                }
+            }
             let pkts = self.packets(objects, destroys, msgs);
             self.base.send_packets(s, now, pkts)
         }
@@ -1825,5 +1905,59 @@ mod tests {
     fn truncated_reliable_id_returns_none() {
         assert_eq!(ReliableId::read(&[]), None);
         assert_eq!(ReliableId::read(&[0u8; RELIABLE_ID_SIZE - 1]), None);
+    }
+
+    #[test]
+    fn v2_owner_echo_in_flight_create_and_timing_parity() {
+        let mut s = server();
+        let (mut a, mut b) = (Client::new(1), Client::new(2));
+        a.connect(&mut s, 0);
+        b.connect(&mut s, 0);
+        let init = s.tick(20);
+        a.recv(&init);
+        b.recv(&init);
+        a.ack(&mut s, 21);
+        b.ack(&mut s, 21);
+
+        // Creator creates an object and mutates it: not echoed back to creator.
+        let id = a.counter << 19 | 50;
+        let o1 = object(id, a.player, 40, 11, 0);
+        a.send(&mut s, 25, &[(id, o1.clone(), true)], &[], vec![]);
+        let out1 = s.tick(40);
+        // b's create is now in flight; do NOT ack b yet.
+        assert!(s.conns[&b.actor].objects[&id].create_in_flight);
+        a.objects.get_mut(&id).unwrap()[w::HEADER] = 777;
+        a.recv(&out1);
+        assert_eq!(
+            a.objects[&id][w::HEADER],
+            777,
+            "creator must not receive echoed create"
+        );
+
+        // Mutate while b's create is still in flight: b must not receive a duplicate create header.
+        let mut o2 = o1;
+        o2[w::HEADER] = 22;
+        a.send(&mut s, 45, &[(id, o2, false)], &[], vec![]);
+        let out2 = s.tick(60);
+        a.recv(&out2);
+        assert_eq!(
+            a.objects[&id][w::HEADER],
+            777,
+            "owner must not receive echoed mutations"
+        );
+        let (_, b_pkt2) = out2.iter().find(|(to, _)| *to == b.actor).unwrap();
+        let head2 = Head::read(&mut BitReader::new(&b_pkt2[packet::HEADER..])).unwrap();
+        assert_eq!(
+            head2.updates, 0,
+            "in-flight unconfirmed create must not resend every tick"
+        );
+
+        // Timing: backward jump > 8 resets input_tick, non-positive tick ignored.
+        s.timing_v2(a.actor, 40, 100);
+        assert_eq!(s.conns[&a.actor].input_tick, 40);
+        s.timing_v2(a.actor, 0, 110);
+        assert_eq!(s.conns[&a.actor].input_tick, 40);
+        s.timing_v2(a.actor, 20, 120);
+        assert_eq!(s.conns[&a.actor].input_tick, 20);
     }
 }

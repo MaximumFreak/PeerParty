@@ -563,6 +563,7 @@ fn streaming_data_goes_reliably_to_its_target() {
     run(&mut s, 40, &mut [&mut a, &mut b]);
     let mut data = vec![0u8; 32];
     data[0] = mflag::RELIABLE_DATA | mflag::HAS_TARGET_PLAYER;
+    data[4..8].copy_from_slice(&(3000i32).to_le_bytes());
     data[12..16].copy_from_slice(&b.raw.to_le_bytes());
     data.extend((0..3000).map(|i| i as u8));
     a.send(&mut s, 50, wire::STREAMING, &data);
@@ -772,4 +773,106 @@ fn truncated_v21_wire_inputs_return_none() {
     };
     assert_eq!(m.u32_at(0), None);
     assert_eq!(m.u32_at(usize::MAX), None);
+}
+
+#[test]
+fn retransmitted_delivered_group_still_acks_and_window_limit_emits_acks() {
+    let mut s = Server::new(RATES, 4);
+    let mut a = Client::connect(1, &mut s, 0);
+    run(&mut s, 40, &mut [&mut a]);
+
+    // Send a reliable game group (group 1) and verify it is delivered.
+    let body = a.body(&[], &[], vec![]);
+    a.send(&mut s, 50, wire::GAME_RELIABLE, &body);
+    let delivered_group = s.conns[&1].recv[2].group;
+    assert_eq!(delivered_group, 1);
+
+    // Server sends a tick so window has an in-flight packet.
+    let out = s.tick(80);
+    a.take(&out);
+    assert!(!s.conns[&1].window.is_empty());
+
+    // Client retransmits already-delivered group 1 with a new seq (d > 0) carrying the ack.
+    a.seq = a.seq.wrapping_add(1);
+    let h = Header {
+        kind: wire::NOTIFY_DATA | wire::LAST_FRAG,
+        channel: wire::GAME_RELIABLE,
+        seq: a.seq,
+        ack: a.recv,
+        mask: a.mask,
+        group: delivered_group,
+        index: 0,
+    };
+    let mut retransmit = h.bytes().to_vec();
+    retransmit.extend_from_slice(&body);
+    s.packet(1, &retransmit, 90, 1);
+    assert_eq!(s.conns[&1].recv_seq, a.seq);
+    assert!(
+        s.conns[&1].window.is_empty(),
+        "retransmitted delivered group must still process client's acks"
+    );
+
+    // Fill window to WINDOW_LIMIT and ensure standalone NOTIFY_ACKS is still emitted when dirty.
+    let c = s.conns.get_mut(&1).unwrap();
+    let base_seq = c.send_seq;
+    for i in 0..WINDOW_LIMIT {
+        c.window.push_back(Flight {
+            seq: base_seq.wrapping_add(i as u16 + 1),
+            channel: wire::GAME,
+            group: 100 + i as u32,
+            packet: Vec::new(),
+        });
+    }
+    c.send_seq = base_seq.wrapping_add(WINDOW_LIMIT as u16);
+    c.acks_dirty = true;
+    let out1 = s.tick(120);
+    let ack_pkts: Vec<&Vec<u8>> = out1
+        .iter()
+        .filter(|(to, _)| *to == 1)
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(ack_pkts.len(), 1);
+    let ah = Header::read(ack_pkts[0]).unwrap();
+    assert_eq!(ack_pkts[0].len(), wire::HEADER);
+    assert_eq!(ah.kind, wire::NOTIFY_ACKS);
+    assert_eq!(ah.ack, a.seq);
+    assert!(!s.conns[&1].acks_dirty);
+
+    // Next tick with no new client packet emits nothing (no runaway seq).
+    let out2 = s.tick(160);
+    assert!(out2.iter().all(|(to, _)| *to != 1));
+}
+
+#[test]
+fn streaming_validates_payload_len_and_rejects_internal() {
+    let mut s = Server::new(RATES, 4);
+    let mut a = Client::connect(1, &mut s, 0);
+    let mut b = Client::connect(2, &mut s, 0);
+    run(&mut s, 40, &mut [&mut a, &mut b]);
+
+    // Mismatched payload_len is rejected.
+    let mut bad_len = vec![0u8; 32];
+    bad_len[0] = mflag::RELIABLE_DATA | mflag::HAS_TARGET_PLAYER;
+    bad_len[4..8].copy_from_slice(&(999i32).to_le_bytes());
+    bad_len[12..16].copy_from_slice(&b.raw.to_le_bytes());
+    bad_len.extend_from_slice(b"short");
+    a.send(&mut s, 50, wire::STREAMING, &bad_len);
+
+    // Negative payload_len is rejected.
+    let mut neg_len = vec![0u8; 32];
+    neg_len[0] = mflag::RELIABLE_DATA | mflag::HAS_TARGET_PLAYER;
+    neg_len[4..8].copy_from_slice(&(-4i32).to_le_bytes());
+    neg_len[12..16].copy_from_slice(&b.raw.to_le_bytes());
+    a.send(&mut s, 55, wire::STREAMING, &neg_len);
+
+    // Internal flag on Streaming is never forwarded.
+    let mut internal_stream = vec![0u8; 32];
+    internal_stream[0] = mflag::INTERNAL | mflag::HAS_TARGET_PLAYER;
+    internal_stream[4..8].copy_from_slice(&(4i32).to_le_bytes());
+    internal_stream[12..16].copy_from_slice(&b.raw.to_le_bytes());
+    internal_stream.extend_from_slice(&[1, 2, 3, 4]);
+    a.send(&mut s, 60, wire::STREAMING, &internal_stream);
+
+    run(&mut s, 100, &mut [&mut a, &mut b]);
+    assert!(b.streams.is_empty());
 }

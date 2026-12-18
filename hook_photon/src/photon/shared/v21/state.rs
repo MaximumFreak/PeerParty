@@ -180,6 +180,7 @@ pub(super) struct Conn {
     pub(super) send_seq: u16,
     pub(super) recv_seq: u16,
     pub(super) recv_mask: u64,
+    pub(super) acks_dirty: bool,
     pub(super) window: VecDeque<Flight>,
     pub(super) game_group: u32,
     pub(super) game_groups: HashMap<u32, GameGroup>,
@@ -219,6 +220,7 @@ impl Conn {
             send_seq: 0,
             recv_seq: 0,
             recv_mask: 0,
+            acks_dirty: false,
             window: VecDeque::new(),
             game_group: 0,
             game_groups: HashMap::new(),
@@ -303,6 +305,7 @@ impl Conn {
         p[4..6].copy_from_slice(&self.send_seq.to_le_bytes());
         p[6..8].copy_from_slice(&self.recv_seq.to_le_bytes());
         p[8..16].copy_from_slice(&self.recv_mask.to_le_bytes());
+        self.acks_dirty = false;
         let channel = p[2];
         let Ok(group_bytes) = p[16..20].try_into() else {
             return;
