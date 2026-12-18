@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Continue'
 foreach ($name in @($Session.Keys)) {
     Set-Item -Path "env:$name" -Value ([string]$Session[$name])
 }
-if ($Kind -eq 'photon') {
+if ($Kind -eq 'photon' -or $Kind -eq 'photon_v5') {
     & $Runner -PeerParty $PeerParty
     exit $LASTEXITCODE
 }

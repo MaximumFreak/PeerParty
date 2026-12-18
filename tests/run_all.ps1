@@ -11,9 +11,10 @@
 #      while they run (tools\build.ps1, another run's) can overwrite the original.
 #      The shipping exe stays a release build. -SkipBuild reuses the last testexe build.
 #      A 32-bit test DLL builds the x86 hook too; otherwise the hook build is x64 only.
-#   3. Photon's own .NET client (tests/photon/run.ps1): Realtime over UDP, TCP and WebSocket,
-#      an SQL lobby, rejoin with a PlayerTTL, and Chat. Incremental: a later run with the
-#      same Photon DLLs and the same test sources skips `dotnet build`.
+#   3. Photon's own .NET clients (tests/photon/run.ps1 and tests/photon_v5/run.ps1):
+#      Realtime v4/v5 over UDP, TCP, WebSocket and WSS, SQL lobby, rejoin with PlayerTTL,
+#      and Chat (v4). Incremental: a later run with the same Photon DLLs and test sources
+#      skips `dotnet build`.
 #   4. the two-copy SDK tests (tests/sdk/run_pair.ps1): EOS RTC, EOS lobby voice, EOS custom
 #      invites, PlayFab Party chat, PlayFabCore sign-in, PlayFab's web API, Unity Gaming
 #      Services, Vivox voice (Unity's VivoxNative.dll), GOG Galaxy, Steam licence checks (with the Steam client running), an older SDK's steam_api (old accessors,
@@ -224,6 +225,13 @@ function Job-Session($job) {
         $s['PEERPARTY_PHOTON_IP'] = [string]$job.PhotonIp
         return $s
     }
+    if ($job.Kind -eq 'photon_v5') {
+        $s['PPTEST_PHOTON_V5_DIR'] = [string]$job.PhotonDir
+        $s['PPTEST_DIR'] = [string]$job.Work
+        $s['PEERPARTY_MODE_PHOTON'] = 'lan'
+        $s['PEERPARTY_PHOTON_IP'] = [string]$job.PhotonIp
+        return $s
+    }
     if ($job.Var -and $job.DllPath) { $s[[string]$job.Var] = [string]$job.DllPath }
     if ($job.Python) { $s['PPTEST_PYTHON'] = [string]$job.Python }
     return $s
@@ -327,7 +335,7 @@ function Start-SuiteJob($job) {
     $job.Work = Join-Path $dir 'work'
     $job.DataDir = Join-Path $dir 'data'
     $job.Game = if ($job.Kind -eq 'pair') { "pptest-$RunId-$n-$safe" } else { '' }
-    if ($job.Kind -eq 'photon') {
+    if ($job.Kind -eq 'photon' -or $job.Kind -eq 'photon_v5') {
         $v = $script:PhotonNext
         $script:PhotonNext = ($v + 1) % 60000
         $job.PhotonIp = '127.81.{0}.{1}' -f ([int][Math]::Floor($v / 250) % 250 + 1), ($v % 250 + 1)
@@ -357,10 +365,12 @@ function Job-Output($job) {
 function Finish-SuiteJob($job) {
     $out = Job-Output $job
     $secs = ((Get-Date) - $job.Started).TotalSeconds
-    if ($job.Kind -eq 'photon') {
+    if ($job.Kind -eq 'photon' -or $job.Kind -eq 'photon_v5') {
+        $okMarker = if ($job.Kind -eq 'photon_v5') { 'PHOTON_V5_TEST_OK' } else { 'PHOTON_TEST_OK' }
+        $defaultDetail = if ($job.Kind -eq 'photon_v5') { 'Realtime v5 UDP + TCP + WebSocket + WSS, SQL lobby, rejoin' } else { 'Realtime UDP + TCP + WebSocket, SQL lobby, rejoin, Chat' }
         $left = @($out | Select-String 'left out$' | ForEach-Object Line) -join '; '
-        if ($out -contains 'PHOTON_TEST_OK') {
-            Note $job.Name 'pass' $(if ($left) { $left } else { 'Realtime UDP + TCP + WebSocket, SQL lobby, rejoin, Chat' }) $secs
+        if ($out -contains $okMarker) {
+            Note $job.Name 'pass' $(if ($left) { $left } else { $defaultDetail }) $secs
         }
         else {
             $why = @($out | Select-String 'check failed|timed out|FAIL' | Select-Object -First 1 | ForEach-Object Line)
@@ -480,6 +490,24 @@ try {
                 $prepared.Add(@{
                     Name = $name; Kind = 'photon'; Steam = $false; X86 = $false
                     Runner = (Join-Path $PSScriptRoot 'photon\run.ps1'); Test = ''; PhotonDir = $dir
+                    Env = @(); RoleEnv = @(); Roles = @(); Probe = $false; NeedsRoom = $false; File = $false
+                })
+            }
+        }
+    }
+    if (Want 'photon_v5') {
+        $given = $env:PPTEST_PHOTON_V5_DIR
+        $builds = [ordered]@{ '' = $null }
+        if ($AllBuilds -and $Matrix['PPTEST_PHOTON_V5_DIR']) { $builds = $Matrix['PPTEST_PHOTON_V5_DIR'] }
+        foreach ($build in @($builds.Keys | Where-Object { -not $_ -or $_ -like $Label })) {
+            $name = if ($build) { "photon_v5 $build" } else { 'photon_v5' }
+            $dir = if ($build) { Copy-Build $build @($builds[$build]) } elseif ($given) { $given } else { Copy-Dlls 'photon_v5' @('PhotonClient.dll', 'Photon.Realtime.dll') }
+            if (-not $dir) { Note $name 'skipped' "needs PhotonClient.dll, Photon.Realtime.dll in $copies\photon_v5 (or PPTEST_PHOTON_V5_DIR)" }
+            elseif (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { Note $name 'skipped' 'needs the .NET SDK' }
+            else {
+                $prepared.Add(@{
+                    Name = $name; Kind = 'photon_v5'; Steam = $false; X86 = $false
+                    Runner = (Join-Path $PSScriptRoot 'photon_v5\run.ps1'); Test = ''; PhotonDir = $dir
                     Env = @(); RoleEnv = @(); Roles = @(); Probe = $false; NeedsRoom = $false; File = $false
                 })
             }

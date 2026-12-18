@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- PPTEST_PHOTON_V5_DIR: a folder with copies of PhotonClient.dll and Photon.Realtime.dll. -->
+  <PropertyGroup><OutputType>WinExe</OutputType><TargetFramework>net9.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><PlatformTarget>x64</PlatformTarget></PropertyGroup>
+  <ItemGroup>
+    <Reference Include="PhotonClient"><HintPath>$(PPTEST_PHOTON_V5_DIR)\PhotonClient.dll</HintPath></Reference>
+    <Reference Include="Photon.Realtime"><HintPath>$(PPTEST_PHOTON_V5_DIR)\Photon.Realtime.dll</HintPath></Reference>
+    <ProjectReference Include="..\UnityEngine\UnityEngine.csproj" />
+    <ProjectReference Include="..\UnityEngine.CoreModule\UnityEngine.CoreModule.csproj" />
+  </ItemGroup>
+</Project>
