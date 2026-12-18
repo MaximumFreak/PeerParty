@@ -106,8 +106,7 @@ impl HttpsHost for HookHost {
     fn schannel_host(&self, host: &str) -> bool {
         (demonware::active() && demonware::is_host(host))
             || (shift::active() && shift::is_host(host))
-            || ((crate::pros::active() || crate::pros::wanted())
-                && crate::pros::config::is_host(host))
+            || (crate::pros::active() && crate::pros::config::is_host(host))
     }
 }
 
