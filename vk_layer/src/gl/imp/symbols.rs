@@ -1,5 +1,6 @@
 //! Dynamic symbol resolution for GLX, EGL, and OpenGL entry points.
 
+use std::cell::Cell;
 use std::ffi::{CStr, c_void};
 use std::ptr;
 use std::sync::OnceLock;
@@ -14,14 +15,34 @@ use super::sys::*;
 
 // --- Dynamic symbol resolution -------------------------------------------------------
 
+thread_local! {
+    static DLSYM_DEPTH: Cell<u8> = const { Cell::new(0) };
+}
+
+struct DlsymDepthGuard(u8);
+impl Drop for DlsymDepthGuard {
+    fn drop(&mut self) {
+        DLSYM_DEPTH.with(|d| d.set(self.0));
+    }
+}
+
 unsafe fn dlsym_next_or_lib(
     name: &CStr,
     self_addr: *const (),
     fallback_libs: &[&CStr],
 ) -> *mut c_void {
-    let p = unsafe { libc::dlsym(libc::RTLD_NEXT, name.as_ptr()) };
-    if !p.is_null() && p != self_addr as *mut c_void {
-        return p;
+    let depth = DLSYM_DEPTH.with(Cell::get);
+    if depth >= 2 {
+        return ptr::null_mut();
+    }
+    DLSYM_DEPTH.with(|d| d.set(depth + 1));
+    let _guard = DlsymDepthGuard(depth);
+
+    if depth == 0 {
+        let p = unsafe { libc::dlsym(libc::RTLD_NEXT, name.as_ptr()) };
+        if !p.is_null() && p != self_addr as *mut c_void {
+            return p;
+        }
     }
     for lib in fallback_libs {
         let h = unsafe { libc::dlopen(lib.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD) };

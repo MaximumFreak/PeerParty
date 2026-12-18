@@ -824,7 +824,7 @@ mod run {
                 let existing_preload = env
                     .get("LD_PRELOAD")
                     .map(|v| v.to_string_lossy().into_owned());
-                let merged_preload = crate::backend::linux::vk_layer::append_ld_preload(
+                let merged_preload = crate::backend::linux::vk_layer::prepend_ld_preload(
                     existing_preload.as_deref(),
                     &preload_so,
                 );
@@ -881,14 +881,26 @@ mod run {
                     disable_wine_x11_pointer_grab(&pfx);
                 }
 
-                // Keep Steam's Vulkan overlay layer, preloaded `gameoverlayrenderer.so`, and
-                // host steamclient overlay callbacks from freezing Wine input across
-                // split-screen slots, and disable Proton's Xalia gamepad-to-UI shim so
-                // launchers don't react across slots.
+                // Keep Steam's Vulkan overlay layer, preloaded `gameoverlayrenderer.so`,
+                // MangoHud's Vulkan/OpenGL overlay hooks, and host steamclient overlay
+                // callbacks from conflicting with split-screen slots, and disable Proton's
+                // Xalia gamepad-to-UI shim so launchers don't react across slots.
                 env.set_default("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
                 env.set_default("PRESSURE_VESSEL_REMOVE_GAME_OVERLAY", "1");
+                env.set_default("DISABLE_MANGOHUD", "1");
                 env.set_if_not_explicit("SteamOverlayGameId", "");
                 env.set_default("PROTON_USE_XALIA", "0");
+                if let Some(existing_preload) = env
+                    .get("LD_PRELOAD")
+                    .map(|v| v.to_string_lossy().into_owned())
+                {
+                    match crate::backend::linux::vk_layer::strip_mangohud_ld_preload(Some(
+                        &existing_preload,
+                    )) {
+                        Some(filtered) => env.set("LD_PRELOAD", filtered),
+                        None => env.remove("LD_PRELOAD"),
+                    }
+                }
 
                 let data_dir = crate::platform::data_dir();
                 // Isolate PROTON_LOG output per slot so later slots don't unlink earlier

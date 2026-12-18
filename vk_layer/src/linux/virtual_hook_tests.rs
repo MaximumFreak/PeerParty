@@ -2192,3 +2192,85 @@ fn intercepted_device_proc_gates_optional_swapchain_hooks() {
         );
     }
 }
+
+#[test]
+fn resolve_instance_device_proc_gates_unsupported_optional_extensions() {
+    use super::dispatch::{intercepted_device_proc, resolve_instance_device_proc};
+
+    unsafe extern "C" fn downstream_stub() {}
+
+    unsafe extern "C" fn mock_gipa(
+        _instance: vk::VkInstance,
+        p_name: *const std::ffi::c_char,
+    ) -> vk::PfnVkVoidFunction {
+        let name = unsafe { std::ffi::CStr::from_ptr(p_name) };
+        if matches!(
+            name.to_bytes(),
+            b"vkGetDeviceProcAddr"
+                | b"vkCreateSwapchainKHR"
+                | b"vkQueuePresentKHR"
+                | b"vkWaitForPresentKHR"
+                | b"vkCmdDraw"
+        ) {
+            Some(downstream_stub)
+        } else {
+            None
+        }
+    }
+
+    let inst = 0x1000usize as vk::VkInstance;
+    let stub_addr = downstream_stub as *const () as usize;
+
+    // Unsupported optional extensions must return None instead of a non-NULL trampoline.
+    for unsupported in [
+        c"vkSetLatencySleepModeNV",
+        c"vkWaitForPresent2KHR",
+        c"vkSetHdrMetadataEXT",
+        c"vkReleaseSwapchainImagesEXT",
+    ] {
+        let resolved = unsafe {
+            resolve_instance_device_proc(inst, unsupported.as_ptr(), unsupported, true, mock_gipa)
+        };
+        assert!(
+            resolved.is_none(),
+            "{unsupported:?} must return None when next_gipa returns None"
+        );
+    }
+
+    // Supported intercepted procs return PeerParty's hook when capture is enabled.
+    for supported in [
+        c"vkGetDeviceProcAddr",
+        c"vkCreateSwapchainKHR",
+        c"vkQueuePresentKHR",
+        c"vkWaitForPresentKHR",
+    ] {
+        let resolved = unsafe {
+            resolve_instance_device_proc(inst, supported.as_ptr(), supported, true, mock_gipa)
+        };
+        let expected = intercepted_device_proc(supported, true, None);
+        assert_eq!(
+            resolved.map(|f| f as usize),
+            expected.map(|f| f as usize),
+            "{supported:?} must return PeerParty hook when next_gipa exposes it"
+        );
+        assert_ne!(resolved.map(|f| f as usize), Some(stub_addr));
+    }
+
+    // Non-intercepted supported procs pass through to next_gipa.
+    let cmd_draw = unsafe {
+        resolve_instance_device_proc(inst, c"vkCmdDraw".as_ptr(), c"vkCmdDraw", true, mock_gipa)
+    };
+    assert_eq!(cmd_draw.map(|f| f as usize), Some(stub_addr));
+
+    // When capture is disabled, capture-only swapchain hooks pass through to next_gipa.
+    let passthrough = unsafe {
+        resolve_instance_device_proc(
+            inst,
+            c"vkQueuePresentKHR".as_ptr(),
+            c"vkQueuePresentKHR",
+            false,
+            mock_gipa,
+        )
+    };
+    assert_eq!(passthrough.map(|f| f as usize), Some(stub_addr));
+}
