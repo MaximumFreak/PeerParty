@@ -113,7 +113,9 @@ pub(super) static STATE: LanState = LanState::new();
 const KEY_PREFIX: &str = "peerparty:";
 pub(crate) const KEY_STEAM_LOBBY: &str = "peerparty:steamlobby";
 
-#[repr(C)]
+/// Steam's `FriendGameInfo_t`: `CGameID` and `CSteamID` are byte-packed (align 1), so
+/// the struct's alignment is 4 (`uint32`), not 8, with size 24.
+#[repr(C, packed(4))]
 struct FriendGameInfo {
     game_id: u64,
     game_ip: u32,
@@ -122,17 +124,30 @@ struct FriendGameInfo {
     lobby: u64,
 }
 
+const _: () = assert!(
+    size_of::<FriendGameInfo>() == 24
+        && align_of::<FriendGameInfo>() == 4
+        && std::mem::offset_of!(FriendGameInfo, game_ip) == 8
+        && std::mem::offset_of!(FriendGameInfo, lobby) == 16
+);
+
 #[repr(C)]
 struct JoinRequested {
     friend: u64,
     connect: [u8; 256],
 }
 
-#[repr(C)]
+/// Steam's `FriendRichPresenceUpdate_t`: `CSteamID` is byte-packed (align 1), so
+/// `AppId_t` (`u32`) sets alignment to 4 and total size is 12 bytes (not 16).
+#[repr(C, packed(4))]
 struct RichPresenceUpdate {
     friend: u64,
     app_id: u32,
 }
+
+const _: () = assert!(
+    std::mem::offset_of!(RichPresenceUpdate, app_id) == 8 && size_of::<RichPresenceUpdate>() == 12
+);
 
 #[repr(C)]
 struct PersonaStateChange {

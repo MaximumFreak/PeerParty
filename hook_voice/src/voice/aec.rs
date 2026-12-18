@@ -236,7 +236,8 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[repr(C)]
+/// Windows `WAVEFORMATEX` (`mmreg.h` under `pshpack1.h`): 18 bytes with no tail padding.
+#[repr(C, packed(2))]
 struct WaveFormatEx {
     format_tag: u16,
     channels: u16,
@@ -246,6 +247,9 @@ struct WaveFormatEx {
     bits_per_sample: u16,
     cb_size: u16,
 }
+
+const _: () =
+    assert!(size_of::<WaveFormatEx>() == 18 && std::mem::offset_of!(WaveFormatEx, cb_size) == 16);
 
 #[repr(C)]
 struct MediaType {
@@ -611,5 +615,17 @@ mod tests {
             "{} samples",
             got.len()
         );
+    }
+
+    #[test]
+    fn wave_format_ex_matches_win32_abi() {
+        assert_eq!(size_of::<WaveFormatEx>(), 18);
+        assert_eq!(std::mem::offset_of!(WaveFormatEx, format_tag), 0);
+        assert_eq!(std::mem::offset_of!(WaveFormatEx, channels), 2);
+        assert_eq!(std::mem::offset_of!(WaveFormatEx, samples_per_sec), 4);
+        assert_eq!(std::mem::offset_of!(WaveFormatEx, avg_bytes_per_sec), 8);
+        assert_eq!(std::mem::offset_of!(WaveFormatEx, block_align), 12);
+        assert_eq!(std::mem::offset_of!(WaveFormatEx, bits_per_sample), 14);
+        assert_eq!(std::mem::offset_of!(WaveFormatEx, cb_size), 16);
     }
 }
