@@ -861,6 +861,7 @@ ffi_fn! {
 struct RealCaptureResult {
     done_semaphore: Option<vk::VkSemaphore>,
     dead_captures: Vec<SwapchainCapture>,
+    retired_pools: Vec<vk::VkCommandPool>,
     pace_ring: Option<Arc<PaceRing>>,
 }
 
@@ -869,6 +870,7 @@ impl RealCaptureResult {
         Self {
             done_semaphore: None,
             dead_captures: Vec::new(),
+            retired_pools: Vec::new(),
             pace_ring: None,
         }
     }
@@ -980,11 +982,11 @@ unsafe fn capture_real_swapchain_locked(
             if let Some(cap) = entry.capture.as_mut()
                 && let Some(&swap_img) = entry.meta.images.get(img_idx)
             {
-                let (sem, act) = unsafe {
+                let (sem, act, retired_pool) = unsafe {
                     cap.on_present(
                         state.device(),
                         funcs,
-                        swap_img,
+                        (swap_img, queue_family),
                         present_info,
                         state.local_mods.as_ref(),
                         client,
@@ -996,6 +998,9 @@ unsafe fn capture_real_swapchain_locked(
                 };
                 result.done_semaphore = sem;
                 action = act;
+                if let Some(pool) = retired_pool {
+                    result.retired_pools.push(pool);
+                }
             }
             match action {
                 PresentAction::Keep => {}
@@ -1059,8 +1064,13 @@ unsafe fn finish_real_present(
     } else {
         call_next_present(p_present_info)
     };
-    if !capture.dead_captures.is_empty() {
+    if !capture.dead_captures.is_empty() || !capture.retired_pools.is_empty() {
         state.with_all_queues_locked(|| {
+            if !capture.retired_pools.is_empty() {
+                unsafe {
+                    destroy_retired_cmd_pools(state.device(), funcs, &capture.retired_pools);
+                }
+            }
             for mut cap in capture.dead_captures {
                 unsafe { cap.destroy(state.device(), funcs) };
             }
