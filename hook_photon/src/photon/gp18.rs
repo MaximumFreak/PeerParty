@@ -250,7 +250,7 @@ fn typed_code(v: &Value) -> (u8, Ty) {
         Value::Objects(_) => (OBJECTS, Ty::Objects),
         Value::Hashtable(_) => (TABLE, Ty::Hashtable),
         Value::Hashtables(_) => (TABLES, Ty::Hashtables),
-        Value::Customs(..) => (CUSTOMS, Ty::Custom),
+        Value::Customs(..) => (CUSTOMS, Ty::Customs),
         _ => (NULL, Ty::Any),
     }
 }
@@ -330,12 +330,20 @@ fn payload(w: &mut Vec<u8>, ty: &Ty, v: &Value, depth: usize) -> R<()> {
                 gp_common::write_table::<Codec18>(w, t, depth + 1)?;
             }
         }
-        (Ty::Custom, Value::Customs(code, l)) => {
+        (Ty::Customs, Value::Customs(code, l)) => {
             w_len(w, l.len());
             w.push(*code);
             for d in l {
                 w_len(w, d.len());
                 w.extend_from_slice(d);
+            }
+        }
+        (Ty::Dicts, Value::Dicts(ty, list)) => {
+            let ty = norm(ty);
+            header(w, &ty);
+            w_len(w, list.len());
+            for d in list {
+                dict_body(w, &ty, d, depth + 1)?;
             }
         }
         // A value declared as a dictionary carries its own header.
@@ -416,6 +424,8 @@ fn array_code(t: &Ty) -> Option<u8> {
         Ty::Longs => LONGS,
         Ty::Objects => OBJECTS,
         Ty::Hashtables => TABLES,
+        Ty::Customs => CUSTOMS,
+        Ty::Dicts => DICTS,
         _ => return None,
     })
 }
@@ -493,7 +503,7 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
     if depth > MAX_DEPTH {
         return Err("value nested too deep");
     }
-    if (0x80..=0xE4).contains(&tc) {
+    if (SLIM..SLIM + 100).contains(&tc) {
         let n = r_len(r)?;
         return Ok(Value::Custom(tc - SLIM, r.take(n)?.to_vec()));
     }
@@ -702,6 +712,8 @@ fn code_val_ty(c: u8) -> R<Ty> {
         INTS => Ty::Ints,
         LONGS => Ty::Longs,
         TABLES => Ty::Hashtables,
+        CUSTOMS => Ty::Customs,
+        DICTS => Ty::Dicts,
         _ => return Err("unsupported v1.8 dictionary value type"),
     })
 }
@@ -797,5 +809,63 @@ mod depth_tests {
         }
         let mut w = Vec::new();
         assert!(write_value(&mut w, &val).is_err());
+    }
+
+    #[test]
+    fn slim_custom_type_range_matches_encode_and_decode() {
+        let mut w99 = Vec::new();
+        let v99 = Value::Custom(99, vec![1, 2]);
+        write_value(&mut w99, &v99).unwrap();
+        assert_eq!(w99, [0xE3, 2, 1, 2]);
+        assert_eq!(read_value(&mut Rd::new(&w99)).unwrap(), v99);
+
+        let mut w100 = Vec::new();
+        let v100 = Value::Custom(100, vec![3]);
+        write_value(&mut w100, &v100).unwrap();
+        assert_eq!(w100, [CUSTOM, 100, 1, 3]);
+        assert_eq!(read_value(&mut Rd::new(&w100)).unwrap(), v100);
+
+        // 0xE4 is past the 0..=99 slim custom range and must be rejected.
+        assert!(read_value(&mut Rd::new(&[0xE4, 1, 3])).is_err());
+    }
+
+    #[test]
+    fn typed_dicts_with_customs_and_dicts_values_round_trip() {
+        let d_customs = Value::Dict(
+            DictTy {
+                key: Ty::Str,
+                val: Ty::Customs,
+            },
+            vec![(
+                Value::Str("vecs".into()),
+                Value::Customs(b'V', vec![vec![1, 2], vec![3, 4]]),
+            )],
+        );
+        let mut w = Vec::new();
+        write_value(&mut w, &d_customs).unwrap();
+        assert_eq!(&w[..3], &[DICT, STR, CUSTOMS]);
+        assert_eq!(read_value(&mut Rd::new(&w)).unwrap(), d_customs);
+
+        let inner_ty = DictTy {
+            key: Ty::Byte,
+            val: Ty::Int,
+        };
+        let d_dicts = Value::Dict(
+            DictTy {
+                key: Ty::Str,
+                val: Ty::Dicts,
+            },
+            vec![(
+                Value::Str("maps".into()),
+                Value::Dicts(
+                    inner_ty,
+                    vec![vec![(Value::Byte(1), Value::Int(42))], vec![]],
+                ),
+            )],
+        );
+        let mut w2 = Vec::new();
+        write_value(&mut w2, &d_dicts).unwrap();
+        assert_eq!(&w2[..3], &[DICT, STR, DICTS]);
+        assert_eq!(read_value(&mut Rd::new(&w2)).unwrap(), d_dicts);
     }
 }

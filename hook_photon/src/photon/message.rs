@@ -215,19 +215,21 @@ fn write_init(p: &mut Vec<u8>, i: &Init) {
     p.extend_from_slice(&app);
 }
 
-/// The classic Init payload: exactly 39 bytes after the two header bytes.
+/// The binary Init payload: at least 39 bytes (7-byte header + 32-byte AppId),
+/// with optional trailing Photon 5/6 flags/extensions ignored.
 fn parse_init(p: &[u8]) -> R<Init> {
-    if p.len() != 39 {
-        return Err("init payload must be 39 bytes");
+    if p.len() < 39 {
+        return Err("init payload must be at least 39 bytes");
     }
-    let end = p[7..].iter().position(|b| *b == 0).unwrap_or(32);
+    let app_field = &p[7..39];
+    let end = app_field.iter().position(|b| *b == 0).unwrap_or(32);
     Ok(Init {
         proto_major: p[0],
         proto_minor: p[1],
         sdk: p[2] >> 1,
         version: [(p[3] >> 4) & 7, p[3] & 0x0F, p[4], p[5]],
         ipv6: p[3] & 0x80 != 0,
-        app_id: String::from_utf8_lossy(&p[7..7 + end]).into_owned(),
+        app_id: String::from_utf8_lossy(&app_field[..end]).into_owned(),
     })
 }
 
@@ -372,11 +374,14 @@ mod tests {
         alt[0] = 0xFD;
         assert_eq!(parse_hello(&alt).unwrap().init, hello.init);
 
-        // Wrong payload lengths, bad magic, or non-Init kind are rejected.
+        // Extended binary Init payloads with trailing flags/extensions are accepted
+        // without bleeding into the 32-byte AppId field.
+        let mut extended = wire.clone();
+        extended.extend_from_slice(&[0x01, 0x02, 0x03, 0x00]);
+        assert_eq!(parse_hello(&extended).unwrap().init, hello.init);
+
+        // Too-short payloads, bad magic, or non-Init kind are rejected.
         assert!(parse_hello(&wire[..40]).is_err());
-        let mut too_long = wire.clone();
-        too_long.push(0);
-        assert!(parse_hello(&too_long).is_err());
         let mut bad_magic = wire.clone();
         bad_magic[0] = 0xF0;
         assert!(parse_hello(&bad_magic).is_err());

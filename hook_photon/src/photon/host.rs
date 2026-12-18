@@ -558,12 +558,12 @@ impl Host {
             let mut failures = 0u32;
             while !stop2.load(Ordering::Relaxed) {
                 let wait = (next - now()).clamp(1, 200) as u64;
-                let t = now();
                 let input = match rx.recv_timeout(Duration::from_millis(wait)) {
                     Ok(i) => Some(i),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
+                let t = now();
                 // What clients send is checked, and a mistake in that checking must not
                 // be the end of the server for everyone: a panic costs the one message.
                 let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -578,7 +578,7 @@ impl Host {
                             feed(&mut server, &mut adapters, &senders, (sock, from), old_dgs, t);
                         }
                         let challenge = random_u32();
-                        let mut a = Adapter::new(Peer::connect(challenge, 32, t), stream, false, false);
+                        let mut a = Adapter::new(Peer::connect(challenge, 255, t), stream, false, false);
                         let dgs = a.peer.flush(t);
                         adapters.insert((sock, from), a);
                         feed(&mut server, &mut adapters, &senders, (sock, from), dgs, t);
@@ -589,7 +589,7 @@ impl Host {
                             feed(&mut server, &mut adapters, &senders, (sock, from), old_dgs, t);
                         }
                         let challenge = random_u32();
-                        let mut a = Adapter::new(Peer::connect(challenge, 32, t), stream, is_ws(sock), made_init);
+                        let mut a = Adapter::new(Peer::connect(challenge, 255, t), stream, is_ws(sock), made_init);
                         let dgs = a.peer.flush(t);
                         adapters.insert((sock, from), a);
                         feed(&mut server, &mut adapters, &senders, (sock, from), dgs, t);
