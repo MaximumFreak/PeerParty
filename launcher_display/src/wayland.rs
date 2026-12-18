@@ -300,6 +300,7 @@ mod imp {
         cursor_shape_mgr: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
         cursor_shape_dev: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
         outputs: Vec<WaylandOutputInfo>,
+        output_global_names: Vec<Option<u32>>,
         target_output_idx: Option<usize>,
         seat: Option<wl_seat::WlSeat>,
         keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -329,6 +330,38 @@ mod imp {
     type OutputModes = (Option<(u32, u32)>, Option<(u32, u32)>);
     type SwapchainExtent = ((u32, u32), (u32, u32), (u32, u32), bool, bool);
 
+    pub(super) fn remove_output_global_entry(
+        outputs: &mut [WaylandOutputInfo],
+        output_global_names: &mut [Option<u32>],
+        target_output_idx: &mut Option<usize>,
+        size_changed: &mut bool,
+        name: u32,
+    ) -> bool {
+        let Some(idx) = output_global_names.iter().position(|&n| n == Some(name)) else {
+            return false;
+        };
+        output_global_names[idx] = None;
+        if let Some(o) = outputs.get_mut(idx) {
+            if let Some(xdg) = o.xdg.take() {
+                xdg.destroy();
+            }
+            if let Some(wl) = o.wl.take()
+                && wl.version() >= 3
+            {
+                wl.release();
+            }
+            o.phys_w = 0;
+            o.phys_h = 0;
+            o.log_w = 0;
+            o.log_h = 0;
+        }
+        if *target_output_idx == Some(idx) {
+            *target_output_idx = None;
+            *size_changed = true;
+        }
+        true
+    }
+
     impl WlState {
         fn target_output_modes(&self) -> OutputModes {
             let Some(o) = self.target_output_idx.and_then(|i| self.outputs.get(i)) else {
@@ -337,6 +370,16 @@ mod imp {
             let phys = (o.phys_w > 0 && o.phys_h > 0).then(|| o.rotated_phys());
             let log = (o.log_w > 0 && o.log_h > 0).then_some((o.log_w as u32, o.log_h as u32));
             (phys, log)
+        }
+
+        fn remove_output_global(&mut self, name: u32) -> bool {
+            remove_output_global_entry(
+                &mut self.outputs,
+                &mut self.output_global_names,
+                &mut self.target_output_idx,
+                &mut self.size_changed,
+                name,
+            )
         }
 
         fn resolve_swapchain_extent(&self) -> SwapchainExtent {
@@ -450,6 +493,7 @@ mod imp {
                             xdg,
                             ..Default::default()
                         });
+                        state.output_global_names.push(Some(name));
                     }
                     "zxdg_output_manager_v1" if state.xdg_output_mgr.is_none() => {
                         let mgr = registry
@@ -511,6 +555,8 @@ mod imp {
                     }
                     _ => {}
                 }
+            } else if let wl_registry::Event::GlobalRemove { name } = event {
+                state.remove_output_global(name);
             }
         }
     }
@@ -691,6 +737,7 @@ mod imp {
                         state.pointer = Some(ptr);
                     }
                 } else {
+                    let had_pointer = state.pointer.is_some();
                     if let Some(rp) = state.rel_pointer.take() {
                         rp.destroy();
                     }
@@ -704,6 +751,15 @@ mod imp {
                     }
                     state.pointer_enter_serial = None;
                     state.last_ptr_phys = None;
+                    state.rel_rem_x = 0.0;
+                    state.rel_rem_y = 0.0;
+                    if had_pointer {
+                        if crate::unix::input::is_captured_on(state.monitor) {
+                            crate::unix::input::push_button(true, false);
+                            crate::unix::input::push_button(false, false);
+                        }
+                        push_forwarded(ForwardedInput::ReleaseAll);
+                    }
                 }
             }
         }
@@ -1037,6 +1093,7 @@ mod imp {
             cursor_shape_mgr: None,
             cursor_shape_dev: None,
             outputs: Vec::new(),
+            output_global_names: Vec::new(),
             target_output_idx: None,
             seat: None,
             keyboard: None,
@@ -1783,5 +1840,68 @@ mod tests {
         assert_eq!(shared.live_scale_120.load(Ordering::Acquire), 240);
         assert_eq!(lock(&shared.bounds).dpi, 192);
         assert!(shared.resized.load(Ordering::Acquire));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_output_global_clears_target_output_and_stale_dimensions() {
+        use peerparty_launcher_rt::linux_display::wayland_outputs::WaylandOutputInfo;
+
+        let mut outputs = vec![
+            WaylandOutputInfo {
+                phys_w: 1280,
+                phys_h: 800,
+                log_w: 1280,
+                log_h: 800,
+                ..Default::default()
+            },
+            WaylandOutputInfo {
+                phys_w: 3840,
+                phys_h: 2160,
+                log_w: 1920,
+                log_h: 1080,
+                ..Default::default()
+            },
+        ];
+        let mut names = vec![Some(10), Some(20)];
+        let mut target = Some(1);
+        let mut size_changed = false;
+
+        // Unknown global name is a no-op.
+        assert!(!imp::remove_output_global_entry(
+            &mut outputs,
+            &mut names,
+            &mut target,
+            &mut size_changed,
+            99,
+        ));
+        assert_eq!(target, Some(1));
+        assert!(!size_changed);
+
+        // Removing the non-target output clears its geometry without disturbing target_output_idx.
+        assert!(imp::remove_output_global_entry(
+            &mut outputs,
+            &mut names,
+            &mut target,
+            &mut size_changed,
+            10,
+        ));
+        assert_eq!(names[0], None);
+        assert_eq!((outputs[0].phys_w, outputs[0].phys_h), (0, 0));
+        assert_eq!(target, Some(1));
+        assert!(!size_changed);
+
+        // Removing the target output clears target_output_idx and flags size_changed.
+        assert!(imp::remove_output_global_entry(
+            &mut outputs,
+            &mut names,
+            &mut target,
+            &mut size_changed,
+            20,
+        ));
+        assert_eq!(names[1], None);
+        assert_eq!((outputs[1].phys_w, outputs[1].phys_h), (0, 0));
+        assert_eq!(target, None);
+        assert!(size_changed);
     }
 }

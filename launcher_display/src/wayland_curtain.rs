@@ -791,14 +791,26 @@ mod imp {
                         break "compositor-hangup";
                     }
                     if pfd.revents & libc::POLLIN != 0 {
-                        if guard.read().is_err() {
-                            break "read-error";
+                        match guard.read() {
+                            Ok(_) => {}
+                            Err(wayland_client::backend::WaylandError::Io(e))
+                                if matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock
+                                        | std::io::ErrorKind::Interrupted
+                                ) => {}
+                            Err(_) => break "read-error",
                         }
                     } else {
                         drop(guard);
                     }
                 } else {
                     drop(guard);
+                    if rc < 0
+                        && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+                    {
+                        break "poll-error";
+                    }
                 }
             }
         };
