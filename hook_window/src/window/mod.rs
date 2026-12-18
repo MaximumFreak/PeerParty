@@ -54,8 +54,9 @@ pub use messages::{forwarded_key, log_mouse, post_forwarded_input, track_mouse_f
 pub use placement::sync_window_size;
 #[cfg(test)]
 pub use placement::{
-    helper_window_pos_zorder, kept_style, kept_style_for, kept_window_pos, kept_window_pos_zorder,
-    should_contain_created_window, should_defer_create_visible, should_sink_helper_window,
+    helper_window_pos_zorder, kept_style, kept_style_for, kept_window_placement, kept_window_pos,
+    kept_window_pos_zorder, should_contain_created_window, should_defer_create_visible,
+    should_noop_display_affinity, should_sink_helper_window,
 };
 pub use placement::{kept_show, restore_from_compositor};
 #[cfg(test)]
@@ -123,6 +124,11 @@ type CreateWindowExAFn = unsafe extern "system" fn(
 ) -> isize;
 type SetWindowPosFn = unsafe extern "system" fn(isize, isize, i32, i32, i32, i32, u32) -> i32;
 type MoveWindowFn = unsafe extern "system" fn(isize, i32, i32, i32, i32, i32) -> i32;
+type SetWindowPlacementFn = unsafe extern "system" fn(isize, *const WindowPlacement) -> i32;
+type SetWindowDisplayAffinityFn = unsafe extern "system" fn(isize, u32) -> i32;
+type MonitorFromWindowFn = unsafe extern "system" fn(isize, u32) -> isize;
+type MonitorFromRectFn = unsafe extern "system" fn(*const RECT, u32) -> isize;
+type MonitorFromPointFn = unsafe extern "system" fn(POINT, u32) -> isize;
 type SetWindowLongFn = unsafe extern "system" fn(isize, i32, i32) -> i32;
 type SetWindowLongPtrFn = unsafe extern "system" fn(isize, i32, isize) -> isize;
 /// `GetWindowLongPtrW/A`, or on x86 `GetWindowLongW/A` (the same call there).
@@ -221,6 +227,11 @@ detours! {
     RELEASE_CAPTURE: ReleaseCaptureFn;
     SET_WINDOW_POS: SetWindowPosFn;
     MOVE_WINDOW: MoveWindowFn;
+    SET_WINDOW_PLACEMENT: SetWindowPlacementFn;
+    SET_WINDOW_DISPLAY_AFFINITY: SetWindowDisplayAffinityFn;
+    MONITOR_FROM_WINDOW: MonitorFromWindowFn;
+    MONITOR_FROM_RECT: MonitorFromRectFn;
+    MONITOR_FROM_POINT: MonitorFromPointFn;
     SET_LONG_W: SetWindowLongFn;
     SET_LONG_A: SetWindowLongFn;
     SET_LONG_PTR_W: SetWindowLongPtrFn;
@@ -368,6 +379,18 @@ impl WindowState {
 
 pub(super) static STATE: WindowState = WindowState::new();
 
+/// Win32 `WINDOWPLACEMENT`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WindowPlacement {
+    pub length: u32,
+    pub flags: u32,
+    pub show_cmd: u32,
+    pub pt_min_position: POINT,
+    pub pt_max_position: POINT,
+    pub rc_normal_position: RECT,
+}
+
 /// `MONITORINFO` prefix (identical for `MONITORINFO` and `MONITORINFOEXW/A`).
 #[repr(C)]
 struct MonitorInfo {
@@ -388,6 +411,8 @@ const SM_CXSCREEN: i32 = 0;
 const SM_CYSCREEN: i32 = 1;
 const SM_CXFULLSCREEN: i32 = 16;
 const SM_CYFULLSCREEN: i32 = 17;
+const SM_XVIRTUALSCREEN: i32 = 76;
+const SM_YVIRTUALSCREEN: i32 = 77;
 const SM_CXVIRTUALSCREEN: i32 = 78;
 const SM_CYVIRTUALSCREEN: i32 = 79;
 
@@ -812,6 +837,36 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
         detour_set_window_pos
     );
     one!(MOVE_WINDOW, c"MoveWindow", MoveWindowFn, detour_move_window);
+    one!(
+        SET_WINDOW_PLACEMENT,
+        c"SetWindowPlacement",
+        SetWindowPlacementFn,
+        detour_set_window_placement
+    );
+    one!(
+        SET_WINDOW_DISPLAY_AFFINITY,
+        c"SetWindowDisplayAffinity",
+        SetWindowDisplayAffinityFn,
+        detour_set_window_display_affinity
+    );
+    one!(
+        MONITOR_FROM_WINDOW,
+        c"MonitorFromWindow",
+        MonitorFromWindowFn,
+        detour_monitor_from_window
+    );
+    one!(
+        MONITOR_FROM_RECT,
+        c"MonitorFromRect",
+        MonitorFromRectFn,
+        detour_monitor_from_rect
+    );
+    one!(
+        MONITOR_FROM_POINT,
+        c"MonitorFromPoint",
+        MonitorFromPointFn,
+        detour_monitor_from_point
+    );
     one!(
         SET_LONG_W,
         c"SetWindowLongW",
