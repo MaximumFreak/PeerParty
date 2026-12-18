@@ -18,6 +18,8 @@ use super::auth::{local_identity, note_namespace};
 const MAX_RECORDS: usize = 512;
 /// Maximum JSON payload bytes per CloudSave record.
 const MAX_RECORD_BYTES: usize = 512 * 1024;
+/// Maximum `cloudsave.json` file size loaded from disk (16 MiB).
+const MAX_STORE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum key/namespace length.
 const MAX_KEY_LEN: usize = 256;
 
@@ -35,6 +37,9 @@ struct Record {
 #[derive(Default)]
 struct Store {
     loaded: bool,
+    /// Monotonic revision incremented on every mutation so older snapshots never
+    /// overwrite newer ones on disk.
+    rev: u64,
     /// `(namespace, scope_user_id, key)` -> Record (`scope_user_id == ""` for game records).
     records: HashMap<(String, String, String), Record>,
     /// `(namespace, stat_code)` -> value.
@@ -44,6 +49,13 @@ struct Store {
 fn store() -> &'static Mutex<Store> {
     static STATE: OnceLock<Mutex<Store>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("accelbyte.storage", Store::default()))
+}
+
+/// Serializes on-disk `cloudsave.json` writes outside `store()` and tracks the latest
+/// persisted revision.
+fn persist_lock() -> &'static Mutex<u64> {
+    static PERSIST: OnceLock<Mutex<u64>> = OnceLock::new();
+    PERSIST.get_or_init(|| Mutex::new("accelbyte.storage.persist", 0))
 }
 
 fn store_path() -> Option<PathBuf> {
@@ -58,6 +70,12 @@ fn ensure_loaded(st: &mut Store) {
     let Some(path) = store_path() else {
         return;
     };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return;
+    };
+    if meta.len() > MAX_STORE_FILE_BYTES {
+        return;
+    }
     let Ok(text) = std::fs::read_to_string(&path) else {
         return;
     };
@@ -90,10 +108,18 @@ fn ensure_loaded(st: &mut Store) {
     }
 }
 
-fn persist_snapshot(snapshot: Vec<Record>) {
+fn persist_snapshot(rev: u64, snapshot: Vec<Record>) {
     let Some(path) = store_path() else {
         return;
     };
+    let mut last_rev = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkState,
+        "accelbyte.storage.persist",
+    );
+    if rev <= *last_rev {
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -114,8 +140,8 @@ fn persist_snapshot(snapshot: Vec<Record>) {
         .collect();
     let payload = Json::obj(vec![("records", Json::Arr(items))]).to_string();
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, payload).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    if std::fs::write(&tmp, payload).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        *last_rev = rev;
     }
 }
 
@@ -246,12 +272,13 @@ fn handle_record_inner(
                         updated_at: now,
                     };
                     st.records.insert(map_key, rec.clone());
+                    st.rev = st.rev.saturating_add(1);
                     let snap: Vec<Record> = st.records.values().cloned().collect();
-                    (Some(rec), Some(snap))
+                    (Some(rec), Some((st.rev, snap)))
                 }
             };
-            if let Some(snap) = snapshot {
-                persist_snapshot(snap);
+            if let Some((rev, snap)) = snapshot {
+                persist_snapshot(rev, snap);
             }
             match rec {
                 Some(r) => {
@@ -265,12 +292,13 @@ fn handle_record_inner(
             let snapshot = {
                 let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
                 ensure_loaded(&mut st);
-                st.records
-                    .remove(&map_key)
-                    .map(|_| st.records.values().cloned().collect::<Vec<_>>())
+                st.records.remove(&map_key).map(|_| {
+                    st.rev = st.rev.saturating_add(1);
+                    (st.rev, st.records.values().cloned().collect::<Vec<_>>())
+                })
             };
-            if let Some(snap) = snapshot {
-                persist_snapshot(snap);
+            if let Some((rev, snap)) = snapshot {
+                persist_snapshot(rev, snap);
             }
             (204, String::new())
         }
@@ -282,7 +310,7 @@ fn handle_record_inner(
 }
 
 /// `GET /cloudsave/v1/namespaces/{ns}/users/me/records` (or `users/{uid}/records/public`).
-pub fn list_player_records(ns: &str, user_id: &str) -> (u16, String) {
+pub fn list_player_records(ns: &str, user_id: &str, public_only: bool) -> (u16, String) {
     note_namespace(ns);
     let scope_uid = if user_id == "me" {
         local_identity().0
@@ -294,7 +322,9 @@ pub fn list_player_records(ns: &str, user_id: &str) -> (u16, String) {
         ensure_loaded(&mut st);
         st.records
             .values()
-            .filter(|r| r.namespace == ns && r.user_id == scope_uid)
+            .filter(|r| {
+                r.namespace == ns && r.user_id == scope_uid && (!public_only || r.is_public)
+            })
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -447,11 +477,18 @@ mod tests {
             Some("ranger")
         );
 
-        let (code, list_body) = list_player_records("testns", "u1");
+        let (code, list_body) = list_player_records("testns", "u1", false);
         assert_eq!(code, 200);
         assert_eq!(
             Json::parse(&list_body).unwrap().get("data").as_arr().len(),
             1
+        );
+        // Public-only listing must not expose private records.
+        let (code, pub_body) = list_player_records("testns", "u1", true);
+        assert_eq!(code, 200);
+        assert_eq!(
+            Json::parse(&pub_body).unwrap().get("data").as_arr().len(),
+            0
         );
 
         let del_req = Request {

@@ -55,7 +55,7 @@ pub fn peer_user_id(peer: PeerId) -> String {
 /// Reverses `peer_user_id` (also accepts hyphenated UUIDs).
 pub fn peer_from_user_id(raw: &str) -> Option<PeerId> {
     let hex_only: String = raw.chars().filter(|c| *c != '-').collect();
-    if hex_only.len() != 32 {
+    if hex_only.len() != 32 || !hex_only.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut bytes = [0u8; 16];
@@ -520,6 +520,10 @@ mod tests {
             Some(p)
         );
         assert_eq!(peer_from_user_id("not-hex"), None);
+        // 32-byte multi-byte UTF-8 input must not panic on byte-index slicing.
+        let non_ascii_32b = format!("a{}b", "é".repeat(15));
+        assert_eq!(non_ascii_32b.len(), 32);
+        assert_eq!(peer_from_user_id(&non_ascii_32b), None);
     }
 
     #[test]
