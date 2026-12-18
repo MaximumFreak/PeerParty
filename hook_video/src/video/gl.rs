@@ -224,6 +224,10 @@ struct GlState {
     dmabuf_bypass: AtomicBool,
     /// Swap counter used to throttle `evict_gone`.
     evict_counter: AtomicU32,
+    /// Swap counter used to throttle `obs_graphics_hook_loaded` (`GetModuleHandleW`).
+    obs_check_counter: AtomicU32,
+    /// Cached result of the most recent OBS graphics-hook check.
+    obs_loaded: AtomicBool,
     skip_swap_enabled: OnceLock<bool>,
     skip_swap_logged: AtomicBool,
     obs_skip_swap_logged: AtomicBool,
@@ -238,6 +242,8 @@ impl GlState {
             has_ctx: AtomicBool::new(false),
             dmabuf_bypass: AtomicBool::new(false),
             evict_counter: AtomicU32::new(0),
+            obs_check_counter: AtomicU32::new(0),
+            obs_loaded: AtomicBool::new(false),
             skip_swap_enabled: OnceLock::new(),
             skip_swap_logged: AtomicBool::new(false),
             obs_skip_swap_logged: AtomicBool::new(false),
@@ -251,6 +257,8 @@ static STATE: GlState = GlState::new();
 const MAX_CTX: usize = 8;
 /// How many swaps between periodic `evict_gone` (`IsWindow`) sweeps on steady-state hits.
 const EVICT_CHECK_INTERVAL: u32 = 120;
+/// How many swaps between periodic OBS graphics-hook presence checks (`GetModuleHandleW`).
+const OBS_CHECK_INTERVAL: u32 = 60;
 /// How many consecutive hidden-window swaps may be skipped before letting one real
 /// `SwapBuffers` through to keep WGL ICD backbuffer resize / DWM state healthy.
 const KEEPALIVE_SWAP_INTERVAL: u32 = 60;
@@ -259,6 +267,12 @@ const KEEPALIVE_SWAP_INTERVAL: u32 = 60;
 /// (new window/DC) or once every `EVICT_CHECK_INTERVAL` swaps.
 pub(crate) fn should_evict_gone(ctx_miss: bool, tick: u32) -> bool {
     ctx_miss || tick.is_multiple_of(EVICT_CHECK_INTERVAL)
+}
+
+/// Returns `true` when `swap_turn` should re-probe `GetModuleHandleW` for OBS Game Capture.
+/// Frame 0 probes immediately; subsequent probes run every `OBS_CHECK_INTERVAL` frames.
+pub(crate) fn should_check_obs(tick: u32) -> bool {
+    tick.is_multiple_of(OBS_CHECK_INTERVAL)
 }
 
 /// Returns `true` when Wine-side OpenGL frame capture should run: split-screen capture
@@ -657,6 +671,19 @@ fn swap_turn(
         return false;
     }
     let Some(g) = gl() else { return false };
+    let env_skip_enabled = gl_skip_swap_enabled();
+    let obs_loaded = if cap && env_skip_enabled {
+        let tick = STATE.obs_check_counter.fetch_add(1, Ordering::Relaxed);
+        if should_check_obs(tick) {
+            let loaded = super::obs_graphics_hook_loaded();
+            STATE.obs_loaded.store(loaded, Ordering::Relaxed);
+            loaded
+        } else {
+            STATE.obs_loaded.load(Ordering::Relaxed)
+        }
+    } else {
+        false
+    };
     let key = CtxKey::of(dc, hwnd);
     let mut all = crate::sys::lock(&STATE.ctx);
     let ctx_miss = !all.contains(key);
@@ -758,14 +785,13 @@ fn swap_turn(
     }
     let skip_real = if let Some(c) = all.peek_mut(key) {
         let dims = size.map(|(w, h, _)| (w, h));
-        let env_skip_enabled = gl_skip_swap_enabled();
-        let obs_loaded = captured_gpu && env_skip_enabled && super::obs_graphics_hook_loaded();
-        if obs_loaded && !STATE.obs_skip_swap_logged.swap(true, Ordering::Relaxed) {
+        let obs_active = captured_gpu && obs_loaded;
+        if obs_active && !STATE.obs_skip_swap_logged.swap(true, Ordering::Relaxed) {
             log!(
                 "video: OBS graphics hook detected; keeping real OpenGL SwapBuffers active for coexistence"
             );
         }
-        let skip_enabled = allow_gl_skip_swap(env_skip_enabled, obs_loaded);
+        let skip_enabled = allow_gl_skip_swap(env_skip_enabled, obs_active);
         let live = captured_gpu && super::capture::compositor_live();
         let game_interval = if skip_enabled && captured_gpu && live && !pacing_wanted {
             current_swap_interval(g)
@@ -1066,6 +1092,29 @@ fn detach_capture_for_context(all: &mut CtxTable<Ctx>, hglrc: usize) -> Vec<Deta
     detached
 }
 
+/// Selects a device context to pass to `wglMakeCurrent` during `wglDeleteContext` teardown.
+/// For windowed contexts (`hwnd != 0`), refuses to fall back to a cached `dc` once the
+/// window is gone (to avoid passing a destroyed or recycled HDC). For windowless contexts
+/// (`hwnd == 0`), uses the cached `dc`.
+fn teardown_dc_candidate(
+    hwnd: usize,
+    cached_dc: usize,
+    hwnd_live: bool,
+    fresh_dc: usize,
+) -> (usize, Option<usize>) {
+    if hwnd != 0 {
+        if !hwnd_live {
+            (0, None)
+        } else if fresh_dc != 0 {
+            (fresh_dc, Some(hwnd))
+        } else {
+            (cached_dc, None)
+        }
+    } else {
+        (cached_dc, None)
+    }
+}
+
 fn teardown_detached(g: &Gl, hglrc: usize, detached: Vec<DetachedCapture>) {
     use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
     if detached.is_empty() {
@@ -1079,21 +1128,19 @@ fn teardown_detached(g: &Gl, hglrc: usize, detached: Vec<DetachedCapture>) {
     }
     // `hglrc` is not current (e.g. the game called `wglMakeCurrent(NULL, NULL)` before
     // `wglDeleteContext`). Try making it current on a live DC for full cleanup, restoring
-    // the caller's context afterward; if that fails, close only the WGL/DX interop device
-    // handle and abandon GL object deletion so we never touch an unrelated context.
+    // the caller's context afterward; if that fails (e.g. `hglrc` is still current on
+    // another thread or its window is gone), abandon without issuing GL/WGL interop calls
+    // so we never touch an unrelated or concurrently bound context.
     let mut temp_dc: Option<(usize, usize)> = None;
     let mut made_current = false;
     for item in &detached {
-        let (dc, owned_hwnd) = if item.hwnd != 0 && is_window(item.hwnd) {
-            let fresh = unsafe { GetDC(item.hwnd as _) } as usize;
-            if fresh != 0 {
-                (fresh, Some(item.hwnd))
-            } else {
-                (item.dc, None)
-            }
+        let hwnd_live = item.hwnd != 0 && is_window(item.hwnd);
+        let fresh_dc = if hwnd_live {
+            unsafe { GetDC(item.hwnd as _) as usize }
         } else {
-            (item.dc, None)
+            0
         };
+        let (dc, owned_hwnd) = teardown_dc_candidate(item.hwnd, item.dc, hwnd_live, fresh_dc);
         if dc != 0 && unsafe { (g.make_current)(dc, hglrc) } != 0 {
             made_current = true;
             if let Some(hwnd) = owned_hwnd {
@@ -1117,7 +1164,7 @@ fn teardown_detached(g: &Gl, hglrc: usize, detached: Vec<DetachedCapture>) {
         }
         for item in detached {
             if let Some(cap) = item.capture {
-                cap.close_interop_and_abandon();
+                cap.abandon();
             }
             if let Some(rb) = item.readback {
                 rb.abandon();
@@ -1537,6 +1584,31 @@ mod tests {
         assert!(!allow_gl_skip_swap(true, true));
         assert!(!allow_gl_skip_swap(false, false));
         assert!(!allow_gl_skip_swap(false, true));
+    }
+
+    #[test]
+    fn should_check_obs_probes_immediately_then_throttles() {
+        assert!(should_check_obs(0));
+        assert!(!should_check_obs(1));
+        assert!(!should_check_obs(OBS_CHECK_INTERVAL - 1));
+        assert!(should_check_obs(OBS_CHECK_INTERVAL));
+        assert!(!should_check_obs(OBS_CHECK_INTERVAL + 1));
+        assert!(should_check_obs(OBS_CHECK_INTERVAL * 2));
+    }
+
+    #[test]
+    fn teardown_dc_candidate_rejects_destroyed_window_dc() {
+        // Destroyed window must never fall back to stale cached DC.
+        assert_eq!(teardown_dc_candidate(0x100, 0x10, false, 0), (0, None));
+        // Live window prefers fresh GetDC handle and tracks hwnd for ReleaseDC.
+        assert_eq!(
+            teardown_dc_candidate(0x100, 0x10, true, 0x20),
+            (0x20, Some(0x100))
+        );
+        // Live window falls back to cached DC only when GetDC returned 0.
+        assert_eq!(teardown_dc_candidate(0x100, 0x10, true, 0), (0x10, None));
+        // Windowless DC (hwnd == 0) uses cached DC directly.
+        assert_eq!(teardown_dc_candidate(0, 0x10, false, 0), (0x10, None));
     }
 
     #[test]
