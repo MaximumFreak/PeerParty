@@ -1293,7 +1293,7 @@ eos_notify_pair! {
 
 // ---- LAN events ----
 
-pub fn on_event(_lan: &Lan, ev: &Event) {
+pub fn on_event(lan: &Lan, ev: &Event) {
     match ev {
         Event::SearchDone { search, results } => {
             let found = super::lock_sdk(&H, "eos.sessions.h")
@@ -1378,26 +1378,13 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
         }
         Event::MemberStatus {
             lobby,
-            status: peerparty_core::MemberStatus::Closed,
+            member,
+            status,
             ..
-        } => {
-            // The host ended it: the session is gone here too.
-            let cancelled = {
-                let mut h = super::lock_sdk(&H, "eos.sessions.h");
-                h.sessions.retain(|_, s| s.id != *lobby);
-                h.registered.remove(lobby);
-                let mut out = Vec::new();
-                h.delivering.retain(|_, (id, waiters)| {
-                    if id == lobby {
-                        out.append(waiters);
-                        false
-                    } else {
-                        true
-                    }
-                });
-                out
-            };
-            for w in cancelled {
+        } if should_drop_session(lan.me(), *member, *status) => {
+            // The host ended the session or removed us from it: drop local session state
+            // and cancel any in-flight join completions.
+            for w in drop_local_session(lobby) {
                 done(w.cb, w.cd, SESSION_INVALID);
             }
         }
@@ -1408,6 +1395,37 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
         } if lobby.namespace == NS => receive_invite(*from, connect, lobby.clone()),
         _ => {}
     }
+}
+
+fn should_drop_session(
+    me: peerparty_core::PeerId,
+    member: peerparty_core::PeerId,
+    status: peerparty_core::MemberStatus,
+) -> bool {
+    matches!(status, peerparty_core::MemberStatus::Closed)
+        || (member == me
+            && matches!(
+                status,
+                peerparty_core::MemberStatus::Kicked
+                    | peerparty_core::MemberStatus::Left
+                    | peerparty_core::MemberStatus::Disconnected
+            ))
+}
+
+fn drop_local_session(lobby: &str) -> Vec<PendingJoin> {
+    let mut h = super::lock_sdk(&H, "eos.sessions.h");
+    h.sessions.retain(|_, s| s.id != lobby);
+    h.registered.remove(lobby);
+    let mut out = Vec::new();
+    h.delivering.retain(|_, (id, waiters)| {
+        if id == lobby {
+            out.append(waiters);
+            false
+        } else {
+            true
+        }
+    });
+    out
 }
 
 #[cfg(test)]
@@ -2217,5 +2235,20 @@ mod tests {
                 .delivering
                 .contains_key(&token)
         );
+    }
+
+    #[test]
+    fn should_drop_session_on_closed_or_local_removal_only() {
+        use peerparty_core::MemberStatus;
+        let me = peerparty_core::PeerId([0x11; 16]);
+        let other = peerparty_core::PeerId([0x22; 16]);
+        assert!(should_drop_session(me, other, MemberStatus::Closed));
+        assert!(should_drop_session(me, me, MemberStatus::Kicked));
+        assert!(should_drop_session(me, me, MemberStatus::Left));
+        assert!(should_drop_session(me, me, MemberStatus::Disconnected));
+        assert!(!should_drop_session(me, me, MemberStatus::Joined));
+        assert!(!should_drop_session(me, other, MemberStatus::Kicked));
+        assert!(!should_drop_session(me, other, MemberStatus::Left));
+        assert!(!should_drop_session(me, other, MemberStatus::Disconnected));
     }
 }

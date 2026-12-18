@@ -1286,6 +1286,7 @@ pub fn on_event(ev: &Event) {
                         return;
                     }
                     chat_update(lobby, who, who, LEFT);
+                    publish_presence();
                 }
                 MemberStatus::Left => {
                     if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
@@ -1300,6 +1301,7 @@ pub fn on_event(ev: &Event) {
                         return;
                     }
                     chat_update(lobby, who, who, DISCONNECTED);
+                    publish_presence();
                 }
                 MemberStatus::Disconnected => {
                     if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")

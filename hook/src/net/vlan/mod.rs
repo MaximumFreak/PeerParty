@@ -805,6 +805,15 @@ pub fn caller_is_peerparty() -> bool {
     false
 }
 
+fn peer_id_for_slot(dir: &std::path::Path, slot: u32, dedicated: bool) -> PeerId {
+    if dedicated {
+        let server_idx = ((MAX_SLOTS - 1) as u32).saturating_sub(slot);
+        Identity::server_peer_id(dir, server_idx)
+    } else {
+        Identity::slot_peer_id(dir, slot)
+    }
+}
+
 /// Initializes virtual LAN state (once) if enabled. Safe to call multiple times.
 pub fn init() -> bool {
     if !enabled() {
@@ -816,10 +825,18 @@ pub fn init() -> bool {
             let _bypass = BypassGuard::enter();
             let game_key = crate::net::game_key();
             let board = open_board(&game_key);
-            let preferred = crate::config::HookConfig::global().split.player_slot.filter(|&s| (s as usize) < MAX_SLOTS);
-            let slot = claim_slot(board.as_ref(), preferred);
+            let dedicated = crate::net::dedicated();
+            let preferred = (!dedicated)
+                .then(|| {
+                    crate::config::HookConfig::global()
+                        .split
+                        .player_slot
+                        .filter(|&s| (s as usize) < MAX_SLOTS)
+                })
+                .flatten();
+            let slot = claim_slot(board.as_ref(), preferred, dedicated);
             let dir = Identity::default_dir();
-            let peer_id = Identity::slot_peer_id(&dir, slot);
+            let peer_id = peer_id_for_slot(&dir, slot, dedicated);
             let virtual_ip = redact::vlan_ip(&peer_id.0);
             let virtual_mac = redact::vlan_mac(&peer_id.0);
             let backing_ip = backing_for_slot(slot);
