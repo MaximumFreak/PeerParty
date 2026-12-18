@@ -237,6 +237,25 @@ fn defer(
     })
 }
 
+/// Inside `batch`: queues `hook` (a `&'static GenericDetour<T>` at `at`) to be enabled
+/// together when the enclosing `batch` finishes, returning `true`. Returns `false` if
+/// no `batch` is active on the current thread.
+#[inline]
+pub fn defer_enable<T: retour::Function>(
+    at: usize,
+    hook: &'static GenericDetour<T>,
+    tag: &str,
+    label: &str,
+) -> bool {
+    defer(
+        at,
+        (hook as *const GenericDetour<T>).cast(),
+        enable_one::<T>,
+        tag,
+        label,
+    )
+}
+
 /// Runs `f`, whose `try_arm`s with freezing are enabled together at its end, with the
 /// game's other threads paused once for all of them rather than once each (each pause
 /// lists and stops every thread: dozens in a row were a stutter). `f` mustn't hold the
@@ -268,12 +287,14 @@ fn finish() {
     let at: Vec<usize> = list.iter().map(|d| d.at).collect();
     // Made before the pause: nothing may allocate while the other threads are stopped.
     let mut failed: Vec<Option<retour::Error>> = Vec::with_capacity(list.len());
-    {
-        let _paused = crate::sys::hook::freeze(&at);
+    let paused = {
+        let guard = crate::sys::hook::freeze(&at);
+        let paused = guard.is_some();
         for d in &list {
             failed.push(unsafe { (d.enable)(d.hook) }.err());
         }
-    }
+        paused
+    };
     let mut n = 0;
     for (d, e) in list.iter().zip(failed) {
         match e {
@@ -281,10 +302,14 @@ fn finish() {
             None => n += 1,
         }
     }
-    log!(
-        "hooks: {n} of {} enabled with the game's threads paused once",
-        list.len()
-    );
+    if paused {
+        log!(
+            "hooks: {n} of {} enabled with the game's threads paused once",
+            list.len()
+        );
+    } else {
+        log!("hooks: {n} of {} enabled", list.len());
+    }
 }
 
 /// A detour not made: already there (`None`), or retour's reason.
@@ -533,6 +558,52 @@ mod tests {
             assert!(DETOUR_SLOT.is_armed());
             assert_eq!(std::hint::black_box(f)(2, 3, 4), want.wrapping_mul(4));
         }
+    }
+
+    #[inline(never)]
+    extern "system" fn deferred_target(a: u64, b: u64, c: u64) -> u64 {
+        let (a, b, c) = (
+            std::hint::black_box(a),
+            std::hint::black_box(b),
+            std::hint::black_box(c),
+        );
+        a.wrapping_mul(5_000_011).wrapping_add(b.rotate_left(11)) ^ c.wrapping_mul(29)
+    }
+
+    static DEFERRED_SLOT: OnceLock<GenericDetour<F>> = OnceLock::new();
+
+    extern "system" fn quintupled(a: u64, b: u64, c: u64) -> u64 {
+        DEFERRED_SLOT
+            .get()
+            .map_or(0, |h| h.call(a, b, c))
+            .wrapping_mul(5)
+    }
+
+    #[test]
+    fn defer_enable_queues_inside_batch_and_returns_false_outside() {
+        let f = deferred_target as F;
+        let want = deferred_target(4, 5, 6);
+        let Ok(detour) = (unsafe { GenericDetour::new(f, quintupled as F) }) else {
+            return;
+        };
+        assert!(DEFERRED_SLOT.set(detour).is_ok());
+        let Some(hook) = DEFERRED_SLOT.get() else {
+            panic!("slot just populated");
+        };
+        let addr = f as *const () as usize;
+        assert!(!defer_enable(addr, hook, "test", "deferred_target"));
+        assert_eq!(std::hint::black_box(f)(4, 5, 6), want);
+
+        batch(|| {
+            assert!(defer_enable(addr, hook, "test", "deferred_target"));
+            assert_eq!(
+                std::hint::black_box(f)(4, 5, 6),
+                want,
+                "not enabled until batch finishes"
+            );
+        });
+        assert_eq!(std::hint::black_box(f)(4, 5, 6), want.wrapping_mul(5));
+        assert!(BATCH.with(|b| b.borrow().is_none()));
     }
 
     #[test]
