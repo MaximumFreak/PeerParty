@@ -436,7 +436,11 @@ impl State {
         if self.networks[&net].held_endpoint.is_some() {
             self.release_endpoint(Some(lan), net, cancel_code);
         }
-        if let Some(ep) = self.networks[&net].local_endpoint {
+        if let Some(ep) = self
+            .networks
+            .get_mut(&net)
+            .and_then(|n| n.local_endpoint.take())
+        {
             self.push(EndpointDestroyed {
                 ty: ENDPOINT_DESTROYED,
                 network: net,

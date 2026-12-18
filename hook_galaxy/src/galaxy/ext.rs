@@ -1231,6 +1231,9 @@ vtable_group! {
                     *time = m.2;
                 }
             }
+            if buf.is_null() || len == 0 {
+                return 0;
+            }
             copy_out(&m.3, buf, len);
             (m.3.len() as u32).min(len.saturating_sub(1))
         }
@@ -1623,6 +1626,55 @@ mod tests {
         assert!(!web_url("https://example.com/\nfoo"));
         assert!(!web_url("https://example.com/\tfoo"));
         assert!(!web_url("https://example.com/\x07"));
+    }
+
+    #[test]
+    fn chat_message_at_returns_zero_for_null_or_empty_buffer() {
+        showing(99, &[(10, 42, 123, "hello".into())]);
+        let (mut id, mut kind, mut sender, mut time) = (0u64, 0u32, 0u64, 0u32);
+        let n = unsafe {
+            chat_message_at(
+                0,
+                0,
+                &mut id,
+                &mut kind,
+                &mut sender,
+                &mut time,
+                std::ptr::null_mut(),
+                16,
+            )
+        };
+        assert_eq!(n, 0);
+        assert_eq!((id, kind, sender, time), (10, 1, 42, 123));
+
+        let mut buf = [0 as c_char; 16];
+        let n = unsafe {
+            chat_message_at(
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                0,
+            )
+        };
+        assert_eq!(n, 0);
+
+        let n = unsafe {
+            chat_message_at(
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            )
+        };
+        assert_eq!(n, 5);
     }
 }
 
