@@ -329,7 +329,12 @@ fn install_now() {
     let Ok(queue) = dev.create_command_queue(&desc) else {
         return;
     };
-    let addr = com::slot(queue.as_raw(), 10);
+    let unwrapped_queue = unsafe { com::unwrap_reshade::<ID3D12CommandQueue>(queue.as_raw()) };
+    let queue_raw = unwrapped_queue
+        .as_ref()
+        .map_or(queue.as_raw(), ComPtr::as_raw);
+    let addr = com::slot(queue_raw, 10);
+    drop(unwrapped_queue);
     drop(queue);
     drop(dev);
     let _ = HOOKS.execute.try_arm_at(
@@ -553,6 +558,10 @@ impl Renderer {
         if device == 0 || queue == 0 {
             return None;
         }
+        let unwrapped_dev = unsafe { com::unwrap_reshade::<ID3D12Device>(device) };
+        let unwrapped_queue = unsafe { com::unwrap_reshade::<ID3D12CommandQueue>(queue) };
+        let raw_dev = unwrapped_dev.as_ref().map_or(device, ComPtr::as_raw);
+        let raw_queue = unwrapped_queue.as_ref().map_or(queue, ComPtr::as_raw);
         type Create = unsafe extern "system" fn(
             usize,
             u32,
@@ -570,11 +579,11 @@ impl Renderer {
         let (mut d11, mut ctx) = (0usize, 0usize);
         let hr = unsafe {
             create(
-                device,
+                raw_dev,
                 0x20,
                 std::ptr::null(),
                 0,
-                &queue,
+                &raw_queue,
                 1,
                 0,
                 &mut d11,
@@ -582,6 +591,8 @@ impl Renderer {
                 std::ptr::null_mut(),
             )
         };
+        drop(unwrapped_queue);
+        drop(unwrapped_dev);
         let _ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) };
         if hr < 0 {
             drop(unsafe { ComPtr::<ID3D11Device>::from_raw(d11) });

@@ -91,16 +91,19 @@ const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
 const D3D11_BIND_UNORDERED_ACCESS: u32 = 0x80;
 
 static OBS_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
+static RESHADE_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Pure policy helper: returns `true` when virtual Vulkan swapchain should be enabled
-/// given `PEERPARTY_VK_VIRTUAL_SWAPCHAIN` and whether an OBS capture hook is loaded.
+/// given `PEERPARTY_VK_VIRTUAL_SWAPCHAIN` and whether a conflicting hook (OBS or ReShade)
+/// is loaded.
 /// Explicit `0`/`false`/`off`/`no` always disables; explicit `1`/`true`/`on`/`yes`
-/// forces it on even when OBS is loaded; unset/default auto-disables when OBS is loaded.
-pub(crate) fn virtual_swapchain_allowed_val(val: Option<&str>, obs_loaded: bool) -> bool {
+/// forces it on even when a conflicting hook is loaded; unset/default auto-disables when
+/// one is loaded.
+pub(crate) fn virtual_swapchain_allowed_val(val: Option<&str>, conflict_hook_loaded: bool) -> bool {
     if !is_virtual_swapchain_enabled_val(val) {
         return false;
     }
-    !obs_loaded || val.and_then(peerparty_protocol::env::parse_bool) == Some(true)
+    !conflict_hook_loaded || val.and_then(peerparty_protocol::env::parse_bool) == Some(true)
 }
 
 /// Fast gate before checking device/descriptor eligibility.
@@ -113,10 +116,17 @@ pub(super) fn should_try() -> bool {
         return false;
     }
     let obs = super::super::obs_vulkan_hook_loaded();
-    if !virtual_swapchain_allowed_val(val.as_deref(), obs) {
-        if !OBS_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
+    let reshade = super::super::reshade_loaded();
+    if !virtual_swapchain_allowed_val(val.as_deref(), obs || reshade) {
+        if obs && !OBS_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
             log!(
                 "video: OBS Vulkan/graphics hook detected; disabling virtual Vulkan swapchain for coexistence (set {}=1 to force)",
+                peerparty_protocol::env::VK_VIRTUAL_SWAPCHAIN
+            );
+        }
+        if reshade && !RESHADE_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
+            log!(
+                "video: ReShade detected; disabling virtual Vulkan swapchain for coexistence (set {}=1 to force)",
                 peerparty_protocol::env::VK_VIRTUAL_SWAPCHAIN
             );
         }

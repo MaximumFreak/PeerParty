@@ -1028,19 +1028,23 @@ pub fn install() -> bool {
     };
     let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) };
     let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) };
-    let present = swap.present_slot();
-    let resize = swap.resize_buffers_slot();
-    let swap1 = swap.query::<IDXGISwapChain1>();
+    let unwrapped_swap = unsafe { com::unwrap_reshade::<IDXGISwapChain>(swap.as_raw()) };
+    let target_swap = unwrapped_swap.as_ref().unwrap_or(&swap);
+    let target_swap_raw = target_swap.as_raw();
+    let present = target_swap.present_slot();
+    let resize = target_swap.resize_buffers_slot();
+    let swap1 = target_swap.query::<IDXGISwapChain1>();
     let present1 = swap1.as_ref().map(DxgiSwapChain1Ext::present1_slot);
-    let swap3 = swap.query::<IDXGISwapChain3>();
+    let swap3 = target_swap.query::<IDXGISwapChain3>();
     let resize1 = swap3.as_ref().map(DxgiSwapChain3Ext::resize_buffers1_slot);
     let set_color_space = swap3.as_ref().map(DxgiSwapChain3Ext::set_color_space1_slot);
     let mut fullscreen = 0;
     let mut n = 0;
     crate::sys::detour::batch(|| {
-        fullscreen = super::fullscreen::install_dxgi(swap.as_raw());
+        fullscreen = super::fullscreen::install_dxgi(target_swap_raw);
         drop(swap3);
         drop(swap1);
+        drop(unwrapped_swap);
         drop(swap);
         drop(ctx);
         drop(dev);
