@@ -137,7 +137,7 @@ impl FramePacer {
             wait_vblank,
             |h, slice_us, hidden| {
                 let seq = h.pace_seq();
-                if pace_wait_cancelled(h, hidden) {
+                if pace_wait_cancelled(h, PaceConfig::LINUX, hidden) {
                     return;
                 }
                 futex_wait_us(h.pace_seq_ptr(), seq, slice_us);

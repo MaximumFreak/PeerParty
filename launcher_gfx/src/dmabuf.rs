@@ -42,6 +42,7 @@ mod imp {
             .collect()
     }
 
+    #[cfg(test)]
     fn send_msg_with_fds_flags(
         fd: RawFd,
         payload: &[u8],
@@ -147,6 +148,148 @@ mod imp {
     #[cfg(test)]
     pub fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io::Result<()> {
         send_msg_with_fds_flags(fd, payload, fds, libc::MSG_NOSIGNAL)
+    }
+
+    fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usize> {
+        if fds.len() > MAX_WIRE_FDS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "dmabuf fd count out of bounds",
+            ));
+        }
+        let mut iov = libc::iovec {
+            iov_base: buf.as_ptr() as *mut libc::c_void,
+            iov_len: buf.len(),
+        };
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+
+        let mut ctrl = [0u64; CMSG_CAP_WORDS];
+        if !fds.is_empty() {
+            let fds_bytes = std::mem::size_of_val(fds);
+            let cmsg_space = unsafe { libc::CMSG_SPACE(fds_bytes as u32) as usize };
+            if cmsg_space > std::mem::size_of_val(&ctrl) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "dmabuf cmsg overflow",
+                ));
+            }
+            msg.msg_control = ctrl.as_mut_ptr().cast();
+            msg.msg_controllen = cmsg_space as _;
+            let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
+            if cmsg.is_null() {
+                return Err(io::Error::other("CMSG_FIRSTHDR returned null"));
+            }
+            unsafe {
+                (*cmsg).cmsg_level = libc::SOL_SOCKET;
+                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+                (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes as u32) as _;
+                std::ptr::copy_nonoverlapping(
+                    fds.as_ptr().cast::<u8>(),
+                    libc::CMSG_DATA(cmsg),
+                    fds_bytes,
+                );
+            }
+        }
+
+        loop {
+            let n = unsafe { libc::sendmsg(fd, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "sendmsg wrote 0 bytes",
+                ));
+            }
+            return Ok(n as usize);
+        }
+    }
+
+    /// Non-blocking length-prefixed sender that preserves framing across `WouldBlock`:
+    /// if a write stalls before any byte is written, nothing touches the stream; if it
+    /// stalls mid-frame (`sent > 0`), the remainder is buffered and flushed before any
+    /// subsequent message so the peer never sees a truncated frame.
+    struct SendQueue {
+        frame: Vec<u8>,
+        pending: Vec<u8>,
+        pending_off: usize,
+    }
+
+    impl SendQueue {
+        fn new() -> Self {
+            Self {
+                frame: Vec::with_capacity(4 + 64),
+                pending: Vec::new(),
+                pending_off: 0,
+            }
+        }
+
+        fn clear_pending(&mut self) {
+            self.pending.clear();
+            self.pending_off = 0;
+        }
+
+        fn flush_pending(&mut self, fd: RawFd) -> io::Result<()> {
+            while self.pending_off < self.pending.len() {
+                match send_raw_nonblocking(fd, &self.pending[self.pending_off..], &[]) {
+                    Ok(n) => self.pending_off += n,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
+                    Err(e) => {
+                        self.clear_pending();
+                        return Err(e);
+                    }
+                }
+            }
+            self.clear_pending();
+            Ok(())
+        }
+
+        fn flush_if_pending(&mut self, fd: RawFd) {
+            if self.pending_off < self.pending.len() {
+                let _ = self.flush_pending(fd);
+            }
+        }
+
+        fn send_msg(&mut self, fd: RawFd, msg: &DmabufMsg, fds: &[RawFd]) -> io::Result<()> {
+            self.flush_pending(fd)?;
+            self.frame.clear();
+            self.frame.extend_from_slice(&[0u8; 4]);
+            msg.encode_into(&mut self.frame);
+            let payload_len = self.frame.len() - 4;
+            if payload_len == 0 || payload_len > MAX_WIRE_PAYLOAD || fds.len() > MAX_WIRE_FDS {
+                self.frame.clear();
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "dmabuf message out of bounds",
+                ));
+            }
+            self.frame[..4].copy_from_slice(&(payload_len as u32).to_le_bytes());
+
+            let mut sent = 0usize;
+            while sent < self.frame.len() {
+                let chunk_fds = if sent == 0 { fds } else { &[] };
+                match send_raw_nonblocking(fd, &self.frame[sent..], chunk_fds) {
+                    Ok(n) => sent += n,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        if sent == 0 {
+                            return Err(e);
+                        }
+                        self.pending.extend_from_slice(&self.frame[sent..]);
+                        self.pending_off = 0;
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        }
     }
 
     fn recv_chunk_with_fds_into(
@@ -481,22 +624,14 @@ mod imp {
         latest_frame: Mutex<Option<(DmabufFrame, Option<OwnedFd>)>>,
         ring: Mutex<Option<Arc<RingBlock>>>,
         peer: Mutex<Option<Arc<UnixStream>>>,
-        send_buf: Mutex<Vec<u8>>,
+        send_buf: Mutex<SendQueue>,
         host_caps: Mutex<Option<DmabufHostCaps>>,
         wake: Mutex<Option<WakeFn>>,
     }
 
     impl ReceiverInner {
         fn send_msg_on_peer(&self, peer: &UnixStream, msg: &DmabufMsg, fds: &[RawFd]) {
-            let mut buf = self.send_buf.lock();
-            buf.clear();
-            msg.encode_into(&mut buf);
-            let _ = send_msg_with_fds_flags(
-                peer.as_raw_fd(),
-                &buf,
-                fds,
-                libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-            );
+            let _ = self.send_buf.lock().send_msg(peer.as_raw_fd(), msg, fds);
         }
 
         fn fire_wake(&self) {
@@ -508,12 +643,15 @@ mod imp {
 
         fn clear_on_disconnect(&self) {
             *self.peer.lock() = None;
+            self.send_buf.lock().clear_pending();
             self.active.store(false, Ordering::Release);
             self.imported.store(false, Ordering::Release);
             *self.surface.lock() = None;
             *self.latest_frame.lock() = None;
-            if let Some(ring) = self.ring.lock().as_ref() {
-                ring.header().set_flag(FLAG_DMABUF_ACTIVE, false);
+            if let Some(ring) = self.ring.lock().as_ref()
+                && ring.header().set_flag(FLAG_DMABUF_ACTIVE, false)
+            {
+                ring.signal_pace();
             }
             self.fire_wake();
         }
@@ -538,18 +676,11 @@ mod imp {
     fn send_latest_host_caps_on(inner: &ReceiverInner, peer: &UnixStream) {
         // Hold `send_buf` across the `host_caps` snapshot and wire write so a concurrent
         // `Hello` and `set_host_caps` can never serialize older capabilities after newer ones.
-        let mut buf = inner.send_buf.lock();
+        let mut queue = inner.send_buf.lock();
         let Some(caps) = inner.host_caps.lock().clone() else {
             return;
         };
-        buf.clear();
-        DmabufMsg::HostCaps(caps).encode_into(&mut buf);
-        let _ = send_msg_with_fds_flags(
-            peer.as_raw_fd(),
-            &buf,
-            &[],
-            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        );
+        let _ = queue.send_msg(peer.as_raw_fd(), &DmabufMsg::HostCaps(caps), &[]);
     }
 
     fn send_surface_reject_on(
@@ -571,19 +702,12 @@ mod imp {
     fn send_latest_pace_ring_on(inner: &ReceiverInner, peer: &UnixStream) {
         // Hold `send_buf` across the `ring` snapshot and wire write so a concurrent `Hello`
         // and `bind_ring` can never serialize an older ring fd after a newer one.
-        let mut buf = inner.send_buf.lock();
+        let mut queue = inner.send_buf.lock();
         let Some(ring) = inner.ring.lock().clone() else {
             return;
         };
         let Some(fd) = ring.file_raw_fd() else { return };
-        buf.clear();
-        DmabufMsg::PaceRing.encode_into(&mut buf);
-        let _ = send_msg_with_fds_flags(
-            peer.as_raw_fd(),
-            &buf,
-            &[fd],
-            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        );
+        let _ = queue.send_msg(peer.as_raw_fd(), &DmabufMsg::PaceRing, &[fd]);
     }
 
     impl DmabufReceiver {
@@ -614,7 +738,7 @@ mod imp {
                 latest_frame: Mutex::new(None),
                 ring: Mutex::new(None),
                 peer: Mutex::new(None),
-                send_buf: Mutex::new(Vec::with_capacity(64)),
+                send_buf: Mutex::new(SendQueue::new()),
                 host_caps: Mutex::new(None),
                 wake: Mutex::new(None),
             });
@@ -652,8 +776,10 @@ mod imp {
             if same {
                 return;
             }
-            if let Some(old) = guard.take() {
-                old.header().set_flag(FLAG_DMABUF_ACTIVE, false);
+            if let Some(old) = guard.take()
+                && old.header().set_flag(FLAG_DMABUF_ACTIVE, false)
+            {
+                old.signal_pace();
             }
             if let Some(new_ring) = &ring {
                 let imported = self.inner.imported.load(Ordering::Acquire);
@@ -747,8 +873,10 @@ mod imp {
                 let _ = t.join();
             }
             let _ = std::fs::remove_file(&self.sock_path);
-            if let Some(ring) = self.inner.ring.lock().as_ref() {
-                ring.header().set_flag(FLAG_DMABUF_ACTIVE, false);
+            if let Some(ring) = self.inner.ring.lock().as_ref()
+                && ring.header().set_flag(FLAG_DMABUF_ACTIVE, false)
+            {
+                ring.signal_pace();
             }
         }
     }
@@ -811,6 +939,7 @@ mod imp {
             reader.reset();
 
             while !inner.shutdown.load(Ordering::Acquire) {
+                inner.send_buf.lock().flush_if_pending(peer.as_raw_fd());
                 if !reader.has_buffered() {
                     let ready = poll_readable(peer.as_raw_fd(), 50);
                     if ready == 0 {
@@ -1487,6 +1616,89 @@ mod imp {
             drop(client);
             drop(rx);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn send_queue_preserves_framing_across_wouldblock() {
+            use std::io::Read;
+
+            let (tx, mut rx) = UnixStream::pair().expect("socketpair");
+            let sndbuf: libc::c_int = 4096;
+            unsafe {
+                libc::setsockopt(
+                    tx.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDBUF,
+                    (&sndbuf as *const libc::c_int).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+            }
+
+            let mut queue = SendQueue::new();
+            let mut accepted = Vec::new();
+            let mut hit_wouldblock = false;
+            for generation in 1..=4096u32 {
+                let msg = DmabufMsg::Release(DmabufRelease {
+                    generation,
+                    slot: (generation % 3) as u8,
+                });
+                match queue.send_msg(tx.as_raw_fd(), &msg, &[]) {
+                    Ok(()) => accepted.push(generation),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        hit_wouldblock = true;
+                        break;
+                    }
+                    Err(e) => panic!("unexpected send error: {e}"),
+                }
+            }
+            assert!(hit_wouldblock, "expected WouldBlock when send buffer fills");
+
+            rx.set_nonblocking(true).expect("rx nonblocking");
+            let mut raw = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                match rx.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => raw.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("rx read error: {e}"),
+                }
+            }
+
+            let final_gen = 9999u32;
+            queue
+                .send_msg(
+                    tx.as_raw_fd(),
+                    &DmabufMsg::Release(DmabufRelease {
+                        generation: final_gen,
+                        slot: 1,
+                    }),
+                    &[],
+                )
+                .expect("send after drain");
+            accepted.push(final_gen);
+
+            loop {
+                match rx.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => raw.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("rx read error: {e}"),
+                }
+            }
+
+            let mut off = 0usize;
+            let mut decoded = Vec::new();
+            while off < raw.len() {
+                let len = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as usize;
+                let payload = &raw[off + 4..off + 4 + len];
+                match DmabufMsg::decode(payload) {
+                    Some(DmabufMsg::Release(r)) => decoded.push(r.generation),
+                    other => panic!("unexpected or corrupt message: {other:?}"),
+                }
+                off += 4 + len;
+            }
+            assert_eq!(decoded, accepted);
         }
     }
 }

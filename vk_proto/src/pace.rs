@@ -48,10 +48,12 @@ pub fn pace_max_slice_ms(hidden: bool, sync: bool, divisor: u8) -> u32 {
 }
 
 /// Returns `true` when an in-progress hidden-pane or FPS-cap wait should bail out
-/// immediately because the host unhid the pane or cleared the FPS cap.
+/// immediately because `dmabuf_active` flipped, visibility toggled, or the FPS cap was cleared.
 #[inline]
-pub fn pace_wait_cancelled(h: &RingHeader, hidden: bool) -> bool {
-    (hidden && !h.hidden()) || (!hidden && h.pace_us() == 0)
+pub fn pace_wait_cancelled(h: &RingHeader, cfg: PaceConfig, hidden: bool) -> bool {
+    h.dmabuf_active() != cfg.expect_dmabuf_active
+        || h.hidden() != hidden
+        || (!hidden && h.pace_us() == 0)
 }
 
 /// Computes the next drift-free frame anchor after finishing a deadline wait: keeps `target_us`
@@ -235,7 +237,9 @@ impl AtomicPaceState {
                 let max_slice_us =
                     u64::from(pace_max_slice_ms(hidden, sync, h.sync_divisor())) * 1_000;
                 wait_slice(h, rem.min(max_slice_us), hidden);
-                if pace_wait_cancelled(h, hidden) {
+                if pace_wait_cancelled(h, cfg, hidden)
+                    || (!hidden && u64::from(h.pace_us()) != cap_us)
+                {
                     self.next_frame_us.store(0, Ordering::Release);
                     self.last_paced_present
                         .store(h.presents.load(Ordering::Acquire), Ordering::Release);
@@ -706,5 +710,89 @@ mod tests {
             },
         );
         assert_eq!(wait_iters, 1);
+    }
+
+    #[test]
+    fn pace_with_bails_immediately_on_dmabuf_flip_hide_or_cap_change_mid_wait() {
+        let block = test_ring();
+        let h = ring_header(&block);
+        h.set_flag(FLAG_DMABUF_ACTIVE, true);
+        h.set_pace_us(66_666);
+
+        let clock = Cell::new(100_000u64);
+        let state = AtomicPaceState::new();
+        // Prime capped frame.
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |_, _, _| unreachable!(),
+        );
+
+        // 1. Mid-wait dmabuf_active flip bails out immediately after first slice.
+        clock.set(105_000);
+        let mut slices = 0u32;
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |hdr, _, _| {
+                slices += 1;
+                hdr.set_flag(FLAG_DMABUF_ACTIVE, false);
+            },
+        );
+        assert_eq!(slices, 1);
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 0);
+
+        // 2. Mid-wait FPS-cap change (66_666 -> 16_667) bails out instead of sleeping to old target.
+        h.set_flag(FLAG_DMABUF_ACTIVE, true);
+        clock.set(200_000);
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |_, _, _| unreachable!(),
+        );
+        clock.set(205_000);
+        slices = 0;
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |hdr, _, _| {
+                slices += 1;
+                hdr.set_pace_us(16_667);
+            },
+        );
+        assert_eq!(slices, 1);
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 0);
+
+        // 3. Mid-wait transition to hidden bails out cleanly.
+        clock.set(300_000);
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |_, _, _| unreachable!(),
+        );
+        clock.set(302_000);
+        slices = 0;
+        state.pace_with(
+            h,
+            PaceConfig::LINUX,
+            || clock.get(),
+            |_, _| unreachable!(),
+            |hdr, _, _| {
+                slices += 1;
+                hdr.set_flag(FLAG_HIDDEN, true);
+            },
+        );
+        assert_eq!(slices, 1);
+        assert_eq!(state.next_frame_us.load(Ordering::Acquire), 0);
     }
 }
