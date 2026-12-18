@@ -144,7 +144,10 @@ ffi_fn! {
     pub unsafe extern "C" fn Discord_ResetCallbacks() {
         FREE_THREADED.store(false, Ordering::Release);
         if let Some(state) = active_social() {
-            lock_social(&state, "discord.social.reset").queue.clear();
+            let _dropped: Vec<_> = lock_social(&state, "discord.social.reset")
+                .queue
+                .drain(..)
+                .collect();
         }
     }
 }
@@ -227,11 +230,10 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
                     lobby,
                 };
                 st.store_message(msg);
-                if let Some(cb) = &st.on_message_created
+                if let Some(cb) = st.on_message_created.clone()
                     && let Some(f) = cb.func
                 {
-                    let ud = cb.user_data() as usize;
-                    st.push_cb(move || unsafe { f(msg_id, ud as *mut c_void) });
+                    st.push_cb(move || unsafe { f(msg_id, cb.user_data()) });
                 }
             }
         }
@@ -252,43 +254,38 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
         Event::PeerJoined(peer) => {
             st.refresh_relationships();
             let uid = social_user_id(peer);
-            if let Some(cb) = &st.on_relationship_created
+            if let Some(cb) = st.on_relationship_created.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
-                st.push_cb(move || unsafe { f(uid, true, ud as *mut c_void) });
+                st.push_cb(move || unsafe { f(uid, true, cb.user_data()) });
             }
-            if let Some(cb) = &st.on_relationship_groups_updated
+            if let Some(cb) = st.on_relationship_groups_updated.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
-                st.push_cb(move || unsafe { f(uid, ud as *mut c_void) });
+                st.push_cb(move || unsafe { f(uid, cb.user_data()) });
             }
         }
         Event::PeerLeft(peer) => {
             st.refresh_relationships();
             let uid = social_user_id(peer);
-            if let Some(cb) = &st.on_relationship_deleted
+            if let Some(cb) = st.on_relationship_deleted.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
-                st.push_cb(move || unsafe { f(uid, true, ud as *mut c_void) });
+                st.push_cb(move || unsafe { f(uid, true, cb.user_data()) });
             }
-            if let Some(cb) = &st.on_relationship_groups_updated
+            if let Some(cb) = st.on_relationship_groups_updated.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
-                st.push_cb(move || unsafe { f(uid, ud as *mut c_void) });
+                st.push_cb(move || unsafe { f(uid, cb.user_data()) });
             }
         }
         Event::PresenceChanged(peer) => {
             st.refresh_relationships();
             let uid = social_user_id(peer);
-            if let Some(cb) = &st.on_user_updated
+            if let Some(cb) = st.on_user_updated.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
-                st.push_cb(move || unsafe { f(uid, ud as *mut c_void) });
+                st.push_cb(move || unsafe { f(uid, cb.user_data()) });
             }
         }
         Event::SearchDone { search, results } => {
@@ -315,11 +312,10 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
             // No existing lobby with this secret: create one.
             let lid = op.lobby_id;
             st.create_local_lobby(op.secret, lid, op.lobby_metadata, op.member_metadata);
-            if let Some(cb) = &st.on_lobby_created
+            if let Some(cb) = st.on_lobby_created.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
-                st.push_cb(move || unsafe { f(lid, ud as *mut c_void) });
+                st.push_cb(move || unsafe { f(lid, cb.user_data()) });
             }
             let cb = op.callback;
             st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
@@ -337,11 +333,10 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
                         let lid = local.id;
                         st.lan_to_social_lobby.insert(local.lan_id.clone(), lid);
                         st.lobbies.insert(lid, local);
-                        if let Some(cb) = &st.on_lobby_created
+                        if let Some(cb) = st.on_lobby_created.clone()
                             && let Some(f) = cb.func
                         {
-                            let ud = cb.user_data() as usize;
-                            st.push_cb(move || unsafe { f(lid, ud as *mut c_void) });
+                            st.push_cb(move || unsafe { f(lid, cb.user_data()) });
                         }
                         for op in ops {
                             if !op.member_metadata.is_empty()
@@ -408,11 +403,10 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
             let lid = local.id;
             st.lan_to_social_lobby.insert(local.lan_id.clone(), lid);
             st.lobbies.insert(lid, local);
-            if let Some(cb) = &st.on_lobby_updated
+            if let Some(cb) = st.on_lobby_updated.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
-                st.push_cb(move || unsafe { f(lid, ud as *mut c_void) });
+                st.push_cb(move || unsafe { f(lid, cb.user_data()) });
             }
         }
         Event::MemberStatus {
@@ -427,53 +421,50 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
             if !known && !is_discord_ns {
                 return;
             }
-            let lid = st
-                .lan_to_social_lobby
-                .get(&lobby)
-                .copied()
-                .unwrap_or_else(|| social_lobby_id(&lobby));
             let uid = social_user_id(member);
-            if let Some(l) = lan_lobby
+            let lid = if let Some(l) = lan_lobby
                 && l.namespace == NS
             {
                 let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
+                let id = local.id;
+                st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
+                st.lobbies.insert(id, local);
+                id
+            } else {
                 st.lan_to_social_lobby
-                    .insert(local.lan_id.clone(), local.id);
-                st.lobbies.insert(local.id, local);
-            }
+                    .get(&lobby)
+                    .copied()
+                    .unwrap_or_else(|| social_lobby_id(&lobby))
+            };
             match status {
                 MemberStatus::Joined => {
-                    if let Some(cb) = &st.on_lobby_member_added
+                    if let Some(cb) = st.on_lobby_member_added.clone()
                         && let Some(f) = cb.func
                     {
-                        let ud = cb.user_data() as usize;
-                        st.push_cb(move || unsafe { f(lid, uid, ud as *mut c_void) });
+                        st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
                     }
                 }
                 MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
-                    if let Some(cb) = &st.on_lobby_member_removed
+                    if let Some(cb) = st.on_lobby_member_removed.clone()
                         && let Some(f) = cb.func
                     {
-                        let ud = cb.user_data() as usize;
-                        st.push_cb(move || unsafe { f(lid, uid, ud as *mut c_void) });
+                        st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
                     }
                 }
                 MemberStatus::Closed => {
                     st.lobbies.remove(&lid);
                     st.lan_to_social_lobby.remove(&lobby);
-                    if let Some(cb) = &st.on_lobby_deleted
+                    if let Some(cb) = st.on_lobby_deleted.clone()
                         && let Some(f) = cb.func
                     {
-                        let ud = cb.user_data() as usize;
-                        st.push_cb(move || unsafe { f(lid, ud as *mut c_void) });
+                        st.push_cb(move || unsafe { f(lid, cb.user_data()) });
                     }
                 }
                 MemberStatus::Promoted => {
-                    if let Some(cb) = &st.on_lobby_updated
+                    if let Some(cb) = st.on_lobby_updated.clone()
                         && let Some(f) = cb.func
                     {
-                        let ud = cb.user_data() as usize;
-                        st.push_cb(move || unsafe { f(lid, ud as *mut c_void) });
+                        st.push_cb(move || unsafe { f(lid, cb.user_data()) });
                     }
                 }
             }
@@ -486,25 +477,25 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
             {
                 return;
             }
-            let lid = st
-                .lan_to_social_lobby
-                .get(&lobby)
-                .copied()
-                .unwrap_or_else(|| social_lobby_id(&lobby));
             let uid = social_user_id(member);
-            if let Some(l) = lan_lobby
+            let lid = if let Some(l) = lan_lobby
                 && l.namespace == NS
             {
                 let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
+                let id = local.id;
+                st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
+                st.lobbies.insert(id, local);
+                id
+            } else {
                 st.lan_to_social_lobby
-                    .insert(local.lan_id.clone(), local.id);
-                st.lobbies.insert(local.id, local);
-            }
-            if let Some(cb) = &st.on_lobby_member_updated
+                    .get(&lobby)
+                    .copied()
+                    .unwrap_or_else(|| social_lobby_id(&lobby))
+            };
+            if let Some(cb) = st.on_lobby_member_updated.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
-                st.push_cb(move || unsafe { f(lid, uid, ud as *mut c_void) });
+                st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
             }
         }
         Event::Invite {
@@ -558,34 +549,29 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
                 is_valid: true,
             };
             if decision.received()
-                && let Some(cb) = &st.on_activity_invite_created
+                && let Some(cb) = st.on_activity_invite_created.clone()
                 && let Some(f) = cb.func
             {
-                let ud = cb.user_data() as usize;
                 st.push_cb(move || {
                     let mut h = Discord_ActivityInvite {
                         opaque: box_opaque(inv),
                     };
-                    unsafe { f(&mut h, ud as *mut c_void) };
+                    unsafe { f(&mut h, cb.user_data()) };
                     unsafe { drop_opaque::<ActivityInviteData>(&mut h.opaque) };
                 });
             }
             if decision.accept() {
-                if let Some(cb) = &st.on_activity_join
+                if let Some(cb) = st.on_activity_join.clone()
                     && let Some(f) = cb.func
                 {
-                    let ud = cb.user_data() as usize;
                     let s = secret.clone();
-                    st.push_cb(move || unsafe { f(borrowed_string(&s), ud as *mut c_void) });
+                    st.push_cb(move || unsafe { f(borrowed_string(&s), cb.user_data()) });
                 }
-                if let Some(cb) = &st.on_activity_join_with_app
+                if let Some(cb) = st.on_activity_join_with_app.clone()
                     && let Some(f) = cb.func
                 {
-                    let ud = cb.user_data() as usize;
                     let s = secret;
-                    st.push_cb(move || unsafe {
-                        f(app_id, borrowed_string(&s), ud as *mut c_void)
-                    });
+                    st.push_cb(move || unsafe { f(app_id, borrowed_string(&s), cb.user_data()) });
                 }
             }
         }
@@ -643,11 +629,13 @@ ffi_fn! {
         }
         unsafe { (*client).opaque = std::ptr::null_mut() };
         let handle = unsafe { Box::from_raw(ptr.cast::<ClientHandle>()) };
-        let lan_ids: Vec<String> = {
+        let (lan_ids, _dropped_queue): (Vec<String>, Vec<_>) = {
             let mut st = lock_social(&handle.0, "discord.social.drop");
-            st.queue.clear();
-            st.lobbies.values().map(|l| l.lan_id.clone()).collect()
+            let q = st.queue.drain(..).collect();
+            let ids = st.lobbies.values().map(|l| l.lan_id.clone()).collect();
+            (ids, q)
         };
+        drop(_dropped_queue);
         if let Some(lan_ref) = lan() {
             for id in lan_ids {
                 let _ = lan_ref.leave(&id);
@@ -689,20 +677,18 @@ ffi_fn! {
         if lan().is_some() {
             st.publish_presence();
         }
-        if let Some(cb) = &st.on_status_changed
+        if let Some(cb) = st.on_status_changed.clone()
             && let Some(f) = cb.func
         {
-            let ud = cb.user_data() as usize;
             st.push_cb(move || unsafe {
-                f(CLIENT_STATUS_READY, CLIENT_ERROR_NONE, 0, ud as *mut c_void);
+                f(CLIENT_STATUS_READY, CLIENT_ERROR_NONE, 0, cb.user_data());
             });
         }
-        if let Some(cb) = &st.on_relationship_groups_updated
+        if let Some(cb) = st.on_relationship_groups_updated.clone()
             && let Some(f) = cb.func
         {
-            let ud = cb.user_data() as usize;
             let me = my_social_user_id();
-            st.push_cb(move || unsafe { f(me, ud as *mut c_void) });
+            st.push_cb(move || unsafe { f(me, cb.user_data()) });
         }
     }
 }
@@ -714,16 +700,15 @@ ffi_fn! {
         };
         let mut st = lock_social(&state, "discord.social.disconnect");
         st.status = CLIENT_STATUS_DISCONNECTED;
-        if let Some(cb) = &st.on_status_changed
+        if let Some(cb) = st.on_status_changed.clone()
             && let Some(f) = cb.func
         {
-            let ud = cb.user_data() as usize;
             st.push_cb(move || unsafe {
                 f(
                     CLIENT_STATUS_DISCONNECTED,
                     CLIENT_ERROR_NONE,
                     0,
-                    ud as *mut c_void,
+                    cb.user_data(),
                 );
             });
         }
@@ -745,10 +730,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_status_changed = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_status_changed.replace(boxed));
     }
 }
 
@@ -775,8 +759,7 @@ ffi_fn! {
         _client: *mut Discord_Client,
         _path: Discord_String,
         _min_severity: i32,
-    ) -> bool {
-        true
+    ) {
     }
 }
 
@@ -788,7 +771,7 @@ ffi_fn! {
         ud: *mut c_void,
         _min_severity: i32,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
         if let Some(state) = client_state(client) {
             lock_social(&state, "discord.social.log").on_log.push(boxed);
         }
@@ -803,7 +786,7 @@ ffi_fn! {
         ud: *mut c_void,
         _min_severity: i32,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
         if let Some(state) = client_state(client) {
             lock_social(&state, "discord.social.log").on_log.push(boxed);
         }
@@ -1299,10 +1282,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_authorize_request = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_authorize_request.replace(boxed));
     }
 }
 
@@ -1310,9 +1292,8 @@ ffi_fn! {
     pub unsafe extern "C" fn Discord_Client_RemoveAuthorizeRequestCallback(
         client: *mut Discord_Client,
     ) {
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_authorize_request = None;
-        }
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_authorize_request.take());
     }
 }
 
@@ -1323,10 +1304,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_authorize_device_closed = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_authorize_device_closed.replace(boxed));
     }
 }
 
@@ -1337,10 +1317,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_token_expiration = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_token_expiration.replace(boxed));
     }
 }
 
@@ -1532,10 +1511,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_relationship_created = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_relationship_created.replace(boxed));
     }
 }
 
@@ -1546,10 +1524,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_relationship_deleted = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_relationship_deleted.replace(boxed));
     }
 }
 
@@ -1560,10 +1537,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_relationship_groups_updated = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_relationship_groups_updated.replace(boxed));
     }
 }
 
@@ -1574,10 +1550,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_user_updated = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_user_updated.replace(boxed));
     }
 }
 
@@ -1803,19 +1778,17 @@ ffi_fn! {
                 unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         });
-        if let Some(join_cb) = &st.on_activity_join
+        if let Some(join_cb) = st.on_activity_join.clone()
             && let Some(f) = join_cb.func
         {
-            let jud = join_cb.user_data() as usize;
             let s_join = secret.clone();
-            st.push_cb(move || unsafe { f(borrowed_string(&s_join), jud as *mut c_void) });
+            st.push_cb(move || unsafe { f(borrowed_string(&s_join), join_cb.user_data()) });
         }
-        if let Some(join_app_cb) = &st.on_activity_join_with_app
+        if let Some(join_app_cb) = st.on_activity_join_with_app.clone()
             && let Some(f) = join_app_cb.func
         {
-            let jud = join_app_cb.user_data() as usize;
             let app_id = st.application_id;
-            st.push_cb(move || unsafe { f(app_id, borrowed_string(&secret), jud as *mut c_void) });
+            st.push_cb(move || unsafe { f(app_id, borrowed_string(&secret), join_app_cb.user_data()) });
         }
     }
 }
@@ -1827,10 +1800,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_activity_invite_created = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_activity_invite_created.replace(boxed));
     }
 }
 
@@ -1841,10 +1813,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_activity_invite_updated = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_activity_invite_updated.replace(boxed));
     }
 }
 
@@ -1855,10 +1826,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_activity_join = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_activity_join.replace(boxed));
     }
 }
 
@@ -1869,10 +1839,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_activity_join_with_app = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_activity_join_with_app.replace(boxed));
     }
 }
 
@@ -1931,11 +1900,10 @@ fn create_or_join_lobby_impl(
     }
     // Offline / unit-test path: create locally immediately.
     st.create_local_lobby(secret_str, lid, lobby_metadata, member_metadata);
-    if let Some(created_cb) = &st.on_lobby_created
+    if let Some(created_cb) = st.on_lobby_created.clone()
         && let Some(f) = created_cb.func
     {
-        let cud = created_cb.user_data() as usize;
-        st.push_cb(move || unsafe { f(lid, cud as *mut c_void) });
+        st.push_cb(move || unsafe { f(lid, created_cb.user_data()) });
     }
     st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), lid));
 }
@@ -1997,11 +1965,10 @@ ffi_fn! {
                 if let Some(lan_ref) = lan() {
                     let _ = lan_ref.leave(&removed.lan_id);
                 }
-                if let Some(del_cb) = &st.on_lobby_deleted
+                if let Some(del_cb) = st.on_lobby_deleted.clone()
                     && let Some(f) = del_cb.func
                 {
-                    let dud = del_cb.user_data() as usize;
-                    st.push_cb(move || unsafe { f(lobby_id, dud as *mut c_void) });
+                    st.push_cb(move || unsafe { f(lobby_id, del_cb.user_data()) });
                 }
             }
             let boxed = CallbackBox::new(cb, free, ud);
@@ -2164,10 +2131,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_lobby_created = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_created.replace(boxed));
     }
 }
 
@@ -2178,10 +2144,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_lobby_deleted = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_deleted.replace(boxed));
     }
 }
 
@@ -2192,10 +2157,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_lobby_updated = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_updated.replace(boxed));
     }
 }
 
@@ -2206,10 +2170,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_lobby_member_added = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_member_added.replace(boxed));
     }
 }
 
@@ -2220,10 +2183,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_lobby_member_removed = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_member_removed.replace(boxed));
     }
 }
 
@@ -2234,10 +2196,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_lobby_member_updated = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_member_updated.replace(boxed));
     }
 }
 
@@ -2310,11 +2271,10 @@ fn send_lobby_message_impl(
         lobby: Some(lobby),
     };
     st.store_message(msg);
-    if let Some(created) = &st.on_message_created
+    if let Some(created) = st.on_message_created.clone()
         && let Some(f) = created.func
     {
-        let cud = created.user_data() as usize;
-        st.push_cb(move || unsafe { f(msg_id, cud as *mut c_void) });
+        st.push_cb(move || unsafe { f(msg_id, created.user_data()) });
     }
     st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), msg_id));
 }
@@ -2367,11 +2327,10 @@ fn send_user_message_impl(
         lobby: None,
     };
     st.store_message(msg);
-    if let Some(created) = &st.on_message_created
+    if let Some(created) = st.on_message_created.clone()
         && let Some(f) = created.func
     {
-        let cud = created.user_data() as usize;
-        st.push_cb(move || unsafe { f(msg_id, cud as *mut c_void) });
+        st.push_cb(move || unsafe { f(msg_id, created.user_data()) });
     }
     st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), msg_id));
 }
@@ -2478,11 +2437,10 @@ ffi_fn! {
             if let Some(m) = st.messages.iter_mut().find(|m| m.id == message_id) {
                 m.content = new_content;
                 m.edited_timestamp = now_unix_ms();
-                if let Some(upd) = &st.on_message_updated
+                if let Some(upd) = st.on_message_updated.clone()
                     && let Some(f) = upd.func
                 {
-                    let uud = upd.user_data() as usize;
-                    st.push_cb(move || unsafe { f(message_id, uud as *mut c_void) });
+                    st.push_cb(move || unsafe { f(message_id, upd.user_data()) });
                 }
             }
             let boxed = CallbackBox::new(cb, free, ud);
@@ -2511,11 +2469,10 @@ ffi_fn! {
                 .map(|m| m.channel_id);
             st.messages.retain(|m| m.id != message_id);
             if let Some(cid) = chan
-                && let Some(del) = &st.on_message_deleted
+                && let Some(del) = st.on_message_deleted.clone()
                 && let Some(f) = del.func
             {
-                let dud = del.user_data() as usize;
-                st.push_cb(move || unsafe { f(message_id, cid, dud as *mut c_void) });
+                st.push_cb(move || unsafe { f(message_id, cid, del.user_data()) });
             }
             let boxed = CallbackBox::new(cb, free, ud);
             st.push_cb(move || call_result_cb(boxed, ClientResultData::ok()));
@@ -2786,10 +2743,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_message_created = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_created.replace(boxed));
     }
 }
 
@@ -2800,10 +2756,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_message_deleted = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_deleted.replace(boxed));
     }
 }
 
@@ -2814,10 +2769,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_message_updated = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_updated.replace(boxed));
     }
 }
 
@@ -2895,15 +2849,19 @@ ffi_fn! {
     ) {
         let boxed = CallbackBox::new(cb, free, ud);
         if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.call");
-            if let Some(call) = st.calls.remove(&channel_id) {
-                call.lock().status = CALL_STATUS_DISCONNECTED;
-            }
-            st.push_cb(move || {
-                if let Some(f) = boxed.func {
-                    unsafe { f(boxed.user_data()) };
+            let _removed = {
+                let mut st = lock_social(&state, "discord.social.call");
+                let removed = st.calls.remove(&channel_id);
+                if let Some(call) = &removed {
+                    call.lock().status = CALL_STATUS_DISCONNECTED;
                 }
-            });
+                st.push_cb(move || {
+                    if let Some(f) = boxed.func {
+                        unsafe { f(boxed.user_data()) };
+                    }
+                });
+                removed
+            };
         } else if let Some(f) = boxed.func {
             unsafe { f(boxed.user_data()) };
         }
@@ -2919,16 +2877,19 @@ ffi_fn! {
     ) {
         let boxed = CallbackBox::new(cb, free, ud);
         if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.call");
-            for call in st.calls.values() {
-                call.lock().status = CALL_STATUS_DISCONNECTED;
-            }
-            st.calls.clear();
-            st.push_cb(move || {
-                if let Some(f) = boxed.func {
-                    unsafe { f(boxed.user_data()) };
+            let _removed: Vec<_> = {
+                let mut st = lock_social(&state, "discord.social.call");
+                let removed: Vec<_> = st.calls.drain().map(|(_, c)| c).collect();
+                for call in &removed {
+                    call.lock().status = CALL_STATUS_DISCONNECTED;
                 }
-            });
+                st.push_cb(move || {
+                    if let Some(f) = boxed.func {
+                        unsafe { f(boxed.user_data()) };
+                    }
+                });
+                removed
+            };
         } else if let Some(f) = boxed.func {
             unsafe { f(boxed.user_data()) };
         }
@@ -3312,10 +3273,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_device_change = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_device_change.replace(boxed));
     }
 }
 
@@ -3326,10 +3286,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_no_audio_input = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_no_audio_input.replace(boxed));
     }
 }
 
@@ -3340,10 +3299,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_voice_participant_changed = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_voice_participant_changed.replace(boxed));
     }
 }
 
@@ -3354,10 +3312,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_voice_settings_updated = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_voice_settings_updated.replace(boxed));
     }
 }
 
@@ -3477,10 +3434,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_guild_voice_error = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_error.replace(boxed));
     }
 }
 
@@ -3491,10 +3447,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_guild_voice_member_added = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_member_added.replace(boxed));
     }
 }
 
@@ -3505,10 +3460,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_guild_voice_member_removed = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_member_removed.replace(boxed));
     }
 }
 
@@ -3519,10 +3473,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_guild_voice_member_updated = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_member_updated.replace(boxed));
     }
 }
 
@@ -3533,10 +3486,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_guild_voice_speaking_started = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_speaking_started.replace(boxed));
     }
 }
 
@@ -3547,10 +3499,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_guild_voice_speaking_stopped = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_speaking_stopped.replace(boxed));
     }
 }
 
@@ -3561,10 +3512,9 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_guild_voice_channel_selected = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_channel_selected.replace(boxed));
     }
 }
 
@@ -3575,9 +3525,8 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.cb").on_guild_voice_conn_status = Some(boxed);
-        }
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_conn_status.replace(boxed));
     }
 }

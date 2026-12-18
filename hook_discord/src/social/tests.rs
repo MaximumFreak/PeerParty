@@ -553,3 +553,76 @@ fn client_result_drop_is_safe_on_null() {
         Discord_ClientResult_Drop(std::ptr::null_mut());
     }
 }
+
+#[test]
+fn persistent_callback_lifetime_and_reentrant_free() {
+    struct Ctx {
+        client: *mut Discord_Client,
+        called: AtomicBool,
+        freed: AtomicBool,
+        status_during_free: AtomicI32,
+    }
+
+    unsafe extern "C" fn on_status(status: i32, _err: i32, _detail: i32, ud: *mut c_void) {
+        let ctx = unsafe { &*(ud.cast::<Ctx>()) };
+        assert!(
+            !ctx.freed.load(Ordering::SeqCst),
+            "userData must remain alive until queued persistent callback runs"
+        );
+        assert_eq!(status, CLIENT_STATUS_READY);
+        ctx.called.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn free_ctx(ud: *mut c_void) {
+        let ctx = unsafe { &*(ud.cast::<Ctx>()) };
+        // Re-enter Discord_Client_* during userDataFree to verify lock_social is not held.
+        let st = unsafe { Discord_Client_GetStatus(ctx.client) };
+        ctx.status_during_free.store(st, Ordering::SeqCst);
+        ctx.freed.store(true, Ordering::SeqCst);
+    }
+
+    assert_eq!(super::abi::CHANNEL_TYPE_LOBBY, 17);
+
+    let mut client = Discord_Client::default();
+    let mut ctx = Box::new(Ctx {
+        client: std::ptr::null_mut(),
+        called: AtomicBool::new(false),
+        freed: AtomicBool::new(false),
+        status_during_free: AtomicI32::new(-1),
+    });
+
+    unsafe {
+        Discord_Client_Init(&mut client);
+        ctx.client = &mut client;
+
+        // Verify Discord_Client_SetVoiceLogDir has void return type per cdiscord.h.
+        let set_voice_log_dir: unsafe extern "C" fn(*mut Discord_Client, Discord_String, i32) =
+            super::client::Discord_Client_SetVoiceLogDir;
+        set_voice_log_dir(&mut client, Discord_String::default(), 0);
+
+        Discord_Client_SetStatusChangedCallback(
+            &mut client,
+            Some(on_status),
+            Some(free_ctx),
+            (&mut *ctx as *mut Ctx).cast(),
+        );
+        Discord_Client_Connect(&mut client);
+
+        // Overwrite the callback before Discord_RunCallbacks drains the queued Ready event.
+        Discord_Client_SetStatusChangedCallback(&mut client, None, None, std::ptr::null_mut());
+        assert!(
+            !ctx.freed.load(Ordering::SeqCst),
+            "userDataFree must wait for queued invocation to finish"
+        );
+
+        Discord_RunCallbacks();
+        assert!(ctx.called.load(Ordering::SeqCst));
+        assert!(ctx.freed.load(Ordering::SeqCst));
+        assert_eq!(
+            ctx.status_during_free.load(Ordering::SeqCst),
+            CLIENT_STATUS_READY
+        );
+
+        Discord_Client_Drop(&mut client);
+    }
+}

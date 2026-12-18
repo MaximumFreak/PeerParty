@@ -347,7 +347,7 @@ pub const STATUS_UNKNOWN: i32 = 7;
 
 pub const CHANNEL_TYPE_GUILD_TEXT: i32 = 0;
 pub const CHANNEL_TYPE_DM: i32 = 1;
-pub const CHANNEL_TYPE_LOBBY: i32 = 101;
+pub const CHANNEL_TYPE_LOBBY: i32 = 17;
 
 pub const AUDIO_MODE_UNINIT: i32 = 0;
 pub const AUDIO_MODE_VAD: i32 = 1;
