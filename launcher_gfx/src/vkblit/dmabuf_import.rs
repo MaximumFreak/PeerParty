@@ -647,28 +647,30 @@ impl Blitter {
         let mut release_prev = None;
         let mut sync_to_wait = None;
         let has_slot = if let Some(dp) = self.dmabuf_panes[i].as_mut() {
-            if let Some((frame, sync_fd)) = dmabuf.take_frame()
-                && frame.generation == dp.generation
-                && usize::from(frame.slot) < dp.slots.len()
-            {
-                let new_slot = usize::from(frame.slot);
-                if let Some(old_slot) = dp.current_slot
-                    && old_slot != new_slot
-                {
-                    release_prev = Some((
-                        dp.receiver.clone(),
-                        dp.peer_id,
-                        dp.generation,
-                        old_slot as u8,
-                        dp.last_used_in_slot.take(),
-                    ));
+            if let Some((frame, sync_fd)) = dmabuf.take_frame_for_epoch(dp.surface_epoch) {
+                if frame.generation == dp.generation && usize::from(frame.slot) < dp.slots.len() {
+                    let new_slot = usize::from(frame.slot);
+                    if let Some(old_slot) = dp.current_slot
+                        && old_slot != new_slot
+                    {
+                        release_prev = Some((
+                            dp.receiver.clone(),
+                            dp.peer_id,
+                            dp.generation,
+                            old_slot as u8,
+                            dp.last_used_in_slot.take(),
+                        ));
+                    }
+                    if dp.current_slot != Some(new_slot) || frame.seq != dp.last_seq {
+                        dp.current_slot = Some(new_slot);
+                        dp.last_seq = frame.seq;
+                        dp.needs_barrier = true;
+                    }
+                    sync_to_wait = sync_fd;
+                } else {
+                    dp.receiver
+                        .send_release_for_peer(dp.peer_id, frame.generation, frame.slot);
                 }
-                if dp.current_slot != Some(new_slot) || frame.seq != dp.last_seq {
-                    dp.current_slot = Some(new_slot);
-                    dp.last_seq = frame.seq;
-                    dp.needs_barrier = true;
-                }
-                sync_to_wait = sync_fd;
             }
             dp.current_slot.is_some()
         } else {

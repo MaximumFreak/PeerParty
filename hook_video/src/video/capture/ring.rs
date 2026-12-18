@@ -179,17 +179,36 @@ pub(in crate::video) fn clear_surface_for(generations: &[u32]) {
     }
     crate::sys::lock(&STATE.reported).retain(|s| !generations.contains(&s.generation));
     let cur = STATE.atomics.current.load(Ordering::Acquire);
-    if cur != 0
-        && generations.contains(&cur)
-        && STATE
+    if cur != 0 && generations.contains(&cur) {
+        // Send `SurfaceCleared` before clearing `current` to 0 so a surviving swap chain's
+        // `take_over` cannot race ahead, send `Surface(g2)`, and then get wiped out by a
+        // late `SurfaceCleared` arriving afterwards.
+        let sent = crate::ipc::connected();
+        if sent {
+            crate::ipc::send(HookMsg::SurfaceCleared);
+        }
+        match STATE
             .atomics
             .current
             .compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    {
-        STATE.atomics.current_at.store(0, Ordering::Release);
-        if crate::ipc::connected() {
-            crate::ipc::send(HookMsg::SurfaceCleared);
+        {
+            Ok(_) => {
+                STATE.atomics.current_at.store(0, Ordering::Release);
+            }
+            Err(new_cur) if sent && new_cur != 0 && !generations.contains(&new_cur) => {
+                // A concurrent `send_surface(new_cur)` landed while we sent
+                // `SurfaceCleared`; re-send `new_cur` so the host never stays cleared.
+                let again = crate::sys::lock(&STATE.reported)
+                    .iter()
+                    .find(|m| m.generation == new_cur)
+                    .cloned();
+                if let Some(m) = again
+                    && crate::ipc::connected()
+                {
+                    crate::ipc::send(HookMsg::Surface(m));
+                }
+            }
+            Err(_) => {}
         }
     }
 }
