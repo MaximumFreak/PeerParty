@@ -2711,3 +2711,59 @@ fn play_solo_queues_switch_game_during_embedded_live_session() {
     assert_eq!(req.solo_slot, Some(1));
     assert!(req.args.windows(2).any(|w| w == ["--player", "2"]));
 }
+
+#[test]
+fn play_split_in_embedded_live_session_queues_switch_before_linux_handoff() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct HandoffSpyBackend(Arc<AtomicBool>);
+    impl LauncherBackend for HandoffSpyBackend {
+        fn linux_check_and_run_handoff(
+            &self,
+            _game_name: &str,
+            _source: crate::backend::GameSource,
+            _official_servers: bool,
+            _exe: &std::path::Path,
+            _args: &[String],
+            _split_layout: &str,
+            _split_custom_layout: &str,
+            _split_monitor: u8,
+            _players: u8,
+        ) -> Result<bool, String> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(true)
+        }
+    }
+
+    let handoff_called = Arc::new(AtomicBool::new(false));
+    let ctx = egui::Context::default();
+    let mut app = App::with(
+        ctx,
+        Settings::default(),
+        false,
+        Arc::new(HandoffSpyBackend(Arc::clone(&handoff_called))),
+    );
+    app.lib.scanned = vec![game("Sample", Source::Steam)];
+    app.rebuild();
+    let key = app.lib.entry_key(0).to_string();
+    {
+        let opts = app.settings.games.entry(key.clone()).or_default();
+        opts.players = 2;
+        opts.split_screen = true;
+    }
+    app.shell.embedded_live_session = true;
+
+    app.play(&key);
+
+    assert!(
+        !handoff_called.load(Ordering::SeqCst),
+        "embedded live session must confirm switch game before triggering SteamOS handoff"
+    );
+    let req = app
+        .modals
+        .pending_switch_game
+        .as_ref()
+        .expect("embedded split play should queue a switch-game confirmation");
+    assert_eq!(req.key, key);
+    assert_eq!(req.split_players, 2);
+}

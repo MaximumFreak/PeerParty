@@ -214,6 +214,14 @@ impl SessionHost {
             self.compositor = None;
             peerparty_launcher_rt::logging::shell_note("session: compositor closed");
         }
+        if let Some(args) = self.lifecycle.pending_switch_args.take()
+            && let Ok(exe) = std::env::current_exe()
+            && let Err(e) = std::process::Command::new(exe).args(&args).spawn()
+        {
+            peerparty_launcher_rt::logging::shell_note(&format!(
+                "session: failed to spawn switched game process: {e}"
+            ));
+        }
     }
 
     /// A tick panicked: said (the first few times) in the focused copy's log.

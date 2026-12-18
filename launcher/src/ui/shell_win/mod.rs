@@ -402,10 +402,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     loop {
         pump_win32_messages(&state);
         if state.close_requested.load(Ordering::Acquire) {
-            if active_session.is_some() {
-                // Ask the running session to close and stay in the loop until its thread
-                // finishes cleanly so we never destroy `hwnd` underneath a live session.
-                crate::host::close_session();
+            if let Some(sess) = active_session.as_mut() {
+                // Ask the running session to close once and stay in the loop until its thread
+                // finishes cleanly so we never destroy `hwnd` underneath a live session or
+                // prematurely escalate graceful shutdown into a hard kill on the next tick.
+                if !sess.close_forwarded {
+                    sess.close_forwarded = true;
+                    crate::host::close_session();
+                }
             } else {
                 break;
             }

@@ -511,8 +511,8 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                         req.split_players >= 2,
                     );
                     crate::session_handoff::set_pending_switch_game(req);
-                } else if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).args(&req.args).spawn();
+                } else {
+                    host.lifecycle.pending_switch_args = Some(req.args);
                 }
                 if let Some(c) = host.compositor.as_ref() {
                     c.close_instances(&host.instances, "Switch Game from Unified Shell Library");

@@ -633,6 +633,9 @@ struct SessionLifecycle {
     /// Last `pipe::hook_msg_seq()` observed by `SessionHost::step()` so incoming IPC messages
     /// wake the host loop immediately on a full tick even between idle wakeups.
     last_hook_msg_seq: u64,
+    /// Deferred CLI args for an out-of-process "Switch Game" launch, spawned in
+    /// `SessionHost::finish()` only after all current copies and the compositor have exited.
+    pending_switch_args: Option<Vec<String>>,
     stagger: StaggerState,
 }
 
@@ -646,6 +649,7 @@ impl SessionLifecycle {
             pixels: false,
             panics: 0,
             last_hook_msg_seq: pipe::hook_msg_seq(),
+            pending_switch_args: None,
             stagger: StaggerState {
                 total_count: Tracked::new(total_count),
                 pending_seat_toasts: Vec::new(),

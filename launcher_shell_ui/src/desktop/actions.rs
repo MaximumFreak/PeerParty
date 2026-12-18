@@ -233,6 +233,16 @@ impl App {
             false,
             g.source == GameSource::Xbox,
         );
+        if self.shell.embedded_live_session {
+            self.modals.pending_switch_game = Some(SwitchGameRequest {
+                key: key.into(),
+                name: g.name.clone(),
+                args: plan.now,
+                split_players,
+                solo_slot: None,
+            });
+            return;
+        }
         #[cfg(unix)]
         if split_players >= 2 {
             let target_exe = o.exe.as_deref().unwrap_or(&g.exe);
@@ -257,16 +267,6 @@ impl App {
                     return;
                 }
             }
-        }
-        if self.shell.embedded_live_session {
-            self.modals.pending_switch_game = Some(SwitchGameRequest {
-                key: key.into(),
-                name: g.name.clone(),
-                args: plan.now,
-                split_players,
-                solo_slot: None,
-            });
-            return;
         }
         if self.shell.inprocess_split_enabled && split_players >= 2 {
             // Defer `ctx.forget_all_images()` to `shell_win`'s launch handoff so this click
@@ -589,6 +589,10 @@ impl App {
         if started {
             // Two players on this PC: the window kept the countdown in view until now.
             self.minimize_after_start();
+            #[cfg(unix)]
+            if self.backend.linux_in_gamescope() {
+                self.hide_for_gamescope_session();
+            }
         }
         if let Some(next) = self.sessions.pending.iter().map(|p| p.at).min() {
             // The countdown shows seconds.
