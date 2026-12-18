@@ -257,7 +257,16 @@ mod tests {
         ));
         assert_eq!(lc, 200);
         let lj = Json::parse(&lb).expect("lookup json");
-        assert!(!lj.get("players").as_arr().is_empty());
+        let players = lj.get("players").as_arr();
+        assert!(!players.is_empty());
+        assert_eq!(
+            players[0].get_str("player_public_uid"),
+            players[0].get_str("public_uid")
+        );
+        assert_eq!(
+            players[0].get_str("player_public_uid").map(str::len),
+            Some(8)
+        );
     }
 
     #[test]
@@ -379,6 +388,17 @@ mod tests {
             Json::parse(&subb).and_then(|v| v.get_u64("points")),
             Some(100)
         );
+        // Saturates cleanly on u64::MAX without arithmetic overflow.
+        let (maxc, maxb) = handle(&make_req(
+            "POST",
+            "/game/player/progressions/xp_max/points",
+            &format!(r#"{{"amount":{}}}"#, u64::MAX),
+        ));
+        assert_eq!(maxc, 200);
+        assert_eq!(
+            Json::parse(&maxb).and_then(|v| v.get_u64("next_threshold")),
+            Some(u64::MAX)
+        );
 
         let (frc, _) = handle(&make_req("POST", "/game/v1/player/friends/peer-2", "{}"));
         assert_eq!(frc, 200);
@@ -395,10 +415,15 @@ mod tests {
             "/game/v1/purchase/steam",
             "/game/v2/purchases/redeem",
             "/game/v1/balances/wallet/123",
+            "/game/v1/balance",
             "/game/v1/currencies",
+            "/game/v1/currency",
             "/game/v1/entitlements",
             "/game/v1/loot-boxes/open",
+            "/game/v1/lootbox/open",
             "/game/v1/drop-tables/1",
+            "/game/v1/drop_table/1",
+            "/game/v1/%63atalog",
             "/game/v1/steam/verify",
             "/game/v1/apple/verify",
             "/game/v1/google-play/verify",

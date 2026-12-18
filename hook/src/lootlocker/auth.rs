@@ -28,17 +28,22 @@ const MAX_WHITE_LABEL: usize = 32;
 const REFUSED_FRAGMENTS: &[&str] = &[
     "/admin/",
     "/apple",
-    "/balances",
+    "/balance",
     "/billing",
     "/catalog",
     "/checkout",
     "/currencies",
+    "/currency",
     "/drop-table",
+    "/drop_table",
+    "/droptable",
     "/entitlement",
     "/google-play",
     "/grant",
     "/iap",
     "/loot-box",
+    "/loot_box",
+    "/lootbox",
     "/order",
     "/payment",
     "/purchase",
@@ -180,7 +185,8 @@ pub fn all_known_players() -> Vec<PlayerIdentity> {
 /// Whether `path` targets a store, catalog, purchase, currency, wallet,
 /// entitlement, grant, or server/admin endpoint that must be refused.
 pub fn is_refused_path(path: &str) -> bool {
-    let clean = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
+    let raw_clean = path.split('?').next().unwrap_or(path);
+    let clean = percent_decode(raw_clean).to_ascii_lowercase();
     if clean == "/admin" || clean == "/server" {
         return true;
     }
@@ -609,8 +615,9 @@ pub fn handle_player_lookup(raw_path: &str) -> (u16, String) {
             Json::obj(vec![
                 ("player_id", Json::u64(p.player_id)),
                 ("player_ulid", Json::str(p.player_ulid)),
-                ("public_uid", Json::str(p.public_uid)),
-                ("player_public_uid", Json::str(p.player_identifier)),
+                ("public_uid", Json::str(&p.public_uid)),
+                ("player_public_uid", Json::str(p.public_uid)),
+                ("player_identifier", Json::str(p.player_identifier)),
                 ("name", Json::str(p.player_name)),
                 ("last_active_platform", Json::str("steam")),
             ])
