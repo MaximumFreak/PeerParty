@@ -43,6 +43,7 @@ pub const MODE_COHERENCE: &str = "PEERPARTY_MODE_COHERENCE";
 pub const MODE_LOOTLOCKER: &str = "PEERPARTY_MODE_LOOTLOCKER";
 pub const MODE_BEAMABLE: &str = "PEERPARTY_MODE_BEAMABLE";
 pub const MODE_NORMCORE: &str = "PEERPARTY_MODE_NORMCORE";
+pub const MODE_COLYSEUS: &str = "PEERPARTY_MODE_COLYSEUS";
 pub const MODE_DEMONWARE: &str = "PEERPARTY_MODE_DEMONWARE";
 pub const MODE_SHIFT: &str = "PEERPARTY_MODE_SHIFT";
 pub const MODE_BLAZE: &str = "PEERPARTY_MODE_BLAZE";
@@ -187,6 +188,10 @@ pub const NORMCORE: &str = "PEERPARTY_NORMCORE";
 /// Custom Normcore matcher hosts, comma separated, in addition to the config file's.
 pub const NORMCORE_HOSTS: &str = "PEERPARTY_NORMCORE_HOSTS";
 pub const NORMCORE_DIR: &str = "PEERPARTY_NORMCORE_DIR";
+pub const COLYSEUS: &str = "PEERPARTY_COLYSEUS";
+/// Custom Colyseus matchmaking/WebSocket hosts, comma separated, in addition to the config file's.
+pub const COLYSEUS_HOSTS: &str = "PEERPARTY_COLYSEUS_HOSTS";
+pub const COLYSEUS_DIR: &str = "PEERPARTY_COLYSEUS_DIR";
 pub const GALAXY_DIR: &str = "PEERPARTY_GALAXY_DIR";
 pub const DEMONWARE: &str = "PEERPARTY_DEMONWARE";
 pub const DEMONWARE_DIR: &str = "PEERPARTY_DEMONWARE_DIR";

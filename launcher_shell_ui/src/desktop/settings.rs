@@ -1439,6 +1439,7 @@ mod tests {
                 ("lootlocker", "lan"),
                 ("beamable", "lan"),
                 ("normcore", "lan"),
+                ("colyseus", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),

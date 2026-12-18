@@ -286,6 +286,11 @@ mod tests {
             "normcore"
         );
         assert_eq!(service_for(Some("normcore.io:443")).name, "normcore");
+        assert_eq!(
+            service_for(Some("us-nyc-12345.colyseus.cloud")).name,
+            "colyseus"
+        );
+        assert_eq!(service_for(Some("demo.colyseus.dev:443")).name, "colyseus");
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");

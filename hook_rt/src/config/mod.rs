@@ -136,6 +136,9 @@ pub struct SdkConfig {
     pub normcore: Option<bool>,
     /// `PEERPARTY_NORMCORE_HOSTS`: custom Normcore matcher hosts, as written (empty when unset).
     pub normcore_hosts: Vec<String>,
+    pub colyseus: Option<bool>,
+    /// `PEERPARTY_COLYSEUS_HOSTS`: custom Colyseus hosts, as written (empty when unset).
+    pub colyseus_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -164,6 +167,7 @@ pub struct SdkConfig {
     pub lootlocker_dir: Option<PathBuf>,
     pub beamable_dir: Option<PathBuf>,
     pub normcore_dir: Option<PathBuf>,
+    pub colyseus_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -357,6 +361,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                colyseus: switch(env::COLYSEUS),
+                colyseus_hosts: env::parse_list(&get(env::COLYSEUS_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -381,6 +390,7 @@ impl HookConfig {
                 lootlocker_dir: dir(env::LOOTLOCKER_DIR),
                 beamable_dir: dir(env::BEAMABLE_DIR),
                 normcore_dir: dir(env::NORMCORE_DIR),
+                colyseus_dir: dir(env::COLYSEUS_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -508,6 +518,10 @@ impl HookConfig {
         Self::live_dir(env::NORMCORE_DIR, self.sdk.normcore_dir.as_ref())
     }
 
+    pub fn colyseus_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::COLYSEUS_DIR, self.sdk.colyseus_dir.as_ref())
+    }
+
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
@@ -628,6 +642,12 @@ mod tests {
                 "normcore.example.test, *.normcore.test",
             ),
             ("PEERPARTY_NORMCORE_DIR", r"C:\normcore"),
+            ("PEERPARTY_COLYSEUS", "1"),
+            (
+                "PEERPARTY_COLYSEUS_HOSTS",
+                "colyseus.example.test, *.colyseus.test",
+            ),
+            ("PEERPARTY_COLYSEUS_DIR", r"C:\colyseus"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
             ("PEERPARTY_SHIFT", "1"),
@@ -683,6 +703,12 @@ mod tests {
             ["normcore.example.test", "*.normcore.test"]
         );
         assert_eq!(c.sdk.normcore_dir, Some(PathBuf::from(r"C:\normcore")));
+        assert_eq!(c.sdk.colyseus, Some(true));
+        assert_eq!(
+            c.sdk.colyseus_hosts,
+            ["colyseus.example.test", "*.colyseus.test"]
+        );
+        assert_eq!(c.sdk.colyseus_dir, Some(PathBuf::from(r"C:\colyseus")));
         assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);

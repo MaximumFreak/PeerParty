@@ -86,6 +86,11 @@ players on one PC, directly with friends, and after its online services have clo
     groups/codes, webhook stubs, and WebSocket signaling over the local LAN; billing,
     commerce, store, payment, and entitlement endpoints are refused with `403` /
     `ERR_COMMERCE_REFUSED` and never grant entitlements;
+  - Colyseus matchmaking and WebSocket rooms (`*.colyseus.cloud`, `*.colyseus.dev`, or
+    configured custom hosts) run locally over PeerParty LAN for relay and self-hosted
+    room games with PeerParty's own room IDs, seat reservations, and reconnection tokens;
+    billing, store, purchase, currency, wallet, entitlement, and admin endpoints are
+    refused with `403` and never grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -194,6 +199,7 @@ compatible with.
 - LootLocker is a trademark of LootLocker AB.
 - Beamable is a trademark of Beamable, Inc.
 - Normcore is a trademark of Normal VR, Inc.
+- Colyseus is a trademark of its respective owner.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.
