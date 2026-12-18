@@ -697,14 +697,42 @@ pub fn cursor_suppressed() -> bool {
     STATE.recentering.load(Ordering::Relaxed) || STATE.hidden.load(Ordering::Relaxed)
 }
 
+/// Packs signed client `(x, y)` coordinates into a `WM_MOUSEMOVE` `lParam`, clamping to
+/// `i16` bounds so out-of-range coordinates never wrap.
+pub(super) fn pack_mouse_lparam(x: i32, y: i32) -> isize {
+    let cx = x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16 as u32;
+    let cy = y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16 as u32;
+    (cx | (cy << 16)) as isize
+}
+
+/// Pure helper: computes the anchor-relative screen position for a forwarded `WM_MOUSEMOVE`
+/// while `own.recentering` is active. Returns `(Some(screen_pos), false)` when recentering
+/// is active, `(None, true)` when recentering just expired (clearing `own.recentering`),
+/// or `(None, false)` when not recentering.
+pub(super) fn recentered_move_screen_pos(
+    snap: &InputSnapshot,
+    own: &mut Own,
+    now: Instant,
+) -> (Option<(i32, i32)>, bool) {
+    if !own.recentering {
+        return (None, false);
+    }
+    let (pos, expired) = position_with_live(snap, None, own, now);
+    if expired {
+        (None, true)
+    } else {
+        (Some(pos), false)
+    }
+}
+
 /// Called from `window.rs` `focus_proc` when a forwarded `WM_MOUSEMOVE` arrives:
-/// acknowledges the coalesced move in `CursorChannel` and substitutes the live-projected
-/// hardware cursor position (or lock-free virtual cursor position) so the game always sees
-/// zero-age coordinates.
+/// acknowledges the coalesced move in `CursorChannel` and substitutes the anchor-relative
+/// position while recentering (`SetCursorPos` mouselook loops) or the live-projected
+/// hardware / virtual cursor position otherwise so the game always sees zero-age coords.
 pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     let ch = shm::cursor_channel();
     let seq = ch.map(|c| c.ack_latest_move());
-    if !ours() || STATE.recentering.load(Ordering::Relaxed) {
+    if !ours() {
         return lparam;
     }
     let Policy::Virtual(snap) = policy() else {
@@ -714,12 +742,36 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
         return lparam;
     }
     let h = hwnd as HWND;
+    if STATE.recentering.load(Ordering::Relaxed) {
+        let (screen_pos, expired_copy) = {
+            let mut guard = crate::sys::lock(&STATE.own);
+            let (pos, expired) = recentered_move_screen_pos(&snap, &mut guard, Instant::now());
+            let expired_copy = expired.then(|| {
+                STATE.recentering.store(false, Ordering::Relaxed);
+                *guard
+            });
+            (pos, expired_copy)
+        };
+        if let Some(copy) = expired_copy {
+            publish_own(&copy);
+        }
+        if let Some((sx, sy)) = screen_pos {
+            if !h.is_null() {
+                let mut pt = POINT { x: sx, y: sy };
+                if unsafe { ScreenToClient(h, &mut pt) } != 0 {
+                    super::remember_cursor(sx, sy);
+                    return pack_mouse_lparam(pt.x, pt.y);
+                }
+            }
+            return lparam;
+        }
+    }
     if snap.mouse.virtual_cursor {
         let (gx, gy) = (snap.mouse.cursor_x, snap.mouse.cursor_y);
         let mut pt = POINT { x: gx, y: gy };
         unsafe { ClientToScreen(h, &mut pt) };
         super::remember_cursor(pt.x, pt.y);
-        return ((gx as u16 as u32) | ((gy as u16 as u32) << 16)) as isize;
+        return pack_mouse_lparam(gx, gy);
     }
     if !snap.pane.live_os() {
         let gx = (lparam & 0xffff) as i16 as i32;
@@ -1507,6 +1559,62 @@ mod tests {
         assert!(
             pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
             "at least some visible pixels"
+        );
+    }
+
+    #[test]
+    fn forwarded_mouse_move_recentering_uses_anchor_relative_pos_and_packs_i16() {
+        let snap = |cursor: (i32, i32), delta: (i32, i32)| InputSnapshot {
+            mouse: peerparty_protocol::input_shm::VirtualMouse {
+                active: true,
+                cursor_x: cursor.0,
+                cursor_y: cursor.1,
+                delta_x: delta.0,
+                delta_y: delta.1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+
+        // Non-recentering returns (None, false) so on_forwarded_mouse_move uses live/virtual path.
+        let mut own = Own::default();
+        assert_eq!(
+            recentered_move_screen_pos(&snap((50, 60), (10, 20)), &mut own, t0),
+            (None, false)
+        );
+
+        // Active recentering returns anchor-relative screen coords matching GetCursorPos.
+        own.recentering = true;
+        own.anchor = Some(Anchor {
+            x: 1920 + 640,
+            y: 360,
+            base: Some((100, 200)),
+            at: t0,
+        });
+        assert_eq!(
+            recentered_move_screen_pos(&snap((10, 20), (112, 195)), &mut own, t0),
+            (Some((1920 + 652, 355)), false)
+        );
+        assert!(own.recentering);
+
+        // Expired recentering clears own.recentering and signals (None, true).
+        let later = t0 + HELD_FOR + Duration::from_millis(1);
+        assert_eq!(
+            recentered_move_screen_pos(&snap((10, 20), (130, 190)), &mut own, later),
+            (None, true)
+        );
+        assert!(!own.recentering);
+
+        // pack_mouse_lparam packs signed 16-bit client coordinates and clamps out-of-range values.
+        let lp = pack_mouse_lparam(652, 355);
+        assert_eq!((lp as u16 as i16, (lp >> 16) as u16 as i16), (652, 355));
+        let neg = pack_mouse_lparam(-12, -34);
+        assert_eq!((neg as u16 as i16, (neg >> 16) as u16 as i16), (-12, -34));
+        let clamped = pack_mouse_lparam(50_000, -50_000);
+        assert_eq!(
+            (clamped as u16 as i16, (clamped >> 16) as u16 as i16),
+            (i16::MAX, i16::MIN)
         );
     }
 }

@@ -340,6 +340,34 @@ pub(super) const RID_INPUT: u32 = 0x1000_0003;
 pub(super) const RIM_TYPEMOUSE: u32 = 0;
 pub(super) const RIM_TYPEKEYBOARD: u32 = 1;
 pub(super) const RIM_TYPEHID: u32 = 2;
+/// `size_of::<RAWMOUSE>()` on both x86 and x64 Windows (`usFlags` through `ulExtraInformation`).
+pub(super) const RAWMOUSE_SIZE: usize = 24;
+
+/// Pure helper: finalizes `GetRawInputData`'s return value after `keep_raw`.
+/// For a kept report, returns `rc`. For a blocked `RIM_TYPEMOUSE` report carrying a full
+/// `RAWMOUSE` payload, zeroes `RAWMOUSE` (`usFlags`, buttons, deltas, extra info) and
+/// returns `rc` so callers that treat `(UINT)-1` as a platform error (such as GLFW with
+/// `GLFW_RAW_MOUSE_MOTION`) receive a harmless relative `(0, 0)` no-op instead of error
+/// spam. Other blocked types (`RIM_TYPEHID`, `RIM_TYPEKEYBOARD`, or truncated reports)
+/// return `u32::MAX`.
+pub(super) fn finalize_raw_input_data(
+    report: &mut [u8],
+    header: usize,
+    rc: u32,
+    kept: bool,
+) -> u32 {
+    if kept {
+        return rc;
+    }
+    if report.len() >= header + RAWMOUSE_SIZE {
+        let kind = u32::from_le_bytes([report[0], report[1], report[2], report[3]]);
+        if kind == RIM_TYPEMOUSE {
+            report[header..header + RAWMOUSE_SIZE].fill(0);
+            return rc;
+        }
+    }
+    u32::MAX
+}
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_input_data(h: isize, cmd: u32, data: *mut u8, size: *mut u32, header: u32) -> u32 {
@@ -352,7 +380,8 @@ crate::sys::ffi::ffi_fn! {
         // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
         // is: `GetRawInputData` converts it).
         let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
-        if keep_raw(report, RAW_HEADER) { rc } else { u32::MAX }
+        let kept = keep_raw(report, RAW_HEADER);
+        finalize_raw_input_data(report, RAW_HEADER, rc, kept)
     }
 }
 

@@ -9,7 +9,7 @@ use super::abi::{
 use super::binding::{Joy, bound_port, joystick};
 use super::device_hooks::{background_level, shared_level};
 use super::format::{is_keyboard_format, is_mouse_format, parse_format, standard_joystick};
-use super::hooks::is_enum_joystick_candidate;
+use super::hooks::{allow_dinput_carrier_anchor, is_enum_joystick_candidate};
 use super::pack::{
     apply_keyboard_state, buttons_down, emit_pinned_keyboard_events, emit_pinned_mouse_events,
     keep_events, middle, pack, pack_keyboard, pack_mouse_state,
@@ -974,4 +974,24 @@ fn pinned_mouse_block_all_flushes_buttons_and_rebaselines_without_jump() {
             buttons: 0b01,
         }
     );
+}
+
+#[test]
+fn wine_standby_suppresses_non_ig_dinput_carrier_when_xinput_standby_active() {
+    // Carrier not needed -> never exposed.
+    assert!(!allow_dinput_carrier_anchor(false, true, false, false));
+    assert!(!allow_dinput_carrier_anchor(false, false, true, false));
+
+    // Windows: only &IG_ (xinput_side) devices serve as DirectInput standby carriers.
+    assert!(allow_dinput_carrier_anchor(true, true, false, false));
+    assert!(allow_dinput_carrier_anchor(true, true, false, true));
+    assert!(!allow_dinput_carrier_anchor(true, false, false, false));
+
+    // Wine: non-&IG_ fallback carrier stays enabled for DirectInput-only games
+    // (xinput_standby_active == false) but is suppressed once XInput standby is active
+    // so dual-API engines don't register a duplicate DirectInput joystick.
+    assert!(allow_dinput_carrier_anchor(true, false, true, false));
+    assert!(!allow_dinput_carrier_anchor(true, false, true, true));
+    // Wine with a real &IG_ path still allows the carrier (deduplicated via IG_).
+    assert!(allow_dinput_carrier_anchor(true, true, true, true));
 }

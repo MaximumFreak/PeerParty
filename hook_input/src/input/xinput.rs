@@ -876,6 +876,7 @@ pub(super) fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 
                     prime_xinput14();
                     if r == Route::Standby {
                         GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
+                        GLOBALS.xinput.standby.fetch_add(1, Ordering::Relaxed);
                     }
                     if !out.is_null() {
                         let mut caps = [0u8; 20];
@@ -923,6 +924,7 @@ pub(super) fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out
                 Route::Virtual | Route::Standby => {
                     if r == Route::Standby {
                         GLOBALS.xinput.was_standby.store(true, Ordering::Relaxed);
+                        GLOBALS.xinput.standby.fetch_add(1, Ordering::Relaxed);
                     }
                     if !out.is_null() {
                         let mut caps_ex = [0u8; 32];
