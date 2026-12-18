@@ -48,7 +48,7 @@ use peerparty_protocol::input_shm::{
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CopyIcon, DestroyIcon, GetClientRect, HICON, PostMessageW,
+    CopyIcon, DestroyIcon, GetClientRect, HICON, IDC_ARROW, LoadCursorW, PostMessageW,
 };
 
 use super::{Policy, arm_detour, module, policy, proc_addr, shm};
@@ -1279,19 +1279,28 @@ crate::sys::ffi::ffi_fn! {
 pub(super) fn apply_virtual_cursor_info(
     flags: u32,
     cursor: isize,
+    default_cursor: isize,
     show_count: i32,
     has_shape: bool,
     hidden_shape: bool,
     shape_handle: u64,
 ) -> (u32, isize) {
     if show_count < 0 || (has_shape && hidden_shape) {
-        let next_cursor = if has_shape && hidden_shape { 0 } else { cursor };
+        let next_cursor = if has_shape && hidden_shape {
+            0
+        } else if has_shape && shape_handle != 0 {
+            shape_handle as usize as isize
+        } else {
+            cursor
+        };
         (flags & !CURSOR_SHOWING, next_cursor)
     } else {
         let next_cursor = if has_shape && shape_handle != 0 {
             shape_handle as usize as isize
-        } else {
+        } else if cursor != 0 {
             cursor
+        } else {
+            default_cursor
         };
         (flags | CURSOR_SHOWING, next_cursor)
     }
@@ -1315,9 +1324,20 @@ crate::sys::ffi::ffi_fn! {
                     own.shape_handle,
                 )
             };
+            let os_flags = unsafe { (*ci).flags };
+            let os_cursor = unsafe { (*ci).cursor };
+            let default_cursor = if os_cursor == 0
+                && show_count >= 0
+                && (!has_shape || (!hidden_shape && shape_handle == 0))
+            {
+                unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) as isize }
+            } else {
+                0
+            };
             let (flags, cursor) = apply_virtual_cursor_info(
-                unsafe { (*ci).flags },
-                unsafe { (*ci).cursor },
+                os_flags,
+                os_cursor,
+                default_cursor,
                 show_count,
                 has_shape,
                 hidden_shape,
@@ -1937,23 +1957,36 @@ mod tests {
         // Host cursor hidden (flags=0), copy visible (show_count=0) with default shape:
         // sets CURSOR_SHOWING and preserves the OS cursor handle.
         assert_eq!(
-            apply_virtual_cursor_info(0, 0x1234, 0, false, false, 0),
+            apply_virtual_cursor_info(0, 0x1234, 0x9999, 0, false, false, 0),
             (CURSOR_SHOWING, 0x1234)
+        );
+        // Host cursor hidden via SetCursor(NULL) (flags=0, hCursor=0), copy visible with
+        // default shape: sets CURSOR_SHOWING and supplies the default arrow handle so
+        // callers never observe CURSOR_SHOWING with a null hCursor.
+        assert_eq!(
+            apply_virtual_cursor_info(0, 0, 0x9999, 0, false, false, 0),
+            (CURSOR_SHOWING, 0x9999)
         );
         // Copy explicitly set a custom cursor handle: replaces OS handle.
         assert_eq!(
-            apply_virtual_cursor_info(0, 0x1234, 0, true, false, 0x5678),
+            apply_virtual_cursor_info(0, 0x1234, 0x9999, 0, true, false, 0x5678),
             (CURSOR_SHOWING, 0x5678)
         );
         // Host cursor showing, copy hid via ShowCursor(FALSE) (show_count < 0):
         // clears CURSOR_SHOWING while preserving non-CURSOR_SHOWING flags.
         assert_eq!(
-            apply_virtual_cursor_info(CURSOR_SHOWING | 2, 0x1234, -1, false, false, 0),
+            apply_virtual_cursor_info(CURSOR_SHOWING | 2, 0x1234, 0x9999, -1, false, false, 0),
             (2, 0x1234)
+        );
+        // Copy set a custom cursor handle and also hid via ShowCursor(FALSE):
+        // clears CURSOR_SHOWING and preserves the copy's own handle instead of leaking OS handle.
+        assert_eq!(
+            apply_virtual_cursor_info(CURSOR_SHOWING, 0x1234, 0x9999, -1, true, false, 0x5678),
+            (0, 0x5678)
         );
         // Copy hid via SetCursor(NULL): clears CURSOR_SHOWING and zeroes hCursor.
         assert_eq!(
-            apply_virtual_cursor_info(CURSOR_SHOWING, 0x1234, 0, true, true, 0),
+            apply_virtual_cursor_info(CURSOR_SHOWING, 0x1234, 0x9999, 0, true, true, 0),
             (0, 0)
         );
     }
