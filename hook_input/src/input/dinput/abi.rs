@@ -8,6 +8,10 @@ use crate::input::guid;
 pub(super) type Create =
     unsafe extern "system" fn(isize, u32, *const [u8; 16], *mut usize, usize) -> i32;
 pub(super) type CreateLegacy = unsafe extern "system" fn(isize, u32, *mut usize, usize) -> i32;
+pub(super) type GetClassObject =
+    unsafe extern "system" fn(*const [u8; 16], *const [u8; 16], *mut usize) -> i32;
+pub(super) type CreateInstance =
+    unsafe extern "system" fn(usize, usize, *const [u8; 16], *mut usize) -> i32;
 pub(super) type CreateDevice =
     unsafe extern "system" fn(usize, *const [u8; 16], *mut usize, usize) -> i32;
 pub(super) type EnumDevices = unsafe extern "system" fn(usize, u32, usize, usize, u32) -> i32;
@@ -42,6 +46,18 @@ pub(super) const IID_A: [u8; 16] = guid(
     0x483A,
     0x4DA2,
     [0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00],
+);
+pub(super) const CLSID_DIRECTINPUT8: [u8; 16] = guid(
+    0x25E609E4,
+    0xB259,
+    0x11CF,
+    [0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00],
+);
+pub(super) const IID_ICLASSFACTORY: [u8; 16] = guid(
+    0x00000001,
+    0x0000,
+    0x0000,
+    [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
 );
 pub(super) const GUID_SYS_KEYBOARD: [u8; 16] = guid(
     0x6F1D2B61,

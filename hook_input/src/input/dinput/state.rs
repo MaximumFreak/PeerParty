@@ -16,14 +16,16 @@ use peerparty_base::sync::traced::Mutex;
 use peerparty_protocol::input_shm::InputSnapshot;
 
 use super::abi::{
-    Create, CreateDevice, CreateLegacy, DIPROP_GUIDANDPATH, DevCreateEffect, DevGetData,
-    DevGetState, DevRelease, DevSendCommand, DevSetCooperativeLevel, DevSetDataFormat,
-    DevSetProperty, EnumDevices, PropPath,
+    Create, CreateDevice, CreateInstance, CreateLegacy, DIPROP_GUIDANDPATH, DevCreateEffect,
+    DevGetData, DevGetState, DevRelease, DevSendCommand, DevSetCooperativeLevel, DevSetDataFormat,
+    DevSetProperty, EnumDevices, GetClassObject, PropPath,
 };
 use crate::input::{Slots, device, slot};
 
 pub(super) struct DirectInputDetours {
     pub(super) create: DetourSlot<Create>,
+    pub(super) class_object: DetourSlot<GetClassObject>,
+    pub(super) class_create: DetourSlot<CreateInstance>,
     pub(super) create_ex: DetourSlot<Create>,
     pub(super) create_a: DetourSlot<CreateLegacy>,
     pub(super) create_w: DetourSlot<CreateLegacy>,
@@ -45,6 +47,8 @@ impl DirectInputDetours {
     const fn new() -> Self {
         Self {
             create: DetourSlot::new(),
+            class_object: DetourSlot::new(),
+            class_create: DetourSlot::new(),
             create_ex: DetourSlot::new(),
             create_a: DetourSlot::new(),
             create_w: DetourSlot::new(),

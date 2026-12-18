@@ -5,9 +5,10 @@ use std::sync::atomic::Ordering;
 use retour::GenericDetour;
 
 use super::abi::{
-    Create, CreateDevice, CreateLegacy, DIERR_DEVICENOTREG, DataFormat, DevCreateEffect,
-    DevGetData, DevGetState, DevRelease, DevSendCommand, DevSetCooperativeLevel, DevSetDataFormat,
-    DevSetProperty, E_FAIL, EnumDevices, GUID_SYS_KEYBOARD, IID_A, IID_W,
+    CLSID_DIRECTINPUT8, Create, CreateDevice, CreateInstance, CreateLegacy, DIERR_DEVICENOTREG,
+    DataFormat, DevCreateEffect, DevGetData, DevGetState, DevRelease, DevSendCommand,
+    DevSetCooperativeLevel, DevSetDataFormat, DevSetProperty, E_FAIL, EnumDevices,
+    GUID_SYS_KEYBOARD, GetClassObject, IID_A, IID_ICLASSFACTORY, IID_W,
 };
 use super::binding::xinput_isolated;
 use super::device_hooks::{
@@ -30,6 +31,14 @@ pub(in crate::input) fn module_loaded() -> usize {
     if let Some(m) = module("dinput8.dll") {
         if let Some(a) = proc_addr(m, c"DirectInput8Create".as_ptr().cast()) {
             n += arm_detour(&DETOURS.create, a, create as Create, "DirectInput8Create");
+        }
+        if let Some(a) = proc_addr(m, c"DllGetClassObject".as_ptr().cast()) {
+            n += arm_detour(
+                &DETOURS.class_object,
+                a,
+                class_object as GetClassObject,
+                "dinput8 DllGetClassObject",
+            );
         }
         if !crate::watch::in_loader() {
             n += hook_existing();
@@ -210,6 +219,66 @@ fn finish_create_di(hr: i32, out: *mut usize, label: &str, suffix: &str) -> i32 
         }
     }
     hr
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// `dinput8.dll`'s `DllGetClassObject`, called by COM when a caller instantiates
+    /// `CLSID_DirectInput8` via `CoCreateInstance`. Hooks the factory's
+    /// `IClassFactory::CreateInstance` (slot 3) outside the loader lock.
+    unsafe extern "system" fn class_object(
+        clsid: *const [u8; 16],
+        iid: *const [u8; 16],
+        out: *mut usize,
+    ) -> i32 {
+        let hr = DETOURS
+            .class_object
+            .call_or(E_FAIL, |h| unsafe { h.call(clsid, iid, out) });
+        if hr >= 0
+            && !clsid.is_null()
+            && !iid.is_null()
+            && !out.is_null()
+            && unsafe { *out } != 0
+            && unsafe { *clsid } == CLSID_DIRECTINPUT8
+            && unsafe { *iid } == IID_ICLASSFACTORY
+            && !DETOURS.class_create.is_armed()
+        {
+            let factory = unsafe { *out };
+            // IClassFactory::CreateInstance is slot 3.
+            arm_detour(
+                &DETOURS.class_create,
+                slot(factory, 3),
+                create_instance as CreateInstance,
+                "dinput8 IClassFactory::CreateInstance",
+            );
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// `dinput8.dll`'s `IClassFactory::CreateInstance`, invoked by `CoCreateInstance`
+    /// for `CLSID_DirectInput8`. Hooks the returned `IDirectInput8A/W` vtable
+    /// synchronously before `CoCreateInstance` returns, closing the loader-lock race
+    /// where `hook_existing`'s deferred thread has not yet run.
+    unsafe extern "system" fn create_instance(
+        this: usize,
+        outer: usize,
+        iid: *const [u8; 16],
+        out: *mut usize,
+    ) -> i32 {
+        let hr = DETOURS
+            .class_create
+            .call_or(E_FAIL, |h| unsafe { h.call(this, outer, iid, out) });
+        if hr >= 0 && !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
+            return finish_create_di(
+                hr,
+                out,
+                "dinput8 IClassFactory::CreateInstance",
+                "IDirectInput8 methods hooked",
+            );
+        }
+        hr
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
