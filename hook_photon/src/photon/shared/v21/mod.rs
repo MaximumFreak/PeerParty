@@ -408,12 +408,23 @@ impl Server {
         };
         let r = &mut c.recv[ch];
         let body = &data[wire::HEADER..];
-        // Delivered already, or more than this server holds for a client: not taken (and not
-        // acknowledged: a reliable one comes again).
-        if h.group <= r.group
-            || h.index >= GROUP_FRAGMENTS_MAX
-            || r.bytes + body.len() > RECV_BYTES_MAX
-        {
+        // Already delivered: still record the packet's sequence and process its acks so a
+        // retransmitting client stops resending it.
+        if h.group <= r.group {
+            if d > 0 {
+                c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
+                c.recv_seq = h.seq;
+                c.acks_dirty = true;
+                self.acks(actor, h);
+            } else {
+                c.recv_mask |= 1u64 << (-d) as u32;
+                c.acks_dirty = true;
+            }
+            return;
+        }
+        // More than this server holds for a client: not taken (and not acknowledged: a
+        // reliable one comes again).
+        if h.index >= GROUP_FRAGMENTS_MAX || r.bytes + body.len() > RECV_BYTES_MAX {
             return;
         }
         if d > 0 {
@@ -422,6 +433,7 @@ impl Server {
         } else {
             c.recv_mask |= 1u64 << (-d) as u32;
         }
+        c.acks_dirty = true;
         if let std::collections::btree_map::Entry::Vacant(e) = r.queue.entry((h.group, h.index)) {
             r.bytes += body.len();
             e.insert((h.last(), body.to_vec()));
@@ -890,6 +902,21 @@ impl Server {
             return;
         };
         let flags = body[0];
+        if flags & mflag::INTERNAL != 0 {
+            return;
+        }
+        let Some(len_bytes) = body.get(4..8).and_then(|b| b.try_into().ok()) else {
+            self.parse_failed(actor, "reliable data header", 0, body.len(), None);
+            return;
+        };
+        let Ok(payload_len) = usize::try_from(i32::from_le_bytes(len_bytes)) else {
+            self.parse_failed(actor, "reliable data payload length", 4, body.len(), None);
+            return;
+        };
+        if 32usize.checked_add(payload_len) != Some(body.len()) {
+            self.parse_failed(actor, "reliable data payload length", 4, body.len(), None);
+            return;
+        }
         let Some(target_bytes) = body.get(12..16).and_then(|b| b.try_into().ok()) else {
             self.parse_failed(actor, "reliable data header", 0, body.len(), None);
             return;
@@ -974,6 +1001,24 @@ impl Server {
             return;
         };
         if c.window.len() >= WINDOW_LIMIT {
+            if c.acks_dirty
+                && c.window.front().is_none_or(|f| {
+                    distance(c.send_seq.wrapping_add(1), f.seq) < wire::SEQUENCE_SPAN - 1
+                })
+            {
+                c.send_seq = c.send_seq.wrapping_add(1);
+                let h = Header {
+                    kind: wire::NOTIFY_ACKS,
+                    channel: 0,
+                    seq: c.send_seq,
+                    ack: c.recv_seq,
+                    mask: c.recv_mask,
+                    group: 0,
+                    index: 0,
+                };
+                c.acks_dirty = false;
+                out.push((actor, h.bytes().to_vec()));
+            }
             return;
         }
         let raw = c.raw();
