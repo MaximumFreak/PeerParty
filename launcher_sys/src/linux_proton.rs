@@ -814,15 +814,22 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     for comp in path.components() {
         match comp {
             std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    out.push(comp.as_os_str());
+            std::path::Component::ParentDir => match out.components().next_back() {
+                Some(std::path::Component::Normal(_)) => {
+                    out.pop();
                 }
-            }
+                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
+                _ => out.push(comp.as_os_str()),
+            },
             other => out.push(other.as_os_str()),
         }
     }
     out
+}
+
+fn has_normal_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 fn canonical_or_lexical(path: &Path) -> PathBuf {
@@ -830,11 +837,13 @@ fn canonical_or_lexical(path: &Path) -> PathBuf {
 }
 
 fn exe_is_in_dir(exe: &Path, dir: &Path) -> bool {
-    if dir.as_os_str().is_empty() {
+    let norm_dir = lexical_normalize(dir);
+    if !has_normal_component(&norm_dir) {
         return false;
     }
-    canonical_or_lexical(exe).starts_with(canonical_or_lexical(dir))
-        || lexical_normalize(exe).starts_with(lexical_normalize(dir))
+    let canon_dir = canonical_or_lexical(dir);
+    (has_normal_component(&canon_dir) && canonical_or_lexical(exe).starts_with(&canon_dir))
+        || lexical_normalize(exe).starts_with(&norm_dir)
 }
 
 fn path_matches_exe(exe: &Path, candidate: &Path) -> bool {
@@ -843,6 +852,13 @@ fn path_matches_exe(exe: &Path, candidate: &Path) -> bool {
     }
     canonical_or_lexical(exe) == canonical_or_lexical(candidate)
         || lexical_normalize(exe) == lexical_normalize(candidate)
+}
+
+fn is_safe_heroic_app_name(app_name: &str) -> bool {
+    !app_name.is_empty()
+        && app_name != "."
+        && app_name != ".."
+        && !app_name.contains(['/', '\\', '\0'])
 }
 
 fn heroic_config_dirs(home: &Path, xdg_config_home: Option<&Path>) -> Vec<PathBuf> {
@@ -864,6 +880,7 @@ fn heroic_config_dirs(home: &Path, xdg_config_home: Option<&Path>) -> Vec<PathBu
 struct HeroicAppMatch {
     app_name: String,
     install_path: Option<PathBuf>,
+    config_path: Option<PathBuf>,
 }
 
 fn record_heroic_dir_match(
@@ -889,6 +906,7 @@ fn record_heroic_dir_match(
             HeroicAppMatch {
                 app_name: app_name.to_string(),
                 install_path: Some(install_dir),
+                config_path: None,
             },
         ));
     }
@@ -904,10 +922,11 @@ fn find_heroic_app_by_target_exe(
         return None;
     };
     for entry in rd.flatten() {
-        if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
+        let entry_path = entry.path();
+        if entry_path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(text) = fs::read_to_string(entry.path()) else {
+        let Ok(text) = fs::read_to_string(&entry_path) else {
             continue;
         };
         let Some(json) = peerparty_protocol::Json::parse(&text) else {
@@ -920,6 +939,7 @@ fn find_heroic_app_by_target_exe(
                 return Some(HeroicAppMatch {
                     app_name: app_name.clone(),
                     install_path: None,
+                    config_path: Some(entry_path),
                 });
             }
         }
@@ -1012,6 +1032,7 @@ fn find_heroic_app(exe: &Path, home: &Path, heroic_dir: &Path) -> Option<HeroicA
                 best_exact = Some(HeroicAppMatch {
                     app_name: app_name.to_string(),
                     install_path: folder.map(|f| expand_tilde(f, home)),
+                    config_path: None,
                 });
                 break;
             }
@@ -1038,6 +1059,51 @@ fn heroic_game_config_entry<'a>(
         .map(|(_, v)| v)
 }
 
+fn resolve_heroic_wine_version(
+    wv: &peerparty_protocol::Json,
+    home: &Path,
+) -> Option<(PathBuf, String)> {
+    let bin_raw = wv.get_str("bin").map(str::trim).filter(|s| !s.is_empty())?;
+    let bin = expand_tilde(bin_raw, home);
+    if !bin.is_file() {
+        return None;
+    }
+    let kind = wv
+        .get_str("type")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if bin
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("proton"))
+            {
+                "proton".to_string()
+            } else {
+                "wine".to_string()
+            }
+        });
+    Some((bin, kind))
+}
+
+fn is_heroic_proton(bin: &Path, kind: &str) -> bool {
+    kind.to_ascii_lowercase().contains("proton")
+        || bin
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("proton"))
+}
+
+fn proton_compat_root(prefix: &Path) -> PathBuf {
+    let norm = lexical_normalize(prefix);
+    if norm.file_name().is_some_and(|n| n == "pfx")
+        && let Some(parent) = norm.parent()
+        && has_normal_component(parent)
+    {
+        return parent.to_path_buf();
+    }
+    norm
+}
+
 fn resolve_heroic(
     exe: &Path,
     home: &Path,
@@ -1052,13 +1118,16 @@ fn resolve_heroic(
             continue;
         };
 
-        let game_json = fs::read_to_string(
-            heroic_dir
-                .join("GamesConfig")
-                .join(format!("{}.json", app_match.app_name)),
-        )
-        .ok()
-        .and_then(|t| peerparty_protocol::Json::parse(&t));
+        let config_path = app_match.config_path.or_else(|| {
+            is_safe_heroic_app_name(&app_match.app_name).then(|| {
+                heroic_dir
+                    .join("GamesConfig")
+                    .join(format!("{}.json", app_match.app_name))
+            })
+        });
+        let game_json = config_path
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|t| peerparty_protocol::Json::parse(&t));
         let game_cfg = game_json
             .as_ref()
             .and_then(|j| heroic_game_config_entry(j, &app_match.app_name));
@@ -1087,37 +1156,17 @@ fn resolve_heroic(
             .map(|p| expand_tilde(p, home));
 
         let wine_version = game_cfg
-            .and_then(|c| {
-                let wv = c.get("wineVersion");
-                let bin = wv.get_str("bin").map(str::trim).filter(|s| !s.is_empty())?;
-                let kind = wv
-                    .get_str("type")
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| {
-                        default_settings
-                            .and_then(|d| d.get("wineVersion").get_str("type"))
-                            .filter(|s| !s.trim().is_empty())
-                    })
-                    .unwrap_or("wine");
-                Some((expand_tilde(bin, home), kind.to_string()))
-            })
+            .and_then(|c| resolve_heroic_wine_version(c.get("wineVersion"), home))
             .or_else(|| {
-                default_settings.and_then(|d| {
-                    let wv = d.get("wineVersion");
-                    let bin = wv.get_str("bin").map(str::trim).filter(|s| !s.is_empty())?;
-                    let kind = wv
-                        .get_str("type")
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("wine");
-                    Some((expand_tilde(bin, home), kind.to_string()))
-                })
+                default_settings
+                    .and_then(|d| resolve_heroic_wine_version(d.get("wineVersion"), home))
             });
 
-        let Some((bin, kind)) = wine_version.filter(|(b, _)| b.is_file()) else {
+        let Some((bin, kind)) = wine_version else {
             continue;
         };
 
-        let is_proton = kind.eq_ignore_ascii_case("proton");
+        let is_proton = is_heroic_proton(&bin, &kind);
         let mut prefix_args: Vec<OsString> = Vec::new();
         if is_proton && let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
             prefix_args.push(slr.into_os_string());
@@ -1139,7 +1188,8 @@ fn resolve_heroic(
                 .install_path
                 .unwrap_or_else(|| exe.parent().unwrap_or(exe).to_path_buf());
             let compat = prefix
-                .clone()
+                .as_deref()
+                .map(proton_compat_root)
                 .unwrap_or_else(|| data_dir.join("prefixes").join(prefix_slug(exe)));
             let _ = fs::create_dir_all(&compat);
             env.push((
@@ -2259,6 +2309,188 @@ mod tests {
         )
         .expect("xdg heroic with xdg umu steamrt3");
         assert_eq!(PathBuf::from(&r_xdg_rt3.prefix_args[0]), xdg_umu_rt3);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_heroic_handles_pfx_suffix_stale_runner_and_runner_kind_inference() {
+        let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let root = PathBuf::from(slash(
+            &std::env::temp_dir().join(format!("peerparty-heroic-edge-{}", std::process::id())),
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = PathBuf::from(slash(&root.join("home")));
+        let data_dir = PathBuf::from(slash(&root.join("data")));
+        let heroic_dir = home.join(".config/heroic");
+        let default_proton = PathBuf::from(slash(&root.join("GE-Proton/proton")));
+        let plain_wine = PathBuf::from(slash(&root.join("Wine-GE/bin/wine")));
+        mkfile(&default_proton, "#!/bin/sh\n");
+        mkfile(&plain_wine, "#!/bin/sh\n");
+
+        mkfile(
+            &heroic_dir.join("config.json"),
+            &format!(
+                r#"{{"defaultSettings": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&home.join("Prefixes/Default")),
+                slash(&default_proton),
+            ),
+        );
+
+        // 1. Proton prefix stored with trailing `/pfx/` must not double to `.../pfx/pfx`.
+        let pfx_root = PathBuf::from(slash(&root.join("Games/PfxGame")));
+        let pfx_exe = pfx_root.join("PfxGame.exe");
+        let pfx_base = PathBuf::from(slash(&home.join("Prefixes/PfxGame")));
+        mkfile(&pfx_exe, "MZ");
+        mkfile(
+            &heroic_dir.join("GamesConfig/pfx-game.json"),
+            &format!(
+                r#"{{"pfx-game": {{"winePrefix": "{}/pfx/", "wineVersion": {{"bin": "{}", "type": "ge-proton"}}}}}}"#,
+                slash(&pfx_base),
+                slash(&default_proton),
+            ),
+        );
+
+        // 2. Stale per-game `wineVersion.bin` falls back to `defaultSettings.wineVersion`.
+        let stale_root = PathBuf::from(slash(&root.join("Games/StaleRunner")));
+        let stale_exe = stale_root.join("StaleRunner.exe");
+        let stale_pfx = PathBuf::from(slash(&home.join("Prefixes/StaleRunner")));
+        mkfile(&stale_exe, "MZ");
+        mkfile(
+            &heroic_dir.join("GamesConfig/stale-runner.json"),
+            &format!(
+                r#"{{"stale-runner": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}/missing/proton", "type": "proton"}}}}}}"#,
+                slash(&stale_pfx),
+                slash(&root),
+            ),
+        );
+
+        // 3. Per-game plain `wine` without `type` must not inherit `defaultSettings` `"proton"`.
+        let wine_root = PathBuf::from(slash(&root.join("Games/PlainWine")));
+        let wine_exe = wine_root.join("PlainWine.exe");
+        let wine_pfx = PathBuf::from(slash(&home.join("Prefixes/PlainWine/pfx")));
+        mkfile(&wine_exe, "MZ");
+        mkfile(
+            &heroic_dir.join("GamesConfig/plain-wine.json"),
+            &format!(
+                r#"{{"plain-wine": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}"}}}}}}"#,
+                slash(&wine_pfx),
+                slash(&plain_wine),
+            ),
+        );
+
+        mkfile(
+            &heroic_dir.join("legendaryConfig/legendary/installed.json"),
+            &format!(
+                r#"{{"pfx-game": {{"install_path": "{}"}}, "stale-runner": {{"install_path": "{}"}}, "plain-wine": {{"install_path": "{}"}}}}"#,
+                slash(&pfx_root),
+                slash(&stale_root),
+                slash(&wine_root),
+            ),
+        );
+
+        let r_pfx = resolve_for_exe_with_xdg(&pfx_exe, &home, &data_dir, &[], None, None)
+            .expect("ge-proton with /pfx suffix");
+        assert_eq!(r_pfx.compat_data, Some(pfx_base.clone()));
+        assert!(
+            r_pfx
+                .env
+                .iter()
+                .any(|(k, v)| k == "STEAM_COMPAT_DATA_PATH" && Path::new(v) == pfx_base)
+        );
+        assert!(
+            r_pfx
+                .env
+                .iter()
+                .any(|(k, v)| k == "WINEPREFIX" && Path::new(v) == pfx_base.join("pfx"))
+        );
+        assert_eq!(
+            r_pfx.prefix_args.last().and_then(|s| s.to_str()),
+            Some("waitforexitandrun")
+        );
+
+        let r_stale = resolve_for_exe_with_xdg(&stale_exe, &home, &data_dir, &[], None, None)
+            .expect("stale per-game runner falls back to defaultSettings");
+        assert_eq!(r_stale.compat_data, Some(stale_pfx));
+        assert_eq!(PathBuf::from(&r_stale.prefix_args[0]), default_proton);
+
+        let r_wine = resolve_for_exe_with_xdg(&wine_exe, &home, &data_dir, &[], None, None)
+            .expect("plain wine runner");
+        assert_eq!(r_wine.label, "Heroic (wine)");
+        assert_eq!(r_wine.prefix_args, vec![plain_wine.into_os_string()]);
+        assert_eq!(r_wine.compat_data, Some(wine_pfx.clone()));
+        assert!(
+            r_wine
+                .env
+                .iter()
+                .any(|(k, v)| k == "WINEPREFIX" && Path::new(v) == wine_pfx)
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn heroic_blocks_app_name_traversal_and_root_install_dir() {
+        let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let root = PathBuf::from(slash(
+            &std::env::temp_dir().join(format!("peerparty-heroic-safety-{}", std::process::id())),
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = PathBuf::from(slash(&root.join("home")));
+        let data_dir = PathBuf::from(slash(&root.join("data")));
+        let heroic_dir = home.join(".config/heroic");
+        let proton_bin = PathBuf::from(slash(&root.join("GE-Proton/proton")));
+        mkfile(&proton_bin, "#!/bin/sh\n");
+
+        // Escaped JSON outside GamesConfig/ that a traversal appName would try to read.
+        mkfile(
+            &heroic_dir.join("escaped.json"),
+            &format!(
+                r#"{{"../escaped": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&home.join("Prefixes/Escaped")),
+                slash(&proton_bin),
+            ),
+        );
+        let game_root = PathBuf::from(slash(&root.join("Games/TravGame")));
+        let game_exe = game_root.join("TravGame.exe");
+        mkfile(&game_exe, "MZ");
+        mkfile(
+            &heroic_dir.join("legendaryConfig/legendary/installed.json"),
+            &format!(
+                r#"{{"../escaped": {{"install_path": "{}"}}, "root-app": {{"install_path": "/"}}}}"#,
+                slash(&game_root),
+            ),
+        );
+
+        assert!(resolve_for_exe_with_xdg(&game_exe, &home, &data_dir, &[], None, None).is_none());
+        assert!(!is_safe_heroic_app_name("../escaped"));
+        assert!(!is_safe_heroic_app_name("a/b"));
+        assert!(!is_safe_heroic_app_name("a\\b"));
+        assert!(!is_safe_heroic_app_name(".."));
+        assert!(!is_safe_heroic_app_name("."));
+        assert!(is_safe_heroic_app_name("123456"));
+
+        assert_eq!(lexical_normalize(Path::new("/..")), PathBuf::from("/"));
+        assert_eq!(
+            lexical_normalize(Path::new("../..")),
+            PathBuf::from("../..")
+        );
+        assert!(!exe_is_in_dir(&game_exe, Path::new("/")));
+
+        // targetExe match in a GamesConfig file whose stem differs from the JSON key.
+        let custom_pfx = PathBuf::from(slash(&home.join("Prefixes/CustomKey")));
+        mkfile(
+            &heroic_dir.join("GamesConfig/custom-file.json"),
+            &format!(
+                r#"{{"inner-key": {{"targetExe": "{}", "winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&game_exe),
+                slash(&custom_pfx),
+                slash(&proton_bin),
+            ),
+        );
+        let resolved = resolve_for_exe_with_xdg(&game_exe, &home, &data_dir, &[], None, None)
+            .expect("targetExe matched file");
+        assert_eq!(resolved.compat_data, Some(custom_pfx));
 
         let _ = fs::remove_dir_all(&root);
     }
