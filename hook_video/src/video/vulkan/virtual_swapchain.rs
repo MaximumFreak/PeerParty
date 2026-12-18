@@ -27,11 +27,11 @@ use peerparty_vk_proto::vk_ffi::{
     VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_SEMAPHORE_WAIT_ANY_BIT,
     VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
-pub(super) use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled;
 use peerparty_vk_proto::vk_swapchain::{
     PresentReleaseBarrier, PresentWaitStages, VirtualHandleAllocator, VirtualSwapchainGeometry,
     copy_swapchain_images, empty_signal_raw_submit_info, extract_virtual_image_params,
-    is_virtual_swapchain_eligible, virtual_image_usage as proto_virtual_image_usage,
+    is_virtual_swapchain_eligible, is_virtual_swapchain_enabled_val,
+    virtual_image_usage as proto_virtual_image_usage,
 };
 
 use super::super::capture::{self, D3d11Ring};
@@ -90,12 +90,39 @@ const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
 const D3D11_BIND_UNORDERED_ACCESS: u32 = 0x80;
 
+static OBS_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Pure policy helper: returns `true` when virtual Vulkan swapchain should be enabled
+/// given `PEERPARTY_VK_VIRTUAL_SWAPCHAIN` and whether an OBS capture hook is loaded.
+/// Explicit `0`/`false`/`off`/`no` always disables; explicit `1`/`true`/`on`/`yes`
+/// forces it on even when OBS is loaded; unset/default auto-disables when OBS is loaded.
+pub(crate) fn virtual_swapchain_allowed_val(val: Option<&str>, obs_loaded: bool) -> bool {
+    if !is_virtual_swapchain_enabled_val(val) {
+        return false;
+    }
+    !obs_loaded || val.and_then(peerparty_protocol::env::parse_bool) == Some(true)
+}
+
 /// Fast gate before checking device/descriptor eligibility.
 pub(super) fn should_try() -> bool {
-    is_virtual_swapchain_enabled()
-        && !crate::sys::wine::is_wine()
-        && capture::wanted()
-        && !capture::pixels()
+    if crate::sys::wine::is_wine() || !capture::wanted() || capture::pixels() {
+        return false;
+    }
+    let val = std::env::var(peerparty_protocol::env::VK_VIRTUAL_SWAPCHAIN).ok();
+    if !is_virtual_swapchain_enabled_val(val.as_deref()) {
+        return false;
+    }
+    let obs = super::super::obs_vulkan_hook_loaded();
+    if !virtual_swapchain_allowed_val(val.as_deref(), obs) {
+        if !OBS_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
+            log!(
+                "video: OBS Vulkan/graphics hook detected; disabling virtual Vulkan swapchain for coexistence (set {}=1 to force)",
+                peerparty_protocol::env::VK_VIRTUAL_SWAPCHAIN
+            );
+        }
+        return false;
+    }
+    true
 }
 
 /// Returns `true` when `info` describes a standard 2D swapchain that can be backed directly
@@ -931,5 +958,24 @@ pub(super) fn present_slot(
         result: status.present_result(true),
         consumed_waits: true,
         next_semaphore: (need_signal_sem && alive).then_some(done_sem),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::virtual_swapchain_allowed_val;
+
+    #[test]
+    fn obs_coexistence_disables_default_but_respects_explicit_override() {
+        assert!(virtual_swapchain_allowed_val(None, false));
+        assert!(!virtual_swapchain_allowed_val(None, true));
+        assert!(!virtual_swapchain_allowed_val(Some(""), true));
+        assert!(!virtual_swapchain_allowed_val(Some("  "), true));
+        assert!(virtual_swapchain_allowed_val(Some("1"), true));
+        assert!(virtual_swapchain_allowed_val(Some("true"), true));
+        assert!(virtual_swapchain_allowed_val(Some("ON"), true));
+        assert!(!virtual_swapchain_allowed_val(Some("0"), false));
+        assert!(!virtual_swapchain_allowed_val(Some("0"), true));
+        assert!(!virtual_swapchain_allowed_val(Some("false"), true));
     }
 }
