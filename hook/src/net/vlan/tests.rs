@@ -944,3 +944,57 @@ fn build_sa_and_write_sa_preserve_ipv6_unspecified_wildcard() {
     assert_eq!(&overwritten[8..24], &[0u8; 16]);
     assert_eq!(&overwritten[2..4], &[0, 0]);
 }
+
+#[test]
+fn ipv6_only_socket_detection_matches_winsock_bind_behavior() {
+    use windows_sys::Win32::Networking::WinSock::{
+        INVALID_SOCKET, IPPROTO_UDP, closesocket, socket,
+    };
+
+    let _wsa = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let s1 = unsafe { socket(AF_INET6 as i32, SOCK_DGRAM, IPPROTO_UDP) };
+    assert_ne!(s1, INVALID_SOCKET);
+    struct Guard(usize);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe { closesocket(self.0) };
+        }
+    }
+    let _g1 = Guard(s1);
+
+    // Windows defaults new AF_INET6 sockets to IPV6_V6ONLY = 1, which rejects
+    // binding an IPv4-mapped virtual LAN backing address but allows `[::]:0`.
+    assert!(unsafe { is_ipv6_only(s1) });
+    assert_ne!(
+        unsafe { real_bind_addr(s1, SocketAddrV4::new(backing_for_slot(0), 0), true) },
+        0
+    );
+    assert_eq!(
+        unsafe { real_bind_addr(s1, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0), true) },
+        0
+    );
+
+    // Dual-stack AF_INET6 sockets (IPV6_V6ONLY = 0) report false and accept
+    // IPv4-mapped backing binds cleanly.
+    let s2 = unsafe { socket(AF_INET6 as i32, SOCK_DGRAM, IPPROTO_UDP) };
+    assert_ne!(s2, INVALID_SOCKET);
+    let _g2 = Guard(s2);
+    let off = 0i32;
+    assert_eq!(
+        unsafe {
+            setsockopt(
+                s2,
+                IPPROTO_IPV6,
+                IPV6_V6ONLY,
+                (&off as *const i32).cast(),
+                size_of::<i32>() as i32,
+            )
+        },
+        0
+    );
+    assert!(!unsafe { is_ipv6_only(s2) });
+    assert_eq!(
+        unsafe { real_bind_addr(s2, SocketAddrV4::new(backing_for_slot(0), 0), true) },
+        0
+    );
+}
