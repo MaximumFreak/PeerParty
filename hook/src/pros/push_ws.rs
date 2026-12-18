@@ -67,8 +67,12 @@ const CLIENT_MSG_SET_KEY_VALUES: i32 = 3;
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
+/// Outgoing WebSocket binary frames queued for one socket. Multi-frame Hydra Push
+/// messages (`PushMessageHeader` + payload, or handshake `PushToken` + config) are
+/// sent together in `Batch` so concurrent broadcasters can never interleave frames.
 enum Out {
-    Binary(Vec<u8>),
+    Single(Vec<u8>),
+    Batch(Vec<Vec<u8>>),
 }
 
 #[derive(Default)]
@@ -135,10 +139,11 @@ pub fn broadcast_push(msg_type: i32, payload: Option<&[u8]>) {
         st.sockets.values().cloned().collect()
     };
     for tx in txs {
-        let _ = tx.send(Out::Binary(header.clone()));
-        if let Some(body) = payload {
-            let _ = tx.send(Out::Binary(body.to_vec()));
-        }
+        let msg = match payload {
+            Some(body) => Out::Batch(vec![header.clone(), body.to_vec()]),
+            None => Out::Single(header.clone()),
+        };
+        let _ = tx.send(msg);
     }
 }
 
@@ -469,11 +474,9 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
         // `PushClientData`. Reply with `PushToken` + `PushConfigurationMessage`.
         *authed = true;
         let token = encode_push_token(1, &uid);
-        let _ = tx.send(Out::Binary(token.clone()));
         let header = encode_push_header(&token, PUSH_MSG_CONFIGURATION, 1);
         let cfg = encode_push_config(15);
-        let _ = tx.send(Out::Binary(header));
-        let _ = tx.send(Out::Binary(cfg));
+        let _ = tx.send(Out::Batch(vec![token, header, cfg]));
         return;
     }
 
@@ -507,7 +510,7 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
         CLIENT_MSG_HEARTBEAT => {
             let token = encode_push_token(1, &uid);
             let header = encode_push_header(&token, PUSH_MSG_SERVER_PONG, 1);
-            let _ = tx.send(Out::Binary(header));
+            let _ = tx.send(Out::Single(header));
         }
         CLIENT_MSG_SIGNALING => {
             if let Some(sig) = signal_bytes
@@ -515,15 +518,16 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
                 && let Some(target_uid) = signaling_target_user_id(sig)
             {
                 let patched = ensure_signaling_sender(sig, &uid);
-                if target_uid == uid {
-                    let token = encode_push_token(1, &uid);
-                    let header = encode_push_header(&token, PUSH_MSG_SIGNALING, 1);
-                    let _ = tx.send(Out::Binary(header));
-                    let _ = tx.send(Out::Binary(patched));
-                } else if let Some(target_peer) = peer_from_user_id(&target_uid)
-                    && let Some(lan) = crate::net::lan()
-                {
-                    let _ = lan.send(target_peer, SIG_SOCK, 0, &patched, true, true, true);
+                if patched.len() <= MAX_RELAY_PAYLOAD {
+                    if target_uid == uid {
+                        let token = encode_push_token(1, &uid);
+                        let header = encode_push_header(&token, PUSH_MSG_SIGNALING, 1);
+                        let _ = tx.send(Out::Batch(vec![header, patched]));
+                    } else if let Some(target_peer) = peer_from_user_id(&target_uid)
+                        && let Some(lan) = crate::net::lan()
+                    {
+                        let _ = lan.send(target_peer, SIG_SOCK, 0, &patched, true, true, true);
+                    }
                 }
             }
         }
@@ -535,6 +539,30 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
             }
         }
         _ => {}
+    }
+}
+
+fn drain_outgoing(tls: &mut TlsStream, rx: &Receiver<Out>) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(Out::Single(bytes)) => {
+                if tls.write_all(&frame(OP_BINARY, &bytes)).is_err() || tls.flush().is_err() {
+                    return false;
+                }
+            }
+            Ok(Out::Batch(frames)) => {
+                for bytes in frames {
+                    if tls.write_all(&frame(OP_BINARY, &bytes)).is_err() {
+                        return false;
+                    }
+                }
+                if tls.flush().is_err() {
+                    return false;
+                }
+            }
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => return false,
+        }
     }
 }
 
@@ -582,16 +610,8 @@ pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
     let mut authed = false;
 
     'conn: loop {
-        loop {
-            match rx.try_recv() {
-                Ok(Out::Binary(bytes)) => {
-                    if tls.write_all(&frame(OP_BINARY, &bytes)).is_err() || tls.flush().is_err() {
-                        break 'conn;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => break 'conn,
-            }
+        if !drain_outgoing(&mut tls, &rx) {
+            break 'conn;
         }
 
         while let Some((fin, op, payload, consumed)) = parse_frame(&read_buf) {
@@ -632,6 +652,12 @@ pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
             }
         }
 
+        // Flush any replies queued by `handle_client_binary` immediately before
+        // blocking on `tls.read`.
+        if !drain_outgoing(&mut tls, &rx) {
+            break 'conn;
+        }
+
         match tls.read(&mut tmp) {
             Ok(0) => break,
             Ok(n) => {
@@ -663,21 +689,22 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut authed = false;
 
-        // First frame triggers PushToken + PushMessageHeader(CONFIG) + PushConfigurationMessage.
+        // First frame triggers atomic Batch(PushToken, PushMessageHeader(CONFIG), PushConfigurationMessage).
         handle_client_binary(b"\x08\x01", &tx, &mut authed);
         assert!(authed);
-        let f1 = rx.try_recv().unwrap();
-        let f2 = rx.try_recv().unwrap();
-        let f3 = rx.try_recv().unwrap();
-        assert!(matches!(f1, Out::Binary(ref b) if !b.is_empty()));
-        assert!(matches!(f2, Out::Binary(ref b) if !b.is_empty()));
-        assert!(matches!(f3, Out::Binary(ref b) if !b.is_empty()));
+        let Out::Batch(frames) = rx.try_recv().unwrap() else {
+            panic!("expected atomic Batch for handshake");
+        };
+        assert_eq!(frames.len(), 3);
+        assert!(frames.iter().all(|b| !b.is_empty()));
 
         // Heartbeat frame -> SERVER_PONG header.
         let mut hb = PbWriter::new();
         hb.write_i32(1, CLIENT_MSG_HEARTBEAT);
         handle_client_binary(&hb.into_bytes(), &tx, &mut authed);
-        let Out::Binary(pong) = rx.try_recv().unwrap();
+        let Out::Single(pong) = rx.try_recv().unwrap() else {
+            panic!("expected Single frame for pong");
+        };
         let mut r = PbReader::new(&pong);
         let mut msg_type = 0;
         while let Some((f, wire)) = r.next_tag() {

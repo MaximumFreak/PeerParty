@@ -148,41 +148,47 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Returns true for entitlement, economy, store, or IAP gRPC service paths that must be
-/// strictly refused in local play (`LEGAL.md`).
-///
-/// Normalizes percent-encoding, case, and duplicate slashes so variants like
-/// `//Pros.Api.Entitlement.EntitlementApi/...` or `/%50ros.Api.Entitlement...` cannot
-/// bypass refusal.
-pub fn is_store_or_entitlement_path(path: &str) -> bool {
-    let path_no_query = path.split('?').next().unwrap_or(path);
-    let norm_segs: Vec<String> = path_no_query
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .map(|s| percent_decode(s).to_ascii_lowercase())
-        .collect();
-    let Some(service) = norm_segs.first() else {
-        return false;
-    };
-    service.contains("entitlement")
-        || service.contains("economy")
-        || service.contains("store")
-        || service.contains("purchase")
-        || service.contains("payment")
-        || service.contains("billing")
-        || service.contains("iap")
-}
-
-/// Whether a requested Hydra/PROS `ServiceIdentity` name refers to an entitlement or
-/// economy service that must be reported as `ENDPOINT_STATUS_DISABLED`.
-fn is_disabled_service_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+/// Shared commerce/entitlement keyword denylist (`LEGAL.md`).
+fn is_blocked_commerce_name(lower: &str) -> bool {
     lower.contains("entitlement")
         || lower.contains("economy")
+        || lower.contains("offer")
         || lower.contains("store")
         || lower.contains("purchase")
         || lower.contains("payment")
         || lower.contains("billing")
+        || lower.contains("iap")
+        || lower.contains("wallet")
+        || lower.contains("commerce")
+        || lower.contains("shop")
+        || lower.contains("dlc")
+        || lower.contains("license")
+        || lower.contains("licence")
+        || lower.contains("redeem")
+        || lower.contains("voucher")
+        || lower.contains("checkout")
+}
+
+/// Returns true for entitlement, economy, offer, store, or IAP gRPC service or method
+/// paths that must be strictly refused in local play (`LEGAL.md`).
+///
+/// Normalizes percent-encoding (including `%2f`), case, and duplicate slashes so variants
+/// like `//Pros.Api.Entitlement.EntitlementApi/...`, `/%50ros.Api.Entitlement...`,
+/// `/./Pros.Api.Entitlement...`, or method-level entitlement/offer RPCs cannot bypass
+/// refusal.
+pub fn is_store_or_entitlement_path(path: &str) -> bool {
+    let path_no_query = path.split('?').next().unwrap_or(path);
+    let decoded = percent_decode(path_no_query).to_ascii_lowercase();
+    decoded
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .any(is_blocked_commerce_name)
+}
+
+/// Whether a requested Hydra/PROS `ServiceIdentity` name refers to an entitlement,
+/// economy, or offer service that must be reported as `ENDPOINT_STATUS_DISABLED`.
+fn is_disabled_service_name(name: &str) -> bool {
+    is_blocked_commerce_name(&name.to_ascii_lowercase())
 }
 
 /// Hostname to advertise for a given Hydra/PROS service name.
@@ -362,10 +368,11 @@ pub fn handle_authorization(method: &str, body: &[u8]) -> Vec<u8> {
         note_title_id(tid);
     }
     let provider = provider_for_method(method);
+    let ksiva = format!("pp-{}", &user_id[..user_id.len().min(8)]);
     {
         let mut st = lock_ordered(auth_state(), LockLevel::SdkState, "pros.auth");
         st.provider = provider;
-        st.kernel_session_id = kernel_session_id();
+        st.kernel_session_id = ksiva;
     }
 
     let title_id = active_title_id();
@@ -504,6 +511,18 @@ mod tests {
         ));
         assert!(is_store_or_entitlement_path(
             "/Hydra.Api.User.%45conomyApi/ProcessTransaction"
+        ));
+        assert!(is_store_or_entitlement_path(
+            "/./Pros.Api.Entitlement.EntitlementApi/GetEntitlements"
+        ));
+        assert!(is_store_or_entitlement_path(
+            "/%2fPros.Api.Offer.OfferApi/GetOffers"
+        ));
+        assert!(is_store_or_entitlement_path(
+            "/Hydra.Api.User.UserApi/GetEntitlements"
+        ));
+        assert!(is_store_or_entitlement_path(
+            "/Pros.Api.Account.AccountApi/RedeemOffer"
         ));
         assert!(!is_store_or_entitlement_path(
             "/Hydra.Api.Presence.PresenceApi/Connect"
