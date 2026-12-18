@@ -589,3 +589,25 @@ fn local_leave_reason_covers_all_local_departures() {
         None
     );
 }
+
+#[test]
+fn drain_queue_bounds_reentrant_callbacks() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    crate::galaxy::lock_sdk(&S, "galaxy.s").queue.clear();
+    let runs = Arc::new(AtomicUsize::new(0));
+    fn requeue(runs: Arc<AtomicUsize>) {
+        runs.fetch_add(1, Ordering::Relaxed);
+        later(move || requeue(runs));
+    }
+    later({
+        let runs = Arc::clone(&runs);
+        move || requeue(runs)
+    });
+
+    drain_queue();
+    assert_eq!(runs.load(Ordering::Relaxed), MAX_PUMP_ROUNDS);
+    assert_eq!(crate::galaxy::lock_sdk(&S, "galaxy.s").queue.len(), 1);
+    crate::galaxy::lock_sdk(&S, "galaxy.s").queue.clear();
+}

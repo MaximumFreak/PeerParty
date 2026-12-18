@@ -378,9 +378,7 @@ fn ipv4_of(a: &IpAddr) -> Option<std::net::Ipv4Addr> {
 }
 
 fn text_into(dst: &mut [u8], s: &str) {
-    let n = s.len().min(dst.len() - 1);
-    dst[..n].copy_from_slice(&s.as_bytes()[..n]);
-    dst[n] = 0;
+    crate::sys::ffi::copy_cstr_slice(dst, s);
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3010,5 +3008,31 @@ mod tests {
         assert_eq!(resolve_online_peer(Some(departed), Some(&lan)), None);
         assert_eq!(resolve_online_peer(None, Some(&lan)), None);
         assert_eq!(resolve_online_peer(Some(me), None), None);
+    }
+
+    #[test]
+    fn text_into_handles_empty_and_multibyte_truncation() {
+        let mut empty = [0u8; 0];
+        text_into(&mut empty, "hello");
+
+        let mut one = [0xAAu8; 1];
+        text_into(&mut one, "hello");
+        assert_eq!(one, [0]);
+
+        // "a😀b" is 1 + 4 + 1 = 6 UTF-8 bytes; a 5-byte buffer fits at most 4 payload bytes,
+        // so the 4-byte emoji must not be split and only "a\0" is written.
+        let mut buf = [0xAAu8; 5];
+        text_into(&mut buf, "a😀b");
+        let nul = buf.iter().position(|b| *b == 0).expect("nul");
+        assert_eq!(std::str::from_utf8(&buf[..nul]).expect("valid utf8"), "a");
+
+        // A 6-byte buffer fits "a😀" (5 bytes) + NUL.
+        let mut buf6 = [0xAAu8; 6];
+        text_into(&mut buf6, "a😀b");
+        let nul6 = buf6.iter().position(|b| *b == 0).expect("nul");
+        assert_eq!(
+            std::str::from_utf8(&buf6[..nul6]).expect("valid utf8"),
+            "a😀"
+        );
     }
 }
