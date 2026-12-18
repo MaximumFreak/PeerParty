@@ -1439,9 +1439,7 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(c) = call_ref(h) {
-            c.0.lock().on_voice_state = Some(boxed);
-        }
+        let _old = call_ref(h).and_then(|c| c.0.lock().on_voice_state.replace(boxed));
     }
 }
 
@@ -1453,9 +1451,7 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(c) = call_ref(h) {
-            c.0.lock().on_participant = Some(boxed);
-        }
+        let _old = call_ref(h).and_then(|c| c.0.lock().on_participant.replace(boxed));
     }
 }
 
@@ -1467,9 +1463,7 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(c) = call_ref(h) {
-            c.0.lock().on_speaking = Some(boxed);
-        }
+        let _old = call_ref(h).and_then(|c| c.0.lock().on_speaking.replace(boxed));
     }
 }
 
@@ -1481,9 +1475,7 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(c) = call_ref(h) {
-            c.0.lock().on_status = Some(boxed);
-        }
+        let _old = call_ref(h).and_then(|c| c.0.lock().on_status.replace(boxed));
     }
 }
 
