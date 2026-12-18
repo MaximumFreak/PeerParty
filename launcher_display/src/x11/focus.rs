@@ -28,6 +28,9 @@ static WAYLAND_FOCUS_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Serializes `PEER_FOCUSED` updates across Wayland monitor threads so a slow X11
 /// roundtrip on Monitor 0's `Leave` cannot clobber a concurrent `Enter` on Monitor 1.
 static WAYLAND_FOCUS_LOCK: Mutex<()> = Mutex::new(());
+/// Serializes unit tests that inspect or mutate process-global focus statics.
+#[cfg(test)]
+pub(super) static FOCUS_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// Active game instance PIDs belonging to this session so a newly mapped Proton/Wine game
 /// window receiving X11 focus in Desktop Mode does not falsely mark PeerParty unfocused.
 static SESSION_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -55,10 +58,10 @@ impl Drop for WaylandWindowGuard {
         let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
         let bit = 1u64 << self.0.min(63);
         WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel);
-        WAYLAND_FOCUS_SEQ.fetch_add(1, Ordering::AcqRel);
         let prev = WAYLAND_WINDOWS.fetch_sub(1, Ordering::AcqRel);
         if prev <= 1 && lock(&PEER_XIDS).is_empty() {
             WAYLAND_FOCUSED_MASK.store(0, Ordering::Release);
+            WAYLAND_FOCUS_SEQ.fetch_add(1, Ordering::AcqRel);
             PEER_FOCUSED.store(true, Ordering::Release);
             lock(&SESSION_PIDS).clear();
         }
@@ -123,29 +126,33 @@ fn commit_wayland_focus_if_current(
 /// `monitor`. Returns the effective `peer_focused` state after the transition.
 pub fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
     let bit = 1u64 << monitor.min(63);
-    let (prev_mask, initial_next_mask, seq) = {
+    let (prev_mask, seq) = {
         let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
         let prev_mask = if entered {
             WAYLAND_FOCUSED_MASK.fetch_or(bit, Ordering::AcqRel)
         } else {
             WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel)
         };
-        let initial_next_mask =
-            crate::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
+        let next_mask = crate::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
         let seq = WAYLAND_FOCUS_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
-        (prev_mask, initial_next_mask, seq)
-    };
-    let (xw_session, couch) =
-        if initial_next_mask == 0 && WAYLAND_WINDOWS.load(Ordering::Acquire) > 0 {
-            let couch = peerparty_launcher_rt::shell_state::is_couch_session();
-            let xw = xwayland_focus_belongs_to_session();
-            if xw && WAYLAND_FOCUS_SEQ.load(Ordering::Acquire) == seq {
-                demote_xwayland_game_windows();
+        if next_mask != 0 || WAYLAND_WINDOWS.load(Ordering::Acquire) == 0 {
+            let next_focused = crate::wayland::wayland_effective_focus(next_mask, false, false);
+            let prev_focused = PEER_FOCUSED.swap(next_focused, Ordering::AcqRel);
+            drop(_focus_guard);
+            if next_mask != prev_mask || next_focused != prev_focused {
+                peerparty_launcher_rt::logging::shell_note(&format!(
+                    "wayland: focus mon={monitor} entered={entered} mask={prev_mask:#x}->{next_mask:#x} xw_session=false couch=false peer_focused={prev_focused}->{next_focused}"
+                ));
             }
-            (xw, couch)
-        } else {
-            (false, false)
-        };
+            return next_focused;
+        }
+        (prev_mask, seq)
+    };
+    let couch = peerparty_launcher_rt::shell_state::is_couch_session();
+    let xw_session = xwayland_focus_belongs_to_session();
+    if xw_session && WAYLAND_FOCUS_SEQ.load(Ordering::Acquire) == seq {
+        demote_xwayland_game_windows();
+    }
     // Re-read the live mask and sequence under lock after the blocking X11 check so a
     // concurrent `wl_keyboard::Enter` / `Leave` or teardown cannot be overwritten by a
     // stale X11 focus probe result.
@@ -367,6 +374,7 @@ mod tests {
 
     #[test]
     fn stale_wayland_focus_seq_does_not_overwrite_newer_transition() {
+        let _test_guard = lock(&FOCUS_TEST_LOCK);
         let stale_seq = {
             let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
             WAYLAND_FOCUSED_MASK.store(0, Ordering::Release);
@@ -389,6 +397,40 @@ mod tests {
         };
         let committed = commit_wayland_focus_if_current(cur_seq, true, false);
         assert_eq!(committed, Some((0, false, true)));
+        assert!(PEER_FOCUSED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn non_last_wayland_guard_drop_preserves_in_flight_leave_seq() {
+        let _test_guard = lock(&FOCUS_TEST_LOCK);
+        let g0 = WaylandWindowGuard::register(0);
+        let g1 = WaylandWindowGuard::register(1);
+        let leave_seq = {
+            let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
+            WAYLAND_FOCUSED_MASK.store(0, Ordering::Release);
+            PEER_FOCUSED.store(true, Ordering::Release);
+            WAYLAND_FOCUS_SEQ.fetch_add(1, Ordering::AcqRel) + 1
+        };
+        // Closing one of two Wayland windows does not reset PEER_FOCUSED, so an in-flight
+        // Leave probe must still be able to commit `PEER_FOCUSED = false`.
+        drop(g0);
+        assert_eq!(
+            commit_wayland_focus_if_current(leave_seq, false, false),
+            Some((0, true, false))
+        );
+        assert!(!PEER_FOCUSED.load(Ordering::Acquire));
+
+        // Closing the final Wayland window resets PEER_FOCUSED = true and invalidates any
+        // prior in-flight Leave sequence so it cannot clobber teardown state.
+        let final_leave_seq = {
+            let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
+            WAYLAND_FOCUS_SEQ.fetch_add(1, Ordering::AcqRel) + 1
+        };
+        drop(g1);
+        assert_eq!(
+            commit_wayland_focus_if_current(final_leave_seq, false, false),
+            None
+        );
         assert!(PEER_FOCUSED.load(Ordering::Acquire));
     }
 }

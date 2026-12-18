@@ -14,8 +14,8 @@ use super::ffi::{
     XConfigureEvent, XFocusChangeEvent, XMotionEvent, XWindowAttributes, match_xinerama_monitor,
 };
 use super::focus::{
-    IDLE_CURSOR_HIDE, PeerXidGuard, WaylandWindowGuard, is_peer_xid, is_session_pid,
-    parse_proc_ppid, pid_in_session_tree, set_session_pids, should_hide_x11_cursor,
+    FOCUS_TEST_LOCK, IDLE_CURSOR_HIDE, PeerXidGuard, WaylandWindowGuard, is_peer_xid,
+    is_session_pid, parse_proc_ppid, pid_in_session_tree, set_session_pids, should_hide_x11_cursor,
     should_ignore_focus_in, should_ignore_focus_out_mode,
 };
 use super::gamescope::{
@@ -64,6 +64,7 @@ fn focus_in_ignores_transient_grabs_and_pointer_detail() {
 
 #[test]
 fn peer_xid_guard_registers_and_unregisters() {
+    let _test_guard = lock(&FOCUS_TEST_LOCK);
     let id: Window = 0xDEAD_BEEF;
     assert!(!is_peer_xid(id));
     {
