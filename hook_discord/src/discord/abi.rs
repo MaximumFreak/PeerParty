@@ -488,11 +488,13 @@ pub struct IDiscordLobbySearchQuery {
 // ---- Event Tables ----
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordUserEvents {
     pub on_current_user_update: Option<unsafe extern "system" fn(*mut c_void)>,
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordActivityEvents {
     pub on_activity_join: Option<unsafe extern "system" fn(*mut c_void, *const c_char)>,
     pub on_activity_spectate: Option<unsafe extern "system" fn(*mut c_void, *const c_char)>,
@@ -502,12 +504,14 @@ pub struct IDiscordActivityEvents {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordRelationshipEvents {
     pub on_refresh: Option<unsafe extern "system" fn(*mut c_void)>,
     pub on_relationship_update: Option<unsafe extern "system" fn(*mut c_void, *mut c_void)>,
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordLobbyEvents {
     pub on_lobby_update: Option<unsafe extern "system" fn(*mut c_void, i64)>,
     pub on_lobby_delete: Option<unsafe extern "system" fn(*mut c_void, i64, u32)>,
@@ -521,6 +525,7 @@ pub struct IDiscordLobbyEvents {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordNetworkEvents {
     pub on_message: Option<
         unsafe extern "system" fn(
@@ -535,11 +540,13 @@ pub struct IDiscordNetworkEvents {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordOverlayEvents {
     pub on_toggle: Option<unsafe extern "system" fn(*mut c_void, bool)>,
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordStoreEvents {
     pub on_entitlement_create:
         Option<unsafe extern "system" fn(*mut c_void, *mut DiscordEntitlement)>,
@@ -548,11 +555,13 @@ pub struct IDiscordStoreEvents {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordVoiceEvents {
     pub on_settings_update: Option<unsafe extern "system" fn(*mut c_void)>,
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct IDiscordAchievementEvents {
     pub on_user_achievement_update:
         Option<unsafe extern "system" fn(*mut c_void, *mut DiscordUserAchievement)>,

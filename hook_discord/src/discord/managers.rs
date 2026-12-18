@@ -31,17 +31,18 @@ use super::abi::{
 };
 use super::pump_core;
 use super::state::{
-    ACTIVE_CORE, ActivityData, ActivityManagerObj, AppManagerObj, CoreObject, ImageManagerObj,
-    LobbyManagerObj, LobbyMemberTransactionObj, LobbySearchQueryObj, LobbyTransactionObj,
-    LocalLobby, NS, NetworkManagerObj, OVERLAY_VISIBLE, OverlayManagerObj, PendingJoin,
-    PendingSearch, RelationshipManagerObj, SOCK_LOBBY_CHAT, SOCK_LOBBY_NET, SOCK_NET, SearchFilter,
-    SearchSort, StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj, copy_cstr_out,
-    discord_lobby_id, generate_lobby_secret, lan, lobby_matches_filters, lock_sdk, make_user,
-    my_network_peer_id, my_user_id, my_username, parse_activity_secret, peer_from_route,
-    peer_of_user, read_cstr, sort_search_results, write_fixed_cstr,
+    ActivityData, ActivityManagerObj, AppManagerObj, CoreObject, ImageManagerObj, LobbyManagerObj,
+    LobbyMemberTransactionObj, LobbySearchQueryObj, LobbyTransactionObj, LocalLobby, NS,
+    NetworkManagerObj, OVERLAY_VISIBLE, OverlayManagerObj, PendingJoin, PendingSearch,
+    RelationshipManagerObj, SOCK_LOBBY_CHAT, SOCK_LOBBY_NET, SOCK_NET, SearchFilter, SearchSort,
+    StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj, clear_active_state_if,
+    copy_cstr_out, discord_lobby_id, generate_lobby_id, generate_lobby_secret, lan,
+    lobby_matches_filters, lock_sdk, make_user, my_network_peer_id, my_user_id, my_username,
+    parse_activity_secret, peer_from_route, peer_of_user, read_cstr, sort_search_results,
+    write_fixed_cstr,
 };
 use crate::sys::ffi::ffi_fn;
-use crate::{invite, ipc, log, overlay};
+use crate::{invite, ipc, log, net, overlay};
 
 unsafe fn core_of_mgr<'a, T>(
     mgr: *mut T,
@@ -94,12 +95,7 @@ ffi_fn! {
             return;
         }
         let ptr = core.cast::<CoreObject>();
-        let _ = ACTIVE_CORE.compare_exchange(
-            ptr as usize,
-            0,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        let was_active = clear_active_state_if(&unsafe { &*ptr }.state);
         // Leave any LAN lobbies this instance owned or joined.
         let lan_ids: Vec<String> = {
             let st = lock_sdk(&unsafe { &*ptr }.state, "discord.destroy");
@@ -112,6 +108,9 @@ ffi_fn! {
         if let Some(lan) = lan() {
             for id in lan_ids {
                 let _ = lan.leave(&id);
+            }
+            if was_active {
+                net::set_presence("discord", Vec::new());
             }
         }
         drop(unsafe { Box::from_raw(ptr) });
@@ -587,18 +586,27 @@ ffi_fn! {
             return;
         };
         let data = callback_data as usize;
-        let mut st = lock_sdk(&core.state, "discord.activity");
-        if reply == super::abi::DISCORD_ACTIVITY_JOIN_REQUEST_YES
-            && let Some(peer) = peer_of_user(&mut st, user_id)
-            && let Some(secret) = st
-                .activity
-                .as_ref()
-                .map(|a| a.secret_join.clone())
-                .filter(|s| !s.is_empty())
-        {
+        let to_send = {
+            let mut st = lock_sdk(&core.state, "discord.activity");
+            let pair = if reply == super::abi::DISCORD_ACTIVITY_JOIN_REQUEST_YES
+                && let Some(peer) = peer_of_user(&mut st, user_id)
+                && let Some(secret) = st
+                    .activity
+                    .as_ref()
+                    .map(|a| a.secret_join.clone())
+                    .filter(|s| !s.is_empty())
+            {
+                Some((peer, secret))
+            } else {
+                None
+            };
+            st.push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
+            pair
+        };
+        // Send outside `core.state` so `invite::send` can query other SDK carriers safely.
+        if let Some((peer, secret)) = to_send {
             invite::send(Some(peer), &secret);
         }
-        st.push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
     }
 }
 
@@ -615,23 +623,26 @@ ffi_fn! {
             return;
         };
         let data = callback_data as usize;
-        let mut st = lock_sdk(&core.state, "discord.activity");
-        let secret = st
-            .activity
-            .as_ref()
-            .map(|a| a.secret_join.clone())
-            .filter(|s| !s.is_empty());
-        let res = match secret {
-            None => DISCORD_RESULT_NO_ELIGIBLE_ACTIVITY,
-            Some(sec) => match peer_of_user(&mut st, user_id) {
-                Some(peer) => {
-                    invite::send(Some(peer), &sec);
-                    DISCORD_RESULT_OK
-                }
-                None => DISCORD_RESULT_NOT_FOUND,
-            },
+        let to_send = {
+            let mut st = lock_sdk(&core.state, "discord.activity");
+            let secret = st
+                .activity
+                .as_ref()
+                .map(|a| a.secret_join.clone())
+                .filter(|s| !s.is_empty());
+            let (res, pair) = match secret {
+                None => (DISCORD_RESULT_NO_ELIGIBLE_ACTIVITY, None),
+                Some(sec) => match peer_of_user(&mut st, user_id) {
+                    Some(peer) => (DISCORD_RESULT_OK, Some((peer, sec))),
+                    None => (DISCORD_RESULT_NOT_FOUND, None),
+                },
+            };
+            st.push_cb(move || invoke_result(callback, data, res));
+            pair
         };
-        st.push_cb(move || invoke_result(callback, data, res));
+        if let Some((peer, sec)) = to_send {
+            invite::send(Some(peer), &sec);
+        }
     }
 }
 
@@ -658,8 +669,7 @@ ffi_fn! {
         st.push_cb(move || {
             invoke_result(callback, data, res);
             if let Some(sec) = secret
-                && events != 0
-                && let Some(on_join) = unsafe { (*(events as *const super::abi::IDiscordActivityEvents)).on_activity_join }
+                && let Some(on_join) = events.and_then(|e| e.on_activity_join)
                 && let Ok(c) = CString::new(sec)
             {
                 unsafe { on_join(event_data as *mut c_void, c.as_ptr()) };
@@ -1096,8 +1106,9 @@ ffi_fn! {
         let me_id = my_user_id();
         let me_name = my_username();
         let mut st = lock_sdk(&core.state, "discord.lobby");
-        let lid = st.next_local_lobby_id;
-        st.next_local_lobby_id = st.next_local_lobby_id.saturating_add(1);
+        let seq = st.lobby_seq;
+        st.lobby_seq = st.lobby_seq.wrapping_add(1);
+        let lid = generate_lobby_id(seq);
         let secret = generate_lobby_secret(lid);
 
         let mut local = LocalLobby {
@@ -1248,6 +1259,7 @@ ffi_fn! {
         let res = if let Some(local) = st.lobbies.remove(&lobby_id) {
             st.lan_to_discord_lobby.remove(&local.lan_id);
             st.lobby_network_connected.remove(&lobby_id);
+            st.lobby_channels.retain(|&(lid, _), _| lid != lobby_id);
             if let Some(lan) = lan() {
                 let _ = lan.destroy(&local.lan_id);
             }
@@ -1389,6 +1401,7 @@ ffi_fn! {
             local.connected = false;
             let lan_id = local.lan_id.clone();
             st.lobby_network_connected.remove(&lobby_id);
+            st.lobby_channels.retain(|&(lid, _), _| lid != lobby_id);
             if let Some(lan) = lan() {
                 let _ = lan.leave(&lan_id);
             }
@@ -1764,9 +1777,7 @@ ffi_fn! {
         // Echo to self as Discord Game SDK does for lobby messages.
         st.push_cb(move || {
             invoke_result(callback, cb_data, DISCORD_RESULT_OK);
-            if events != 0
-                && let Some(on_msg) = unsafe { (*(events as *const super::abi::IDiscordLobbyEvents)).on_lobby_message }
-            {
+            if let Some(on_msg) = events.and_then(|e| e.on_lobby_message) {
                 let mut buf = payload;
                 unsafe {
                     on_msg(
@@ -2468,6 +2479,9 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        if data.is_null() && data_length > 0 {
+            return DISCORD_RESULT_INVALID_PAYLOAD;
+        }
         let path = match storage_file_path(core, name) {
             Ok(p) => p,
             Err(e) => return e,
@@ -2535,8 +2549,9 @@ ffi_fn! {
         let cb_data = callback_data as usize;
         let outcome = storage_file_path(core, name).and_then(|p| {
             let bytes = std::fs::read(&p).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
-            let start = (offset as usize).min(bytes.len());
-            let end = start.saturating_add(length as usize).min(bytes.len());
+            let start = usize::try_from(offset).unwrap_or(bytes.len()).min(bytes.len());
+            let len = usize::try_from(length).unwrap_or(usize::MAX);
+            let end = start.saturating_add(len).min(bytes.len());
             Ok(bytes[start..end].to_vec())
         });
         lock_sdk(&core.state, "discord.storage").push_cb(move || {
