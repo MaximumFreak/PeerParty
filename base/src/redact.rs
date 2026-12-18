@@ -886,6 +886,18 @@ fn redact_log_line_with<'a>(s: &'a str, pii: &LogPii) -> Cow<'a, str> {
     if let Some(next) = scrub_sids(&cur) {
         cur = Cow::Owned(next);
     }
+    if let Some(next) = scrub_room_codes(&cur) {
+        cur = Cow::Owned(next);
+    }
+    if let Some(next) = scrub_github_tokens(&cur) {
+        cur = Cow::Owned(next);
+    }
+    if let Some(next) = scrub_bearer_tokens(&cur) {
+        cur = Cow::Owned(next);
+    }
+    if let Some(next) = scrub_ipc_tokens(&cur) {
+        cur = Cow::Owned(next);
+    }
     for host in &pii.hostnames {
         if let Some(next) = replace_word_ci(&cur, host, "<host>") {
             cur = Cow::Owned(next);
@@ -997,6 +1009,140 @@ fn rewrite_matches(
     out.map(|mut buf| {
         buf.push_str(&s[last..]);
         buf
+    })
+}
+
+/// Replaces PeerParty room codes (`PP1-XXXX-...`) with `<room-code>`.
+fn scrub_room_codes(s: &str) -> Option<String> {
+    if !s.as_bytes().contains(&b'-') {
+        return None;
+    }
+    rewrite_matches(s, "<room-code>", |s, from| {
+        let b = s.as_bytes();
+        let mut i = from;
+        while i + 4 < b.len() {
+            if (i == 0 || !b[i - 1].is_ascii_alphanumeric()) && starts_ci(b, i, b"pp1-") {
+                let mut end = i + 4;
+                let mut alnum = 0usize;
+                while end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'-') {
+                    if b[end].is_ascii_alphanumeric() {
+                        alnum += 1;
+                    }
+                    end += 1;
+                }
+                while end > i + 4 && b[end - 1] == b'-' {
+                    end -= 1;
+                }
+                if alnum >= 4 {
+                    return Some((i, end));
+                }
+                i = end;
+                continue;
+            }
+            i += 1;
+        }
+        None
+    })
+}
+
+/// Replaces GitHub personal/OAuth tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`).
+fn scrub_github_tokens(s: &str) -> Option<String> {
+    if !s.as_bytes().contains(&b'_') {
+        return None;
+    }
+    const PREFIXES: &[&[u8]] = &[b"github_pat_", b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_"];
+    rewrite_matches(s, "<token>", |s, from| {
+        let b = s.as_bytes();
+        let mut i = from;
+        while i + 14 <= b.len() {
+            if (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+                && let Some(p) = PREFIXES.iter().find(|p| b[i..].starts_with(p))
+            {
+                let body_start = i + p.len();
+                let mut end = body_start;
+                while end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'_') {
+                    end += 1;
+                }
+                if end - body_start >= 10 {
+                    return Some((i, end));
+                }
+                i = end;
+                continue;
+            }
+            i += 1;
+        }
+        None
+    })
+}
+
+/// Replaces HTTP `Bearer <token>` values while keeping the `Bearer ` prefix.
+fn scrub_bearer_tokens(s: &str) -> Option<String> {
+    if s.len() < 15 || !s.as_bytes().iter().any(|&c| c == b'b' || c == b'B') {
+        return None;
+    }
+    rewrite_matches(s, "<token>", |s, from| {
+        let b = s.as_bytes();
+        let mut i = from;
+        while i + 15 <= b.len() {
+            if (i == 0 || !b[i - 1].is_ascii_alphanumeric()) && starts_ci(b, i, b"bearer") {
+                let mut tok_start = i + 6;
+                if tok_start < b.len() && matches!(b[tok_start], b' ' | b'\t') {
+                    while tok_start < b.len() && matches!(b[tok_start], b' ' | b'\t') {
+                        tok_start += 1;
+                    }
+                    let mut end = tok_start;
+                    while end < b.len()
+                        && (b[end].is_ascii_alphanumeric()
+                            || matches!(b[end], b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-'))
+                    {
+                        end += 1;
+                    }
+                    if end - tok_start >= 8 {
+                        return Some((tok_start, end));
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        None
+    })
+}
+
+/// Replaces local IPC auth tokens in `tcp://<host>:<port>#<hex>` URIs.
+fn scrub_ipc_tokens(s: &str) -> Option<String> {
+    if !s.as_bytes().contains(&b'#') {
+        return None;
+    }
+    rewrite_matches(s, "<token>", |s, from| {
+        let b = s.as_bytes();
+        let mut i = from;
+        while i + 15 <= b.len() {
+            if starts_ci(b, i, b"tcp://") {
+                let mut hash = i + 6;
+                while hash < b.len()
+                    && (b[hash].is_ascii_alphanumeric()
+                        || matches!(b[hash], b'.' | b':' | b'[' | b']' | b'-'))
+                {
+                    hash += 1;
+                }
+                if hash < b.len() && b[hash] == b'#' {
+                    let tok_start = hash + 1;
+                    let mut end = tok_start;
+                    while end < b.len() && b[end].is_ascii_hexdigit() {
+                        end += 1;
+                    }
+                    if end - tok_start >= 8 && (end == b.len() || !b[end].is_ascii_alphanumeric()) {
+                        return Some((tok_start, end));
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        None
     })
 }
 
@@ -1853,6 +1999,43 @@ mod tests {
             assert_eq!(got.as_ref(), want, "input: {input}");
             assert_eq!(
                 redact_log_line_with(&got, &custom).as_ref(),
+                want,
+                "idempotent: {got}"
+            );
+        }
+    }
+
+    #[test]
+    fn log_line_redacts_room_codes_and_tokens() {
+        let empty = LogPii::build(None, None, &[], &[], &[]);
+        let cases = [
+            (
+                "bad room code: PP1-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-23",
+                "bad room code: <room-code>",
+            ),
+            ("room=pp1-1234-5678 failed", "room=<room-code> failed"),
+            (
+                "token=gho_0123456789abcdefABCDEF and github_pat_11AAAABBBBCCCCDDDD",
+                "token=<token> and <token>",
+            ),
+            (
+                "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+                "Authorization: Bearer <token>",
+            ),
+            (
+                "PEERPARTY_IPC=tcp://127.0.0.1:41234#0123456789abcdef0123456789abcdef",
+                "PEERPARTY_IPC=tcp://127.0.0.1:41234#<token>",
+            ),
+            (
+                "normal line with PP1- short or Bearer ok or tcp://127.0.0.1:41234#123",
+                "normal line with PP1- short or Bearer ok or tcp://127.0.0.1:41234#123",
+            ),
+        ];
+        for (input, want) in cases {
+            let got = redact_log_line_with(input, &empty);
+            assert_eq!(got.as_ref(), want, "input: {input}");
+            assert_eq!(
+                redact_log_line_with(&got, &empty).as_ref(),
                 want,
                 "idempotent: {got}"
             );

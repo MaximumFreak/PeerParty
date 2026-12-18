@@ -1593,8 +1593,12 @@ mod run {
             peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)),
         );
 
-        let audio_routing_any =
-            split.audio_per_display || split.audio_outputs.iter().any(|s| !s.trim().is_empty());
+        let audio_routing_any = split.audio_per_display
+            || split
+                .audio_outputs
+                .iter()
+                .take(count as usize)
+                .any(|s| !s.trim().is_empty());
         let initial_audio_snap = (audio_routing_any || monitors.len() >= 2)
             .then(crate::backend::linux::audio_map::resolve_live_snapshot);
         let use_dmabuf = !compositor.as_deref().is_some_and(|v| {

@@ -316,6 +316,18 @@ impl GameOptions {
         v.iter().any(|i| i != "auto").then(|| v.join(","))
     }
 
+    pub fn split_audio_outputs_arg(&self) -> Option<String> {
+        let n = usize::from(
+            self.players
+                .clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8),
+        );
+        let active = &self.split_audio_outputs[..self.split_audio_outputs.len().min(n)];
+        active
+            .iter()
+            .any(|s| !s.trim().is_empty())
+            .then(|| active.join(","))
+    }
+
     /// Effective render scale percentage (`RENDER_SCALE_AUTO`, or `MIN_RENDER_SCALE..=100`).
     /// Unconfigured (`0`) defaults to `RENDER_SCALE_AUTO` on SteamOS handhelds (keeping
     /// handheld panels native while downscaling 1080p/1440p/4K external displays) and
@@ -1461,5 +1473,27 @@ mod tests {
         assert_eq!(Settings::load_from(&path).prefs.overlay_scale, 1.5);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_audio_outputs_arg_ignores_stale_trailing_players() {
+        let mut opts = GameOptions {
+            players: 2,
+            split_audio_outputs: vec!["".into(), "".into(), "alsa_output.hdmi".into()],
+            ..GameOptions::default()
+        };
+        assert_eq!(opts.split_audio_outputs_arg(), None);
+
+        opts.split_audio_outputs[1] = "alsa_output.usb".into();
+        assert_eq!(
+            opts.split_audio_outputs_arg().as_deref(),
+            Some(",alsa_output.usb")
+        );
+
+        opts.players = 3;
+        assert_eq!(
+            opts.split_audio_outputs_arg().as_deref(),
+            Some(",alsa_output.usb,alsa_output.hdmi")
+        );
     }
 }

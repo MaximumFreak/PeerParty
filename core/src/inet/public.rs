@@ -304,7 +304,7 @@ impl Blocklist {
             });
         }
         ensure_parent_dir(p)?;
-        std::fs::write(p, text)?;
+        super::write_file_atomic(p, text.as_bytes())?;
         st.poll.stamp = mtime(p);
         Ok(())
     }
@@ -1028,6 +1028,16 @@ mod tests {
         assert!(
             dir_bl.is_blocked("dddd-4444-4444-4444"),
             "failed remove must roll back in-memory state"
+        );
+        // Atomic save must not leave stale .tmp siblings behind (even after failed rename).
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "unexpected temp files left behind: {leftovers:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
