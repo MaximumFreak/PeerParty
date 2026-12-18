@@ -440,16 +440,13 @@ pub fn bypass_this_thread() {
 
 /// Each redirect address as a C string and a wide string, kept for the whole run so
 /// lookups that finish later can keep pointing at it (a handful of addresses at most).
-fn interned(ip: String) -> (&'static std::ffi::CStr, &'static [u16]) {
+fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
     let mut t = lock_ordered(&STATE.texts, LockLevel::Net, "dns.texts");
     if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
-        return (a, w);
+        return Some((a, w));
     }
-    let a: &'static std::ffi::CStr = Box::leak(
-        std::ffi::CString::new(ip.clone())
-            .unwrap()
-            .into_boxed_c_str(),
-    );
+    let cstr = std::ffi::CString::new(ip.clone()).ok()?;
+    let a: &'static std::ffi::CStr = Box::leak(cstr.into_boxed_c_str());
     let w: &'static [u16] = Box::leak(
         ip.encode_utf16()
             .chain(Some(0))
@@ -457,15 +454,15 @@ fn interned(ip: String) -> (&'static std::ffi::CStr, &'static [u16]) {
             .into_boxed_slice(),
     );
     t.push((ip, a, w));
-    (a, w)
+    Some((a, w))
 }
 
 fn redirect_a(host: &str) -> Option<*const i8> {
-    Some(interned(redirect(host)?).0.as_ptr())
+    Some(interned(redirect(host)?)?.0.as_ptr())
 }
 
 fn redirect_w(host: &str) -> Option<*const u16> {
-    Some(interned(redirect(host)?).1.as_ptr())
+    Some(interned(redirect(host)?)?.1.as_ptr())
 }
 
 fn host_a(p: *const i8) -> String {
@@ -905,5 +902,15 @@ mod tests {
             ..he
         };
         assert!(extract_hostent_v4s((&he_v6 as *const HostEnt).cast()).is_empty());
+    }
+
+    #[test]
+    fn interned_rejects_interior_nul_and_deduplicates_valid_ips() {
+        assert!(interned("127.0.0.1\0bad".into()).is_none());
+        let (a1, w1) = interned("127.80.1.9".into()).expect("valid ip");
+        let (a2, w2) = interned("127.80.1.9".into()).expect("cached ip");
+        assert_eq!(a1.as_ptr(), a2.as_ptr());
+        assert_eq!(w1.as_ptr(), w2.as_ptr());
+        assert_eq!(a1.to_str().unwrap(), "127.80.1.9");
     }
 }
