@@ -1064,21 +1064,16 @@ impl Blitter {
                     p.layout = TRANSFER_SRC;
                     p.copied = true;
                 }
-                let Some([x0, y0, x1, y1]) =
-                    crate::geometry::clamp_rect_to_bounds(panes[i].dest, size)
+                let Some(clipped_dst) = crate::geometry::clamp_rect_to_bounds(panes[i].dest, size)
                 else {
                     continue;
                 };
-                let (x0, y0, x1, y1) = (x0 as i32, y0 as i32, x1 as i32, y1 as i32);
-                let uv = panes[i].uv;
-                let sx0 = (uv[0].clamp(0.0, 1.0) * w as f32).round() as i32;
-                let sy0 = (uv[1].clamp(0.0, 1.0) * h as f32).round() as i32;
-                let sx1 = ((uv[2].clamp(0.0, 1.0) * w as f32).round() as i32)
-                    .max(sx0 + 1)
-                    .min(w as i32);
-                let sy1 = ((uv[3].clamp(0.0, 1.0) * h as f32).round() as i32)
-                    .max(sy0 + 1)
-                    .min(h as i32);
+                let Some([sx0, sy0, sx1, sy1]) =
+                    clipped_blit_src_rect(panes[i].dest, clipped_dst, panes[i].uv, (w, h))
+                else {
+                    continue;
+                };
+                let [x0, y0, x1, y1] = clipped_dst.map(|v| v as i32);
                 let blit: [i32; 20] = [
                     1, 0, 0, 1, sx0, sy0, 0, sx1, sy1, 1, 1, 0, 0, 1, x0, y0, 0, x1, y1, 1,
                 ];
@@ -1218,4 +1213,44 @@ impl Blitter {
         self.slot = (s + 1) % FRAMES;
         ok
     }
+}
+
+/// Computes the proportionally clipped source rect `[sx0, sy0, sx1, sy1]` in pixels for a
+/// `vkCmdBlitImage` fallback blit when `dest` has been clamped to `clipped_dst` against the
+/// target bounds, preventing the source image from squashing into the visible slice.
+pub(super) fn clipped_blit_src_rect(
+    dest: PaneRect,
+    clipped_dst: [u32; 4],
+    uv: [f32; 4],
+    src_size: (u32, u32),
+) -> Option<[i32; 4]> {
+    let (w, h) = src_size;
+    if w == 0 || h == 0 || dest.width == 0 || dest.height == 0 {
+        return None;
+    }
+    let [x0, y0, x1, y1] = clipped_dst;
+    let rw = dest.width as f32;
+    let rh = dest.height as f32;
+    let fx0 = ((x0 as f32 - dest.x as f32) / rw).clamp(0.0, 1.0);
+    let fy0 = ((y0 as f32 - dest.y as f32) / rh).clamp(0.0, 1.0);
+    let fx1 = ((x1 as f32 - dest.x as f32) / rw).clamp(0.0, 1.0);
+    let fy1 = ((y1 as f32 - dest.y as f32) / rh).clamp(0.0, 1.0);
+
+    let u0 = uv[0].clamp(0.0, 1.0);
+    let v0 = uv[1].clamp(0.0, 1.0);
+    let u1 = uv[2].clamp(u0, 1.0);
+    let v1 = uv[3].clamp(v0, 1.0);
+
+    let cu0 = u0 + fx0 * (u1 - u0);
+    let cv0 = v0 + fy0 * (v1 - v0);
+    let cu1 = u0 + fx1 * (u1 - u0);
+    let cv1 = v0 + fy1 * (v1 - v0);
+
+    let wi = w as i32;
+    let hi = h as i32;
+    let sx0 = ((cu0 * w as f32).round() as i32).clamp(0, wi - 1);
+    let sy0 = ((cv0 * h as f32).round() as i32).clamp(0, hi - 1);
+    let sx1 = ((cu1 * w as f32).round() as i32).clamp(sx0 + 1, wi);
+    let sy1 = ((cv1 * h as f32).round() as i32).clamp(sy0 + 1, hi);
+    Some([sx0, sy0, sx1, sy1])
 }

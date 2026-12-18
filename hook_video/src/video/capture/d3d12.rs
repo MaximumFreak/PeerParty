@@ -11,7 +11,7 @@ use super::super::d3d12::d3d12_com::{
     ID3D12GraphicsCommandList, ID3D12Resource, IDXGISwapChain3,
 };
 use super::d3d11::{GENERIC_ALL, is_fence_device_removed};
-use super::ring::{pick_ready, publish, report, retire};
+use super::ring::{pick_ready, publish, report, report_replacing, retire};
 use super::{Kind, epoch, next_generation, typeless};
 use crate::log;
 
@@ -394,6 +394,7 @@ impl D3d12Frames {
         // The queue too: copies go on the queue the frames are presented on.
         let want = (device, queue, kind, epoch());
         if self.made_for != want {
+            let prev_gen = self.generation();
             self.cap = None;
             self.made_for = want;
             if desc.sample_count > 1 {
@@ -404,7 +405,8 @@ impl D3d12Frames {
             if w > 0 && h > 0 && desc.sample_count <= 1 {
                 self.cap = D3d12Capture::new(device, queue, w, h, fmt);
                 if let Some(c) = &self.cap {
-                    report(
+                    report_replacing(
+                        prev_gen,
                         c.generation,
                         &c.handles[..SLOTS],
                         c.handles[SLOTS],

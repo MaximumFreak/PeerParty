@@ -18,7 +18,7 @@ pub(super) fn blit_bgra_cpu(
     else {
         return;
     };
-    if sw == 0 || sh == 0 {
+    if sw == 0 || sh == 0 || dest.width == 0 || dest.height == 0 {
         return;
     }
     let (x0, y0, x1, y1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
@@ -26,14 +26,16 @@ pub(super) fn blit_bgra_cpu(
     let v0 = uv[1].clamp(0.0, 1.0);
     let u_span = (uv[2] - uv[0]).clamp(0.0, 1.0);
     let v_span = (uv[3] - uv[1]).clamp(0.0, 1.0);
-    let rw = (x1 - x0) as f32;
-    let rh = (y1 - y0) as f32;
+    let rw = dest.width as f32;
+    let rh = dest.height as f32;
+    let dx0 = dest.x as f32;
+    let dy0 = dest.y as f32;
     let rot = rotation & 3;
     for y in y0..y1 {
-        let ny = ((y - y0) as f32 + 0.5) / rh;
+        let ny = ((y as f32 - dy0 + 0.5) / rh).clamp(0.0, 1.0);
         let dst_row = y * dw * 4;
         for x in x0..x1 {
-            let nx = ((x - x0) as f32 + 0.5) / rw;
+            let nx = ((x as f32 - dx0 + 0.5) / rw).clamp(0.0, 1.0);
             let (ru, rv) = peerparty_protocol::session::PaneSlot::rotate_uv(nx, ny, rot);
             let sx = (((u0 + ru * u_span) * sw as f32) as usize).min(sw - 1);
             let sy = (((v0 + rv * v_span) * sh as f32) as usize).min(sh - 1);
