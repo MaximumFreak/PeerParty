@@ -12,8 +12,11 @@
 
 pub(crate) mod config;
 pub(crate) mod matcher;
+pub(crate) mod native;
 pub(crate) mod room;
 pub(crate) mod ws;
+
+pub use native::attach_native;
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::OnceLock;

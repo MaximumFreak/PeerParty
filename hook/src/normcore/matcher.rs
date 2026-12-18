@@ -78,11 +78,55 @@ fn excluded_rooms_from(parsed: &Json) -> Vec<String> {
         .collect()
 }
 
-fn found_room_response(request_id: &str, rec: &room::RoomRec, client_id: i32, host: &str) -> Json {
+fn ws_error_response(request_id: &str, code: &str, msg: &str) -> String {
     Json::obj(vec![
+        ("messageType", Json::str("RequestResponse")),
+        ("requestGUID", Json::str(request_id)),
+        ("responseType", Json::str("Error")),
+        ("status", Json::str("error")),
+        ("error", Json::str(code)),
+        ("errorMessage", Json::str(msg)),
+        (
+            "responseData",
+            Json::obj(vec![("code", Json::str(code)), ("message", Json::str(msg))]),
+        ),
+    ])
+    .to_string()
+}
+
+fn found_room_response(request_id: &str, rec: &room::RoomRec, client_id: i32, host: &str) -> Json {
+    let region_meta = Json::obj(vec![
+        ("name", Json::str(&rec.region)),
+        ("displayName", Json::str("Local LAN")),
+        ("address", Json::str("127.0.0.1")),
+        (
+            "location",
+            Json::obj(vec![
+                ("latitude", Json::int(0)),
+                ("longitude", Json::int(0)),
+            ]),
+        ),
+        ("ping", Json::int(1)),
+    ]);
+    let response_data = Json::obj(vec![
+        ("response", Json::str("FoundRoom")),
+        ("serverAnswer", Json::str("")),
+        ("regionMetadata", region_meta),
+        ("roomName", Json::str(&rec.room_name)),
+        (
+            "quickmatchRoom",
+            Json::Bool(!rec.quickmatch_group.is_empty()),
+        ),
+        ("totalCapacity", Json::int(rec.capacity as i64)),
+        ("roomGroupName", Json::str(&rec.quickmatch_group)),
+        ("roomCode", Json::str(&rec.quickmatch_code)),
+    ]);
+    Json::obj(vec![
+        ("messageType", Json::str("RequestResponse")),
         ("requestGUID", Json::str(request_id)),
         ("responseType", Json::str("FoundRoom")),
         ("status", Json::str("success")),
+        ("responseData", response_data),
         ("clientID", Json::int(i64::from(client_id))),
         ("room", rec.to_json(host)),
         ("roomName", Json::str(&rec.room_name)),
@@ -109,91 +153,73 @@ pub fn handle_matcher_message(text: &str, host: &str) -> Option<String> {
         .or_else(|| parsed.get_str("type"))
         .unwrap_or("");
 
-    let app_key = parsed.get_str("appKey").unwrap_or("");
-    let preferred = preferred_regions_from(&parsed);
+    // Normcore's native BidirectionalClient nests request fields inside `requestData`.
+    let data = if matches!(parsed.get("requestData"), Json::Obj(_)) {
+        parsed.get("requestData")
+    } else {
+        &parsed
+    };
+
+    let app_key = data.get_str("appKey").unwrap_or("");
+    let preferred = preferred_regions_from(data);
 
     match action {
         "GetRegionsList" => {
+            let mut response_data = room::regions_response_json();
+            if let Json::Obj(fields) = &mut response_data {
+                fields.insert(0, ("response".to_string(), Json::str("GetRegionsList")));
+            }
             let mut resp = room::regions_response_json();
             if let Json::Obj(fields) = &mut resp {
+                fields.push(("messageType".to_string(), Json::str("RequestResponse")));
                 fields.push(("requestGUID".to_string(), Json::str(&req_id)));
                 fields.push(("responseType".to_string(), Json::str("RegionsList")));
                 fields.push(("status".to_string(), Json::str("success")));
+                fields.push(("responseData".to_string(), response_data));
             }
             Some(resp.to_string())
         }
         "ConnectToRoom" => {
-            let room_name = parsed.get_str("roomName").unwrap_or("");
+            let room_name = data.get_str("roomName").unwrap_or("");
             match room::connect_to_room(room_name, app_key, &preferred, "", "", 64) {
                 Ok((rec, cid)) => Some(found_room_response(&req_id, &rec, cid, host).to_string()),
-                Err((code, msg)) => Some(
-                    Json::obj(vec![
-                        ("requestGUID", Json::str(&req_id)),
-                        ("responseType", Json::str("Error")),
-                        ("status", Json::str("error")),
-                        ("error", Json::str(code)),
-                        ("errorMessage", Json::str(msg)),
-                    ])
-                    .to_string(),
-                ),
+                Err((code, msg)) => Some(ws_error_response(&req_id, code, msg)),
             }
         }
         "ConnectToNextAvailableQuickmatchRoom" => {
-            let group = parsed.get_str("roomGroupName").unwrap_or("");
-            let cap = parsed.get("capacity").as_u64().unwrap_or(8).clamp(1, 500) as usize;
-            let excluded = excluded_rooms_from(&parsed);
+            let group = data.get_str("roomGroupName").unwrap_or("");
+            let cap = data.get("capacity").as_u64().unwrap_or(8).clamp(1, 500) as usize;
+            let excluded = excluded_rooms_from(data);
             match room::connect_quickmatch_next(group, cap, app_key, &preferred, &excluded) {
                 Ok((rec, cid)) => Some(found_room_response(&req_id, &rec, cid, host).to_string()),
-                Err((code, msg)) => Some(
-                    Json::obj(vec![
-                        ("requestGUID", Json::str(&req_id)),
-                        ("responseType", Json::str("Error")),
-                        ("status", Json::str("error")),
-                        ("error", Json::str(code)),
-                        ("errorMessage", Json::str(msg)),
-                    ])
-                    .to_string(),
-                ),
+                Err((code, msg)) => Some(ws_error_response(&req_id, code, msg)),
             }
         }
         "ConnectDirectlyToQuickmatchRoom" => {
-            let group = parsed.get_str("roomGroupName").unwrap_or("");
-            let code = parsed.get_str("roomCode").unwrap_or("");
+            let group = data.get_str("roomGroupName").unwrap_or("");
+            let code = data.get_str("roomCode").unwrap_or("");
             match room::connect_quickmatch_direct(group, code, app_key, &preferred) {
                 Ok((rec, cid)) => Some(found_room_response(&req_id, &rec, cid, host).to_string()),
-                Err((err_code, msg)) => Some(
-                    Json::obj(vec![
-                        ("requestGUID", Json::str(&req_id)),
-                        ("responseType", Json::str("Error")),
-                        ("status", Json::str("error")),
-                        ("error", Json::str(err_code)),
-                        ("errorMessage", Json::str(msg)),
-                    ])
-                    .to_string(),
-                ),
+                Err((err_code, msg)) => Some(ws_error_response(&req_id, err_code, msg)),
             }
         }
         "DisconnectFromRoom" | "LeaveRoom" => {
-            let room_name = parsed.get_str("roomName").unwrap_or("");
+            let room_name = data.get_str("roomName").unwrap_or("");
             let ok = room::leave_room(room_name);
             Some(
                 Json::obj(vec![
+                    ("messageType", Json::str("RequestResponse")),
                     ("requestGUID", Json::str(&req_id)),
                     ("status", Json::str(if ok { "success" } else { "error" })),
                 ])
                 .to_string(),
             )
         }
-        _ => Some(
-            Json::obj(vec![
-                ("requestGUID", Json::str(&req_id)),
-                ("responseType", Json::str("Error")),
-                ("status", Json::str("error")),
-                ("error", Json::str("UnsupportedAction")),
-                ("errorMessage", Json::str("Unsupported matcher action.")),
-            ])
-            .to_string(),
-        ),
+        _ => Some(ws_error_response(
+            &req_id,
+            "UnsupportedAction",
+            "Unsupported matcher action.",
+        )),
     }
 }
 
@@ -287,5 +313,25 @@ pub fn handle_http(method: &str, path: &str, body: &str, host: &str) -> (u16, St
             404,
             error_json(404, "ERR_NOT_FOUND", "normcore endpoint not found"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handles_nested_bidirectional_client_request_envelope() {
+        let req = r#"{"messageType":"Request","requestGUID":"guid-123","requestType":"ConnectToNextAvailableQuickmatchRoom","requestData":{"appKey":"app-1","roomGroupName":"classic","capacity":2}}"#;
+        let raw = handle_matcher_message(req, "normcore-matcher.normcore.io:3000").expect("reply");
+        let parsed = Json::parse(&raw).expect("valid json");
+        assert_eq!(parsed.get_str("messageType"), Some("RequestResponse"));
+        assert_eq!(parsed.get_str("requestGUID"), Some("guid-123"));
+        assert_eq!(parsed.get_str("status"), Some("success"));
+        let rd = parsed.get("responseData");
+        assert_eq!(rd.get_str("response"), Some("FoundRoom"));
+        assert_eq!(rd.get_str("roomGroupName"), Some("classic"));
+        assert_eq!(rd.get("totalCapacity").as_u64(), Some(2));
+        assert_eq!(rd.get("quickmatchRoom").as_bool(), Some(true));
     }
 }
