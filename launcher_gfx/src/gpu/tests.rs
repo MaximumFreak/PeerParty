@@ -2257,3 +2257,50 @@ fn device_lost_hr_and_stop_reading_owned_unpins_non_preview_rings() {
         "preview ring must remain untouched"
     );
 }
+
+#[test]
+fn publish_release_fence_guards_against_signal_failure_and_overflow() {
+    let ring = RingBlock::create(std::process::id()).expect("ring");
+    ring.header().publish(3, 1, 1);
+    assert!(ring.header().take(3).is_some());
+
+    // Normal Signal success advances `released` and records the fence value in `ring`.
+    let mut released = 10u64;
+    assert!(publish_release_fence(&mut released, &ring, 3, 1, |v| {
+        assert_eq!(v, 11);
+        0
+    }));
+    assert_eq!(released, 11);
+    assert_eq!(ring.header().released_gen[1].load(Ordering::SeqCst), 3);
+    assert_eq!(ring.header().released[1].load(Ordering::SeqCst), 11);
+
+    // Failed Signal (e.g. DXGI_ERROR_DEVICE_REMOVED) must NOT write an unreachable
+    // fence value and must unpin `reading`.
+    ring.header().publish(3, 2, 2);
+    assert!(ring.header().take(3).is_some());
+    assert!(!publish_release_fence(&mut released, &ring, 3, 2, |_| {
+        0x887A_0005_u32 as i32
+    }));
+    assert_eq!(released, 11);
+    assert_eq!(ring.header().released[2].load(Ordering::SeqCst), 0);
+    assert_eq!(
+        ring.header().reading.load(Ordering::SeqCst),
+        peerparty_protocol::frame_ring::NONE
+    );
+
+    // Saturated `u64::MAX` must not overflow or invoke `Signal`, and must unpin `reading`.
+    ring.header().publish(3, 0, 3);
+    assert!(ring.header().take(3).is_some());
+    let mut saturated = u64::MAX;
+    let mut called = false;
+    assert!(!publish_release_fence(&mut saturated, &ring, 3, 0, |_| {
+        called = true;
+        0
+    }));
+    assert!(!called);
+    assert_eq!(saturated, u64::MAX);
+    assert_eq!(
+        ring.header().reading.load(Ordering::SeqCst),
+        peerparty_protocol::frame_ring::NONE
+    );
+}

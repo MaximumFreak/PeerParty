@@ -688,10 +688,20 @@ impl Renderer {
             o.tex[i] = Some(tex);
             o.srv[i] = Some(srv);
         }
-        o.content = Some(self.dev5.open_shared_fence(s.content).ok()?);
+        let content_fence = self.dev5.open_shared_fence(s.content).ok()?;
         let release_fence = self.dev5.open_shared_fence(s.release).ok()?;
+        // `ID3D11Fence::GetCompletedValue()` returns `u64::MAX` when the device is removed:
+        // reject the surface instead of storing `u64::MAX` (which would overflow `o.released + 1`).
+        if content_fence.completed_value() == u64::MAX {
+            return None;
+        }
+        let completed = release_fence.completed_value();
+        if completed == u64::MAX {
+            return None;
+        }
+        o.content = Some(content_fence);
         // Start where the release fence is (another device may have signalled it).
-        o.released = release_fence.completed_value();
+        o.released = completed;
         o.release = Some(release_fence);
         Some(o)
     }

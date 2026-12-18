@@ -665,6 +665,17 @@ impl GlCapture {
         true
     }
 
+    /// Classifies the ring pick result in `GlCapture::capture`: a removed private D3D11
+    /// device must fail out so the caller tears down interop and falls back to readback,
+    /// while a temporarily busy ring simply skips the frame.
+    fn pick_or_outcome(device_removed: bool, slot: Option<usize>) -> Result<usize, CaptureOutcome> {
+        if device_removed {
+            Err(CaptureOutcome::Failed)
+        } else {
+            slot.ok_or(CaptureOutcome::Skipped)
+        }
+    }
+
     /// Copies the back buffer (`w x h`) into a free slot (none free: this frame isn't
     /// copied). Runs directly in the currently active OpenGL context (the game's context
     /// on the steady-state path) while preserving touched GL state via `BlitStateGuard`.
@@ -678,8 +689,20 @@ impl GlCapture {
         if !self.ensure(w, h) {
             return CaptureOutcome::Failed;
         }
-        let Some(slot) = self.ring.as_ref().and_then(|r| r.pick()) else {
-            return CaptureOutcome::Skipped;
+        let device_removed = self.ring.as_ref().is_some_and(D3d11Ring::is_device_removed);
+        let slot = match Self::pick_or_outcome(
+            device_removed,
+            self.ring.as_ref().and_then(D3d11Ring::pick),
+        ) {
+            Ok(slot) => slot,
+            Err(CaptureOutcome::Failed) => {
+                log!(
+                    "video: OpenGL capture's D3D11 sharing device was removed; falling back to readback"
+                );
+                self.drop_ring();
+                return CaptureOutcome::Failed;
+            }
+            Err(outcome) => return outcome,
         };
         let (tex, obj, fbo, fbo_idx, staging_idx) = match self.target.as_mut() {
             Some(Target::Direct(slots)) => {
@@ -1839,5 +1862,22 @@ mod tests {
         );
         capture::configure(false, None, None);
         unsafe { make_current()(0, 0) };
+    }
+
+    #[test]
+    fn gl_capture_pick_or_outcome_fails_on_device_removal() {
+        assert_eq!(
+            super::GlCapture::pick_or_outcome(true, None),
+            Err(super::CaptureOutcome::Failed)
+        );
+        assert_eq!(
+            super::GlCapture::pick_or_outcome(true, Some(1)),
+            Err(super::CaptureOutcome::Failed)
+        );
+        assert_eq!(
+            super::GlCapture::pick_or_outcome(false, None),
+            Err(super::CaptureOutcome::Skipped)
+        );
+        assert_eq!(super::GlCapture::pick_or_outcome(false, Some(2)), Ok(2));
     }
 }
