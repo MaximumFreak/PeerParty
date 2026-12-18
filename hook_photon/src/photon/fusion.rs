@@ -1177,6 +1177,9 @@ impl Plugin {
                 let Some(p) = self.peers.get_mut(&sender) else {
                     return;
                 };
+                if p.awaiting_rejoin {
+                    return;
+                }
                 let info = Body::ReflexiveInfo {
                     actor: sender,
                     public,
@@ -1190,7 +1193,7 @@ impl Plugin {
                     let waiting: Vec<i32> = self
                         .peers
                         .iter()
-                        .filter(|(_, c)| c.wants_host_info)
+                        .filter(|(_, c)| !c.awaiting_rejoin && c.wants_host_info)
                         .map(|(a, _)| *a)
                         .collect();
                     for a in waiting {
@@ -2798,6 +2801,65 @@ mod tests {
             bodies(&out, 3)[..],
             [Body::Disconnect {
                 reason: SERVER_ALREADY_IN_ROOM
+            }]
+        ));
+    }
+
+    #[test]
+    fn host_migration_ignores_stale_reflexive_info_before_rejoin() {
+        let mut p = Plugin::with_name("FusionPlugin21".into());
+        let mut log = Vec::new();
+        p.handle(1, &join21(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        p.handle(2, &join21(PEER_CLIENT, CLIENT_SERVER), || [2; 8], &mut log);
+        p.handle(3, &join21(PEER_CLIENT, CLIENT_SERVER), || [3; 8], &mut log);
+        p.handle(
+            1,
+            &snapshot_msg(V21, 50, 5, snapshot_kind::DATA, 8, 123, Some(vec![5; 8])),
+            || [1; 8],
+            &mut log,
+        );
+        let mig = p.left(1, &mut log);
+        assert_eq!(bodies(&mig, 2).len(), 2);
+        assert_eq!(bodies(&mig, 3).len(), 1);
+
+        // Stale pre-migration ReflexiveInfo from un-rejoined client 3 while migrating is ignored.
+        let out = p.handle(3, &reflexive(3, 0x1111), || [3; 8], &mut log);
+        assert!(out.is_empty());
+
+        // New host 2 promotes and reports its ReflexiveInfo; un-rejoined client 3 must NOT receive it.
+        let _ = p.handle(2, &join21(PEER_SERVER, CLIENT_SERVER), || [22; 8], &mut log);
+        let out = p.handle(2, &reflexive(2, 0x2222), || [22; 8], &mut log);
+        assert!(
+            bodies(&out, 3).is_empty(),
+            "un-rejoined client must not receive new host's ReflexiveInfo"
+        );
+
+        // Stale pre-migration ReflexiveInfo from un-rejoined client 3 AFTER host 2 promoted is also ignored.
+        let out = p.handle(3, &reflexive(3, 0x1112), || [3; 8], &mut log);
+        assert!(
+            out.is_empty(),
+            "stale ReflexiveInfo from awaiting_rejoin peer must not be forwarded or answered"
+        );
+
+        // Once client 3 sends its post-migration Join and fresh ReflexiveInfo, both sides exchange addresses
+        // using client 3's new unique_id.
+        let _ = p.handle(3, &join21(PEER_CLIENT, CLIENT_SERVER), || [33; 8], &mut log);
+        let out = p.handle(3, &reflexive(3, 0x3333), || [33; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 2).as_slice(),
+            [Body::ReflexiveInfo {
+                actor: 3,
+                private: [0x3333, 0, 0],
+                unique_id: Some(uid),
+                ..
+            }] if uid.as_slice() == [33; 8]
+        ));
+        assert!(matches!(
+            bodies(&out, 3).as_slice(),
+            [Body::ReflexiveInfo {
+                actor: 2,
+                private: [0x2222, 0, 0],
+                ..
             }]
         ));
     }
