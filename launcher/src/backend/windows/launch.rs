@@ -16,11 +16,12 @@
 use std::env;
 use std::ffi::{OsStr, OsString, c_void};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::{fs, mem, ptr};
 
 use peerparty_protocol::env as penv;
 use peerparty_protocol::session::{InstanceId, InstanceSpec};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx};
@@ -443,6 +444,9 @@ pub fn start_session(
     };
 
     let all_inputs: Vec<launch::SlotInput> = (0..count).map(|s| split.input(s)).collect();
+    if is_unified_launch_canceled() {
+        return Ok(Exited(Some(0)));
+    }
     // Run the initial controller scan synchronously before launching copy 0 so every
     // pre-created InputBlock carries its real pre-seated pad (with correlated `&IG_`
     // hid_key) or cloaked standby anchor before instruction 0.
@@ -456,6 +460,19 @@ pub fn start_session(
     let mut launches: Vec<SessionLaunch> = Vec::with_capacity(initial_count as usize);
 
     for slot in 0..initial_count {
+        if is_unified_launch_canceled() {
+            for l in &launches {
+                if let Some(stop) = &l.stop {
+                    stop.force();
+                }
+            }
+            let started: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
+            let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
+            for c in started {
+                unsafe { c.wait_until(log_dir, &exe, deadline) };
+            }
+            return Ok(Exited(Some(0)));
+        }
         let b = slot_bounds(slot as usize);
         let pane = panes
             .get(slot as usize)
@@ -496,8 +513,9 @@ pub fn start_session(
                     }
                 }
                 let started: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
+                let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
                 for c in started {
-                    unsafe { c.wait(log_dir, &exe) };
+                    unsafe { c.wait_until(log_dir, &exe, deadline) };
                 }
                 return Err(e);
             }
@@ -553,8 +571,9 @@ pub fn start_session(
     // a session is as good as its worst copy.
     let copies: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
     let mut exits = Vec::with_capacity(copies.len());
+    let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
     for (i, c) in copies.into_iter().enumerate() {
-        let exited = unsafe { c.wait(log_dir, &exe) };
+        let exited = unsafe { c.wait_until(log_dir, &exe, deadline) };
         if exited.0 != Some(0) {
             eprintln!(
                 "peerparty: player {}'s game ended with {}",
@@ -770,6 +789,21 @@ fn session_exit(exits: Vec<Exited>) -> Exited {
     exits.into_iter().find(|e| e.0 != Some(0)).unwrap_or(first)
 }
 
+/// Shared budget for waiting on game process handles after `host::run_session` returns
+/// (or after a mid-launch abort/cancel). Prevents a wedged process from hanging the
+/// unified-shell session thread permanently once `SessionHost` has already detached it.
+const SESSION_EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn remaining_wait_ms(deadline: Instant, now: Instant) -> u32 {
+    let rem = deadline.saturating_duration_since(now);
+    rem.as_millis().min(u128::from(u32::MAX - 1)) as u32
+}
+
+fn is_unified_launch_canceled() -> bool {
+    peerparty_launcher_rt::shell_state::is_unified_shell_mode()
+        && peerparty_launcher_rt::shell_state::is_close_asked()
+}
+
 /// One copy of a split-screen session: the program started, and the wait for all of its
 /// programs (tree.rs; none if it couldn't be put in a job).
 struct SessionCopy {
@@ -781,13 +815,26 @@ struct SessionCopy {
 }
 
 impl SessionCopy {
-    /// Waits for every program of it to end, says how it ended in its log, and lets its
-    /// handles go.
-    unsafe fn wait(self, log_dir: &Path, exe: &Path) -> Exited {
+    /// Waits up to `deadline` for every program of this copy to end, says how it ended in
+    /// its log, and releases its handles. If the process is still alive past `deadline`,
+    /// issues a final `TerminateProcess` and detaches so the session thread cannot hang.
+    unsafe fn wait_until(self, log_dir: &Path, exe: &Path, deadline: Instant) -> Exited {
         let pi = self.pi;
         let done = self.watch.as_ref().map_or(pi.hProcess, |w| w.0);
         unsafe {
-            let waited = WaitForSingleObject(done, INFINITE) != WAIT_FAILED;
+            let wait_ms = remaining_wait_ms(deadline, Instant::now());
+            let wait_res = WaitForSingleObject(done, wait_ms);
+            let timed_out = wait_res == WAIT_TIMEOUT;
+            if timed_out {
+                let _ = TerminateProcess(pi.hProcess, 1);
+                launch::shell_note(&format!(
+                    "peerparty: player process {} (pid {}) did not exit within {}s after session close; detaching",
+                    exe.display(),
+                    pi.dwProcessId,
+                    SESSION_EXIT_WAIT_TIMEOUT.as_secs(),
+                ));
+            }
+            let waited = !timed_out && wait_res != WAIT_FAILED;
             let ended = self
                 .watch
                 .as_ref()
@@ -1682,5 +1729,20 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         unsafe { CloseHandle(ev) };
+    }
+
+    #[test]
+    fn remaining_wait_ms_bounds_and_saturates() {
+        let now = Instant::now();
+        assert_eq!(remaining_wait_ms(now, now), 0);
+        assert_eq!(
+            remaining_wait_ms(now + Duration::from_millis(1250), now),
+            1250
+        );
+        assert_eq!(remaining_wait_ms(now, now + Duration::from_millis(50)), 0);
+        // Never collapses to `INFINITE` (`u32::MAX`).
+        let far = now + Duration::from_secs(u64::from(u32::MAX));
+        assert_eq!(remaining_wait_ms(far, now), u32::MAX - 1);
+        assert_ne!(remaining_wait_ms(far, now), INFINITE);
     }
 }

@@ -813,14 +813,14 @@ impl DesktopState {
         run_duration: Duration,
         result: Result<u32, String>,
     ) {
-        self.lib.selected = Some(key.to_string());
+        if !key.is_empty() {
+            self.lib.selected = Some(key.to_string());
+        }
         self.lib.reload_recent();
         let loaded = Settings::load();
-        if !loaded.unread {
-            self.settings = loaded.clone();
-            self.settings_sync.base = loaded;
-            self.settings_sync.seen = store::Settings::modified();
-        }
+        let modified = store::Settings::modified();
+        self.settings_sync
+            .sync_after_inprocess_session(&mut self.settings, loaded, modified);
         self.lib.rebuild(&self.settings);
         let (exit_code, stderr, user_closed) = match &result {
             Ok(code) => (Some(*code as i32), String::new(), *code == 0),

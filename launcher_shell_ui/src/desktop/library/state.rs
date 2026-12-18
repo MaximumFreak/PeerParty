@@ -506,22 +506,34 @@ impl LibraryState {
                 self.compat_gen = self.compat_gen.wrapping_add(1);
             }
         }
-        while let Ok(f) = self.found_rx.try_recv() {
-            match f {
-                Found::Game(g) => match self.rescanned.as_mut() {
+        loop {
+            match self.found_rx.try_recv() {
+                Ok(Found::Game(g)) => match self.rescanned.as_mut() {
                     Some(r) => r.push(g),
                     None => {
                         self.scanned.push(g);
                         changed = true;
                     }
                 },
-                Found::Done => {
+                Ok(Found::Done) => {
                     if let Some(r) = self.rescanned.take() {
                         self.scanned = r;
                     }
                     self.scanning = false;
                     changed = true;
                     done = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if self.scanning {
+                        // Worker exited before `Found::Done`: discard incomplete rescan
+                        // results to preserve the previous library, and unblock UI state.
+                        self.rescanned = None;
+                        self.scanning = false;
+                        changed = true;
+                        done = true;
+                    }
+                    break;
                 }
             }
         }
@@ -825,5 +837,39 @@ mod tests {
             &lib.programs,
             ProgramsState::Ready(k, v) if k == "k" && v == &[PathBuf::from("seed.exe")]
         ));
+    }
+
+    #[test]
+    fn poll_scan_clears_scanning_and_preserves_library_on_worker_disconnect() {
+        let ctx = egui::Context::default();
+        let backend: std::sync::Arc<dyn crate::backend::LauncherBackend> =
+            std::sync::Arc::new(crate::backend::NoopLauncherBackend);
+        let existing = Game {
+            name: "Existing".into(),
+            dir: PathBuf::from("/games/existing"),
+            exe: PathBuf::from("/games/existing/game.exe"),
+            source: Source::Steam,
+            cover: None,
+            art: None,
+        };
+        let mut lib = LibraryState::new(&ctx, Vec::new(), false, &backend);
+        lib.scanned = vec![existing.clone()];
+        let settings = Settings::default();
+
+        // Simulate a rescan whose worker disconnects before sending `Found::Done`.
+        let (tx, rx) = channel();
+        lib.found_rx = rx;
+        lib.rescanned = Some(Vec::new());
+        lib.scanning = true;
+        drop(tx);
+
+        assert!(lib.poll_scan(&settings));
+        assert!(!lib.scanning);
+        assert!(lib.rescanned.is_none());
+        assert_eq!(lib.scanned.len(), 1);
+        assert_eq!(lib.scanned[0].exe, existing.exe);
+
+        // Subsequent polls after disconnect are idempotent.
+        assert!(!lib.poll_scan(&settings));
     }
 }
