@@ -77,6 +77,9 @@ pub mod key {
     pub const PLUGINS: u8 = 204;
     pub const MASTER_CLIENT_ID: u8 = 203;
     pub const ENCRYPTION_DATA: u8 = 192;
+    /// AuthOnce: encryption mode requested by the client (0 PayloadEncryption, 10
+    /// DatagramEncryption, 11 DatagramEncryptionRandomSequence, 12/13 GCM).
+    pub const ENCRYPTION_MODE: u8 = 193;
     /// AuthOnce: the protocol the client uses after the name server (0 UDP, 1 TCP,
     /// 4 WebSocket, 5 secure WebSocket).
     pub const EXPECTED_PROTOCOL: u8 = 195;
@@ -127,6 +130,10 @@ pub mod prop {
 pub(super) const JOIN_MODE_JOIN_OR_REJOIN: u8 = 2;
 /// JoinMode Rejoin: take back this user's inactive actor.
 pub(super) const JOIN_MODE_REJOIN: u8 = 3;
+
+pub(super) const ENC_MODE_PAYLOAD: u8 = 0;
+pub(super) const ENC_MODE_DATAGRAM: u8 = 10;
+pub(super) const ENC_MODE_DATAGRAM_RANDOM_SEQ: u8 = 11;
 
 pub mod flag {
     pub const CHECK_USER_ON_JOIN: u32 = 1;

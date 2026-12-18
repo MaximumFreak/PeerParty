@@ -91,11 +91,12 @@ static class Program
 
     static void Check(bool ok, string what) { if (!ok) throw new Exception("check failed: " + what); Console.WriteLine("ok: " + what); }
 
-    static (LoadBalancingClient, Cb) Connect(string name, string user, SerializationProtocol proto, AuthModeOption auth, ConnectionProtocol transport = ConnectionProtocol.Udp)
+    static (LoadBalancingClient, Cb) Connect(string name, string user, SerializationProtocol proto, AuthModeOption auth, ConnectionProtocol transport = ConnectionProtocol.Udp, EncryptionMode? encMode = null)
     {
         var c = new LoadBalancingClient();
         c.SerializationProtocol = proto;
         c.AuthMode = auth;
+        if (encMode.HasValue) c.EncryptionMode = encMode.Value;
         c.AuthValues = new Photon.Realtime.AuthenticationValues(user);
         c.NickName = name;
         var cb = new Cb { Name = name };
@@ -103,10 +104,14 @@ static class Program
         All.Add(c);
         // Photon's own WebSocket client (System.Net.WebSockets), as a game outside Unity's
         // WebGL would set it.
-        if (WsClient != null) c.LoadBalancingPeer.SocketImplementationConfig[ConnectionProtocol.WebSocket] = WsClient;
+        if (WsClient != null)
+        {
+            c.LoadBalancingPeer.SocketImplementationConfig[ConnectionProtocol.WebSocket] = WsClient;
+            c.LoadBalancingPeer.SocketImplementationConfig[ConnectionProtocol.WebSocketSecure] = WsClient;
+        }
         Cbs.Add(cb);
-        var s = new AppSettings { AppIdRealtime = App, AppVersion = "1.0", FixedRegion = "eu", Server = Host, Protocol = transport, UseNameServer = true, EnableProtocolFallback = false };
-        Check(c.ConnectUsingSettings(s), $"{name} starts connecting to {Host} ({proto}, {auth})");
+        var s = new AppSettings { AppIdRealtime = App, AppVersion = "1.0", FixedRegion = "eu", Server = Host, Protocol = transport, AuthMode = auth, UseNameServer = true, EnableProtocolFallback = false };
+        Check(c.ConnectUsingSettings(s), $"{name} starts connecting to {Host} ({proto}, {auth}, {transport}{(encMode.HasValue ? ", " + encMode.Value : "")})");
         Pump(() => cb.Master || cb.Disc != null, name + " master");
         Check(cb.Master, $"{name} reached the master server");
         return (c, cb);
@@ -185,8 +190,48 @@ static class Program
                 Check(f.OpCreateRoom(new EnterRoomParams { RoomName = "wsroom", RoomOptions = new RoomOptions { MaxPlayers = 2 } }), "F (WebSocket, AuthOnce) sends CreateRoom");
                 Pump(() => cf.Joined || cf.Failed != null, "F in room");
                 Check(cf.Joined && f.CurrentRoom.Name == "wsroom", "F created wsroom over WebSocket with its token");
+                var (w, cw) = Connect("W", "wes", SerializationProtocol.GpBinaryV18, AuthModeOption.AuthOnce, ConnectionProtocol.WebSocketSecure);
+                Check(w.OpJoinRoom(new EnterRoomParams { RoomName = "wsroom" }), "W (WebSocketSecure, AuthOnce) sends JoinRoom");
+                Pump(() => cw.Joined || cw.Failed != null, "W in room");
+                Check(cw.Joined && w.CurrentRoom.PlayerCount == 2, "W joined wsroom over WebSocketSecure");
+                w.OpRaiseEvent(9, "over wss", RaiseEventOptions.Default, SendOptions.SendReliable);
+                Pump(() => cf.Events.Exists(x => x.Code == 9), "F gets W's event 9 over WebSocketSecure");
             }
             else Console.WriteLine("no WebSocket client in this Photon build: WebSocket left out");
+            // UDP Datagram Encryption (modes 10 and 11) via AuthOnce, when this build supports them.
+            foreach (var rawMode in new byte[] { 10, 11 })
+            {
+                var encMode = (EncryptionMode)rawMode;
+                if (!Enum.IsDefined(typeof(EncryptionMode), encMode))
+                {
+                    Console.WriteLine($"datagram encryption mode {rawMode} not in this Photon build's EncryptionMode enum: skipped");
+                    continue;
+                }
+                var tag = $"dg{rawMode}";
+                try
+                {
+                    var (ea, cea) = Connect(tag + "A", tag + "-alice", SerializationProtocol.GpBinaryV18, AuthModeOption.AuthOnce, ConnectionProtocol.Udp, encMode);
+                    Check(ea.LoadBalancingPeer.IsEncryptionAvailable, $"{tag}A has datagram encryption active");
+                    Check(ea.OpCreateRoom(new EnterRoomParams { RoomName = tag + "room", RoomOptions = new RoomOptions { MaxPlayers = 2 } }), $"{tag}A creates {tag}room");
+                    Pump(() => cea.Joined || cea.Failed != null, tag + "A in room");
+                    Check(cea.Joined && ea.CurrentRoom.Name == tag + "room", $"{tag}A joined {tag}room");
+                    var (eb, ceb) = Connect(tag + "B", tag + "-bob", SerializationProtocol.GpBinaryV18, AuthModeOption.AuthOnce, ConnectionProtocol.Udp, encMode);
+                    Check(eb.OpJoinRoom(new EnterRoomParams { RoomName = tag + "room" }), $"{tag}B joins {tag}room");
+                    Pump(() => ceb.Joined || ceb.Failed != null, tag + "B in room");
+                    Check(ceb.Joined && eb.CurrentRoom.PlayerCount == 2, $"{tag}B joined {tag}room");
+                    var payload = new byte[3500]; new Random(11).NextBytes(payload);
+                    ea.OpRaiseEvent(10, payload, RaiseEventOptions.Default, SendOptions.SendReliable);
+                    Pump(() => ceb.Events.Exists(x => x.Code == 10), tag + "B gets fragmented encrypted event 10");
+                    Check(((byte[])ceb.Events.Find(x => x.Code == 10).CustomData).AsSpan().SequenceEqual(payload), $"{tag} 3500-byte encrypted event intact");
+                    eb.OpRaiseEvent(11, "ping-enc", RaiseEventOptions.Default, SendOptions.SendUnreliable);
+                    Pump(() => cea.Events.Exists(x => x.Code == 11), tag + "A gets unreliable encrypted event 11");
+                }
+                catch (NotImplementedException ex)
+                {
+                    Console.WriteLine($"datagram encryption ({encMode}) not implemented in this Photon build: {ex.Message}");
+                    break;
+                }
+            }
             // An SQL lobby: random matching by a WHERE clause over the rooms' lobby properties.
             var sql = new TypedLobby("sqlarena", LobbyType.SqlLobby);
             var (g, cg) = Connect("G", "gil", SerializationProtocol.GpBinaryV18, AuthModeOption.Auth);
