@@ -249,6 +249,16 @@ fn system_metrics_spoof_only_screen_dimensions() {
         540
     );
     assert_eq!(
+        spoof_system_metric(SM_XVIRTUALSCREEN, -1920, Some((960, 540))),
+        0
+    );
+    assert_eq!(
+        spoof_system_metric(SM_YVIRTUALSCREEN, -1080, Some((960, 540))),
+        0
+    );
+    assert_eq!(spoof_system_metric(SM_XVIRTUALSCREEN, -1920, None), -1920);
+    assert_eq!(spoof_system_metric(SM_YVIRTUALSCREEN, -1080, None), -1080);
+    assert_eq!(
         spoof_system_metric(SM_CXVIRTUALSCREEN, 5120, Some((960, 540))),
         960
     );
@@ -607,7 +617,10 @@ fn a_window_wrapped_behind_another_is_told_it_is_active() {
     let drain = |posted: &mut Vec<(u32, usize)>| {
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         while unsafe { PeekMessageW(&mut msg, h, 0, 0, PM_REMOVE) } != 0 {
-            if matches!(msg.message, WM_ACTIVATEAPP | WM_ACTIVATE | WM_SETFOCUS) {
+            if matches!(
+                msg.message,
+                WM_ACTIVATEAPP | WM_NCACTIVATE | WM_ACTIVATE | WM_SETFOCUS
+            ) {
                 posted.push((msg.message, msg.wParam));
             }
         }
@@ -625,7 +638,12 @@ fn a_window_wrapped_behind_another_is_told_it_is_active() {
     drain(&mut posted);
     assert_eq!(
         posted,
-        [(WM_ACTIVATEAPP, 1), (WM_ACTIVATE, 1), (WM_SETFOCUS, 0)]
+        [
+            (WM_ACTIVATEAPP, 1),
+            (WM_NCACTIVATE, 1),
+            (WM_ACTIVATE, 1),
+            (WM_SETFOCUS, 0),
+        ]
     );
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
 }
@@ -646,7 +664,10 @@ fn a_window_wrapped_while_hidden_is_told_it_is_active_once_shown() {
             if unsafe { PeekMessageW(&mut msg, h, 0, 0, PM_REMOVE) } == 0 {
                 break;
             }
-            if matches!(msg.message, WM_ACTIVATEAPP | WM_ACTIVATE | WM_SETFOCUS) {
+            if matches!(
+                msg.message,
+                WM_ACTIVATEAPP | WM_NCACTIVATE | WM_ACTIVATE | WM_SETFOCUS
+            ) {
                 posted.push((msg.message, msg.wParam));
             } else {
                 unsafe { DispatchMessageW(&msg) };
@@ -668,7 +689,12 @@ fn a_window_wrapped_while_hidden_is_told_it_is_active_once_shown() {
     drain(&mut posted);
     assert_eq!(
         posted,
-        [(WM_ACTIVATEAPP, 1), (WM_ACTIVATE, 1), (WM_SETFOCUS, 0)],
+        [
+            (WM_ACTIVATEAPP, 1),
+            (WM_NCACTIVATE, 1),
+            (WM_ACTIVATE, 1),
+            (WM_SETFOCUS, 0),
+        ],
         "once, as it's shown"
     );
     posted.clear();
@@ -1344,4 +1370,86 @@ fn system_parameters_info_noops_mouse_trails_only_in_pane() {
     assert!(!display::should_noop_system_parameters_info(0x0030, true));
     assert!(!display::should_noop_system_parameters_info(0x005E, true));
     assert!(!display::should_noop_system_parameters_info(0, true));
+}
+
+#[test]
+fn window_placement_layout_and_sanitization_keep_pane_bounds() {
+    assert_eq!(std::mem::size_of::<WindowPlacement>(), 44);
+    assert_eq!(
+        std::mem::offset_of!(WindowPlacement, rc_normal_position),
+        28
+    );
+
+    let pane = PaneRect {
+        x: 960,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
+    let base = WindowPlacement {
+        length: 44,
+        flags: 2,
+        show_cmd: 1,
+        pt_min_position: POINT { x: -1, y: -1 },
+        pt_max_position: POINT { x: -1, y: -1 },
+        rc_normal_position: RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        },
+    };
+    for activating in [1u32, 3, 5, 9, 10] {
+        let mut wp = base;
+        wp.show_cmd = activating;
+        let out = kept_window_placement(wp, pane, None);
+        assert_eq!(
+            out.show_cmd, 4,
+            "show_cmd {activating} -> SW_SHOWNOACTIVATE"
+        );
+        assert_eq!(
+            (
+                out.rc_normal_position.left,
+                out.rc_normal_position.top,
+                out.rc_normal_position.right,
+                out.rc_normal_position.bottom,
+            ),
+            (960, 0, 1920, 1080)
+        );
+        assert_eq!(out.flags, 2);
+        assert_eq!(out.length, 44);
+    }
+    // Non-activating commands (e.g. SW_HIDE = 0, SW_SHOWNOACTIVATE = 4, SW_SHOWNA = 8) stay as requested.
+    for kept in [0u32, 4, 8] {
+        let mut wp = base;
+        wp.show_cmd = kept;
+        let out = kept_window_placement(wp, pane, Some((800, 600)));
+        assert_eq!(out.show_cmd, kept);
+        assert_eq!(
+            (
+                out.rc_normal_position.left,
+                out.rc_normal_position.top,
+                out.rc_normal_position.right,
+                out.rc_normal_position.bottom,
+            ),
+            (960, 0, 1760, 600)
+        );
+    }
+}
+
+#[test]
+fn display_affinity_noops_capture_blocking_flags_only_for_contained_windows() {
+    assert_eq!(placement::WDA_MONITOR, 0x0000_0001);
+    assert_eq!(placement::WDA_EXCLUDEFROMCAPTURE, 0x0000_0011);
+    assert!(should_noop_display_affinity(placement::WDA_MONITOR, true));
+    assert!(should_noop_display_affinity(
+        placement::WDA_EXCLUDEFROMCAPTURE,
+        true
+    ));
+    assert!(!should_noop_display_affinity(0, true));
+    assert!(!should_noop_display_affinity(placement::WDA_MONITOR, false));
+    assert!(!should_noop_display_affinity(
+        placement::WDA_EXCLUDEFROMCAPTURE,
+        false
+    ));
 }

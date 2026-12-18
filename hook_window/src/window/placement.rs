@@ -246,8 +246,9 @@ pub(crate) fn target_window_size(pane: PaneRect, exclusive: Option<(u32, u32)>) 
 
 pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_NOTOPMOST, PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE,
-        SendNotifyMessageW, ShowWindowAsync, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WS_EX_TOPMOST,
+        HWND_NOTOPMOST, PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSENDCHANGING,
+        SWP_NOSIZE, SendNotifyMessageW, ShowWindowAsync, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+        WS_EX_TOPMOST,
     };
     let mut hwnd = live_primary() as usize;
     if hwnd == 0 {
@@ -324,7 +325,11 @@ pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
             pane.y,
             tw,
             th,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+            SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_FRAMECHANGED
+                | SWP_ASYNCWINDOWPOS
+                | SWP_NOSENDCHANGING,
         );
         if send_sizemove {
             PostMessageW(h, WM_EXITSIZEMOVE, 0, 0);
@@ -965,6 +970,107 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_window_long_ptr_a(h: isize, index: i32) -> isize {
         get_window_long_ptr_impl(&GET_LONG_PTR_A, false, h, index)
+    }
+}
+
+pub(super) const WDA_MONITOR: u32 = 0x0000_0001;
+pub(super) const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+
+/// Pure helper: sanitizes a `WINDOWPLACEMENT` for a contained game window in `pane`:
+/// overwrites `rc_normal_position` with the pane rect and replaces activating/maximizing
+/// `show_cmd` values (`SW_SHOWNORMAL`, `SW_SHOWMAXIMIZED`, `SW_SHOW`, `SW_RESTORE`,
+/// `SW_SHOWDEFAULT`) with `SW_SHOWNOACTIVATE` (4).
+pub fn kept_window_placement(
+    mut wp: WindowPlacement,
+    pane: PaneRect,
+    exclusive: Option<(u32, u32)>,
+) -> WindowPlacement {
+    const SW_SHOWNORMAL_CMD: u32 = 1;
+    const SW_SHOWMAXIMIZED_CMD: u32 = 3;
+    const SW_SHOWNOACTIVATE_CMD: u32 = 4;
+    const SW_SHOW_CMD: u32 = 5;
+    const SW_RESTORE_CMD: u32 = 9;
+    const SW_SHOWDEFAULT_CMD: u32 = 10;
+    let (tw, th) = target_window_size(pane, exclusive);
+    wp.rc_normal_position = RECT {
+        left: pane.x,
+        top: pane.y,
+        right: pane.x.saturating_add(tw),
+        bottom: pane.y.saturating_add(th),
+    };
+    if matches!(
+        wp.show_cmd,
+        SW_SHOWNORMAL_CMD
+            | SW_SHOWMAXIMIZED_CMD
+            | SW_SHOW_CMD
+            | SW_RESTORE_CMD
+            | SW_SHOWDEFAULT_CMD
+    ) {
+        wp.show_cmd = SW_SHOWNOACTIVATE_CMD;
+    }
+    wp
+}
+
+/// Pure helper: whether `SetWindowDisplayAffinity(hwnd, affinity)` should be no-oped
+/// (returning `TRUE` / `1`) so a contained window cannot exclude itself from DWM/WGC
+/// capture.
+pub fn should_noop_display_affinity(affinity: u32, is_contained: bool) -> bool {
+    is_contained && matches!(affinity, WDA_MONITOR | WDA_EXCLUDEFROMCAPTURE)
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_set_window_placement(
+        h: isize,
+        lpwndpl: *const WindowPlacement,
+    ) -> i32 {
+        let Some(hook) = SET_WINDOW_PLACEMENT.get() else {
+            return 0;
+        };
+        if lpwndpl.is_null() {
+            return unsafe { hook.call(h, lpwndpl) };
+        }
+        maybe_promote_contained(h);
+        let Some(pane) = contained(h) else {
+            return unsafe { hook.call(h, lpwndpl) };
+        };
+        let orig = unsafe { *lpwndpl };
+        if (orig.length as usize) < std::mem::size_of::<WindowPlacement>() {
+            return unsafe { hook.call(h, lpwndpl) };
+        }
+        let patched = kept_window_placement(
+            orig,
+            pane,
+            crate::video::fullscreen::frame_window_size(),
+        );
+        if patched.rc_normal_position.left != orig.rc_normal_position.left
+            || patched.rc_normal_position.top != orig.rc_normal_position.top
+            || patched.rc_normal_position.right != orig.rc_normal_position.right
+            || patched.rc_normal_position.bottom != orig.rc_normal_position.bottom
+            || patched.show_cmd != orig.show_cmd
+        {
+            told_kept("SetWindowPlacement");
+        }
+        unsafe { hook.call(h, &patched) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_set_window_display_affinity(
+        h: isize,
+        affinity: u32,
+    ) -> i32 {
+        maybe_promote_contained(h);
+        if should_noop_display_affinity(affinity, contained(h).is_some()) {
+            crate::log_throttled!(3, |_| {
+                log!(
+                    "window: suppressed SetWindowDisplayAffinity(0x{h:x}, {affinity:#x}) on contained window so capture stays visible"
+                );
+            });
+            return 1;
+        }
+        SET_WINDOW_DISPLAY_AFFINITY
+            .get()
+            .map_or(0, |hook| unsafe { hook.call(h, affinity) })
     }
 }
 

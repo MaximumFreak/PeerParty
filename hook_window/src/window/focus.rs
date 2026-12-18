@@ -185,6 +185,7 @@ pub(super) fn post_active_unless_front(hwnd: usize, front: usize) -> Option<bool
     let h = hwnd as HWND;
     Some(unsafe {
         PostMessageW(h, WM_ACTIVATEAPP, 1, 0) != 0
+            && PostMessageW(h, WM_NCACTIVATE, 1, 0) != 0
             && PostMessageW(h, WM_ACTIVATE, 1, 0) != 0
             && PostMessageW(h, WM_SETFOCUS, 0, 0) != 0
     })

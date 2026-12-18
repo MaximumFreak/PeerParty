@@ -179,6 +179,7 @@ pub fn spoof_system_metric(index: i32, real: i32, vp: Option<(u32, u32)>) -> i32
     match index {
         SM_CXSCREEN | SM_CXFULLSCREEN | SM_CXVIRTUALSCREEN => clamp_i32(w),
         SM_CYSCREEN | SM_CYFULLSCREEN | SM_CYVIRTUALSCREEN => clamp_i32(h),
+        SM_XVIRTUALSCREEN | SM_YVIRTUALSCREEN => 0,
         _ => real,
     }
 }
@@ -292,6 +293,8 @@ pub(super) fn spoofed_metric(index: i32) -> bool {
         index,
         SM_CXSCREEN
             | SM_CXFULLSCREEN
+            | SM_XVIRTUALSCREEN
+            | SM_YVIRTUALSCREEN
             | SM_CXVIRTUALSCREEN
             | SM_CYSCREEN
             | SM_CYFULLSCREEN
@@ -563,9 +566,58 @@ pub fn pane_monitor() -> Option<isize> {
         x: pane.x.saturating_add(clamp_i32(pane.width / 2)),
         y: pane.y.saturating_add(clamp_i32(pane.height / 2)),
     };
-    // MONITOR_DEFAULTTOPRIMARY.
-    let mon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(at, 1) } as isize;
+    // MONITOR_DEFAULTTOPRIMARY; call through the original trampoline so hooking
+    // MonitorFromPoint cannot recurse back into pane_monitor().
+    let mon = match MONITOR_FROM_POINT.get() {
+        Some(h) => unsafe { h.call(at, 1) },
+        None => unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(at, 1) as isize },
+    };
     (mon != 0).then_some(mon)
+}
+
+/// Returns the pane's `HMONITOR` when display spoofing is active for this caller
+/// (matching the graphics-driver bypass and pane check used by `EnumDisplayMonitors`
+/// and `GetMonitorInfoW`).
+fn spoofed_pane_monitor() -> Option<isize> {
+    screen_for_caller()?;
+    pane_monitor()
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_monitor_from_window(h: isize, flags: u32) -> isize {
+        if (h != 0 || flags != 0)
+            && let Some(mon) = spoofed_pane_monitor()
+        {
+            return mon;
+        }
+        MONITOR_FROM_WINDOW
+            .get()
+            .map_or(0, |hook| unsafe { hook.call(h, flags) })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_monitor_from_rect(rect: *const RECT, flags: u32) -> isize {
+        if !rect.is_null()
+            && let Some(mon) = spoofed_pane_monitor()
+        {
+            return mon;
+        }
+        MONITOR_FROM_RECT
+            .get()
+            .map_or(0, |hook| unsafe { hook.call(rect, flags) })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_monitor_from_point(pt: POINT, flags: u32) -> isize {
+        if let Some(mon) = spoofed_pane_monitor() {
+            return mon;
+        }
+        MONITOR_FROM_POINT
+            .get()
+            .map_or(0, |hook| unsafe { hook.call(pt, flags) })
+    }
 }
 
 /// The Win32 display device name (such as `\\.\DISPLAY1`) of `mon`, read past
