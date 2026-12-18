@@ -634,6 +634,14 @@ fn connect_loopback(
     hc
 }
 
+/// Only peers currently connected to the LAN (or ourselves, for local loopback) can open
+/// a channel immediately; a cached `PeerId` for a departed peer would otherwise leave the
+/// connection stuck in `CONNECTING` forever after `lan.accept` drops the request.
+fn resolve_online_peer(peer: Option<PeerId>, lan: Option<&Lan>) -> Option<PeerId> {
+    let lan = lan?;
+    peer.filter(|&p| p == lan.me() || lan.peer_ip(p).is_some())
+}
+
 /// Starts an outgoing connection on `socket` to `peer` (or a failed one without).
 /// `server`: made through a game server's interface; `remote_id`: the SteamID there
 /// when not the player's (0).
@@ -650,6 +658,8 @@ fn connect(
 ) -> u32 {
     crate::steam::gs::note_join_activity();
     let _ = my_steam_id();
+    let lan = lan();
+    let peer = resolve_online_peer(peer, lan);
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let h = new_handle(&mut s);
     let mut c = new_conn(peer, socket.clone(), 0, opts.status_cb, addr);
@@ -658,7 +668,7 @@ fn connect(
     c.remote_id = remote_id;
     s.conns.insert(h, c);
     set_state(&mut s, h, CONNECTING);
-    match (peer, lan(), wait_for) {
+    match (peer, lan, wait_for) {
         (Some(p), Some(lan), _) => {
             drop(s);
             lan.accept(p, &socket);
@@ -713,7 +723,7 @@ fn retry_waiting() {
                 (peer, peer.map_or(0, |p| ip_listener_server(p, port)))
             }
             Wait::Steam(id) => (
-                peer_of(id),
+                resolve_online_peer(peer_of(id), Some(lan)),
                 if crate::steam::gs::is_server(id) {
                     id
                 } else {
@@ -2978,5 +2988,27 @@ mod tests {
         let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
         assert!(!s.sessions.contains(&p1));
         assert!(!s.sessions.contains(&p2));
+    }
+
+    #[test]
+    fn resolve_online_peer_rejects_disconnected_cached_peer() {
+        let lan = Lan::start(peerparty_core::Options {
+            game: "test-gns-online".into(),
+            identity: peerparty_core::Identity::ephemeral("self"),
+            discovery_port: 0,
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: false,
+            public_voice: None,
+        })
+        .expect("start");
+        let me = lan.me();
+        let departed = PeerId([0x77; 16]);
+        assert_eq!(resolve_online_peer(Some(me), Some(&lan)), Some(me));
+        assert_eq!(resolve_online_peer(Some(departed), Some(&lan)), None);
+        assert_eq!(resolve_online_peer(None, Some(&lan)), None);
+        assert_eq!(resolve_online_peer(Some(me), None), None);
     }
 }
