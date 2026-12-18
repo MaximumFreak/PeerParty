@@ -693,3 +693,107 @@ fn fuzz_sql_filters_and_websocket_frames() {
         while ws::read_frame(&mut c).is_ok() {}
     }
 }
+
+#[test]
+fn v16_and_v18_empty_collections_and_special_floats_round_trip() {
+    let dt = DictTy {
+        key: Ty::Str,
+        val: Ty::Int,
+    };
+    let values = [
+        Value::Bytes(vec![]),
+        Value::Bools(vec![]),
+        Value::Shorts(vec![]),
+        Value::Ints(vec![]),
+        Value::Longs(vec![]),
+        Value::Floats(vec![]),
+        Value::Doubles(vec![]),
+        Value::Strs(vec![]),
+        Value::Objects(vec![]),
+        Value::Hashtable(vec![]),
+        Value::Hashtables(vec![]),
+        Value::Dict(dt.clone(), vec![]),
+        Value::Dicts(dt, vec![]),
+        Value::Float(f32::INFINITY),
+        Value::Float(f32::NEG_INFINITY),
+        Value::Double(f64::INFINITY),
+        Value::Double(f64::NEG_INFINITY),
+        Value::Int(i32::MIN),
+        Value::Int(i32::MAX),
+        Value::Long(i64::MIN),
+        Value::Long(i64::MAX),
+    ];
+    for p in [Proto::V16, Proto::V18] {
+        for v in &values {
+            let b = enc(p, v);
+            assert_eq!(dec(p, &b), *v, "{p:?} {v:?}");
+        }
+    }
+}
+
+#[test]
+fn v18_integer_boundary_encodings_round_trip() {
+    let ints = [
+        0,
+        1,
+        -1,
+        127,
+        -128,
+        255,
+        -255,
+        256,
+        -256,
+        65_535,
+        -65_535,
+        65_536,
+        -65_536,
+        i32::MAX,
+        i32::MIN,
+    ];
+    for n in ints {
+        let v = Value::Int(n);
+        assert_eq!(dec(Proto::V18, &enc(Proto::V18, &v)), v, "int {n}");
+    }
+    let longs = [
+        0i64,
+        1,
+        -1,
+        255,
+        -255,
+        256,
+        -256,
+        65_535,
+        -65_535,
+        65_536,
+        -65_536,
+        i32::MAX as i64 + 1,
+        i32::MIN as i64 - 1,
+        i64::MAX,
+        i64::MIN,
+    ];
+    for n in longs {
+        let v = Value::Long(n);
+        assert_eq!(dec(Proto::V18, &enc(Proto::V18, &v)), v, "long {n}");
+    }
+}
+
+#[test]
+fn http_init_v16_and_malformed_requests() {
+    let mut body = Vec::new();
+    Proto::V16.write_value(&mut body, &s("V16_TOKEN")).unwrap();
+    let mut req = format!(
+        "POST /?init&app=app-v16&clientversion=4.1.6.0&protocol=GpBinaryV16 HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    req.extend_from_slice(&body);
+    let h = parse_hello(&req).unwrap();
+    assert_eq!(h.token.as_deref(), Some("V16_TOKEN"));
+    assert_eq!(h.init.app_id, "app-v16");
+    assert_eq!((h.init.proto_major, h.init.proto_minor), (1, 6));
+    assert_eq!(h.init.version, [4, 1, 6, 0]);
+    assert!(!h.init.ipv6);
+
+    assert!(parse_hello(b"POST /?init HTTP/1.1\r\nHost: x").is_err());
+    assert!(parse_hello(b"").is_err());
+}
