@@ -207,6 +207,12 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("normcore", "Normcore", env::MODE_NORMCORE, AutoProbe::None)
     },
+    // Colyseus (*.colyseus.cloud, *.colyseus.dev) or custom hosts HTTP matchmaker + WebSocket relay (hook/src/colyseus/).
+    SdkEntry {
+        layer: Some("colyseus"),
+        uses_https: true,
+        ..sdk("colyseus", "Colyseus", env::MODE_COLYSEUS, AutoProbe::None)
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -451,6 +457,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("colyseus", true)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -669,6 +679,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Colyseus",
+        label: "Colyseus",
+        layer: "colyseus",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -785,6 +801,7 @@ mod tests {
                 "lootlocker",
                 "beamable",
                 "normcore",
+                "colyseus",
                 "demonware",
                 "shift",
                 "blaze",
@@ -810,6 +827,7 @@ mod tests {
                 "lootlocker",
                 "beamable",
                 "normcore",
+                "colyseus",
                 "demonware",
                 "shift",
                 "blaze",
@@ -833,6 +851,7 @@ mod tests {
                 "lootlocker",
                 "beamable",
                 "normcore",
+                "colyseus",
                 "demonware",
                 "shift",
                 "blaze",
@@ -958,6 +977,7 @@ mod tests {
                 "beamable",
                 "blaze",
                 "coherence",
+                "colyseus",
                 "discord",
                 "eos",
                 "galaxy",

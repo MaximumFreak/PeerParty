@@ -36,6 +36,7 @@ mod accelbyte;
 mod beamable;
 mod blaze;
 mod coherence;
+mod colyseus;
 mod demonware;
 mod discord;
 mod eos;

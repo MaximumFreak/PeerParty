@@ -1143,3 +1143,33 @@ fn lootlocker_parsers_reject_hostile_bytes() {
         }
     });
 }
+
+#[test]
+fn colyseus_parsers_reject_hostile_bytes() {
+    survives("colyseus::config_and_protocol", |b| {
+        let text = String::from_utf8_lossy(b);
+        let _ = crate::colyseus::config::parse_config_hosts(&text);
+        let _ = crate::colyseus::config::is_host(&text);
+        let _ = crate::colyseus::protocol::percent_decode(&text);
+        let _ = crate::colyseus::protocol::is_refused_path(&text);
+        let _ = crate::colyseus::protocol::decode_join_room(b);
+        let _ = crate::colyseus::protocol::parse_client_frame(b);
+        let _ = crate::colyseus::protocol::decode_lan_relay(b);
+        for (method, path) in [
+            ("POST", "/matchmake/joinOrCreate/room"),
+            ("POST", "/matchmake/create/room"),
+            ("POST", "/matchmake/join/room"),
+            ("POST", "/matchmake/joinById/room_id"),
+            ("POST", "/matchmake/reconnect/room_id"),
+            ("GET", "/matchmake/room"),
+            ("GET", "/matchmake/health"),
+        ] {
+            let _ = crate::colyseus::handle(&Request {
+                method: method.into(),
+                path: path.into(),
+                headers: vec![("Host".into(), "demo.colyseus.cloud".into())],
+                body: b.to_vec(),
+            });
+        }
+    });
+}
