@@ -418,7 +418,7 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
                 }
                 let by_ordinal = if wide { v >> 63 != 0 } else { v >> 31 != 0 };
                 let slot = base.add(f_rva) as *mut usize;
-                if by_ordinal {
+                if by_ordinal && slot.is_aligned() {
                     out.push(OrdinalImport {
                         ordinal: (v & 0xffff) as u16,
                         slot,
@@ -546,10 +546,14 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
                 if !inside(hint_name_rva, 1) {
                     continue;
                 }
+                let slot = base.add(f_rva) as *mut usize;
+                if !slot.is_aligned() {
+                    continue;
+                }
                 out.push(Import {
                     dll: dll.clone(),
                     name: read_name(base, hint_name_rva, size),
-                    slot: base.add(f_rva) as *mut usize,
+                    slot,
                     unbound: v as usize,
                 });
             }
@@ -572,6 +576,9 @@ static WRITE_SLOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+    if slot.is_null() || !slot.is_aligned() {
+        return false;
+    }
     let _guard = WRITE_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         let mut old = 0u32;
@@ -778,5 +785,14 @@ mod tests {
         assert_ne!(queried, 0);
         assert_eq!(mbi.Protect & 0xff, PAGE_READONLY);
         unsafe { VirtualFree(page, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn write_slot_rejects_null_and_unaligned_pointers() {
+        assert!(!unsafe { write_slot(std::ptr::null_mut(), 0x1234) });
+        let mut buf = [0usize; 2];
+        let unaligned = (buf.as_mut_ptr() as *mut u8).wrapping_add(1) as *mut usize;
+        assert!(!unsafe { write_slot(unaligned, 0x1234) });
+        assert_eq!(buf, [0, 0]);
     }
 }
