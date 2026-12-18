@@ -906,4 +906,19 @@ fn announce_surface_allows_same_swapchain_downward_resize_and_larger_takeover() 
         None,
     );
     assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g3);
+
+    // A smaller secondary swap chain resizing itself (`replacing = Some(other_gen)` where
+    // `other_gen != cur`) must still be deferred while `g3` is actively presenting.
+    let secondary_old = next_generation();
+    let secondary_new = next_generation();
+    ring::announce_surface(
+        SurfaceMsg {
+            generation: secondary_new,
+            width: 640,
+            height: 360,
+            ..SurfaceMsg::default()
+        },
+        Some(secondary_old),
+    );
+    assert_eq!(STATE.atomics.current.load(Ordering::Acquire), g3);
 }

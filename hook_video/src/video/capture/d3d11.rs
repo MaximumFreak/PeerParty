@@ -182,7 +182,7 @@ impl D3d11Ring {
         self.report_replacing(None, api);
     }
 
-    pub(super) fn report_replacing(&self, replacing: Option<u32>, api: &str) {
+    pub(in crate::video) fn report_replacing(&self, replacing: Option<u32>, api: &str) {
         let k = Kind {
             width: self.width,
             height: self.height,

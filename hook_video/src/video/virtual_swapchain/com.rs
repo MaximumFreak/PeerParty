@@ -1499,6 +1499,7 @@ fn resize_impl(
         let sample_count = inner.desc.sample_count;
         let sample_quality = inner.desc.sample_quality;
 
+        let prev_gen = inner.backend.current_generation();
         // Allocate the new ring before mutating queue/overlay state so a failure leaves
         // the existing swapchain intact.
         match &mut inner.backend {
@@ -1577,7 +1578,7 @@ fn resize_impl(
         inner.source_size = (rw, rh);
         inner.current_slot = 0;
         inner.reported_epoch = 0;
-        inner.ensure_reported();
+        inner.ensure_reported_replacing(prev_gen);
         (rw, rh, inner.hwnd)
     };
 

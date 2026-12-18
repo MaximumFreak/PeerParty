@@ -130,7 +130,7 @@ impl SharedD3d12Ring {
         fence_completed(self.release_fence.as_ref())
     }
 
-    pub(super) fn report(&self, color_space: u32) {
+    pub(super) fn report_replacing(&self, replacing: Option<u32>, color_space: u32) {
         if self.handles.len() < SLOTS + 2 {
             return;
         }
@@ -140,7 +140,8 @@ impl SharedD3d12Ring {
             format: self.format,
             color_space,
         };
-        capture::report(
+        capture::report_replacing(
+            replacing,
             self.generation,
             &self.handles[..SLOTS],
             self.handles[SLOTS],
