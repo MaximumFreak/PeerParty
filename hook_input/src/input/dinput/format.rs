@@ -18,6 +18,10 @@ pub(super) fn parse_format(f: &DataFormat) -> Option<Format> {
     }
     let mut objs = Vec::new();
     let (mut axes, mut sliders, mut povs, mut buttons) = (0u8, 0u8, 0u8, 0u8);
+    // DIJOYSTATE2 repeats the 8 axis GUIDs for velocity, acceleration, and force;
+    // record only the first (position) occurrence of each axis so buffered reads do
+    // not emit duplicate events for the same axis.
+    let mut seen_axes = 0u8;
     for i in 0..f.num_objs as usize {
         let o = unsafe { &*((f.objs as usize + i * f.obj_size as usize) as *const ObjFormat) };
         let data1 = if o.guid.is_null() {
@@ -33,7 +37,7 @@ pub(super) fn parse_format(f: &DataFormat) -> Option<Format> {
             Some(0xA36D02F5) => Some(What::Axis(4)),
             Some(0xA36D02E3) => Some(What::Axis(5)),
             Some(0xA36D02E4) => {
-                sliders += 1;
+                sliders = sliders.saturating_add(1);
                 Some(What::Axis(5 + sliders.min(2)))
             }
             Some(0xA36D02F2) => Some(What::Pov(0)),
@@ -48,11 +52,12 @@ pub(super) fn parse_format(f: &DataFormat) -> Option<Format> {
         let what = match what {
             // Any axis: the next one not named yet, in X ... Rz order.
             Some(What::Axis(8)) => {
-                while axes < 8 && objs.iter().any(|o: &Obj| o.what == What::Axis(axes)) {
+                while axes < 8 && (seen_axes & (1 << axes)) != 0 {
                     axes += 1;
                 }
                 (axes < 8).then_some(What::Axis(axes))
             }
+            Some(What::Axis(n)) if n < 8 && (seen_axes & (1 << n)) != 0 => None,
             Some(What::Pov(_)) => {
                 povs = povs.saturating_add(1);
                 Some(What::Pov(povs - 1))
@@ -73,6 +78,11 @@ pub(super) fn parse_format(f: &DataFormat) -> Option<Format> {
                 .checked_add(width)
                 .is_some_and(|end| end <= f.data_size)
         {
+            if let What::Axis(n) = what
+                && n < 8
+            {
+                seen_axes |= 1 << n;
+            }
             objs.push(Obj { ofs: o.ofs, what });
         }
     }

@@ -462,6 +462,90 @@ fn parse_format_rejects_overflowing_offset_and_saturates_povs() {
 }
 
 #[test]
+fn parse_format_deduplicates_dijoystate2_axis_blocks() {
+    let mk_guid = |d1: u32| {
+        let mut g = [0u8; 16];
+        g[0..4].copy_from_slice(&d1.to_le_bytes());
+        g
+    };
+    let axis_guids = [
+        mk_guid(0xA36D_02E0), // X
+        mk_guid(0xA36D_02E1), // Y
+        mk_guid(0xA36D_02E2), // Z
+        mk_guid(0xA36D_02F4), // Rx
+        mk_guid(0xA36D_02F5), // Ry
+        mk_guid(0xA36D_02E3), // Rz
+        mk_guid(0xA36D_02E4), // Slider 0
+        mk_guid(0xA36D_02E4), // Slider 1
+    ];
+    let pov_guid = mk_guid(0xA36D_02F2);
+    let btn_guid = mk_guid(0xA36D_02F0);
+
+    let mut objs = Vec::new();
+    // Position (0..32), velocity (176..208), acceleration (208..240), force (240..272).
+    for base in [0u32, 176, 208, 240] {
+        for (i, g) in axis_guids.iter().enumerate() {
+            objs.push(ObjFormat {
+                guid: g,
+                ofs: base + (i as u32) * 4,
+                ty: 0x03 | 0x00FF_FF00,
+                flags: 0,
+            });
+        }
+    }
+    objs.push(ObjFormat {
+        guid: &pov_guid,
+        ofs: 32,
+        ty: 0x10 | 0x00FF_FF00,
+        flags: 0,
+    });
+    objs.push(ObjFormat {
+        guid: &btn_guid,
+        ofs: 48,
+        ty: 0x0C | 0x00FF_FF00,
+        flags: 0,
+    });
+
+    let df = DataFormat {
+        size: size_of::<DataFormat>() as u32,
+        obj_size: size_of::<ObjFormat>() as u32,
+        flags: 1,
+        data_size: 272,
+        num_objs: objs.len() as u32,
+        objs: objs.as_ptr(),
+    };
+    let f = parse_format(&df).unwrap();
+    let axes: Vec<(u32, u8)> = f
+        .objs
+        .iter()
+        .filter_map(|o| match o.what {
+            What::Axis(n) => Some((o.ofs, n)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        axes,
+        vec![
+            (0, 0),
+            (4, 1),
+            (8, 2),
+            (12, 3),
+            (16, 4),
+            (20, 5),
+            (24, 6),
+            (28, 7),
+        ],
+        "only the first (position) block of DIJOYSTATE2 axes should be recorded"
+    );
+    assert!(f.objs.iter().any(|o| o.ofs == 32 && o.what == What::Pov(0)));
+    assert!(
+        f.objs
+            .iter()
+            .any(|o| o.ofs == 48 && o.what == What::Button(0))
+    );
+}
+
+#[test]
 fn xinput_side_own_joystick_serves_live_pad_while_non_xinput_stays_own() {
     let _turn = crate::overlay::test_turn();
     STATE.reset();
