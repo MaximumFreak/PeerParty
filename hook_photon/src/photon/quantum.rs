@@ -261,7 +261,8 @@ impl BitWriter {
     }
 
     fn write_raw_bits(&mut self, bits: &[u8], bit_len: usize) {
-        for idx in 0..bit_len {
+        let clamped = bit_len.min(bits.len().saturating_mul(8));
+        for idx in 0..clamped {
             let b = (bits[idx / 8] >> (idx % 8)) & 1;
             self.write_bool(b != 0);
         }
@@ -405,8 +406,8 @@ fn read_session_config(
     if is_null {
         return Some((SessionTiming::default(), None));
     }
-    let is_120 = protocol_version == "1.2.0.0";
-    let is_121 = protocol_version == "1.2.1.0";
+    let is_120 = protocol_version == "1.2.0" || protocol_version.starts_with("1.2.0.");
+    let is_121 = protocol_version == "1.2.1" || protocol_version.starts_with("1.2.1.");
 
     let mut timing = SessionTiming::default();
     let player_count = r.read_i32()?;
@@ -532,16 +533,42 @@ impl Plugin {
 
     pub fn left(&mut self, actor: i32, log: &mut Vec<String>) -> Out {
         if let Some(peer) = self.peers.remove(&actor) {
+            for slot in &peer.slots {
+                self.last_repeatable.remove(slot);
+            }
             log.push(format!(
                 "photon quantum: actor {actor} left (slots {:?}, {} peers remaining)",
                 peer.slots,
                 self.peers.len()
             ));
         }
+        let mut out = Vec::new();
         if self.config_requested_from == Some(actor) {
             self.config_requested_from = None;
+            if self.sim_start_ms.is_none()
+                && (self.session_config_raw.is_none() || self.runtime_config.is_none())
+                && let Some(next_actor) = self.peers.keys().next().copied()
+            {
+                self.config_requested_from = Some(next_actor);
+                if self.session_config_raw.is_none() {
+                    out.push(OutEvent {
+                        to: next_actor,
+                        code: PROTOCOL_EVENT,
+                        reliable: true,
+                        payload: encode_session_config_request(),
+                    });
+                }
+                if self.runtime_config.is_none() {
+                    out.push(OutEvent {
+                        to: next_actor,
+                        code: PROTOCOL_EVENT,
+                        reliable: true,
+                        payload: encode_runtime_config_request(),
+                    });
+                }
+            }
         }
-        Vec::new()
+        out
     }
 
     pub fn next_tick(&self, now: i64) -> Option<i64> {
@@ -626,6 +653,18 @@ impl Plugin {
                     let req_count = req_players.clamp(1, MAX_SLOTS as i32);
                     let slots = if let Some(existing) = self.peers.get(&sender) {
                         existing.slots.clone()
+                    } else if self.next_slot.saturating_add(req_count) > MAX_SLOTS as i32 {
+                        log.push(format!(
+                            "photon quantum: rejecting actor {sender} join (requested {req_count} slots, next_slot={}, max={MAX_SLOTS})",
+                            self.next_slot
+                        ));
+                        out.push(OutEvent {
+                            to: sender,
+                            code: PROTOCOL_EVENT,
+                            reliable: true,
+                            payload: encode_joined(false, &[]),
+                        });
+                        continue;
                     } else {
                         let mut assigned = Vec::with_capacity(req_count as usize);
                         for _ in 0..req_count {
@@ -727,6 +766,9 @@ impl Plugin {
                 MSG_SET_PLAYER_DATA => {
                     let Some(index) = r.read_i32() else { break };
                     let Some(data) = r.read_bytes() else { break };
+                    if !(0..MAX_SLOTS as i32).contains(&index) {
+                        continue;
+                    }
                     log.push(format!(
                         "photon quantum: SetPlayerData from actor {sender} index={index} ({} bytes)",
                         data.as_ref().map_or(0, Vec::len)
@@ -834,10 +876,16 @@ impl Plugin {
             {
                 continue;
             }
+            inp.flags &= !(FLAG_REPLACED_BY_SERVER | FLAG_PLAYER_NOT_PRESENT);
             if inp.flags & FLAG_REPEATABLE != 0 {
-                self.last_repeatable.insert(inp.player_index, inp.clone());
+                let newer = self
+                    .last_repeatable
+                    .get(&inp.player_index)
+                    .is_none_or(|prev| inp.tick >= prev.tick);
+                if newer {
+                    self.last_repeatable.insert(inp.player_index, inp.clone());
+                }
             }
-            inp.flags &= !FLAG_REPLACED_BY_SERVER;
             self.pending_inputs
                 .entry(inp.tick)
                 .or_default()
@@ -1204,5 +1252,97 @@ mod tests {
         let decoded2 = decode_inputs(&verified2[0].payload);
         assert_eq!(decoded2.len(), 2);
         assert_ne!(decoded2[1].flags & FLAG_PLAYER_NOT_PRESENT, 0);
+    }
+
+    #[test]
+    fn config_request_fails_over_when_first_peer_leaves() {
+        let mut p = Plugin::new();
+        let mut log = Vec::new();
+
+        let out1 = p.handle(
+            1,
+            PROTOCOL_EVENT,
+            &encode_join("c1", "1.2.2.0", 1),
+            1000,
+            &mut log,
+        );
+        assert_eq!(out1.len(), 3);
+
+        let out2 = p.handle(
+            2,
+            PROTOCOL_EVENT,
+            &encode_join("c2", "1.2.2.0", 1),
+            1010,
+            &mut log,
+        );
+        assert_eq!(out2.len(), 1);
+
+        // Actor 1 disconnects before replying with configs -> actor 2 must be prompted.
+        let failover = p.left(1, &mut log);
+        assert_eq!(failover.len(), 2);
+        assert_eq!(failover[0].to, 2);
+        assert_eq!(failover[0].payload[0], MSG_SESSION_CONFIG);
+        assert_eq!(failover[1].to, 2);
+        assert_eq!(failover[1].payload[0], MSG_RUNTIME_CONFIG);
+    }
+
+    #[test]
+    fn join_rejects_when_slots_exhausted_and_bounds_player_data_and_repeatable_order() {
+        let mut p = Plugin::new();
+        let mut log = Vec::new();
+
+        // Fill all MAX_SLOTS with actor 1.
+        let out1 = p.handle(
+            1,
+            PROTOCOL_EVENT,
+            &encode_join("c1", "1.2.1.3", MAX_SLOTS as i32),
+            1000,
+            &mut log,
+        );
+        assert_eq!(out1[0].payload[0], MSG_JOINED);
+
+        // Actor 2 exceeds MAX_SLOTS -> Joined(confirmed = false, []).
+        let out2 = p.handle(
+            2,
+            PROTOCOL_EVENT,
+            &encode_join("c2", "1.2.1.3", 1),
+            1010,
+            &mut log,
+        );
+        assert_eq!(out2.len(), 1);
+        let mut r = BitReader::new(&out2[0].payload);
+        assert_eq!(r.read_u8(), Some(MSG_JOINED));
+        assert_eq!(r.read_bool(), Some(false));
+        assert!(!p.peers.contains_key(&2));
+
+        // Out-of-bounds SetPlayerData index is ignored.
+        let bad_pd = encode_set_player_data(999, Some(&[1, 2]));
+        assert!(
+            p.handle(1, SIMULATION_EVENT, &bad_pd, 1020, &mut log)
+                .is_empty()
+        );
+        assert!(p.player_data.is_empty());
+
+        // Out-of-order repeatable input does not overwrite a newer tick's repeatable data.
+        let newer_inp = encode_inputs(&[TickInput {
+            tick: 5,
+            player_index: 0,
+            rpc: None,
+            data: Some(vec![0x55]),
+            flags: FLAG_REPEATABLE | FLAG_PLAYER_NOT_PRESENT,
+        }]);
+        let older_inp = encode_inputs(&[TickInput {
+            tick: 3,
+            player_index: 0,
+            rpc: None,
+            data: Some(vec![0x33]),
+            flags: FLAG_REPEATABLE,
+        }]);
+        p.handle(1, INPUT_EVENT, &newer_inp, 1030, &mut log);
+        p.handle(1, INPUT_EVENT, &older_inp, 1035, &mut log);
+        let cached = p.last_repeatable.get(&0);
+        assert_eq!(cached.map(|i| i.tick), Some(5));
+        assert_eq!(cached.and_then(|i| i.data.as_deref()), Some(&[0x55][..]));
+        assert_eq!(cached.map(|i| i.flags & FLAG_PLAYER_NOT_PRESENT), Some(0));
     }
 }
