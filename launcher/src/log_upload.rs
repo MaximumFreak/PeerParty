@@ -13,8 +13,8 @@ use peerparty_core::sync::Mutex;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
@@ -65,10 +65,13 @@ fn state() -> &'static Mutex<Option<Status>> {
 }
 
 fn set_status(generation: u64, next: Status, wake: &(dyn Fn() + Send + Sync)) -> bool {
-    if GEN.load(Ordering::Acquire) != generation {
-        return false;
+    {
+        let mut guard = state().lock();
+        if GEN.load(Ordering::Acquire) != generation {
+            return false;
+        }
+        *guard = Some(next);
     }
-    *state().lock() = Some(next);
     wake();
     true
 }
@@ -78,8 +81,9 @@ pub fn status() -> Option<Status> {
 }
 
 pub fn cancel() {
+    let mut guard = state().lock();
     GEN.fetch_add(1, Ordering::AcqRel);
-    *state().lock() = None;
+    *guard = None;
 }
 
 fn token_path() -> PathBuf {
@@ -219,15 +223,37 @@ fn load_token_from(path: &Path) -> Option<String> {
     }
 }
 
+/// Matches an HTTP status code reported by WinHTTP (`HTTP <code>`) or `curl --fail`
+/// (`returned error: <code>`) without matching unrelated numbers (ports, timeouts, OS error codes).
+fn has_http_status(err: &str, code: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    for prefix in ["http ", "error: "] {
+        let needle = format!("{prefix}{code}");
+        let mut start = 0;
+        while let Some(pos) = lower[start..].find(&needle) {
+            let after = start + pos + needle.len();
+            if lower[after..]
+                .bytes()
+                .next()
+                .is_none_or(|b| !b.is_ascii_digit())
+            {
+                return true;
+            }
+            start = after;
+        }
+    }
+    false
+}
+
 /// Only HTTP 401 indicates an invalid, expired, or revoked OAuth token. HTTP 403 on
 /// `POST /gists` is commonly a GitHub secondary/abuse rate limit and must not wipe a
 /// valid saved sign-in.
 fn is_auth_error(err: &str) -> bool {
-    err.contains("401")
+    has_http_status(err, "401")
 }
 
 fn is_forbidden_error(err: &str) -> bool {
-    err.contains("403")
+    has_http_status(err, "403")
 }
 
 pub fn client_id() -> String {
@@ -246,17 +272,29 @@ pub fn recent_log_count() -> usize {
 /// Starts the GitHub Device Flow upload on a background thread, calling `wake` on every
 /// state change so the UI repaints immediately.
 pub fn start_in_background(wake: impl Fn() + Send + Sync + 'static) {
-    let generation = GEN.fetch_add(1, Ordering::AcqRel) + 1;
-    *state().lock() = Some(Status::RequestingCode);
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+    let generation = {
+        let mut guard = state().lock();
+        let gen_id = GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        *guard = Some(Status::RequestingCode);
+        gen_id
+    };
     wake();
-    std::thread::Builder::new()
+    let wake_thread = Arc::clone(&wake);
+    if let Err(e) = std::thread::Builder::new()
         .name("peerparty-log-upload".into())
         .spawn(move || {
-            if let Err(e) = run_flow(generation, &crate::platform::logs_dir(), &wake) {
-                set_status(generation, Status::Failed(e), &wake);
+            if let Err(e) = run_flow(generation, &crate::platform::logs_dir(), &*wake_thread) {
+                set_status(generation, Status::Failed(e), &*wake_thread);
             }
         })
-        .ok();
+    {
+        set_status(
+            generation,
+            Status::Failed(format!("could not start log upload thread: {e}")),
+            &*wake,
+        );
+    }
 }
 
 /// Synchronous CLI flow (`peerparty --upload-logs`), rendering QR codes in the terminal.
@@ -854,5 +892,8 @@ mod tests {
         ));
         assert!(!is_auth_error("HTTP 500"));
         assert!(!is_auth_error("could not resolve host"));
+        assert!(!is_auth_error("timeout after 4012 ms"));
+        assert!(!is_auth_error("WinHttpSendRequest: 1401"));
+        assert!(!is_forbidden_error("connect to 127.0.0.1:4030 failed"));
     }
 }
