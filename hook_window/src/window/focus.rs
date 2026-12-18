@@ -62,12 +62,8 @@ pub(super) fn keep_focus(hwnd: usize) {
     let was = unsafe { set_real_proc(h, unicode, wrap) };
     {
         let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
-        if was == 0 || was == wrap {
-            w.retain(|x| x.hwnd != hwnd);
+        if !finish_wrap_old(&mut w, hwnd, old, was, wrap) {
             return;
-        }
-        if let Some(x) = w.iter_mut().find(|x| x.hwnd == hwnd) {
-            x.old = was as usize;
         }
     }
     log!(
@@ -75,6 +71,28 @@ pub(super) fn keep_focus(hwnd: usize) {
         if unicode { "Unicode" } else { "ANSI" }
     );
     tell_active_after_wrap(hwnd);
+}
+
+/// Reconciles `Wrapped.old` after `set_real_proc` completes: updates `old` to the
+/// procedure Windows actually replaced (`was`) unless `proc_set_by_game` already
+/// updated `Wrapped.old` on another thread after `wrap` was installed.
+pub(super) fn finish_wrap_old(
+    wrapped: &mut Vec<Wrapped>,
+    hwnd: usize,
+    old: isize,
+    was: isize,
+    wrap: isize,
+) -> bool {
+    if was == 0 || was == wrap {
+        wrapped.retain(|x| x.hwnd != hwnd);
+        return false;
+    }
+    if let Some(x) = wrapped.iter_mut().find(|x| x.hwnd == hwnd)
+        && x.old == old as usize
+    {
+        x.old = was as usize;
+    }
+    true
 }
 
 /// A window wrapped while it isn't in front may have lost the focus before the wrapper

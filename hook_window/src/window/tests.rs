@@ -1270,3 +1270,30 @@ fn enum_display_monitors_clips_virtual_pane_rect() {
     assert!(clipped(Some(rect(100, 100, 100, 200))).is_none());
     assert!(clipped(Some(rect(400, 100, 200, 300))).is_none());
 }
+
+#[test]
+fn finish_wrap_old_preserves_concurrent_wndproc_update() {
+    let wrap: isize = 0x7000;
+    let p1: isize = 0x1000;
+    let p2: isize = 0x2000;
+    let mut wrapped = vec![focus::Wrapped {
+        hwnd: 0x42,
+        old: p1 as usize,
+        unicode: true,
+        owed_active: false,
+    }];
+
+    // Pre-install race: another thread changed WndProc from p1 -> p2 before set_real_proc,
+    // so Windows returns was = p2 while wrapped.old is still p1.
+    assert!(focus::finish_wrap_old(&mut wrapped, 0x42, p1, p2, wrap));
+    assert_eq!(wrapped[0].old, p2 as usize);
+
+    // Post-install race: proc_set_by_game already updated wrapped.old from p1 -> p2 after
+    // set_real_proc installed wrap (returning was = p1); finish_wrap_old must not clobber p2.
+    assert!(focus::finish_wrap_old(&mut wrapped, 0x42, p1, p1, wrap));
+    assert_eq!(wrapped[0].old, p2 as usize);
+
+    // Failure or self-wrap removes the entry cleanly.
+    assert!(!focus::finish_wrap_old(&mut wrapped, 0x42, p2, 0, wrap));
+    assert!(wrapped.is_empty());
+}

@@ -144,6 +144,7 @@ fn is_software(key: isize, sub: &str) -> bool {
 trait RegChar: Copy + std::panic::RefUnwindSafe {
     fn read(p: *const Self) -> Option<String>;
     fn encode(s: &str) -> Option<Vec<Self>>;
+    fn key_exists(key: isize, sub: *const Self) -> bool;
 }
 
 impl RegChar for u16 {
@@ -156,6 +157,35 @@ impl RegChar for u16 {
     }
     fn encode(s: &str) -> Option<Vec<Self>> {
         Some(s.encode_utf16().chain(Some(0)).collect())
+    }
+    fn key_exists(key: isize, sub: *const Self) -> bool {
+        const KEY_QUERY_VALUE: u32 = 0x0001;
+        const ERROR_FILE_NOT_FOUND: i32 = 2;
+        const ERROR_PATH_NOT_FOUND: i32 = 3;
+        let _err = LastErrorGuard::new();
+        let mut h: isize = 0;
+        let rc = if let Some(real) = OPEN_EX_W.get() {
+            unsafe { real.call(key, sub, 0, KEY_QUERY_VALUE, &mut h) }
+        } else {
+            use windows_sys::Win32::System::Registry::{HKEY, RegOpenKeyExW};
+            let mut hk: HKEY = std::ptr::null_mut();
+            let rc = unsafe { RegOpenKeyExW(key as HKEY, sub, 0, KEY_QUERY_VALUE, &mut hk) } as i32;
+            h = hk as isize;
+            rc
+        };
+        if rc == 0 {
+            if let Some(close) = CLOSE.get() {
+                unsafe { close.call(h) };
+            } else {
+                unsafe {
+                    windows_sys::Win32::System::Registry::RegCloseKey(
+                        h as windows_sys::Win32::System::Registry::HKEY,
+                    );
+                }
+            }
+            return true;
+        }
+        !matches!(rc, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
     }
 }
 
@@ -195,6 +225,35 @@ impl RegChar for u8 {
             )
         };
         Some(out)
+    }
+    fn key_exists(key: isize, sub: *const Self) -> bool {
+        const KEY_QUERY_VALUE: u32 = 0x0001;
+        const ERROR_FILE_NOT_FOUND: i32 = 2;
+        const ERROR_PATH_NOT_FOUND: i32 = 3;
+        let _err = LastErrorGuard::new();
+        let mut h: isize = 0;
+        let rc = if let Some(real) = OPEN_EX_A.get() {
+            unsafe { real.call(key, sub, 0, KEY_QUERY_VALUE, &mut h) }
+        } else {
+            use windows_sys::Win32::System::Registry::{HKEY, RegOpenKeyExA};
+            let mut hk: HKEY = std::ptr::null_mut();
+            let rc = unsafe { RegOpenKeyExA(key as HKEY, sub, 0, KEY_QUERY_VALUE, &mut hk) } as i32;
+            h = hk as isize;
+            rc
+        };
+        if rc == 0 {
+            if let Some(close) = CLOSE.get() {
+                unsafe { close.call(h) };
+            } else {
+                unsafe {
+                    windows_sys::Win32::System::Registry::RegCloseKey(
+                        h as windows_sys::Win32::System::Registry::HKEY,
+                    );
+                }
+            }
+            return true;
+        }
+        !matches!(rc, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
     }
 }
 
@@ -667,13 +726,21 @@ fn get_value_impl<C: RegChar>(
     sub: *const C,
     call: impl Fn(isize, *const C) -> i32,
 ) -> i32 {
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
     if sub.is_null() {
         return call(key, sub);
     }
     let (k0, s0) = (key, sub);
     own!(key, sub, false, keep);
     let rc = call(key, sub);
-    if keep.is_some() && read_through(k0, &C::read(s0).unwrap_or_default(), rc) {
+    // RegGetValue returns ERROR_FILE_NOT_FOUND for both a missing subkey and a missing
+    // value inside an existing subkey. Only read through when the player does not own
+    // the subkey itself, so an absent or deleted value never leaks player 1's value.
+    if keep.is_some()
+        && rc == ERROR_FILE_NOT_FOUND
+        && !C::key_exists(key, sub)
+        && read_through(k0, &C::read(s0).unwrap_or_default(), rc)
+    {
         return call(k0, s0);
     }
     rc
@@ -1147,6 +1214,112 @@ mod tests {
                 w(layout::registry_key(&game, 1).rsplit_once('\\').unwrap().0).as_ptr(),
             )
         };
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn get_value_does_not_read_through_when_player_owns_the_key() {
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_DWORD, REG_OPTION_NON_VOLATILE,
+            RRF_RT_REG_DWORD, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW,
+            RegSetValueExW,
+        };
+        let _g = crate::sys::lock(&vfs::tests::TEST_LOCK);
+        let tag = format!("{}-{}", std::process::id(), std::mem::size_of::<usize>());
+        let base = std::env::temp_dir().join(format!("peerparty-reg-gv-{tag}"));
+        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let mut st = vfs::tests::test_state(&base, 1, false);
+        st.game = format!(
+            "test-gv-{:08x}",
+            std::process::id() ^ (std::mem::size_of::<usize>() as u32)
+        );
+        let game = st.game.clone();
+        let vendor_root = format!(r"Software\PeerPartyGetValueTest{tag}");
+        let owned_sub = format!(r"{vendor_root}\Owned");
+        let missing_sub = format!(r"{vendor_root}\Installer");
+        let set_dword = |sub: &str, name: &str, val: u32| {
+            let mut h: HKEY = std::ptr::null_mut();
+            let rc = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    w(sub).as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_ALL_ACCESS,
+                    std::ptr::null(),
+                    &mut h,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(rc, 0);
+            let rc = unsafe {
+                RegSetValueExW(
+                    h,
+                    w(name).as_ptr(),
+                    0,
+                    REG_DWORD,
+                    (&val as *const u32).cast(),
+                    4,
+                )
+            };
+            assert_eq!(rc, 0);
+            unsafe { RegCloseKey(h) };
+        };
+
+        // Seed player 1's real keys before enabling player 2's VFS.
+        set_dword(&owned_sub, "Player1Only", 99);
+        set_dword(&missing_sub, "InstallFlag", 42);
+
+        vfs::tests::install(st);
+        let kb = exports_of("kernelbase.dll");
+        attach_kernelbase(&kb);
+
+        // Player 2 creates its own `Owned` key with a different value, leaving `Player1Only` absent.
+        set_dword(&owned_sub, "Player2Val", 7);
+
+        let mut got = 0u32;
+        let mut len = 4u32;
+        let rc_owned = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w(&owned_sub).as_ptr(),
+                w("Player1Only").as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut got as *mut u32).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(
+            rc_owned, 2,
+            "missing value in player 2's own key must not leak player 1's value"
+        );
+
+        // A key player 2 does not own at all (not written by player 1 under watch) still reads through.
+        let mut inst = 0u32;
+        let mut inst_len = 4u32;
+        let rc_missing = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w(&missing_sub).as_ptr(),
+                w("InstallFlag").as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut inst as *mut u32).cast(),
+                &mut inst_len,
+            )
+        };
+        assert_eq!((rc_missing, inst), (0, 42));
+
+        vfs::tests::uninstall();
+        unsafe {
+            RegDeleteTreeW(HKEY_CURRENT_USER, w(&vendor_root).as_ptr());
+            RegDeleteTreeW(
+                HKEY_CURRENT_USER,
+                w(layout::registry_key(&game, 1).rsplit_once('\\').unwrap().0).as_ptr(),
+            );
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }
