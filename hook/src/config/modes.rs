@@ -58,6 +58,12 @@ impl ModesState {
         self.probed_cv.notify_all();
     }
 
+    fn cancel_start(&self) {
+        let _probed = self.probed.lock();
+        self.started.store(false, Ordering::Release);
+        self.probed_cv.notify_all();
+    }
+
     fn wait_for_probe(&self, sdk: &'static str, timeout: Duration) -> Option<bool> {
         let mut probed = self.probed.lock();
         if let Some((_, v)) = probed.iter().find(|(s, _)| *s == sdk) {
@@ -144,8 +150,7 @@ pub fn start() {
             }
         })
     {
-        STATE.started.store(false, Ordering::Release);
-        STATE.probed_cv.notify_all();
+        STATE.cancel_start();
         log!("modes: failed to spawn probe thread ({err}); using LAN");
     }
 }
@@ -324,5 +329,20 @@ mod tests {
         });
         state.reset_for_test();
         assert_eq!(state.wait_for_probe("eos", Duration::from_millis(5)), None);
+    }
+
+    #[test]
+    fn wait_for_probe_wakes_immediately_when_start_is_cancelled() {
+        let state = ModesState::new();
+        state.started.store(true, Ordering::Release);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(15));
+                state.cancel_start();
+            });
+            assert_eq!(state.wait_for_probe("eos", Duration::from_secs(5)), None);
+        });
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }
