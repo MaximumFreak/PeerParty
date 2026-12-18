@@ -78,6 +78,12 @@ const DEVICE_INDEXES: u32 = 4;
 const FEATURE_MODE: u32 = 5;
 const FEATR_NS: u32 = 8;
 const FEATR_AGC: u32 = 9;
+const AUDCLNT_E_DEVICE_INVALIDATED: Hresult = 0x8889_0004_u32 as i32;
+const AUDCLNT_E_SERVICE_NOT_RUNNING: Hresult = 0x8889_0010_u32 as i32;
+
+fn is_fatal_audio_client_hr(hr: Hresult) -> bool {
+    hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING
+}
 
 fn set_prop(store: usize, pid: u32, vt: u16, value: i32) -> bool {
     #[repr(C)]
@@ -336,32 +342,40 @@ impl Silence {
             render,
             frames,
         };
-        s.top_up();
-        if vcall!(client, 10, fn() -> Hresult) < 0 {
+        if !s.top_up() || vcall!(client, 10, fn() -> Hresult) < 0 {
             return None;
         }
         Some(s)
     }
 
     /// Fills what the device has played since with more silence.
-    fn top_up(&self) {
+    /// Returns `false` if the audio client was invalidated or the Windows Audio service
+    /// stopped so the caller can tear down and reopen AEC + silence.
+    fn top_up(&self) -> bool {
         let mut padding = 0u32;
-        if vcall!(self.client, 6, fn(*mut u32) -> Hresult, &mut padding) < 0 {
-            return;
+        let hr = vcall!(self.client, 6, fn(*mut u32) -> Hresult, &mut padding);
+        if hr < 0 {
+            return !is_fatal_audio_client_hr(hr);
         }
         let free = self.frames.saturating_sub(padding);
         let mut data: *mut u8 = std::ptr::null_mut();
-        if free > 0
-            && vcall!(
+        if free > 0 {
+            let hr = vcall!(
                 self.render,
                 3,
                 fn(u32, *mut *mut u8) -> Hresult,
                 free,
                 &mut data
-            ) >= 0
-        {
-            vcall!(self.render, 4, fn(u32, u32) -> Hresult, free, 2); // AUDCLNT_BUFFERFLAGS_SILENT
+            );
+            if hr < 0 {
+                return !is_fatal_audio_client_hr(hr);
+            }
+            let hr = vcall!(self.render, 4, fn(u32, u32) -> Hresult, free, 2); // AUDCLNT_BUFFERFLAGS_SILENT
+            if hr < 0 {
+                return !is_fatal_audio_client_hr(hr);
+            }
         }
+        true
     }
 }
 
@@ -469,8 +483,11 @@ impl Capture {
     /// The samples the DSP has ready (cleaned microphone audio), appended to `out`.
     /// False when the DSP failed (the microphone went away).
     pub fn read(&mut self, out: &mut Vec<i16>) -> bool {
-        if let Some(s) = &self.silence {
-            s.top_up();
+        if let Some(s) = &self.silence
+            && !s.top_up()
+        {
+            log!("voice: AEC silence render client invalidated; reopening Voice Capture DSP");
+            return false;
         }
         for _ in 0..64 {
             self.buf.len = 0;
@@ -615,6 +632,14 @@ mod tests {
             "{} samples",
             got.len()
         );
+    }
+
+    #[test]
+    fn fatal_audio_client_hresults_trigger_reopen() {
+        assert!(is_fatal_audio_client_hr(AUDCLNT_E_DEVICE_INVALIDATED));
+        assert!(is_fatal_audio_client_hr(AUDCLNT_E_SERVICE_NOT_RUNNING));
+        assert!(!is_fatal_audio_client_hr(0));
+        assert!(!is_fatal_audio_client_hr(0x8889_0006_u32 as i32)); // AUDCLNT_E_BUFFER_TOO_LARGE
     }
 
     #[test]
