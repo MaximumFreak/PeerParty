@@ -530,10 +530,22 @@ pub(super) fn pump() {
             }
         });
     }
-    loop {
-        let next = crate::galaxy::lock_sdk(&S, "galaxy.s").queue.pop_front();
-        let Some(f) = next else { break };
-        f();
+    drain_queue();
+}
+
+pub(super) const MAX_PUMP_ROUNDS: usize = 8;
+
+pub(super) fn drain_queue() {
+    // A listener callback may re-issue an async Galaxy call and queue another callback;
+    // bound the rounds per ProcessData() tick so a re-entrant loop cannot hang the frame.
+    for _ in 0..MAX_PUMP_ROUNDS {
+        let batch = std::mem::take(&mut crate::galaxy::lock_sdk(&S, "galaxy.s").queue);
+        if batch.is_empty() {
+            return;
+        }
+        for f in batch {
+            f();
+        }
     }
 }
 
