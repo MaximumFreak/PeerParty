@@ -87,13 +87,18 @@ pub fn serve_plain(mut conn: TcpStream) {
         };
         let close = connection_closes(&req);
         let service = super::service_for(req.header("Host"));
-        if service.name == "nakama"
-            && req
-                .header("Upgrade")
-                .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        if req
+            .header("Upgrade")
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
         {
-            crate::nakama::rt::serve_plain(conn, &req, pending);
-            return;
+            if service.name == "nakama" {
+                crate::nakama::rt::serve_plain(conn, &req, pending);
+                return;
+            }
+            if service.name == "normcore" {
+                crate::normcore::ws::serve_plain(conn, &req, pending);
+                return;
+            }
         }
         if !dispatch_request(&mut conn, service, &req, close) {
             return;

@@ -5,7 +5,7 @@
 //! Updates to LAN lobbies are strictly guarded by `lan.is_owner`, and leaving a
 //! multi-player room invokes `lan.leave`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -170,24 +170,30 @@ impl RoomRec {
             .and_then(|s| s.parse::<i32>().ok())
             .unwrap_or_else(|| client_id_of(l.owner));
 
-        let mut members: Vec<i32> = attr_str(l, "nc_members")
-            .and_then(|s| Json::parse(&s))
-            .map(|j| {
-                j.as_arr()
-                    .iter()
-                    .filter_map(|v| v.as_i64().map(|n| n as i32))
-                    .take(MAX_MEMBERS)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        // Merge live PeerParty LAN lobby members so remote peers are always visible.
-        for peer in &l.members {
-            let cid = client_id_of(peer.id);
-            if !members.contains(&cid) && members.len() < MAX_MEMBERS {
-                members.push(cid);
+        // When live PeerParty LAN lobby membership is present, use it as the authoritative
+        // member list so departed peers are removed immediately; otherwise fall back to
+        // serialized `nc_members` (or owner).
+        let mut members: Vec<i32> = if !l.members.is_empty() {
+            let mut live = Vec::with_capacity(l.members.len().min(MAX_MEMBERS));
+            for peer in &l.members {
+                let cid = client_id_of(peer.id);
+                if !live.contains(&cid) && live.len() < MAX_MEMBERS {
+                    live.push(cid);
+                }
             }
-        }
+            live
+        } else {
+            attr_str(l, "nc_members")
+                .and_then(|s| Json::parse(&s))
+                .map(|j| {
+                    j.as_arr()
+                        .iter()
+                        .filter_map(|v| v.as_i64().map(|n| n as i32))
+                        .take(MAX_MEMBERS)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         if members.is_empty() && owner_client_id > 0 {
             members.push(owner_client_id);
         }
@@ -281,8 +287,24 @@ fn publish_room_to_lan(rec: &mut RoomRec) {
     }
 }
 
+/// Removes cached remote (non-owned) rooms whose backing LAN lobby no longer appears in
+/// the latest LAN search results.
+fn prune_stale_remote_rooms<F>(
+    rooms: &mut HashMap<String, RoomRec>,
+    live_lan_ids: &HashSet<String>,
+    is_owned: F,
+) where
+    F: Fn(&str) -> bool,
+{
+    rooms.retain(|_, rec| match rec.lan_id.as_deref() {
+        Some(id) if !is_owned(id) => live_lan_ids.contains(id),
+        _ => true,
+    });
+}
+
 /// Discovers all Normcore rooms across local state and PeerParty LAN.
-/// Remote (non-owned) rooms are refreshed from LAN search results.
+/// Remote (non-owned) rooms are refreshed from LAN search results and vanished remote
+/// lobbies are pruned so Quickmatch never picks dead rooms.
 pub fn discover_rooms() -> Vec<RoomRec> {
     let mut by_name: HashMap<String, RoomRec> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
@@ -293,8 +315,10 @@ pub fn discover_rooms() -> Vec<RoomRec> {
         let sid = lan.search(Query::new(ROOM_NS));
         let waiter = ws::register_search_waiter(sid);
         if let Ok(found) = waiter.recv_timeout(SEARCH_TIMEOUT) {
+            let mut live_ids: HashSet<String> = HashSet::with_capacity(found.len());
             let mut refreshed = Vec::new();
             for lobby in found {
+                live_ids.insert(lobby.id.clone());
                 if let Some(rec) = RoomRec::from_lan_lobby(&lobby) {
                     let is_owned = lan.is_owner(&lobby.id);
                     if !is_owned || !by_name.contains_key(&rec.room_name) {
@@ -303,12 +327,12 @@ pub fn discover_rooms() -> Vec<RoomRec> {
                     }
                 }
             }
-            if !refreshed.is_empty() {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
-                for rec in refreshed {
-                    if st.rooms.len() < MAX_ROOMS || st.rooms.contains_key(&rec.room_name) {
-                        st.rooms.insert(rec.room_name.clone(), rec);
-                    }
+            prune_stale_remote_rooms(&mut by_name, &live_ids, |id| lan.is_owner(id));
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
+            prune_stale_remote_rooms(&mut st.rooms, &live_ids, |id| lan.is_owner(id));
+            for rec in refreshed {
+                if st.rooms.len() < MAX_ROOMS || st.rooms.contains_key(&rec.room_name) {
+                    st.rooms.insert(rec.room_name.clone(), rec);
                 }
             }
         }
@@ -340,8 +364,31 @@ pub fn connect_to_room(
     if !valid_room_name(room_name) {
         return Err(("InvalidRoomName", "Room name must be 1 to 511 characters."));
     }
-    let (_, local_cid, _) = local_identity();
     let discovered = discover_rooms();
+    connect_to_room_in(
+        discovered,
+        room_name,
+        app_key,
+        preferred_regions,
+        quickmatch_group,
+        quickmatch_code,
+        capacity,
+    )
+}
+
+fn connect_to_room_in(
+    discovered: Vec<RoomRec>,
+    room_name: &str,
+    app_key: &str,
+    preferred_regions: &[String],
+    quickmatch_group: &str,
+    quickmatch_code: &str,
+    capacity: usize,
+) -> Result<(RoomRec, i32), (&'static str, &'static str)> {
+    if !valid_room_name(room_name) {
+        return Err(("InvalidRoomName", "Room name must be 1 to 511 characters."));
+    }
+    let (_, local_cid, _) = local_identity();
 
     let mut rec = if let Some(existing) = discovered.into_iter().find(|r| r.room_name == room_name)
     {
@@ -429,8 +476,9 @@ pub fn connect_quickmatch_next(
     }
     let cap = capacity.clamp(1, MAX_MEMBERS);
     let rooms = discover_rooms();
-    if let Some(best) = pick_quickmatch_candidate(&rooms, group, excluded) {
-        return connect_to_room(
+    if let Some(best) = pick_quickmatch_candidate(&rooms, group, excluded).cloned() {
+        return connect_to_room_in(
+            rooms,
             &best.room_name,
             app_key,
             preferred_regions,
@@ -442,7 +490,15 @@ pub fn connect_quickmatch_next(
 
     let code = random_text(ROOM_CODE_LEN, ROOM_CODE_ALPHABET);
     let room_name = format!("{group}-{code}");
-    connect_to_room(&room_name, app_key, preferred_regions, group, &code, cap)
+    connect_to_room_in(
+        rooms,
+        &room_name,
+        app_key,
+        preferred_regions,
+        group,
+        &code,
+        cap,
+    )
 }
 
 /// Connects directly to a Quickmatch room by `(group, room_code)`.
@@ -464,12 +520,14 @@ pub fn connect_quickmatch_direct(
     }
     let rooms = discover_rooms();
     let Some(found) = rooms
-        .into_iter()
+        .iter()
         .find(|r| r.quickmatch_group == group && r.quickmatch_code.eq_ignore_ascii_case(&code))
+        .cloned()
     else {
         return Err(("QuickmatchRoomNotFound", "Quickmatch room not found."));
     };
-    connect_to_room(
+    connect_to_room_in(
+        rooms,
         &found.room_name,
         app_key,
         preferred_regions,
@@ -494,13 +552,12 @@ pub fn leave_room(room_name: &str) -> bool {
             let mut copy = rec.clone();
             drop(st);
             if let Some(lan) = crate::net::lan_if_started()
-                && let Some(lan_id) = copy.lan_id.as_deref()
+                && let Some(lan_id) = copy.lan_id.clone()
             {
-                if lan.is_owner(lan_id) {
+                if lan.is_owner(&lan_id) {
                     publish_room_to_lan(&mut copy);
-                } else {
-                    let _ = lan.leave(lan_id);
                 }
+                let _ = lan.leave(&lan_id);
             }
             let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
             st.rooms.remove(room_name);
@@ -615,5 +672,61 @@ mod tests {
         let picked2 =
             pick_quickmatch_candidate(&rooms, "lobby", &excl).map(|r| r.room_name.as_str());
         assert_eq!(picked2, Some("lobby-A"));
+    }
+
+    #[test]
+    fn from_lan_lobby_prefers_live_members_over_stale_attr() {
+        let peer_a = PeerId([1; 16]);
+        let peer_b = PeerId([2; 16]);
+        let cid_a = client_id_of(peer_a);
+        let cid_b = client_id_of(peer_b);
+
+        let mut lobby = Lobby::new(ROOM_NS);
+        lobby.id = "lan-1".into();
+        lobby.owner = peer_a;
+        lobby.max_members = 4;
+        lobby.members.push(peerparty_core::Member {
+            id: peer_a,
+            attrs: Vec::new(),
+        });
+        lobby.attrs = vec![
+            pub_attr("nc_room_name", "coop-1"),
+            pub_attr("nc_capacity", "4"),
+            pub_attr("nc_members", &format!("[{cid_a},{cid_b}]")),
+        ];
+
+        let rec = RoomRec::from_lan_lobby(&lobby).expect("valid room");
+        assert_eq!(rec.members, vec![cid_a]);
+        assert!(!rec.members.contains(&cid_b));
+    }
+
+    #[test]
+    fn prune_stale_remote_rooms_drops_vanished_non_owned_only() {
+        let mut rooms = HashMap::new();
+        let make = |name: &str, lan_id: Option<&str>| RoomRec {
+            room_name: name.into(),
+            region: "us-east".into(),
+            app_key: String::new(),
+            quickmatch_group: String::new(),
+            quickmatch_code: String::new(),
+            capacity: 4,
+            created_at: 1,
+            members: vec![1],
+            lan_id: lan_id.map(String::from),
+            lan_lobby: None,
+            owner_client_id: 1,
+        };
+        rooms.insert("owned".into(), make("owned", Some("id-owned")));
+        rooms.insert("live-remote".into(), make("live-remote", Some("id-live")));
+        rooms.insert("dead-remote".into(), make("dead-remote", Some("id-dead")));
+        rooms.insert("local-only".into(), make("local-only", None));
+
+        let live: HashSet<String> = ["id-live".to_string()].into_iter().collect();
+        prune_stale_remote_rooms(&mut rooms, &live, |id| id == "id-owned");
+
+        assert!(rooms.contains_key("owned"));
+        assert!(rooms.contains_key("live-remote"));
+        assert!(rooms.contains_key("local-only"));
+        assert!(!rooms.contains_key("dead-remote"));
     }
 }
