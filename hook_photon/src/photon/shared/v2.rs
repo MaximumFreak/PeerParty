@@ -857,12 +857,10 @@ impl Server {
             let mut i = if create { w::HEADER } else { w::READ_ONLY };
             while i < o.words.len() {
                 if block && i == w::TRSP {
-                    let trsp_changed = o.changed[w::TRSP..=w::TRSP_LAST]
+                    if o.changed[w::TRSP..=w::TRSP_LAST]
                         .iter()
-                        .copied()
-                        .max()
-                        .unwrap_or(0);
-                    if word_due(w::TRSP, trsp_changed) {
+                        .any(|&t| word_due(w::TRSP, t))
+                    {
                         wr.varlen((w::TRSP - prev) as u64, 4);
                         for k in 0..3 {
                             wr.varlen(zigzag(i64::from(o.words[w::TRSP + k])), 4);
@@ -1959,5 +1957,47 @@ mod tests {
         assert_eq!(s.conns[&a.actor].input_tick, 40);
         s.timing_v2(a.actor, 20, 120);
         assert_eq!(s.conns[&a.actor].input_tick, 20);
+    }
+
+    #[test]
+    fn v2_trsp_pre_authority_update_not_dropped_by_post_transfer_write() {
+        let mut s = server();
+        let (mut a, mut b) = (Client::new(1), Client::new(2));
+        a.connect(&mut s, 0);
+        b.connect(&mut s, 0);
+        let init = s.tick(20);
+        a.recv(&init);
+        b.recv(&init);
+        a.ack(&mut s, 21);
+        b.ack(&mut s, 21);
+
+        let id = a.counter << 19 | 55;
+        let mut o = object(id, a.player, 40, 1, f::HAS_MAIN_TRSP);
+        o[w::TRSP..w::TRSP + 4].copy_from_slice(&[10, 20, 30, 40]);
+        a.send(&mut s, 25, &[(id, o, true)], &[], vec![]);
+        let out1 = s.tick(40);
+        b.recv(&out1);
+        b.ack(&mut s, 41);
+        assert_eq!(b.objects[&id][w::TRSP], 10);
+
+        // Simulate a pre-transfer TRSP word (at t1 <= authority_tick) plus a post-transfer
+        // owner write to another TRSP word (at t2 > authority_tick) before b receives t1.
+        let since = s.conns[&b.actor].objects[&id].tick;
+        let b_raw = s.conns[&b.actor].raw_player();
+        let t1 = since + 1;
+        let t2 = since + 2;
+        let obj = s.objects.get_mut(&id).unwrap();
+        obj.set(w::TRSP, 111, t1);
+        obj.set_authority(b_raw, t1);
+        obj.set(w::TRSP + 1, 222, t2);
+
+        let out2 = s.tick(60);
+        b.recv(&out2);
+        assert_eq!(
+            b.objects[&id][w::TRSP],
+            111,
+            "pre-authority TRSP word must not be dropped when another TRSP word changed after transfer"
+        );
+        assert_eq!(b.objects[&id][w::TRSP + 1], 222);
     }
 }
