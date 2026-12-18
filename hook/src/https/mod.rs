@@ -272,6 +272,8 @@ mod tests {
         );
         assert_eq!(service_for(Some("global-eds.prismray.io")).name, "pros");
         assert_eq!(service_for(Some("local.prismray.io:443")).name, "pros");
+        assert_eq!(service_for(Some("api.prod.coherence.io")).name, "coherence");
+        assert_eq!(service_for(Some("coherence.io:443")).name, "coherence");
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");

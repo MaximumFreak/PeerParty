@@ -60,6 +60,8 @@ pub enum Front {
     AccelByte,
     /// Prism Ray Online Services (PROS / Hydra) sessions, parties, and push notifications (pros/), drained from their own thread.
     Pros,
+    /// coherence 2.0 Cloud lobbies, rooms, worlds, and Replication Server relay (coherence/), drained from their own thread.
+    Coherence,
     /// Vivox voice chat (vivox.rs), drained from the game's message polling.
     Vivox,
     /// Games for Windows Live (gfwl/).
@@ -80,7 +82,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 19] = [
+    pub const ALL: [Front; 20] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -92,6 +94,7 @@ impl Front {
         Front::Nakama,
         Front::AccelByte,
         Front::Pros,
+        Front::Coherence,
         Front::Vivox,
         Front::Gfwl,
         Front::Shift,
@@ -116,6 +119,7 @@ impl Front {
             Front::Nakama => "Nakama",
             Front::AccelByte => "AccelByte",
             Front::Pros => "Pros",
+            Front::Coherence => "Coherence",
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",

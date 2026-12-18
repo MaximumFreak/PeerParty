@@ -1,0 +1,773 @@
+//! Regions, Worlds, Cloud Rooms, GameServers, and legacy Matchmaker endpoints for
+//! the coherence 2.x local LAN stand-in.
+//!
+//! Rooms and Worlds are advertised across PeerParty's LAN engine (`ROOM_NS`, `WORLD_NS`)
+//! and point clients at PeerParty's local Replication Server (`rs.rs`).
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use peerparty_core::sync::traced::Mutex;
+use peerparty_core::{Attr, Lobby, Permission, Query, Value};
+
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::encoding::{random_text, uuid};
+use crate::util::json::Json;
+
+use super::auth::{error_json, local_identity, unix_secs};
+use super::{ROOM_NS, WORLD_NS, rs, ws};
+
+/// Default region advertised to coherence clients. Avoid `"local"` because some SDK
+/// code paths special-case `"local"` for WebGL/local-RS ports.
+pub const DEFAULT_REGION: &str = "lan";
+/// Maximum rooms or game servers cached locally.
+const MAX_ROOMS: usize = 128;
+/// Maximum KV entries or tags per room.
+const MAX_ROOM_META: usize = 32;
+/// LAN search wait timeout.
+const SEARCH_WAIT: Duration = Duration::from_millis(250);
+
+#[derive(Clone)]
+pub struct RoomRecord {
+    pub room_id: u16,
+    pub unique_id: u64,
+    pub host_ip: String,
+    pub host_port: u16,
+    pub region: String,
+    pub rs_version: String,
+    pub max_players: i32,
+    pub kv: HashMap<String, String>,
+    pub tags: Vec<String>,
+    pub sim_slug: String,
+    pub secret: String,
+    pub created_at: String,
+    pub unlisted: bool,
+    pub lan_lobby_id: Option<String>,
+}
+
+#[derive(Clone)]
+struct GameServerRecord {
+    id: String,
+    region: String,
+    ip: String,
+    port: u16,
+    status: String,
+    tags: Vec<String>,
+    kv: HashMap<String, String>,
+}
+
+#[derive(Default)]
+struct RoomsState {
+    rooms: HashMap<u64, RoomRecord>,
+    gameservers: HashMap<String, GameServerRecord>,
+}
+
+fn state() -> &'static Mutex<RoomsState> {
+    static STATE: OnceLock<Mutex<RoomsState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new("coherence.rooms", RoomsState::default()))
+}
+
+fn format_iso8601(secs: i64) -> String {
+    // Minimal RFC 3339 UTC timestamp from unix seconds (sufficient for RoomData.CreatedAt).
+    let s = secs.max(0) as u64;
+    let sec = s % 60;
+    let min = (s / 60) % 60;
+    let hour = (s / 3600) % 24;
+    let days = (s / 86_400) as i64;
+    // Civil-from-days algorithm (Howard Hinnant)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+/// Serializes a `RoomRecord` into coherence `RoomData` JSON.
+pub fn room_to_json(room: &RoomRecord, include_secret: bool) -> Json {
+    let connected = rs::connected_players_for_room(room.unique_id) as i32;
+    let kv_pairs: Vec<(String, Json)> = room
+        .kv
+        .iter()
+        .map(|(k, v)| (k.clone(), Json::str(v)))
+        .collect();
+    let tags: Vec<Json> = room.tags.iter().map(Json::str).collect();
+    let mut fields = vec![
+        ("room_id", Json::int(i64::from(room.room_id))),
+        ("unique_id", Json::u64(room.unique_id)),
+        (
+            "host",
+            Json::obj(vec![
+                ("ip", Json::str(&room.host_ip)),
+                ("port", Json::int(i64::from(room.host_port))),
+                ("region", Json::str(&room.region)),
+                ("rs_version", Json::str(&room.rs_version)),
+            ]),
+        ),
+        ("max_players", Json::int(i64::from(room.max_players))),
+        ("connected_players", Json::int(i64::from(connected))),
+        ("kv", Json::Obj(kv_pairs)),
+        ("tags", Json::Arr(tags)),
+        ("sim_slug", Json::str(&room.sim_slug)),
+        ("created_at", Json::str(&room.created_at)),
+    ];
+    if include_secret {
+        fields.push(("secret", Json::str(&room.secret)));
+    }
+    Json::obj(fields)
+}
+
+fn room_from_lan_lobby(lobby: &Lobby) -> Option<RoomRecord> {
+    let attr_str = |k: &str| -> Option<String> {
+        lobby
+            .attrs
+            .iter()
+            .find(|a| a.key == k)
+            .map(|a| a.value.text())
+    };
+    let unique_id: u64 = attr_str("coh_uid")?.parse().ok()?;
+    let room_id = (unique_id & 0xFFFF) as u16;
+    let (rs_ip, rs_port) = rs::rs_endpoint();
+    let region = attr_str("coh_region").unwrap_or_else(|| DEFAULT_REGION.to_string());
+    let rs_version = attr_str("coh_rs_ver").unwrap_or_default();
+    let sim_slug = attr_str("coh_sim").unwrap_or_default();
+    let created_at = attr_str("coh_created").unwrap_or_else(|| format_iso8601(unix_secs()));
+    let unlisted = attr_str("coh_unlisted").is_some_and(|v| v == "1");
+    let mut kv = HashMap::new();
+    if let Some(raw_kv) = attr_str("coh_kv")
+        && let Some(j) = Json::parse(&raw_kv)
+    {
+        for (k, v) in j.as_obj() {
+            if kv.len() >= MAX_ROOM_META {
+                break;
+            }
+            if let Some(s) = v.as_str() {
+                kv.insert(k.clone(), s.to_string());
+            }
+        }
+    }
+    let mut tags = Vec::new();
+    if let Some(raw_tags) = attr_str("coh_tags")
+        && let Some(j) = Json::parse(&raw_tags)
+    {
+        for item in j.as_arr() {
+            if tags.len() >= MAX_ROOM_META {
+                break;
+            }
+            if let Some(s) = item.as_str() {
+                tags.push(s.to_string());
+            }
+        }
+    }
+    Some(RoomRecord {
+        room_id,
+        unique_id,
+        host_ip: rs_ip,
+        host_port: rs_port,
+        region,
+        rs_version,
+        max_players: lobby.max_members.clamp(1, 100) as i32,
+        kv,
+        tags,
+        sim_slug,
+        secret: String::new(),
+        created_at,
+        unlisted,
+        lan_lobby_id: Some(lobby.id.clone()),
+    })
+}
+
+fn publish_room_to_lan(room: &mut RoomRecord) {
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
+    let mut lobby = Lobby::new(ROOM_NS);
+    lobby.max_members = room.max_players.clamp(1, 100) as u32;
+    lobby.permission = if room.unlisted {
+        Permission::InviteOnly
+    } else {
+        Permission::Public
+    };
+    let kv_json = Json::Obj(
+        room.kv
+            .iter()
+            .map(|(k, v)| (k.clone(), Json::str(v)))
+            .collect(),
+    )
+    .to_string();
+    let tags_json = Json::Arr(room.tags.iter().map(Json::str).collect()).to_string();
+    lobby.attrs = vec![
+        Attr {
+            key: "coh_uid".to_string(),
+            value: Value::Str(room.unique_id.to_string()),
+            public: true,
+        },
+        Attr {
+            key: "coh_region".to_string(),
+            value: Value::Str(room.region.clone()),
+            public: true,
+        },
+        Attr {
+            key: "coh_rs_ver".to_string(),
+            value: Value::Str(room.rs_version.clone()),
+            public: true,
+        },
+        Attr {
+            key: "coh_sim".to_string(),
+            value: Value::Str(room.sim_slug.clone()),
+            public: true,
+        },
+        Attr {
+            key: "coh_created".to_string(),
+            value: Value::Str(room.created_at.clone()),
+            public: true,
+        },
+        Attr {
+            key: "coh_kv".to_string(),
+            value: Value::Str(kv_json),
+            public: true,
+        },
+        Attr {
+            key: "coh_tags".to_string(),
+            value: Value::Str(tags_json),
+            public: true,
+        },
+        Attr {
+            key: "coh_unlisted".to_string(),
+            value: Value::Str(if room.unlisted { "1" } else { "0" }.to_string()),
+            public: true,
+        },
+    ];
+    if let Ok(created) = lan.create_lobby(lobby) {
+        room.lan_lobby_id = Some(created.id);
+    }
+}
+
+fn search_lan_rooms() -> Vec<RoomRecord> {
+    let mut out = Vec::new();
+    let Some(lan) = crate::net::lan_if_started() else {
+        return out;
+    };
+    let sid = lan.search(Query::new(ROOM_NS));
+    let waiter = ws::register_search_waiter(sid);
+    if let Ok(lobbies) = waiter.recv_timeout(SEARCH_WAIT) {
+        for lobby in lobbies {
+            if let Some(rec) = room_from_lan_lobby(&lobby) {
+                out.push(rec);
+            }
+        }
+    }
+    out
+}
+
+fn all_visible_rooms() -> Vec<RoomRecord> {
+    let mut by_uid: HashMap<u64, RoomRecord> = HashMap::new();
+    for rec in search_lan_rooms() {
+        by_uid.insert(rec.unique_id, rec);
+    }
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        for (uid, rec) in &st.rooms {
+            by_uid.insert(*uid, rec.clone());
+        }
+    }
+    let mut list: Vec<RoomRecord> = by_uid.into_values().filter(|r| !r.unlisted).collect();
+    list.sort_by_key(|r| r.unique_id);
+    list
+}
+
+/// Creates a Room on behalf of a Lobby (`POST /lobbies/{id}/play`) and returns it.
+pub fn create_room_for_lobby(
+    region: &str,
+    max_players: i32,
+    sim_slug: &str,
+    lobby_name: &str,
+) -> RoomRecord {
+    let (rs_ip, rs_port) = rs::rs_endpoint();
+    let uid = rs::next_room_uid();
+    let mut kv = HashMap::new();
+    if !lobby_name.is_empty() {
+        kv.insert("name".to_string(), lobby_name.to_string());
+    }
+    let mut room = RoomRecord {
+        room_id: (uid & 0xFFFF).max(1) as u16,
+        unique_id: uid,
+        host_ip: rs_ip,
+        host_port: rs_port,
+        region: if region.is_empty() {
+            DEFAULT_REGION.to_string()
+        } else {
+            region.to_string()
+        },
+        rs_version: String::new(),
+        max_players: max_players.clamp(1, 100),
+        kv,
+        tags: Vec::new(),
+        sim_slug: sim_slug.to_string(),
+        secret: random_text(16, b"abcdefghijklmnopqrstuvwxyz0123456789"),
+        created_at: format_iso8601(unix_secs()),
+        unlisted: false,
+        lan_lobby_id: None,
+    };
+    publish_room_to_lan(&mut room);
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+    if st.rooms.len() >= MAX_ROOMS
+        && let Some(first) = st.rooms.keys().next().copied()
+    {
+        st.rooms.remove(&first);
+    }
+    st.rooms.insert(room.unique_id, room.clone());
+    room
+}
+
+/// Handles `GET /regions`.
+pub fn handle_regions() -> (u16, String) {
+    let (ip, port) = rs::ping_endpoint();
+    let body = Json::obj(vec![
+        ("regions", Json::Arr(vec![Json::str(DEFAULT_REGION)])),
+        (
+            "ping_servers",
+            Json::Arr(vec![Json::obj(vec![
+                ("ip", Json::str(ip)),
+                ("port", Json::int(i64::from(port))),
+            ])]),
+        ),
+    ])
+    .to_string();
+    (200, body)
+}
+
+/// Handles `GET /worlds`. Returns a JSON array of `WorldData` objects.
+pub fn handle_worlds() -> (u16, String) {
+    let (rs_ip, rs_port) = rs::rs_endpoint();
+    let mut worlds: Vec<Json> = Vec::new();
+
+    if let Some(lan) = crate::net::lan_if_started() {
+        let sid = lan.search(Query::new(WORLD_NS));
+        let waiter = ws::register_search_waiter(sid);
+        if let Ok(lobbies) = waiter.recv_timeout(SEARCH_WAIT) {
+            for (idx, lobby) in lobbies.into_iter().enumerate() {
+                let name = lobby
+                    .attrs
+                    .iter()
+                    .find(|a| a.key == "name")
+                    .map(|a| a.value.text())
+                    .unwrap_or_else(|| format!("LAN World {}", idx + 1));
+                worlds.push(Json::obj(vec![
+                    ("id", Json::u64((idx as u64) + 1)),
+                    ("name", Json::str(name)),
+                    (
+                        "host",
+                        Json::obj(vec![
+                            ("ip", Json::str(&rs_ip)),
+                            ("udp_port", Json::int(i64::from(rs_port))),
+                            ("sig_url", Json::str("")),
+                            ("sig_port", Json::int(0)),
+                            ("web_port", Json::int(0)),
+                            ("region", Json::str(DEFAULT_REGION)),
+                        ]),
+                    ),
+                    ("tags", Json::Arr(Vec::new())),
+                    ("region", Json::str(DEFAULT_REGION)),
+                ]));
+            }
+        }
+    }
+
+    if worlds.is_empty() {
+        worlds.push(Json::obj(vec![
+            ("id", Json::u64(1)),
+            ("name", Json::str("LAN World")),
+            (
+                "host",
+                Json::obj(vec![
+                    ("ip", Json::str(&rs_ip)),
+                    ("udp_port", Json::int(i64::from(rs_port))),
+                    ("sig_url", Json::str("")),
+                    ("sig_port", Json::int(0)),
+                    ("web_port", Json::int(0)),
+                    ("region", Json::str(DEFAULT_REGION)),
+                ]),
+            ),
+            ("tags", Json::Arr(Vec::new())),
+            ("region", Json::str(DEFAULT_REGION)),
+        ]));
+    }
+
+    (200, Json::Arr(worlds).to_string())
+}
+
+fn parse_query_params(raw_path: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some((_, qs)) = raw_path.split_once('?') else {
+        return out;
+    };
+    for pair in qs.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            out.insert(k.to_ascii_lowercase(), v.to_string());
+        }
+    }
+    out
+}
+
+fn room_matches_filters(
+    room: &RoomRecord,
+    region: Option<&str>,
+    sim_slug: Option<&str>,
+    req_tags: &[String],
+) -> bool {
+    if let Some(r) = region
+        && !r.is_empty()
+        && !room.region.eq_ignore_ascii_case(r)
+    {
+        return false;
+    }
+    if let Some(s) = sim_slug
+        && !s.is_empty()
+        && room.sim_slug != s
+    {
+        return false;
+    }
+    for t in req_tags {
+        if !t.is_empty() && !room.tags.iter().any(|rt| rt == t) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Handles `/rooms`, `/rooms/match`, `/rooms/{uid}/unlist`, and `/rooms/{uid}/{secret}`.
+pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
+    let clean = raw_path.split('?').next().unwrap_or(raw_path);
+    let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    let parsed = Json::parse(body);
+
+    match (method, segs.as_slice()) {
+        ("GET", ["rooms"]) => {
+            let q = parse_query_params(raw_path);
+            let region = q.get("region").map(String::as_str);
+            let sim_slug = q.get("sim_slug").map(String::as_str);
+            let tags: Vec<String> = q
+                .get("tags")
+                .map(|t| {
+                    t.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let list: Vec<Json> = all_visible_rooms()
+                .into_iter()
+                .filter(|r| room_matches_filters(r, region, sim_slug, &tags))
+                .map(|r| room_to_json(&r, false))
+                .collect();
+            (200, Json::obj(vec![("rooms", Json::Arr(list))]).to_string())
+        }
+        ("POST", ["rooms"]) | ("POST", ["rooms", "match"]) => {
+            let is_match = segs.len() == 2;
+            let region = parsed
+                .as_ref()
+                .and_then(|o| o.get_str("region"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_REGION)
+                .to_string();
+            let sim_slug = parsed
+                .as_ref()
+                .and_then(|o| o.get_str("sim_slug"))
+                .unwrap_or("")
+                .to_string();
+            let req_tags: Vec<String> = parsed
+                .as_ref()
+                .map(|o| {
+                    o.get("tags")
+                        .as_arr()
+                        .iter()
+                        .filter_map(|t| t.as_str().map(String::from))
+                        .take(MAX_ROOM_META)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if is_match {
+                if let Some(existing) = all_visible_rooms().into_iter().find(|r| {
+                    room_matches_filters(r, Some(&region), Some(&sim_slug), &req_tags)
+                        && (rs::connected_players_for_room(r.unique_id) as i32) < r.max_players
+                }) {
+                    return (
+                        200,
+                        Json::obj(vec![("room", room_to_json(&existing, false))]).to_string(),
+                    );
+                }
+                let create_if_none = parsed
+                    .as_ref()
+                    .and_then(|o| o.get_bool("create_if_none"))
+                    .unwrap_or(true);
+                if !create_if_none {
+                    return (404, error_json("ERR_ROOMS_NOT_FOUND", "no matching room"));
+                }
+            }
+
+            let max_players = parsed
+                .as_ref()
+                .and_then(|o| o.get("max_players").as_i64())
+                .unwrap_or(16)
+                .clamp(1, 100) as i32;
+            let rs_version = parsed
+                .as_ref()
+                .and_then(|o| o.get_str("rs_version"))
+                .unwrap_or("")
+                .to_string();
+            let mut kv = HashMap::new();
+            if let Some(obj) = parsed.as_ref() {
+                for (k, v) in obj.get("kv").as_obj() {
+                    if kv.len() >= MAX_ROOM_META {
+                        break;
+                    }
+                    if let Some(s) = v.as_str() {
+                        kv.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+
+            let (rs_ip, rs_port) = rs::rs_endpoint();
+            let uid = rs::next_room_uid();
+            let mut room = RoomRecord {
+                room_id: (uid & 0xFFFF).max(1) as u16,
+                unique_id: uid,
+                host_ip: rs_ip,
+                host_port: rs_port,
+                region,
+                rs_version,
+                max_players,
+                kv,
+                tags: req_tags,
+                sim_slug,
+                secret: random_text(16, b"abcdefghijklmnopqrstuvwxyz0123456789"),
+                created_at: format_iso8601(unix_secs()),
+                unlisted: false,
+                lan_lobby_id: None,
+            };
+            publish_room_to_lan(&mut room);
+            {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+                if st.rooms.len() >= MAX_ROOMS
+                    && let Some(first) = st.rooms.keys().next().copied()
+                {
+                    st.rooms.remove(&first);
+                }
+                st.rooms.insert(room.unique_id, room.clone());
+            }
+            (
+                200,
+                Json::obj(vec![("room", room_to_json(&room, true))]).to_string(),
+            )
+        }
+        ("PATCH" | "POST", ["rooms", uid_str, "unlist"]) => {
+            let Ok(uid) = uid_str.parse::<u64>() else {
+                return (400, error_json("ERR_INVALID_INPUT", "invalid room uid"));
+            };
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+            let Some(room) = st.rooms.get_mut(&uid) else {
+                return (404, error_json("ERR_ROOMS_NOT_FOUND", "room not found"));
+            };
+            room.unlisted = true;
+            if let Some(lid) = room.lan_lobby_id.as_deref()
+                && let Some(lan) = crate::net::lan_if_started()
+                && let Some(mut lob) = lan.lobby(lid)
+            {
+                lob.permission = Permission::InviteOnly;
+                let _ = lan.update(lid, Some(&lob), &[], &[]);
+            }
+            (200, "{}".to_string())
+        }
+        ("DELETE", ["rooms", uid_str, secret]) => {
+            let Ok(uid) = uid_str.parse::<u64>() else {
+                return (400, error_json("ERR_INVALID_INPUT", "invalid room uid"));
+            };
+            let lan_id = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+                let Some(existing) = st.rooms.get(&uid) else {
+                    return (404, error_json("ERR_ROOMS_NOT_FOUND", "room not found"));
+                };
+                if !existing.secret.is_empty() && existing.secret != *secret {
+                    return (
+                        403,
+                        error_json("ERR_ROOMS_INVALID_SECRET", "invalid room secret"),
+                    );
+                }
+                st.rooms.remove(&uid).and_then(|r| r.lan_lobby_id)
+            };
+            if let Some(lid) = lan_id
+                && let Some(lan) = crate::net::lan_if_started()
+            {
+                let _ = lan.destroy(&lid);
+            }
+            (200, "{}".to_string())
+        }
+        _ => (
+            404,
+            error_json("ERR_ROOMS_NOT_FOUND", "room route not found"),
+        ),
+    }
+}
+
+fn gs_to_json(gs: &GameServerRecord) -> Json {
+    Json::obj(vec![
+        ("id", Json::str(&gs.id)),
+        ("region", Json::str(&gs.region)),
+        ("ip", Json::str(&gs.ip)),
+        ("port", Json::int(i64::from(gs.port))),
+        ("status", Json::str(&gs.status)),
+        ("tags", Json::Arr(gs.tags.iter().map(Json::str).collect())),
+        (
+            "kv",
+            Json::Obj(
+                gs.kv
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Json::str(v)))
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+/// Handles `/gameservers*` endpoints.
+pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, String) {
+    let clean = raw_path.split('?').next().unwrap_or(raw_path);
+    let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    let parsed = Json::parse(body);
+
+    match (method, segs.as_slice()) {
+        ("GET", ["gameservers"]) => {
+            let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+            let list: Vec<Json> = st.gameservers.values().map(gs_to_json).collect();
+            (
+                200,
+                Json::obj(vec![("gameservers", Json::Arr(list))]).to_string(),
+            )
+        }
+        ("POST", ["gameservers"]) | ("POST", ["gameservers", "match"]) => {
+            let (ip, port) = rs::rs_endpoint();
+            let id = uuid();
+            let region = parsed
+                .as_ref()
+                .and_then(|o| o.get_str("region"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_REGION)
+                .to_string();
+            let rec = GameServerRecord {
+                id: id.clone(),
+                region,
+                ip,
+                port,
+                status: "ready".to_string(),
+                tags: Vec::new(),
+                kv: HashMap::new(),
+            };
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+            if st.gameservers.len() >= MAX_ROOMS
+                && let Some(first) = st.gameservers.keys().next().cloned()
+            {
+                st.gameservers.remove(&first);
+            }
+            st.gameservers.insert(id, rec.clone());
+            (200, gs_to_json(&rec).to_string())
+        }
+        ("GET", ["gameservers", id]) => {
+            let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+            match st.gameservers.get(*id) {
+                Some(rec) => (200, gs_to_json(rec).to_string()),
+                None => (404, error_json("ERR_NOT_FOUND", "gameserver not found")),
+            }
+        }
+        ("PATCH" | "POST", ["gameservers", id, "status"]) => {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+            let Some(rec) = st.gameservers.get_mut(*id) else {
+                return (404, error_json("ERR_NOT_FOUND", "gameserver not found"));
+            };
+            if let Some(status) = parsed.as_ref().and_then(|o| o.get_str("status")) {
+                rec.status = status.to_string();
+            }
+            (200, gs_to_json(rec).to_string())
+        }
+        ("DELETE", ["gameservers", id]) => {
+            lock_ordered(state(), LockLevel::SdkState, "coherence.rooms")
+                .gameservers
+                .remove(*id);
+            (200, "{}".to_string())
+        }
+        _ => (
+            404,
+            error_json("ERR_NOT_FOUND", "gameserver route not found"),
+        ),
+    }
+}
+
+/// Handles legacy `POST /match` matchmaker endpoint.
+pub fn handle_legacy_match() -> (u16, String) {
+    let (pid, _) = local_identity();
+    let resp = Json::obj(vec![
+        ("match_id", Json::str(uuid())),
+        ("players", Json::Arr(vec![Json::str(pid)])),
+    ]);
+    (200, resp.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regions_and_worlds_return_local_endpoints() {
+        let (c1, b1) = handle_regions();
+        assert_eq!(c1, 200);
+        let j1 = Json::parse(&b1).expect("regions json");
+        assert_eq!(j1.get("regions").as_arr()[0].as_str(), Some("lan"));
+        assert!(!j1.get("ping_servers").as_arr().is_empty());
+
+        let (c2, b2) = handle_worlds();
+        assert_eq!(c2, 200);
+        let j2 = Json::parse(&b2).expect("worlds json");
+        assert!(!j2.as_arr().is_empty());
+        assert_eq!(j2.as_arr()[0].get_str("region"), Some("lan"));
+    }
+
+    #[test]
+    fn room_create_list_unlist_and_delete_roundtrip() {
+        let (c1, b1) = handle_rooms(
+            "POST",
+            "/rooms",
+            r#"{"region":"lan","max_players":8,"tags":["coop"],"kv":{"name":"My Room"}}"#,
+        );
+        assert_eq!(c1, 200);
+        let j1 = Json::parse(&b1).expect("room json");
+        let uid = j1.get("room").get_u64("unique_id").expect("uid");
+        let secret = j1
+            .get("room")
+            .get_str("secret")
+            .expect("secret")
+            .to_string();
+        assert_eq!(j1.get("room").get("kv").get_str("name"), Some("My Room"));
+
+        let (c2, b2) = handle_rooms("GET", "/rooms?region=lan&tags=coop", "");
+        assert_eq!(c2, 200);
+        assert!(b2.contains(&uid.to_string()));
+
+        let (c3, _) = handle_rooms("PATCH", &format!("/rooms/{uid}/unlist"), "");
+        assert_eq!(c3, 200);
+
+        // Wrong secret rejected with 403
+        let (c4, _) = handle_rooms("DELETE", &format!("/rooms/{uid}/wrong"), "");
+        assert_eq!(c4, 403);
+
+        // Correct secret deletes room
+        let (c5, _) = handle_rooms("DELETE", &format!("/rooms/{uid}/{secret}"), "");
+        assert_eq!(c5, 200);
+    }
+}

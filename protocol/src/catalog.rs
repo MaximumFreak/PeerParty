@@ -173,6 +173,17 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("pros", "PROS", env::MODE_PROS, AutoProbe::None)
     },
+    // coherence 2.0 Cloud (*.coherence.io) or custom hosts and local Replication Server (hook/src/coherence/).
+    SdkEntry {
+        layer: Some("coherence"),
+        uses_https: true,
+        ..sdk(
+            "coherence",
+            "coherence",
+            env::MODE_COHERENCE,
+            AutoProbe::None,
+        )
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -401,6 +412,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("coherence", true)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -595,6 +610,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Coherence",
+        label: "coherence",
+        layer: "coherence",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -707,6 +728,7 @@ mod tests {
                 "nakama",
                 "accelbyte",
                 "pros",
+                "coherence",
                 "demonware",
                 "shift",
                 "blaze",
@@ -728,6 +750,7 @@ mod tests {
                 "nakama",
                 "accelbyte",
                 "pros",
+                "coherence",
                 "demonware",
                 "shift",
                 "blaze",
@@ -747,6 +770,7 @@ mod tests {
                 "nakama",
                 "accelbyte",
                 "pros",
+                "coherence",
                 "demonware",
                 "shift",
                 "blaze",
@@ -870,6 +894,7 @@ mod tests {
             [
                 "accelbyte",
                 "blaze",
+                "coherence",
                 "discord",
                 "eos",
                 "galaxy",

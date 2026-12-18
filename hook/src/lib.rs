@@ -34,6 +34,7 @@ mod window;
 // The SDK layers.
 mod accelbyte;
 mod blaze;
+mod coherence;
 mod demonware;
 mod discord;
 mod eos;
