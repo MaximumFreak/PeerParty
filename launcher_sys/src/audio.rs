@@ -915,8 +915,132 @@ mod unix_audio {
             || !legacy_unmute.is_empty()
     }
 
+    struct DesiredSink {
+        target: Option<(u32, String)>,
+        label: String,
+        toast: Option<String>,
+        pinned_available: bool,
+    }
+
+    fn explicit_slot_sink(st: &SlotState, snap: &LiveAudioSnapshot) -> Option<(u32, String)> {
+        match &st.target {
+            SlotAudioTarget::SystemDefault => None,
+            SlotAudioTarget::FollowDisplay => st
+                .monitor_name
+                .as_deref()
+                .and_then(|mon| {
+                    snap.routes
+                        .iter()
+                        .find(|r| r.connector.eq_ignore_ascii_case(mon))
+                })
+                .and_then(|r| Some((r.sink_index?, r.sink_name.clone()?))),
+            SlotAudioTarget::Sink(sink_name) => snap
+                .sinks
+                .iter()
+                .find(|s| &s.name == sink_name && s.active_port_available)
+                .map(|s| (s.index, s.name.clone())),
+        }
+    }
+
+    /// Returns Player 1's sink name when multi-player routing assigns Player 1 and at least
+    /// one other player to distinct sinks so hardware Volume +/- keys control Player 1.
+    fn desired_p1_default_pin(
+        slots_cfg: &[SlotState],
+        snap: &LiveAudioSnapshot,
+        any_routing_active: bool,
+    ) -> Option<String> {
+        if !any_routing_active || slots_cfg.len() < 2 {
+            return None;
+        }
+        let (_, p1_sink) = explicit_slot_sink(&slots_cfg[0], snap)?;
+        let other_distinct = slots_cfg
+            .iter()
+            .skip(1)
+            .any(|st| explicit_slot_sink(st, snap).is_some_and(|(_, name)| name != p1_sink));
+        other_distinct.then_some(p1_sink)
+    }
+
+    fn resolve_desired_sinks(
+        slots_cfg: &[SlotState],
+        snap: &LiveAudioSnapshot,
+    ) -> Vec<DesiredSink> {
+        let default_sink_pair: Option<(u32, String)> = snap
+            .default_sink
+            .as_deref()
+            .and_then(|def| snap.sinks.iter().find(|s| s.name == def))
+            .map(|s| (s.index, s.name.clone()));
+
+        let mut desired = Vec::with_capacity(slots_cfg.len());
+        for (i, st) in slots_cfg.iter().enumerate() {
+            match &st.target {
+                SlotAudioTarget::SystemDefault => {
+                    let target = if st.restore_default {
+                        default_sink_pair.clone()
+                    } else {
+                        None
+                    };
+                    desired.push(DesiredSink {
+                        target,
+                        label: "Default".into(),
+                        toast: None,
+                        pinned_available: false,
+                    });
+                }
+                SlotAudioTarget::FollowDisplay => {
+                    if let Some((idx, name)) = explicit_slot_sink(st, snap) {
+                        let short = snap
+                            .sinks
+                            .iter()
+                            .find(|s| s.index == idx)
+                            .map(short_sink_label)
+                            .unwrap_or_else(|| {
+                                st.monitor_name.clone().unwrap_or_else(|| "Display".into())
+                            });
+                        desired.push(DesiredSink {
+                            target: Some((idx, name)),
+                            label: format!("Auto ({short})"),
+                            toast: None,
+                            pinned_available: false,
+                        });
+                    } else {
+                        desired.push(DesiredSink {
+                            target: None,
+                            label: "Auto (Default)".into(),
+                            toast: None,
+                            pinned_available: false,
+                        });
+                    }
+                }
+                SlotAudioTarget::Sink(sink_name) => {
+                    if let Some(s) = snap
+                        .sinks
+                        .iter()
+                        .find(|s| &s.name == sink_name && s.active_port_available)
+                    {
+                        desired.push(DesiredSink {
+                            target: Some((s.index, s.name.clone())),
+                            label: short_sink_label(s),
+                            toast: None,
+                            pinned_available: true,
+                        });
+                    } else {
+                        let toast = (!st.pinned_missing_notified)
+                            .then(|| format!("Player {} audio fell back to System Default", i + 1));
+                        desired.push(DesiredSink {
+                            target: default_sink_pair.clone(),
+                            label: "Default (Offline)".into(),
+                            toast,
+                            pinned_available: false,
+                        });
+                    }
+                }
+            }
+        }
+        desired
+    }
+
     fn sync_streams_once(lock: &Mutex<SharedState>) {
-        let (host_pid, slots_cfg, snap, legacy_muted, legacy_unmute) = {
+        let (host_pid, slots_cfg, mut snap, legacy_muted, legacy_unmute, saved_default_sink) = {
             let g = lock.lock();
             if g.stop
                 || (g.slots.is_empty()
@@ -931,75 +1055,83 @@ mod unix_audio {
                 g.snapshot.clone(),
                 g.legacy_muted_pids.clone(),
                 g.legacy_unmute_pids.clone(),
+                g.saved_default_sink.clone(),
             )
         };
 
-        // Compute desired sink (index, name, short label) for each slot.
-        type DesiredSink = (Option<(u32, String)>, String, Option<String>);
-        let mut desired: Vec<DesiredSink> = Vec::with_capacity(slots_cfg.len());
         let any_routing_active = slots_cfg
             .iter()
             .any(|s| !matches!(s.target, SlotAudioTarget::SystemDefault) || s.restore_default);
         let any_mute_active = needs_mute_sync(&slots_cfg, &legacy_muted, &legacy_unmute);
-        let default_sink_pair: Option<(u32, String)> = snap
-            .default_sink
-            .as_deref()
-            .and_then(|def| snap.sinks.iter().find(|s| s.name == def))
-            .map(|s| (s.index, s.name.clone()));
 
-        for (i, st) in slots_cfg.iter().enumerate() {
-            match &st.target {
-                SlotAudioTarget::SystemDefault => {
-                    let target = if st.restore_default {
-                        default_sink_pair.clone()
-                    } else {
-                        None
-                    };
-                    desired.push((target, "Default".into(), None));
-                }
-                SlotAudioTarget::FollowDisplay => {
-                    let route = st.monitor_name.as_deref().and_then(|mon| {
-                        snap.routes
-                            .iter()
-                            .find(|r| r.connector.eq_ignore_ascii_case(mon))
-                    });
-                    if let Some(r) = route
-                        && let (Some(idx), Some(name)) = (r.sink_index, r.sink_name.as_ref())
+        // When multi-player per-display routing assigns Player 1 and another player to
+        // distinct sinks (e.g. P1 on built-in speakers, P2 on TV HDMI), point the system
+        // default sink at Player 1's sink so hardware Volume +/- keys adjust Player 1.
+        // Restore the original default sink as soon as split audio is no longer active
+        // (before resolving `SystemDefault` restore targets so streams return to it).
+        if let Some(p1_sink) = desired_p1_default_pin(&slots_cfg, &snap, any_routing_active) {
+            if snap.default_sink.as_deref() != Some(p1_sink.as_str()) {
+                let prev = snap.default_sink.clone();
+                let ok = Command::new("pactl")
+                    .args(["set-default-sink", &p1_sink])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
                     {
-                        let short = snap
-                            .sinks
-                            .iter()
-                            .find(|s| s.index == idx)
-                            .map(short_sink_label)
-                            .unwrap_or_else(|| r.connector.clone());
-                        desired.push((Some((idx, name.clone())), format!("Auto ({short})"), None));
-                    } else {
-                        desired.push((None, "Auto (Default)".into(), None));
+                        let mut g = lock.lock();
+                        if g.saved_default_sink.is_none() {
+                            g.saved_default_sink = prev.clone();
+                        }
+                        g.snapshot.default_sink = Some(p1_sink.clone());
                     }
-                }
-                SlotAudioTarget::Sink(sink_name) => {
-                    if let Some(s) = snap
-                        .sinks
-                        .iter()
-                        .find(|s| &s.name == sink_name && s.active_port_available)
-                    {
-                        desired.push((Some((s.index, s.name.clone())), short_sink_label(s), None));
-                    } else {
-                        let toast = (!st.pinned_missing_notified)
-                            .then(|| format!("Player {} audio fell back to System Default", i + 1));
-                        desired.push((None, "Default (Offline)".into(), toast));
-                    }
+                    snap.default_sink = Some(p1_sink.clone());
+                    peerparty_launcher_rt::logging::shell_note(&format!(
+                        "[audio-route] set default sink to P1's sink {:?} (was {:?}) so hardware volume buttons control Player 1",
+                        p1_sink,
+                        prev.as_deref().unwrap_or("<none>")
+                    ));
                 }
             }
+        } else if let Some(orig) = saved_default_sink {
+            if snap.sinks.iter().any(|s| s.name == orig) {
+                let ok = Command::new("pactl")
+                    .args(["set-default-sink", &orig])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    {
+                        let mut g = lock.lock();
+                        g.saved_default_sink = None;
+                        g.snapshot.default_sink = Some(orig.clone());
+                    }
+                    snap.default_sink = Some(orig.clone());
+                    peerparty_launcher_rt::logging::shell_note(&format!(
+                        "[audio-route] restored default sink to {:?} (split audio no longer active)",
+                        orig
+                    ));
+                }
+            } else {
+                lock.lock().saved_default_sink = None;
+            }
         }
+
+        let desired = resolve_desired_sinks(&slots_cfg, &snap);
 
         // Update cached labels & fallback toast.
         {
             let mut g = lock.lock();
-            for (i, (_, lbl, toast)) in desired.iter().enumerate() {
+            for (i, d) in desired.iter().enumerate() {
                 if let Some(s) = g.slots.get_mut(i) {
-                    s.resolved_label = lbl.clone();
-                    if let Some(msg) = toast {
+                    s.resolved_label = d.label.clone();
+                    if d.pinned_available {
+                        s.pinned_missing_notified = false;
+                    } else if let Some(msg) = &d.toast {
                         s.pinned_missing_notified = true;
                         g.pending_toast = Some(msg.clone());
                         peerparty_launcher_rt::logging::shell_note(&format!("[audio-route] {msg}"));
@@ -1010,42 +1142,6 @@ mod unix_audio {
 
         if !any_routing_active && !any_mute_active {
             return;
-        }
-
-        // When multi-player per-display routing assigns Player 1 and another player to
-        // distinct sinks (e.g. P1 on Steam Deck built-in speakers, P2 on TV HDMI), point the
-        // system default sink at Player 1's sink so the handheld's hardware Volume +/- keys
-        // adjust Player 1 instead of Player 2. The original default sink is restored on exit.
-        if any_routing_active
-            && slots_cfg.len() >= 2
-            && let Some((Some((_, p1_sink)), _, _)) = desired.first()
-        {
-            let other_distinct = desired
-                .iter()
-                .skip(1)
-                .any(|(t, _, _)| t.as_ref().is_some_and(|(_, name)| name != p1_sink));
-            if other_distinct && snap.default_sink.as_deref() != Some(p1_sink.as_str()) {
-                let prev = snap.default_sink.clone();
-                let ok = Command::new("pactl")
-                    .args(["set-default-sink", p1_sink])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if ok {
-                    let mut g = lock.lock();
-                    if g.saved_default_sink.is_none() {
-                        g.saved_default_sink = prev.clone();
-                    }
-                    g.snapshot.default_sink = Some(p1_sink.clone());
-                    peerparty_launcher_rt::logging::shell_note(&format!(
-                        "[audio-route] set default sink to P1's sink {:?} (was {:?}) so hardware volume buttons control Player 1",
-                        p1_sink,
-                        prev.as_deref().unwrap_or("<none>")
-                    ));
-                }
-            }
         }
 
         let streams = audio_map::list_sink_inputs();
@@ -1116,7 +1212,7 @@ mod unix_audio {
                     ));
                 }
                 // 2. Move stream if a target sink is resolved and differs from current sink.
-                if let Some((target_idx, target_name)) = &desired[sl].0
+                if let Some((target_idx, target_name)) = &desired[sl].target
                     && si.sink_index != *target_idx
                 {
                     let out = Command::new("pactl")
@@ -1150,7 +1246,7 @@ mod unix_audio {
                     } else {
                         slot_move_failed.insert(sl);
                     }
-                } else if let Some((target_idx, target_name)) = &desired[sl].0 {
+                } else if let Some((target_idx, target_name)) = &desired[sl].target {
                     // Log once when a stream is already on its target sink (e.g. via PULSE_SINK).
                     let mut g = lock.lock();
                     if g.last_stream_routes.get(&si.index) != Some(&(sl, *target_idx)) {
@@ -1229,7 +1325,7 @@ mod unix_audio {
                     && !s.ever_matched
                     && s.registered_at
                         .is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
-                    && desired[i].0.is_some()
+                    && desired[i].target.is_some()
                     && !matched_slots.contains(&i)
             });
             if missing_any {
@@ -1362,6 +1458,111 @@ mod unix_audio {
                 ));
             }
         }
+
+        #[test]
+        fn p1_default_pin_drops_when_split_routing_disabled_and_offline_sink_falls_back_to_default()
+        {
+            use crate::linux_audio_map::{AudioSink, DisplayAudioRoute};
+
+            let snap = LiveAudioSnapshot {
+                default_sink: Some("tv-hdmi".into()),
+                sinks: vec![
+                    AudioSink {
+                        index: 1,
+                        name: "deck-speakers".into(),
+                        description: "Built-in Speakers".into(),
+                        active_port_available: true,
+                        ..AudioSink::default()
+                    },
+                    AudioSink {
+                        index: 2,
+                        name: "tv-hdmi".into(),
+                        description: "HDMI TV".into(),
+                        active_port_available: true,
+                        ..AudioSink::default()
+                    },
+                    AudioSink {
+                        index: 3,
+                        name: "bt-headset".into(),
+                        description: "BT Headset".into(),
+                        active_port_available: false,
+                        ..AudioSink::default()
+                    },
+                ],
+                routes: vec![
+                    DisplayAudioRoute {
+                        connector: "eDP-1".into(),
+                        sink_name: Some("deck-speakers".into()),
+                        sink_index: Some(1),
+                        ..DisplayAudioRoute::default()
+                    },
+                    DisplayAudioRoute {
+                        connector: "DP-1".into(),
+                        sink_name: Some("tv-hdmi".into()),
+                        sink_index: Some(2),
+                        ..DisplayAudioRoute::default()
+                    },
+                ],
+                ..LiveAudioSnapshot::default()
+            };
+
+            let split_slots = vec![
+                SlotState {
+                    monitor_name: Some("eDP-1".into()),
+                    target: SlotAudioTarget::FollowDisplay,
+                    ..SlotState::default()
+                },
+                SlotState {
+                    monitor_name: Some("DP-1".into()),
+                    target: SlotAudioTarget::FollowDisplay,
+                    ..SlotState::default()
+                },
+            ];
+            assert_eq!(
+                desired_p1_default_pin(&split_slots, &snap, true).as_deref(),
+                Some("deck-speakers")
+            );
+
+            // Disabling per-display sets slots to SystemDefault with restore_default=true;
+            // P1 pin must clear so the original default sink is restored before moving streams.
+            let restored_slots = vec![
+                SlotState {
+                    target: SlotAudioTarget::SystemDefault,
+                    restore_default: true,
+                    ..SlotState::default()
+                },
+                SlotState {
+                    target: SlotAudioTarget::SystemDefault,
+                    restore_default: true,
+                    ..SlotState::default()
+                },
+            ];
+            assert_eq!(desired_p1_default_pin(&restored_slots, &snap, true), None);
+            let restored_desired = resolve_desired_sinks(&restored_slots, &snap);
+            assert_eq!(restored_desired[0].target, Some((2, "tv-hdmi".into())));
+            assert_eq!(restored_desired[1].target, Some((2, "tv-hdmi".into())));
+
+            // An offline pinned sink must actively target the system default sink so streams
+            // move off an unavailable port, and mark pinned_available=false with a fallback toast.
+            let offline_slots = vec![SlotState {
+                target: SlotAudioTarget::Sink("bt-headset".into()),
+                ..SlotState::default()
+            }];
+            let offline_desired = resolve_desired_sinks(&offline_slots, &snap);
+            assert_eq!(offline_desired[0].target, Some((2, "tv-hdmi".into())));
+            assert_eq!(offline_desired[0].label, "Default (Offline)");
+            assert!(offline_desired[0].toast.is_some());
+            assert!(!offline_desired[0].pinned_available);
+
+            // Once the pinned sink is available again, pinned_available=true lets the caller
+            // re-arm disconnect notifications.
+            let mut online_snap = snap;
+            online_snap.sinks[2].active_port_available = true;
+            let online_desired = resolve_desired_sinks(&offline_slots, &online_snap);
+            assert_eq!(online_desired[0].target, Some((3, "bt-headset".into())));
+            assert!(online_desired[0].toast.is_none());
+            assert!(online_desired[0].pinned_available);
+        }
     }
 }
 
@@ -1477,8 +1678,66 @@ mod win {
             });
     }
 
+    fn apply_device_mute(device: usize, pids: &[u32], mute: bool) {
+        let mut mgr = 0usize;
+        // IMMDevice::Activate (slot 3).
+        if vcall!(
+            device,
+            3,
+            fn(*const Guid, u32, usize, *mut usize) -> i32,
+            &IID_IAUDIO_SESSION_MANAGER2,
+            0x17,
+            0,
+            &mut mgr
+        ) >= 0
+            && mgr != 0
+        {
+            let mut list = 0usize;
+            // IAudioSessionManager2::GetSessionEnumerator (slot 5).
+            if vcall!(mgr, 5, fn(*mut usize) -> i32, &mut list) >= 0 && list != 0 {
+                let mut count = 0i32;
+                // IAudioSessionEnumerator::GetCount (slot 3).
+                if vcall!(list, 3, fn(*mut i32) -> i32, &mut count) >= 0 {
+                    for i in 0..count.max(0) {
+                        let mut ctl = 0usize;
+                        // IAudioSessionEnumerator::GetSession (slot 4).
+                        if vcall!(list, 4, fn(i32, *mut usize) -> i32, i, &mut ctl) < 0 || ctl == 0
+                        {
+                            continue;
+                        }
+                        let ctl2 = query(ctl, &IID_IAUDIO_SESSION_CONTROL2);
+                        if ctl2 != 0 {
+                            let mut spid = 0u32;
+                            // IAudioSessionControl2::GetProcessId (slot 14).
+                            if vcall!(ctl2, 14, fn(*mut u32) -> i32, &mut spid) >= 0
+                                && pids.contains(&spid)
+                            {
+                                let vol = query(ctl, &IID_ISIMPLE_AUDIO_VOLUME);
+                                if vol != 0 {
+                                    // ISimpleAudioVolume::SetMute (slot 5).
+                                    vcall!(
+                                        vol,
+                                        5,
+                                        fn(i32, *const Guid) -> i32,
+                                        i32::from(mute),
+                                        std::ptr::null()
+                                    );
+                                    release(vol);
+                                }
+                            }
+                            release(ctl2);
+                        }
+                        release(ctl);
+                    }
+                }
+                release(list);
+            }
+            release(mgr);
+        }
+    }
+
     /// Sets mute on every active WASAPI render session belonging to any PID in `pids`
-    /// in a single COM / `IMMDeviceEnumerator` pass.
+    /// across all active render endpoints in a single COM / `IMMDeviceEnumerator` pass.
     fn apply_pids_mute(pids: &[u32], mute: bool) {
         if pids.is_empty() {
             return;
@@ -1501,75 +1760,33 @@ mod win {
         } >= 0
             && enumerator != 0
         {
-            let mut device = 0usize;
-            // IMMDeviceEnumerator::GetDefaultAudioEndpoint (slot 4): eRender=0, eConsole=0.
+            let mut collection = 0usize;
+            // IMMDeviceEnumerator::EnumAudioEndpoints (slot 3): eRender=0, DEVICE_STATE_ACTIVE=1.
             if vcall!(
                 enumerator,
-                4,
+                3,
                 fn(u32, u32, *mut usize) -> i32,
                 0,
-                0,
-                &mut device
+                1,
+                &mut collection
             ) >= 0
-                && device != 0
+                && collection != 0
             {
-                let mut mgr = 0usize;
-                // IMMDevice::Activate (slot 3).
-                if vcall!(
-                    device,
-                    3,
-                    fn(*const Guid, u32, usize, *mut usize) -> i32,
-                    &IID_IAUDIO_SESSION_MANAGER2,
-                    0x17,
-                    0,
-                    &mut mgr
-                ) >= 0
-                    && mgr != 0
-                {
-                    let mut list = 0usize;
-                    // IAudioSessionManager2::GetSessionEnumerator (slot 5).
-                    if vcall!(mgr, 5, fn(*mut usize) -> i32, &mut list) >= 0 && list != 0 {
-                        let mut count = 0i32;
-                        // IAudioSessionEnumerator::GetCount (slot 3).
-                        if vcall!(list, 3, fn(*mut i32) -> i32, &mut count) >= 0 {
-                            for i in 0..count.max(0) {
-                                let mut ctl = 0usize;
-                                // IAudioSessionEnumerator::GetSession (slot 4).
-                                if vcall!(list, 4, fn(i32, *mut usize) -> i32, i, &mut ctl) < 0
-                                    || ctl == 0
-                                {
-                                    continue;
-                                }
-                                let ctl2 = query(ctl, &IID_IAUDIO_SESSION_CONTROL2);
-                                if ctl2 != 0 {
-                                    let mut spid = 0u32;
-                                    // IAudioSessionControl2::GetProcessId (slot 14).
-                                    if vcall!(ctl2, 14, fn(*mut u32) -> i32, &mut spid) >= 0
-                                        && pids.contains(&spid)
-                                    {
-                                        let vol = query(ctl, &IID_ISIMPLE_AUDIO_VOLUME);
-                                        if vol != 0 {
-                                            // ISimpleAudioVolume::SetMute (slot 5).
-                                            vcall!(
-                                                vol,
-                                                5,
-                                                fn(i32, *const Guid) -> i32,
-                                                i32::from(mute),
-                                                std::ptr::null()
-                                            );
-                                            release(vol);
-                                        }
-                                    }
-                                    release(ctl2);
-                                }
-                                release(ctl);
-                            }
+                let mut dev_count = 0u32;
+                // IMMDeviceCollection::GetCount (slot 3).
+                if vcall!(collection, 3, fn(*mut u32) -> i32, &mut dev_count) >= 0 {
+                    for di in 0..dev_count {
+                        let mut device = 0usize;
+                        // IMMDeviceCollection::Item (slot 4).
+                        if vcall!(collection, 4, fn(u32, *mut usize) -> i32, di, &mut device) >= 0
+                            && device != 0
+                        {
+                            apply_device_mute(device, pids, mute);
+                            release(device);
                         }
-                        release(list);
                     }
-                    release(mgr);
                 }
-                release(device);
+                release(collection);
             }
             release(enumerator);
         }

@@ -309,6 +309,28 @@ fn merge_vk_implicit_layer_path(existing: Option<&str>, layer_dir: &Path) -> Opt
     Some(peerparty_launcher_sys::linux_vk_layer::append_vk_layer_path(Some(prev), layer_dir))
 }
 
+/// Resolves a slot's initial PipeWire sink from `routes` by matching the slot's display
+/// connector name (`monitor_names[mon_idx]`), avoiding swapped sinks when `split.monitor`
+/// rotates the session monitor order relative to DRM connector order.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn resolve_initial_display_sink(
+    routes: &[peerparty_launcher_sys::linux_audio_map::DisplayAudioRoute],
+    monitor_names: &[Option<String>],
+    mon_idx: usize,
+) -> Option<String> {
+    if let Some(mon_name) = monitor_names
+        .get(mon_idx)
+        .and_then(Option::as_deref)
+        .filter(|n| !n.is_empty())
+    {
+        return routes
+            .iter()
+            .find(|r| r.connector.eq_ignore_ascii_case(mon_name))
+            .and_then(|r| r.sink_name.clone());
+    }
+    routes.get(mon_idx).and_then(|r| r.sink_name.clone())
+}
+
 #[cfg(unix)]
 pub use run::{attach, resolve, start, start_session};
 
@@ -667,6 +689,7 @@ mod run {
         split: SplitScreen,
         compositor: Option<String>,
         monitors: Vec<host::MonitorBounds>,
+        monitor_names: Vec<Option<String>>,
         slots: Vec<peerparty_protocol::session::PaneSlot>,
         count: u32,
         simultaneous: bool,
@@ -1020,10 +1043,13 @@ mod run {
                         let mon_idx = self
                             .slots
                             .get(slot as usize)
-                            .map_or(0, |s| usize::from(s.monitor));
-                        if let Some(route) = snap.routes.get(mon_idx) {
-                            chosen_sink = route.sink_name.clone();
-                        }
+                            .map_or(0, |s| usize::from(s.monitor))
+                            .min(self.monitors.len().saturating_sub(1));
+                        chosen_sink = super::resolve_initial_display_sink(
+                            &snap.routes,
+                            &self.monitor_names,
+                            mon_idx,
+                        );
                     }
                 }
                 crate::host::audio::SlotAudioTarget::SystemDefault => {}
@@ -1248,6 +1274,22 @@ mod run {
         let command = prepare_command(&t, &mut base_env);
 
         let monitors = host::initial_session_monitors(split.monitor);
+        let monitor_info = host::MonitorBounds::all_info();
+        let monitor_names: Vec<Option<String>> = monitors
+            .iter()
+            .map(|b| {
+                monitor_info
+                    .iter()
+                    .find(|m| m.bounds == *b)
+                    .or_else(|| {
+                        monitor_info
+                            .iter()
+                            .find(|m| m.bounds.x == b.x && m.bounds.y == b.y)
+                    })
+                    .filter(|m| !m.name.is_empty())
+                    .map(|m| m.name.clone())
+            })
+            .collect();
         let bounds = monitors[0];
         let compositor = base_env
             .get(penv::COMPOSITOR)
@@ -1312,6 +1354,7 @@ mod run {
             split: split.clone(),
             compositor: compositor.clone(),
             monitors: monitors.clone(),
+            monitor_names,
             slots: slots.clone(),
             count,
             simultaneous,
@@ -1806,6 +1849,55 @@ mod tests {
                 "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
                     .to_string()
             )
+        );
+    }
+
+    #[test]
+    fn resolve_initial_display_sink_matches_connector_name_when_monitor_order_is_rotated() {
+        use peerparty_launcher_sys::linux_audio_map::DisplayAudioRoute;
+
+        let routes = vec![
+            DisplayAudioRoute {
+                connector: "eDP-1".into(),
+                sink_name: Some("deck-speakers".into()),
+                ..DisplayAudioRoute::default()
+            },
+            DisplayAudioRoute {
+                connector: "DP-1".into(),
+                sink_name: Some("tv-hdmi".into()),
+                ..DisplayAudioRoute::default()
+            },
+            DisplayAudioRoute {
+                connector: "HDMI-A-1".into(),
+                sink_name: None,
+                ..DisplayAudioRoute::default()
+            },
+        ];
+
+        // Session rotated monitor 0 to the external TV (DP-1) and monitor 1 to eDP-1.
+        let rotated = vec![Some("DP-1".to_string()), Some("eDP-1".to_string())];
+        assert_eq!(
+            resolve_initial_display_sink(&routes, &rotated, 0).as_deref(),
+            Some("tv-hdmi")
+        );
+        assert_eq!(
+            resolve_initial_display_sink(&routes, &rotated, 1).as_deref(),
+            Some("deck-speakers")
+        );
+
+        // A known connector with no audio sink must return None, not another monitor's sink.
+        let speakerless = vec![Some("HDMI-A-1".to_string())];
+        assert_eq!(resolve_initial_display_sink(&routes, &speakerless, 0), None);
+
+        // When connector names are unavailable, fall back to positional lookup.
+        let unnamed = vec![None, None];
+        assert_eq!(
+            resolve_initial_display_sink(&routes, &unnamed, 0).as_deref(),
+            Some("deck-speakers")
+        );
+        assert_eq!(
+            resolve_initial_display_sink(&routes, &unnamed, 1).as_deref(),
+            Some("tv-hdmi")
         );
     }
 }
