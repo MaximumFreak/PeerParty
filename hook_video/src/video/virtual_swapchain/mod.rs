@@ -714,22 +714,26 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
         out
     };
     let mut matched = Vec::new();
+    let mut matched_gens = Vec::new();
     let mut matched_devs = Vec::new();
     let mut live_devs = Vec::new();
     for swap in snapshot {
         let ptr = swap.as_raw();
         let com = unsafe { &*(ptr as *const VirtualSwapChainCom) };
-        let (is_match, d3d12_dev) = {
+        let (is_match, d3d12_dev, gen_id) = {
             let inner = crate::sys::lock(&com.inner);
             let dev = if inner.backend.is_d3d12() {
                 inner.device.as_ref().map_or(0, ComPtr::as_raw)
             } else {
                 0
             };
-            (inner.hwnd == hwnd, dev)
+            (inner.hwnd == hwnd, dev, inner.backend.current_generation())
         };
         if is_match {
             matched.push(swap);
+            if let Some(g) = gen_id {
+                matched_gens.push(g);
+            }
             if d3d12_dev != 0 && !matched_devs.contains(&d3d12_dev) {
                 matched_devs.push(d3d12_dev);
             }
@@ -740,7 +744,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     if matched.is_empty() {
         return false;
     }
-    capture::clear_surface();
+    capture::clear_surface_for(&matched_gens);
     let count = matched.len();
     for swap in matched {
         let ptr = swap.as_raw();

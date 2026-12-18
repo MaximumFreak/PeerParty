@@ -359,6 +359,11 @@ pub struct D3d12Frames {
 unsafe impl Send for D3d12Frames {}
 
 impl D3d12Frames {
+    /// Active generation of this capture, if any.
+    pub(in crate::video) fn generation(&self) -> Option<u32> {
+        self.cap.as_ref().map(|c| c.generation)
+    }
+
     /// Copies the buffer `swap` is about to present (its values in `color_space`), on
     /// `queue` of `device`.
     pub fn capture(&mut self, device: usize, queue: usize, swap: usize, color_space: u32) {

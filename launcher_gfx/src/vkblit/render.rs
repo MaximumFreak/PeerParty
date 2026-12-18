@@ -518,6 +518,7 @@ impl Blitter {
                 dp.slots.get(cur)?;
                 let source_key = (Arc::as_ptr(&dp.receiver) as usize as u64)
                     .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    ^ dp.surface_epoch.wrapping_mul(0xbf58_476d_1ce4_e5b9)
                     ^ (u64::from(dp.generation) << 1)
                     | 1;
                 let content_seq = (u64::from(dp.last_seq) << 8) | (cur as u64 & 0xff);

@@ -170,14 +170,27 @@ pub(in crate::video) fn send_surface(m: SurfaceMsg) {
     }
 }
 
-/// Tells the session that this copy's active capture surface is gone (its window is being
-/// destroyed), so the compositor releases its duplicated handles before teardown finishes.
-pub(in crate::video) fn clear_surface() {
-    let had = STATE.atomics.current.swap(0, Ordering::AcqRel);
-    STATE.atomics.current_at.store(0, Ordering::Release);
-    crate::sys::lock(&STATE.reported).clear();
-    if had != 0 && crate::ipc::connected() {
-        crate::ipc::send(HookMsg::SurfaceCleared);
+/// Tells the session that the active capture surface is gone when it belongs to one
+/// of `generations` (the swap chains owned by a destroyed window), without disturbing
+/// surviving swap chains on other windows.
+pub(in crate::video) fn clear_surface_for(generations: &[u32]) {
+    if generations.is_empty() {
+        return;
+    }
+    crate::sys::lock(&STATE.reported).retain(|s| !generations.contains(&s.generation));
+    let cur = STATE.atomics.current.load(Ordering::Acquire);
+    if cur != 0
+        && generations.contains(&cur)
+        && STATE
+            .atomics
+            .current
+            .compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        STATE.atomics.current_at.store(0, Ordering::Release);
+        if crate::ipc::connected() {
+            crate::ipc::send(HookMsg::SurfaceCleared);
+        }
     }
 }
 
@@ -186,11 +199,25 @@ pub(in crate::video) fn clear_surface() {
 /// reported before the other's and isn't made again: the session draws only the set
 /// reported last, so it kept the other's last frame for good. Once the set it draws has
 /// had no frame for `TAKE_OVER_MS`, a set still presenting is reported again and drawn.
-fn take_over(generation: u32) -> bool {
+pub(super) fn take_over(generation: u32) -> bool {
     let now = now_ms();
     let cur = STATE.atomics.current.load(Ordering::Acquire);
-    if cur == 0 || cur == generation {
+    if cur == generation {
         STATE.atomics.current_at.store(now, Ordering::Release);
+        return true;
+    }
+    if cur == 0 {
+        let again = crate::sys::lock(&STATE.reported)
+            .iter()
+            .find(|m| m.generation == generation)
+            .cloned();
+        if let Some(m) = again {
+            // A previous window's surface was cleared while this swap chain survived:
+            // re-announce its surface so the compositor re-opens it immediately.
+            send_surface(m);
+        } else {
+            STATE.atomics.current_at.store(now, Ordering::Release);
+        }
         return true;
     }
     let quiet = now.saturating_sub(STATE.atomics.current_at.load(Ordering::Acquire));
