@@ -883,6 +883,14 @@ mod runtime {
         }
     }
 
+    pub(super) fn evdev_fallback_scan_interval(inotify_active: bool) -> Duration {
+        if inotify_active {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(3)
+        }
+    }
+
     fn run_evdev_monitor() {
         let mut devs: Vec<OpenDev> = Vec::new();
         scan_kbm_devices(&mut devs);
@@ -909,18 +917,16 @@ mod runtime {
             }
         };
         #[cfg(not(target_os = "linux"))]
-        let inotify_fd: libc::c_int = -1;
+        let mut inotify_fd: libc::c_int = -1;
 
         let mut last_scan = Instant::now();
         let mut acl_retry_at: Option<Instant> = None;
         let mut buf = [0u8; EVENT_SIZE * 64];
         let mut inotify_buf = [0u8; 4096];
-        let fallback_scan_interval = if inotify_fd >= 0 {
-            EVDEV.inotify_active.store(true, Ordering::Release);
-            Duration::from_secs(30)
-        } else {
-            Duration::from_secs(3)
-        };
+        EVDEV
+            .inotify_active
+            .store(inotify_fd >= 0, Ordering::Release);
+        let mut fallback_scan_interval = evdev_fallback_scan_interval(inotify_fd >= 0);
 
         loop {
             if acl_retry_at.is_some_and(|at| Instant::now() >= at) {
@@ -974,6 +980,8 @@ mod runtime {
             {
                 unsafe { libc::close(inotify_fd) };
                 inotify_fd = -1;
+                EVDEV.inotify_active.store(false, Ordering::Release);
+                fallback_scan_interval = evdev_fallback_scan_interval(false);
             } else if inotify_fd >= 0 && pfds[0].revents & libc::POLLIN != 0 {
                 while unsafe {
                     libc::read(

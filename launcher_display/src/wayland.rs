@@ -350,16 +350,46 @@ mod imp {
             {
                 wl.release();
             }
+            o.name.clear();
             o.phys_w = 0;
             o.phys_h = 0;
             o.log_w = 0;
             o.log_h = 0;
+            o.log_x = 0;
+            o.log_y = 0;
         }
         if *target_output_idx == Some(idx) {
             *target_output_idx = None;
             *size_changed = true;
         }
         true
+    }
+
+    pub(super) fn select_live_target_output_index(
+        outputs: &[WaylandOutputInfo],
+        output_global_names: &[Option<u32>],
+        target_name: Option<&str>,
+        target_bounds: MonitorBounds,
+        fallback_idx: usize,
+    ) -> Option<usize> {
+        let mut live_indices = Vec::new();
+        let mut out_summary = Vec::new();
+        for (idx, o) in outputs.iter().enumerate() {
+            if output_global_names.get(idx).copied().flatten().is_none() {
+                continue;
+            }
+            let rot = matches!(o.transform, 1 | 3 | 5 | 7);
+            let (pw, ph) = if rot {
+                (o.phys_h, o.phys_w)
+            } else {
+                (o.phys_w, o.phys_h)
+            };
+            live_indices.push(idx);
+            out_summary.push((o.name.clone(), o.log_x, o.log_y, pw, ph));
+        }
+        let rel_idx =
+            select_target_output_index(&out_summary, target_name, target_bounds, fallback_idx)?;
+        live_indices.get(rel_idx).copied()
     }
 
     impl WlState {
@@ -1028,12 +1058,15 @@ mod imp {
         if rc > 0 {
             if pfds[0].revents & libc::POLLIN != 0 {
                 if let Err(e) = guard.read() {
-                    let would_block = matches!(
+                    let transient = matches!(
                         &e,
                         wayland_client::backend::WaylandError::Io(io)
-                            if io.kind() == std::io::ErrorKind::WouldBlock
+                            if matches!(
+                                io.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                            )
                     );
-                    if !would_block {
+                    if !transient {
                         return Err("read-error");
                     }
                 }
@@ -1138,21 +1171,13 @@ mod imp {
         toplevel.set_title(title.to_string());
         toplevel.set_app_id("peerparty".to_string());
 
-        let out_summary: Vec<(String, i32, i32, u32, u32)> = state
-            .outputs
-            .iter()
-            .map(|o| {
-                let rot = matches!(o.transform, 1 | 3 | 5 | 7);
-                let (pw, ph) = if rot {
-                    (o.phys_h, o.phys_w)
-                } else {
-                    (o.phys_w, o.phys_h)
-                };
-                (o.name.clone(), o.log_x, o.log_y, pw, ph)
-            })
-            .collect();
-        let target_idx =
-            select_target_output_index(&out_summary, output_name, target_bounds, monitor);
+        let target_idx = select_live_target_output_index(
+            &state.outputs,
+            &state.output_global_names,
+            output_name,
+            target_bounds,
+            monitor,
+        );
         state.target_output_idx = target_idx;
         if let Some(o) = target_idx.and_then(|i| state.outputs.get(i)) {
             if o.log_w > 0 && o.log_h > 0 {
@@ -1903,5 +1928,86 @@ mod tests {
         assert_eq!((outputs[1].phys_w, outputs[1].phys_h), (0, 0));
         assert_eq!(target, None);
         assert!(size_changed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn select_live_target_output_skips_tombstoned_entries_and_preserves_original_index() {
+        use peerparty_launcher_rt::linux_display::wayland_outputs::WaylandOutputInfo;
+
+        let mut outputs = vec![
+            WaylandOutputInfo {
+                name: "DP-1".into(),
+                phys_w: 1920,
+                phys_h: 1080,
+                log_w: 1920,
+                log_h: 1080,
+                log_x: 0,
+                log_y: 0,
+                ..Default::default()
+            },
+            WaylandOutputInfo {
+                name: "HDMI-A-1".into(),
+                phys_w: 2560,
+                phys_h: 1440,
+                log_w: 2560,
+                log_h: 1440,
+                log_x: 1920,
+                log_y: 0,
+                ..Default::default()
+            },
+        ];
+        let mut names = vec![Some(10), Some(20)];
+        let mut target = Some(0);
+        let mut size_changed = false;
+
+        // Tombstone slot 0 ("DP-1" at origin 0,0).
+        assert!(imp::remove_output_global_entry(
+            &mut outputs,
+            &mut names,
+            &mut target,
+            &mut size_changed,
+            10,
+        ));
+        assert!(outputs[0].name.is_empty());
+
+        let bounds_origin_zero = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+        };
+        // Even with target_name="DP-1" and origin (0, 0), tombstoned slot 0 must be skipped
+        // and the surviving live output at original index 1 selected.
+        assert_eq!(
+            imp::select_live_target_output_index(
+                &outputs,
+                &names,
+                Some("DP-1"),
+                bounds_origin_zero,
+                0,
+            ),
+            Some(1)
+        );
+
+        // Once all outputs are tombstoned, no target output index is returned.
+        assert!(imp::remove_output_global_entry(
+            &mut outputs,
+            &mut names,
+            &mut target,
+            &mut size_changed,
+            20,
+        ));
+        assert_eq!(
+            imp::select_live_target_output_index(
+                &outputs,
+                &names,
+                Some("HDMI-A-1"),
+                bounds_origin_zero,
+                0,
+            ),
+            None
+        );
     }
 }
