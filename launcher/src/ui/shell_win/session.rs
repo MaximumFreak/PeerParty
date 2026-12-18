@@ -27,7 +27,7 @@ pub(super) type SessionOutcome = (
 
 pub(super) struct SessionEnv<'a> {
     pub(super) hwnd: HWND,
-    pub(super) state: &'a ShellState,
+    pub(super) state: &'a Arc<ShellState>,
     pub(super) started: Instant,
     pub(super) couch: bool,
 }
@@ -38,6 +38,7 @@ pub(super) struct ActiveSession {
     pub(super) overlay_scale: f32,
     pub(super) done_rx: std::sync::mpsc::Receiver<SessionOutcome>,
     pub(super) join: Option<std::thread::JoinHandle<()>>,
+    pub(super) close_forwarded: bool,
 }
 
 struct LaunchMorphInfo<'a> {
@@ -129,6 +130,7 @@ pub(super) fn start_inprocess_session(
     let handed_app = Arc::new(Mutex::new(handed_app));
     match spawn_session_thread(
         env.hwnd as usize,
+        Arc::clone(env.state),
         launch_meta.clone(),
         tx,
         Arc::clone(&handed_app),
@@ -140,6 +142,7 @@ pub(super) fn start_inprocess_session(
             overlay_scale,
             done_rx: rx,
             join: Some(handle),
+            close_forwarded: false,
         }),
         Err(e) => {
             rollback_failed_session_start(env, ctx, shell, handed_app.lock().take(), e);
@@ -150,6 +153,7 @@ pub(super) fn start_inprocess_session(
 
 fn spawn_session_thread(
     hwnd_raw: usize,
+    state: Arc<ShellState>,
     t_meta: Arc<Mutex<LaunchMeta>>,
     tx: std::sync::mpsc::Sender<SessionOutcome>,
     handed_app: Arc<Mutex<Option<Box<DesktopState>>>>,
@@ -167,6 +171,9 @@ fn spawn_session_thread(
             loop {
                 res = crate::cli::run_launch_in_process(&cur_args);
                 if let Some(req) = handoff.take_pending_switch() {
+                    if state.close_requested.load(Ordering::Acquire) {
+                        break;
+                    }
                     if req.split_players >= 2 {
                         crate::launch::shell_note(&format!(
                             "in-process split->split switch: launching {} ({}P) directly in the same window",

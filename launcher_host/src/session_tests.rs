@@ -2607,3 +2607,21 @@ fn apply_live_profile_resizes_short_inputs_vec_without_panicking() {
     assert_eq!(host.input.routing.inputs[1], SlotInput::Auto);
     assert_eq!(host.input.routing.inputs[2], profile.into_slot_input());
 }
+
+#[test]
+fn switch_game_defers_spawn_until_session_finish_in_non_unified_mode() {
+    let mut host = multi_monitor_session();
+    peerparty_launcher_rt::shell_state::set_unified_shell_mode(false);
+    let args = vec!["--split-screen".into(), "next.exe".into()];
+    host.apply_shell_actions(vec![shell_ui::ShellAction::SwitchGame(
+        shell_ui::SwitchGameRequest {
+            key: "next".into(),
+            name: "Next".into(),
+            args: args.clone(),
+            split_players: 2,
+            solo_slot: None,
+        },
+    )]);
+    assert_eq!(host.lifecycle.pending_switch_args.as_ref(), Some(&args));
+    assert!(matches!(*host.lifecycle.close, ClosePhase::Waiting { .. }));
+}

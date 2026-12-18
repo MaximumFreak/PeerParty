@@ -78,8 +78,11 @@ impl OverlayController {
                     }
                 }
                 input::Input::Move { dx, dy } => {
-                    n.cursor.x = (n.cursor.x + dx as f32 / ppp).clamp(0.0, screen.x - 1.0);
-                    n.cursor.y = (n.cursor.y + dy as f32 / ppp).clamp(0.0, screen.y - 1.0);
+                    let scale = ppp.max(0.01);
+                    n.cursor.x =
+                        (n.cursor.x + dx as f32 / scale).clamp(0.0, (screen.x - 1.0).max(0.0));
+                    n.cursor.y =
+                        (n.cursor.y + dy as f32 / scale).clamp(0.0, (screen.y - 1.0).max(0.0));
                     moved = true;
                     // A click after a move acts: the pointer shows from the move on.
                     n.pointer = true;
