@@ -781,7 +781,8 @@ mod imp {
                     state.pointer_pos_phys = (cx, cy);
                     state.last_ptr_phys = Some((cx, cy));
                     let bnd = *lock(&state.shared.bounds);
-                    crate::unix::input::record_cursor_pos(
+                    crate::unix::input::record_cursor_pos_on(
+                        state.monitor,
                         bnd.x.saturating_add(cx),
                         bnd.y.saturating_add(cy),
                     );
@@ -810,9 +811,9 @@ mod imp {
                     };
                     let bnd = *lock(&state.shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
-                    crate::unix::input::record_cursor_pos(abs_x, abs_y);
+                    crate::unix::input::record_cursor_pos_on(state.monitor, abs_x, abs_y);
                     if crate::unix::input::is_captured_on(state.monitor) {
-                        crate::unix::input::push_pos(abs_x, abs_y);
+                        crate::unix::input::push_pos_on(state.monitor, abs_x, abs_y);
                     } else if state.rel_pointer.is_none() {
                         push_forwarded(ForwardedInput::MouseMove {
                             monitor: state.monitor,
@@ -848,10 +849,10 @@ mod imp {
                     let (cx, cy) = state.pointer_pos_phys;
                     let bnd = *lock(&state.shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
-                    crate::unix::input::record_cursor_pos(abs_x, abs_y);
+                    crate::unix::input::record_cursor_pos_on(state.monitor, abs_x, abs_y);
                     let captured = crate::unix::input::is_captured_on(state.monitor);
                     if captured {
-                        crate::unix::input::push_pos(abs_x, abs_y);
+                        crate::unix::input::push_pos_on(state.monitor, abs_x, abs_y);
                         if let Some(left) = shell_btn {
                             crate::unix::input::push_button(left, down);
                         }

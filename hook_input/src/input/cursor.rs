@@ -113,6 +113,8 @@ pub(super) struct CursorInfo {
     pos: POINT,
 }
 
+const CURSOR_SHOWING: u32 = 0x0000_0001;
+
 /// How long after the game last recentered its cursor it still reads raw motion from the
 /// anchor before returning to live pointer coordinates.
 const HELD_FOR: Duration = Duration::from_millis(500);
@@ -1271,6 +1273,30 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Pure helper: patches `CURSORINFO::{flags, hCursor}` with this copy's virtual
+/// `ShowCursor` / `SetCursor` state so host or other-pane cursor visibility never leaks
+/// through `GetCursorInfo`.
+pub(super) fn apply_virtual_cursor_info(
+    flags: u32,
+    cursor: isize,
+    show_count: i32,
+    has_shape: bool,
+    hidden_shape: bool,
+    shape_handle: u64,
+) -> (u32, isize) {
+    if show_count < 0 || (has_shape && hidden_shape) {
+        let next_cursor = if has_shape && hidden_shape { 0 } else { cursor };
+        (flags & !CURSOR_SHOWING, next_cursor)
+    } else {
+        let next_cursor = if has_shape && shape_handle != 0 {
+            shape_handle as usize as isize
+        } else {
+            cursor
+        };
+        (flags | CURSOR_SHOWING, next_cursor)
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_cursor_info(ci: *mut CursorInfo) -> i32 {
         let rc = DETOURS.cursor_info.call_or(0, |h| unsafe { h.call(ci) });
@@ -1279,6 +1305,27 @@ crate::sys::ffi::ffi_fn! {
             let mut pt = POINT { x: 0, y: 0 };
             if unsafe { super::cursor_pos(&mut pt) } != 0 {
                 unsafe { (*ci).pos = pt };
+            }
+            let (show_count, has_shape, hidden_shape, shape_handle) = {
+                let own = crate::sys::lock(&STATE.own);
+                (
+                    own.show_count,
+                    own.has_shape,
+                    own.hidden_shape,
+                    own.shape_handle,
+                )
+            };
+            let (flags, cursor) = apply_virtual_cursor_info(
+                unsafe { (*ci).flags },
+                unsafe { (*ci).cursor },
+                show_count,
+                has_shape,
+                hidden_shape,
+                shape_handle,
+            );
+            unsafe {
+                (*ci).flags = flags;
+                (*ci).cursor = cursor;
             }
         }
         rc
@@ -1883,5 +1930,31 @@ mod tests {
             super::super::kbm::OFF_WINDOW,
             true
         ));
+    }
+
+    #[test]
+    fn get_cursor_info_applies_virtual_visibility_and_shape() {
+        // Host cursor hidden (flags=0), copy visible (show_count=0) with default shape:
+        // sets CURSOR_SHOWING and preserves the OS cursor handle.
+        assert_eq!(
+            apply_virtual_cursor_info(0, 0x1234, 0, false, false, 0),
+            (CURSOR_SHOWING, 0x1234)
+        );
+        // Copy explicitly set a custom cursor handle: replaces OS handle.
+        assert_eq!(
+            apply_virtual_cursor_info(0, 0x1234, 0, true, false, 0x5678),
+            (CURSOR_SHOWING, 0x5678)
+        );
+        // Host cursor showing, copy hid via ShowCursor(FALSE) (show_count < 0):
+        // clears CURSOR_SHOWING while preserving non-CURSOR_SHOWING flags.
+        assert_eq!(
+            apply_virtual_cursor_info(CURSOR_SHOWING | 2, 0x1234, -1, false, false, 0),
+            (2, 0x1234)
+        );
+        // Copy hid via SetCursor(NULL): clears CURSOR_SHOWING and zeroes hCursor.
+        assert_eq!(
+            apply_virtual_cursor_info(CURSOR_SHOWING, 0x1234, 0, true, true, 0),
+            (0, 0)
+        );
     }
 }

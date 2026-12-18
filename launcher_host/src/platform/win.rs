@@ -386,7 +386,7 @@ pub(crate) fn create_input_block_for_slot(endpoint: &IpcEndpoint, slot: u32) -> 
 // ---------------------------------------------------------------------------
 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
-pub(crate) fn current_cursor_rel_to(mon: MonitorBounds) -> Option<(i32, i32)> {
+pub(crate) fn current_cursor_rel_to(_mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32)> {
     let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
     if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) } != 0 {
         return Some((p.x - mon.x, p.y - mon.y));

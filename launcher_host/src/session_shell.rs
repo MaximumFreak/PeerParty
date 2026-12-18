@@ -420,7 +420,7 @@ pub(super) fn open_shell_launching(host: &mut SessionHost) {
         c.set_shell_host_monitor(Some(0));
     }
     host.shell.invoker = None;
-    let cursor_rel = current_cursor_rel_to(mon0);
+    let cursor_rel = current_cursor_rel_to(0, mon0);
     let init_pad = host.shell_pad(0).buttons;
     let dpi_scale = ShellState::dpi_scale(host.compositor.as_ref(), 0, mon0);
     let show_pointer = !is_couch_session();
@@ -544,7 +544,7 @@ pub(super) fn open_shell_on(
         c.set_shell_host_monitor(Some(target_mon));
     }
     host.shell.invoker = invoker;
-    let cursor_rel = current_cursor_rel_to(mon_bounds);
+    let cursor_rel = current_cursor_rel_to(target_mon, mon_bounds);
     let init_pad = host.shell_pad(target_mon).buttons;
     let animations = host.prefs.effects;
     let dpi_scale = ShellState::dpi_scale(host.compositor.as_ref(), target_mon, mon_bounds);

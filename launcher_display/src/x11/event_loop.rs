@@ -579,10 +579,10 @@ fn handle_button_event(
     }
     let bnd = *lock(&shared.bounds);
     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
-    crate::unix::input::record_cursor_pos(abs_x, abs_y);
+    crate::unix::input::record_cursor_pos_on(monitor, abs_x, abs_y);
     let captured_here = crate::unix::input::is_captured_on(monitor);
     if captured_here {
-        crate::unix::input::push_pos(abs_x, abs_y);
+        crate::unix::input::push_pos_on(monitor, abs_x, abs_y);
     }
     match ev.button {
         1 => {
@@ -681,10 +681,10 @@ fn handle_motion_event(shared: &Shared, monitor: usize, ev: &XMotionEvent, track
     };
     let bnd = *lock(&shared.bounds);
     let (abs_x, abs_y) = (bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
-    crate::unix::input::record_cursor_pos(abs_x, abs_y);
+    crate::unix::input::record_cursor_pos_on(monitor, abs_x, abs_y);
     let captured_here = crate::unix::input::is_captured_on(monitor);
     if captured_here {
-        crate::unix::input::push_pos(abs_x, abs_y);
+        crate::unix::input::push_pos_on(monitor, abs_x, abs_y);
     } else {
         push_forwarded(ForwardedInput::MouseMove {
             monitor,

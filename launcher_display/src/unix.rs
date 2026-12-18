@@ -9,7 +9,7 @@
 
 pub mod input {
     use peerparty_base::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Input {
@@ -23,10 +23,10 @@ pub mod input {
     static CAPTURED: AtomicBool = AtomicBool::new(false);
     /// Monitor index currently owning captured input (`usize::MAX` = any monitor).
     static CAPTURE_MONITOR: AtomicUsize = AtomicUsize::new(usize::MAX);
-    /// Last desktop-space cursor coordinates observed from X11 pointer events,
-    /// packed atomically as `(x as u32) << 32 | (y as u32)` to prevent torn reads.
-    static HAS_CURSOR_POS: AtomicBool = AtomicBool::new(false);
-    static LAST_CURSOR_XY: AtomicU64 = AtomicU64::new(0);
+    /// Last desktop-space cursor coordinates observed from X11/Wayland pointer events,
+    /// tagged with the originating monitor index when known so mixed-DPI multi-monitor
+    /// layouts with overlapping logical/physical bounds never cross-match monitors.
+    static LAST_CURSOR: Mutex<Option<(Option<usize>, i32, i32)>> = Mutex::new(None);
     static KEYS_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
     static HOTKEY_HIT: AtomicU32 = AtomicU32::new(0);
     static WATCHED_HOTKEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -185,25 +185,34 @@ pub mod input {
         }
     }
 
-    /// Records the latest desktop-space pointer position seen by X11 (even when uncaptured)
-    /// so `current_cursor_rel_to()` can seed `ShellUi` without center-snapping.
+    /// Records the latest desktop-space pointer position without a monitor tag (used by
+    /// unscoped callers and tests).
     pub fn record_cursor_pos(x: i32, y: i32) {
-        let packed = ((x as u32 as u64) << 32) | (y as u32 as u64);
-        LAST_CURSOR_XY.store(packed, Ordering::Release);
-        HAS_CURSOR_POS.store(true, Ordering::Release);
+        *LAST_CURSOR.lock() = Some((None, x, y));
     }
 
-    /// Last desktop-space pointer coordinates seen from X11, if any.
+    /// Records the latest desktop-space pointer position observed on `monitor` (even when
+    /// uncaptured) so monitor-scoped consumers never confuse overlapping mixed-DPI bounds.
+    pub fn record_cursor_pos_on(monitor: usize, x: i32, y: i32) {
+        *LAST_CURSOR.lock() = Some((Some(monitor), x, y));
+    }
+
+    /// Last desktop-space pointer coordinates seen from X11/Wayland, if any.
     pub fn last_cursor_pos() -> Option<(i32, i32)> {
-        if !HAS_CURSOR_POS.load(Ordering::Acquire) {
-            return None;
-        }
-        let packed = LAST_CURSOR_XY.load(Ordering::Acquire);
-        Some(((packed >> 32) as u32 as i32, packed as u32 as i32))
+        LAST_CURSOR.lock().map(|(_, x, y)| (x, y))
     }
 
-    pub fn push_pos(x: i32, y: i32) {
-        record_cursor_pos(x, y);
+    /// Last desktop-space pointer coordinates seen on `monitor` (or unscoped when recorded
+    /// without a monitor tag).
+    pub fn last_cursor_pos_on(monitor: usize) -> Option<(i32, i32)> {
+        match *LAST_CURSOR.lock() {
+            Some((None, x, y)) => Some((x, y)),
+            Some((Some(m), x, y)) if m == monitor => Some((x, y)),
+            _ => None,
+        }
+    }
+
+    fn push_pos_queued(x: i32, y: i32) {
         if !is_captured() {
             return;
         }
@@ -216,6 +225,16 @@ pub mod input {
         if q.len() < 512 {
             q.push(Input::Pos { x, y });
         }
+    }
+
+    pub fn push_pos(x: i32, y: i32) {
+        record_cursor_pos(x, y);
+        push_pos_queued(x, y);
+    }
+
+    pub fn push_pos_on(monitor: usize, x: i32, y: i32) {
+        record_cursor_pos_on(monitor, x, y);
+        push_pos_queued(x, y);
     }
 
     pub fn push_button(left: bool, down: bool) {
@@ -367,5 +386,27 @@ mod tests {
         // Negative coordinates (e.g. secondary monitor left/above Monitor 0) must round-trip cleanly.
         input::record_cursor_pos(-640, -120);
         assert_eq!(input::last_cursor_pos(), Some((-640, -120)));
+    }
+
+    #[test]
+    fn last_cursor_pos_on_isolates_monitors_with_overlapping_mixed_dpi_bounds() {
+        let _guard = input::TEST_LOCK.lock();
+        input::capture(false);
+        // Mixed-DPI Wayland: monitor 0 (4K @ 200%, x=0, w=3840) and monitor 1 (1080p @ 100%,
+        // x=1920, w=1920) overlap in [1920, 3840). A pointer at (2500, 400) on monitor 0 must
+        // only match monitor 0, not monitor 1.
+        input::record_cursor_pos_on(0, 2500, 400);
+        assert_eq!(input::last_cursor_pos_on(0), Some((2500, 400)));
+        assert_eq!(input::last_cursor_pos_on(1), None);
+        assert_eq!(input::last_cursor_pos(), Some((2500, 400)));
+
+        input::record_cursor_pos_on(1, 2100, 300);
+        assert_eq!(input::last_cursor_pos_on(0), None);
+        assert_eq!(input::last_cursor_pos_on(1), Some((2100, 300)));
+
+        // Unscoped positions remain visible to any monitor.
+        input::record_cursor_pos(640, 360);
+        assert_eq!(input::last_cursor_pos_on(0), Some((640, 360)));
+        assert_eq!(input::last_cursor_pos_on(1), Some((640, 360)));
     }
 }

@@ -1,6 +1,6 @@
 use super::{
     INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_STANDBY, KEY_WORDS, MAX_PADS_PER_INSTANCE,
-    POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS,
+    POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS, POINTER_ROTATION_MASK, POINTER_ROTATION_SHIFT,
 };
 
 /// What the hook does with the game's input calls.
@@ -293,8 +293,18 @@ impl PaneProjection {
         self.flags & POINTER_COMPOSITOR_FRONT != 0
     }
 
+    /// Encodes a clockwise quarter-turn pane rotation (`0..=3`) into `PaneProjection::flags`.
+    pub const fn rotation_flags(rotation: u8) -> u32 {
+        ((rotation & 3) as u32) << POINTER_ROTATION_SHIFT
+    }
+
+    /// Clockwise quarter-turn pane rotation (`0..=3` for 0°/90°/180°/270°).
+    pub const fn rotation(&self) -> u8 {
+        ((self.flags & POINTER_ROTATION_MASK) >> POINTER_ROTATION_SHIFT) as u8
+    }
+
     /// Projects a physical screen point `(sx, sy)` on the compositor into game client
-    /// pixels `(0..cw, 0..ch)`.
+    /// pixels `(0..cw, 0..ch)`, accounting for UV crop and quarter-turn pane rotation.
     pub fn project_to_client(&self, sx: i32, sy: i32, cw: u32, ch: u32) -> Option<(i32, i32)> {
         if self.dest_w == 0 || self.dest_h == 0 || cw == 0 || ch == 0 {
             return None;
@@ -307,10 +317,20 @@ impl PaneProjection {
             ((f64::from(sx) - f64::from(self.dest_x)) / f64::from(self.dest_w)).clamp(0.0, 1.0);
         let ry =
             ((f64::from(sy) - f64::from(self.dest_y)) / f64::from(self.dest_h)).clamp(0.0, 1.0);
-        let u = f64::from(uv[0]) + rx * f64::from(uv[2] - uv[0]);
-        let v = f64::from(uv[1]) + ry * f64::from(uv[3] - uv[1]);
-        let gx = (u * f64::from(cw)).floor().clamp(0.0, f64::from(cw - 1)) as i32;
-        let gy = (v * f64::from(ch)).floor().clamp(0.0, f64::from(ch - 1)) as i32;
+        let (ru, rv) = match self.rotation() {
+            1 => (ry, 1.0 - rx),
+            2 => (1.0 - rx, 1.0 - ry),
+            3 => (1.0 - ry, rx),
+            _ => (rx, ry),
+        };
+        let u = f64::from(uv[0]) + ru * f64::from(uv[2] - uv[0]);
+        let v = f64::from(uv[1]) + rv * f64::from(uv[3] - uv[1]);
+        let gx = (u * f64::from(cw) + 1e-9)
+            .floor()
+            .clamp(0.0, f64::from(cw - 1)) as i32;
+        let gy = (v * f64::from(ch) + 1e-9)
+            .floor()
+            .clamp(0.0, f64::from(ch - 1)) as i32;
         Some((gx, gy))
     }
 
@@ -331,8 +351,14 @@ impl PaneProjection {
         }
         let u = (f64::from(gx) + 0.5) / f64::from(cw);
         let v = (f64::from(gy) + 0.5) / f64::from(ch);
-        let rx = ((u - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
-        let ry = ((v - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
+        let ru = ((u - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
+        let rv = ((v - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
+        let (rx, ry) = match self.rotation() {
+            1 => (1.0 - rv, ru),
+            2 => (1.0 - ru, 1.0 - rv),
+            3 => (rv, 1.0 - ru),
+            _ => (ru, rv),
+        };
         let max_x = f64::from(self.dest_w - 1);
         let max_y = f64::from(self.dest_h - 1);
         let sx = self
@@ -366,20 +392,30 @@ impl PaneProjection {
         if max_r <= self.dest_x || max_b <= self.dest_y {
             return None;
         }
-        let map_x = |u: f32| {
-            let rx = ((f64::from(u) - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
-            self.dest_x
-                .saturating_add((rx * f64::from(self.dest_w)).round() as i32)
+        let ru_lo = ((f64::from(norm[0].min(norm[2])) - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
+        let ru_hi = ((f64::from(norm[0].max(norm[2])) - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
+        let rv_lo = ((f64::from(norm[1].min(norm[3])) - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
+        let rv_hi = ((f64::from(norm[1].max(norm[3])) - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
+        let (rx_lo, rx_hi, ry_lo, ry_hi) = match self.rotation() {
+            1 => (1.0 - rv_hi, 1.0 - rv_lo, ru_lo, ru_hi),
+            2 => (1.0 - ru_hi, 1.0 - ru_lo, 1.0 - rv_hi, 1.0 - rv_lo),
+            3 => (rv_lo, rv_hi, 1.0 - ru_hi, 1.0 - ru_lo),
+            _ => (ru_lo, ru_hi, rv_lo, rv_hi),
         };
-        let map_y = |v: f32| {
-            let ry = ((f64::from(v) - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
-            self.dest_y
-                .saturating_add((ry * f64::from(self.dest_h)).round() as i32)
-        };
-        let l = map_x(norm[0].min(norm[2]));
-        let t = map_y(norm[1].min(norm[3]));
-        let r = map_x(norm[0].max(norm[2])).max(l.saturating_add(1));
-        let b = map_y(norm[1].max(norm[3])).max(t.saturating_add(1));
+        let l = self
+            .dest_x
+            .saturating_add((rx_lo * f64::from(self.dest_w)).round() as i32);
+        let t = self
+            .dest_y
+            .saturating_add((ry_lo * f64::from(self.dest_h)).round() as i32);
+        let r = self
+            .dest_x
+            .saturating_add((rx_hi * f64::from(self.dest_w)).round() as i32)
+            .max(l.saturating_add(1));
+        let b = self
+            .dest_y
+            .saturating_add((ry_hi * f64::from(self.dest_h)).round() as i32)
+            .max(t.saturating_add(1));
         Some([
             l.clamp(self.dest_x, max_r - 1),
             t.clamp(self.dest_y, max_b - 1),
