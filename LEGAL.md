@@ -54,6 +54,10 @@ players on one PC, directly with friends, and after its online services have clo
     and friends, status, matches, parties, matchmaker, and local storage are answered
     locally for PeerParty's LAN players; in-app purchase, receipt validation, and
     subscription calls are refused and never grant entitlements;
+  - AccelByte Gaming Services sign-in (IAM OAuth) succeeds locally as this copy's player
+    with PeerParty's own JWTs, while sessions, parties, matchmaking, cloud saves, friends,
+    and Lobby WebSocket notifications run over the local LAN; store, entitlement, wallet,
+    order, payment, and e-commerce endpoints are refused.
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -156,6 +160,7 @@ compatible with.
 - BattlEye is a trademark of BattlEye Innovations e.K.
 - Gearbox and SHiFT are trademarks of Gearbox Software, LLC.
 - Heroic Labs and Nakama are trademarks of Heroic Labs Ltd.
+- AccelByte and AccelByte Gaming Services are trademarks of AccelByte Inc.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

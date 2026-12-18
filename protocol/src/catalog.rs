@@ -156,6 +156,17 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("nakama", "Nakama", env::MODE_NAKAMA, AutoProbe::None)
     },
+    // AccelByte Gaming Services (*.accelbyte.io) or private-cloud hosts per title (hook/src/accelbyte/).
+    SdkEntry {
+        layer: Some("accelbyte"),
+        uses_https: true,
+        ..sdk(
+            "accelbyte",
+            "AccelByte",
+            env::MODE_ACCELBYTE,
+            AutoProbe::None,
+        )
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -350,6 +361,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("accelbyte", true)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -532,6 +547,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "AccelByte",
+        label: "AccelByte",
+        layer: "accelbyte",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -630,6 +651,7 @@ mod tests {
                 "playfab",
                 "rallyhere",
                 "nakama",
+                "accelbyte",
                 "demonware",
                 "shift",
                 "blaze",
@@ -647,6 +669,7 @@ mod tests {
                 "playfab",
                 "rallyhere",
                 "nakama",
+                "accelbyte",
                 "demonware",
                 "shift",
                 "blaze",
@@ -662,6 +685,7 @@ mod tests {
                 "playfab",
                 "rallyhere",
                 "nakama",
+                "accelbyte",
                 "demonware",
                 "shift",
                 "blaze",
@@ -781,6 +805,7 @@ mod tests {
         assert_eq!(
             lobbies,
             [
+                "accelbyte",
                 "blaze",
                 "discord",
                 "eos",

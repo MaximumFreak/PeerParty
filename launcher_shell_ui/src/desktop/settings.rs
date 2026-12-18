@@ -1433,6 +1433,7 @@ mod tests {
                 ("playfab", "lan"),
                 ("rallyhere", "lan"),
                 ("nakama", "lan"),
+                ("accelbyte", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),

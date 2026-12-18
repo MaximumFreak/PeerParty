@@ -32,6 +32,7 @@ mod video;
 mod window;
 
 // The SDK layers.
+mod accelbyte;
 mod blaze;
 mod demonware;
 mod discord;

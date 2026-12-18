@@ -37,6 +37,7 @@ pub const MODE_UGS: &str = "PEERPARTY_MODE_UGS";
 pub const MODE_PLAYFAB: &str = "PEERPARTY_MODE_PLAYFAB";
 pub const MODE_RALLYHERE: &str = "PEERPARTY_MODE_RALLYHERE";
 pub const MODE_NAKAMA: &str = "PEERPARTY_MODE_NAKAMA";
+pub const MODE_ACCELBYTE: &str = "PEERPARTY_MODE_ACCELBYTE";
 pub const MODE_DEMONWARE: &str = "PEERPARTY_MODE_DEMONWARE";
 pub const MODE_SHIFT: &str = "PEERPARTY_MODE_SHIFT";
 pub const MODE_BLAZE: &str = "PEERPARTY_MODE_BLAZE";
@@ -155,6 +156,10 @@ pub const NAKAMA: &str = "PEERPARTY_NAKAMA";
 /// Custom Nakama API/WebSocket hosts, comma separated, in addition to the config file's.
 pub const NAKAMA_HOSTS: &str = "PEERPARTY_NAKAMA_HOSTS";
 pub const NAKAMA_DIR: &str = "PEERPARTY_NAKAMA_DIR";
+pub const ACCELBYTE: &str = "PEERPARTY_ACCELBYTE";
+/// Custom AccelByte Gaming Services API/WebSocket hosts, comma separated, in addition to the config file's.
+pub const ACCELBYTE_HOSTS: &str = "PEERPARTY_ACCELBYTE_HOSTS";
+pub const ACCELBYTE_DIR: &str = "PEERPARTY_ACCELBYTE_DIR";
 pub const GALAXY_DIR: &str = "PEERPARTY_GALAXY_DIR";
 pub const DEMONWARE: &str = "PEERPARTY_DEMONWARE";
 pub const DEMONWARE_DIR: &str = "PEERPARTY_DEMONWARE_DIR";
