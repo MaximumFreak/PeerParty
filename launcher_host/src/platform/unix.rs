@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -13,7 +14,7 @@ use crate::desktop::{self, Rect};
 use crate::input_hub::{self, InputBlock};
 use crate::instance::Viewport;
 use crate::layout_studio::{LayoutStudio, StudioSync};
-use crate::pipe::{Current, Pipe};
+use crate::pipe::{Pipe, WriterCmd};
 use crate::session_launch::SessionLaunch;
 use crate::session_overlay::{UnixToastHudRenderer, unix_toast_hud};
 use crate::{AudioState, OverlayOwner, SessionHost, audio, frame, perf, ring, shell_ui};
@@ -49,27 +50,27 @@ impl PipeWakeup {
 }
 
 pub(crate) struct PipePlatformState {
-    pub(crate) current: Current,
+    pub(crate) connected_id: Arc<AtomicU64>,
 }
 
 impl PipePlatformState {
-    pub(crate) fn new(current: Current) -> Self {
-        Self { current }
+    pub(crate) fn new(connected_id: Arc<AtomicU64>) -> Self {
+        Self { connected_id }
     }
 }
 
 /// Commands to the hook from another thread than the one reading `rx` (Linux's
 /// `--invite`, backend/linux/control.rs).
 pub struct Commands {
-    tx: Sender<String>,
-    current: Current,
+    tx: Sender<WriterCmd>,
+    connected_id: Arc<AtomicU64>,
 }
 
 impl Commands {
     /// Sends `msg` to the newest connection; whether there is one.
     pub fn send(&self, msg: &HostMsg) -> bool {
-        let connected = self.current.lock().is_some();
-        connected && self.tx.send(msg.to_line()).is_ok()
+        let connected = self.connected_id.load(Ordering::Acquire) != 0;
+        connected && self.tx.send(WriterCmd::Send(msg.to_line())).is_ok()
     }
 }
 
@@ -82,7 +83,7 @@ impl Pipe {
     pub fn commands(&self) -> Commands {
         Commands {
             tx: self.tx.clone(),
-            current: self.platform.current.clone(),
+            connected_id: self.platform.connected_id.clone(),
         }
     }
 }
