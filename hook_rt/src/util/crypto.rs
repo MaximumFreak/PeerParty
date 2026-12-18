@@ -228,14 +228,15 @@ impl Aes {
         }
     }
 
-    /// AES-256-CBC, zero IV, PKCS#7 padding: Photon's payload encryption.
-    pub fn encrypt_cbc(&self, data: &[u8]) -> Vec<u8> {
+    /// AES-256-CBC with a caller-provided IV and PKCS#7 padding.
+    pub fn encrypt_cbc_iv(&self, iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
         let pad = 16 - data.len() % 16;
         let mut buf = data.to_vec();
         buf.extend(std::iter::repeat_n(pad as u8, pad));
-        let mut prev = [0u8; 16];
+        let mut prev = *iv;
         for chunk in buf.chunks_mut(16) {
-            let mut b: [u8; 16] = chunk.try_into().unwrap();
+            let mut b = [0u8; 16];
+            b.copy_from_slice(chunk);
             xor16(&mut b, &prev);
             self.encrypt_block(&mut b);
             chunk.copy_from_slice(&b);
@@ -244,14 +245,15 @@ impl Aes {
         buf
     }
 
-    pub fn decrypt_cbc(&self, data: &[u8]) -> Option<Vec<u8>> {
+    pub fn decrypt_cbc_iv(&self, iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
         if data.is_empty() || !data.len().is_multiple_of(16) {
             return None;
         }
         let mut out = Vec::with_capacity(data.len());
-        let mut prev = [0u8; 16];
+        let mut prev = *iv;
         for chunk in data.chunks(16) {
-            let c: [u8; 16] = chunk.try_into().unwrap();
+            let mut c = [0u8; 16];
+            c.copy_from_slice(chunk);
             let mut b = c;
             self.decrypt_block(&mut b);
             xor16(&mut b, &prev);
@@ -264,6 +266,15 @@ impl Aes {
         }
         out.truncate(out.len() - pad);
         Some(out)
+    }
+
+    /// AES-256-CBC, zero IV, PKCS#7 padding: Photon's payload encryption.
+    pub fn encrypt_cbc(&self, data: &[u8]) -> Vec<u8> {
+        self.encrypt_cbc_iv(&[0u8; 16], data)
+    }
+
+    pub fn decrypt_cbc(&self, data: &[u8]) -> Option<Vec<u8>> {
+        self.decrypt_cbc_iv(&[0u8; 16], data)
     }
 
     /// AES-GCM with a 96-bit nonce: the ciphertext followed by the 16-byte tag.
@@ -590,6 +601,28 @@ mod tests {
                 .decrypt_cbc(&aes.encrypt_cbc(b"hello"))
                 .is_none_or(|v| v != b"hello")
         );
+    }
+
+    #[test]
+    fn aes256_cbc_iv_matches_sp800_38a_and_round_trips() {
+        let key: [u8; 32] =
+            unhex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+                .try_into()
+                .unwrap();
+        let iv: [u8; 16] = unhex("000102030405060708090a0b0c0d0e0f")
+            .try_into()
+            .unwrap();
+        let pt = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
+        let aes = Aes256::new(&key);
+        let ct = aes.encrypt_cbc_iv(&iv, &pt);
+        assert_eq!(
+            hex(&ct[..32]),
+            "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d"
+        );
+        assert_eq!(aes.decrypt_cbc_iv(&iv, &ct).unwrap(), pt);
+        let wrong_iv = [0xFFu8; 16];
+        assert_ne!(aes.decrypt_cbc_iv(&wrong_iv, &ct), Some(pt));
+        assert!(aes.decrypt_cbc_iv(&iv, &ct[..15]).is_none());
     }
 
     #[test]

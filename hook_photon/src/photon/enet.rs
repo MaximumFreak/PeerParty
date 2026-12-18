@@ -12,10 +12,12 @@
 //! a data command arriving while the handshake ack is still in flight completes the
 //! handshake (the client only sends data after VerifyConnect), acks in a datagram are
 //! handled before the rest, and fragments are kept in plain maps instead of windows.
-//! Datagram encryption (header type 1, negotiated only with Photon Cloud's
-//! encryption-mode auth) isn't supported; such datagrams are dropped.
+//! Supports ENet datagram encryption (header type 1: AES-256-CBC with per-datagram IV
+//! and HMAC-SHA256, modes 10 and 11 with randomized channel sequence numbers).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+
+use crate::util::crypto::{Aes256, hmac_sha256, random_bytes};
 
 pub mod ct {
     pub const ACK: u8 = 1;
@@ -36,6 +38,10 @@ const FLAG_RELIABLE: u8 = 1;
 const FLAG_UNSEQUENCED: u8 = 2;
 pub const CONTROL: u8 = 0xFF;
 const HEADER: usize = 12;
+const ENCRYPTED_HEADER: usize = 7;
+const IV_LEN: usize = 16;
+const HMAC_LEN: usize = 32;
+const ENCRYPTED_TYPE: u8 = 1;
 const CMD_HEADER: usize = 12;
 const MAX_CMDS: usize = 99;
 const CRC_TYPE: u8 = 204;
@@ -194,37 +200,11 @@ pub fn crc(data: &[u8]) -> u32 {
     })
 }
 
-pub fn parse(data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
-    if data.len() < HEADER {
-        return Err("datagram too short");
-    }
-    let ty = data[2];
-    if ty != 0 && ty != CRC_TYPE {
-        return Err("unsupported datagram type (encrypted datagrams aren't supported)");
-    }
-    let hdr = Header {
-        peer_id: i16::from_be_bytes([data[0], data[1]]),
-        crc: ty == CRC_TYPE,
-        sent_time: be32(data, 4),
-        challenge: be32(data, 8),
-    };
-    let count = data[3] as usize;
-    let mut off = HEADER;
-    if hdr.crc {
-        if data.len() < HEADER + 4 {
-            return Err("CRC flag without a CRC");
-        }
-        let got = be32(data, HEADER);
-        let mut copy = data.to_vec();
-        copy[HEADER..HEADER + 4].fill(0);
-        if crc(&copy) != got {
-            return Err("CRC mismatch");
-        }
-        off += 4;
-    }
+fn parse_cmds(data: &[u8], count: usize) -> Result<Vec<Cmd>, &'static str> {
     if count > MAX_CMDS {
         return Err("too many commands");
     }
+    let mut off = 0;
     let mut cmds = Vec::with_capacity(count);
     for _ in 0..count {
         if off + CMD_HEADER > data.len() {
@@ -268,7 +248,107 @@ pub fn parse(data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
         cmds.push(c);
         off += len;
     }
+    Ok(cmds)
+}
+
+pub fn parse(data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
+    if data.len() < HEADER {
+        return Err("datagram too short");
+    }
+    let ty = data[2];
+    if ty != 0 && ty != CRC_TYPE {
+        return Err("unsupported datagram type");
+    }
+    let hdr = Header {
+        peer_id: i16::from_be_bytes([data[0], data[1]]),
+        crc: ty == CRC_TYPE,
+        sent_time: be32(data, 4),
+        challenge: be32(data, 8),
+    };
+    let count = data[3] as usize;
+    let mut off = HEADER;
+    if hdr.crc {
+        if data.len() < HEADER + 4 {
+            return Err("CRC flag without a CRC");
+        }
+        let got = be32(data, HEADER);
+        let mut copy = data.to_vec();
+        copy[HEADER..HEADER + 4].fill(0);
+        if crc(&copy) != got {
+            return Err("CRC mismatch");
+        }
+        off += 4;
+    }
+    let cmds = parse_cmds(&data[off..], count)?;
     Ok((hdr, cmds))
+}
+
+/// Parses an encrypted Photon ENet datagram (`ty == 1`):
+/// `[peer_id: i16 BE][0x01][challenge: u32 BE][iv: 16][AES-256-CBC ciphertext][HMAC-SHA256: 32]`.
+pub fn parse_encrypted(
+    data: &[u8],
+    aes: &Aes256,
+    hmac_key: &[u8; 32],
+) -> Result<(Header, Vec<Cmd>), &'static str> {
+    if data.len() < ENCRYPTED_HEADER + IV_LEN + 16 + HMAC_LEN {
+        return Err("encrypted datagram too short");
+    }
+    if data[2] != ENCRYPTED_TYPE {
+        return Err("not an encrypted datagram");
+    }
+    let (body, mac) = data.split_at(data.len() - HMAC_LEN);
+    let want = hmac_sha256(hmac_key, body);
+    if want.iter().zip(mac).fold(0u8, |a, (x, y)| a | (x ^ y)) != 0 {
+        return Err("HMAC mismatch");
+    }
+    let peer_id = i16::from_be_bytes([body[0], body[1]]);
+    let challenge = be32(body, 3);
+    let mut iv = [0u8; IV_LEN];
+    iv.copy_from_slice(&body[ENCRYPTED_HEADER..ENCRYPTED_HEADER + IV_LEN]);
+    let pt = aes
+        .decrypt_cbc_iv(&iv, &body[ENCRYPTED_HEADER + IV_LEN..])
+        .ok_or("encrypted datagram decrypt failed")?;
+    if pt.len() < 5 {
+        return Err("encrypted datagram plaintext too short");
+    }
+    let count = pt[0] as usize;
+    let sent_time = be32(&pt, 1);
+    let cmds = parse_cmds(&pt[5..], count)?;
+    Ok((
+        Header {
+            peer_id,
+            crc: false,
+            sent_time,
+            challenge,
+        },
+        cmds,
+    ))
+}
+
+/// Builds an encrypted Photon ENet datagram (`ty == 1`).
+pub fn build_encrypted(
+    hdr: &Header,
+    cmds: &[Cmd],
+    aes: &Aes256,
+    hmac_key: &[u8; 32],
+    iv: &[u8; IV_LEN],
+) -> Vec<u8> {
+    let mut pt = Vec::with_capacity(5 + cmds.iter().map(Cmd::wire_len).sum::<usize>());
+    pt.push(cmds.len() as u8);
+    pt.extend_from_slice(&hdr.sent_time.to_be_bytes());
+    for c in cmds {
+        c.write(&mut pt);
+    }
+    let ct = aes.encrypt_cbc_iv(iv, &pt);
+    let mut out = Vec::with_capacity(ENCRYPTED_HEADER + IV_LEN + ct.len() + HMAC_LEN);
+    out.extend_from_slice(&hdr.peer_id.to_be_bytes());
+    out.push(ENCRYPTED_TYPE);
+    out.extend_from_slice(&hdr.challenge.to_be_bytes());
+    out.extend_from_slice(iv);
+    out.extend_from_slice(&ct);
+    let tag = hmac_sha256(hmac_key, &out);
+    out.extend_from_slice(&tag);
+    out
 }
 
 pub fn build(hdr: &Header, cmds: &[Cmd]) -> Vec<u8> {
@@ -333,11 +413,17 @@ pub struct Delivery {
     pub payload: Vec<u8>,
 }
 
+struct DatagramCrypto {
+    aes: Aes256,
+    hmac_key: [u8; 32],
+}
+
 pub struct Peer {
     pub state: State,
     pub peer_id: i16,
     challenge: u32,
     crc: bool,
+    datagram_crypto: Option<DatagramCrypto>,
     mtu: usize,
     channel_count: u8,
     channels: HashMap<u8, Channel>,
@@ -363,6 +449,7 @@ impl Peer {
             peer_id,
             challenge,
             crc: false,
+            datagram_crypto: None,
             mtu: mtu.clamp(576, 1500),
             channel_count,
             channels: HashMap::new(),
@@ -469,13 +556,89 @@ impl Peer {
         ch.out_reliable.push_back(c);
     }
 
+    pub fn is_datagram_encrypted(&self) -> bool {
+        self.datagram_crypto.is_some()
+    }
+
+    /// Activates Photon ENet datagram encryption (mode 10 or 11).
+    ///
+    /// When `randomize_seq` is true (mode 11), resets every channel's reliable sequence
+    /// counters to `enc_key[idx % 32]` matching `EnetPeer::ApplyRandomizedSequenceNumbers`
+    /// (where data channels `0..channel_count` use index `ch` and the control channel
+    /// `0xFF` sits at index `channel_count`). Must be called right after `Init` is
+    /// received and before `InitResponse` is queued.
+    pub fn enable_datagram_encryption(
+        &mut self,
+        enc_key: [u8; 32],
+        hmac_key: [u8; 32],
+        randomize_seq: bool,
+    ) {
+        self.datagram_crypto = Some(DatagramCrypto {
+            aes: Aes256::new(&enc_key),
+            hmac_key,
+        });
+        if randomize_seq {
+            for ch_num in (0..self.channel_count).chain(std::iter::once(CONTROL)) {
+                let idx = if ch_num == CONTROL {
+                    self.channel_count as usize
+                } else {
+                    ch_num as usize
+                };
+                let num = enc_key[idx % enc_key.len()] as u32;
+                let ch = self.channels.entry(ch_num).or_default();
+                ch.in_rel_seq = num;
+                ch.out_rel_seq = num;
+                ch.out_unseq_rel_seq = num;
+                ch.unseq_done = num;
+            }
+        }
+    }
+
+    /// Parses an incoming datagram for this peer, decrypting `ty == 1` when configured.
+    pub fn parse_datagram(&self, data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
+        if data.len() >= 3 && data[2] == ENCRYPTED_TYPE {
+            let Some(crypto) = &self.datagram_crypto else {
+                return Err("encrypted datagram without keys");
+            };
+            parse_encrypted(data, &crypto.aes, &crypto.hmac_key)
+        } else {
+            parse(data)
+        }
+    }
+
+    fn datagram_room(&self) -> usize {
+        if self.datagram_crypto.is_some() {
+            // Wire length = 7 + 16 + ((5 + cmds_len) / 16 + 1) * 16 + 32 <= mtu.
+            let max_ct = (self
+                .mtu
+                .saturating_sub(ENCRYPTED_HEADER + IV_LEN + HMAC_LEN)
+                / 16)
+                * 16;
+            max_ct.saturating_sub(6)
+        } else {
+            self.mtu - HEADER - if self.crc { 4 } else { 0 }
+        }
+    }
+
+    fn build_datagram(&self, hdr: &Header, cmds: &[Cmd]) -> Vec<u8> {
+        if let Some(crypto) = &self.datagram_crypto {
+            let mut iv = [0u8; IV_LEN];
+            let r = random_bytes(IV_LEN);
+            let n = r.len().min(IV_LEN);
+            iv[..n].copy_from_slice(&r[..n]);
+            build_encrypted(hdr, cmds, &crypto.aes, &crypto.hmac_key, &iv)
+        } else {
+            build(hdr, cmds)
+        }
+    }
+
     /// Queues one message. Big reliable messages are split into fragments; unreliable
     /// ones that don't fit are sent reliably (as the Photon client does).
     pub fn send(&mut self, channel: u8, payload: &[u8], reliable: bool, unsequenced: bool) -> bool {
         if self.state != State::Connected || (channel != CONTROL && channel >= self.channel_count) {
             return false;
         }
-        let frag_len = self.mtu - HEADER - 36;
+        let frag_len = self.datagram_room().saturating_sub(36);
         if payload.len() <= frag_len {
             let (ty, flags) = match (reliable, unsequenced) {
                 (true, false) => (ct::RELIABLE, FLAG_RELIABLE),
@@ -937,14 +1100,14 @@ impl Peer {
             sent_time: now as u32,
             challenge: self.challenge,
         };
-        let room = self.mtu - HEADER - if self.crc { 4 } else { 0 };
+        let room = self.datagram_room();
         let mut out = Vec::new();
         let mut batch: Vec<Cmd> = Vec::new();
         let mut used = 0;
         for (c, sent) in queue {
             let len = c.wire_len();
             if !batch.is_empty() && (used + len > room || batch.len() == MAX_CMDS) {
-                out.push(build(&hdr, &batch));
+                out.push(self.build_datagram(&hdr, &batch));
                 batch.clear();
                 used = 0;
             }
@@ -964,7 +1127,7 @@ impl Peer {
             batch.push(c);
         }
         if !batch.is_empty() {
-            out.push(build(&hdr, &batch));
+            out.push(self.build_datagram(&hdr, &batch));
         }
         out
     }
@@ -1419,5 +1582,100 @@ mod tests {
         client.handle(&ah, acmds, t_ack);
         // Initial RTT is 200; smoothing with sample 40 moves it down to 180 (not clamped up).
         assert!(client.rtt < 200, "expected RTT < 200, got {}", client.rtt);
+    }
+
+    #[test]
+    fn encrypted_datagram_round_trip_and_hmac_check() {
+        let enc_key = [0x11u8; 32];
+        let hmac_key = [0x22u8; 32];
+        let iv = [0x33u8; 16];
+        let aes = Aes256::new(&enc_key);
+
+        let mut c = Cmd::new(ct::RELIABLE, 0, FLAG_RELIABLE);
+        c.seq = 42;
+        c.payload = b"hello encrypted enet".to_vec();
+        let h = Header {
+            peer_id: 9,
+            crc: false,
+            sent_time: 12345,
+            challenge: 0xDEAD_BEEF,
+        };
+        let dg = build_encrypted(&h, std::slice::from_ref(&c), &aes, &hmac_key, &iv);
+        assert_eq!(dg[2], ENCRYPTED_TYPE);
+        assert_eq!(parse_encrypted(&dg, &aes, &hmac_key).unwrap(), (h, vec![c]));
+
+        // Plain parse rejects type 1.
+        assert!(parse(&dg).is_err());
+
+        // Tampered header, IV, ciphertext, or HMAC all fail verification.
+        for idx in [0, 3, 7, 25, dg.len() - 1] {
+            let mut bad = dg.clone();
+            bad[idx] ^= 1;
+            assert!(parse_encrypted(&bad, &aes, &hmac_key).is_err());
+        }
+        assert!(parse_encrypted(&dg, &aes, &[0x99u8; 32]).is_err());
+        assert!(parse_encrypted(&dg[..50], &aes, &hmac_key).is_err());
+    }
+
+    #[test]
+    fn datagram_encryption_modes_10_and_11_transition_and_fragments() {
+        let mut enc_key = [0u8; 32];
+        for (i, b) in enc_key.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(7).wrapping_add(13);
+        }
+        let hmac_key = [0x5Au8; 32];
+
+        for random_seq in [false, true] {
+            let (mut client, mut server) = pair();
+
+            // Client queues Init at seq=1 before applying randomized sequence numbers,
+            // matching EnetPeer's VerifyConnect handler.
+            assert!(client.send(0, b"init-with-token", true, false));
+            let init_dgs = client.flush(10);
+            assert_eq!(init_dgs[0][2], 0, "Init goes out unencrypted");
+            if random_seq {
+                // Client applies randomized sequence numbers immediately after queuing Init,
+                // while still sending unencrypted until the first ty==1 server datagram.
+                client.enable_datagram_encryption(enc_key, hmac_key, true);
+                client.datagram_crypto = None;
+            }
+
+            // Server receives unencrypted Init, then enables datagram encryption before
+            // queuing InitResponse.
+            let (h, cmds) = server.parse_datagram(&init_dgs[0]).unwrap();
+            server.handle(&h, cmds, 11);
+            assert_eq!(server.dispatch().unwrap().payload, b"init-with-token");
+            server.enable_datagram_encryption(enc_key, hmac_key, random_seq);
+            assert!(server.send(0, b"init-response", true, false));
+
+            let resp_dgs = server.flush(12);
+            assert_eq!(resp_dgs.len(), 1);
+            assert_eq!(resp_dgs[0][2], ENCRYPTED_TYPE, "InitResponse is encrypted");
+
+            // Client switches to datagramEncryptedConnection on receiving ty==1.
+            client.enable_datagram_encryption(enc_key, hmac_key, false);
+            let (rh, rcmds) = client.parse_datagram(&resp_dgs[0]).unwrap();
+            client.handle(&rh, rcmds, 13);
+            assert_eq!(client.dispatch().unwrap().payload, b"init-response");
+
+            // Exchange fragmented reliable + unreliable messages both ways under encryption.
+            let big: Vec<u8> = (0..4000u32).map(|i| (i % 251) as u8).collect();
+            assert!(client.send(0, &big, true, false));
+            assert!(client.send(1, b"unrel-msg", false, false));
+            let c_dgs = client.flush(20);
+            assert!(c_dgs.len() >= 4);
+            for dg in c_dgs {
+                assert_eq!(dg[2], ENCRYPTED_TYPE);
+                assert!(dg.len() <= 1200, "encrypted datagram {} > MTU", dg.len());
+                let (dh, dcmds) = server.parse_datagram(&dg).unwrap();
+                server.handle(&dh, dcmds, 21);
+            }
+            let mut got = Vec::new();
+            while let Some(d) = server.dispatch() {
+                got.push(d.payload);
+            }
+            assert!(got.contains(&big));
+            assert!(got.contains(&b"unrel-msg".to_vec()));
+        }
     }
 }

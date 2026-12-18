@@ -57,6 +57,7 @@ impl Server {
         let Some(c) = self.conns.get_mut(&id) else {
             return;
         };
+        let sock = c.sock;
         c.proto = Some(proto);
         c.init_app = hello.init.app_id.clone();
         let v = hello.init.version;
@@ -77,6 +78,26 @@ impl Server {
             }
         );
         self.log(&s);
+        // If this UDP connection's token negotiated datagram encryption, switch the
+        // ENet peer over before queuing InitResponse so InitResponse and everything
+        // after it go out encrypted (matching EnetPeer's VerifyConnect -> Init flow).
+        if !is_tcp(sock)
+            && let Some(token) = hello.token.as_deref()
+            && let Some(Persist {
+                encryption:
+                    Some(Encryption::Datagram {
+                        enc,
+                        hmac,
+                        random_seq,
+                    }),
+                ..
+            }) = self.tokens.get(token)
+        {
+            let (enc, hmac, random_seq) = (*enc, *hmac, *random_seq);
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.enet.enable_datagram_encryption(enc, hmac, random_seq);
+            }
+        }
         self.send(id, &Msg::InitResponse, d.channel, true, false);
         if let Some(token) = hello.token {
             // The AuthOnce modes carry the token in the Init; answer as if it came
@@ -356,17 +377,36 @@ impl Server {
                     _ => random_string(32, b"0123456789ABCDEF"),
                 };
                 let t = new_token();
-                let secret = (role == Role::Name && code == op::AUTHENTICATE_ONCE).then(|| {
+                let random_key32 = || {
                     let mut s = [0u8; 32];
                     let r = random_bytes(32);
                     let n = r.len().min(s.len());
                     s[..n].copy_from_slice(&r[..n]);
                     s
+                };
+                let encryption = (role == Role::Name && code == op::AUTHENTICATE_ONCE).then(|| {
+                    let expected =
+                        param(&req.params, key::EXPECTED_PROTOCOL).and_then(Value::as_u8);
+                    let target_udp = !is_tcp(c.sock) || (is_ws(c.sock) && expected == Some(0));
+                    let req_mode = param(&req.params, key::ENCRYPTION_MODE).and_then(Value::as_u8);
+                    match (target_udp, req_mode) {
+                        (true, Some(ENC_MODE_DATAGRAM)) => Encryption::Datagram {
+                            enc: random_key32(),
+                            hmac: random_key32(),
+                            random_seq: false,
+                        },
+                        (true, Some(ENC_MODE_DATAGRAM_RANDOM_SEQ)) => Encryption::Datagram {
+                            enc: random_key32(),
+                            hmac: random_key32(),
+                            random_seq: true,
+                        },
+                        _ => Encryption::Payload(random_key32()),
+                    }
                 });
                 let p = Persist {
                     app: (app_id.to_owned(), version),
                     user_id,
-                    secret,
+                    encryption,
                     invite: None,
                     refs: 0,
                     released: now,
@@ -379,8 +419,12 @@ impl Server {
             return;
         };
         p.refs += 1;
-        let (app, user_id, secret, invite) =
-            (p.app.clone(), p.user_id.clone(), p.secret, p.invite.clone());
+        let (app, user_id, encryption, invite) = (
+            p.app.clone(),
+            p.user_id.clone(),
+            p.encryption,
+            p.invite.clone(),
+        );
         let Some(c) = self.conns.get_mut(&id) else {
             return;
         };
@@ -388,7 +432,7 @@ impl Server {
         c.user_id = user_id.clone();
         c.app = Some(app.clone());
         if role != Role::Name
-            && let Some(s) = secret
+            && let Some(Encryption::Payload(s)) = encryption
         {
             // AuthOnce: payload encryption with the secret the name server handed
             // out (Photon Cloud behaviour; Luxon leaves this out).
@@ -402,11 +446,29 @@ impl Server {
                 params.push((key::USER_ID, Value::Str(user_id.clone())));
                 params.push((key::ADDRESS, Value::Str(master)));
                 params.push((key::TOKEN, Value::Str(token)));
-                if let Some(s) = secret {
-                    let data = vec![
-                        (Value::Byte(0), Value::Byte(0)),
-                        (Value::Byte(1), Value::Bytes(s.to_vec())),
-                    ];
+                if let Some(enc) = encryption {
+                    let data = match enc {
+                        Encryption::Payload(s) => vec![
+                            (Value::Byte(0), Value::Byte(ENC_MODE_PAYLOAD)),
+                            (Value::Byte(1), Value::Bytes(s.to_vec())),
+                        ],
+                        Encryption::Datagram {
+                            enc,
+                            hmac,
+                            random_seq,
+                        } => vec![
+                            (
+                                Value::Byte(0),
+                                Value::Byte(if random_seq {
+                                    ENC_MODE_DATAGRAM_RANDOM_SEQ
+                                } else {
+                                    ENC_MODE_DATAGRAM
+                                }),
+                            ),
+                            (Value::Byte(1), Value::Bytes(enc.to_vec())),
+                            (Value::Byte(2), Value::Bytes(hmac.to_vec())),
+                        ],
+                    };
                     params.push((
                         key::ENCRYPTION_DATA,
                         Value::Dict(

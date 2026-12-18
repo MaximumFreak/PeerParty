@@ -14,10 +14,20 @@ pub(super) type AppKey = (String, String);
 pub(super) type LobbyKey = (AppKey, String, u8);
 pub(super) type GameKey = (AppKey, String);
 
+#[derive(Clone, Copy)]
+pub(super) enum Encryption {
+    Payload([u8; 32]),
+    Datagram {
+        enc: [u8; 32],
+        hmac: [u8; 32],
+        random_seq: bool,
+    },
+}
+
 pub(super) struct Persist {
     pub(super) app: AppKey,
     pub(super) user_id: String,
-    pub(super) secret: Option<[u8; 32]>,
+    pub(super) encryption: Option<Encryption>,
     pub(super) invite: Option<GameKey>,
     pub(super) refs: u32,
     pub(super) released: i64,

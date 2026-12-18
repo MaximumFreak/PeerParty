@@ -29,8 +29,7 @@
 //!   the name server gives: Realtime v5 signs in over `wss://` (wss.rs brings it here
 //!   as a plain WebSocket) and goes on over UDP.
 //!
-//! Not supported: plugins, webhooks,
-//! slice caches, datagram encryption. TCP and WebSocket clients
+//! Not supported: plugins, webhooks, slice caches. TCP and WebSocket clients
 //! are served through host.rs, which turns each connection into an ENet peer of its own:
 //! here they're connections on socket indexes 6-8 (TCP) and 9-11 (WebSocket) whose
 //! redirects name TCP ports, or `ws://` addresses.
@@ -251,12 +250,20 @@ impl Server {
         data: &[u8],
         now: i64,
     ) -> Vec<Out> {
-        let Ok((hdr, cmds)) = enet::parse(data) else {
-            return Vec::new();
-        };
-        let id = match self.by_addr.get(&(sock, from)) {
-            Some(id) => *id,
+        let (id, hdr, cmds) = match self.by_addr.get(&(sock, from)).copied() {
+            Some(id) => {
+                let Some(c) = self.conns.get(&id) else {
+                    return Vec::new();
+                };
+                let Ok((hdr, cmds)) = c.enet.parse_datagram(data) else {
+                    return Vec::new();
+                };
+                (id, hdr, cmds)
+            }
             None => {
+                let Ok((hdr, cmds)) = enet::parse(data) else {
+                    return Vec::new();
+                };
                 if self.conns.len() >= MAX_CONNS {
                     return Vec::new();
                 }
@@ -290,7 +297,7 @@ impl Server {
                     },
                 );
                 self.by_addr.insert((sock, from), id);
-                id
+                (id, hdr, cmds)
             }
         };
         if let Some(c) = self.conns.get_mut(&id) {
@@ -493,7 +500,11 @@ impl Server {
             return;
         };
         let Some(p) = c.proto else { return };
-        let key = if encrypt { c.aes.as_ref() } else { None };
+        let key = if encrypt && !c.enet.is_datagram_encrypted() {
+            c.aes.as_ref()
+        } else {
+            None
+        };
         match p.encode(msg, key) {
             Ok(bytes) => {
                 c.enet.send(channel, &bytes, reliable, false);
@@ -1169,5 +1180,124 @@ mod tests {
         let outs = srv.on_datagram(1, peer, &dgs[0], 0);
         assert!(!outs.is_empty());
         assert!(srv.has_conn(1, peer));
+    }
+
+    #[test]
+    fn auth_once_datagram_encryption_negotiation_and_fallback() {
+        let mut srv = test_server();
+        let ns_udp = socket_index(Role::Name, false);
+        let ns_wss = WSS_BASE + socket_index(Role::Name, false);
+        let ns_tcp = TCP_BASE + socket_index(Role::Name, false);
+
+        for (idx, (sock, expected, req_mode, want_mode, want_hmac)) in [
+            (ns_udp, None, 10u8, 10u8, true),
+            (ns_udp, None, 11u8, 11u8, true),
+            (ns_wss, Some(0u8), 11u8, 11u8, true),
+            (ns_udp, None, 13u8, 0u8, false),
+            (ns_tcp, None, 10u8, 0u8, false),
+            (ns_wss, Some(5u8), 10u8, 0u8, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = (idx + 1) as u64;
+            let mut c = dummy_conn(sock, 48000 + idx as u16, "app", "");
+            c.token = None;
+            c.app = None;
+            srv.conns.insert(id, c);
+
+            let mut params = vec![
+                (key::APPLICATION_ID, Value::Str("app".into())),
+                (key::APP_VERSION, Value::Str("1.0".into())),
+                (key::USER_ID, Value::Str(format!("u{id}"))),
+                (key::ENCRYPTION_MODE, Value::Byte(req_mode)),
+            ];
+            if let Some(ep) = expected {
+                params.push((key::EXPECTED_PROTOCOL, Value::Byte(ep)));
+            }
+            srv.on_op(
+                id,
+                Request {
+                    code: op::AUTHENTICATE_ONCE,
+                    params,
+                },
+                0,
+                true,
+                false,
+                0,
+            );
+            let msgs = decode_msgs(srv.conns.get_mut(&id).unwrap());
+            let Some(Msg::Response(r)) = msgs.first() else {
+                panic!("expected AuthOnce response for case {idx}");
+            };
+            assert_eq!(r.ret, err::OK);
+            let Some(Value::Dict(_, entries)) = param(&r.params, key::ENCRYPTION_DATA) else {
+                panic!("expected ENCRYPTION_DATA for case {idx}");
+            };
+            assert_eq!(
+                entries
+                    .iter()
+                    .find(|(k, _)| *k == Value::Byte(0))
+                    .map(|(_, v)| v),
+                Some(&Value::Byte(want_mode))
+            );
+            let has_hmac = entries.iter().any(|(k, v)| {
+                *k == Value::Byte(2) && matches!(v, Value::Bytes(b) if b.len() == 32)
+            });
+            assert_eq!(has_hmac, want_hmac, "case {idx}");
+        }
+    }
+
+    #[test]
+    fn master_init_with_datagram_token_encrypts_init_response_without_double_encrypt() {
+        let mut srv = test_server();
+        let enc = [0x42u8; 32];
+        let hmac = [0x24u8; 32];
+        srv.tokens.insert(
+            "dg-tok".into(),
+            Persist {
+                app: ("app".into(), "1.0".into()),
+                user_id: "alice".into(),
+                encryption: Some(Encryption::Datagram {
+                    enc,
+                    hmac,
+                    random_seq: true,
+                }),
+                invite: None,
+                refs: 0,
+                released: 0,
+            },
+        );
+        let master_sock = socket_index(Role::Master, false);
+        let mut c = dummy_conn(master_sock, 48100, "app", "");
+        c.proto = None;
+        c.token = None;
+        c.app = None;
+        srv.conns.insert(1, c);
+
+        // Build an HTTP-style AuthOnce Init payload carrying token "dg-tok" (GpBinaryV18 string: type 7, len 6).
+        let mut init =
+            b"POST /?init&app=app&clientversion=4.1.0.0&protocol=GpBinaryV18 HTTP/1.1\r\n\r\n"
+                .to_vec();
+        init.extend_from_slice(&[7, 6]);
+        init.extend_from_slice(b"dg-tok");
+
+        srv.on_hello(
+            1,
+            &enet::Delivery {
+                channel: 0,
+                reliable: true,
+                payload: init,
+            },
+            10,
+        );
+        let conn = srv.conns.get_mut(&1).unwrap();
+        assert!(conn.enet.is_datagram_encrypted());
+        assert!(conn.aes.is_none(), "must not also enable payload AES");
+        let dgs = conn.enet.flush(11);
+        assert!(!dgs.is_empty());
+        assert_eq!(dgs[0][2], 1, "InitResponse datagram must be encrypted");
+        let (_, cmds) = conn.enet.parse_datagram(&dgs[0]).unwrap();
+        assert!(cmds.iter().any(|cmd| cmd.seq == enc[0] as u32 + 1));
     }
 }
