@@ -105,10 +105,19 @@ pub fn serve_plain(mut conn: TcpStream) {
 pub fn serve_auto(conn: TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
     let mut first = [0u8; 1];
-    match conn.peek(&mut first) {
-        Ok(1) if first[0] == 0x16 => serve(conn),
-        Ok(1) => serve_plain(conn),
-        _ => {}
+    loop {
+        match conn.peek(&mut first) {
+            Ok(1) if first[0] == 0x16 => {
+                serve(conn);
+                return;
+            }
+            Ok(1) => {
+                serve_plain(conn);
+                return;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            _ => return,
+        }
     }
 }
 

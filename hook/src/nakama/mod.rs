@@ -34,10 +34,20 @@ pub const CHAT_SOCK: &str = "nakama:chat";
 /// Default Nakama HTTP/WebSocket port.
 const NAKAMA_PORT: u16 = 7350;
 
+fn cert_names() -> Vec<&'static str> {
+    let mut names = vec!["*.heroiclabs.com", "*.nakamacloud.io"];
+    for host in config::custom_hosts() {
+        if !names.contains(&host.as_str()) {
+            names.push(host.as_str());
+        }
+    }
+    names
+}
+
 /// Nakama REST & WebSocket service on PeerParty's local HTTPS/HTTP server.
 pub static HTTPS: HttpsService = HttpsService {
     name: "nakama",
-    cert_names: || vec!["*.heroiclabs.com", "*.nakamacloud.io"],
+    cert_names,
     is_host: config::is_host,
     handle,
     upgrade: Some(rt::serve_tls),
@@ -225,9 +235,10 @@ pub fn handle(req: &Request) -> (u16, String) {
     if method == "GET"
         && let Some(rest) = path.strip_prefix("/v2/storage/")
     {
-        let collection = rest.split('/').next().unwrap_or("");
+        let raw_collection = rest.split('/').next().unwrap_or("");
+        let collection = auth::url_decode(raw_collection);
         if !collection.is_empty() {
-            return storage::list_objects(collection, &query);
+            return storage::list_objects(&collection, &query);
         }
     }
 

@@ -11,11 +11,11 @@ use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{
-    Attr, Event, Lan, Lobby, Member, MemberStatus, PeerId, Permission, Query, Value,
+    Attr, Event, JoinResult, Lan, Lobby, Member, MemberStatus, PeerId, Permission, Query, Value,
 };
 
 use crate::https::Request;
@@ -44,9 +44,29 @@ const MESSAGE_MAX: usize = 1 << 20;
 const MAX_RELAY_PAYLOAD: usize = 64 * 1024;
 /// Maximum tracked subscriptions/tickets per socket.
 const MAX_PER_SOCKET: usize = 64;
+/// Maximum pending LAN search or join records retained simultaneously.
+const MAX_PENDING_SEARCHES: usize = 256;
+const MAX_PENDING_JOINS: usize = 256;
+/// Interval between matchmaking lobby discovery polls while tickets are active.
+const MM_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Grace period before leaving a matched `MM_NS` lobby so peers polling shortly after still converge.
+const MM_LEAVE_GRACE: Duration = Duration::from_millis(1500);
 
 enum Out {
     Text(String),
+}
+
+#[derive(Clone, Copy)]
+enum JoinKind {
+    Match { create_on_not_found: bool },
+    Party,
+}
+
+struct PendingJoin {
+    conn_id: u64,
+    cid: Option<String>,
+    session_id: String,
+    kind: JoinKind,
 }
 
 struct MatchmakerTicket {
@@ -75,6 +95,10 @@ struct RtState {
     known_parties: Mutex<Vec<Lobby>>,
     /// Maps pending `lan.search(...)` ids to their namespace.
     pending_searches: Mutex<HashMap<u64, &'static str>>,
+    /// Pending async `lan.join_by_id` requests awaiting `Event::JoinDone`.
+    pending_joins: Mutex<HashMap<String, Vec<PendingJoin>>>,
+    /// Matched `MM_NS` lobbies scheduled to be left after `MM_LEAVE_GRACE`.
+    delayed_leaves: Mutex<Vec<(Instant, String)>>,
 }
 
 impl RtState {
@@ -85,8 +109,22 @@ impl RtState {
             known_matches: Mutex::new("nakama.rt.matches", Vec::new()),
             known_parties: Mutex::new("nakama.rt.parties", Vec::new()),
             pending_searches: Mutex::new("nakama.rt.searches", HashMap::new()),
+            pending_joins: Mutex::new("nakama.rt.joins", HashMap::new()),
+            delayed_leaves: Mutex::new("nakama.rt.delayed_leaves", Vec::new()),
         }
     }
+}
+
+fn register_search(sid: u64, ns: &'static str) {
+    let mut searches = lock_ordered(
+        &state().pending_searches,
+        LockLevel::SdkState,
+        "nakama.rt.searches",
+    );
+    if searches.len() >= MAX_PENDING_SEARCHES {
+        searches.clear();
+    }
+    searches.insert(sid, ns);
 }
 
 fn state() -> &'static RtState {
@@ -109,6 +147,7 @@ pub fn ensure_pump() {
 }
 
 fn pump_loop() {
+    let mut last_mm_poll = Instant::now();
     loop {
         if let Some(lan) = crate::net::lan_if_started() {
             for ev in crate::net::take(Front::Nakama) {
@@ -118,6 +157,47 @@ fn pump_loop() {
                 s == MATCH_SOCK || s == PARTY_SOCK || s == CHAT_SOCK
             }) {
                 handle_lan_packet(lan, pkt.peer, &pkt.socket, &pkt.data);
+            }
+            let due_leaves: Vec<String> = {
+                let now = Instant::now();
+                let mut dl = lock_ordered(
+                    &state().delayed_leaves,
+                    LockLevel::SdkState,
+                    "nakama.rt.delayed_leaves",
+                );
+                let mut due = Vec::new();
+                dl.retain(|(when, lid)| {
+                    if *when <= now {
+                        due.push(lid.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                due
+            };
+            for lid in due_leaves {
+                let _ = lan.leave(&lid);
+            }
+            if last_mm_poll.elapsed() >= MM_POLL_INTERVAL {
+                let has_tickets =
+                    lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets")
+                        .values()
+                        .any(|s| !s.tickets.is_empty());
+                if has_tickets {
+                    let mm_in_flight = lock_ordered(
+                        &state().pending_searches,
+                        LockLevel::SdkState,
+                        "nakama.rt.searches",
+                    )
+                    .values()
+                    .any(|&ns| ns == MM_NS);
+                    if !mm_in_flight {
+                        let sid = lan.search(Query::new(MM_NS));
+                        register_search(sid, MM_NS);
+                    }
+                }
+                last_mm_poll = Instant::now();
             }
         }
         std::thread::sleep(PUMP_POLL);
@@ -137,11 +217,13 @@ fn presence_json(peer: PeerId, username: &str, session_id: &str, status: Option<
     Json::obj(fields)
 }
 
-fn peer_presence(lan: &Lan, peer: PeerId) -> Json {
+fn peer_presence_with_name(lan: &Lan, peer: PeerId, my_name: &str) -> Json {
+    let owned_name;
     let name = if peer == lan.me() {
-        local_username()
+        my_name
     } else {
-        lan.peer_name(peer).unwrap_or_else(|| "Player".to_string())
+        owned_name = lan.peer_name(peer).unwrap_or_else(|| "Player".to_string());
+        &owned_name
     };
     let status = lan
         .presence(peer)
@@ -149,7 +231,16 @@ fn peer_presence(lan: &Lan, peer: PeerId) -> Json {
         .find(|(k, _)| k == "nakama:status")
         .map(|(_, v)| v);
     let sid = peer_uuid(peer);
-    presence_json(peer, &name, &sid, status.as_deref())
+    presence_json(peer, name, &sid, status.as_deref())
+}
+
+fn peer_presence(lan: &Lan, peer: PeerId) -> Json {
+    let my_name = if peer == lan.me() {
+        local_username()
+    } else {
+        String::new()
+    };
+    peer_presence_with_name(lan, peer, &my_name)
 }
 
 fn lobby_attr_str<'a>(lobby: &'a Lobby, key: &str) -> Option<&'a str> {
@@ -311,6 +402,9 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
                 }
             }
         }
+        Event::JoinDone { lobby, result } => {
+            handle_join_done(lan, &lobby, result);
+        }
         Event::SearchDone { search, results } => {
             let ns = lock_ordered(
                 &state().pending_searches,
@@ -343,63 +437,238 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
     }
 }
 
-fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
+fn handle_join_done(lan: &Lan, lobby_id: &str, result: JoinResult) {
+    let waiters = lock_ordered(
+        &state().pending_joins,
+        LockLevel::SdkState,
+        "nakama.rt.joins",
+    )
+    .remove(lobby_id)
+    .unwrap_or_default();
+    if waiters.is_empty() {
+        return;
+    }
+
+    if result == JoinResult::Ok
+        && let Some(lobby) = lan.lobby(lobby_id)
+    {
+        let mut replies: Vec<(u64, bool, String)> = Vec::with_capacity(waiters.len());
+        for w in waiters {
+            let (is_party, reply) = match w.kind {
+                JoinKind::Match { .. } => (
+                    false,
+                    reply_with(
+                        w.cid.as_deref(),
+                        Some(("match", lobby_to_match_json(lan, &lobby, &w.session_id))),
+                    ),
+                ),
+                JoinKind::Party => (
+                    true,
+                    reply_with(
+                        w.cid.as_deref(),
+                        Some(("party", lobby_to_party_json(lan, &lobby, &w.session_id))),
+                    ),
+                ),
+            };
+            replies.push((w.conn_id, is_party, reply));
+        }
+        let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+        for (conn_id, is_party, reply) in replies {
+            if let Some(s) = sockets.get_mut(&conn_id) {
+                let set = if is_party {
+                    &mut s.parties
+                } else {
+                    &mut s.matches
+                };
+                if set.len() < MAX_PER_SOCKET {
+                    set.insert(lobby.id.clone());
+                }
+                let _ = s.tx.send(Out::Text(reply));
+            }
+        }
+        return;
+    }
+
+    let wants_create = result == JoinResult::NotFound
+        && waiters.iter().any(|w| {
+            matches!(
+                w.kind,
+                JoinKind::Match {
+                    create_on_not_found: true
+                }
+            )
+        });
+    let created_match = if wants_create {
+        let fresh = make_lobby(
+            lobby_id.into(),
+            MATCH_NS,
+            lan.me(),
+            64,
+            Permission::Public,
+            "",
+        );
+        match lan.create_lobby(fresh) {
+            Ok(l) => Some(l),
+            Err(_) => lan.lobby(lobby_id),
+        }
+    } else {
+        None
+    };
+
+    let mut replies: Vec<(u64, Option<String>, String)> = Vec::with_capacity(waiters.len());
+    for w in waiters {
+        match w.kind {
+            JoinKind::Match {
+                create_on_not_found: true,
+            } if created_match.is_some() => {
+                if let Some(ref lobby) = created_match {
+                    let reply = reply_with(
+                        w.cid.as_deref(),
+                        Some(("match", lobby_to_match_json(lan, lobby, &w.session_id))),
+                    );
+                    replies.push((w.conn_id, Some(lobby.id.clone()), reply));
+                }
+            }
+            JoinKind::Match { .. } => {
+                replies.push((
+                    w.conn_id,
+                    None,
+                    error_reply(w.cid.as_deref(), 4, "match not found"),
+                ));
+            }
+            JoinKind::Party => {
+                replies.push((
+                    w.conn_id,
+                    None,
+                    error_reply(w.cid.as_deref(), 4, "party not found"),
+                ));
+            }
+        }
+    }
     let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-    for sock in sockets.values_mut() {
-        let mut completed = Vec::new();
-        for (idx, t) in sock.tickets.iter().enumerate() {
-            // Collect all peers searching with a compatible query (including ourselves).
-            let mut candidates: Vec<(PeerId, String)> = Vec::new();
-            candidates.push((lan.me(), t.lobby_id.clone()));
-            for lob in found {
-                if lob.namespace != MM_NS {
-                    continue;
+    for (conn_id, joined_match, reply) in replies {
+        if let Some(s) = sockets.get_mut(&conn_id) {
+            if let Some(mid) = joined_match
+                && s.matches.len() < MAX_PER_SOCKET
+            {
+                s.matches.insert(mid);
+            }
+            let _ = s.tx.send(Out::Text(reply));
+        }
+    }
+}
+
+fn build_matchmaker_matched(ticket: &str, token: &str, users: Vec<Json>, self_user: Json) -> Json {
+    // Nakama's MatchmakerMatched uses `oneof id { match_id; token; }`: relayed matches set
+    // only `token` so strict protojson decoders never reject a duplicate oneof arm.
+    Json::obj(vec![
+        ("ticket", Json::str(ticket)),
+        ("token", Json::str(token)),
+        ("users", Json::Arr(users)),
+        ("self", self_user),
+    ])
+}
+
+fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
+    // Resolve local username before locking `sockets` so we never nest `nakama.profile`
+    // (`LockLevel::SdkState`) inside `nakama.rt.sockets` (`LockLevel::SdkState`).
+    let my_name = local_username();
+    let my_pres = peer_presence_with_name(lan, lan.me(), &my_name);
+    let mut matches_to_create: Vec<String> = Vec::new();
+    let mut mm_to_leave: Vec<(bool, String)> = Vec::new();
+    let mut outbound: Vec<(Sender<Out>, Json)> = Vec::new();
+
+    {
+        let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+        for sock in sockets.values_mut() {
+            let mut completed = Vec::new();
+            for (idx, t) in sock.tickets.iter().enumerate() {
+                // Collect all peers searching with a compatible query (including ourselves).
+                let mut candidates: Vec<(PeerId, String)> = Vec::new();
+                candidates.push((lan.me(), t.lobby_id.clone()));
+                for lob in found {
+                    if lob.namespace != MM_NS {
+                        continue;
+                    }
+                    let q = lobby_attr_str(lob, "query").unwrap_or("*");
+                    if t.query != "*" && q != "*" && t.query != q {
+                        continue;
+                    }
+                    if !candidates.iter().any(|(p, _)| *p == lob.owner) {
+                        candidates.push((lob.owner, lob.id.clone()));
+                    }
                 }
-                let q = lobby_attr_str(lob, "query").unwrap_or("*");
-                if t.query != "*" && q != "*" && t.query != q {
-                    continue;
-                }
-                if !candidates.iter().any(|(p, _)| *p == lob.owner) {
-                    candidates.push((lob.owner, lob.id.clone()));
+                if candidates.len() >= t.min_count {
+                    candidates.sort_by_key(|(p, _)| p.0);
+                    candidates.truncate(t.max_count.max(t.min_count));
+                    let shared_match_id = candidates
+                        .first()
+                        .map(|(_, lid)| format!("{lid}.peerparty"))
+                        .unwrap_or_else(|| format!("{}.peerparty", uuid()));
+                    if candidates.first().is_some_and(|(p, _)| *p == lan.me())
+                        && !matches_to_create.contains(&shared_match_id)
+                    {
+                        matches_to_create.push(shared_match_id.clone());
+                    }
+                    let has_remote = candidates.iter().any(|(p, _)| *p != lan.me());
+                    let users: Vec<Json> = candidates
+                        .iter()
+                        .map(|(p, _)| {
+                            Json::obj(vec![
+                                ("presence", peer_presence_with_name(lan, *p, &my_name)),
+                                ("string_properties", Json::obj(vec![])),
+                                ("numeric_properties", Json::obj(vec![])),
+                            ])
+                        })
+                        .collect();
+                    let self_user = Json::obj(vec![
+                        ("presence", my_pres.clone()),
+                        ("string_properties", Json::obj(vec![])),
+                        ("numeric_properties", Json::obj(vec![])),
+                    ]);
+                    let matched =
+                        build_matchmaker_matched(&t.ticket, &shared_match_id, users, self_user);
+                    outbound.push((sock.tx.clone(), matched));
+                    mm_to_leave.push((has_remote, t.lobby_id.clone()));
+                    completed.push(idx);
                 }
             }
-            if candidates.len() >= t.min_count {
-                candidates.sort_by_key(|(p, _)| p.0);
-                candidates.truncate(t.max_count.max(t.min_count));
-                let shared_match_id = candidates
-                    .first()
-                    .map(|(_, lid)| format!("{lid}.peerparty"))
-                    .unwrap_or_else(|| format!("{}.peerparty", uuid()));
-                let users: Vec<Json> = candidates
-                    .iter()
-                    .map(|(p, _)| {
-                        Json::obj(vec![
-                            ("presence", peer_presence(lan, *p)),
-                            ("string_properties", Json::obj(vec![])),
-                            ("numeric_properties", Json::obj(vec![])),
-                        ])
-                    })
-                    .collect();
-                let self_user = Json::obj(vec![
-                    ("presence", peer_presence(lan, lan.me())),
-                    ("string_properties", Json::obj(vec![])),
-                    ("numeric_properties", Json::obj(vec![])),
-                ]);
-                let matched = Json::obj(vec![
-                    ("ticket", Json::str(&t.ticket)),
-                    ("match_id", Json::str(&shared_match_id)),
-                    ("token", Json::str(&shared_match_id)),
-                    ("users", Json::Arr(users)),
-                    ("self", self_user),
-                ]);
-                push_envelope(&sock.tx, "matchmaker_matched", matched);
-                let _ = lan.leave(&t.lobby_id);
-                completed.push(idx);
+            for idx in completed.into_iter().rev() {
+                sock.tickets.remove(idx);
             }
         }
-        for idx in completed.into_iter().rev() {
-            sock.tickets.remove(idx);
+    }
+
+    // Create deterministic host match lobbies before notifying sockets so remote peers
+    // calling `match_join` with the token immediately find the lobby on LAN.
+    for mid in matches_to_create {
+        let _ = lan.create_lobby(make_lobby(
+            mid,
+            MATCH_NS,
+            lan.me(),
+            64,
+            Permission::Public,
+            "",
+        ));
+    }
+    for (tx, matched) in outbound {
+        push_envelope(&tx, "matchmaker_matched", matched);
+    }
+    let mut delayed = Vec::new();
+    for (has_remote, lid) in mm_to_leave {
+        if has_remote {
+            delayed.push((Instant::now() + MM_LEAVE_GRACE, lid));
+        } else {
+            let _ = lan.leave(&lid);
         }
+    }
+    if !delayed.is_empty() {
+        let mut dl = lock_ordered(
+            &state().delayed_leaves,
+            LockLevel::SdkState,
+            "nakama.rt.delayed_leaves",
+        );
+        dl.extend(delayed);
     }
 }
 
@@ -681,29 +950,49 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
 
     if !env.get("match_join").is_null() {
         let mj = env.get("match_join");
-        let match_id = mj
-            .get_str("match_id")
-            .filter(|s| !s.is_empty())
+        let explicit_id = mj.get_str("match_id").filter(|s| !s.is_empty());
+        let is_token = explicit_id.is_none();
+        let match_id = explicit_id
             .or_else(|| mj.get_str("token").filter(|s| !s.is_empty()))
             .unwrap_or_default();
         if match_id.is_empty() {
             return Some(error_reply(cid, 3, "match_id or token required"));
         }
-        let lobby = if let Some(l) = lan.lobby(match_id) {
-            l
-        } else if lan.join_by_id(MATCH_NS, match_id).is_ok() {
-            lan.lobby(match_id).unwrap_or_else(|| {
-                make_lobby(
-                    match_id.into(),
-                    MATCH_NS,
-                    lan.me(),
-                    64,
-                    Permission::Public,
-                    "",
-                )
-            })
-        } else {
-            // If no peer owns it yet (e.g. matchmaker token), create it locally so peers converge.
+        if let Some(lobby) = lan.lobby(match_id) {
+            {
+                let mut sockets =
+                    lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+                if let Some(s) = sockets.get_mut(&conn_id)
+                    && s.matches.len() < MAX_PER_SOCKET
+                {
+                    s.matches.insert(lobby.id.clone());
+                }
+            }
+            return Some(reply_with(
+                cid,
+                Some(("match", lobby_to_match_json(lan, &lobby, session_id))),
+            ));
+        }
+        if lan.join_by_id(MATCH_NS, match_id).is_ok() {
+            let mut joins = lock_ordered(
+                &state().pending_joins,
+                LockLevel::SdkState,
+                "nakama.rt.joins",
+            );
+            if joins.len() < MAX_PENDING_JOINS || joins.contains_key(match_id) {
+                joins.entry(match_id.into()).or_default().push(PendingJoin {
+                    conn_id,
+                    cid: cid.map(String::from),
+                    session_id: session_id.to_string(),
+                    kind: JoinKind::Match {
+                        create_on_not_found: is_token,
+                    },
+                });
+                return None;
+            }
+            return Some(error_reply(cid, 0, "too many pending joins"));
+        }
+        if is_token {
             let fresh = make_lobby(
                 match_id.into(),
                 MATCH_NS,
@@ -712,21 +1001,22 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
                 Permission::Public,
                 "",
             );
-            lan.create_lobby(fresh.clone()).unwrap_or(fresh)
-        };
-        {
-            let mut sockets =
-                lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-            if let Some(s) = sockets.get_mut(&conn_id)
-                && s.matches.len() < MAX_PER_SOCKET
+            let lobby = lan.create_lobby(fresh.clone()).unwrap_or(fresh);
             {
-                s.matches.insert(lobby.id.clone());
+                let mut sockets =
+                    lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+                if let Some(s) = sockets.get_mut(&conn_id)
+                    && s.matches.len() < MAX_PER_SOCKET
+                {
+                    s.matches.insert(lobby.id.clone());
+                }
             }
+            return Some(reply_with(
+                cid,
+                Some(("match", lobby_to_match_json(lan, &lobby, session_id))),
+            ));
         }
-        return Some(reply_with(
-            cid,
-            Some(("match", lobby_to_match_json(lan, &lobby, session_id))),
-        ));
+        return Some(error_reply(cid, 4, "failed to join match"));
     }
 
     if !env.get("match_leave").is_null() {
@@ -818,30 +1108,39 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
         if party_id.is_empty() {
             return Some(error_reply(cid, 3, "party_id required"));
         }
-        let _ = lan.join_by_id(PARTY_NS, party_id);
-        let lobby = lan.lobby(party_id).unwrap_or_else(|| {
-            make_lobby(
-                party_id.into(),
-                PARTY_NS,
-                lan.me(),
-                8,
-                Permission::Public,
-                "",
-            )
-        });
-        {
-            let mut sockets =
-                lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
-            if let Some(s) = sockets.get_mut(&conn_id)
-                && s.parties.len() < MAX_PER_SOCKET
+        if let Some(lobby) = lan.lobby(party_id) {
             {
-                s.parties.insert(lobby.id.clone());
+                let mut sockets =
+                    lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+                if let Some(s) = sockets.get_mut(&conn_id)
+                    && s.parties.len() < MAX_PER_SOCKET
+                {
+                    s.parties.insert(lobby.id.clone());
+                }
             }
+            return Some(reply_with(
+                cid,
+                Some(("party", lobby_to_party_json(lan, &lobby, session_id))),
+            ));
         }
-        return Some(reply_with(
-            cid,
-            Some(("party", lobby_to_party_json(lan, &lobby, session_id))),
-        ));
+        if lan.join_by_id(PARTY_NS, party_id).is_ok() {
+            let mut joins = lock_ordered(
+                &state().pending_joins,
+                LockLevel::SdkState,
+                "nakama.rt.joins",
+            );
+            if joins.len() < MAX_PENDING_JOINS || joins.contains_key(party_id) {
+                joins.entry(party_id.into()).or_default().push(PendingJoin {
+                    conn_id,
+                    cid: cid.map(String::from),
+                    session_id: session_id.to_string(),
+                    kind: JoinKind::Party,
+                });
+                return None;
+            }
+            return Some(error_reply(cid, 0, "too many pending joins"));
+        }
+        return Some(error_reply(cid, 4, "failed to join party"));
     }
 
     if !env.get("party_leave").is_null() {
@@ -1011,12 +1310,7 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
             }
         }
         let sid = lan.search(Query::new(MM_NS));
-        lock_ordered(
-            &state().pending_searches,
-            LockLevel::SdkState,
-            "nakama.rt.searches",
-        )
-        .insert(sid, MM_NS);
+        register_search(sid, MM_NS);
 
         if is_party {
             return Some(reply_with(
@@ -1081,6 +1375,19 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
             .filter_map(|v| v.as_str().map(str::to_ascii_lowercase))
             .collect();
         let mut presences = Vec::new();
+        let mut resolved_ids = user_ids.clone();
+        for (peer, name) in lan.peers() {
+            let pid = peer_uuid(peer);
+            let want = (user_ids.is_empty() && usernames.is_empty())
+                || user_ids.iter().any(|u| u == &pid)
+                || usernames.iter().any(|u| u.eq_ignore_ascii_case(&name));
+            if want {
+                if !usernames.is_empty() && !resolved_ids.contains(&pid) {
+                    resolved_ids.push(pid);
+                }
+                presences.push(peer_presence(lan, peer));
+            }
+        }
         {
             let mut sockets =
                 lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
@@ -1088,20 +1395,11 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
                 if user_ids.is_empty() && usernames.is_empty() {
                     s.follow_all_status = true;
                 }
-                for uid in &user_ids {
+                for uid in &resolved_ids {
                     if s.following_status.len() < 256 {
                         s.following_status.insert(uid.clone());
                     }
                 }
-            }
-        }
-        for (peer, name) in lan.peers() {
-            let pid = peer_uuid(peer);
-            let want = (user_ids.is_empty() && usernames.is_empty())
-                || user_ids.iter().any(|u| u == &pid)
-                || usernames.iter().any(|u| u.eq_ignore_ascii_case(&name));
-            if want {
-                presences.push(peer_presence(lan, peer));
             }
         }
         return Some(reply_with(
@@ -1191,10 +1489,29 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
         let content = cms.get_str("content").unwrap_or("{}");
         let message_id = uuid();
         let now = now_iso();
+        let sender_name = local_username();
         if content.len() <= MAX_RELAY_PAYLOAD {
             let pkt = encode_chat_packet(channel_id, &message_id, content);
             for (peer, _) in lan.peers() {
                 let _ = lan.send(peer, CHAT_SOCK, 0, &pkt, true, true, true);
+            }
+            let local_msg = Json::obj(vec![
+                ("channel_id", Json::str(channel_id)),
+                ("message_id", Json::str(&message_id)),
+                ("code", Json::int(0)),
+                ("sender_id", Json::str(peer_uuid(lan.me()))),
+                ("username", Json::str(&sender_name)),
+                ("content", Json::str(content)),
+                ("create_time", Json::str(&now)),
+                ("update_time", Json::str(&now)),
+                ("persistent", Json::Bool(false)),
+                ("room_name", Json::str(channel_id)),
+            ]);
+            let sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+            for sock in sockets.values() {
+                if sock.channels.contains(channel_id) {
+                    push_envelope(&sock.tx, "channel_message", local_msg.clone());
+                }
             }
         }
         return Some(reply_with(
@@ -1205,7 +1522,7 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
                     ("channel_id", Json::str(channel_id)),
                     ("message_id", Json::str(message_id)),
                     ("code", Json::int(0)),
-                    ("username", Json::str(local_username())),
+                    ("username", Json::str(sender_name)),
                     ("create_time", Json::str(&now)),
                     ("update_time", Json::str(&now)),
                     ("persistent", Json::Bool(false)),
@@ -1231,12 +1548,7 @@ pub fn list_matches_rest() -> (u16, String) {
         return (200, r#"{"matches":[]}"#.to_string());
     };
     let sid = lan.search(Query::new(MATCH_NS));
-    lock_ordered(
-        &state().pending_searches,
-        LockLevel::SdkState,
-        "nakama.rt.searches",
-    )
-    .insert(sid, MATCH_NS);
+    register_search(sid, MATCH_NS);
 
     let mut seen = HashSet::new();
     let mut matches = Vec::new();
@@ -1274,12 +1586,7 @@ pub fn list_parties_rest() -> (u16, String) {
         return (200, r#"{"parties":[]}"#.to_string());
     };
     let sid = lan.search(Query::new(PARTY_NS));
-    lock_ordered(
-        &state().pending_searches,
-        LockLevel::SdkState,
-        "nakama.rt.searches",
-    )
-    .insert(sid, PARTY_NS);
+    register_search(sid, PARTY_NS);
 
     let mut seen = HashSet::new();
     let mut parties = Vec::new();
@@ -1426,6 +1733,17 @@ fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut pending: Vec<
         }
     })();
 
+    {
+        let mut joins = lock_ordered(
+            &state().pending_joins,
+            LockLevel::SdkState,
+            "nakama.rt.joins",
+        );
+        joins.retain(|_, waiters| {
+            waiters.retain(|w| w.conn_id != conn_id);
+            !waiters.is_empty()
+        });
+    }
     let removed =
         lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets").remove(&conn_id);
     if let Some(entry) = removed
@@ -1501,5 +1819,18 @@ mod tests {
         assert!(!too_big(MESSAGE_MAX, MESSAGE_MAX + 14));
         assert!(too_big(MESSAGE_MAX + 1, 0));
         assert!(too_big(0, MESSAGE_MAX + 15));
+    }
+
+    #[test]
+    fn matchmaker_matched_sets_only_token_oneof_arm() {
+        let matched = build_matchmaker_matched(
+            "ticket-1",
+            "mm-abc.peerparty",
+            Vec::new(),
+            Json::obj(vec![]),
+        );
+        assert_eq!(matched.get_str("ticket"), Some("ticket-1"));
+        assert_eq!(matched.get_str("token"), Some("mm-abc.peerparty"));
+        assert!(matched.get("match_id").is_null());
     }
 }
