@@ -217,6 +217,15 @@ fn set(s: Status) {
     *state().lock() = Some(s);
 }
 
+fn set_if_check_active(gen_id: u64, s: Status) -> bool {
+    let mut guard = state().lock();
+    if CHECK_GEN.load(AtomicOrdering::SeqCst) != gen_id {
+        return false;
+    }
+    *guard = Some(s);
+    true
+}
+
 fn set_if_download_active(gen_id: u64, cancel_flag: &AtomicBool, s: Status) -> bool {
     let mut guard = state().lock();
     if DOWNLOAD_GEN.load(AtomicOrdering::SeqCst) != gen_id
@@ -230,10 +239,13 @@ fn set_if_download_active(gen_id: u64, cancel_flag: &AtomicBool, s: Status) -> b
 
 /// Clears any cached check result and invalidates any in-flight check or download (used when switching channels).
 pub fn reset() {
-    CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst);
-    DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
     cancel_active_download();
-    let prev = state().lock().take();
+    let prev = {
+        let mut guard = state().lock();
+        CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst);
+        DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
+        guard.take()
+    };
     if let Some(Status::Ready(_, path)) = prev {
         let _ = std::fs::remove_file(path);
     }
@@ -272,22 +284,38 @@ pub fn now_secs() -> u64 {
 
 /// Asks GitHub on its own thread; `wake` runs when the answer is in [`status`].
 pub fn check_in_background(channel: Channel, wake: impl Fn() + Send + 'static) {
-    if busy() {
-        return;
-    }
-    let gen_id = CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst) + 1;
-    set(Status::Checking);
-    std::thread::spawn(move || {
-        let next = match latest(channel) {
-            Ok(Some(r)) => Status::Available(r),
-            Ok(None) => Status::UpToDate,
-            Err(e) => Status::Failed(t!("update.failed", why = e)),
-        };
-        if CHECK_GEN.load(AtomicOrdering::SeqCst) == gen_id {
-            set(next);
-            wake();
+    let gen_id = {
+        let mut guard = state().lock();
+        if matches!(
+            *guard,
+            Some(
+                Status::Checking | Status::Downloading(..) | Status::Ready(..) | Status::Restarting
+            )
+        ) {
+            return;
         }
-    });
+        let gen_id = CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        *guard = Some(Status::Checking);
+        gen_id
+    };
+    let wake = Arc::new(Mutex::new(wake));
+    let wake_thread = Arc::clone(&wake);
+    if let Err(e) = std::thread::Builder::new()
+        .name("peerparty-update-check".into())
+        .spawn(move || {
+            let next = match latest(channel) {
+                Ok(Some(r)) => Status::Available(r),
+                Ok(None) => Status::UpToDate,
+                Err(e) => Status::Failed(t!("update.failed", why = e)),
+            };
+            if set_if_check_active(gen_id, next) {
+                (wake_thread.lock())();
+            }
+        })
+        && set_if_check_active(gen_id, Status::Failed(t!("update.failed", why = e)))
+    {
+        (wake.lock())();
+    }
 }
 
 fn latest(channel: Channel) -> Result<Option<Release>, String> {
@@ -605,78 +633,68 @@ fn verify(r: &Release, file: &Path) -> Result<(), String> {
 /// Downloads `r` directly over HTTPS into a temporary staging file, reports progress via
 /// [`status`], verifies its magic header, size, and SHA-256, and moves to [`Status::Ready`].
 pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
-    if !r.installable()
-        || matches!(
-            status(),
-            Some(Status::Downloading(..) | Status::Ready(..) | Status::Restarting)
-        )
-    {
+    if !r.installable() {
         return;
     }
-    let gen_id = DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+    let expected_size = r.expected.as_ref().and_then(|e| e.size);
+    let gen_id = {
+        let mut guard = state().lock();
+        if matches!(
+            *guard,
+            Some(Status::Downloading(..) | Status::Ready(..) | Status::Restarting)
+        ) {
+            return;
+        }
+        let gen_id = DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        *guard = Some(Status::Downloading(r.clone(), 0, expected_size));
+        gen_id
+    };
     let cancel_flag = Arc::new(AtomicBool::new(false));
     {
         let mut slot = cancel_slot().lock();
+        if DOWNLOAD_GEN.load(AtomicOrdering::SeqCst) != gen_id {
+            return;
+        }
         if let Some(prev) = slot.replace(Arc::clone(&cancel_flag)) {
             prev.store(true, AtomicOrdering::SeqCst);
         }
     }
-    let expected_size = r.expected.as_ref().and_then(|e| e.size);
-    set(Status::Downloading(r.clone(), 0, expected_size));
-    std::thread::spawn(move || {
-        let staging_dir = crate::platform::data_dir();
-        let _ = std::fs::create_dir_all(&staging_dir);
-        let staging = staging_dir.join(format!(
-            "peerparty-update-{}-{gen_id}.tmp",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&staging);
-        let max_bytes = expected_size
-            .map(|s| s.saturating_add(1024 * 1024))
-            .unwrap_or(MAX_DOWNLOAD_BYTES);
-        let mut last_update = Instant::now();
-        let mut on_progress = |downloaded: u64, http_total: Option<u64>| {
-            if last_update.elapsed() >= Duration::from_millis(80) {
-                last_update = Instant::now();
-                if set_if_download_active(
-                    gen_id,
-                    &cancel_flag,
-                    Status::Downloading(r.clone(), downloaded, http_total.or(expected_size)),
-                ) {
-                    wake();
-                }
-            }
-        };
-        let dl = crate::backend::http::download_to_file(
-            &r.url,
-            &staging,
-            max_bytes,
-            &mut on_progress,
-            &cancel_flag,
-        );
-        match dl {
-            Err(e) => {
-                let _ = std::fs::remove_file(&staging);
-                if set_if_download_active(
-                    gen_id,
-                    &cancel_flag,
-                    Status::Failed(t!("update.download_failed", why = e)),
-                ) {
-                    wake();
-                }
-            }
-            Ok(_) => match verify(&r, &staging) {
-                Ok(()) => {
+    let wake = Arc::new(Mutex::new(wake));
+    let wake_thread = Arc::clone(&wake);
+    if let Err(e) = std::thread::Builder::new()
+        .name("peerparty-update-dl".into())
+        .spawn(move || {
+            let staging_dir = crate::platform::data_dir();
+            let _ = std::fs::create_dir_all(&staging_dir);
+            let staging = staging_dir.join(format!(
+                "peerparty-update-{}-{gen_id}.tmp",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&staging);
+            let max_bytes = expected_size
+                .map(|s| s.saturating_add(1024 * 1024))
+                .unwrap_or(MAX_DOWNLOAD_BYTES);
+            let mut last_update = Instant::now();
+            let mut on_progress = |downloaded: u64, http_total: Option<u64>| {
+                if last_update.elapsed() >= Duration::from_millis(80) {
+                    last_update = Instant::now();
                     if set_if_download_active(
                         gen_id,
                         &cancel_flag,
-                        Status::Ready(r, staging.clone()),
+                        Status::Downloading(r.clone(), downloaded, http_total.or(expected_size)),
                     ) {
-                        wake();
-                    } else {
-                        let _ = std::fs::remove_file(&staging);
+                        (wake_thread.lock())();
                     }
                 }
+            };
+            let dl = crate::backend::http::download_to_file(
+                &r.url,
+                &staging,
+                max_bytes,
+                &mut on_progress,
+                &cancel_flag,
+            );
+            match dl {
                 Err(e) => {
                     let _ = std::fs::remove_file(&staging);
                     if set_if_download_active(
@@ -684,26 +702,67 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
                         &cancel_flag,
                         Status::Failed(t!("update.download_failed", why = e)),
                     ) {
-                        wake();
+                        (wake_thread.lock())();
                     }
                 }
-            },
-        }
-    });
+                Ok(_) => match verify(&r, &staging) {
+                    Ok(()) => {
+                        if set_if_download_active(
+                            gen_id,
+                            &cancel_flag,
+                            Status::Ready(r, staging.clone()),
+                        ) {
+                            (wake_thread.lock())();
+                        } else {
+                            let _ = std::fs::remove_file(&staging);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&staging);
+                        if set_if_download_active(
+                            gen_id,
+                            &cancel_flag,
+                            Status::Failed(t!("update.download_failed", why = e)),
+                        ) {
+                            (wake_thread.lock())();
+                        }
+                    }
+                },
+            }
+        })
+        && set_if_download_active(
+            gen_id,
+            &cancel_flag,
+            Status::Failed(t!("update.download_failed", why = e)),
+        )
+    {
+        (wake.lock())();
+    }
 }
 
 /// Cancels an in-flight download or discards a staged update, returning to [`Status::Available`].
 pub fn cancel() {
     cancel_active_download();
-    DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
-    let mut guard = state().lock();
-    match guard.take() {
-        Some(Status::Downloading(r, ..)) => *guard = Some(Status::Available(r)),
-        Some(Status::Ready(r, path)) => {
-            let _ = std::fs::remove_file(path);
-            *guard = Some(Status::Available(r));
+    let ready_path = {
+        let mut guard = state().lock();
+        DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
+        match guard.take() {
+            Some(Status::Downloading(r, ..)) => {
+                *guard = Some(Status::Available(r));
+                None
+            }
+            Some(Status::Ready(r, path)) => {
+                *guard = Some(Status::Available(r));
+                Some(path)
+            }
+            other => {
+                *guard = other;
+                None
+            }
         }
-        other => *guard = other,
+    };
+    if let Some(path) = ready_path {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -863,14 +922,16 @@ pub fn clean_up() {
     if !old.exists() {
         return;
     }
-    std::thread::spawn(move || {
-        for _ in 0..30 {
-            if std::fs::remove_file(&old).is_ok() || !old.exists() {
-                return;
+    let _ = std::thread::Builder::new()
+        .name("peerparty-update-cleanup".into())
+        .spawn(move || {
+            for _ in 0..30 {
+                if std::fs::remove_file(&old).is_ok() || !old.exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
             }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    });
+        });
 }
 
 /// Other running copies of this binary (games started from here, from a game library or
