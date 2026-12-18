@@ -1,5 +1,6 @@
 //! Session/shell logging, crash handlers, log pruning, and exit-code reporting.
 
+use std::cell::Cell;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -286,6 +287,42 @@ pub(super) mod crash_log {
     }
 }
 
+thread_local! {
+    /// Set while this thread is inside the launcher panic hook so a nested panic during
+    /// logging cannot recurse endlessly.
+    static IN_PANIC: Cell<bool> = const { Cell::new(false) };
+    /// Set while this thread is inside `shell_note` (including `SHELL_LOG.get_or_init`),
+    /// so a panic during shell log initialization or writing skips re-entering `shell_note`
+    /// and avoids `OnceLock` self-deadlock or double-panic abort.
+    static IN_SHELL_NOTE: Cell<bool> = const { Cell::new(false) };
+}
+
+struct ClearPanic;
+impl Drop for ClearPanic {
+    fn drop(&mut self) {
+        let _ = IN_PANIC.try_with(|p| p.set(false));
+    }
+}
+
+struct ClearShellNote;
+impl Drop for ClearShellNote {
+    fn drop(&mut self) {
+        let _ = IN_SHELL_NOTE.try_with(|w| w.set(false));
+    }
+}
+
+fn log_panic_with(emit: impl FnOnce()) -> bool {
+    if !IN_PANIC.try_with(|p| !p.replace(true)).unwrap_or(false) {
+        return false;
+    }
+    let _guard = ClearPanic;
+    if IN_SHELL_NOTE.try_with(Cell::get).unwrap_or(true) {
+        return false;
+    }
+    emit();
+    true
+}
+
 /// Installs a process-wide panic hook (and Unix async-signal-safe fatal signal handler) so
 /// unexpected crashes in headless/Gaming Mode handoff sessions leave a diagnostic line in
 /// `peerparty-shell-*.log` before terminating.
@@ -294,19 +331,21 @@ pub fn install_crash_handlers() {
     INSTALLED.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let thread = std::thread::current();
-            let tname = thread.name().unwrap_or("<unnamed>");
-            let loc = info
-                .location()
-                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-                .unwrap_or_else(|| "<unknown>".into());
-            let msg = info
-                .payload()
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
-                .unwrap_or("<non-string panic>");
-            shell_note(&format!("panic on thread {tname} at {loc}: {msg}"));
+            log_panic_with(|| {
+                let thread = std::thread::current();
+                let tname = thread.name().unwrap_or("<unnamed>");
+                let loc = info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                    .unwrap_or_else(|| "<unknown>".into());
+                let msg = info
+                    .payload()
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("<non-string panic>");
+                shell_note(&format!("panic on thread {tname} at {loc}: {msg}"));
+            });
             prev(info);
         }));
         #[cfg(unix)]
@@ -324,6 +363,13 @@ pub fn set_log_dir(dir: &Path) {
 /// is explicitly set.
 pub fn shell_note(line: &str) {
     use std::io::Write;
+    if !IN_SHELL_NOTE
+        .try_with(|w| !w.replace(true))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let _guard = ClearShellNote;
     let path = SHELL_LOG.get_or_init(|| {
         let explicit = env::var_os(penv::LOG_DIR)
             .filter(|v| !v.is_empty())
@@ -458,5 +504,48 @@ mod tests {
         assert_eq!(text.matches("peerparty didn't answer 1 kind(s)").count(), 1);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panic_hook_guard_blocks_reentrancy_and_clears_on_unwind() {
+        let mut outer_ran = false;
+        let mut inner_ran = false;
+        assert!(log_panic_with(|| {
+            outer_ran = true;
+            assert!(!log_panic_with(|| {
+                inner_ran = true;
+            }));
+        }));
+        assert!(outer_ran);
+        assert!(!inner_ran);
+
+        let res = std::panic::catch_unwind(|| {
+            let _ = log_panic_with(|| panic!("simulated panic inside crash logger"));
+        });
+        assert!(res.is_err());
+
+        let mut after_unwind = false;
+        assert!(log_panic_with(|| {
+            after_unwind = true;
+        }));
+        assert!(after_unwind);
+    }
+
+    #[test]
+    fn panic_hook_guard_skips_while_inside_shell_note() {
+        let mut ran = false;
+        {
+            let _ = IN_SHELL_NOTE.try_with(|w| w.set(true));
+            let _guard = ClearShellNote;
+            assert!(!log_panic_with(|| {
+                ran = true;
+            }));
+        }
+        assert!(!ran);
+
+        assert!(log_panic_with(|| {
+            ran = true;
+        }));
+        assert!(ran);
     }
 }
