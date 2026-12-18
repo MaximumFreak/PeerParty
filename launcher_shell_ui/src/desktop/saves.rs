@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui;
 
 use super::{Action, App};
+use crate::SwitchGameRequest;
 use crate::backend::{GameEntry, SaveOpError as SaveError, SavePlayerInfo as PlayerSaves};
 use peerparty_launcher_rt::store::{self, GameOptions};
 use peerparty_launcher_rt::t;
@@ -627,23 +628,41 @@ impl App {
                     .map(|()| t!("saves.done_pick", folder = dir.display()))
             }
             Op::PlaySolo(slot) => {
-                let solo = GameOptions {
-                    players: 1,
-                    split_screen: false,
-                    play_as: (slot + 1) as u8,
-                    ..o
-                };
-                let args = self.command(&g, &solo);
-                if self.spawn(key, &g.name, args, (slot + 1) as u8, 0) {
-                    self.say(t!("snack.started", game = g.name), true);
-                    self.minimize_after_start();
-                }
+                self.play_solo(key, slot);
                 return;
             }
         };
         match result {
             Ok(text) => self.say(text, true),
             Err(e) => self.say(t!("saves.failed", error = e), false),
+        }
+    }
+
+    pub(super) fn play_solo(&mut self, key: &str, slot: u32) {
+        let Some(g) = self.lib.game(key).cloned() else {
+            return;
+        };
+        let o = self.settings.options(key);
+        let solo = GameOptions {
+            players: 1,
+            split_screen: false,
+            play_as: (slot + 1) as u8,
+            ..o
+        };
+        let args = self.command(&g, &solo);
+        if self.shell.embedded_live_session {
+            self.modals.pending_switch_game = Some(SwitchGameRequest {
+                key: key.into(),
+                name: g.name.clone(),
+                args,
+                split_players: 0,
+                solo_slot: Some(slot),
+            });
+            return;
+        }
+        if self.spawn(key, &g.name, args, (slot + 1) as u8, 0) {
+            self.say(t!("snack.started", game = g.name), true);
+            self.minimize_after_start();
         }
     }
 }

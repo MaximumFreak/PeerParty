@@ -29,6 +29,7 @@ pub struct SwitchGameRequest {
     pub name: String,
     pub args: Vec<String>,
     pub split_players: u8,
+    pub solo_slot: Option<u32>,
 }
 
 #[derive(Default)]

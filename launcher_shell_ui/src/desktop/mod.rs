@@ -465,7 +465,11 @@ impl DesktopState {
     #[cfg(windows)]
     pub fn queue_inprocess_switch(&mut self, req: SwitchGameRequest) {
         self.lib.selected = Some(req.key.clone());
-        self.play(&req.key);
+        if let Some(slot) = req.solo_slot {
+            self.play_solo(&req.key, slot);
+        } else {
+            self.play(&req.key);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
