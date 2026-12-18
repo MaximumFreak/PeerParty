@@ -1184,6 +1184,13 @@ fn wine_prefix_roots(
     }
 }
 
+/// Leftover atomic copy-up/seed staging files (`*.peerparty-copy`) from an interrupted
+/// copy must never be counted, snapshotted, or installed as player saves.
+fn is_staging_copy(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".peerparty-copy"))
+}
+
 /// The game folders (`seed_root`s) a snapshot's `fs` holds, by zone.
 fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
     let mut out = Vec::new();
@@ -1194,6 +1201,9 @@ fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
         fn walk(base: &Path, p: &Path, zone: Zone, out: &mut Vec<(Zone, String)>) {
             for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
                 let path = e.path();
+                if is_staging_copy(&path) {
+                    continue;
+                }
                 let rel = path
                     .strip_prefix(base)
                     .map(|r| r.to_string_lossy().replace('/', "\\"))
@@ -1219,6 +1229,9 @@ fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
 /// Files, bytes and the newest file's time under `p` (looking at no more than 50,000).
 fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
     fn walk(p: &Path, acc: &mut (usize, u64, Option<SystemTime>), seen: &mut usize) {
+        if is_staging_copy(p) {
+            return;
+        }
         let Ok(meta) = std::fs::symlink_metadata(p) else {
             return;
         };
@@ -1244,6 +1257,9 @@ fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
 /// Copies `from` (a file or a folder) to `to`, links and junctions left out; `budget` is
 /// what may still be copied. The files copied.
 fn copy_tree(from: &Path, to: &Path, budget: &mut u64, what: &str) -> Result<usize, SaveError> {
+    if is_staging_copy(from) {
+        return Ok(0);
+    }
     let meta = std::fs::symlink_metadata(from).map_err(|e| io("reading", from, e))?;
     if meta.file_type().is_symlink() || is_junction(from) {
         return Ok(0);
@@ -1944,6 +1960,63 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn staging_copy_leftovers_are_ignored() {
+        let b = base("staging-leftovers");
+        let fs = b.join("fs");
+        let real_save = fs.join("GameDir").join("Saves").join("slot1.sav");
+        let staged_file = fs
+            .join("GameDir")
+            .join("Saves")
+            .join("slot2.sav.peerparty-copy");
+        let staged_dir_file = fs
+            .join("LocalLow")
+            .join("Co")
+            .join("Game.peerparty-copy")
+            .join("save.dat");
+        for (p, body) in [
+            (&real_save, "real"),
+            (&staged_file, "partial"),
+            (&staged_dir_file, "partial-dir"),
+        ] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        assert_eq!(
+            seed_entries(&fs),
+            vec![(Zone::GameDir, r"Saves\slot1.sav".to_string())]
+        );
+        let (files, bytes, _) = tree_stats(&fs);
+        assert_eq!((files, bytes), (1, 4));
+        let copied = b.join("copied");
+        assert_eq!(
+            copy_tree(&fs, &copied, &mut MAX_COPY.clone(), "fs").unwrap(),
+            1
+        );
+        assert!(
+            copied
+                .join("GameDir")
+                .join("Saves")
+                .join("slot1.sav")
+                .exists()
+        );
+        assert!(
+            !copied
+                .join("GameDir")
+                .join("Saves")
+                .join("slot2.sav.peerparty-copy")
+                .exists()
+        );
+        assert!(
+            !copied
+                .join("LocalLow")
+                .join("Co")
+                .join("Game.peerparty-copy")
+                .exists()
         );
         let _ = std::fs::remove_dir_all(&b);
     }

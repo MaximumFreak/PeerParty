@@ -920,7 +920,7 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
     if tmp.is_dir() {
         std::fs::remove_dir_all(&tmp)?;
     } else if tmp.exists() {
-        std::fs::remove_file(&tmp)?;
+        remove_staged_file(&tmp)?;
     }
     match copy_newer(from, &tmp) {
         Ok(n) => Ok((tmp, n)),
@@ -931,11 +931,29 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
     }
 }
 
+#[allow(clippy::permissions_set_readonly_false)]
+fn remove_staged_file(p: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if let Ok(meta) = std::fs::symlink_metadata(p) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(p, perms);
+                    return std::fs::remove_file(p);
+                }
+            }
+            Err(e)
+        }
+        other => other,
+    }
+}
+
 fn drop_staged(tmp: &Path) {
     let _ = if tmp.is_dir() {
         std::fs::remove_dir_all(tmp)
     } else {
-        std::fs::remove_file(tmp)
+        remove_staged_file(tmp)
     };
 }
 
