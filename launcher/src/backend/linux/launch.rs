@@ -1090,7 +1090,9 @@ mod run {
                 env.set_default("PRESSURE_VESSEL_REMOVE_GAME_OVERLAY", "1");
                 env.set_default("DISABLE_MANGOHUD", "1");
                 env.set_default("DISABLE_VKBASALT", "1");
-                env.set_default("WINE_FULLSCREEN_FSR", "0");
+                // Override ambient `WINE_FULLSCREEN_FSR=1` inherited from launchers
+                // (FSR is off when unset, so `set_default` would be a no-op).
+                env.set_if_not_explicit("WINE_FULLSCREEN_FSR", "0");
                 env.set_if_not_explicit("SteamOverlayGameId", "");
                 env.set_default("PROTON_USE_XALIA", "0");
                 let existing_overrides = env
