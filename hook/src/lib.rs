@@ -41,6 +41,7 @@ mod eos;
 mod galaxy;
 mod gamespy;
 mod gfwl;
+mod lootlocker;
 mod nakama;
 mod photon;
 mod playfab;

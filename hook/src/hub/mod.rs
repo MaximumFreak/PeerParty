@@ -29,6 +29,7 @@ pub static DNS: &[&DnsService] = &[
     &crate::accelbyte::DNS,
     &crate::pros::DNS,
     &crate::coherence::DNS,
+    &crate::lootlocker::DNS,
     &crate::xboxlive::DNS,
     &crate::photon::DNS,
     &crate::demonware::DNS,
@@ -54,6 +55,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::accelbyte::HTTPS,
     &crate::pros::HTTPS,
     &crate::coherence::HTTPS,
+    &crate::lootlocker::HTTPS,
     &crate::playfab::HTTPS,
 ];
 
@@ -134,6 +136,8 @@ mod tests {
             ("studio-game.prod.gamingservices.accelbyte.io", "accelbyte"),
             ("global-eds.prismray.io", "pros"),
             ("api.prod.coherence.io", "coherence"),
+            ("api.lootlocker.io", "lootlocker"),
+            ("11aaa11.api.lootlocker.io", "lootlocker"),
             ("social.xboxlive.com", "xboxlive"),
             ("ns.exitgames.com", "photon"),
             ("title-pc-auth3.prod.demonware.net", "demonware"),

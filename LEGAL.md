@@ -69,6 +69,12 @@ players on one PC, directly with friends, and after its online services have clo
     Replication Server connections run over the local LAN; billing, store, and
     entitlement endpoints are refused with `403` / `ERR_CLIENT_PERMISSION` and never
     grant entitlements;
+  - LootLocker Game API sign-in (`api.lootlocker.io`, `<domain_key>.api.lootlocker.io`,
+    `*.lootlocker.io`, or configured custom hosts) succeeds locally as this copy's player
+    with PeerParty's own session tokens, while player profile/lookup, friends, KV storage,
+    player files, leaderboards, and progressions run locally; store, catalog, currency,
+    wallet, purchase, grant, loot-box, receipt verification, and server/admin endpoints
+    are refused with `403` and never grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -174,6 +180,7 @@ compatible with.
 - AccelByte and AccelByte Gaming Services are trademarks of AccelByte Inc.
 - Prism Ray Online Services (PROS) and Saber Interactive are trademarks of Saber Interactive Inc.
 - coherence is a trademark of coherence ApS.
+- LootLocker is a trademark of LootLocker AB.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

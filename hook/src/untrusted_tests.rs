@@ -1117,3 +1117,29 @@ fn gamespy_parsers_reject_hostile_bytes() {
         });
     });
 }
+
+#[test]
+fn lootlocker_parsers_reject_hostile_bytes() {
+    survives("lootlocker::config_and_http", |b| {
+        let text = String::from_utf8_lossy(b);
+        let _ = crate::lootlocker::config::parse_config_hosts(&text);
+        let _ = crate::lootlocker::config::is_host(&text);
+        let _ = crate::lootlocker::auth::percent_decode(&text);
+        for (method, path) in [
+            ("POST", "/game/v2/session/guest"),
+            ("POST", "/white-label-login/login"),
+            ("POST", "/game/v1/player/storage"),
+            ("POST", "/game/player/files"),
+            ("POST", "/game/leaderboards/fuzz/submit"),
+            ("POST", "/game/player/progressions/xp/points"),
+            ("POST", "/game/v1/player/friends"),
+        ] {
+            let _ = crate::lootlocker::handle(&Request {
+                method: method.into(),
+                path: path.into(),
+                headers: vec![("Host".into(), "api.lootlocker.io".into())],
+                body: b.to_vec(),
+            });
+        }
+    });
+}

@@ -127,6 +127,9 @@ pub struct SdkConfig {
     pub coherence: Option<bool>,
     /// `PEERPARTY_COHERENCE_HOSTS`: custom coherence Cloud/API hosts, as written (empty when unset).
     pub coherence_hosts: Vec<String>,
+    pub lootlocker: Option<bool>,
+    /// `PEERPARTY_LOOTLOCKER_HOSTS`: custom LootLocker Game API hosts, as written (empty when unset).
+    pub lootlocker_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -152,6 +155,7 @@ pub struct SdkConfig {
     pub accelbyte_dir: Option<PathBuf>,
     pub pros_dir: Option<PathBuf>,
     pub coherence_dir: Option<PathBuf>,
+    pub lootlocker_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -330,6 +334,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                lootlocker: switch(env::LOOTLOCKER),
+                lootlocker_hosts: env::parse_list(&get(env::LOOTLOCKER_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -351,6 +360,7 @@ impl HookConfig {
                 accelbyte_dir: dir(env::ACCELBYTE_DIR),
                 pros_dir: dir(env::PROS_DIR),
                 coherence_dir: dir(env::COHERENCE_DIR),
+                lootlocker_dir: dir(env::LOOTLOCKER_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -466,6 +476,10 @@ impl HookConfig {
         Self::live_dir(env::COHERENCE_DIR, self.sdk.coherence_dir.as_ref())
     }
 
+    pub fn lootlocker_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::LOOTLOCKER_DIR, self.sdk.lootlocker_dir.as_ref())
+    }
+
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
@@ -571,6 +585,9 @@ mod tests {
                 "coherence.example.test, *.coherence.test",
             ),
             ("PEERPARTY_COHERENCE_DIR", r"C:\coherence"),
+            ("PEERPARTY_LOOTLOCKER", "1"),
+            ("PEERPARTY_LOOTLOCKER_HOSTS", "ll.example.test, *.ll.test"),
+            ("PEERPARTY_LOOTLOCKER_DIR", r"C:\lootlocker"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
             ("PEERPARTY_SHIFT", "1"),
@@ -611,6 +628,9 @@ mod tests {
             ["coherence.example.test", "*.coherence.test"]
         );
         assert_eq!(c.sdk.coherence_dir, Some(PathBuf::from(r"C:\coherence")));
+        assert_eq!(c.sdk.lootlocker, Some(true));
+        assert_eq!(c.sdk.lootlocker_hosts, ["ll.example.test", "*.ll.test"]);
+        assert_eq!(c.sdk.lootlocker_dir, Some(PathBuf::from(r"C:\lootlocker")));
         assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);
