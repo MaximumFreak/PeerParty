@@ -1018,3 +1018,30 @@ fn shift_parsers_reject_hostile_bytes() {
         .join();
     assert!(deep.is_ok(), "shift deep nesting overflowed the stack");
 }
+
+#[test]
+fn blaze_parsers_reject_hostile_bytes() {
+    let peer: SocketAddr = "127.0.0.1:42127".parse().unwrap();
+    survives("blaze::tdf::decode_fields", |b| {
+        let _ = crate::blaze::tdf::decode_fields(b);
+    });
+    survives("blaze::frame::FireFrame::parse", |b| {
+        let _ = crate::blaze::frame::FireFrame::parse(b);
+    });
+    survives("blaze::qos::handle_udp_probe", |b| {
+        let _ = crate::blaze::qos::handle_udp_probe(b, peer);
+    });
+    // Deeply nested TDF groups must be rejected by MAX_DEPTH without overflowing the stack.
+    let deep = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let mut nested = Vec::new();
+            for _ in 0..512 {
+                nested.extend_from_slice(&[0x00, 0x00, 0x00, 0x03]); // tag + Group
+            }
+            let _ = crate::blaze::tdf::decode_fields(&nested);
+        })
+        .unwrap()
+        .join();
+    assert!(deep.is_ok(), "blaze TDF deep nesting overflowed the stack");
+}

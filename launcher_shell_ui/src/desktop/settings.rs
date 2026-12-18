@@ -1435,6 +1435,7 @@ mod tests {
                 ("nakama", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
+                ("blaze", "lan"),
                 ("steam", "lan"),
                 ("galaxy", "lan"),
                 ("discord", "lan"),

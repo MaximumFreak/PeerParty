@@ -62,6 +62,8 @@ pub enum Front {
     Gfwl,
     /// Gearbox SHiFT (shift/), drained from its HTTP/XMPP handlers.
     Shift,
+    /// EA Blaze / DirtySDK (blaze/), drained from its Fire2/TDF RPC pump.
+    Blaze,
     /// Xbox Live MPSD sessions & RTA (xboxlive/), drained from its own thread.
     XboxLive,
     /// Discord Game SDK (discord/), drained from the game's RunCallbacks.
@@ -70,7 +72,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 14] = [
+    pub const ALL: [Front; 15] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -83,6 +85,7 @@ impl Front {
         Front::Vivox,
         Front::Gfwl,
         Front::Shift,
+        Front::Blaze,
         Front::XboxLive,
         Front::Discord,
     ];
@@ -102,6 +105,7 @@ impl Front {
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",
+            Front::Blaze => "Blaze",
             Front::XboxLive => "XboxLive",
             Front::Discord => "Discord",
         }
