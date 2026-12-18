@@ -37,10 +37,11 @@ pub fn set_binary_body(content_type: &'static str, body: Vec<u8>) {
 }
 
 fn connection_closes(req: &Request) -> bool {
-    req.header("Connection").is_some_and(|v| {
-        v.split(',')
-            .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
-    })
+    req.headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("Connection"))
+        .flat_map(|(_, v)| v.split(','))
+        .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
 }
 
 pub fn serve(conn: TcpStream) {
@@ -236,10 +237,7 @@ fn read_request<S: Read + Write>(
         headers,
         body: Vec::new(),
     };
-    if req
-        .header("Transfer-Encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
-    {
+    if transfer_encoding_chunked(&req.headers)? {
         if req
             .header("Expect")
             .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
@@ -288,6 +286,34 @@ fn read_chunked<S: Read>(stream: &mut S, pending: &mut Vec<u8>) -> io::Result<Ve
         pending.extend_from_slice(&chunk[..n]);
     }
     Ok(body.into_body())
+}
+
+/// Parses `Transfer-Encoding` across all headers (RFC 9112 section 6.3): returns `Ok(true)`
+/// when `chunked` is the final transfer-coding, `Ok(false)` when no `Transfer-Encoding`
+/// header is present, and `Err` when `Transfer-Encoding` is present without `chunked` as
+/// the final coding so keep-alive framing never falls through to `Content-Length: 0`.
+fn transfer_encoding_chunked(headers: &[(String, String)]) -> io::Result<bool> {
+    let mut saw_header = false;
+    let mut last_token: Option<&str> = None;
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("Transfer-Encoding") {
+            continue;
+        }
+        saw_header = true;
+        for tok in v.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            last_token = Some(tok);
+        }
+    }
+    if !saw_header {
+        return Ok(false);
+    }
+    if last_token.is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
+        return Ok(true);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "unsupported Transfer-Encoding",
+    ))
 }
 
 /// Parses `Content-Length` strictly: rejects non-numeric values and conflicting duplicate
@@ -488,5 +514,84 @@ mod tests {
         assert!(head2.starts_with("HTTP/1.1 204 No Content\r\n"));
         assert!(!head2.contains("Content-Length:"));
         assert!(out2[sep2 + 4..].is_empty());
+    }
+
+    #[test]
+    fn multi_header_transfer_encoding_and_connection_close_preserve_framing() {
+        let hdrs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect()
+        };
+        assert!(!transfer_encoding_chunked(&hdrs(&[])).unwrap());
+        assert!(
+            transfer_encoding_chunked(&hdrs(&[
+                ("Transfer-Encoding", "gzip"),
+                ("transfer-encoding", "chunked"),
+            ]))
+            .unwrap()
+        );
+        assert!(
+            transfer_encoding_chunked(&hdrs(&[("Transfer-Encoding", "gzip, chunked")])).unwrap()
+        );
+        assert!(transfer_encoding_chunked(&hdrs(&[("Transfer-Encoding", "gzip")])).is_err());
+        assert!(
+            transfer_encoding_chunked(&hdrs(&[("Transfer-Encoding", "chunked, gzip")])).is_err()
+        );
+        assert!(transfer_encoding_chunked(&hdrs(&[("Transfer-Encoding", "not-chunked")])).is_err());
+
+        let multi_conn = Request {
+            method: "GET".into(),
+            path: "/".into(),
+            headers: hdrs(&[("Connection", "keep-alive"), ("connection", "close")]),
+            body: Vec::new(),
+        };
+        assert!(connection_closes(&multi_conn));
+
+        struct MemStream {
+            cursor: io::Cursor<Vec<u8>>,
+        }
+        impl Read for MemStream {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.cursor.read(buf)
+            }
+        }
+        impl Write for MemStream {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let wire = concat!(
+            "POST /first HTTP/1.1\r\n",
+            "Host: example.com\r\n",
+            "Transfer-Encoding: gzip\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "\r\n",
+            "5\r\nhello\r\n0\r\n\r\n",
+            "GET /second HTTP/1.1\r\n",
+            "Host: example.com\r\n",
+            "\r\n",
+        );
+        let mut stream = MemStream {
+            cursor: io::Cursor::new(wire.as_bytes().to_vec()),
+        };
+        let mut pending = Vec::new();
+        let first = read_request(&mut stream, &mut pending)
+            .expect("first request")
+            .expect("some first");
+        assert_eq!(first.path, "/first");
+        assert_eq!(first.body, b"hello");
+
+        let second = read_request(&mut stream, &mut pending)
+            .expect("second request")
+            .expect("some second");
+        assert_eq!(second.method, "GET");
+        assert_eq!(second.path, "/second");
+        assert!(second.body.is_empty());
     }
 }
