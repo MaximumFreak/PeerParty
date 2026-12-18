@@ -477,7 +477,17 @@ pub const FRAME_GAP: Duration = Duration::from_millis(7);
 
 /// The overlay's scale on a game `height` pixels tall, with the player's own on top.
 pub fn scale_for(height: f32, overlay_scale: f32) -> f32 {
-    (height / 900.0).clamp(0.8, 3.0) * overlay_scale
+    let base = if height.is_finite() {
+        (height / 900.0).clamp(0.8, 3.0)
+    } else {
+        1.0
+    };
+    let user = if overlay_scale.is_finite() {
+        overlay_scale.clamp(0.75, 1.5)
+    } else {
+        1.0
+    };
+    base * user
 }
 
 /// Renders a vertical subtle separator of default height (22px) in top bars.
@@ -680,5 +690,17 @@ mod tests {
             HoldStep::Idle
         );
         assert_eq!(h.progress(t1 + Duration::from_millis(2250)), 0.0);
+    }
+
+    #[test]
+    fn scale_for_sanitizes_zero_negative_and_non_finite_inputs() {
+        assert_eq!(scale_for(900.0, 1.0), 1.0);
+        assert_eq!(scale_for(900.0, 0.0), 0.75);
+        assert_eq!(scale_for(900.0, -2.0), 0.75);
+        assert_eq!(scale_for(900.0, 5.0), 1.5);
+        assert_eq!(scale_for(900.0, f32::NAN), 1.0);
+        assert_eq!(scale_for(900.0, f32::INFINITY), 1.0);
+        assert_eq!(scale_for(f32::NAN, 1.25), 1.25);
+        assert!(scale_for(0.0, 0.0) > 0.0);
     }
 }

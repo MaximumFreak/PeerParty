@@ -740,9 +740,9 @@ impl Settings {
                 unread: true,
                 ..Settings::default()
             },
-            Err(Unread::Broken(text)) => {
-                if !text.trim().is_empty() {
-                    let _ = fs::write(path.with_extension("json.bad"), &text);
+            Err(Unread::Broken(bytes)) => {
+                if bytes.iter().any(|b| !b.is_ascii_whitespace()) {
+                    let _ = fs::write(path.with_extension("json.bad"), &bytes);
                 }
                 Settings::default()
             }
@@ -751,15 +751,16 @@ impl Settings {
 
     /// The settings at `path` as they are, brought up to `UI_VERSION`.
     fn read(path: &Path) -> Result<Settings, Unread> {
-        let text = fs::read_to_string(path).map_err(|e| {
+        let bytes = fs::read(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Unread::Missing
             } else {
                 Unread::Held
             }
         })?;
+        let text = String::from_utf8(bytes).map_err(|e| Unread::Broken(e.into_bytes()))?;
         let Some(mut s) = Self::parse(&text) else {
-            return Err(Unread::Broken(text));
+            return Err(Unread::Broken(text.into_bytes()));
         };
         if s.ui_version == 0 {
             // Someone who used PeerParty before the first-run setup existed: they've set
@@ -769,6 +770,11 @@ impl Settings {
         if s.ui_version < 3 {
             s.prefs.public_voice = false;
         }
+        s.prefs.overlay_scale = if s.prefs.overlay_scale.is_finite() {
+            s.prefs.overlay_scale.clamp(0.75, 1.5)
+        } else {
+            Prefs::default().overlay_scale
+        };
         // The wait before a second copy is one the window offers. An older window let it
         // be dragged up to 120 s, and this one showed anything past 60 as 12 s while the
         // second copy still waited the whole time: past the last choice it is the 12 s
@@ -816,9 +822,9 @@ impl Settings {
                 Ok(disk) => merge3_into(base, self, &disk).unwrap_or_else(|| self.clone()),
                 Err(Unread::Missing) => self.clone(),
                 Err(Unread::Held) => return self.clone(),
-                Err(Unread::Broken(text)) => {
-                    if !text.trim().is_empty() {
-                        let _ = fs::write(path.with_extension("json.bad"), &text);
+                Err(Unread::Broken(bytes)) => {
+                    if bytes.iter().any(|b| !b.is_ascii_whitespace()) {
+                        let _ = fs::write(path.with_extension("json.bad"), &bytes);
                     }
                     self.clone()
                 }
@@ -898,7 +904,7 @@ enum Unread {
     /// There, and held by another program (or not a file).
     Held,
     /// There, and not settings: its text.
-    Broken(String),
+    Broken(Vec<u8>),
 }
 
 /// The lock file beside the settings at `path` (`ui.json.lock`).
@@ -1385,6 +1391,41 @@ mod tests {
             !dir.join(format!("held.json.{}.tmp", std::process::id()))
                 .exists()
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_utf8_settings_file_recovers_as_broken_and_clamps_overlay_scale() {
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-corrupt-utf8-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let path = dir.join("ui.json");
+        let raw_bad: Vec<u8> = vec![0x7b, 0xff, 0xfe, 0x00, 0x80];
+        fs::write(&path, &raw_bad).unwrap();
+
+        let loaded = Settings::load_from(&path);
+        assert!(
+            !loaded.unread,
+            "corrupt non-UTF8 ui.json must recover to defaults instead of permanently locking saves"
+        );
+        assert_eq!(fs::read(dir.join("ui.json.bad")).unwrap(), raw_bad);
+
+        // Subsequent save succeeds over the corrupt file.
+        let mut updated = loaded.clone();
+        updated.onboarded = true;
+        updated.save_over_at(&path, &loaded);
+        assert!(Settings::load_from(&path).onboarded);
+
+        // Out-of-range overlay_scale values in ui.json are clamped on load.
+        fs::write(&path, r#"{"prefs":{"overlay_scale":0.0}}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).prefs.overlay_scale, 0.75);
+        fs::write(&path, r#"{"prefs":{"overlay_scale":-3.0}}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).prefs.overlay_scale, 0.75);
+        fs::write(&path, r#"{"prefs":{"overlay_scale":4.0}}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).prefs.overlay_scale, 1.5);
 
         let _ = fs::remove_dir_all(&dir);
     }

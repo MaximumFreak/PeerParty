@@ -47,13 +47,40 @@ impl DesktopState {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        if self.nav.binding_input.is_some()
-            || self
-                .modals
-                .input_stage
-                .as_ref()
-                .is_some_and(|s| s.wizard_active())
+        if self.nav.binding_input.is_some() {
+            if front {
+                self.nav.pad_gate.latch_buttons(held);
+                self.nav.pad_gate.latch_triggers(triggers);
+            } else {
+                self.nav.pad_gate.filter(false, 0, now);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+            return;
+        }
+        if self
+            .modals
+            .input_stage
+            .as_ref()
+            .is_some_and(|s| s.wizard_active())
         {
+            let (_, pressed) = self.nav.pad_gate.filter(front, held, now);
+            self.nav.pad_gate.latch_triggers(triggers);
+            if front && let Some(stage) = self.modals.input_stage.as_mut() {
+                if pressed & pad::EAST != 0 {
+                    stage.dismiss_step();
+                    self.nav.pad_gate.latch_buttons(held);
+                    ctx.request_repaint();
+                } else if pressed & pad::START != 0 {
+                    let count = self
+                        .settings
+                        .games
+                        .get(&stage.game_key)
+                        .map_or(2, |o| usize::from(o.players));
+                    stage.advance_wizard(count);
+                    self.nav.pad_gate.latch_buttons(held);
+                    ctx.request_repaint();
+                }
+            }
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
             return;
         }
@@ -650,6 +677,7 @@ impl DesktopState {
             self.say(t!("toast.chord_set", buttons = pad::names(buttons)), true);
         } else if buttons.count_ones() < 2 && now - started >= RECORD_FOR {
             self.nav.recording = None;
+            self.nav.pad_gate.latch_buttons(pad);
             self.say(t!("toast.chord_none"), false);
         }
     }

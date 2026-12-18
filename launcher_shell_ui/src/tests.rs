@@ -3667,3 +3667,90 @@ fn idle_osk_helpers_honor_explicit_steamos_flag() {
     );
     assert!(!shell.osk_triggered());
 }
+
+#[test]
+fn losing_accept_input_releases_pointer_and_cancels_active_drag() {
+    let _input_guard = input::TEST_LOCK.lock();
+    let mut shell = ShellUi::new(true);
+    let (slots, info, view) = sample_inputs_view();
+    shell.open(
+        ShellTab::Inputs,
+        slots,
+        StudioSync::Full,
+        false,
+        (1920, 1080),
+        f32::NAN,
+        f32::INFINITY,
+        Some((1500, 300)),
+        0,
+        true,
+    );
+    assert!(shell.ppp.is_finite() && shell.ppp >= 0.75);
+    shell.stage_t = 1.0;
+    let perf = PerfSnapshot::default();
+    let (_, layer, _) = shell.tick(
+        (1920, 1080),
+        1.0,
+        1.0,
+        1.0,
+        StudioPad::default(),
+        &info,
+        &view,
+        &perf,
+        true,
+        0,
+        true,
+    );
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    let p2_center = shell.inputs_tab.pane_rects[1].1.center();
+    shell.pointer.cursor = p2_center;
+    shell.pointer.down = true;
+    shell.inputs_tab.input_drag = Some(InputDrag {
+        device: StageDevice::Keyboard {
+            key: 0x1111,
+            label: "Mechanical Keyboard".into(),
+        },
+        from_pane: None,
+        origin: pos2(1500.0, 300.0),
+        start_pos: pos2(1500.0, 300.0),
+        ghost_pos: p2_center,
+        phase: DragPhase::Active {
+            picked_at: Instant::now(),
+        },
+    });
+
+    // System overlay takes input focus (`accept_input = false`): pointer.down must reset
+    // and active input_drag must cancel without accidentally assigning to P2.
+    let (actions, layer, _) = shell.tick(
+        (1920, 1080),
+        1.0,
+        1.0,
+        1.1,
+        StudioPad::default(),
+        &info,
+        &view,
+        &perf,
+        true,
+        0,
+        false,
+    );
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(
+        !shell.pointer.down,
+        "pointer.down must reset when accept_input drops"
+    );
+    assert!(
+        shell.inputs_tab.input_drag.is_none(),
+        "active input drag must cancel when accept_input drops"
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, ShellAction::AssignInputDevice { .. })),
+        "cancelling drag on focus loss must not drop-assign onto the hovered pane"
+    );
+}

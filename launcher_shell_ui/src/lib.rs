@@ -1075,7 +1075,17 @@ impl ShellUi {
         }
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);
-        let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
+        let dpi = if dpi_scale.is_finite() {
+            dpi_scale.clamp(0.75, 3.0)
+        } else {
+            1.0
+        };
+        let ov_scale = if overlay_scale.is_finite() {
+            overlay_scale.clamp(0.75, 1.5)
+        } else {
+            1.0
+        };
+        let ppp = (dpi * ov_scale).clamp(0.75, 3.0);
         self.ppp = ppp;
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
         self.pointer.cursor = match cursor_rel_px {
