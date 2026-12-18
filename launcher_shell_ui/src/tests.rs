@@ -3754,3 +3754,122 @@ fn losing_accept_input_releases_pointer_and_cancels_active_drag() {
         "cancelling drag on focus loss must not drop-assign onto the hovered pane"
     );
 }
+
+#[test]
+fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
+    struct CleanupGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            input::capture(false);
+            let _ = input::take();
+        }
+    }
+    let _guard = CleanupGuard(input::TEST_LOCK.lock());
+    let _ = input::take();
+
+    let push_btn = |left: bool, down: bool| {
+        #[cfg(windows)]
+        input::push_local(input::Input::Button { left, down });
+        #[cfg(unix)]
+        {
+            input::capture(true);
+            input::push_button(left, down);
+        }
+    };
+
+    let mut shell = ShellUi::new(true);
+    let (slots, info, view) = sample_inputs_view();
+    shell.open(
+        ShellTab::Inputs,
+        slots,
+        StudioSync::Full,
+        false,
+        (1920, 1080),
+        1.0,
+        1.0,
+        Some((400, 300)),
+        0,
+        true,
+    );
+    shell.stage_t = 1.0;
+    let perf = PerfSnapshot::default();
+    let (_, layer, _) = shell.tick(
+        (1920, 1080),
+        1.0,
+        1.0,
+        1.0,
+        StudioPad::default(),
+        &info,
+        &view,
+        &perf,
+        true,
+        0,
+        true,
+    );
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+
+    // Press both primary and secondary mouse buttons while input is accepted.
+    push_btn(true, true);
+    push_btn(false, true);
+    let (_, layer, _) = shell.tick(
+        (1920, 1080),
+        1.0,
+        1.0,
+        1.05,
+        StudioPad::default(),
+        &info,
+        &view,
+        &perf,
+        true,
+        0,
+        true,
+    );
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(shell.pointer.down);
+    assert!(
+        shell
+            .ctx
+            .input(|i| i.pointer.button_down(egui::PointerButton::Primary))
+    );
+    assert!(
+        shell
+            .ctx
+            .input(|i| i.pointer.button_down(egui::PointerButton::Secondary))
+    );
+
+    // Dropping accept_input must release both buttons without generating a click.
+    let (_, layer, _) = shell.tick(
+        (1920, 1080),
+        1.0,
+        1.0,
+        1.1,
+        StudioPad::default(),
+        &info,
+        &view,
+        &perf,
+        true,
+        0,
+        false,
+    );
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(!shell.pointer.down);
+    assert!(
+        !shell.ctx.input(|i| i.pointer.any_down()),
+        "all egui pointer buttons must be released when accept_input drops"
+    );
+    assert!(
+        !shell.ctx.input(|i| i.pointer.any_click()),
+        "focus-loss release must not trigger an egui click on the widget under the cursor"
+    );
+    assert!(
+        shell.ctx.input(|i| i.pointer.latest_pos()).is_none(),
+        "focus-loss release must clear pointer hover via PointerGone"
+    );
+}

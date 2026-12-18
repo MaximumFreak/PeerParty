@@ -180,7 +180,10 @@ impl ShellUi {
             || self.is_animating()
             || self.tab != self.cache.last_tab
             || accept_input != self.cache.last_accept_input
-            || (!accept_input && (self.pointer.down || self.inputs_tab.input_drag.is_some()))
+            || (!accept_input
+                && (self.pointer.down
+                    || self.inputs_tab.input_drag.is_some()
+                    || self.ctx.input(|i| i.pointer.any_down())))
             || !raw_inputs.is_empty()
             || alt_now != self.input.alt_down
             || self.input.esc_prev.would_rise(esc_now)
@@ -345,6 +348,13 @@ impl ShellUi {
 
         let mut synthetic_release = false;
         if !accept_input {
+            const ALL_POINTER_BUTTONS: [egui::PointerButton; 5] = [
+                egui::PointerButton::Primary,
+                egui::PointerButton::Secondary,
+                egui::PointerButton::Middle,
+                egui::PointerButton::Extra1,
+                egui::PointerButton::Extra2,
+            ];
             self.input.shift_down = false;
             self.input.ctrl_down = false;
             self.input.shift_from_os = false;
@@ -353,15 +363,33 @@ impl ShellUi {
             if self.inputs_tab.input_drag.take().is_some() {
                 self.cache.dirty = true;
             }
-            if std::mem::take(&mut self.pointer.down) {
+            let was_primary_down = std::mem::take(&mut self.pointer.down);
+            let down_buttons = self
+                .ctx
+                .input(|i| ALL_POINTER_BUTTONS.map(|b| i.pointer.button_down(b)));
+            if was_primary_down {
                 synthetic_release = true;
-                events.push(egui::Event::PointerButton {
-                    pos: self.pointer.cursor,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                });
+            }
+            if was_primary_down || down_buttons.contains(&true) {
+                // Move far off-screen first so egui invalidates click-distance tracking
+                // before releasing held pointer buttons (preventing accidental widget
+                // clicks when input focus is lost), then clear pointer hover with PointerGone.
+                let offscreen = pos2(-1.0e5, -1.0e5);
+                events.push(egui::Event::PointerMoved(offscreen));
+                for (button, is_down) in ALL_POINTER_BUTTONS.into_iter().zip(down_buttons) {
+                    if is_down || (button == egui::PointerButton::Primary && was_primary_down) {
+                        events.push(egui::Event::PointerButton {
+                            pos: offscreen,
+                            button,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                }
+                events.push(egui::Event::PointerGone);
                 self.cache.dirty = true;
+            } else if self.cache.last_accept_input {
+                events.push(egui::Event::PointerGone);
             }
         } else if global_poll {
             if !self.input.tab_armed && !desktop::key_down(0x09) {
