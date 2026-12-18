@@ -37,7 +37,7 @@ pub struct Package {
 }
 
 use peerparty_launcher_scan::xml_config::{
-    attr, executables, main_program, read_config, tag, tags,
+    attr, executables, main_program, read_config, read_xml, tag, tags,
 };
 
 /// The package a program belongs to, if it's installed as one (an appxmanifest.xml in
@@ -48,7 +48,7 @@ pub fn find(exe: &Path) -> Option<Package> {
         .skip(1)
         .find(|d| d.join("appxmanifest.xml").is_file())?
         .to_path_buf();
-    let manifest = std::fs::read_to_string(content.join("appxmanifest.xml")).ok()?;
+    let manifest = read_xml(&content.join("appxmanifest.xml"))?;
     let identity = tag(&manifest, "Identity")?;
     let name = attr(identity, "Name")?;
     let publisher = attr(identity, "Publisher")?;

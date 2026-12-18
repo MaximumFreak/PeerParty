@@ -997,27 +997,49 @@ pub fn recent() -> Vec<Recent> {
     out
 }
 
-/// Splits extra arguments the way a command line would: spaces, with "quoted" parts.
+/// Splits extra arguments the way `CommandLineToArgvW` / the C runtime does:
+/// whitespace separates, double quotes group (and are dropped), `2n` backslashes before
+/// `"` emit `n` backslashes and toggle quoting, and `2n + 1` backslashes before `"` emit
+/// `n` backslashes plus a literal `"`.
 pub fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
     let mut any = false;
+    let mut backslashes = 0usize;
     for c in s.chars() {
         match c {
+            '\\' => {
+                backslashes += 1;
+                any = true;
+            }
             '"' => {
-                quoted = !quoted;
+                cur.extend(std::iter::repeat_n('\\', backslashes / 2));
+                if backslashes & 1 != 0 {
+                    cur.push('"');
+                } else {
+                    quoted = !quoted;
+                }
+                backslashes = 0;
                 any = true;
             }
             c if c.is_whitespace() && !quoted => {
+                cur.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
                 if any || !cur.is_empty() {
                     out.push(std::mem::take(&mut cur));
                 }
                 any = false;
             }
-            c => cur.push(c),
+            c => {
+                cur.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                cur.push(c);
+                any = true;
+            }
         }
     }
+    cur.extend(std::iter::repeat_n('\\', backslashes));
     if any || !cur.is_empty() {
         out.push(cur);
     }
@@ -1335,6 +1357,17 @@ mod tests {
         );
         assert!(split_args("   ").is_empty());
         assert_eq!(split_args(r#""""#), [""]);
+        assert_eq!(
+            split_args(r#"-dir "C:\Games\My Mod\\" -msg "say \"hi there\"" -p C:\a\b"#),
+            [
+                "-dir",
+                r"C:\Games\My Mod\",
+                "-msg",
+                r#"say "hi there""#,
+                "-p",
+                r"C:\a\b"
+            ]
+        );
     }
 
     #[test]

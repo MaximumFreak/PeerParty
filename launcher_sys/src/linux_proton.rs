@@ -49,6 +49,7 @@ pub fn default_steam_roots(home: &Path) -> Vec<PathBuf> {
 /// Parses Steam's `libraryfolders.vdf` and returns the root + every additional library path.
 pub fn steam_libraries(steam_root: &Path) -> Vec<PathBuf> {
     let mut libs = vec![steam_root.to_path_buf()];
+    let mut seen_canon = vec![canonical_or_lexical(steam_root)];
     let vdf = steam_root.join("steamapps").join("libraryfolders.vdf");
     if let Ok(text) = fs::read_to_string(&vdf) {
         for line in text.lines() {
@@ -57,8 +58,12 @@ pub fn steam_libraries(steam_root: &Path) -> Vec<PathBuf> {
                 && !v.is_empty()
             {
                 let p = PathBuf::from(v);
-                if p.join("steamapps").is_dir() && !libs.contains(&p) {
-                    libs.push(p);
+                if p.join("steamapps").is_dir() {
+                    let canon = canonical_or_lexical(&p);
+                    if !libs.contains(&p) && !seen_canon.contains(&canon) {
+                        seen_canon.push(canon);
+                        libs.push(p);
+                    }
                 }
             }
         }
@@ -164,21 +169,31 @@ pub fn parse_compat_tool_mapping(config_vdf: &str) -> HashMap<String, String> {
     out
 }
 
-/// Finds a Proton executable (`.../proton`) matching `preferred_tool` (e.g.
-/// `"proton_experimental"`, `"GE-Proton9-20"`, `"proton_9"`), or picks the newest
-/// installed Proton across Steam libraries and `compatibilitytools.d`.
-pub fn find_proton(
-    steam_root: &Path,
+fn find_proton_in_roots(
+    steam_roots: &[PathBuf],
     libraries: &[PathBuf],
     preferred_tool: Option<&str>,
 ) -> Option<(PathBuf, String)> {
     let mut candidates: Vec<(i32, PathBuf, String)> = Vec::new();
     let pref_norm = preferred_tool.map(normalize_tool_name);
 
-    // 1. Custom compatibility tools (GE-Proton, etc.) in compatibilitytools.d.
-    let mut custom_dirs = vec![steam_root.join("compatibilitytools.d")];
-    if let Some(parent) = steam_root.parent() {
-        custom_dirs.push(parent.join("compatibilitytools.d"));
+    // 1. Custom compatibility tools (GE-Proton, etc.) in compatibilitytools.d across all roots.
+    let mut custom_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen_custom: Vec<PathBuf> = Vec::new();
+    for steam_root in steam_roots {
+        for dir in [
+            Some(steam_root.join("compatibilitytools.d")),
+            steam_root.parent().map(|p| p.join("compatibilitytools.d")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let canon = canonical_or_lexical(&dir);
+            if !seen_custom.contains(&canon) {
+                seen_custom.push(canon);
+                custom_dirs.push(dir);
+            }
+        }
     }
     for dir in custom_dirs {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
@@ -213,6 +228,17 @@ pub fn find_proton(
 
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
     candidates.into_iter().next().map(|(_, p, n)| (p, n))
+}
+
+/// Finds a Proton executable (`.../proton`) matching `preferred_tool` (e.g.
+/// `"proton_experimental"`, `"GE-Proton9-20"`, `"proton_9"`), or picks the newest
+/// installed Proton across Steam libraries and `compatibilitytools.d`.
+pub fn find_proton(
+    steam_root: &Path,
+    libraries: &[PathBuf],
+    preferred_tool: Option<&str>,
+) -> Option<(PathBuf, String)> {
+    find_proton_in_roots(&[steam_root.to_path_buf()], libraries, preferred_tool)
 }
 
 /// Finds Steam Linux Runtime (`sniper` > `SteamLinuxRuntime_4` > `soldier`) `_v2-entry-point`.
@@ -484,29 +510,45 @@ fn resolve_for_exe_with_xdg(
     xdg_data_home: Option<&Path>,
 ) -> Option<ResolvedRunner> {
     let mut libraries = Vec::new();
+    let mut seen_libs = Vec::new();
     for root in steam_roots {
         for lib in steam_libraries(root) {
-            if !libraries.contains(&lib) {
+            let canon = canonical_or_lexical(&lib);
+            if !libraries.contains(&lib) && !seen_libs.contains(&canon) {
+                seen_libs.push(canon);
                 libraries.push(lib);
             }
         }
     }
 
-    let steam_mapping = steam_roots.first().map(|steam_root| {
-        fs::read_to_string(steam_root.join("config").join("config.vdf"))
-            .map(|t| parse_compat_tool_mapping(&t))
-            .unwrap_or_default()
-    });
+    // Merge CompatToolMapping across all Steam roots (earlier roots win on collision)
+    // so secondary roots such as Flatpak Steam still resolve when an earlier native
+    // directory exists without a config.vdf.
+    let mut steam_mapping: HashMap<String, String> = HashMap::new();
+    let mut active_steam_root: Option<&PathBuf> = None;
+    for root in steam_roots {
+        if let Ok(text) = fs::read_to_string(root.join("config").join("config.vdf")) {
+            if active_steam_root.is_none() {
+                active_steam_root = Some(root);
+            }
+            for (k, v) in parse_compat_tool_mapping(&text) {
+                steam_mapping.entry(k).or_insert(v);
+            }
+        }
+    }
+    let primary_steam_root = active_steam_root.or_else(|| steam_roots.first());
 
     // 1. Exact Steam app match across all discovered Steam roots & libraries.
-    if let Some(steam_root) = steam_roots.first()
+    if let Some(steam_root) = primary_steam_root
         && let Some(matched) = match_steam_app_with_root(exe, &libraries)
     {
         let preferred = steam_mapping
-            .as_ref()
-            .and_then(|m| m.get(&matched.0).or_else(|| m.get("0")))
+            .get(&matched.0)
+            .or_else(|| steam_mapping.get("0"))
             .map(String::as_str);
-        if let Some((proton, proton_name)) = find_proton(steam_root, &libraries, preferred) {
+        if let Some((proton, proton_name)) =
+            find_proton_in_roots(steam_roots, &libraries, preferred)
+        {
             return Some(build_steam_proton_runner(
                 exe,
                 home,
@@ -540,12 +582,11 @@ fn resolve_for_exe_with_xdg(
     }
 
     // 4. Generic Steam Proton fallback with an isolated PeerParty prefix.
-    if let Some(steam_root) = steam_roots.first() {
-        let preferred = steam_mapping
-            .as_ref()
-            .and_then(|m| m.get("0"))
-            .map(String::as_str);
-        if let Some((proton, proton_name)) = find_proton(steam_root, &libraries, preferred) {
+    if let Some(steam_root) = primary_steam_root {
+        let preferred = steam_mapping.get("0").map(String::as_str);
+        if let Some((proton, proton_name)) =
+            find_proton_in_roots(steam_roots, &libraries, preferred)
+        {
             return Some(build_steam_proton_runner(
                 exe,
                 home,
@@ -2492,6 +2533,56 @@ mod tests {
             .expect("targetExe matched file");
         assert_eq!(resolved.compat_data, Some(custom_pfx));
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_secondary_steam_root_compat_mapping_and_custom_proton() {
+        let root =
+            std::env::temp_dir().join(format!("peerparty-proton-multiroot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let stale_native = root.join("native/Steam");
+        let flatpak_steam = root.join("flatpak/Steam");
+        let data_dir = root.join("data");
+        fs::create_dir_all(stale_native.join("steamapps")).unwrap();
+        mkfile(
+            &flatpak_steam.join("config/config.vdf"),
+            "\"InstallConfigStore\"\n{\n  \"Software\"\n  {\n    \"Valve\"\n    {\n      \"Steam\"\n      {\n        \"CompatToolMapping\"\n        {\n          \"77700\"\n          {\n            \"name\" \"GE-Proton9-99\"\n          }\n        }\n      }\n    }\n  }\n}\n",
+        );
+        mkfile(
+            &flatpak_steam.join("steamapps/appmanifest_77700.acf"),
+            "\"AppState\"\n{\n  \"appid\" \"77700\"\n  \"installdir\" \"TestApp\"\n}\n",
+        );
+        let game_exe = flatpak_steam.join("steamapps/common/TestApp/game.exe");
+        mkfile(&game_exe, "MZ");
+        let ge_proton = flatpak_steam.join("compatibilitytools.d/GE-Proton9-99/proton");
+        mkfile(&ge_proton, "#!/bin/sh\n");
+        let stock_proton = flatpak_steam.join("steamapps/common/Proton - Experimental/proton");
+        mkfile(&stock_proton, "#!/bin/sh\n");
+
+        let resolved = resolve_for_exe_with_xdg(
+            &game_exe,
+            &root,
+            &data_dir,
+            &[stale_native, flatpak_steam.clone()],
+            None,
+            None,
+        )
+        .expect("should resolve GE-Proton from secondary Steam root");
+        assert!(
+            resolved.label.contains("GE-Proton9-99"),
+            "{}",
+            resolved.label
+        );
+        assert!(
+            resolved
+                .env
+                .iter()
+                .any(|(k, v)| k == "STEAM_COMPAT_CLIENT_INSTALL_PATH"
+                    && Path::new(v) == flatpak_steam),
+            "{:?}",
+            resolved.env
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }
