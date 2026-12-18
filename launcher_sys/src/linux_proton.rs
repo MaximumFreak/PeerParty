@@ -236,6 +236,36 @@ pub fn find_steam_linux_runtime(libraries: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// Finds UMU's own container runtime (`steamrt3` > `steamrt4`) `_v2-entry-point` under
+/// `$XDG_DATA_HOME/umu` or `~/.local/share/umu` when no Steam Linux Runtime is installed.
+fn find_umu_linux_runtime(home: &Path, xdg_data_home: Option<&Path>) -> Option<PathBuf> {
+    let mut bases = Vec::new();
+    if let Some(xdg) = xdg_data_home.filter(|p| !p.as_os_str().is_empty()) {
+        bases.push(xdg.join("umu"));
+    }
+    let default_base = home.join(".local/share/umu");
+    if !bases.contains(&default_base) {
+        bases.push(default_base);
+    }
+    for base in bases {
+        for rt in ["steamrt3", "steamrt4"] {
+            let entry = base.join(rt).join("_v2-entry-point");
+            if entry.is_file() {
+                return Some(entry);
+            }
+        }
+    }
+    None
+}
+
+fn find_linux_runtime(
+    libraries: &[PathBuf],
+    home: &Path,
+    xdg_data_home: Option<&Path>,
+) -> Option<PathBuf> {
+    find_steam_linux_runtime(libraries).or_else(|| find_umu_linux_runtime(home, xdg_data_home))
+}
+
 /// Prefixes replaced or reserved by Steam Linux Runtime's `pressure-vessel` container
 /// runtime that cannot be exposed reliably via `STEAM_COMPAT_MOUNTS` or host paths.
 const PV_RESERVED_PREFIXES: &[&str] = &[
@@ -339,6 +369,88 @@ fn join_library_paths(libraries: &[PathBuf]) -> Option<String> {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_steam_proton_runner(
+    exe: &Path,
+    home: &Path,
+    data_dir: &Path,
+    steam_root: &Path,
+    libraries: &[PathBuf],
+    xdg_data_home: Option<&Path>,
+    matched: Option<(String, PathBuf, PathBuf)>,
+    proton: PathBuf,
+    proton_name: String,
+) -> ResolvedRunner {
+    let (compat_data, app_id_str, install_path, label) =
+        if let Some((appid, lib, app_root)) = matched {
+            let cd = lib.join("steamapps").join("compatdata").join(&appid);
+            let lbl = format!("{proton_name} (Steam app {appid})");
+            (cd, appid, app_root, lbl)
+        } else {
+            let slug = prefix_slug(exe);
+            let cd = data_dir.join("prefixes").join(slug);
+            let install = exe.parent().unwrap_or(exe).to_path_buf();
+            let lbl = format!("{proton_name} (PeerParty prefix)");
+            (cd, "0".to_string(), install, lbl)
+        };
+    let _ = fs::create_dir_all(&compat_data);
+    let mut prefix_args: Vec<OsString> = Vec::new();
+    if let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
+        prefix_args.push(slr.into_os_string());
+        prefix_args.push("--verb=waitforexitandrun".into());
+        prefix_args.push("--".into());
+    }
+    prefix_args.push(proton.into_os_string());
+    prefix_args.push("waitforexitandrun".into());
+
+    let mut env = vec![
+        (
+            "STEAM_COMPAT_DATA_PATH".into(),
+            compat_data.to_string_lossy().into_owned(),
+        ),
+        (
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
+            steam_root.to_string_lossy().into_owned(),
+        ),
+        ("STEAM_COMPAT_APP_ID".into(), app_id_str.clone()),
+        (
+            "STEAM_COMPAT_INSTALL_PATH".into(),
+            install_path.to_string_lossy().into_owned(),
+        ),
+        (
+            "WINEPREFIX".into(),
+            compat_data.join("pfx").to_string_lossy().into_owned(),
+        ),
+    ];
+    if let Some(lib_paths) = join_library_paths(libraries) {
+        env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
+    }
+    if let Some(mounts) = compat_mounts_for_paths(home, &[&install_path, &compat_data]) {
+        env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
+    }
+    let mut env_remove = Vec::new();
+    if app_id_str != "0" {
+        env.push(("SteamAppId".into(), app_id_str.clone()));
+        env.push(("SteamGameId".into(), app_id_str));
+    } else {
+        // Zero SteamAppId and unset SteamGameId so PeerParty's own Gaming Mode
+        // shortcut ID never leaks and Proton's steam_helper skips host Steam IPC.
+        env.push(("SteamAppId".into(), "0".into()));
+        env_remove.push("SteamGameId".into());
+    }
+    // Clear SteamOverlayGameId so Gaming Mode's shortcut ID never leaks and
+    // hook::ipc::foreign_overlays() does not mistake PeerParty's direct Proton
+    // launch for an active Steam GameOverlayUI session.
+    env.push(("SteamOverlayGameId".into(), String::new()));
+    ResolvedRunner {
+        prefix_args,
+        env,
+        env_remove,
+        compat_data: Some(compat_data),
+        label,
+    }
+}
+
 /// Resolves the best Proton / Steam Linux Runtime / Heroic / Lutris runner for `exe`.
 /// Returns `None` only when no Steam Proton, Heroic, or Lutris runner is installed.
 pub fn resolve_for_exe(
@@ -346,6 +458,30 @@ pub fn resolve_for_exe(
     home: &Path,
     data_dir: &Path,
     steam_roots: &[PathBuf],
+) -> Option<ResolvedRunner> {
+    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_for_exe_with_xdg(
+        exe,
+        home,
+        data_dir,
+        steam_roots,
+        xdg_config_home.as_deref(),
+        xdg_data_home.as_deref(),
+    )
+}
+
+fn resolve_for_exe_with_xdg(
+    exe: &Path,
+    home: &Path,
+    data_dir: &Path,
+    steam_roots: &[PathBuf],
+    xdg_config_home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
 ) -> Option<ResolvedRunner> {
     let mut libraries = Vec::new();
     for root in steam_roots {
@@ -356,97 +492,75 @@ pub fn resolve_for_exe(
         }
     }
 
-    // 1. Steam / Proton across all discovered Steam roots & libraries.
-    if let Some(steam_root) = steam_roots.first() {
-        let mapping = fs::read_to_string(steam_root.join("config").join("config.vdf"))
+    let steam_mapping = steam_roots.first().map(|steam_root| {
+        fs::read_to_string(steam_root.join("config").join("config.vdf"))
             .map(|t| parse_compat_tool_mapping(&t))
-            .unwrap_or_default();
-        let matched = match_steam_app_with_root(exe, &libraries);
-        let preferred = matched
+            .unwrap_or_default()
+    });
+
+    // 1. Exact Steam app match across all discovered Steam roots & libraries.
+    if let Some(steam_root) = steam_roots.first()
+        && let Some(matched) = match_steam_app_with_root(exe, &libraries)
+    {
+        let preferred = steam_mapping
             .as_ref()
-            .and_then(|(id, _, _)| mapping.get(id))
-            .or_else(|| mapping.get("0"))
+            .and_then(|m| m.get(&matched.0).or_else(|| m.get("0")))
             .map(String::as_str);
-
         if let Some((proton, proton_name)) = find_proton(steam_root, &libraries, preferred) {
-            let (compat_data, app_id_str, install_path, label) =
-                if let Some((appid, lib, app_root)) = matched {
-                    let cd = lib.join("steamapps").join("compatdata").join(&appid);
-                    let lbl = format!("{proton_name} (Steam app {appid})");
-                    (cd, appid, app_root, lbl)
-                } else {
-                    let slug = prefix_slug(exe);
-                    let cd = data_dir.join("prefixes").join(slug);
-                    let install = exe.parent().unwrap_or(exe).to_path_buf();
-                    let lbl = format!("{proton_name} (PeerParty prefix)");
-                    (cd, "0".to_string(), install, lbl)
-                };
-            let _ = fs::create_dir_all(&compat_data);
-            let mut prefix_args: Vec<OsString> = Vec::new();
-            if let Some(slr) = find_steam_linux_runtime(&libraries) {
-                prefix_args.push(slr.into_os_string());
-                prefix_args.push("--verb=waitforexitandrun".into());
-                prefix_args.push("--".into());
-            }
-            prefix_args.push(proton.into_os_string());
-            prefix_args.push("waitforexitandrun".into());
-
-            let mut env = vec![
-                (
-                    "STEAM_COMPAT_DATA_PATH".into(),
-                    compat_data.to_string_lossy().into_owned(),
-                ),
-                (
-                    "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-                    steam_root.to_string_lossy().into_owned(),
-                ),
-                ("STEAM_COMPAT_APP_ID".into(), app_id_str.clone()),
-                (
-                    "STEAM_COMPAT_INSTALL_PATH".into(),
-                    install_path.to_string_lossy().into_owned(),
-                ),
-                (
-                    "WINEPREFIX".into(),
-                    compat_data.join("pfx").to_string_lossy().into_owned(),
-                ),
-            ];
-            if let Some(lib_paths) = join_library_paths(&libraries) {
-                env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
-            }
-            if let Some(mounts) = compat_mounts_for_paths(home, &[&install_path, &compat_data]) {
-                env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
-            }
-            let mut env_remove = Vec::new();
-            if app_id_str != "0" {
-                env.push(("SteamAppId".into(), app_id_str.clone()));
-                env.push(("SteamGameId".into(), app_id_str));
-            } else {
-                // Zero SteamAppId and unset SteamGameId so PeerParty's own Gaming Mode
-                // shortcut ID never leaks and Proton's steam_helper skips host Steam IPC.
-                env.push(("SteamAppId".into(), "0".into()));
-                env_remove.push("SteamGameId".into());
-            }
-            // Clear SteamOverlayGameId so Gaming Mode's shortcut ID never leaks and
-            // hook::ipc::foreign_overlays() does not mistake PeerParty's direct Proton
-            // launch for an active Steam GameOverlayUI session.
-            env.push(("SteamOverlayGameId".into(), String::new()));
-            return Some(ResolvedRunner {
-                prefix_args,
-                env,
-                env_remove,
-                compat_data: Some(compat_data),
-                label,
-            });
+            return Some(build_steam_proton_runner(
+                exe,
+                home,
+                data_dir,
+                steam_root,
+                &libraries,
+                xdg_data_home,
+                Some(matched),
+                proton,
+                proton_name,
+            ));
         }
     }
 
-    // 2. Heroic GamesConfig JSON fallback (matches `winePrefix` + `wineVersion.bin`).
-    if let Some(r) = resolve_heroic(exe, home, data_dir, steam_roots, &libraries) {
+    // 2. Heroic installed manifests + GamesConfig / global defaultSettings.
+    if let Some(r) = resolve_heroic(
+        exe,
+        home,
+        data_dir,
+        steam_roots,
+        &libraries,
+        xdg_config_home,
+        xdg_data_home,
+    ) {
         return Some(r);
     }
 
-    // 3. Lutris YAML fallback (matches `game.exe` / `game.prefix` / `wine.version`).
-    resolve_lutris(exe, home)
+    // 3. Lutris YAML runner / prefix match.
+    if let Some(r) = resolve_lutris(exe, home) {
+        return Some(r);
+    }
+
+    // 4. Generic Steam Proton fallback with an isolated PeerParty prefix.
+    if let Some(steam_root) = steam_roots.first() {
+        let preferred = steam_mapping
+            .as_ref()
+            .and_then(|m| m.get("0"))
+            .map(String::as_str);
+        if let Some((proton, proton_name)) = find_proton(steam_root, &libraries, preferred) {
+            return Some(build_steam_proton_runner(
+                exe,
+                home,
+                data_dir,
+                steam_root,
+                &libraries,
+                xdg_data_home,
+                None,
+                proton,
+                proton_name,
+            ));
+        }
+    }
+
+    None
 }
 
 /// Searches standard Linux/SteamOS locations for the Windows `peerparty.exe` helper binary
@@ -685,121 +799,391 @@ pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
     }
 }
 
+fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
+    if raw == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(raw)
+    }
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn canonical_or_lexical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path))
+}
+
+fn exe_is_in_dir(exe: &Path, dir: &Path) -> bool {
+    if dir.as_os_str().is_empty() {
+        return false;
+    }
+    canonical_or_lexical(exe).starts_with(canonical_or_lexical(dir))
+        || lexical_normalize(exe).starts_with(lexical_normalize(dir))
+}
+
+fn path_matches_exe(exe: &Path, candidate: &Path) -> bool {
+    if candidate.as_os_str().is_empty() {
+        return false;
+    }
+    canonical_or_lexical(exe) == canonical_or_lexical(candidate)
+        || lexical_normalize(exe) == lexical_normalize(candidate)
+}
+
+fn heroic_config_dirs(home: &Path, xdg_config_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(xdg) = xdg_config_home.filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(xdg.join("heroic"));
+    }
+    for cand in [
+        home.join(".config/heroic"),
+        home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic"),
+    ] {
+        if !dirs.contains(&cand) {
+            dirs.push(cand);
+        }
+    }
+    dirs
+}
+
+struct HeroicAppMatch {
+    app_name: String,
+    install_path: Option<PathBuf>,
+}
+
+fn record_heroic_dir_match(
+    best: &mut Option<(usize, HeroicAppMatch)>,
+    exe: &Path,
+    home: &Path,
+    app_name: &str,
+    raw_install_path: &str,
+) {
+    let app_name = app_name.trim();
+    let raw_install_path = raw_install_path.trim();
+    if app_name.is_empty() || raw_install_path.is_empty() {
+        return;
+    }
+    let install_dir = expand_tilde(raw_install_path, home);
+    if !exe_is_in_dir(exe, &install_dir) {
+        return;
+    }
+    let depth = lexical_normalize(&install_dir).components().count();
+    if best.as_ref().is_none_or(|(prev, _)| depth > *prev) {
+        *best = Some((
+            depth,
+            HeroicAppMatch {
+                app_name: app_name.to_string(),
+                install_path: Some(install_dir),
+            },
+        ));
+    }
+}
+
+fn find_heroic_app_by_target_exe(
+    exe: &Path,
+    home: &Path,
+    heroic_dir: &Path,
+) -> Option<HeroicAppMatch> {
+    let games_cfg = heroic_dir.join("GamesConfig");
+    let Ok(rd) = fs::read_dir(&games_cfg) else {
+        return None;
+    };
+    for entry in rd.flatten() {
+        if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Some(json) = peerparty_protocol::Json::parse(&text) else {
+            continue;
+        };
+        for (app_name, val) in json.as_obj() {
+            if let Some(target) = val.get_str("targetExe").filter(|s| !s.trim().is_empty())
+                && path_matches_exe(exe, &expand_tilde(target.trim(), home))
+            {
+                return Some(HeroicAppMatch {
+                    app_name: app_name.clone(),
+                    install_path: None,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn find_heroic_app(exe: &Path, home: &Path, heroic_dir: &Path) -> Option<HeroicAppMatch> {
+    // 1. Explicit per-game `targetExe` override in `GamesConfig/<appName>.json`.
+    if let Some(matched) = find_heroic_app_by_target_exe(exe, home, heroic_dir) {
+        return Some(matched);
+    }
+
+    let mut best_exact: Option<HeroicAppMatch> = None;
+    let mut best_dir: Option<(usize, HeroicAppMatch)> = None;
+
+    // 2. Legendary (`legendaryConfig/legendary/installed.json`): object keyed by `appName`.
+    if let Ok(text) =
+        fs::read_to_string(heroic_dir.join("legendaryConfig/legendary/installed.json"))
+        && let Some(json) = peerparty_protocol::Json::parse(&text)
+    {
+        for (app_name, val) in json.as_obj() {
+            if let Some(install_path) = val.get_str("install_path") {
+                record_heroic_dir_match(&mut best_dir, exe, home, app_name, install_path);
+            }
+        }
+    }
+
+    // 3. GOG (`gog_store/installed.json`): `{ "installed": [{ "appName", "install_path" }] }`.
+    if let Ok(text) = fs::read_to_string(heroic_dir.join("gog_store/installed.json"))
+        && let Some(json) = peerparty_protocol::Json::parse(&text)
+    {
+        for item in json.get("installed").as_arr() {
+            if let (Some(app_name), Some(install_path)) = (
+                item.get_str("appName").or_else(|| item.get_str("app_name")),
+                item.get_str("install_path"),
+            ) {
+                record_heroic_dir_match(&mut best_dir, exe, home, app_name, install_path);
+            }
+        }
+    }
+
+    // 4. Nile (`nile_config/nile/installed.json`): `{ "installed": [{ "appName", "install_path" }] }`.
+    if let Ok(text) = fs::read_to_string(heroic_dir.join("nile_config/nile/installed.json"))
+        && let Some(json) = peerparty_protocol::Json::parse(&text)
+    {
+        let installed = json.get("installed").as_arr();
+        let items = if !installed.is_empty() {
+            installed
+        } else {
+            json.as_arr()
+        };
+        for item in items {
+            if let (Some(app_name), Some(install_path)) = (
+                item.get_str("appName")
+                    .or_else(|| item.get_str("app_name"))
+                    .or_else(|| item.get_str("id")),
+                item.get_str("install_path")
+                    .or_else(|| item.get_str("path")),
+            ) {
+                record_heroic_dir_match(&mut best_dir, exe, home, app_name, install_path);
+            }
+        }
+    }
+
+    // 5. Sideload (`sideload_apps/library.json`): `{ "apps": [{ "app_name", "folder_name", "install": { "executable" } }] }`.
+    if let Ok(text) = fs::read_to_string(heroic_dir.join("sideload_apps/library.json"))
+        && let Some(json) = peerparty_protocol::Json::parse(&text)
+    {
+        for item in json.get("apps").as_arr() {
+            let Some(app_name) = item
+                .get_str("app_name")
+                .or_else(|| item.get_str("appName"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let folder = item
+                .get_str("folder_name")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(exec_raw) = item
+                .get("install")
+                .get_str("executable")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && path_matches_exe(exe, &expand_tilde(exec_raw, home))
+            {
+                best_exact = Some(HeroicAppMatch {
+                    app_name: app_name.to_string(),
+                    install_path: folder.map(|f| expand_tilde(f, home)),
+                });
+                break;
+            }
+            if let Some(folder_raw) = folder {
+                record_heroic_dir_match(&mut best_dir, exe, home, app_name, folder_raw);
+            }
+        }
+    }
+
+    best_exact.or_else(|| best_dir.map(|(_, m)| m))
+}
+
+fn heroic_game_config_entry<'a>(
+    json: &'a peerparty_protocol::Json,
+    app_name: &str,
+) -> Option<&'a peerparty_protocol::Json> {
+    let direct = json.get(app_name);
+    if !direct.as_obj().is_empty() {
+        return Some(direct);
+    }
+    json.as_obj()
+        .iter()
+        .find(|(_, v)| !v.as_obj().is_empty())
+        .map(|(_, v)| v)
+}
+
 fn resolve_heroic(
     exe: &Path,
     home: &Path,
     data_dir: &Path,
     steam_roots: &[PathBuf],
     libraries: &[PathBuf],
+    xdg_config_home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
 ) -> Option<ResolvedRunner> {
-    let exe_str = exe.to_string_lossy();
-    for base in [
-        home.join(".config/heroic/GamesConfig"),
-        home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic/GamesConfig"),
-    ] {
-        let Ok(rd) = fs::read_dir(&base) else {
+    for heroic_dir in heroic_config_dirs(home, xdg_config_home) {
+        let Some(app_match) = find_heroic_app(exe, home, &heroic_dir) else {
             continue;
         };
-        for entry in rd.flatten() {
-            if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(entry.path()) else {
-                continue;
-            };
-            if !text.contains(exe_str.as_ref()) {
-                continue;
-            }
-            let Some(json) = peerparty_protocol::Json::parse(&text) else {
-                continue;
-            };
-            // Heroic stores `{ "<appname>": { "winePrefix": "...", "wineVersion": { "bin": "...", "type": "proton"|"wine" } } }`.
-            for (_, val) in json.as_obj() {
-                let prefix = val
-                    .get("winePrefix")
-                    .as_str()
+
+        let game_json = fs::read_to_string(
+            heroic_dir
+                .join("GamesConfig")
+                .join(format!("{}.json", app_match.app_name)),
+        )
+        .ok()
+        .and_then(|t| peerparty_protocol::Json::parse(&t));
+        let game_cfg = game_json
+            .as_ref()
+            .and_then(|j| heroic_game_config_entry(j, &app_match.app_name));
+
+        let global_json = fs::read_to_string(heroic_dir.join("config.json"))
+            .ok()
+            .and_then(|t| peerparty_protocol::Json::parse(&t));
+        let default_settings = global_json
+            .as_ref()
+            .map(|j| j.get("defaultSettings"))
+            .filter(|d| !d.as_obj().is_empty());
+
+        let prefix = game_cfg
+            .and_then(|c| c.get_str("winePrefix"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                default_settings
+                    .and_then(|d| {
+                        d.get_str("winePrefix")
+                            .or_else(|| d.get_str("defaultWinePrefix"))
+                    })
+                    .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(PathBuf::from);
-                let bin = val
-                    .get("wineVersion")
-                    .get("bin")
-                    .as_str()
-                    .map(PathBuf::from);
-                let kind = val
-                    .get("wineVersion")
-                    .get("type")
-                    .as_str()
+            })
+            .map(|p| expand_tilde(p, home));
+
+        let wine_version = game_cfg
+            .and_then(|c| {
+                let wv = c.get("wineVersion");
+                let bin = wv.get_str("bin").map(str::trim).filter(|s| !s.is_empty())?;
+                let kind = wv
+                    .get_str("type")
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        default_settings
+                            .and_then(|d| d.get("wineVersion").get_str("type"))
+                            .filter(|s| !s.trim().is_empty())
+                    })
                     .unwrap_or("wine");
-                let Some(bin) = bin.filter(|b| b.is_file()) else {
-                    continue;
-                };
-                let is_proton = kind.eq_ignore_ascii_case("proton");
-                let mut prefix_args: Vec<OsString> = Vec::new();
-                if is_proton && let Some(slr) = find_steam_linux_runtime(libraries) {
-                    prefix_args.push(slr.into_os_string());
-                    prefix_args.push("--verb=waitforexitandrun".into());
-                    prefix_args.push("--".into());
-                }
-                prefix_args.push(bin.into_os_string());
-                if is_proton {
-                    prefix_args.push("waitforexitandrun".into());
-                }
-                let mut env = Vec::new();
-                let mut env_remove = Vec::new();
-                let compat_data = if is_proton {
-                    let client_install = steam_roots
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| home.join(".local/share/Steam"));
-                    let install_path = exe.parent().unwrap_or(exe);
-                    let compat = prefix
-                        .clone()
-                        .unwrap_or_else(|| data_dir.join("prefixes").join(prefix_slug(exe)));
-                    let _ = fs::create_dir_all(&compat);
-                    env.push((
-                        "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
-                        client_install.to_string_lossy().into_owned(),
-                    ));
-                    env.push(("STEAM_COMPAT_APP_ID".into(), "0".into()));
-                    env.push((
-                        "STEAM_COMPAT_INSTALL_PATH".into(),
-                        install_path.to_string_lossy().into_owned(),
-                    ));
-                    if let Some(lib_paths) = join_library_paths(libraries) {
-                        env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
-                    }
-                    env.push((
-                        "STEAM_COMPAT_DATA_PATH".into(),
-                        compat.to_string_lossy().into_owned(),
-                    ));
-                    env.push((
-                        "WINEPREFIX".into(),
-                        compat.join("pfx").to_string_lossy().into_owned(),
-                    ));
-                    if let Some(mounts) =
-                        compat_mounts_for_paths(home, &[install_path, compat.as_path()])
-                    {
-                        env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
-                    }
-                    env.push(("SteamAppId".into(), "0".into()));
-                    env_remove.push("SteamGameId".into());
-                    env.push(("SteamOverlayGameId".into(), String::new()));
-                    Some(compat)
-                } else {
-                    if let Some(p) = &prefix {
-                        env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
-                    }
-                    prefix
-                };
-                return Some(ResolvedRunner {
-                    prefix_args,
-                    env,
-                    env_remove,
-                    compat_data,
-                    label: format!("Heroic ({kind})"),
-                });
-            }
+                Some((expand_tilde(bin, home), kind.to_string()))
+            })
+            .or_else(|| {
+                default_settings.and_then(|d| {
+                    let wv = d.get("wineVersion");
+                    let bin = wv.get_str("bin").map(str::trim).filter(|s| !s.is_empty())?;
+                    let kind = wv
+                        .get_str("type")
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("wine");
+                    Some((expand_tilde(bin, home), kind.to_string()))
+                })
+            });
+
+        let Some((bin, kind)) = wine_version.filter(|(b, _)| b.is_file()) else {
+            continue;
+        };
+
+        let is_proton = kind.eq_ignore_ascii_case("proton");
+        let mut prefix_args: Vec<OsString> = Vec::new();
+        if is_proton && let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
+            prefix_args.push(slr.into_os_string());
+            prefix_args.push("--verb=waitforexitandrun".into());
+            prefix_args.push("--".into());
         }
+        prefix_args.push(bin.into_os_string());
+        if is_proton {
+            prefix_args.push("waitforexitandrun".into());
+        }
+        let mut env = Vec::new();
+        let mut env_remove = Vec::new();
+        let compat_data = if is_proton {
+            let client_install = steam_roots
+                .first()
+                .cloned()
+                .unwrap_or_else(|| home.join(".local/share/Steam"));
+            let install_path = app_match
+                .install_path
+                .unwrap_or_else(|| exe.parent().unwrap_or(exe).to_path_buf());
+            let compat = prefix
+                .clone()
+                .unwrap_or_else(|| data_dir.join("prefixes").join(prefix_slug(exe)));
+            let _ = fs::create_dir_all(&compat);
+            env.push((
+                "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
+                client_install.to_string_lossy().into_owned(),
+            ));
+            env.push(("STEAM_COMPAT_APP_ID".into(), "0".into()));
+            env.push((
+                "STEAM_COMPAT_INSTALL_PATH".into(),
+                install_path.to_string_lossy().into_owned(),
+            ));
+            if let Some(lib_paths) = join_library_paths(libraries) {
+                env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
+            }
+            env.push((
+                "STEAM_COMPAT_DATA_PATH".into(),
+                compat.to_string_lossy().into_owned(),
+            ));
+            env.push((
+                "WINEPREFIX".into(),
+                compat.join("pfx").to_string_lossy().into_owned(),
+            ));
+            if let Some(mounts) =
+                compat_mounts_for_paths(home, &[install_path.as_path(), compat.as_path()])
+            {
+                env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
+            }
+            env.push(("SteamAppId".into(), "0".into()));
+            env_remove.push("SteamGameId".into());
+            env.push(("SteamOverlayGameId".into(), String::new()));
+            Some(compat)
+        } else {
+            if let Some(p) = &prefix {
+                env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
+            }
+            prefix
+        };
+        return Some(ResolvedRunner {
+            prefix_args,
+            env,
+            env_remove,
+            compat_data,
+            label: format!("Heroic ({kind})"),
+        });
     }
     None
 }
@@ -1518,5 +1902,364 @@ mod tests {
             ],
         );
         assert_eq!(mounts.as_deref(), Some("/opt/peerparty:/run/media/deck/SD"));
+    }
+
+    #[test]
+    fn resolve_for_exe_prefers_heroic_over_generic_steam_proton_fallback() {
+        let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let root = PathBuf::from(slash(&std::env::temp_dir().join(format!(
+            "peerparty-heroic-before-steam-{}",
+            std::process::id()
+        ))));
+        let _ = fs::remove_dir_all(&root);
+        let home = PathBuf::from(slash(&root.join("home")));
+        let data_dir = PathBuf::from(slash(&root.join("data")));
+        let steam = PathBuf::from(slash(&root.join("Steam")));
+        let proton_exp = steam
+            .join("steamapps/common/Proton - Experimental")
+            .join("proton");
+        let slr = steam
+            .join("steamapps/common/SteamLinuxRuntime_sniper")
+            .join("_v2-entry-point");
+        let heroic_proton = PathBuf::from(slash(&root.join("GE-Proton-Heroic/proton")));
+        mkfile(&proton_exp, "#!/bin/sh\n");
+        mkfile(&slr, "#!/bin/sh\n");
+        mkfile(&heroic_proton, "#!/bin/sh\n");
+
+        let heroic_dir = home.join(".config/heroic");
+        let game_install = PathBuf::from(slash(&root.join("HeroicGames/SampleCoop")));
+        let game_exe = game_install.join("Binaries/Win64/SampleCoop.exe");
+        let heroic_pfx = PathBuf::from(slash(&home.join("Games/Heroic/Prefixes/SampleCoop")));
+        mkfile(&game_exe, "MZ");
+        mkfile(
+            &heroic_dir.join("legendaryConfig/legendary/installed.json"),
+            &format!(
+                r#"{{"sample-epic-app": {{"install_path": "{}"}}}}"#,
+                slash(&game_install)
+            ),
+        );
+        mkfile(
+            &heroic_dir.join("GamesConfig/sample-epic-app.json"),
+            &format!(
+                r#"{{"sample-epic-app": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}, "version": "v0", "explicit": true}}"#,
+                slash(&heroic_pfx),
+                slash(&heroic_proton),
+            ),
+        );
+
+        // Steam + Proton is installed, yet the non-Steam Heroic exe must resolve via Heroic.
+        let resolved = resolve_for_exe_with_xdg(
+            &game_exe,
+            &home,
+            &data_dir,
+            std::slice::from_ref(&steam),
+            None,
+            None,
+        )
+        .expect("heroic runner");
+        assert_eq!(resolved.label, "Heroic (proton)");
+        assert_eq!(resolved.compat_data, Some(heroic_pfx));
+        assert_eq!(PathBuf::from(&resolved.prefix_args[0]), slr);
+        assert_eq!(PathBuf::from(&resolved.prefix_args[3]), heroic_proton);
+
+        // Unmanaged non-Steam exe still falls back to generic Steam Proton + PeerParty prefix.
+        let standalone_exe = PathBuf::from(slash(&root.join("Standalone/Solo.exe")));
+        mkfile(&standalone_exe, "MZ");
+        let fallback = resolve_for_exe_with_xdg(
+            &standalone_exe,
+            &home,
+            &data_dir,
+            std::slice::from_ref(&steam),
+            None,
+            None,
+        )
+        .expect("generic steam fallback");
+        assert!(fallback.label.contains("PeerParty prefix"));
+        assert_eq!(PathBuf::from(&fallback.prefix_args[3]), proton_exp);
+        assert!(
+            fallback
+                .compat_data
+                .as_ref()
+                .unwrap()
+                .starts_with(data_dir.join("prefixes"))
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_heroic_matches_legendary_gog_nile_and_sideload_manifests() {
+        let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let root = PathBuf::from(slash(
+            &std::env::temp_dir()
+                .join(format!("peerparty-heroic-manifests-{}", std::process::id())),
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = PathBuf::from(slash(&root.join("home")));
+        let data_dir = PathBuf::from(slash(&root.join("data")));
+        let heroic_dir = home.join(".config/heroic");
+        let proton_bin = PathBuf::from(slash(&root.join("GE-Proton/proton")));
+        mkfile(&proton_bin, "#!/bin/sh\n");
+
+        let epic_root = PathBuf::from(slash(&root.join("Games/EpicTitle")));
+        let epic_exe = epic_root.join("Binaries/Win64/EpicTitle.exe");
+        let epic_pfx = PathBuf::from(slash(&home.join("Prefixes/EpicTitle")));
+        mkfile(&epic_exe, "MZ");
+        mkfile(
+            &heroic_dir.join("legendaryConfig/legendary/installed.json"),
+            &format!(
+                r#"{{"epic-app": {{"install_path": "{}"}}}}"#,
+                slash(&epic_root)
+            ),
+        );
+        mkfile(
+            &heroic_dir.join("GamesConfig/epic-app.json"),
+            &format!(
+                r#"{{"epic-app": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&epic_pfx),
+                slash(&proton_bin),
+            ),
+        );
+
+        let gog_root = PathBuf::from(slash(&root.join("Games/GogTitle")));
+        let gog_exe = gog_root.join("GogTitle.exe");
+        let gog_pfx = PathBuf::from(slash(&home.join("Prefixes/GogTitle")));
+        mkfile(&gog_exe, "MZ");
+        mkfile(
+            &heroic_dir.join("gog_store/installed.json"),
+            &format!(
+                r#"{{"installed": [{{"appName": "123456", "install_path": "{}"}}]}}"#,
+                slash(&gog_root)
+            ),
+        );
+        mkfile(
+            &heroic_dir.join("GamesConfig/123456.json"),
+            &format!(
+                r#"{{"123456": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&gog_pfx),
+                slash(&proton_bin),
+            ),
+        );
+
+        let nile_root = PathBuf::from(slash(&root.join("Games/NileTitle")));
+        let nile_exe = nile_root.join("NileTitle.exe");
+        let nile_pfx = PathBuf::from(slash(&home.join("Prefixes/NileTitle")));
+        mkfile(&nile_exe, "MZ");
+        mkfile(
+            &heroic_dir.join("nile_config/nile/installed.json"),
+            &format!(
+                r#"{{"installed": [{{"appName": "nile-app-1", "install_path": "{}"}}]}}"#,
+                slash(&nile_root)
+            ),
+        );
+        mkfile(
+            &heroic_dir.join("GamesConfig/nile-app-1.json"),
+            &format!(
+                r#"{{"nile-app-1": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&nile_pfx),
+                slash(&proton_bin),
+            ),
+        );
+
+        let side_exec_root = PathBuf::from(slash(&root.join("Games/SideloadExec")));
+        let side_exec_exe = side_exec_root.join("SideloadExec.exe");
+        let side_exec_pfx = PathBuf::from(slash(&home.join("Prefixes/SideloadExec")));
+        mkfile(&side_exec_exe, "MZ");
+
+        let side_folder_root = PathBuf::from(slash(&root.join("Games/SideloadFolder")));
+        let side_folder_exe = side_folder_root.join("bin/Sub.exe");
+        let side_folder_pfx = PathBuf::from(slash(&home.join("Prefixes/SideloadFolder")));
+        mkfile(&side_folder_exe, "MZ");
+
+        mkfile(
+            &heroic_dir.join("sideload_apps/library.json"),
+            &format!(
+                r#"{{"apps": [
+                    {{"app_name": "side-exec", "folder_name": "{}", "install": {{"executable": "{}"}}}},
+                    {{"app_name": "side-folder", "folder_name": "{}", "install": {{"executable": ""}}}}
+                ]}}"#,
+                slash(&side_exec_root),
+                slash(&side_exec_exe),
+                slash(&side_folder_root),
+            ),
+        );
+        mkfile(
+            &heroic_dir.join("GamesConfig/side-exec.json"),
+            &format!(
+                r#"{{"side-exec": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&side_exec_pfx),
+                slash(&proton_bin),
+            ),
+        );
+        mkfile(
+            &heroic_dir.join("GamesConfig/side-folder.json"),
+            &format!(
+                r#"{{"side-folder": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&side_folder_pfx),
+                slash(&proton_bin),
+            ),
+        );
+
+        let r_epic = resolve_for_exe_with_xdg(&epic_exe, &home, &data_dir, &[], None, None)
+            .expect("legendary match");
+        assert_eq!(r_epic.compat_data, Some(epic_pfx));
+        assert!(
+            r_epic
+                .env
+                .iter()
+                .any(|(k, v)| { k == "STEAM_COMPAT_INSTALL_PATH" && Path::new(v) == epic_root })
+        );
+
+        let r_gog = resolve_for_exe_with_xdg(&gog_exe, &home, &data_dir, &[], None, None)
+            .expect("gog match");
+        assert_eq!(r_gog.compat_data, Some(gog_pfx));
+
+        let r_nile = resolve_for_exe_with_xdg(&nile_exe, &home, &data_dir, &[], None, None)
+            .expect("nile match");
+        assert_eq!(r_nile.compat_data, Some(nile_pfx));
+
+        let r_side_exec =
+            resolve_for_exe_with_xdg(&side_exec_exe, &home, &data_dir, &[], None, None)
+                .expect("sideload executable match");
+        assert_eq!(r_side_exec.compat_data, Some(side_exec_pfx));
+
+        let r_side_folder =
+            resolve_for_exe_with_xdg(&side_folder_exe, &home, &data_dir, &[], None, None)
+                .expect("sideload folder match");
+        assert_eq!(r_side_folder.compat_data, Some(side_folder_pfx));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_heroic_falls_back_to_default_settings_and_expands_tilde() {
+        let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let root = PathBuf::from(slash(
+            &std::env::temp_dir().join(format!("peerparty-heroic-defaults-{}", std::process::id())),
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = PathBuf::from(slash(&root.join("home")));
+        let data_dir = PathBuf::from(slash(&root.join("data")));
+        let heroic_dir = home.join(".config/heroic");
+        let default_proton = home.join("runners/GE-Proton/proton");
+        mkfile(&default_proton, "#!/bin/sh\n");
+
+        let game_no_cfg_root = PathBuf::from(slash(&root.join("Games/DefaultOnly")));
+        let game_no_cfg_exe = game_no_cfg_root.join("DefaultOnly.exe");
+        mkfile(&game_no_cfg_exe, "MZ");
+
+        let game_partial_root = PathBuf::from(slash(&root.join("Games/PartialCfg")));
+        let game_partial_exe = game_partial_root.join("PartialCfg.exe");
+        mkfile(&game_partial_exe, "MZ");
+
+        mkfile(
+            &heroic_dir.join("legendaryConfig/legendary/installed.json"),
+            &format!(
+                r#"{{"default-only": {{"install_path": "{}"}}, "partial-cfg": {{"install_path": "{}"}}}}"#,
+                slash(&game_no_cfg_root),
+                slash(&game_partial_root),
+            ),
+        );
+        mkfile(
+            &heroic_dir.join("config.json"),
+            r#"{"defaultSettings": {"winePrefix": "~/Games/Heroic/Prefixes/default", "wineVersion": {"bin": "~/runners/GE-Proton/proton", "type": "proton"}}}"#,
+        );
+        mkfile(
+            &heroic_dir.join("GamesConfig/partial-cfg.json"),
+            r#"{"partial-cfg": {"winePrefix": "~/Games/Heroic/Prefixes/custom"}}"#,
+        );
+
+        let r_default =
+            resolve_for_exe_with_xdg(&game_no_cfg_exe, &home, &data_dir, &[], None, None)
+                .expect("default settings fallback");
+        assert_eq!(
+            r_default.compat_data,
+            Some(home.join("Games/Heroic/Prefixes/default"))
+        );
+        assert_eq!(PathBuf::from(&r_default.prefix_args[0]), default_proton);
+
+        let r_partial =
+            resolve_for_exe_with_xdg(&game_partial_exe, &home, &data_dir, &[], None, None)
+                .expect("partial config fallback");
+        assert_eq!(
+            r_partial.compat_data,
+            Some(home.join("Games/Heroic/Prefixes/custom"))
+        );
+        assert_eq!(PathBuf::from(&r_partial.prefix_args[0]), default_proton);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_heroic_respects_xdg_config_home_and_umu_runtime_fallback() {
+        let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let root = PathBuf::from(slash(
+            &std::env::temp_dir().join(format!("peerparty-heroic-xdg-umu-{}", std::process::id())),
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = PathBuf::from(slash(&root.join("home")));
+        let xdg_cfg = PathBuf::from(slash(&root.join("xdg_config")));
+        let xdg_data = PathBuf::from(slash(&root.join("xdg_data")));
+        let data_dir = PathBuf::from(slash(&root.join("data")));
+        let proton_bin = PathBuf::from(slash(&root.join("GE-Proton/proton")));
+        mkfile(&proton_bin, "#!/bin/sh\n");
+
+        let game_root = PathBuf::from(slash(&root.join("Games/XdgTitle")));
+        let game_exe = game_root.join("XdgTitle.exe");
+        let prefix = PathBuf::from(slash(&home.join("Prefixes/XdgTitle")));
+        mkfile(&game_exe, "MZ");
+
+        let heroic_dir = xdg_cfg.join("heroic");
+        mkfile(
+            &heroic_dir.join("gog_store/installed.json"),
+            &format!(
+                r#"{{"installed": [{{"appName": "xdg-gog", "install_path": "{}"}}]}}"#,
+                slash(&game_root)
+            ),
+        );
+        mkfile(
+            &heroic_dir.join("GamesConfig/xdg-gog.json"),
+            &format!(
+                r#"{{"xdg-gog": {{"winePrefix": "{}", "wineVersion": {{"bin": "{}", "type": "proton"}}}}}}"#,
+                slash(&prefix),
+                slash(&proton_bin),
+            ),
+        );
+
+        // Without XDG_CONFIG_HOME, nothing is found in home/.config/heroic.
+        assert!(resolve_for_exe_with_xdg(&game_exe, &home, &data_dir, &[], None, None).is_none());
+
+        // With XDG_CONFIG_HOME and ~/.local/share/umu/steamrt4, wraps Proton in UMU steamrt4.
+        let home_umu_rt4 = home.join(".local/share/umu/steamrt4/_v2-entry-point");
+        mkfile(&home_umu_rt4, "#!/bin/sh\n");
+        let r_rt4 =
+            resolve_for_exe_with_xdg(&game_exe, &home, &data_dir, &[], Some(&xdg_cfg), None)
+                .expect("xdg heroic with umu steamrt4");
+        assert_eq!(PathBuf::from(&r_rt4.prefix_args[0]), home_umu_rt4);
+        assert_eq!(PathBuf::from(&r_rt4.prefix_args[3]), proton_bin);
+
+        // steamrt3 is preferred over steamrt4 under the same UMU root.
+        let home_umu_rt3 = home.join(".local/share/umu/steamrt3/_v2-entry-point");
+        mkfile(&home_umu_rt3, "#!/bin/sh\n");
+        let r_rt3 =
+            resolve_for_exe_with_xdg(&game_exe, &home, &data_dir, &[], Some(&xdg_cfg), None)
+                .expect("xdg heroic with umu steamrt3");
+        assert_eq!(PathBuf::from(&r_rt3.prefix_args[0]), home_umu_rt3);
+
+        // $XDG_DATA_HOME/umu/steamrt3 takes precedence over ~/.local/share/umu.
+        let xdg_umu_rt3 = xdg_data.join("umu/steamrt3/_v2-entry-point");
+        mkfile(&xdg_umu_rt3, "#!/bin/sh\n");
+        let r_xdg_rt3 = resolve_for_exe_with_xdg(
+            &game_exe,
+            &home,
+            &data_dir,
+            &[],
+            Some(&xdg_cfg),
+            Some(&xdg_data),
+        )
+        .expect("xdg heroic with xdg umu steamrt3");
+        assert_eq!(PathBuf::from(&r_xdg_rt3.prefix_args[0]), xdg_umu_rt3);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
