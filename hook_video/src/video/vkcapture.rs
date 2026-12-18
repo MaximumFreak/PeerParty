@@ -625,6 +625,7 @@ impl VkCapture {
         if self.made_for == want {
             return self.ring.is_some();
         }
+        let prev_gen = self.ring.as_ref().map(|r| r.generation);
         if !self.drop_images(fx, dev) {
             return false;
         }
@@ -660,7 +661,7 @@ impl VkCapture {
             log!("video: Vulkan capture using GPU-to-GPU D3D11 timeline fence");
         }
         self.vk_format = vk;
-        ring.report("vulkan");
+        ring.report_replacing(prev_gen, "vulkan");
         self.ring = Some(ring);
         true
     }

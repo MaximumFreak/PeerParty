@@ -250,6 +250,10 @@ impl VirtualSwapchain {
         if !is_eligible_info(info) {
             return None;
         }
+        let prev_gen = (info.old != 0)
+            .then_some(info.old)
+            .and_then(|old| world.virtual_swaps.get(&old))
+            .map(|v| v.ring.generation);
         let (dxgi, _) = vkcapture::twin(info.format)?;
         let d = world.devices.get_mut(&dev)?;
         if !d
@@ -337,7 +341,7 @@ impl VirtualSwapchain {
 
         let mut reported_epoch = 0u64;
         if capture::enabled() {
-            ring.report("vulkan");
+            ring.report_replacing(prev_gen, "vulkan");
             reported_epoch = capture::epoch();
         }
 

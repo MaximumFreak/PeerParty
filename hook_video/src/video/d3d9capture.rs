@@ -144,21 +144,34 @@ fn adapter_luid(device: &ComPtr<IDirect3DDevice9>) -> Option<(u32, i32)> {
 }
 
 impl D3d9Capture {
+    fn generation(&self) -> Option<u32> {
+        match &self.way {
+            Way::On12 { cap, .. } => Some(cap.generation),
+            Way::Shared { ring, .. } => Some(ring.generation),
+            Way::Readback { frames } => frames.generation(),
+        }
+    }
+
     /// Capture for `device` at `w x h` (the device AddRef'd here). None when nothing can
     /// be made for it.
-    fn new(device: &ComPtr<IDirect3DDevice9>, w: u32, h: u32) -> Option<D3d9Capture> {
+    fn new(
+        device: &ComPtr<IDirect3DDevice9>,
+        w: u32,
+        h: u32,
+        replacing: Option<u32>,
+    ) -> Option<D3d9Capture> {
         let pixels = super::super::capture::pixels();
         let epoch = super::super::capture::epoch();
         let is_ex = device.query::<IDirect3DDevice9Ex>().is_some();
         if !pixels {
-            if let Some(on12) = Self::make_on12(device, w, h, epoch) {
+            if let Some(on12) = Self::make_on12(device, w, h, epoch, replacing) {
                 log!(
                     "video: Direct3D 9On12 at {w}x{h}: frames are copied directly on the GPU (zero CPU readback, zero-frame capture lag)"
                 );
                 return Some(on12);
             }
             if is_ex {
-                if let Some(shared) = Self::make_shared(device, w, h, epoch) {
+                if let Some(shared) = Self::make_shared(device, w, h, epoch, replacing) {
                     log!(
                         "video: Direct3D 9Ex at {w}x{h}: its frames are copied on the GPU into textures PeerParty's device shares"
                     );
@@ -169,7 +182,7 @@ impl D3d9Capture {
                 );
             }
         }
-        let c = Self::make_readback(device, w, h, pixels, epoch);
+        let c = Self::make_readback(device, w, h, pixels, epoch, replacing);
         if c.is_some() {
             let why = if pixels {
                 "the session takes pixels"
@@ -193,6 +206,7 @@ impl D3d9Capture {
         w: u32,
         h: u32,
         epoch: u64,
+        replacing: Option<u32>,
     ) -> Option<D3d9Capture> {
         let on12 = device.query::<IDirect3DDevice9On12>()?;
         let d12 = on12.get_d3d12_device()?;
@@ -213,7 +227,7 @@ impl D3d9Capture {
         };
         let cap = D3d12Capture::new(d12.as_raw(), queue.as_raw(), w, h, fmt)?;
         drop(d12);
-        cap.report_as(0, "d3d9");
+        cap.report_as(replacing, 0, "d3d9");
         Some(D3d9Capture {
             copies: Vec::new(),
             way: Way::On12 {
@@ -263,6 +277,7 @@ impl D3d9Capture {
         w: u32,
         h: u32,
         epoch: u64,
+        replacing: Option<u32>,
     ) -> Option<D3d9Capture> {
         let luid = adapter_luid(device);
         let (pdev_raw, pctx_raw) = private_device(luid)?;
@@ -280,7 +295,7 @@ impl D3d9Capture {
         for _ in 0..IN_FLIGHT {
             copies.push(shared_copy(device, &private_dev, w, h)?);
         }
-        ring.report("d3d9");
+        ring.report_replacing(replacing, "d3d9");
         Some(D3d9Capture {
             copies,
             way: Way::Shared {
@@ -302,6 +317,7 @@ impl D3d9Capture {
         h: u32,
         pixels: bool,
         epoch: u64,
+        replacing: Option<u32>,
     ) -> Option<D3d9Capture> {
         let mut copies = Vec::with_capacity(IN_FLIGHT);
         for _ in 0..IN_FLIGHT {
@@ -327,11 +343,11 @@ impl D3d9Capture {
                 order: 0,
             });
         }
+        let mut frames = CpuFrames::new(None, "d3d9");
+        frames.set_replacing(replacing);
         Some(D3d9Capture {
             copies,
-            way: Way::Readback {
-                frames: CpuFrames::new(None, "d3d9"),
-            },
+            way: Way::Readback { frames },
             device: device.clone(),
             size: (w, h),
             pixels,
@@ -509,13 +525,15 @@ impl CaptureSlot {
         }
     }
 
-    fn invalidate_if_stale(&mut self, key: CaptureKey) {
+    fn invalidate_if_stale(&mut self, key: CaptureKey) -> Option<u32> {
         if self
             .active
             .as_ref()
             .is_some_and(|c| !key.matches_capture(c))
         {
-            self.active = None;
+            self.active.take().and_then(|c| c.generation())
+        } else {
+            None
         }
     }
 
@@ -628,12 +646,12 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         pixels: super::super::capture::pixels(),
         epoch: super::super::capture::epoch(),
     };
-    slot.invalidate_if_stale(key);
+    let prev_gen = slot.invalidate_if_stale(key);
     if slot.active.is_none() && d.width > 0 && d.height > 0 {
         if slot.is_failed(key) {
             return;
         }
-        slot.active = D3d9Capture::new(&dev_ref, d.width, d.height);
+        slot.active = D3d9Capture::new(&dev_ref, d.width, d.height, prev_gen);
         if slot.active.is_none() {
             log!(
                 "video: no capture for this Direct3D 9 device at {}x{}; not tried again until it or its size changes",

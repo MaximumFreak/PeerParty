@@ -43,8 +43,10 @@ pub use link::{compositor_live, dmabuf_active, pace_active, pacing_wanted, pixel
 #[cfg(test)]
 pub use link::{published, sync_active};
 pub use pace::pace;
+#[cfg(test)]
+use ring::send_surface;
 pub(super) use ring::{
-    SlotWaitInfo, clear_surface_for, is_slot_busy_for, report, retire, send_surface,
+    SlotWaitInfo, announce_surface, clear_surface_for, is_slot_busy_for, report_replacing, retire,
     slot_wait_info_for,
 };
 pub use ring::{has_free_slot, pick, publish};

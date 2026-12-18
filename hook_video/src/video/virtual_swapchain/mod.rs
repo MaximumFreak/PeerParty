@@ -557,13 +557,17 @@ impl Backend {
     }
 
     fn report(&self, color_space: u32) -> bool {
+        self.report_replacing(None, color_space)
+    }
+
+    fn report_replacing(&self, replacing: Option<u32>, color_space: u32) -> bool {
         match self {
             Backend::D3d12 { ring: Some(r), .. } => {
-                r.report(color_space);
+                r.report_replacing(replacing, color_space);
                 true
             }
             Backend::D3d11 { ring: Some(r), .. } => {
-                r.report(color_space);
+                r.report_replacing(replacing, color_space);
                 true
             }
             _ => false,
@@ -613,6 +617,10 @@ unsafe impl Send for VirtualSwapChainInner {}
 
 impl VirtualSwapChainInner {
     fn ensure_reported(&mut self) {
+        self.ensure_reported_replacing(None);
+    }
+
+    fn ensure_reported_replacing(&mut self, replacing: Option<u32>) {
         if !capture::enabled() {
             return;
         }
@@ -620,7 +628,7 @@ impl VirtualSwapChainInner {
         if self.reported_epoch == ep {
             return;
         }
-        if self.backend.report(self.color_space) {
+        if self.backend.report_replacing(replacing, self.color_space) {
             self.reported_epoch = ep;
         }
     }

@@ -208,7 +208,7 @@ impl PixelFile {
     }
 
     /// Tells the session about it.
-    pub fn report(&self, api: &str) {
+    pub fn report_replacing(&self, replacing: Option<u32>, api: &str) {
         let Kind {
             width,
             height,
@@ -219,20 +219,23 @@ impl PixelFile {
             "video: frames for the session's window as {width}x{height} pixels (format {format}, colour space {color_space}, {api}, set {})",
             self.generation
         );
-        capture::send_surface(SurfaceMsg {
-            pid: std::process::id(),
-            generation: self.generation,
-            textures: Vec::new(),
-            content: 0,
-            release: 0,
-            width,
-            height,
-            format,
-            api: api.to_string(),
-            color_space,
-            pixels: Some(self.path.clone()),
-            stride: self.stride,
-        });
+        capture::announce_surface(
+            SurfaceMsg {
+                pid: std::process::id(),
+                generation: self.generation,
+                textures: Vec::new(),
+                content: 0,
+                release: 0,
+                width,
+                height,
+                format,
+                api: api.to_string(),
+                color_space,
+                pixels: Some(self.path.clone()),
+                stride: self.stride,
+            },
+            replacing,
+        );
     }
 }
 
@@ -297,6 +300,9 @@ pub struct CpuFrames {
     /// The frames the target is for, also when it couldn't be made (not retried every
     /// frame), whether that was as pixels, and for which session setup (`epoch`).
     made_for: Option<(Kind, bool, u64)>,
+    /// Previous capture generation being replaced on the first `ensure` after a parent
+    /// pipeline rebuild (e.g. D3D9 device resize).
+    pending_replacing: Option<u32>,
 }
 
 unsafe impl Send for CpuFrames {}
@@ -311,7 +317,12 @@ impl CpuFrames {
             private: None,
             target: Target::None,
             made_for: None,
+            pending_replacing: None,
         }
+    }
+
+    pub(in crate::video) fn set_replacing(&mut self, replacing: Option<u32>) {
+        self.pending_replacing = replacing;
     }
 
     pub(in crate::video) fn generation(&self) -> Option<u32> {
@@ -328,6 +339,7 @@ impl CpuFrames {
         if self.made_for == Some((kind, pixels, epoch)) {
             return !matches!(self.target, Target::None);
         }
+        let prev_gen = self.generation().or_else(|| self.pending_replacing.take());
         match std::mem::replace(&mut self.target, Target::None) {
             Target::File(f) => retire(f),
             Target::Textures(r) => drop(r),
@@ -342,7 +354,7 @@ impl CpuFrames {
                 return false;
             };
             if let Some(f) = PixelFile::create(&dir, kind) {
-                f.report(self.api);
+                f.report_replacing(prev_gen, self.api);
                 self.target = Target::File(Arc::new(f));
             }
         } else {
@@ -362,7 +374,7 @@ impl CpuFrames {
                 0x08 | 0x20,
             ) {
                 r.color_space = kind.color_space;
-                r.report(self.api);
+                r.report_replacing(prev_gen, self.api);
                 self.target = Target::Textures(r);
             }
         }

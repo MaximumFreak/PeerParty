@@ -605,6 +605,7 @@ impl GlCapture {
             return self.ring.is_some();
         }
         let _state_guard = unsafe { EnsureStateGuard::enter(&self.fns) };
+        let prev_gen = self.ring.as_ref().map(|r| r.generation);
         self.drop_ring();
         self.made_for = want;
         if let Some(format) = self.multisampled_format() {
@@ -660,7 +661,7 @@ impl GlCapture {
         self.target = Some(target);
         self.fbo_attached = self.attach_slot_fbos();
         self.fbo_verified_mask = 0;
-        ring.report("opengl");
+        ring.report_replacing(prev_gen, "opengl");
         self.ring = Some(ring);
         true
     }

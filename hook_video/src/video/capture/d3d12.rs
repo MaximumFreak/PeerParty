@@ -11,7 +11,7 @@ use super::super::d3d12::d3d12_com::{
     ID3D12GraphicsCommandList, ID3D12Resource, IDXGISwapChain3,
 };
 use super::d3d11::{GENERIC_ALL, is_fence_device_removed};
-use super::ring::{pick_ready, publish, report, report_replacing, retire};
+use super::ring::{pick_ready, publish, report_replacing, retire};
 use super::{Kind, epoch, next_generation, typeless};
 use crate::log;
 
@@ -67,7 +67,7 @@ pub struct D3d12Capture {
     queue: Option<ComPtr<ID3D12CommandQueue>>,
     device: Option<ComPtr<ID3D12Device>>,
     pub(super) handles: Vec<HANDLE>,
-    pub(super) generation: u32,
+    pub(in crate::video) generation: u32,
     width: u32,
     height: u32,
     format: u32,
@@ -112,14 +112,15 @@ impl D3d12Capture {
         self.device_removed
     }
 
-    pub(in crate::video) fn report_as(&self, color_space: u32, api: &str) {
+    pub(in crate::video) fn report_as(&self, replacing: Option<u32>, color_space: u32, api: &str) {
         let kind = Kind {
             width: self.width,
             height: self.height,
             format: self.format,
             color_space,
         };
-        report(
+        report_replacing(
+            replacing,
             self.generation,
             &self.handles[..SLOTS],
             self.handles[SLOTS],

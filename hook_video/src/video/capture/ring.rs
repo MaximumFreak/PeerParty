@@ -168,7 +168,7 @@ fn record_reported(m: SurfaceMsg) {
 }
 
 /// Sends a set's `surface`, and makes it the set the session draws.
-pub(in crate::video) fn send_surface(m: SurfaceMsg) {
+pub(super) fn send_surface(m: SurfaceMsg) {
     STATE.atomics.current.store(m.generation, Ordering::Release);
     STATE.atomics.current_at.store(now_ms(), Ordering::Release);
     record_reported(m.clone());
@@ -183,7 +183,7 @@ pub(in crate::video) fn send_surface(m: SurfaceMsg) {
 ///
 /// The deferred surface is still recorded in `STATE.reported` so `take_over` can promote
 /// it if the active surface stops presenting or is cleared.
-pub(super) fn announce_surface(m: SurfaceMsg, replacing: Option<u32>) {
+pub(in crate::video) fn announce_surface(m: SurfaceMsg, replacing: Option<u32>) {
     let cur = STATE.atomics.current.load(Ordering::Acquire);
     let defer = if cur != 0 && cur != m.generation && replacing != Some(cur) {
         let quiet = now_ms().saturating_sub(STATE.atomics.current_at.load(Ordering::Acquire));
@@ -415,22 +415,10 @@ pub(in crate::video) fn retire(handles: Vec<HANDLE>) {
     }
 }
 
-/// Tells the session about a new set of textures.
-pub(in crate::video) fn report(
-    generation: u32,
-    textures: &[HANDLE],
-    content: HANDLE,
-    release: HANDLE,
-    k: Kind,
-    api: &str,
-) {
-    report_replacing(None, generation, textures, content, release, k, api);
-}
-
 /// Tells the session about a new set of textures, optionally naming the previous
 /// generation of the same swap chain being replaced so a downward resize of the active
 /// swap chain still takes over immediately.
-pub(super) fn report_replacing(
+pub(in crate::video) fn report_replacing(
     replacing: Option<u32>,
     generation: u32,
     textures: &[HANDLE],
