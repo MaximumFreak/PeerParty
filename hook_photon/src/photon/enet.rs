@@ -55,6 +55,17 @@ const MAX_RESENDS: u32 = 7;
 const DISCONNECT_TIMEOUT: i64 = 10_000;
 const PING_INTERVAL: i64 = 1000;
 
+/// Signed distance `a - b` in 32-bit wrapping sequence space.
+fn seq_diff(a: u32, b: u32) -> i32 {
+    a.wrapping_sub(b) as i32
+}
+
+/// Whether `seq` is strictly ahead of `base` and within `WINDOW` in 32-bit wrapping space.
+fn seq_in_window(seq: u32, base: u32) -> bool {
+    let d = seq_diff(seq, base);
+    d > 0 && d <= WINDOW as i32
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cmd {
     pub ty: u8,
@@ -448,10 +459,10 @@ impl Peer {
         let Some(ch) = self.channel(c.ch) else { return };
         if c.seq == 0 {
             c.seq = if unseq {
-                ch.out_unseq_rel_seq += 1;
+                ch.out_unseq_rel_seq = ch.out_unseq_rel_seq.wrapping_add(1);
                 ch.out_unseq_rel_seq
             } else {
-                ch.out_rel_seq += 1;
+                ch.out_rel_seq = ch.out_rel_seq.wrapping_add(1);
                 ch.out_rel_seq
             };
         }
@@ -478,7 +489,7 @@ impl Peer {
                 self.queue_reliable(c);
             } else {
                 let unseq_group = if unsequenced {
-                    self.out_group += 1;
+                    self.out_group = self.out_group.wrapping_add(1);
                     Some(self.out_group)
                 } else {
                     None
@@ -490,7 +501,7 @@ impl Peer {
                     Some(g) => c.group = g,
                     None => {
                         c.seq = ch.out_rel_seq;
-                        ch.out_unrel_seq += 1;
+                        ch.out_unrel_seq = ch.out_unrel_seq.wrapping_add(1);
                         c.unrel_seq = ch.out_unrel_seq;
                     }
                 }
@@ -505,7 +516,8 @@ impl Peer {
             ch.out_unseq_rel_seq
         } else {
             ch.out_rel_seq
-        } + 1;
+        }
+        .wrapping_add(1);
         let count = payload.len().div_ceil(frag_len) as u32;
         for i in 0..count {
             let off = i as usize * frag_len;
@@ -561,6 +573,9 @@ impl Peer {
             self.on_ack(&c, now);
         }
         for c in rest {
+            if (c.ch != CONTROL && c.ch >= self.channel_count) || !c.flags_match_type() {
+                continue;
+            }
             if c.reliable() {
                 let mut a = Cmd::new(
                     if c.unsequenced() {
@@ -582,7 +597,7 @@ impl Peer {
 
     fn on_ack(&mut self, c: &Cmd, now: i64) {
         self.last_ack = now;
-        let mut rtt = now - c.ack_time as i64;
+        let mut rtt = (now as u32).wrapping_sub(c.ack_time) as i64;
         if !(0..=self.rtt * 4).contains(&rtt) {
             rtt = self.rtt * 4;
         }
@@ -638,7 +653,7 @@ impl Peer {
                         || c.frag_total as usize > MAX_ASSEMBLY
                         || c.frag_off >= c.frag_total
                         || c.frag_off as usize + c.payload.len() > c.frag_total as usize
-                        || c.frag_start.checked_add(c.frag_no) != Some(c.seq)
+                        || c.frag_start.wrapping_add(c.frag_no) != c.seq
                     {
                         return;
                     }
@@ -694,19 +709,16 @@ impl Peer {
             return false;
         };
         if reliable && unseq {
-            if c.seq <= ch.unseq_done
-                || ch.unseq_seen.contains(&c.seq)
-                || c.seq > ch.unseq_done.saturating_add(WINDOW)
-            {
+            if !seq_in_window(c.seq, ch.unseq_done) || ch.unseq_seen.contains(&c.seq) {
                 return false;
             }
-            if c.seq == ch.unseq_done + 1 {
-                ch.unseq_done += 1;
+            if c.seq == ch.unseq_done.wrapping_add(1) {
+                ch.unseq_done = ch.unseq_done.wrapping_add(1);
             } else {
                 ch.unseq_seen.insert(c.seq);
             }
-            while ch.unseq_seen.remove(&(ch.unseq_done + 1)) {
-                ch.unseq_done += 1;
+            while ch.unseq_seen.remove(&ch.unseq_done.wrapping_add(1)) {
+                ch.unseq_done = ch.unseq_done.wrapping_add(1);
             }
             if c.ty == ct::FRAGMENT_UNSEQUENCED {
                 ch.unseq_frags.insert(c.seq, c);
@@ -716,21 +728,24 @@ impl Peer {
             return true;
         }
         if reliable {
-            let covered = ch
+            if !seq_in_window(c.seq, ch.in_rel_seq) {
+                return false;
+            }
+            let prev = ch
                 .in_reliable
                 .range(..=c.seq)
                 .next_back()
-                .is_some_and(|(_, prev)| c.seq <= prev.seq);
-            if c.seq <= ch.in_rel_seq || c.seq > ch.in_rel_seq.saturating_add(WINDOW) || covered {
+                .or_else(|| ch.in_reliable.iter().next_back());
+            let covered = prev.is_some_and(|(&start, prev)| {
+                seq_diff(c.seq, start) >= 0 && seq_diff(prev.seq, c.seq) >= 0
+            });
+            if covered {
                 return false;
             }
             ch.in_reliable.insert(c.seq, c);
             return true;
         }
-        if c.seq < ch.in_rel_seq
-            || c.unrel_seq <= ch.in_unrel_seq
-            || c.unrel_seq > ch.in_unrel_seq.saturating_add(WINDOW)
-        {
+        if seq_diff(c.seq, ch.in_rel_seq) < 0 || !seq_in_window(c.unrel_seq, ch.in_unrel_seq) {
             return false;
         }
         if ch.in_unreliable.contains_key(&c.unrel_seq) {
@@ -753,22 +768,21 @@ impl Peer {
         // built from is what they all agree on. One that names another run, or a whole
         // command sitting at a sequence number of this run, would be copied past the
         // end of the buffer.
-        let Some(end) = start.checked_add(count) else {
-            return;
-        };
         let fits = |i: u32, f: &Cmd| {
             (f.ty == ct::FRAGMENT || f.ty == ct::FRAGMENT_UNSEQUENCED)
                 && (f.frag_start, f.frag_count, f.frag_no, f.frag_total) == (start, count, i, total)
                 && f.frag_off as usize + f.payload.len() <= total as usize
         };
         if count == 0
-            || !(0..count).all(|i| store(ch, start + i, sequenced).is_some_and(|f| fits(i, f)))
+            || !(0..count)
+                .all(|i| store(ch, start.wrapping_add(i), sequenced).is_some_and(|f| fits(i, f)))
         {
             return;
         }
         let mut full = vec![0u8; total as usize];
         let mut head = Cmd::default();
-        for s in start..end {
+        for i in 0..count {
+            let s = start.wrapping_add(i);
             let Some(f) = (if sequenced {
                 ch.in_reliable.remove(&s)
             } else {
@@ -778,7 +792,7 @@ impl Peer {
             };
             let off = f.frag_off as usize;
             full[off..off + f.payload.len()].copy_from_slice(&f.payload);
-            if s == start {
+            if i == 0 {
                 head = f;
             }
         }
@@ -786,7 +800,7 @@ impl Peer {
         if sequenced {
             head.ty = ct::RELIABLE;
             // Delivered at the start sequence; consumes the whole run.
-            head.seq = end - 1;
+            head.seq = start.wrapping_add(count - 1);
             ch.in_reliable.insert(start, head);
         } else {
             head.ty = ct::RELIABLE_UNSEQUENCED;
@@ -814,12 +828,17 @@ impl Peer {
                 });
             }
             // Unreliable, oldest first, dropping ones overtaken by reliable traffic.
-            while let Some((&u, c)) = ch.in_unreliable.iter().next() {
-                if u <= ch.in_unrel_seq || c.seq < ch.in_rel_seq {
+            while let Some((&u, c)) = ch
+                .in_unreliable
+                .range(ch.in_unrel_seq.wrapping_add(1)..)
+                .next()
+                .or_else(|| ch.in_unreliable.iter().next())
+            {
+                if seq_diff(u, ch.in_unrel_seq) <= 0 || seq_diff(c.seq, ch.in_rel_seq) < 0 {
                     ch.in_unreliable.remove(&u);
                     continue;
                 }
-                if c.seq <= ch.in_rel_seq
+                if seq_diff(c.seq, ch.in_rel_seq) <= 0
                     && let Some(c) = ch.in_unreliable.remove(&u)
                 {
                     ch.in_unrel_seq = c.unrel_seq;
@@ -831,7 +850,7 @@ impl Peer {
                 }
                 break;
             }
-            let next = ch.in_rel_seq + 1;
+            let next = ch.in_rel_seq.wrapping_add(1);
             if let Some(c) = ch.in_reliable.get(&next) {
                 if c.ty == ct::FRAGMENT {
                     continue;
@@ -1314,5 +1333,91 @@ mod tests {
         s.handle(&h, vec![bad_frag_unrel, bad_frag_unseq, bad_unrel], 6);
         assert_eq!(s.dispatch(), None);
         assert_eq!(s.holding(), 0);
+        assert!(s.acks.is_empty(), "mismatched flags must not be ACKed");
+
+        let mut bad_ch = Cmd::new(ct::RELIABLE, 99, FLAG_RELIABLE);
+        bad_ch.seq = 1;
+        bad_ch.payload = b"oob".to_vec();
+        s.handle(&h, vec![bad_ch], 7);
+        assert_eq!(s.dispatch(), None);
+        assert!(s.acks.is_empty(), "invalid channel must not be ACKed");
+    }
+
+    #[test]
+    fn sequence_numbers_wrap_across_u32_max() {
+        let h = Header {
+            peer_id: 7,
+            crc: false,
+            sent_time: 10,
+            challenge: 0x1234_5678,
+        };
+        let (_c, mut s) = pair();
+        {
+            let ch = s.channel(0).unwrap();
+            ch.in_rel_seq = u32::MAX - 1;
+            ch.in_unrel_seq = u32::MAX - 1;
+            ch.unseq_done = u32::MAX - 1;
+        }
+
+        // Reliable across u32::MAX -> 0 -> 1 (out of order: 0 arrives before u32::MAX).
+        let mut r0 = Cmd::new(ct::RELIABLE, 0, FLAG_RELIABLE);
+        r0.seq = 0;
+        r0.payload = b"r0".to_vec();
+        let mut rmax = Cmd::new(ct::RELIABLE, 0, FLAG_RELIABLE);
+        rmax.seq = u32::MAX;
+        rmax.payload = b"rmax".to_vec();
+        s.handle(&h, vec![r0, rmax], 11);
+        assert_eq!(s.dispatch().unwrap().payload, b"rmax");
+        assert_eq!(s.dispatch().unwrap().payload, b"r0");
+
+        // Unreliable across u32::MAX -> 0 (out of order: 0 arrives before u32::MAX).
+        let mut u0 = Cmd::new(ct::UNRELIABLE, 0, 0);
+        u0.seq = 0;
+        u0.unrel_seq = 0;
+        u0.payload = b"u0".to_vec();
+        let mut umax = Cmd::new(ct::UNRELIABLE, 0, 0);
+        umax.seq = 0;
+        umax.unrel_seq = u32::MAX;
+        umax.payload = b"umax".to_vec();
+        s.handle(&h, vec![u0, umax], 12);
+        assert_eq!(s.dispatch().unwrap().payload, b"umax");
+        assert_eq!(s.dispatch().unwrap().payload, b"u0");
+
+        // Reliable-unsequenced across u32::MAX -> 0 -> 1.
+        let mut ru0 = Cmd::new(
+            ct::RELIABLE_UNSEQUENCED,
+            0,
+            FLAG_RELIABLE | FLAG_UNSEQUENCED,
+        );
+        ru0.seq = 0;
+        ru0.payload = b"ru0".to_vec();
+        let mut rumax = Cmd::new(
+            ct::RELIABLE_UNSEQUENCED,
+            0,
+            FLAG_RELIABLE | FLAG_UNSEQUENCED,
+        );
+        rumax.seq = u32::MAX;
+        rumax.payload = b"rumax".to_vec();
+        s.handle(&h, vec![ru0, rumax], 13);
+        assert_eq!(s.dispatch().unwrap().payload, b"ru0");
+        assert_eq!(s.dispatch().unwrap().payload, b"rumax");
+        assert_eq!(s.channel(0).unwrap().unseq_done, 0);
+    }
+
+    #[test]
+    fn rtt_wraps_cleanly_past_u32_max_uptime() {
+        let (mut client, mut server) = pair();
+        let t_send = (1i64 << 32) - 10;
+        let t_ack = t_send + 40; // wraps u32: sent_time = u32::MAX - 9, now as u32 = 30
+        client.send(0, b"hi", true, false);
+        let dgs = client.flush(t_send);
+        let (h, cmds) = parse(&dgs[0]).unwrap();
+        assert_eq!(h.sent_time, t_send as u32);
+        server.handle(&h, cmds, t_send + 20);
+        let ack_dgs = server.flush(t_send + 20);
+        let (ah, acmds) = parse(&ack_dgs[0]).unwrap();
+        client.handle(&ah, acmds, t_ack);
+        // Initial RTT is 200; smoothing with sample 40 moves it down to 180 (not clamped up).
+        assert!(client.rtt < 200, "expected RTT < 200, got {}", client.rtt);
     }
 }

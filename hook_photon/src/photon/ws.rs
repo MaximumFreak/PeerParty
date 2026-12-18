@@ -78,7 +78,15 @@ pub fn accept(s: &mut (impl Read + Write)) -> io::Result<Handshake> {
         };
         match k.trim().to_ascii_lowercase().as_str() {
             "sec-websocket-key" => key = Some(v.trim().to_string()),
-            "sec-websocket-protocol" => protocols = v.trim().to_string(),
+            "sec-websocket-protocol" => {
+                let v = v.trim();
+                if !v.is_empty() {
+                    if !protocols.is_empty() {
+                        protocols.push_str(", ");
+                    }
+                    protocols.push_str(v);
+                }
+            }
             _ => {}
         }
     }
@@ -229,6 +237,26 @@ mod tests {
             output: Vec::new(),
         };
         assert!(accept(&mut d).unwrap().init.is_none());
+    }
+
+    #[test]
+    fn multiple_sec_websocket_protocol_headers_are_combined() {
+        let req = "GET /?app=myapp HTTP/1.1\r\nHost: ns\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                   Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                   Sec-WebSocket-Protocol: GpBinaryV18\r\n\
+                   Sec-WebSocket-Protocol: GpBinaryV16\r\n\
+                   Sec-WebSocket-Version: 13\r\n\r\n";
+        let mut d = Duplex {
+            input: io::Cursor::new(req.as_bytes().to_vec()),
+            output: Vec::new(),
+        };
+        let h = accept(&mut d).unwrap();
+        let reply = String::from_utf8(d.output).unwrap();
+        assert!(
+            reply.contains("Sec-WebSocket-Protocol: GpBinaryV18\r\n"),
+            "{reply}"
+        );
+        assert_eq!(h.proto, Proto::V18);
     }
 
     #[test]

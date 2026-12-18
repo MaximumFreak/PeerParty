@@ -323,17 +323,24 @@ fn array_payload(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
         }
         Value::Jagged(l) => {
             len16(w, l.len())?;
-            // byte[][] and object[][] are arrays of those types, as they're read.
+            // byte[][], int[][], string[][], and object[][] are arrays of those types,
+            // as they're read.
             let same = |f: fn(&Value) -> bool| !l.is_empty() && l.iter().all(f);
-            if same(|x| matches!(x, Value::Bytes(_))) {
-                w.push(BYTES);
-                for x in l {
-                    payload(w, BYTES, x, depth + 1)?;
-                }
+            let elem_code = if same(|x| matches!(x, Value::Bytes(_))) {
+                Some(BYTES)
+            } else if same(|x| matches!(x, Value::Ints(_))) {
+                Some(INTS)
+            } else if same(|x| matches!(x, Value::Strs(_))) {
+                Some(STRS)
             } else if same(|x| matches!(x, Value::Objects(_))) {
-                w.push(OBJECTS);
+                Some(OBJECTS)
+            } else {
+                None
+            };
+            if let Some(code) = elem_code {
+                w.push(code);
                 for x in l {
-                    payload(w, OBJECTS, x, depth + 1)?;
+                    payload(w, code, x, depth + 1)?;
                 }
             } else {
                 w.push(ARRAY);
@@ -549,5 +556,23 @@ mod depth_tests {
     #[test]
     fn messages_nested_in_values_count_as_nesting() {
         gp_common::test_nested_messages::<Codec16>(REQUEST, EVENT, RESPONSE, NULL, &[0, 1, 9]);
+    }
+
+    #[test]
+    fn jagged_ints_and_strs_emit_symmetric_type_codes() {
+        let j_ints = Value::Jagged(vec![Value::Ints(vec![1, 2]), Value::Ints(vec![3])]);
+        let mut w_ints = Vec::new();
+        write_value(&mut w_ints, &j_ints).unwrap();
+        assert_eq!(&w_ints[..4], &[ARRAY, 0, 2, INTS]);
+        assert_eq!(read_value(&mut Rd::new(&w_ints)).unwrap(), j_ints);
+
+        let j_strs = Value::Jagged(vec![
+            Value::Strs(vec!["a".into()]),
+            Value::Strs(vec!["b".into(), "c".into()]),
+        ]);
+        let mut w_strs = Vec::new();
+        write_value(&mut w_strs, &j_strs).unwrap();
+        assert_eq!(&w_strs[..4], &[ARRAY, 0, 2, STRS]);
+        assert_eq!(read_value(&mut Rd::new(&w_strs)).unwrap(), j_strs);
     }
 }

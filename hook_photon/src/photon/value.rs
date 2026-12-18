@@ -82,6 +82,10 @@ pub enum Ty {
     Dict(Box<DictTy>),
     /// A custom type; each element names its code.
     Custom,
+    /// An array of one custom type (`CustomType[]`).
+    Customs,
+    /// An array of dictionaries (`Dictionary<K, V>[]`).
+    Dicts,
     /// v1.8: an array of arrays of the inner type.
     Jagged(Box<Ty>),
 }
