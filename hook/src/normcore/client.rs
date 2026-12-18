@@ -42,8 +42,9 @@ const MSG_SYNC_HISTORY: u8 = 4;
 const MSG_SYNC_DONE: u8 = 5;
 
 const MAX_CLIENTS: usize = 32;
-const MAX_QUEUED_MSGS: usize = 2048;
-const MAX_HISTORY_ENTRIES: usize = 4096;
+const MAX_QUEUED_MSGS: usize = 4096;
+const MAX_HISTORY_ENTRIES: usize = 2048;
+const MAX_PENDING_SYNC_MSGS: usize = 1024;
 const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MSG_BYTES: usize = 2 * 1024 * 1024;
 const SYNC_TIMEOUT: Duration = Duration::from_millis(400);
@@ -130,7 +131,9 @@ struct ClientHandle {
     room_time_base: f64,
     initial_delivered: bool,
     sync_deadline: Option<Instant>,
+    sync_peer: Option<PeerId>,
     state_events: VecDeque<StateEvent>,
+    sync_history_msgs: VecDeque<IncomingMsg>,
     pending_sync_msgs: VecDeque<IncomingMsg>,
     incoming_persistence: VecDeque<IncomingMsg>,
     staged_persistence: Option<IncomingMsg>,
@@ -152,7 +155,9 @@ impl ClientHandle {
             room_time_base: 0.0,
             initial_delivered: false,
             sync_deadline: None,
+            sync_peer: None,
             state_events: VecDeque::new(),
+            sync_history_msgs: VecDeque::new(),
             pending_sync_msgs: VecDeque::new(),
             incoming_persistence: VecDeque::new(),
             staged_persistence: None,
@@ -164,7 +169,26 @@ impl ClientHandle {
         }
     }
 
+    fn reset_session_state(&mut self) {
+        self.connected_at = None;
+        self.room_time_base = 0.0;
+        self.initial_delivered = false;
+        self.sync_deadline = None;
+        self.sync_peer = None;
+        self.sync_history_msgs.clear();
+        self.pending_sync_msgs.clear();
+        self.incoming_persistence.clear();
+        self.staged_persistence = None;
+        self.incoming_rpc.clear();
+        self.staged_rpc = None;
+        self.history.clear();
+        self.history_bytes = 0;
+    }
+
     fn room_time(&self) -> f64 {
+        if !self.connected {
+            return 0.0;
+        }
         let elapsed = self
             .connected_at
             .map(|t| t.elapsed().as_secs_f64())
@@ -191,7 +215,7 @@ impl ClientHandle {
 
     fn push_persistence(&mut self, msg: IncomingMsg) {
         if !self.initial_delivered {
-            if self.pending_sync_msgs.len() < MAX_QUEUED_MSGS {
+            if self.pending_sync_msgs.len() < MAX_PENDING_SYNC_MSGS {
                 self.pending_sync_msgs.push_back(msg);
             }
             return;
@@ -225,13 +249,21 @@ impl ClientHandle {
         }
         self.initial_delivered = true;
         self.sync_deadline = None;
+        self.sync_peer = None;
         // Empty initial reliable persistence snapshot transitions Room -> Ready.
         self.incoming_persistence.push_back(IncomingMsg {
             client_id: -1,
             data: Vec::new(),
             reliable: true,
         });
+        while let Some(msg) = self.sync_history_msgs.pop_front() {
+            self.record_history(msg.client_id, msg.data.clone());
+            self.push_persistence(msg);
+        }
         while let Some(msg) = self.pending_sync_msgs.pop_front() {
+            if msg.reliable {
+                self.record_history(msg.client_id, msg.data.clone());
+            }
             self.push_persistence(msg);
         }
     }
@@ -265,13 +297,28 @@ pub fn is_managed_handle(handle: usize) -> bool {
 pub fn create() -> usize {
     ws::ensure_pump();
     let id = next_handle_id();
-    let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
-    if reg.clients.len() >= MAX_CLIENTS
-        && let Some(oldest) = reg.clients.keys().next().copied()
-    {
-        reg.clients.remove(&oldest);
+    let evicted_room = {
+        let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
+        let evicted = if reg.clients.len() >= MAX_CLIENTS
+            && let Some(victim) = reg
+                .clients
+                .iter()
+                .min_by_key(|(k, c)| (c.connected, **k))
+                .map(|(k, _)| *k)
+        {
+            reg.clients
+                .remove(&victim)
+                .filter(|c| c.connected && !c.room_name.is_empty())
+                .map(|c| c.room_name)
+        } else {
+            None
+        };
+        reg.clients.insert(id, ClientHandle::new());
+        evicted
+    };
+    if let Some(rn) = evicted_room {
+        room::leave_room(&rn);
     }
-    reg.clients.insert(id, ClientHandle::new());
     id
 }
 
@@ -307,25 +354,23 @@ pub fn connect(handle: usize, server_answer: &str) -> bool {
         false
     };
 
-    let sync_pkt = {
+    let (prev_room, sync_pkt) = {
         let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
         let Some(c) = reg.clients.get_mut(&handle) else {
             return false;
         };
+        let prev_room = if c.connected && !c.room_name.is_empty() && c.room_name != tok.room_name {
+            Some(c.room_name.clone())
+        } else {
+            None
+        };
+        c.reset_session_state();
         c.room_name = tok.room_name.clone();
         c.lan_id = tok.lan_id.clone();
         c.client_id = tok.client_id;
         c.connected = true;
         c.connected_at = Some(Instant::now());
-        c.room_time_base = 0.0;
-        c.initial_delivered = false;
-        c.pending_sync_msgs.clear();
-        c.incoming_persistence.clear();
-        c.staged_persistence = None;
-        c.incoming_rpc.clear();
-        c.staged_rpc = None;
-        c.history.clear();
-        c.history_bytes = 0;
+        c.stats = StatsSnapshot::default();
 
         c.state_events.push_back(StateEvent {
             code: EVENT_CONNECTING,
@@ -338,7 +383,7 @@ pub fn connect(handle: usize, server_answer: &str) -> bool {
             internals: String::new(),
         });
 
-        if is_remote_join {
+        let sync_pkt = if is_remote_join {
             c.sync_deadline = Some(Instant::now() + SYNC_TIMEOUT);
             Some((
                 tok.lan_id.clone(),
@@ -347,9 +392,13 @@ pub fn connect(handle: usize, server_answer: &str) -> bool {
         } else {
             c.complete_initial_sync(None);
             None
-        }
+        };
+        (prev_room, sync_pkt)
     };
 
+    if let Some(rn) = prev_room {
+        room::leave_room(&rn);
+    }
     if let Some((lan_id, pkt)) = sync_pkt {
         broadcast_to_room_peers(&lan_id, 0, &pkt, true);
     }
@@ -376,8 +425,7 @@ pub fn disconnect(handle: usize) {
             None
         };
         c.connected = false;
-        c.initial_delivered = false;
-        c.sync_deadline = None;
+        c.reset_session_state();
         c.state_events.push_back(StateEvent {
             code: EVENT_DISCONNECTED_BY_USER,
             message: String::new(),
@@ -449,7 +497,7 @@ pub fn send_persistence(handle: usize, data: &[u8], reliable: bool) -> bool {
         c.stats.sent_bytes += data.len() as i64;
 
         let cid = c.client_id;
-        if reliable {
+        if reliable && c.initial_delivered {
             c.record_history(cid, data.to_vec());
         }
         // Normcore requires the server to echo persistence updates back to the sender
@@ -485,11 +533,25 @@ pub fn poll_persistence(handle: usize) -> Option<(i32, usize, bool)> {
     Some((msg.client_id, msg.data.len(), msg.reliable))
 }
 
-/// Takes the staged persistence message bytes for `ClientReceiveIncomingPersistenceMessageData`.
-pub fn take_persistence_data(handle: usize) -> Option<Vec<u8>> {
+/// Takes the staged persistence message bytes for `ClientReceiveIncomingPersistenceMessageData`
+/// only when they fit in `cap` (and `buf_non_null` is true whenever the payload is non-empty).
+pub fn take_persistence_data_if_fits(
+    handle: usize,
+    cap: usize,
+    buf_non_null: bool,
+) -> Option<Vec<u8>> {
     let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
     let c = reg.clients.get_mut(&handle)?;
+    let msg = c.staged_persistence.as_ref()?;
+    if msg.data.len() > cap || (!msg.data.is_empty() && !buf_non_null) {
+        return None;
+    }
     c.staged_persistence.take().map(|m| m.data)
+}
+
+#[cfg(test)]
+pub fn take_persistence_data(handle: usize) -> Option<Vec<u8>> {
+    take_persistence_data_if_fits(handle, usize::MAX, true)
 }
 
 /// Handles `ClientSendRPCMessage`: broadcasts over LAN to other room members.
@@ -527,11 +589,21 @@ pub fn poll_rpc(handle: usize) -> Option<(i32, usize, bool)> {
     Some((msg.client_id, msg.data.len(), msg.reliable))
 }
 
-/// Takes the staged RPC message bytes for `ClientReceiveIncomingRPCMessageData`.
-pub fn take_rpc_data(handle: usize) -> Option<Vec<u8>> {
+/// Takes the staged RPC message bytes for `ClientReceiveIncomingRPCMessageData`
+/// only when they fit in `cap` (and `buf_non_null` is true whenever the payload is non-empty).
+pub fn take_rpc_data_if_fits(handle: usize, cap: usize, buf_non_null: bool) -> Option<Vec<u8>> {
     let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
     let c = reg.clients.get_mut(&handle)?;
+    let msg = c.staged_rpc.as_ref()?;
+    if msg.data.len() > cap || (!msg.data.is_empty() && !buf_non_null) {
+        return None;
+    }
     c.staged_rpc.take().map(|m| m.data)
+}
+
+#[cfg(test)]
+pub fn take_rpc_data(handle: usize) -> Option<Vec<u8>> {
+    take_rpc_data_if_fits(handle, usize::MAX, true)
 }
 
 /// Dispatches an incoming PeerParty LAN packet received on `DATA_SOCK`.
@@ -553,7 +625,7 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
                     reliable,
                     payload,
                 } => {
-                    if reliable {
+                    if reliable && c.initial_delivered {
                         c.record_history(sender_cid, payload.to_vec());
                     }
                     c.push_persistence(IncomingMsg {
@@ -574,6 +646,9 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
                     });
                 }
                 WireKind::SyncReq { .. } => {
+                    if !c.initial_delivered || !replies.is_empty() {
+                        continue;
+                    }
                     let is_owner = crate::net::lan()
                         .is_some_and(|lan| !c.lan_id.is_empty() && lan.is_owner(&c.lan_id));
                     if is_owner || !c.history.is_empty() {
@@ -585,14 +660,31 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
                     }
                 }
                 WireKind::SyncHistory { orig_cid, payload } => {
-                    c.record_history(orig_cid, payload.to_vec());
-                    c.push_persistence(IncomingMsg {
-                        client_id: orig_cid,
-                        data: payload.to_vec(),
-                        reliable: true,
-                    });
+                    if c.initial_delivered {
+                        continue;
+                    }
+                    match c.sync_peer {
+                        Some(sp) if sp != from => continue,
+                        None => c.sync_peer = Some(from),
+                        Some(_) => {}
+                    }
+                    if c.sync_history_msgs.len() < MAX_HISTORY_ENTRIES {
+                        c.sync_history_msgs.push_back(IncomingMsg {
+                            client_id: orig_cid,
+                            data: payload.to_vec(),
+                            reliable: true,
+                        });
+                    }
                 }
                 WireKind::SyncDone { room_time_ms } => {
+                    if c.initial_delivered {
+                        continue;
+                    }
+                    if let Some(sp) = c.sync_peer
+                        && sp != from
+                    {
+                        continue;
+                    }
                     c.complete_initial_sync(Some(room_time_ms as f64 / 1000.0));
                 }
             }
@@ -735,6 +827,9 @@ fn decode_wire(raw: &[u8]) -> Option<WireFrame<'_>> {
             }
             let room_name = std::str::from_utf8(&raw[10..room_end]).ok()?;
             let payload = &raw[room_end..];
+            if payload.len() > MAX_MSG_BYTES {
+                return None;
+            }
             let kind = if msg_type == MSG_PERSISTENCE {
                 WireKind::Persistence {
                     sender_cid,
@@ -774,6 +869,9 @@ fn decode_wire(raw: &[u8]) -> Option<WireFrame<'_>> {
             }
             let room_name = std::str::from_utf8(&raw[9..room_end]).ok()?;
             let payload = &raw[room_end..];
+            if payload.len() > MAX_MSG_BYTES {
+                return None;
+            }
             Some(WireFrame {
                 room_name,
                 kind: WireKind::SyncHistory { orig_cid, payload },
@@ -913,5 +1011,105 @@ mod tests {
             WireKind::SyncDone { room_time_ms } => assert_eq!(room_time_ms, 12345),
             _ => panic!("expected SyncDone"),
         }
+        let oversized = vec![0xAA; MAX_MSG_BYTES + 1];
+        let big_pkt = encode_data_msg(MSG_PERSISTENCE, 1, true, "room-x", &oversized);
+        assert!(decode_wire(&big_pkt).is_none());
+        let big_hist = encode_sync_history(1, "room-x", &oversized);
+        assert!(decode_wire(&big_hist).is_none());
+    }
+
+    #[test]
+    fn late_joiner_sync_pins_single_responder_and_orders_history_before_live() {
+        let h = create();
+        let rec = sample_room("sync-room-1");
+        let answer = encode_server_answer(&rec, 300);
+        assert!(connect(h, &answer));
+
+        // Put client back into awaiting-initial-sync state (simulating remote join).
+        {
+            let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
+            let c = reg.clients.get_mut(&h).expect("handle");
+            c.reset_session_state();
+            c.connected_at = Some(Instant::now());
+            c.sync_deadline = Some(Instant::now() + Duration::from_secs(10));
+        }
+
+        let peer_a = PeerId([0x11; 16]);
+        let peer_b = PeerId([0x22; 16]);
+
+        // Live persistence arrives before history finishes.
+        let live_pkt = encode_data_msg(MSG_PERSISTENCE, 100, true, "sync-room-1", &[0x99]);
+        on_lan_packet(peer_a, &live_pkt);
+
+        // Two peers both answer SyncReq; only the first responder (peer_a) must be accepted.
+        let hist_a1 = encode_sync_history(100, "sync-room-1", &[0x01]);
+        let hist_b1 = encode_sync_history(100, "sync-room-1", &[0xB1]);
+        let hist_a2 = encode_sync_history(200, "sync-room-1", &[0x02]);
+        let done_b = encode_sync_done(999_000, "sync-room-1");
+        let done_a = encode_sync_done(5_000, "sync-room-1");
+
+        on_lan_packet(peer_a, &hist_a1);
+        on_lan_packet(peer_b, &hist_b1);
+        on_lan_packet(peer_b, &done_b);
+        assert!(poll_persistence(h).is_none());
+
+        on_lan_packet(peer_a, &hist_a2);
+        on_lan_packet(peer_a, &done_a);
+
+        // Post-SyncDone history from peer_b must also be ignored.
+        let late_b = encode_sync_history(100, "sync-room-1", &[0xB2]);
+        on_lan_packet(peer_b, &late_b);
+
+        // Delivery order: empty initial snapshot, hist_a1, hist_a2, live_pkt.
+        let (c0, l0, r0) = poll_persistence(h).expect("initial snapshot");
+        assert_eq!((c0, l0, r0), (-1, 0, true));
+        assert_eq!(take_persistence_data(h).expect("snap"), Vec::<u8>::new());
+
+        let (c1, _, _) = poll_persistence(h).expect("hist 1");
+        assert_eq!(c1, 100);
+        assert_eq!(take_persistence_data(h).expect("h1"), vec![0x01]);
+
+        let (c2, _, _) = poll_persistence(h).expect("hist 2");
+        assert_eq!(c2, 200);
+        assert_eq!(take_persistence_data(h).expect("h2"), vec![0x02]);
+
+        let (c3, _, _) = poll_persistence(h).expect("live");
+        assert_eq!(c3, 100);
+        assert_eq!(take_persistence_data(h).expect("live bytes"), vec![0x99]);
+
+        assert!(poll_persistence(h).is_none());
+        assert!(room_time(h) >= 5.0 && room_time(h) < 100.0);
+
+        delete(h);
+    }
+
+    #[test]
+    fn disconnect_resets_room_time_and_queues_and_short_buffer_preserves_staged() {
+        let h = create();
+        let rec = sample_room("lifecycle-room-1");
+        let answer = encode_server_answer(&rec, 55);
+        assert!(connect(h, &answer));
+        // Drain initial snapshot.
+        assert!(poll_persistence(h).is_some());
+        let _ = take_persistence_data(h);
+
+        assert!(send_persistence(h, &[10, 20, 30, 40], true));
+        assert_eq!(poll_persistence(h), Some((55, 4, true)));
+
+        // Undersized or null buffer must not drop the staged payload.
+        assert!(take_persistence_data_if_fits(h, 2, true).is_none());
+        assert!(take_persistence_data_if_fits(h, 4, false).is_none());
+        assert_eq!(
+            take_persistence_data_if_fits(h, 4, true).expect("retry succeeds"),
+            vec![10, 20, 30, 40]
+        );
+
+        // Queue another message, then disconnect: room_time resets to 0 and queues clear.
+        assert!(send_persistence(h, &[1, 2], true));
+        disconnect(h);
+        assert_eq!(room_time(h), 0.0);
+        assert!(poll_persistence(h).is_none());
+
+        delete(h);
     }
 }
