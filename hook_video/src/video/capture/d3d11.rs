@@ -31,6 +31,12 @@ impl Drop for HandlesGuard {
     }
 }
 
+/// D3D11/D3D12 fences return `u64::MAX` from `GetCompletedValue()` when the device has
+/// been removed or reset (TDR).
+pub(super) fn is_fence_device_removed(completed: u64) -> bool {
+    completed == u64::MAX
+}
+
 /// Three shared textures and the two fences of one generation, on a Direct3D 11 device.
 ///
 /// Field declaration order ensures child resources and contexts are released before `device`.
@@ -197,19 +203,39 @@ impl D3d11Ring {
         self.content.completed_value()
     }
 
+    /// Whether either shared fence reports device removal (`GetCompletedValue() == u64::MAX`).
+    pub fn is_device_removed(&self) -> bool {
+        is_fence_device_removed(self.released()) || is_fence_device_removed(self.content_done())
+    }
+
     /// Read-only check whether a slot is free without claiming it.
     pub fn has_free_slot(&self) -> bool {
-        has_free_slot(self.generation, self.released(), self.content_done())
+        let released = self.released();
+        let content = self.content_done();
+        if is_fence_device_removed(released) || is_fence_device_removed(content) {
+            return false;
+        }
+        has_free_slot(self.generation, released, content)
     }
 
     /// A slot to copy the next frame into, or None to skip this one.
     pub fn pick(&self) -> Option<usize> {
-        pick_ready(self.generation, self.released(), self.content_done())
+        let released = self.released();
+        let content = self.content_done();
+        if is_fence_device_removed(released) || is_fence_device_removed(content) {
+            return None;
+        }
+        pick_ready(self.generation, released, content)
     }
 
     /// `pick`, never a slot `taken` names.
     pub fn pick_except(&self, taken: impl Fn(usize) -> bool) -> Option<usize> {
-        pick_ready_except(self.generation, self.released(), self.content_done(), taken)
+        let released = self.released();
+        let content = self.content_done();
+        if is_fence_device_removed(released) || is_fence_device_removed(content) {
+            return None;
+        }
+        pick_ready_except(self.generation, released, content, taken)
     }
 
     /// The copy into `slot` was queued on this device's context: signal the content fence
@@ -428,6 +454,13 @@ impl D3d11Capture {
             }
         }
         let Some(r) = self.ring.as_mut() else { return };
+        if r.is_device_removed() {
+            log!(
+                "video: Direct3D 11 fence reported device removed (u64::MAX); tearing down capture ring"
+            );
+            self.ring = None;
+            return;
+        }
         let Some(slot) = r.pick() else { return };
         let dst = &r.textures[slot];
         if src.sample_count > 1 {
@@ -531,4 +564,17 @@ fn adapter_by_luid((low, high): (u32, i32)) -> Option<ComPtr<IDXGIAdapter>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fence_device_removed_detects_u64_max() {
+        assert!(is_fence_device_removed(u64::MAX));
+        assert!(!is_fence_device_removed(0));
+        assert!(!is_fence_device_removed(1));
+        assert!(!is_fence_device_removed(u64::MAX - 1));
+    }
 }
