@@ -15,6 +15,8 @@ pub enum Sdk {
     Galaxy,
     /// Vivox's core SDK (vivoxsdk.dll), under Unity's Vivox package.
     Vivox,
+    /// 4Players ODIN Voice native C SDK (odin.dll).
+    Odin,
     /// Gearbox SHiFT / Bifrost client SDK (bifrost.dll).
     Shift,
     /// Discord Game SDK (discord_game_sdk.dll).
@@ -34,6 +36,7 @@ pub fn label(sdk: Sdk) -> &'static str {
         Sdk::Eos => "eos",
         Sdk::Galaxy => "gog-galaxy",
         Sdk::Vivox => "vivox",
+        Sdk::Odin => "odin",
         Sdk::Shift => "shift",
         Sdk::Discord => "discord",
         Sdk::DiscordSocial => "discord-social",
@@ -51,6 +54,8 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     let mut eos = false;
     let mut galaxy = false;
     let mut vivox = false;
+    let mut odin_room = false;
+    let mut odin_init = false;
     let mut shift = false;
     let mut discord = false;
     let mut discord_social_run = false;
@@ -74,6 +79,8 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
             | "PFGameSaveFilesInitialize" => core = true,
             "EOS_Platform_Create" => eos = true,
             "vx_initialize3" => vivox = true,
+            "odin_room_create" => odin_room = true,
+            "odin_startup" | "odin_initialize" => odin_init = true,
             "bifrost_session_loginLegacy" | "bifrost_messaging_isInitialized" => shift = true,
             "DiscordCreate" => discord = true,
             "Discord_RunCallbacks" => discord_social_run = true,
@@ -109,6 +116,9 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     }
     if vivox {
         return Some(Sdk::Vivox);
+    }
+    if odin_room && odin_init {
+        return Some(Sdk::Odin);
     }
     if shift {
         return Some(Sdk::Shift);
@@ -214,6 +224,15 @@ mod tests {
             Some(Sdk::DiscordSocial)
         );
         assert_eq!(label(Sdk::DiscordSocial), "discord-social");
+        assert_eq!(
+            identify(["odin_startup", "odin_room_create"]),
+            Some(Sdk::Odin)
+        );
+        assert_eq!(
+            identify(["odin_initialize", "odin_room_create"]),
+            Some(Sdk::Odin)
+        );
+        assert_eq!(label(Sdk::Odin), "odin");
         assert_eq!(identify(["GetProcAddress"]), None);
     }
 

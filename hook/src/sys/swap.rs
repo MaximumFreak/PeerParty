@@ -486,6 +486,7 @@ unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
         let _err = LastErrorGuard::new();
         crate::watch::looked_up(module);
         crate::voice::vivox::looked_up(module);
+        crate::voice::odin::looked_up(module);
     }
     if crate::vr::refused(name) {
         return not_found();
@@ -535,6 +536,7 @@ crate::sys::ffi::ffi_fn! {
             let _err = LastErrorGuard::new();
             crate::watch::looked_up(module);
             crate::voice::vivox::looked_up(module);
+            crate::voice::odin::looked_up(module);
         }
         if crate::vr::refused(name) {
             return not_found();

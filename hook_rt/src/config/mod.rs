@@ -150,6 +150,7 @@ pub struct SdkConfig {
     pub ubisoft: Option<bool>,
     pub gamespy: Option<bool>,
     pub vivox: Option<bool>,
+    pub odin: Option<bool>,
     /// `PEERPARTY_XBL_REAL`: pass the privacy calls on to the real Xbox Live.
     pub xbl_real: Option<bool>,
     /// `PEERPARTY_STEAM_ACCOUNTS`: each PC's SteamID its own, `PEERPARTY_STEAM_DUMP`.
@@ -389,6 +390,7 @@ impl HookConfig {
                 ubisoft: switch(env::UBISOFT),
                 gamespy: switch(env::GAMESPY),
                 vivox: switch(env::VIVOX),
+                odin: switch(env::ODIN),
                 xbl_real: switch(env::XBL_REAL),
                 steam_accounts: switch(env::STEAM_ACCOUNTS),
                 steam_dump: get(env::STEAM_DUMP).unwrap_or_default(),
