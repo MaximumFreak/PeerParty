@@ -324,6 +324,7 @@ mod imp {
         blender: Arc<Mutex<DeckInputBlender>>,
         state: Arc<Mutex<State>>,
         alive: Arc<AtomicBool>,
+        list: std::sync::Weak<Mutex<Vec<Hid>>>,
         steam_vpad_path: Option<String>,
     }
 
@@ -375,8 +376,9 @@ mod imp {
         Some((b.blender.clone(), b.state.clone(), b.alive.clone()))
     }
 
-    /// Releases the Steam Input companion slot when its evdev reader exits and reverts the
-    /// Deck controller immediately to `hidraw`.
+    /// Releases the Steam Input companion slot when its evdev reader exits, clears its
+    /// attached `FF_RUMBLE` handle so the disconnected evdev fd is not leaked, and reverts
+    /// the Deck controller immediately to `hidraw`.
     pub fn release_steam_companion(vpad_path: &str) {
         let update = {
             let mut guard = DECK_BRIDGE.lock();
@@ -385,12 +387,24 @@ mod imp {
             {
                 b.steam_vpad_path = None;
                 let s = b.blender.lock().on_steam_disconnected();
-                Some((b.state.clone(), s))
+                Some((b.list.clone(), b.state.clone(), b.alive.clone(), s))
             } else {
                 None
             }
         };
-        if let Some((state, s)) = update {
+        if let Some((list, state, alive, s)) = update {
+            if let Some(list) = list.upgrade() {
+                let mut guard = list.lock();
+                let still_detached = DECK_BRIDGE
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|b| Arc::ptr_eq(&b.alive, &alive) && b.steam_vpad_path.is_none());
+                if still_detached
+                    && let Some(deck) = guard.iter_mut().find(|h| Arc::ptr_eq(&h.alive, &alive))
+                {
+                    deck.ff = None;
+                }
+            }
             crate::linux_pads::publish_state(&state, s);
         }
     }
@@ -631,6 +645,7 @@ mod imp {
                 blender: blender.clone(),
                 state: state.clone(),
                 alive: alive.clone(),
+                list: Arc::downgrade(list),
                 steam_vpad_path: None,
             });
         }
