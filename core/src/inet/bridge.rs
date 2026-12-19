@@ -455,6 +455,9 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
             return;
         }
         let Some(keys) = s.handshake.keys_arc() else {
+            s.bridge = BridgeState::Idle {
+                retry_at: Instant::now() + Duration::from_secs(10),
+            };
             drop(s);
             sh.host.tunnel_down(mesh, false);
             sh.host.tunnel_closed(mesh);
@@ -471,6 +474,7 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         });
         let early = std::mem::take(&mut s.early);
         if let Err(e) = s.deliver(&early) {
+            s.early = early;
             closed.store(true, Ordering::Relaxed);
             s.bridge = BridgeState::Idle {
                 retry_at: Instant::now() + Duration::from_secs(10),

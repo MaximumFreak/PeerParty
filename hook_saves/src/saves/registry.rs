@@ -194,19 +194,28 @@ impl RegChar for u8 {
         if p.is_null() { None } else { super::ansi(p) }
     }
     fn encode(s: &str) -> Option<Vec<Self>> {
-        use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
+        use windows_sys::Win32::Globalization::{
+            CP_SYMBOL, CP_UTF7, CP_UTF8, GetACP, WideCharToMultiByte,
+        };
+        const CP_GB18030: u32 = 54936;
         let w: Vec<u16> = s.encode_utf16().collect();
+        let acp = unsafe { GetACP() };
         let mut used_default = 0i32;
+        let used_ptr = if matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
+            std::ptr::null_mut()
+        } else {
+            &mut used_default
+        };
         let n = unsafe {
             WideCharToMultiByte(
-                CP_ACP,
+                acp,
                 0,
                 w.as_ptr(),
                 w.len() as i32,
                 std::ptr::null_mut(),
                 0,
                 std::ptr::null(),
-                &mut used_default,
+                used_ptr,
             )
         };
         if n <= 0 || used_default != 0 {
@@ -215,14 +224,14 @@ impl RegChar for u8 {
         let mut out = vec![0u8; n as usize + 1];
         let written = unsafe {
             WideCharToMultiByte(
-                CP_ACP,
+                acp,
                 0,
                 w.as_ptr(),
                 w.len() as i32,
                 out.as_mut_ptr(),
                 n,
                 std::ptr::null(),
-                &mut used_default,
+                used_ptr,
             )
         };
         if written <= 0 || used_default != 0 {
