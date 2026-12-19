@@ -158,6 +158,7 @@ pub fn is_host(host: &str) -> bool {
         return true;
     }
     custom_hosts().iter().any(|pat| matches_pattern(&norm, pat))
+        || crate::https::learn::is_learned("braincloud", &norm)
 }
 
 fn dir_has_sdk_marker(dir: &Path) -> bool {
