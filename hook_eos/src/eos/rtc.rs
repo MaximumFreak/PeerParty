@@ -675,9 +675,13 @@ struct PlatformUserInfo {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn platform_user(_h: usize, o: *const PlatformUserOptions, cd: usize, cb: usize) {
-        let user = if o.is_null() { 0 } else { intern(&str_of(unsafe { (*o).PlatformUserId })) as usize };
+        let (r, user) = if o.is_null() {
+            (INVALID_PARAMETERS, 0)
+        } else {
+            (SUCCESS, intern(&str_of(unsafe { (*o).PlatformUserId })) as usize)
+        };
         later(move || {
-            let info = PlatformUserInfo { result: SUCCESS, client_data: cd, user: user as *const c_char };
+            let info = PlatformUserInfo { result: r, client_data: cd, user: user as *const c_char };
             unsafe { call(cb, &info) };
         });
     }
@@ -830,12 +834,11 @@ struct DeviceSettingsInfo {
 }
 
 /// The game's device: an empty id is the default device.
-unsafe fn choose(o: *const DeviceSettingsOptions, output: bool) -> String {
-    let id = if o.is_null() {
-        String::new()
-    } else {
-        str_of(unsafe { (*o).RealDeviceId })
-    };
+unsafe fn choose(o: *const DeviceSettingsOptions, output: bool) -> Option<String> {
+    if o.is_null() {
+        return None;
+    }
+    let id = str_of(unsafe { (*o).RealDeviceId });
     voice::choose_device(
         output,
         if id.is_empty() {
@@ -844,14 +847,17 @@ unsafe fn choose(o: *const DeviceSettingsOptions, output: bool) -> String {
             voice::Choice::Device(id.clone())
         },
     );
-    id
+    Some(id)
 }
 
 unsafe fn device_settings(o: *const DeviceSettingsOptions, cd: usize, cb: usize, output: bool) {
-    let device = intern(&unsafe { choose(o, output) }) as usize;
+    let (r, device) = match unsafe { choose(o, output) } {
+        Some(id) => (SUCCESS, intern(&id) as usize),
+        None => (INVALID_PARAMETERS, 0),
+    };
     later(move || {
         let info = DeviceSettingsInfo {
-            result: SUCCESS,
+            result: r,
             client_data: cd,
             device: device as *const c_char,
         };
@@ -873,15 +879,13 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn old_input_settings(_h: usize, o: *const DeviceSettingsOptions) -> i32 {
-        unsafe { choose(o, false) };
-        SUCCESS
+        if unsafe { choose(o, false) }.is_some() { SUCCESS } else { INVALID_PARAMETERS }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn old_output_settings(_h: usize, o: *const DeviceSettingsOptions) -> i32 {
-        unsafe { choose(o, true) };
-        SUCCESS
+        if unsafe { choose(o, true) }.is_some() { SUCCESS } else { INVALID_PARAMETERS }
     }
 }
 
@@ -1169,6 +1173,7 @@ fn sync_lobby_rooms_now(defer_notify: bool) {
         .map(|l| l.id)
         .collect();
     let mut changes = Vec::new();
+    let gone: Vec<String>;
     {
         let mut rooms = super::lock_sdk(&STATE.lobby_rooms, "eos.rtc.lobby_rooms");
         for l in &lobbies {
@@ -1177,15 +1182,21 @@ fn sync_lobby_rooms_now(defer_notify: bool) {
                 changes.push((l.clone(), true));
             }
         }
-        let gone: Vec<String> = rooms
+        gone = rooms
             .keys()
             .filter(|l| !lobbies.contains(l))
             .cloned()
             .collect();
-        for l in gone {
-            if rooms.remove(&l) == Some(true) {
-                changes.push((l, false));
+        for l in &gone {
+            if rooms.remove(l) == Some(true) {
+                changes.push((l.clone(), false));
             }
+        }
+    }
+    if !gone.is_empty() {
+        let mut wishes = super::lock_sdk(&STATE.lobby_wishes, "eos.rtc.lobby_wishes");
+        for l in &gone {
+            wishes.remove(l);
         }
     }
     for (l, join) in changes {
@@ -1200,7 +1211,6 @@ fn sync_lobby_rooms_now(defer_notify: bool) {
                 voice::set_sending(&room, false);
             }
         } else {
-            super::lock_sdk(&STATE.lobby_wishes, "eos.rtc.lobby_wishes").remove(&l);
             voice::leave(lan, &room);
         }
         if defer_notify {
@@ -1527,6 +1537,14 @@ mod tests {
             unsafe { send_data(0, std::ptr::null()) },
             INVALID_PARAMETERS
         );
+        assert_eq!(
+            unsafe { old_input_settings(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { old_output_settings(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
 
         let mut len = 64u32;
         let mut buf = [0 as c_char; 64];
@@ -1574,7 +1592,7 @@ mod tests {
         }
         let f = cb as *const () as usize;
 
-        let calls: [fn(usize); 12] = [
+        let calls: [fn(usize); 15] = [
             |cb| unsafe { join_room(0, std::ptr::null(), 1, cb) },
             |cb| unsafe { leave_room(0, std::ptr::null(), 1, cb) },
             |cb| unsafe { block_participant(0, std::ptr::null(), 1, cb) },
@@ -1587,6 +1605,9 @@ mod tests {
             |cb| unsafe { data_receiving(0, std::ptr::null(), 1, cb) },
             |cb| unsafe { join_lobby_room(0, std::ptr::null(), 1, cb) },
             |cb| unsafe { leave_lobby_room(0, std::ptr::null(), 1, cb) },
+            |cb| unsafe { input_settings(0, std::ptr::null(), 1, cb) },
+            |cb| unsafe { output_settings(0, std::ptr::null(), 1, cb) },
+            |cb| unsafe { platform_user(0, std::ptr::null(), 1, cb) },
         ];
         for run_null in calls {
             GOT_RES.store(-1, Ordering::SeqCst);

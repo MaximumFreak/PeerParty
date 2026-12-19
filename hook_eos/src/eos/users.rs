@@ -206,8 +206,28 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
-        STATE.connected.store(false, Ordering::Relaxed);
-        complete_with_me(cd, cb, ids::puid);
+        let me = me();
+        let was = STATE.connected.swap(false, Ordering::Relaxed);
+        later(move || {
+            let id = me.map_or(0, ids::puid);
+            let info = abi::CompletionId {
+                ResultCode: if me.is_some() { SUCCESS } else { NO_CONNECTION },
+                ClientData: cd,
+                Id: id,
+            };
+            unsafe { call(cb, &info) };
+            if let (Some(me), true) = (me, was) {
+                for_each_listener(Listen::ConnectLoginStatus, None, |f, cd| {
+                    let status = abi::ConnectLoginStatusChangedInfo {
+                        ClientData: cd,
+                        LocalUserId: ids::puid(me),
+                        PreviousStatus: abi::LOGIN_STATUS_LOGGED_IN,
+                        CurrentStatus: 0,
+                    };
+                    unsafe { call(f, &status) };
+                });
+            }
+        });
     }
 }
 
@@ -269,7 +289,7 @@ crate::sys::ffi::ffi_fn! {
             None
         } else {
             let puid = unsafe { (*token_ptr).ProductUserId };
-            ids::peer_of_puid(puid).or_else(me)
+            ids::peer_of_puid(puid)
         };
         later(move || {
             let Some(peer) = peer else {
@@ -442,13 +462,14 @@ fn peer_of_external(kind: i32, id: &str) -> Option<peerparty_core::PeerId> {
     }
 }
 
-/// The account id of the type asked for behind a ProductUserId: the XUID for Xbox
-/// Live, else the LAN id the player is shown under (as CopyProductUserInfo gives it).
-fn external_id(peer: peerparty_core::PeerId, kind: i32) -> String {
+/// The account id of the type asked for behind a ProductUserId: Epic (LAN hex),
+/// Xbox Live (XUID), or Steam; other external account types are not mapped.
+fn external_id(peer: peerparty_core::PeerId, kind: i32) -> Option<String> {
     match kind {
-        EAT_XBL => crate::hub::accounts::xuid(peer).to_string(),
-        EAT_STEAM => crate::hub::accounts::steam_id(peer).to_string(),
-        _ => peer.hex(),
+        EAT_EPIC => Some(peer.hex()),
+        EAT_XBL => Some(crate::hub::accounts::xuid(peer).to_string()),
+        EAT_STEAM => Some(crate::hub::accounts::steam_id(peer).to_string()),
+        _ => None,
     }
 }
 
@@ -466,7 +487,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(peer) = ids::peer_of_puid(target) else {
             return NOT_FOUND;
         };
-        let text = external_id(peer, kind);
+        let Some(text) = external_id(peer, kind) else {
+            return NOT_FOUND;
+        };
         trace("EOS_Connect_GetProductUserIdMapping", || format!("type {kind} {peer:?} -> {text}"));
         unsafe { copy_text(&text, buf, len) }
     }
@@ -521,15 +544,15 @@ crate::sys::ffi::ffi_fn! {
         };
         // A LAN player has an Xbox Live and a Steam account as the LAN layer shows them,
         // and no other kind: a record typed EPIC would be read as the kind asked for.
-        if kind != EAT_XBL && kind != EAT_STEAM {
+        let Some(ext) = external_id(peer, kind) else {
             return NOT_FOUND;
-        }
+        };
         let mut keep = Vec::new();
         let info = abi::ExternalAccountInfo {
             ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
             ProductUserId: ids::puid(peer),
             DisplayName: owned_str(&mut keep, &name_of(peer)),
-            AccountId: owned_str(&mut keep, &external_id(peer, kind)),
+            AccountId: owned_str(&mut keep, &ext),
             AccountIdType: kind,
             LastLoginTime: -1,
         };
@@ -557,12 +580,12 @@ crate::sys::ffi::ffi_fn! {
         }
         let wanted = crate::sys::read::cstr(account_ptr as usize).unwrap_or_default();
         let wanted = wanted.trim();
-        let kind = if wanted.eq_ignore_ascii_case(&peer.hex()) {
-            EAT_EPIC
-        } else if wanted == external_id(peer, EAT_XBL) {
-            EAT_XBL
-        } else if wanted == external_id(peer, EAT_STEAM) {
-            EAT_STEAM
+        let (kind, ext) = if wanted.eq_ignore_ascii_case(&peer.hex()) {
+            (EAT_EPIC, peer.hex())
+        } else if external_id(peer, EAT_XBL).as_deref() == Some(wanted) {
+            (EAT_XBL, wanted.to_string())
+        } else if external_id(peer, EAT_STEAM).as_deref() == Some(wanted) {
+            (EAT_STEAM, wanted.to_string())
         } else {
             return NOT_FOUND;
         };
@@ -571,7 +594,7 @@ crate::sys::ffi::ffi_fn! {
             ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
             ProductUserId: ids::puid(peer),
             DisplayName: owned_str(&mut keep, &name_of(peer)),
-            AccountId: owned_str(&mut keep, &external_id(peer, kind)),
+            AccountId: owned_str(&mut keep, &ext),
             AccountIdType: kind,
             LastLoginTime: -1,
         };
@@ -697,8 +720,28 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn auth_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
-        STATE.authed.store(false, Ordering::Relaxed);
-        complete_with_me(cd, cb, ids::epic);
+        let me = me();
+        let was = STATE.authed.swap(false, Ordering::Relaxed);
+        later(move || {
+            let id = me.map_or(0, ids::epic);
+            let info = abi::CompletionId {
+                ResultCode: if me.is_some() { SUCCESS } else { NO_CONNECTION },
+                ClientData: cd,
+                Id: id,
+            };
+            unsafe { call(cb, &info) };
+            if me.is_some() && was {
+                for_each_listener(Listen::AuthLoginStatus, None, |f, cd| {
+                    let status = abi::AuthLoginStatusChangedInfo {
+                        ClientData: cd,
+                        LocalUserId: id,
+                        PrevStatus: abi::LOGIN_STATUS_LOGGED_IN,
+                        CurrentStatus: 0,
+                    };
+                    unsafe { call(f, &status) };
+                });
+            }
+        });
     }
 }
 
@@ -1427,6 +1470,18 @@ mod tests {
             super::SUCCESS
         );
 
+        // PUID mapping rejects unsupported external account types (e.g. PSN = 2).
+        let psn_map = abi::GetProductUserIdMappingOptions {
+            ApiVersion: 1,
+            LocalUserId: pid,
+            AccountIdType: 2,
+            TargetProductUserId: pid,
+        };
+        assert_eq!(
+            unsafe { super::connect_get_puid_mapping(0, &psn_map, buf.as_mut_ptr(), &mut len) },
+            super::NOT_FOUND
+        );
+
         // Connect ID token.
         let local_opt = abi::LocalUserOptions {
             ApiVersion: 1,
@@ -1638,6 +1693,34 @@ mod tests {
         super::super::run_later();
         assert_eq!(VERIFY_RES.load(Ordering::SeqCst), super::SUCCESS);
         assert_eq!(VERIFY_PUID.load(Ordering::SeqCst), pid);
+
+        // Invalid ProductUserId in token must fail with INVALID_USER, never falling back to me().
+        let bad_tok = abi::ConnectIdToken {
+            ApiVersion: abi::CONNECT_IDTOKEN_API,
+            ProductUserId: 0xBAD,
+            JsonWebToken: c"peerparty.forged".as_ptr(),
+        };
+        let bad_vopts = abi::ConnectVerifyIdTokenOptions {
+            ApiVersion: 1,
+            IdToken: &bad_tok,
+        };
+        unsafe {
+            super::connect_verify_id_token(0, &bad_vopts, 10, on_verify as *const () as usize)
+        };
+        super::super::run_later();
+        assert_eq!(VERIFY_RES.load(Ordering::SeqCst), super::INVALID_USER);
+        assert_eq!(VERIFY_PUID.load(Ordering::SeqCst), 0);
+
+        // Null IdToken fails with INVALID_PARAMETERS.
+        let null_vopts = abi::ConnectVerifyIdTokenOptions {
+            ApiVersion: 1,
+            IdToken: std::ptr::null(),
+        };
+        unsafe {
+            super::connect_verify_id_token(0, &null_vopts, 11, on_verify as *const () as usize)
+        };
+        super::super::run_later();
+        assert_eq!(VERIFY_RES.load(Ordering::SeqCst), super::INVALID_PARAMETERS);
 
         // CopyProductUserExternalAccountByAccountId matches peer hex.
         let hex_c = std::ffi::CString::new(p.hex()).unwrap();
