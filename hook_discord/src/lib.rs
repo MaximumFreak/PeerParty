@@ -28,3 +28,9 @@ pub fn current_lobby() -> Option<peerparty_core::Lobby> {
 pub fn takes_joins() -> bool {
     discord::takes_joins() || social::takes_joins()
 }
+
+#[cfg(test)]
+pub(crate) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
