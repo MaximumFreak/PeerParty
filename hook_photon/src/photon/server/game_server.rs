@@ -165,6 +165,11 @@ impl Server {
             ],
         );
         let suppress = g.flags & flag::SUPPRESS_ROOM_EVENTS != 0;
+        let joined_groups = g
+            .actors
+            .iter()
+            .find(|a| a.nr == nr)
+            .map_or([1, 0, 0, 0], |a| a.groups);
         let cache = g.cache.clone();
         let (count, max) = (g.actors.len(), g.max_players);
         let Some(c) = self.conns.get_mut(&id) else {
@@ -218,8 +223,11 @@ impl Server {
             );
         }
         for e in cache {
-            // Newly joined actors start subscribed only to interest group 0.
-            if e.group != 0 {
+            // Newly joined actors start subscribed only to interest group 0;
+            // rejoining actors keep their existing group subscriptions.
+            if e.group != 0
+                && joined_groups[(e.group / 64) as usize] & (1u64 << (e.group % 64)) == 0
+            {
                 continue;
             }
             let mut p = vec![];
@@ -980,10 +988,11 @@ impl Server {
                 }
             }
             3 => {
-                // Legacy PUN Classic RemoveCache: remove cached events by (code, sender == me);
-                // code 0 matches any event code from this sender. Does not broadcast.
-                g.cache
-                    .retain(|e| !(e.sender == me && (code == 0 || e.code == code)));
+                // Legacy PUN Classic RemoveCache: remove cached events by (code, sender == me, group);
+                // code 0 matches any event code from this sender in that group. Does not broadcast.
+                g.cache.retain(|e| {
+                    !(e.sender == me && e.group == group && (code == 0 || e.code == code))
+                });
                 return;
             }
             6 => {
