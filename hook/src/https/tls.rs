@@ -225,6 +225,7 @@ impl CertCache {
 /// installation is serialized by `detour::arm_at`.
 struct TlsState {
     ca: OnceLock<Option<RootCa>>,
+    ca_bundle: OnceLock<Option<std::path::PathBuf>>,
     cert: LazyLock<Mutex<CertCache>>,
     pin: OnceLock<Option<std::ffi::CString>>,
     get_chain: DetourSlot<GetChainFn>,
@@ -239,6 +240,7 @@ impl TlsState {
     const fn new() -> Self {
         Self {
             ca: OnceLock::new(),
+            ca_bundle: OnceLock::new(),
             cert: LazyLock::new(|| Mutex::new("https.tls.cert", CertCache::new())),
             pin: OnceLock::new(),
             get_chain: DetourSlot::new(),
@@ -257,7 +259,7 @@ pub(super) fn os_error(what: &str) -> String {
 
 /// The single per-process session Root CA, created once on first use.
 fn root_ca() -> Option<&'static RootCa> {
-    STATE
+    let ca = STATE
         .ca
         .get_or_init(|| match make_root_ca() {
             Ok(ca) => {
@@ -275,7 +277,27 @@ fn root_ca() -> Option<&'static RootCa> {
                 None
             }
         })
-        .as_ref()
+        .as_ref()?;
+    ensure_ca_bundle_for(ca);
+    Some(ca)
+}
+
+/// Ensures the per-process PEM CA bundle containing Windows ROOT certs plus the session
+/// Root CA has been written and exported via `SSL_CERT_FILE` and `CURL_CA_BUNDLE`.
+fn ensure_ca_bundle_for(ca: &RootCa) {
+    STATE.ca_bundle.get_or_init(|| match export_ca_bundle(ca) {
+        Ok((path, count)) => {
+            log!(
+                "https tls CA bundle ready at {} ({count} certs, SSL_CERT_FILE/CURL_CA_BUNDLE set)",
+                path.display()
+            );
+            Some(path)
+        }
+        Err(e) => {
+            log!("https tls CA bundle export failed: {e}");
+            None
+        }
+    });
 }
 
 /// The base server leaf certificate and credentials, signed by `root_ca()`, minted on first
@@ -1133,6 +1155,196 @@ crate::sys::ffi::ffi_fn! {
         });
         with_our_root(store, ca)
     }
+}
+
+// ---- PEM CA bundle export for OpenSSL / statically-linked libcurl ----
+//
+// Engines that statically link libcurl + OpenSSL (or Python/Node/Go runtimes) ignore
+// crypt32 hooks and verify TLS peers against the file named by `SSL_CERT_FILE` /
+// `CURL_CA_BUNDLE`. We export the Windows ROOT system store plus PeerParty's session
+// Root CA into a per-process PEM bundle and set both env vars in-process (via
+// `SetEnvironmentVariableW` and, when loaded, `ucrtbase!_wputenv_s` so C-runtime
+// `getenv()` sees the updated path too).
+
+const MAX_EXISTING_CA_BUNDLE_BYTES: u64 = 16 * 1024 * 1024;
+const CERT_SYSTEM_STORE_CURRENT_USER: u32 = 0x0001_0000;
+const CERT_STORE_READONLY_FLAG: u32 = 0x0000_8000;
+
+/// Encodes a DER X.509 certificate as standard PEM with 64-character base64 lines.
+pub(crate) fn der_to_pem(der: &[u8]) -> String {
+    let b64 = crate::util::encoding::base64(der);
+    let mut out = String::with_capacity(b64.len() + 80);
+    out.push_str("-----BEGIN CERTIFICATE-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        if let Ok(line) = std::str::from_utf8(chunk) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str("-----END CERTIFICATE-----\n");
+    out
+}
+
+/// Builds a PEM CA bundle from Windows ROOT store DER certificates (or an existing
+/// PEM bundle if one was already configured) plus PeerParty's session Root CA.
+/// Returns `(pem_text, cert_count)`.
+pub(crate) fn build_ca_bundle_pem(
+    root_ders: &[Vec<u8>],
+    session_ca_der: &[u8],
+    existing_pem: Option<&str>,
+) -> (String, usize) {
+    let session_pem = der_to_pem(session_ca_der);
+    if let Some(existing) = existing_pem {
+        let mut out = String::with_capacity(existing.len() + session_pem.len() + 2);
+        out.push_str(existing);
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        let mut count = existing.matches("-----BEGIN CERTIFICATE-----").count();
+        if !existing.contains(session_pem.trim()) {
+            out.push_str(&session_pem);
+            count += 1;
+        }
+        return (out, count);
+    }
+
+    let mut seen: std::collections::HashSet<&[u8]> =
+        std::collections::HashSet::with_capacity(root_ders.len() + 1);
+    let mut out = String::with_capacity((root_ders.len() + 1) * 1600);
+    let mut count = 0usize;
+    for der in root_ders {
+        if der.is_empty() || !seen.insert(der.as_slice()) {
+            continue;
+        }
+        out.push_str(&der_to_pem(der));
+        count += 1;
+    }
+    if !session_ca_der.is_empty() && !seen.contains(session_ca_der) {
+        out.push_str(&session_pem);
+        count += 1;
+    }
+    (out, count)
+}
+
+/// Reads all non-empty DER-encoded certificates from the Windows ROOT system store,
+/// bypassing our own `detour_open_store` hook via the `MAKING` guard.
+fn read_windows_root_store_ders() -> Vec<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::CertEnumCertificatesInStore;
+    struct MakingGuard(bool);
+    impl Drop for MakingGuard {
+        fn drop(&mut self) {
+            MAKING.with(|m| m.set(self.0));
+        }
+    }
+    let nested = MAKING.with(|m| m.replace(true));
+    let _guard = MakingGuard(nested);
+
+    let store_name = wide("ROOT");
+    let store = unsafe {
+        CertOpenStore(
+            CERT_STORE_PROV_SYSTEM_W as _,
+            0,
+            0,
+            CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG,
+            store_name.as_ptr().cast(),
+        )
+    };
+    if store.is_null() {
+        return Vec::new();
+    }
+    let mut ders = Vec::new();
+    let mut prev: *mut CERT_CONTEXT = ptr::null_mut();
+    loop {
+        prev = unsafe { CertEnumCertificatesInStore(store, prev) };
+        if prev.is_null() {
+            break;
+        }
+        let ctx = unsafe { &*prev };
+        if !ctx.pbCertEncoded.is_null() && ctx.cbCertEncoded > 0 {
+            let bytes = unsafe {
+                std::slice::from_raw_parts(ctx.pbCertEncoded, ctx.cbCertEncoded as usize)
+            };
+            ders.push(bytes.to_vec());
+        }
+    }
+    unsafe { CertCloseStore(store, 0) };
+    ders
+}
+
+/// Sets a process environment variable in both the Win32 PEB environment block and
+/// (when `ucrtbase.dll` is loaded) the C runtime's cached `_environ` table so
+/// statically-linked OpenSSL/libcurl calling `getenv()` sees the value immediately.
+fn set_process_env(name: &str, value: &str) {
+    use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    let name_w = wide(name);
+    let value_w = wide(value);
+    unsafe {
+        SetEnvironmentVariableW(name_w.as_ptr(), value_w.as_ptr());
+        let ucrt_name = wide("ucrtbase.dll");
+        let ucrt = GetModuleHandleW(ucrt_name.as_ptr());
+        if !ucrt.is_null()
+            && let Some(proc_addr) = GetProcAddress(ucrt, c"_wputenv_s".as_ptr().cast())
+        {
+            let wputenv_s: unsafe extern "C" fn(*const u16, *const u16) -> i32 =
+                std::mem::transmute(proc_addr);
+            let _ = wputenv_s(name_w.as_ptr(), value_w.as_ptr());
+        }
+    }
+}
+
+fn read_existing_ca_bundle_env() -> Option<String> {
+    for key in ["SSL_CERT_FILE", "CURL_CA_BUNDLE"] {
+        let Ok(path) = std::env::var(key) else {
+            continue;
+        };
+        if path.trim().is_empty() {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_file()
+            && meta.len() <= MAX_EXISTING_CA_BUNDLE_BYTES
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn export_ca_bundle(ca: &RootCa) -> Result<(std::path::PathBuf, usize), String> {
+    let existing = read_existing_ca_bundle_env();
+    let root_ders = if existing.is_none() {
+        read_windows_root_store_ders()
+    } else {
+        Vec::new()
+    };
+    let (pem, count) = build_ca_bundle_pem(&root_ders, &ca.encoded, existing.as_deref());
+
+    let dir = std::env::temp_dir().join("peerparty");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
+    let pid = std::process::id();
+    let final_path = dir.join(format!("ca-bundle-{pid}.pem"));
+    let tmp_path = dir.join(format!("ca-bundle-{pid}.pem.tmp"));
+
+    std::fs::write(&tmp_path, pem.as_bytes())
+        .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+    if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "rename {} -> {}: {e}",
+            tmp_path.display(),
+            final_path.display()
+        ));
+    }
+
+    let path_str = final_path.to_string_lossy();
+    set_process_env("SSL_CERT_FILE", &path_str);
+    set_process_env("CURL_CA_BUNDLE", &path_str);
+    Ok((final_path, count))
 }
 
 // ---- a server-side TLS stream ----
@@ -2090,5 +2302,64 @@ mod tests {
         assert_eq!(check_host("nk.offline-probe.test"), 0);
         assert_eq!(check_host("other.example.test"), 0x800B_010F);
         unsafe { CertFreeCertificateChain(chain) };
+    }
+
+    #[test]
+    fn der_to_pem_wraps_at_64_chars_and_round_trips() {
+        let der: Vec<u8> = (0..180u8).collect();
+        let pem = der_to_pem(&der);
+        assert!(pem.starts_with("-----BEGIN CERTIFICATE-----\n"));
+        assert!(pem.ends_with("-----END CERTIFICATE-----\n"));
+        let lines: Vec<&str> = pem.lines().collect();
+        assert!(lines[1..lines.len() - 1].iter().all(|l| l.len() <= 64));
+        let body: String = lines[1..lines.len() - 1].concat();
+        let decoded = crate::util::encoding::base64_decode(&body).expect("valid base64");
+        assert_eq!(decoded, der);
+    }
+
+    #[test]
+    fn build_ca_bundle_pem_deduplicates_and_merges_existing() {
+        let root_a = vec![1u8; 40];
+        let root_b = vec![2u8; 40];
+        let session = vec![3u8; 40];
+
+        let (pem, count) = build_ca_bundle_pem(
+            &[root_a.clone(), root_a.clone(), root_b.clone()],
+            &session,
+            None,
+        );
+        assert_eq!(count, 3);
+        assert_eq!(pem.matches("-----BEGIN CERTIFICATE-----").count(), 3);
+        assert!(pem.contains(der_to_pem(&session).trim()));
+
+        // Merging into an existing bundle appends the session CA once.
+        let existing = der_to_pem(&root_a);
+        let (merged, merged_count) = build_ca_bundle_pem(&[], &session, Some(&existing));
+        assert_eq!(merged_count, 2);
+        assert!(merged.contains(der_to_pem(&root_a).trim()));
+        assert!(merged.contains(der_to_pem(&session).trim()));
+
+        // Merging again when session CA is already present does not duplicate it.
+        let (idempotent, idempotent_count) = build_ca_bundle_pem(&[], &session, Some(&merged));
+        assert_eq!(idempotent_count, 2);
+        assert_eq!(idempotent.matches("-----BEGIN CERTIFICATE-----").count(), 2);
+    }
+
+    #[test]
+    fn root_ca_exports_pem_bundle_and_sets_env_vars() {
+        let ca = root_ca().expect("session Root CA");
+        let ssl = std::env::var("SSL_CERT_FILE").expect("SSL_CERT_FILE set");
+        let curl = std::env::var("CURL_CA_BUNDLE").expect("CURL_CA_BUNDLE set");
+        assert_eq!(ssl, curl);
+        let contents = std::fs::read_to_string(&ssl).expect("CA bundle file readable");
+        let expected_pem = der_to_pem(&ca.encoded);
+        assert!(
+            contents.contains(expected_pem.trim()),
+            "exported CA bundle must include session Root CA"
+        );
+        assert!(
+            contents.matches("-----BEGIN CERTIFICATE-----").count() >= 1,
+            "exported CA bundle must contain at least the session Root CA"
+        );
     }
 }
