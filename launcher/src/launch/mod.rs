@@ -367,24 +367,36 @@ fn players_saves(
         return Ok((vec![lock], Some(p)));
     }
     if l.multi {
-        return Ok(match saves.lock_first_free(0) {
-            Some((p, lock)) => {
-                if p > 0 && !shared {
-                    copy_from_first(&saves, p, l.copy_saves, seed);
-                }
-                eprintln!(
-                    "peerparty: this copy is player {} (the first no other copy of the game is)",
-                    p + 1
-                );
-                (vec![lock], Some(p))
+        let Some((p, lock)) = saves.lock_first_free(0) else {
+            eprintln!(
+                "peerparty: every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives"
+            );
+            return Ok((Vec::new(), None));
+        };
+        let (p, lock) = if p > 0 && !shared && (l.copy_saves || seed) {
+            // Release before copying: `saves.copy` checks that no player lock is held.
+            drop(lock);
+            copy_from_first(&saves, p, l.copy_saves, seed);
+            match saves.lock_player(p) {
+                Ok(l) => (p, l),
+                Err(_) => match saves.lock_first_free(0) {
+                    Some((next_p, next_lock)) => (next_p, next_lock),
+                    None => {
+                        eprintln!(
+                            "peerparty: every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives"
+                        );
+                        return Ok((Vec::new(), None));
+                    }
+                },
             }
-            None => {
-                eprintln!(
-                    "peerparty: every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives"
-                );
-                (Vec::new(), None)
-            }
-        });
+        } else {
+            (p, lock)
+        };
+        eprintln!(
+            "peerparty: this copy is player {} (the first no other copy of the game is)",
+            p + 1
+        );
+        return Ok((vec![lock], Some(p)));
     }
     // Alone: player 1, when no other run is.
     Ok(match saves.lock_player(0) {
