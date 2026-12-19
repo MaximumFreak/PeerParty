@@ -31,15 +31,15 @@ use super::abi::{
 };
 use super::pump_core;
 use super::state::{
-    ActivityData, ActivityManagerObj, AppManagerObj, CoreObject, ImageManagerObj, LobbyManagerObj,
-    LobbyMemberTransactionObj, LobbySearchQueryObj, LobbyTransactionObj, LocalLobby, MetaOp, NS,
-    NetworkManagerObj, OVERLAY_VISIBLE, OverlayManagerObj, PendingJoin, PendingSearch,
-    RelationshipManagerObj, SOCK_LOBBY_CHAT, SOCK_LOBBY_NET, SOCK_NET, SearchFilter, SearchSort,
-    StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj, clear_active_state_if,
-    copy_cstr_out, discord_lobby_id, generate_lobby_id, generate_lobby_secret, lan,
-    lobby_matches_filters, lock_sdk, make_user, my_network_peer_id, my_user_id, my_username,
-    parse_activity_secret, peer_from_route, peer_of_user, read_cstr, sort_search_results,
-    write_fixed_cstr,
+    ActivityData, ActivityManagerObj, AppManagerObj, CoreObject, HIDDEN_PREFIX, ImageManagerObj,
+    LobbyManagerObj, LobbyMemberTransactionObj, LobbySearchQueryObj, LobbyTransactionObj,
+    LocalLobby, MetaOp, NS, NetworkManagerObj, OVERLAY_VISIBLE, OverlayManagerObj, PendingJoin,
+    PendingSearch, RelationshipManagerObj, SOCK_LOBBY_CHAT, SOCK_LOBBY_NET, SOCK_NET, SearchFilter,
+    SearchSort, StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj,
+    clear_active_state_if, copy_cstr_out, discord_lobby_id, generate_lobby_id,
+    generate_lobby_secret, lan, lobby_matches_filters, lock_sdk, make_user, my_network_peer_id,
+    my_user_id, my_username, parse_activity_secret, peer_from_route, peer_of_user, read_cstr,
+    sort_search_results, write_fixed_cstr,
 };
 use crate::sys::ffi::ffi_fn;
 use crate::{invite, ipc, log, net, overlay};
@@ -843,6 +843,9 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         let k = read_cstr(key);
+        if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
+            return DISCORD_RESULT_INVALID_PAYLOAD;
+        }
         let v = read_cstr(value);
         unsafe { (*txn.cast::<LobbyTransactionObj>()).meta_ops.push(MetaOp::Set(k, v)) };
         DISCORD_RESULT_OK
@@ -858,6 +861,9 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         let k = read_cstr(key);
+        if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
+            return DISCORD_RESULT_INVALID_PAYLOAD;
+        }
         unsafe { (*txn.cast::<LobbyTransactionObj>()).meta_ops.push(MetaOp::Delete(k)) };
         DISCORD_RESULT_OK
     }
@@ -890,6 +896,9 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         let k = read_cstr(key);
+        if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
+            return DISCORD_RESULT_INVALID_PAYLOAD;
+        }
         let v = read_cstr(value);
         unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).meta_ops.push(MetaOp::Set(k, v)) };
         DISCORD_RESULT_OK
@@ -905,6 +914,9 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         let k = read_cstr(key);
+        if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
+            return DISCORD_RESULT_INVALID_PAYLOAD;
+        }
         unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).meta_ops.push(MetaOp::Delete(k)) };
         DISCORD_RESULT_OK
     }
@@ -1875,12 +1887,9 @@ ffi_fn! {
         };
         let mut st = lock_sdk(&core.state, "discord.lobby");
         if let Some(lan) = lan() {
-            // Avoid truncating unfiltered/unsorted LAN results before local filtering and sorting.
-            let max_results = if q.filters.is_empty() && q.sort.is_none() {
-                q.limit.unwrap_or(50)
-            } else {
-                q.limit.unwrap_or(50).max(256)
-            };
+            // Always over-fetch before local filtering (which also drops locked/non-public lobbies)
+            // and sorting, then truncate to `q.limit` in `Event::SearchDone`.
+            let max_results = q.limit.unwrap_or(50).max(256);
             let sid = lan.search(Query {
                 namespace: NS.into(),
                 lobby_id: None,

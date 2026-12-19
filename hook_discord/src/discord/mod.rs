@@ -476,7 +476,7 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             if !known_discord && !is_discord_ns {
                 return;
             }
-            let lid = st
+            let mut lid = st
                 .lan_to_discord_lobby
                 .get(&lobby)
                 .copied()
@@ -486,6 +486,7 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
                 && l.namespace == NS
             {
                 let local = LocalLobby::from_lan_lobby(l, true, lan_ref);
+                lid = local.id;
                 st.lan_to_discord_lobby
                     .insert(local.lan_id.clone(), local.id);
                 st.lobbies.insert(local.id, local);
@@ -501,7 +502,10 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
                 }
                 MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
                     let is_self = lan_ref.map_or_else(|| uid == my_user_id(), |l| l.me() == member);
-                    if is_self {
+                    let still_in_lobby = lan_lobby
+                        .as_ref()
+                        .is_some_and(|l| l.members.iter().any(|m| m.id == member));
+                    if is_self && !still_in_lobby {
                         if let Some(local) = st.lobbies.get_mut(&lid) {
                             local.connected = false;
                             local.members.retain(|&m| m != uid);
@@ -510,7 +514,8 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
                         }
                         st.lobby_network_connected.remove(&lid);
                         st.lobby_channels.retain(|&(id, _), _| id != lid);
-                    } else if lan_lobby.is_none()
+                    } else if !is_self
+                        && lan_lobby.is_none()
                         && let Some(local) = st.lobbies.get_mut(&lid)
                     {
                         local.members.retain(|&m| m != uid);
