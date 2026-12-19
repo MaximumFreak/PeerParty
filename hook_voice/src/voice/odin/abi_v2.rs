@@ -404,6 +404,12 @@ struct SocketState {
     send_closed: bool,
 }
 
+struct DeferredFree {
+    cipher_ptr: usize,
+    sockets: Vec<usize>,
+    room_ptr: usize,
+}
+
 struct V2State {
     initialized: bool,
     next_id: usize,
@@ -415,6 +421,8 @@ struct V2State {
     sockets: HashMap<usize, SocketState>,
     inbound_sockets: HashMap<(usize, u32, i32), usize>,
     pump_stop: Option<Arc<AtomicBool>>,
+    pump_thread: Option<std::thread::JoinHandle<()>>,
+    deferred_frees: Vec<DeferredFree>,
     log_hook: Option<(u32, OdinLoggingHook)>,
 }
 
@@ -431,6 +439,8 @@ impl Default for V2State {
             sockets: HashMap::new(),
             inbound_sockets: HashMap::new(),
             pump_stop: None,
+            pump_thread: None,
+            deferred_frees: Vec::new(),
             log_hook: None,
         }
     }
@@ -438,6 +448,33 @@ impl Default for V2State {
 
 static STATE: LazyLock<Mutex<V2State>> =
     LazyLock::new(|| Mutex::new("voice.odin.v2.state", V2State::default()));
+
+/// Serializes out-of-lock callback dispatch against `odin_room_free` / `odin_shutdown`
+/// so freed `OdinRoom` / `OdinSocket` / `OdinCipher` pointers are never dereferenced
+/// concurrently. Never acquired while holding `STATE`.
+static DISPATCH_LOCK: LazyLock<Mutex<()>> =
+    LazyLock::new(|| Mutex::new("voice.odin.v2.dispatch", ()));
+
+thread_local! {
+    static IN_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn free_v2_resources(cipher_ptr: usize, sockets: Vec<usize>, room_ptr: usize) {
+    if cipher_ptr != 0 {
+        let cp = cipher_ptr as *mut OdinCipher;
+        if let Some(free_fn) = unsafe { (*cp).free } {
+            unsafe { free_fn(cp) };
+        }
+    }
+    for sp in sockets {
+        if sp != 0 {
+            drop(unsafe { Box::from_raw(sp as *mut OdinSocket) });
+        }
+    }
+    if room_ptr != 0 {
+        drop(unsafe { Box::from_raw(room_ptr as *mut OdinRoom) });
+    }
+}
 
 impl V2State {
     fn alloc_id(&mut self) -> usize {
@@ -547,6 +584,19 @@ fn to_cstring(s: &str) -> CString {
 }
 
 fn dispatch_calls(calls: Vec<PendingV2Call>) {
+    if calls.is_empty() {
+        return;
+    }
+    let _guard = if IN_DISPATCH.get() {
+        None
+    } else {
+        Some(crate::voice::lock_sdk(
+            &DISPATCH_LOCK,
+            "voice.odin.v2.dispatch",
+        ))
+    };
+    let prev = IN_DISPATCH.replace(true);
+
     for call in calls {
         match call {
             PendingV2Call::Rpc {
@@ -585,10 +635,11 @@ fn dispatch_calls(calls: Vec<PendingV2Call>) {
                                 plain.len() as u32,
                             )
                         };
-                        if n >= 0 {
-                            plain.truncate(n as usize);
-                            bytes = plain;
+                        if n < 0 || (n as usize) > plain.len() {
+                            continue;
                         }
+                        plain.truncate(n as usize);
+                        bytes = plain;
                     }
                 }
                 unsafe {
@@ -618,6 +669,17 @@ fn dispatch_calls(calls: Vec<PendingV2Call>) {
             }
         }
     }
+
+    IN_DISPATCH.set(prev);
+    if !prev {
+        let to_free = {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            std::mem::take(&mut s.deferred_frees)
+        };
+        for item in to_free {
+            free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
+        }
+    }
 }
 
 fn rpc_notification(method: &str, params: json::Json) -> CString {
@@ -630,8 +692,8 @@ fn rpc_notification(method: &str, params: json::Json) -> CString {
     to_cstring(&s)
 }
 
-fn start_pump_thread(stop: Arc<AtomicBool>) {
-    let _ = std::thread::Builder::new()
+fn start_pump_thread(stop: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
         .name("peerparty-odin-v2".into())
         .spawn(move || {
             while !stop.load(Ordering::Relaxed) {
@@ -640,7 +702,8 @@ fn start_pump_thread(stop: Arc<AtomicBool>) {
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
-        });
+        })
+        .ok()
 }
 
 fn pump_once(lan: &Lan) {
@@ -676,7 +739,7 @@ fn pump_once(lan: &Lan) {
                                 r.own_peer_id,
                                 &r.own_user_id,
                                 &r.own_user_data,
-                                r.own_pos,
+                                Some(r.own_pos),
                             );
                             hellos.push((voice_room.clone(), peer, msg));
                         }
@@ -1012,7 +1075,7 @@ crate::sys::ffi::ffi_fn! {
             net::subscribe(Front::Odin);
             let stop = Arc::new(AtomicBool::new(false));
             s.pump_stop = Some(stop.clone());
-            start_pump_thread(stop);
+            s.pump_thread = start_pump_thread(stop);
             log!("odin(v2): runtime initialized");
         }
         OdinError::Success
@@ -1028,6 +1091,8 @@ crate::sys::ffi::ffi_fn! {
         let rooms_to_leave: Vec<String>;
         let ciphers_to_free: Vec<usize>;
         let sockets_to_free: Vec<usize>;
+        let deferred: Vec<DeferredFree>;
+        let pump_thread: Option<std::thread::JoinHandle<()>>;
         {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
             if !s.initialized {
@@ -1037,6 +1102,7 @@ crate::sys::ffi::ffi_fn! {
             if let Some(stop) = s.pump_stop.take() {
                 stop.store(true, Ordering::Relaxed);
             }
+            pump_thread = s.pump_thread.take();
             rooms_to_leave = s
                 .rooms
                 .values()
@@ -1049,9 +1115,18 @@ crate::sys::ffi::ffi_fn! {
                 .filter_map(|r| (r.cipher_ptr != 0).then_some(r.cipher_ptr))
                 .collect();
             sockets_to_free = s.sockets.values().map(|sk| sk.ptr).collect();
+            deferred = std::mem::take(&mut s.deferred_frees);
             s.rooms.clear();
             s.sockets.clear();
             s.inbound_sockets.clear();
+        }
+        if let Some(handle) = pump_thread
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
+        if !IN_DISPATCH.get() {
+            let _drain = crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch");
         }
         if let Some(lan) = net::lan() {
             for vr in rooms_to_leave {
@@ -1059,13 +1134,11 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         for c in ciphers_to_free {
-            let cp = c as *mut OdinCipher;
-            if let Some(free_fn) = unsafe { (*cp).free } {
-                unsafe { free_fn(cp) };
-            }
+            free_v2_resources(c, Vec::new(), 0);
         }
-        for sp in sockets_to_free {
-            drop(unsafe { Box::from_raw(sp as *mut OdinSocket) });
+        free_v2_resources(0, sockets_to_free, 0);
+        for item in deferred {
+            free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
         }
         log!("odin(v2): runtime shut down");
     }
@@ -1155,7 +1228,7 @@ crate::sys::ffi::ffi_fn! {
             let ptr = raw_room as usize;
             let ud = parsed.initial_user_data.unwrap_or_default();
             let pos = parsed.initial_position.unwrap_or([0.0, 0.0, 0.0]);
-            let hello = encode_hello(own_peer_id, &parsed.user_id, &ud, pos);
+            let hello = encode_hello(own_peer_id, &parsed.user_id, &ud, parsed.initial_position);
             s.rooms.insert(
                 id,
                 RoomV2 {
@@ -1576,7 +1649,17 @@ crate::sys::ffi::ffi_fn! {
             let cp = cipher_ptr as *mut OdinCipher;
             if let Some(enc) = unsafe { (*cp).encrypt_datagram } {
                 let extra = unsafe { (*cp).additional_capacity_datagram } as usize;
-                let mut out = vec![0u8; raw_payload.len().saturating_add(extra).max(1)];
+                let max_cap = MAX_DATAGRAM_LEN.saturating_add(4096);
+                let Some(cap) = raw_payload.len().checked_add(extra) else {
+                    return err(OdinError::ArgumentInvalidCipher, "cipher capacity overflow");
+                };
+                if cap > max_cap || u32::try_from(cap).is_err() {
+                    return err(
+                        OdinError::ArgumentInvalidCipher,
+                        "cipher additional capacity exceeds limit",
+                    );
+                }
+                let mut out = vec![0u8; cap.max(1)];
                 let n = unsafe {
                     enc(
                         cp,
@@ -1586,12 +1669,11 @@ crate::sys::ffi::ffi_fn! {
                         out.len() as u32,
                     )
                 };
-                if n >= 0 {
-                    out.truncate(n as usize);
-                    out
-                } else {
-                    raw_payload
+                if n < 0 || (n as usize) > out.len() {
+                    return err(OdinError::ArgumentInvalidCipher, "cipher encryption failed");
                 }
+                out.truncate(n as usize);
+                out
             } else {
                 raw_payload
             }
@@ -1618,7 +1700,7 @@ crate::sys::ffi::ffi_fn! {
         }
         unsafe { odin_room_close(room) };
         let id = unsafe { (*room).id };
-        let (cipher_ptr, sockets_to_free) = {
+        let (cipher_ptr, sockets_to_free, deferred) = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
             let cp = s.rooms.remove(&id).map_or(0, |r| r.cipher_ptr);
             let sock_ids: Vec<usize> = s
@@ -1633,18 +1715,22 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
             s.inbound_sockets.retain(|&(rid, _, _), _| rid != id);
-            (cp, ptrs)
-        };
-        if cipher_ptr != 0 {
-            let cp = cipher_ptr as *mut OdinCipher;
-            if let Some(free_fn) = unsafe { (*cp).free } {
-                unsafe { free_fn(cp) };
+            if IN_DISPATCH.get() {
+                s.deferred_frees.push(DeferredFree {
+                    cipher_ptr: cp,
+                    sockets: ptrs,
+                    room_ptr: room as usize,
+                });
+                (0, Vec::new(), true)
+            } else {
+                (cp, ptrs, false)
             }
+        };
+        if !deferred {
+            let _drain = crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch");
+            drop(_drain);
+            free_v2_resources(cipher_ptr, sockets_to_free, room as usize);
         }
-        for sp in sockets_to_free {
-            drop(unsafe { Box::from_raw(sp as *mut OdinSocket) });
-        }
-        drop(unsafe { Box::from_raw(room) });
     }
 }
 

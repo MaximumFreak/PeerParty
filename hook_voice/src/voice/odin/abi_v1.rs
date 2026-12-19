@@ -347,6 +347,7 @@ struct V1State {
     streams: HashMap<OdinMediaStreamHandle, MediaStream>,
     resamplers: HashMap<OdinResamplerHandle, ResamplerState>,
     pump_stop: Option<Arc<AtomicBool>>,
+    pump_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Default for V1State {
@@ -363,6 +364,7 @@ impl Default for V1State {
             streams: HashMap::new(),
             resamplers: HashMap::new(),
             pump_stop: None,
+            pump_thread: None,
         }
     }
 }
@@ -581,8 +583,8 @@ fn dispatch_events(pending: Vec<(OdinRoomHandle, CallbackSlot, OwnedEvent)>) {
     }
 }
 
-fn start_pump_thread(stop: Arc<AtomicBool>) {
-    let _ = std::thread::Builder::new()
+fn start_pump_thread(stop: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
         .name("peerparty-odin-v1".into())
         .spawn(move || {
             while !stop.load(Ordering::Relaxed) {
@@ -591,7 +593,8 @@ fn start_pump_thread(stop: Arc<AtomicBool>) {
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
-        });
+        })
+        .ok()
 }
 
 fn pump_once(lan: &Lan) {
@@ -628,7 +631,7 @@ fn pump_once(lan: &Lan) {
                 match ev {
                     RoomEvent::Joined(peer) => {
                         if let Some(room) = s.rooms.get(&handle) {
-                            let pos = room.own_pos.map_or([0.0, 0.0, 0.0], |[x, y]| [x, y, 0.0]);
+                            let pos = room.own_pos.map(|[x, y]| [x, y, 0.0]);
                             let msg = encode_hello(
                                 room.own_peer_id as u32,
                                 &room.own_user_id,
@@ -701,11 +704,7 @@ fn pump_once(lan: &Lan) {
                                             active: false,
                                         },
                                     );
-                                    let pos = if hello.pos[0] == 0.0 && hello.pos[1] == 0.0 {
-                                        None
-                                    } else {
-                                        Some([hello.pos[0], hello.pos[1]])
-                                    };
+                                    let pos = hello.pos.map(|[x, y, _]| [x, y]);
                                     if let Some(room) = s.rooms.get_mut(&handle) {
                                         let cb = room.callback;
                                         room.peers.insert(
@@ -952,7 +951,7 @@ fn do_startup(config: OdinAudioStreamConfig) -> bool {
         net::subscribe(Front::Odin);
         let stop = Arc::new(AtomicBool::new(false));
         s.pump_stop = Some(stop.clone());
-        start_pump_thread(stop);
+        s.pump_thread = start_pump_thread(stop);
         log!(
             "odin(v1): runtime started ({} Hz, {} ch)",
             s.output_rate,
@@ -1034,6 +1033,7 @@ crate::sys::ffi::ffi_fn! {
             return;
         }
         let rooms_to_leave: Vec<String>;
+        let pump_thread: Option<std::thread::JoinHandle<()>>;
         {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
             if s.ref_count == 0 {
@@ -1046,6 +1046,7 @@ crate::sys::ffi::ffi_fn! {
             if let Some(stop) = s.pump_stop.take() {
                 stop.store(true, Ordering::Relaxed);
             }
+            pump_thread = s.pump_thread.take();
             rooms_to_leave = s
                 .rooms
                 .values()
@@ -1055,6 +1056,11 @@ crate::sys::ffi::ffi_fn! {
             s.rooms.clear();
             s.streams.clear();
             s.resamplers.clear();
+        }
+        if let Some(handle) = pump_thread
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
         }
         if let Some(lan) = net::lan() {
             for r in rooms_to_leave {
@@ -1242,55 +1248,77 @@ crate::sys::ffi::ffi_fn! {
         let parsed = parse_auth(&token_str, &fallback_user);
         let vr = voice_room_name(&parsed.room_id);
 
-        let (hello_msg, pending) = {
+        let (old_vr, hello_msg, pending) = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
-            let Some(r) = s.rooms.get_mut(&room) else {
-                return ERR_INVALID_HANDLE;
+            let mut stale_streams = Vec::new();
+            let (old_vr, hello, evs) = {
+                let Some(r) = s.rooms.get_mut(&room) else {
+                    return ERR_INVALID_HANDLE;
+                };
+                let old_vr = if r.joined && r.voice_room != vr {
+                    for rp in r.peers.values() {
+                        if let Some(mh) = rp.media_handle {
+                            stale_streams.push(mh);
+                        }
+                    }
+                    r.peers.clear();
+                    Some(r.voice_room.clone())
+                } else {
+                    None
+                };
+                r.room_id = parsed.room_id.clone();
+                r.voice_room = vr.clone();
+                r.customer = parsed.customer.clone();
+                r.own_user_id = parsed.user_id.clone();
+                if let Some(ud) = parsed.initial_user_data {
+                    r.own_user_data = ud;
+                }
+                r.joined = true;
+                let pos = r.own_pos.map(|[x, y]| [x, y, 0.0]);
+                let hello =
+                    encode_hello(r.own_peer_id as u32, &r.own_user_id, &r.own_user_data, pos);
+                let mut evs = Vec::new();
+                if let Some(cb) = r.callback {
+                    evs.push((
+                        room,
+                        cb,
+                        OwnedEvent::RoomConnectionStateChanged {
+                            state: OdinRoomConnectionState::Connecting,
+                            reason: OdinRoomConnectionStateChangeReason::ClientRequested,
+                        },
+                    ));
+                    evs.push((
+                        room,
+                        cb,
+                        OwnedEvent::RoomConnectionStateChanged {
+                            state: OdinRoomConnectionState::Connected,
+                            reason: OdinRoomConnectionStateChangeReason::ClientRequested,
+                        },
+                    ));
+                    evs.push((
+                        room,
+                        cb,
+                        OwnedEvent::Joined {
+                            room_id: to_cstring(&r.room_id),
+                            room_user_data: r.room_user_data.clone(),
+                            customer: to_cstring(&r.customer),
+                            own_peer_id: r.own_peer_id,
+                            own_user_id: to_cstring(&r.own_user_id),
+                        },
+                    ));
+                }
+                (old_vr, hello, evs)
             };
-            r.room_id = parsed.room_id.clone();
-            r.voice_room = vr.clone();
-            r.customer = parsed.customer.clone();
-            r.own_user_id = parsed.user_id.clone();
-            if let Some(ud) = parsed.initial_user_data {
-                r.own_user_data = ud;
+            for mh in stale_streams {
+                s.streams.remove(&mh);
             }
-            r.joined = true;
-            let pos = r.own_pos.map_or([0.0, 0.0, 0.0], |[x, y]| [x, y, 0.0]);
-            let hello = encode_hello(r.own_peer_id as u32, &r.own_user_id, &r.own_user_data, pos);
-            let mut evs = Vec::new();
-            if let Some(cb) = r.callback {
-                evs.push((
-                    room,
-                    cb,
-                    OwnedEvent::RoomConnectionStateChanged {
-                        state: OdinRoomConnectionState::Connecting,
-                        reason: OdinRoomConnectionStateChangeReason::ClientRequested,
-                    },
-                ));
-                evs.push((
-                    room,
-                    cb,
-                    OwnedEvent::RoomConnectionStateChanged {
-                        state: OdinRoomConnectionState::Connected,
-                        reason: OdinRoomConnectionStateChangeReason::ClientRequested,
-                    },
-                ));
-                evs.push((
-                    room,
-                    cb,
-                    OwnedEvent::Joined {
-                        room_id: to_cstring(&r.room_id),
-                        room_user_data: r.room_user_data.clone(),
-                        customer: to_cstring(&r.customer),
-                        own_peer_id: r.own_peer_id,
-                        own_user_id: to_cstring(&r.own_user_id),
-                    },
-                ));
-            }
-            (hello, evs)
+            (old_vr, hello, evs)
         };
 
         if let Some(lan) = net::lan() {
+            if let Some(prev) = old_vr {
+                voice::leave(lan, &prev);
+            }
             voice::join(lan, &vr, false, false);
             voice::send_data(lan, &vr, &hello_msg);
         }
@@ -1538,6 +1566,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(stream) = s.streams.get_mut(&media) else {
             return ERR_INVALID_HANDLE;
         };
+        if !stream.is_input {
+            return ERR_INVALID_ARGUMENT;
+        }
         if stream.room_handle.is_some() {
             return ERR_ALREADY_ADDED;
         }

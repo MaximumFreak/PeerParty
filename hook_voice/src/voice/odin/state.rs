@@ -224,21 +224,27 @@ fn parse_position_json(v: &json::Json) -> Option<[f32; 3]> {
     }
 }
 
-/// Encode a `HELLO` packet: peer_id(4) | uid_len(2) | uid | ud_len(4) | ud | pos(12).
-pub fn encode_hello(peer_id: u32, user_id: &str, user_data: &[u8], pos: [f32; 3]) -> Vec<u8> {
+/// Encode a `HELLO` packet: peer_id(4) | uid_len(2) | uid | ud_len(4) | ud | pos(12) | has_pos(1).
+pub fn encode_hello(
+    peer_id: u32,
+    user_id: &str,
+    user_data: &[u8],
+    pos: Option<[f32; 3]>,
+) -> Vec<u8> {
     let uid = user_id.as_bytes();
     let uid_len = uid.len().min(1024);
     let ud_len = user_data.len().min(MAX_USER_DATA);
-    let mut out = Vec::with_capacity(1 + 4 + 2 + uid_len + 4 + ud_len + 12);
+    let mut out = Vec::with_capacity(1 + 4 + 2 + uid_len + 4 + ud_len + 13);
     out.push(wire::HELLO);
     out.extend_from_slice(&peer_id.to_le_bytes());
     out.extend_from_slice(&(uid_len as u16).to_le_bytes());
     out.extend_from_slice(&uid[..uid_len]);
     out.extend_from_slice(&(ud_len as u32).to_le_bytes());
     out.extend_from_slice(&user_data[..ud_len]);
-    for c in pos {
+    for c in pos.unwrap_or([0.0, 0.0, 0.0]) {
         out.extend_from_slice(&c.to_le_bytes());
     }
+    out.push(u8::from(pos.is_some()));
     out
 }
 
@@ -247,7 +253,7 @@ pub struct HelloMsg {
     pub peer_id: u32,
     pub user_id: String,
     pub user_data: Vec<u8>,
-    pub pos: [f32; 3],
+    pub pos: Option<[f32; 3]>,
 }
 
 pub fn decode_hello(data: &[u8]) -> Option<HelloMsg> {
@@ -274,10 +280,14 @@ pub fn decode_hello(data: &[u8]) -> Option<HelloMsg> {
     let x = f32::from_le_bytes(data[ud_end..ud_end + 4].try_into().ok()?);
     let y = f32::from_le_bytes(data[ud_end + 4..ud_end + 8].try_into().ok()?);
     let z = f32::from_le_bytes(data[ud_end + 8..ud_end + 12].try_into().ok()?);
-    let pos = if x.is_finite() && y.is_finite() && z.is_finite() {
-        [x, y, z]
+    let has_pos = match data.get(ud_end + 12).copied() {
+        Some(flag) => flag != 0,
+        None => x != 0.0 || y != 0.0 || z != 0.0,
+    };
+    let pos = if has_pos && x.is_finite() && y.is_finite() && z.is_finite() {
+        Some([x, y, z])
     } else {
-        [0.0, 0.0, 0.0]
+        None
     };
     Some(HelloMsg {
         peer_id: peer_id.max(1),
@@ -644,13 +654,21 @@ mod tests {
 
     #[test]
     fn wire_round_trips_and_rejects_truncated_packets() {
-        let h = encode_hello(42, "alice", b"meta", [1.0, 2.0, 3.0]);
+        let h = encode_hello(42, "alice", b"meta", Some([1.0, 2.0, 3.0]));
         let decoded = decode_hello(&h).expect("valid hello");
         assert_eq!(decoded.peer_id, 42);
         assert_eq!(decoded.user_id, "alice");
         assert_eq!(decoded.user_data, b"meta");
-        assert_eq!(decoded.pos, [1.0, 2.0, 3.0]);
+        assert_eq!(decoded.pos, Some([1.0, 2.0, 3.0]));
         assert!(decode_hello(&h[..6]).is_none());
+
+        let h_origin = encode_hello(7, "bob", b"", Some([0.0, 0.0, 0.0]));
+        assert_eq!(
+            decode_hello(&h_origin).expect("origin hello").pos,
+            Some([0.0, 0.0, 0.0])
+        );
+        let h_none = encode_hello(8, "carol", b"", None);
+        assert_eq!(decode_hello(&h_none).expect("no-pos hello").pos, None);
 
         let p = encode_position([10.0, -5.0, 0.5]);
         assert_eq!(decode_position(&p), Some([10.0, -5.0, 0.5]));
