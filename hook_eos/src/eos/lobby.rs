@@ -53,7 +53,7 @@ struct Handles {
     /// them and prevent a stale timer from firing SUCCESS or draining a newer join's
     /// held events.
     next_delivery: u64,
-    delivering: HashMap<u64, (String, Vec<(usize, usize)>)>,
+    delivering: HashMap<u64, (String, bool, Vec<(usize, usize)>)>,
     /// Lobby id -> its notifications (updates, member changes) held back while its join
     /// is in flight or its answer waits out JOIN_LATENCY: a game hears of the lobby
     /// only once its join has been answered, as from Epic.
@@ -274,7 +274,7 @@ fn drop_join(id: &str) {
         let mut h = super::lock_sdk(&H, "eos.lobby.h");
         h.held.remove(id);
         let mut waiting = h.joins.remove(id).unwrap_or_default();
-        h.delivering.retain(|_, (lobby, w)| {
+        h.delivering.retain(|_, (lobby, _, w)| {
             if lobby == id {
                 waiting.append(w);
                 false
@@ -290,7 +290,7 @@ fn drop_join(id: &str) {
 }
 
 /// Starts a join (`start`), or adds the call to the one already in flight (or waiting
-/// out JOIN_LATENCY) for `id`.
+/// out JOIN_LATENCY after succeeding) for `id`.
 fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(), LobbyError>) {
     let err = {
         let mut h = super::lock_sdk(&H, "eos.lobby.h");
@@ -298,7 +298,8 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
             waiting.push((cb, cd));
             return;
         }
-        if let Some((_, waiting)) = h.delivering.values_mut().find(|(l, _)| l == &id) {
+        if let Some((_, _, waiting)) = h.delivering.values_mut().find(|(l, ok, _)| *ok && l == &id)
+        {
             waiting.push((cb, cd));
             return;
         }
@@ -576,6 +577,7 @@ fn notify(ev: &Event) {
             unsafe { call(done.0, &info) };
         }
         Event::JoinDone { lobby, result } => {
+            let joined = *result == JoinResult::Ok;
             let (token, count) = {
                 let mut h = super::lock_sdk(&H, "eos.lobby.h");
                 let Some(waiting) = h.joins.remove(lobby) else {
@@ -584,16 +586,16 @@ fn notify(ev: &Event) {
                 let count = waiting.len();
                 let token = h.next_delivery;
                 h.next_delivery = h.next_delivery.wrapping_add(1);
-                h.delivering.insert(token, (lobby.clone(), waiting));
+                h.delivering.insert(token, (lobby.clone(), joined, waiting));
                 (token, count)
             };
             trace("EOS_Lobby_JoinLobby(done)", || {
                 format!("{lobby} {result:?} ({count} call(s))")
             });
             let (code, id) = (join_result(*result), intern(lobby) as usize);
-            let (lobby, joined) = (lobby.clone(), *result == JoinResult::Ok);
+            let lobby = lobby.clone();
             later_after(JOIN_LATENCY, move || {
-                let Some((_, waiting)) =
+                let Some((_, _, waiting)) =
                     super::lock_sdk(&H, "eos.lobby.h").delivering.remove(&token)
                 else {
                     return;
@@ -611,7 +613,7 @@ fn notify(ev: &Event) {
                 let held = {
                     let mut h = super::lock_sdk(&H, "eos.lobby.h");
                     let newer = h.joins.contains_key(&lobby)
-                        || h.delivering.values().any(|(l, _)| l == &lobby);
+                        || h.delivering.values().any(|(l, _, _)| l == &lobby);
                     if newer {
                         Vec::new()
                     } else {
@@ -2074,7 +2076,7 @@ mod tests {
             h.next_delivery = h.next_delivery.wrapping_add(1);
             h.delivering.insert(
                 token,
-                (id.clone(), vec![(on_done as *const () as usize, 7)]),
+                (id.clone(), true, vec![(on_done as *const () as usize, 7)]),
             );
             h.held
                 .insert(id.clone(), vec![Event::LobbyUpdated { lobby: id.clone() }]);
@@ -2280,7 +2282,8 @@ mod tests {
             let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
             let token = h.next_delivery;
             h.next_delivery = h.next_delivery.wrapping_add(1);
-            h.delivering.insert(token, (id.clone(), vec![(1, 10)]));
+            h.delivering
+                .insert(token, (id.clone(), true, vec![(1, 10)]));
             token
         };
         let mut started = 0;
@@ -2291,8 +2294,33 @@ mod tests {
         assert_eq!(started, 0);
         {
             let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
-            assert_eq!(h.delivering[&token].1, vec![(1, 10), (2, 20)]);
+            assert_eq!(h.delivering[&token].2, vec![(1, 10), (2, 20)]);
             h.delivering.remove(&token);
+        }
+
+        // A failed pending delivery does not swallow a retry.
+        let fail_id = "delivering-fail-retry-lobby".to_string();
+        let fail_token = {
+            let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+            let token = h.next_delivery;
+            h.next_delivery = h.next_delivery.wrapping_add(1);
+            h.delivering
+                .insert(token, (fail_id.clone(), false, vec![(3, 30)]));
+            token
+        };
+        let mut retried = 0;
+        begin_join(fail_id.clone(), 4, 40, || {
+            retried += 1;
+            Ok(())
+        });
+        assert_eq!(retried, 1);
+        {
+            let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+            assert_eq!(h.delivering[&fail_token].2, vec![(3, 30)]);
+            assert_eq!(h.joins[&fail_id], vec![(4, 40)]);
+            h.delivering.remove(&fail_token);
+            h.joins.remove(&fail_id);
+            h.held.remove(&fail_id);
         }
 
         use std::sync::atomic::{AtomicI32, Ordering};
