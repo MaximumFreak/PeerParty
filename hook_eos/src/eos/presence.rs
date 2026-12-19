@@ -566,6 +566,11 @@ fn changed(peer: PeerId) {
     });
 }
 
+fn join_info_cstr(connect: &str) -> std::ffi::CString {
+    let clamped = super::clamp(connect, MAX_VALUE_LEN);
+    std::ffi::CString::new(clamped.replace('\0', "")).unwrap_or_default()
+}
+
 pub fn on_event(lan: &Lan, ev: &Event) {
     match ev {
         Event::PeerJoined(p) | Event::PresenceChanged(p) => changed(*p),
@@ -590,7 +595,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 .next_ui_event
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             trace("JoinGameAccepted", || format!("from {from}: {connect}"));
-            let c_join = std::ffi::CString::new(connect.replace('\0', "")).unwrap_or_default();
+            let c_join = join_info_cstr(connect);
             for_each_listener(Kind::JoinGameAccepted, None, |f, cd| {
                 let info = JoinGameAcceptedInfo {
                     ClientData: cd,
@@ -932,5 +937,12 @@ mod tests {
         assert_eq!(m.status, None);
         assert_eq!(m.data.len(), MAX_DATA_KEYS);
         assert_eq!(m.data.get("k00").map(String::as_str), Some("v2"));
+
+        // Invite join info is clamped to MAX_VALUE_LEN at a UTF-8 boundary and NUL-free.
+        let long_utf8 = "é".repeat(200);
+        let c_join = join_info_cstr(&long_utf8);
+        assert!(c_join.as_bytes().len() <= MAX_VALUE_LEN);
+        assert!(c_join.to_str().unwrap().chars().all(|c| c == 'é'));
+        assert_eq!(join_info_cstr("a\0b").to_str().unwrap(), "ab");
     }
 }

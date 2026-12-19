@@ -338,7 +338,10 @@ unsafe fn notify(kind: Kind, o: *const abi::LocalSocketOptions, cd: usize, f: us
     let socket = if o.is_null() {
         None
     } else {
-        unsafe { socket_name((*o).SocketId) }
+        let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
+            return 0;
+        };
+        socket
     };
     add_listener(kind, f, cd, socket)
 }
@@ -1009,5 +1012,46 @@ mod tests {
             std::str::from_utf8(&s.SocketName[..end]),
             Ok("日".repeat(10).as_str())
         );
+    }
+
+    #[test]
+    fn notify_rejects_invalid_non_null_socket_id_instead_of_wildcard() {
+        let _guard = super::super::test_lock();
+        unsafe extern "system" fn dummy(_info: *const abi::ConnectionInfo) {}
+        let cb = dummy as *const () as usize;
+
+        // Empty SocketName must return 0 (EOS_INVALID_NOTIFICATIONID).
+        let empty = abi::SocketId {
+            ApiVersion: abi::P2P_SOCKETID_API,
+            SocketName: [0; abi::SOCKET_NAME_SIZE],
+        };
+        let opts_empty = abi::LocalSocketOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            SocketId: &empty,
+        };
+        assert_eq!(unsafe { notify_request(0, &opts_empty, 0, cb) }, 0);
+
+        // Unterminated SocketName must return 0.
+        let unterminated = abi::SocketId {
+            ApiVersion: abi::P2P_SOCKETID_API,
+            SocketName: [b'A'; abi::SOCKET_NAME_SIZE],
+        };
+        let opts_unterm = abi::LocalSocketOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            SocketId: &unterminated,
+        };
+        assert_eq!(unsafe { notify_request(0, &opts_unterm, 0, cb) }, 0);
+
+        // Null SocketId registers a valid wildcard listener.
+        let opts_wild = abi::LocalSocketOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            SocketId: std::ptr::null(),
+        };
+        let wild_id = unsafe { notify_request(0, &opts_wild, 0, cb) };
+        assert_ne!(wild_id, 0);
+        unsafe { remove_notify(0, wild_id) };
     }
 }

@@ -17,7 +17,7 @@
 //! Not tried in a game yet.
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_char;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -66,8 +66,8 @@ struct State {
     /// Received invites not yet finalized: id -> (sender, payload).
     received: HashMap<String, (PeerId, String)>,
     next_id: u64,
-    /// Requests to join we received and haven't answered.
-    requests: HashSet<PeerId>,
+    /// Requests to join we received and haven't answered (bounded FIFO).
+    requests: VecDeque<PeerId>,
     /// Players we asked to join, and when: only they can answer (`ASKED_FOR`).
     asked: HashMap<PeerId, Instant>,
     rtj_disabled: bool,
@@ -81,6 +81,25 @@ const MAX_ASKED: usize = 64;
 const MAX_RECEIVED: usize = 64;
 
 impl State {
+    fn record_request(&mut self, peer: PeerId) {
+        if self.requests.contains(&peer) {
+            return;
+        }
+        while self.requests.len() >= MAX_RECEIVED {
+            self.requests.pop_front();
+        }
+        self.requests.push_back(peer);
+    }
+
+    fn take_request(&mut self, peer: PeerId) -> bool {
+        if let Some(i) = self.requests.iter().position(|p| *p == peer) {
+            self.requests.remove(i);
+            true
+        } else {
+            false
+        }
+    }
+
     fn ask(&mut self, peer: PeerId, now: Instant) {
         self.asked
             .retain(|_, at| now.duration_since(*at) < ASKED_FOR);
@@ -369,10 +388,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// Answers a request to join we received; false if there was none from that player.
 fn answer(peer: PeerId, accept: bool) -> bool {
-    if !super::lock_sdk(&S, "eos.custominvites.s")
-        .requests
-        .remove(&peer)
-    {
+    if !super::lock_sdk(&S, "eos.custominvites.s").take_request(peer) {
         return false;
     }
     send_to(peer, if accept { RTJ_ACCEPT } else { RTJ_REJECT })
@@ -510,9 +526,7 @@ fn receive_request(from: PeerId, connect: &str) {
         return;
     }
     let decision = crate::invite::decision(from, connect, None);
-    super::lock_sdk(&S, "eos.custominvites.s")
-        .requests
-        .insert(from);
+    super::lock_sdk(&S, "eos.custominvites.s").record_request(from);
     trace("RequestToJoinReceived", || format!("from {from}"));
     if decision.received() {
         for_each_listener(Kind::RequestToJoinReceived, None, |f, cd| {
@@ -524,10 +538,9 @@ fn receive_request(from: PeerId, connect: &str) {
             unsafe { call(f, &info) };
         });
     }
-    if !decision.accept() {
+    if !decision.accept() || !answer(from, true) {
         return;
     }
-    answer(from, true);
     for_each_listener(Kind::RequestToJoinAccepted, None, |f, cd| {
         let info = RequestToJoinOverlayInfo {
             ClientData: cd,
@@ -585,19 +598,21 @@ fn parse(connect: &str) -> Option<Message<'_>> {
 }
 
 pub fn on_event(_lan: &Lan, ev: &Event) {
-    let Event::Invite {
-        from,
-        connect,
-        lobby: None,
-    } = ev
-    else {
-        return;
-    };
-    match parse(connect) {
-        Some(Message::Invite(p)) => receive_invite(*from, connect, p),
-        Some(Message::RequestToJoin) => receive_request(*from, connect),
-        Some(Message::Response(a)) => receive_response(*from, a),
-        None => {}
+    match ev {
+        Event::PeerLeft(peer) => {
+            super::lock_sdk(&S, "eos.custominvites.s").take_request(*peer);
+        }
+        Event::Invite {
+            from,
+            connect,
+            lobby: None,
+        } => match parse(connect) {
+            Some(Message::Invite(p)) => receive_invite(*from, connect, p),
+            Some(Message::RequestToJoin) => receive_request(*from, connect),
+            Some(Message::Response(a)) => receive_response(*from, a),
+            None => {}
+        },
+        _ => {}
     }
 }
 
@@ -653,6 +668,24 @@ mod tests {
         assert!(!s.received.contains_key(&ids[0]), "the oldest went");
         assert!(s.received.contains_key(&ids[99]));
         assert_eq!(invite_number(&ids[99]), 100);
+    }
+
+    #[test]
+    fn received_requests_are_bounded_deduped_and_removable() {
+        let mut s = State::default();
+        let dup = PeerId([0xaa; 16]);
+        s.record_request(dup);
+        s.record_request(dup);
+        assert_eq!(s.requests.len(), 1);
+        assert!(s.take_request(dup));
+        assert!(!s.take_request(dup));
+
+        for n in 0..100u8 {
+            s.record_request(PeerId([n; 16]));
+        }
+        assert_eq!(s.requests.len(), MAX_RECEIVED);
+        assert!(!s.requests.contains(&PeerId([0; 16])), "oldest evicted");
+        assert!(s.requests.contains(&PeerId([99; 16])));
     }
 
     /// Offsets on x64 per eos_custominvites_types.h (pack 8).
