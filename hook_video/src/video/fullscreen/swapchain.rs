@@ -101,59 +101,81 @@ pub fn install_dxgi(swap: usize) -> usize {
     let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap_raw) }) else {
         return 0;
     };
-    let mut n = 0;
-    n += arm(
-        &SWAPCHAIN_HOOKS.set_fullscreen,
-        swap_ref.set_fullscreen_state_slot(),
-        set_fullscreen as SetFullscreen,
-        "IDXGISwapChain::SetFullscreenState",
-    );
-    n += arm(
-        &SWAPCHAIN_HOOKS.get_fullscreen,
-        swap_ref.get_fullscreen_state_slot(),
-        get_fullscreen as GetFullscreen,
-        "IDXGISwapChain::GetFullscreenState",
-    );
-    n += arm(
-        &SWAPCHAIN_HOOKS.resize_target,
-        swap_ref.resize_target_slot(),
-        resize_target as ResizeTarget,
-        "IDXGISwapChain::ResizeTarget",
-    );
+    let set_fs_addr = swap_ref.set_fullscreen_state_slot();
+    let get_fs_addr = swap_ref.get_fullscreen_state_slot();
+    let resize_target_addr = swap_ref.resize_target_slot();
+    let mut create_swap_addr = None;
+    let mut make_assoc_addr = None;
+    let mut create_hwnd_addr = None;
+    let mut create_comp_addr = None;
     if let Some(factory) = swap_ref.parent::<IDXGIFactory>() {
         let unwrapped_factory =
             unsafe { crate::video::com::unwrap_reshade::<IDXGIFactory>(factory.as_raw()) };
         let target_factory = unwrapped_factory.as_ref().unwrap_or(&factory);
-        n += arm(
-            &SWAPCHAIN_HOOKS.create_swap_chain,
-            target_factory.create_swap_chain_slot(),
-            create_swap_chain as CreateSwapChain,
-            "IDXGIFactory::CreateSwapChain",
-        );
-        n += arm(
-            &SWAPCHAIN_HOOKS.make_association,
-            target_factory.make_window_association_slot(),
-            make_window_association as MakeWindowAssociation,
-            "IDXGIFactory::MakeWindowAssociation",
-        );
+        create_swap_addr = Some(target_factory.create_swap_chain_slot());
+        make_assoc_addr = Some(target_factory.make_window_association_slot());
         if let Some(f2) = target_factory.query::<IDXGIFactory2>() {
             let unwrapped_f2 =
                 unsafe { crate::video::com::unwrap_reshade::<IDXGIFactory2>(f2.as_raw()) };
             let target_f2 = unwrapped_f2.as_ref().unwrap_or(&f2);
+            create_hwnd_addr = Some(target_f2.create_swap_chain_for_hwnd_slot());
+            create_comp_addr = Some(target_f2.create_swap_chain_for_composition_slot());
+        }
+    }
+    drop(unwrapped_swap);
+    let mut n = 0;
+    crate::sys::detour::batch(|| {
+        n += arm(
+            &SWAPCHAIN_HOOKS.set_fullscreen,
+            set_fs_addr,
+            set_fullscreen as SetFullscreen,
+            "IDXGISwapChain::SetFullscreenState",
+        );
+        n += arm(
+            &SWAPCHAIN_HOOKS.get_fullscreen,
+            get_fs_addr,
+            get_fullscreen as GetFullscreen,
+            "IDXGISwapChain::GetFullscreenState",
+        );
+        n += arm(
+            &SWAPCHAIN_HOOKS.resize_target,
+            resize_target_addr,
+            resize_target as ResizeTarget,
+            "IDXGISwapChain::ResizeTarget",
+        );
+        if let Some(a) = create_swap_addr {
+            n += arm(
+                &SWAPCHAIN_HOOKS.create_swap_chain,
+                a,
+                create_swap_chain as CreateSwapChain,
+                "IDXGIFactory::CreateSwapChain",
+            );
+        }
+        if let Some(a) = make_assoc_addr {
+            n += arm(
+                &SWAPCHAIN_HOOKS.make_association,
+                a,
+                make_window_association as MakeWindowAssociation,
+                "IDXGIFactory::MakeWindowAssociation",
+            );
+        }
+        if let Some(a) = create_hwnd_addr {
             n += arm(
                 &SWAPCHAIN_HOOKS.create_for_hwnd,
-                target_f2.create_swap_chain_for_hwnd_slot(),
+                a,
                 create_for_hwnd as CreateForHwnd,
                 "IDXGIFactory2::CreateSwapChainForHwnd",
             );
+        }
+        if let Some(a) = create_comp_addr {
             n += arm(
                 &SWAPCHAIN_HOOKS.create_for_composition,
-                target_f2.create_swap_chain_for_composition_slot(),
+                a,
                 create_for_composition as CreateForComposition,
                 "IDXGIFactory2::CreateSwapChainForComposition",
             );
         }
-    }
+    });
     n += install_dxgi_output();
     n
 }

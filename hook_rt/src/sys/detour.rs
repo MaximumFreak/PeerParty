@@ -161,6 +161,9 @@ where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     assert_no_locks_held("detour::try_arm");
+    // Warm Wine detection before acquiring HOOK_LOCK so hook::freeze() never calls
+    // GetModuleHandleA/GetProcAddress while holding HOOK_LOCK.
+    let _ = crate::sys::wine::is_wine();
     let _g = hook_lock();
     if slot.get().is_some() {
         return untouched(tag, label, None);
@@ -283,6 +286,9 @@ fn finish() {
         return;
     }
     assert_no_locks_held("detour::finish");
+    // Warm Wine detection before acquiring HOOK_LOCK so hook::freeze() never calls
+    // GetModuleHandleA/GetProcAddress while holding HOOK_LOCK.
+    let _ = crate::sys::wine::is_wine();
     let _g = hook_lock();
     let at: Vec<usize> = list.iter().map(|d| d.at).collect();
     // Made before the pause: nothing may allocate while the other threads are stopped.

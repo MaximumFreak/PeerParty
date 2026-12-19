@@ -286,6 +286,43 @@ pub(super) fn real_for(dev: Option<usize>, func: DispatchFn) -> Pfn {
     HOOKS.dispatch.get(dev, func as usize)
 }
 
+struct PendingExport {
+    addr: usize,
+    hook: *const (),
+    enable: unsafe fn(*const ()) -> retour::Result<()>,
+    patched_addr: &'static std::sync::atomic::AtomicUsize,
+}
+
+unsafe fn enable_export<T: retour::Function>(hook: *const ()) -> retour::Result<()> {
+    unsafe { (&*hook.cast::<retour::GenericDetour<T>>()).enable() }
+}
+
+fn prepare_patch<T>(
+    slot: &'static ExportDetour<T>,
+    addr: Option<usize>,
+    detour: T,
+) -> Option<PendingExport>
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    let addr = addr?;
+    let target: T = unsafe { T::from_ptr(addr as *const ()) };
+    let h = unsafe { retour::GenericDetour::new(target, detour) }.ok()?;
+    if slot.as_once_lock().set(h).is_err() {
+        return None; // patched already
+    }
+    let detour = slot.get()?;
+    // Publish `patched_addr` before enabling so any concurrent non-export hook routes
+    // through the original trampoline the instant the inline patch goes live.
+    slot.patched_addr.store(addr, Ordering::Release);
+    Some(PendingExport {
+        addr,
+        hook: (detour as *const retour::GenericDetour<T>).cast(),
+        enable: enable_export::<T>,
+        patched_addr: &slot.patched_addr,
+    })
+}
+
 pub(super) fn patch<T>(slot: &ExportDetour<T>, addr: Option<usize>, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
@@ -315,8 +352,10 @@ where
 
 /// The loader's own exports, for a game that calls them directly.
 pub(super) fn patch_exports(m: windows_sys::Win32::Foundation::HMODULE) {
-    // Resolve every export before taking HOOK_LOCK: GetProcAddress acquires the loader
-    // lock (under Wine especially), while module-load callbacks take HOOK_LOCK under it.
+    // Resolve every export and warm Wine detection before taking HOOK_LOCK: GetProcAddress
+    // acquires the loader lock (under Wine especially), while module-load callbacks take
+    // HOOK_LOCK under it.
+    let _ = crate::sys::wine::is_wine();
     let create_device = com::proc(m, c"vkCreateDevice");
     let get_queue = com::proc(m, c"vkGetDeviceQueue");
     let get_queue2 = com::proc(m, c"vkGetDeviceQueue2");
@@ -330,55 +369,90 @@ pub(super) fn patch_exports(m: windows_sys::Win32::Foundation::HMODULE) {
     let queue_submit2 = com::proc(m, c"vkQueueSubmit2");
     let destroy_device = com::proc(m, c"vkDestroyDevice");
     let n = with_lock(|| {
-        patch(
+        let mut pending = Vec::with_capacity(12);
+        pending.extend(prepare_patch(
             &HOOKS.detours.create_device,
             create_device,
             create_device_export as CreateDevice,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.get_queue,
             get_queue,
             get_queue_export as GetQueue,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.get_queue2,
             get_queue2,
             get_queue2_export as GetQueue2,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.create_swapchain,
             create_swapchain,
             create_swapchain_export as CreateSwapchain,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.destroy_swapchain,
             destroy_swapchain,
             destroy_swapchain_export as DestroySwapchain,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.get_swapchain_images,
             get_swapchain_images,
             get_swapchain_images_export as GetSwapchainImages,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.acquire_next_image,
             acquire_next_image,
             acquire_next_image_export as AcquireNextImage,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.acquire_next_image2,
             acquire_next_image2,
             acquire_next_image2_export as AcquireNextImage2,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.present,
             present,
             queue_present_export as QueuePresent,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.queue_submit,
             queue_submit,
             queue_submit_export as QueueSubmit,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.queue_submit2,
             queue_submit2,
             queue_submit2_export as QueueSubmit2,
-        ) + patch(
+        ));
+        pending.extend(prepare_patch(
             &HOOKS.detours.destroy_device,
             destroy_device,
             destroy_device_export as DestroyDevice,
-        )
+        ));
+        if pending.is_empty() {
+            return 0;
+        }
+        let addrs: Vec<usize> = pending.iter().map(|p| p.addr).collect();
+        // Pre-allocate before freeze so no heap allocation happens while threads are paused.
+        let mut results: Vec<bool> = Vec::with_capacity(pending.len());
+        {
+            let _guard = crate::sys::hook::freeze(&addrs);
+            for p in &pending {
+                results.push(unsafe { (p.enable)(p.hook) }.is_ok());
+            }
+        }
+        let mut n = 0;
+        let mut patched = crate::sys::lock(&HOOKS.patched);
+        for (p, ok) in pending.iter().zip(results) {
+            if ok {
+                patched.push(p.addr);
+                n += 1;
+            } else {
+                p.patched_addr.store(0, Ordering::Release);
+            }
+        }
+        n
     });
     log!(
         "present: {n} of Vulkan's exports patched too (the session's window draws this copy's frames)"

@@ -415,6 +415,9 @@ fn install_now() {
             .dispatch
             .set_global(slot as usize, com::proc(m, name).unwrap_or(0));
     }
+    // Warm Wine detection before taking HOOK_LOCK so hook::freeze() never calls
+    // GetModuleHandleA/GetProcAddress while holding HOOK_LOCK.
+    let _ = crate::sys::wine::is_wine();
     // The surface export always: a game calling it directly still has its windows known.
     let surface_addr = com::proc(m, c"vkCreateWin32SurfaceKHR");
     let surface = with_lock(|| {
@@ -443,7 +446,7 @@ fn install_now() {
         patch_exports(m);
     }
     let ok = with_lock(|| {
-        let mut n = 0;
+        let mut prepared: Vec<(usize, &'static GenericDetour<GetProc>)> = Vec::with_capacity(2);
         for (slot, addr, detour) in [
             (
                 &HOOKS.detours.get_device_proc,
@@ -460,10 +463,19 @@ fn install_now() {
             if let Ok(h) = unsafe { GenericDetour::new(target, detour) } {
                 let _ = slot.as_once_lock().set(h);
                 if let Some(d) = slot.get() {
-                    n += usize::from(
-                        crate::sys::hook::frozen(addr, || unsafe { d.enable() }).is_ok(),
-                    );
+                    prepared.push((addr, d));
                 }
+            }
+        }
+        if prepared.is_empty() {
+            return 0;
+        }
+        let addrs: Vec<usize> = prepared.iter().map(|(a, _)| *a).collect();
+        let mut n = 0;
+        {
+            let _guard = crate::sys::hook::freeze(&addrs);
+            for (_, d) in &prepared {
+                n += usize::from(unsafe { d.enable() }.is_ok());
             }
         }
         n
