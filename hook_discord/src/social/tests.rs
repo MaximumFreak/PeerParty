@@ -555,6 +555,62 @@ fn client_result_drop_is_safe_on_null() {
 }
 
 #[test]
+fn callback_client_result_survives_shallow_copy_and_deferred_drop() {
+    static SAVED_OPAQUE: AtomicU64 = AtomicU64::new(0);
+
+    unsafe extern "C" fn on_result(
+        res: *mut Discord_ClientResult,
+        _lobby_id: u64,
+        _ud: *mut c_void,
+    ) {
+        // Simulate a managed binding that shallow-copies `{ opaque }` without nulling `*res`.
+        let copy = unsafe { *res };
+        SAVED_OPAQUE.store(copy.opaque as usize as u64, Ordering::SeqCst);
+    }
+
+    SAVED_OPAQUE.store(0, Ordering::SeqCst);
+    unsafe {
+        Discord_Client_CreateOrJoinLobbyWithMetadata(
+            std::ptr::null_mut(),
+            str_arg("shallow-copy-secret"),
+            Discord_Properties::default(),
+            Discord_Properties::default(),
+            Some(on_result),
+            None,
+            std::ptr::null_mut(),
+        );
+
+        let opaque = SAVED_OPAQUE.load(Ordering::SeqCst) as usize as *mut c_void;
+        assert!(
+            !opaque.is_null(),
+            "callback should receive live ClientResult"
+        );
+        let mut copy = Discord_ClientResult { opaque };
+        assert!(!Discord_ClientResult_Successful(&mut copy));
+        assert_eq!(
+            Discord_ClientResult_Type(&mut copy),
+            super::abi::ERROR_TYPE_CLIENT_NOT_READY
+        );
+        Discord_ClientResult_Drop(&mut copy);
+        assert!(copy.opaque.is_null());
+    }
+}
+
+#[test]
+fn double_dropping_same_handle_pointer_is_noop() {
+    unsafe {
+        let mut a = Discord_ClientResult {
+            opaque: super::handles::box_opaque(super::state::ClientResultData::ok()),
+        };
+        let mut b = Discord_ClientResult { opaque: a.opaque };
+        Discord_ClientResult_Drop(&mut a);
+        assert!(a.opaque.is_null());
+        Discord_ClientResult_Drop(&mut b);
+        assert!(b.opaque.is_null());
+    }
+}
+
+#[test]
 fn persistent_callback_lifetime_and_reentrant_free() {
     struct Ctx {
         client: *mut Discord_Client,
