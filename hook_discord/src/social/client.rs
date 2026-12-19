@@ -38,7 +38,7 @@ use super::abi::{
     U64StringCb, U64U64BoolCb, U64U64Cb, UserAudioCapturedCb, UserAudioReceivedCb,
     VoiceSettingsUpdatedCb, VoidCb, alloc_span_raw, borrowed_string, read_properties, read_string,
 };
-use super::handles::{box_opaque, drop_opaque, ref_opaque, write_handle};
+use super::handles::{box_opaque, ref_opaque, write_handle};
 use super::state::{
     ActivityData, ActivityInviteData, AudioDeviceData, AuthCodeChallengeData, AuthCodeVerifierData,
     CallHandleData, CallInner, ChannelData, ClientHandle, ClientResultData, FREE_THREADED,
@@ -63,8 +63,9 @@ fn call_result_cb(cb: CallbackBox<ResultCb>, res: ClientResultData) {
         let mut h = Discord_ClientResult {
             opaque: box_opaque(res),
         };
+        // Ownership of `h.opaque` transfers to the callback; managed bindings shallow-copy
+        // the struct and invoke `Discord_ClientResult_Drop` later during finalization.
         unsafe { f(&mut h, cb.user_data()) };
-        unsafe { drop_opaque::<ClientResultData>(&mut h.opaque) };
     }
 }
 
@@ -89,7 +90,6 @@ fn call_result_u64_cb(cb: CallbackBox<ResultU64Cb>, res: ClientResultData, val: 
             opaque: box_opaque(res),
         };
         unsafe { f(&mut h, val, cb.user_data()) };
-        unsafe { drop_opaque::<ClientResultData>(&mut h.opaque) };
     }
 }
 
@@ -116,7 +116,6 @@ fn call_token_exchange_cb(cb: CallbackBox<TokenExchangeCb>, scopes: String) {
                 cb.user_data(),
             );
         }
-        unsafe { drop_opaque::<ClientResultData>(&mut h.opaque) };
     }
 }
 
@@ -557,7 +556,6 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
                         opaque: box_opaque(inv),
                     };
                     unsafe { f(&mut h, cb.user_data()) };
-                    unsafe { drop_opaque::<ActivityInviteData>(&mut h.opaque) };
                 });
             }
             if decision.accept() {
@@ -884,7 +882,6 @@ ffi_fn! {
                         boxed.user_data(),
                     );
                 }
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -1088,7 +1085,6 @@ ffi_fn! {
                         boxed.user_data(),
                     );
                 }
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -1162,7 +1158,6 @@ ffi_fn! {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
                 unsafe { f(&mut res, uid, borrowed_string(&name), boxed.user_data()) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -1224,8 +1219,6 @@ ffi_fn! {
                     opaque: box_opaque(user),
                 };
                 unsafe { f(&mut res, &mut u, boxed.user_data()) };
-                unsafe { drop_opaque::<super::state::UserData>(&mut u.opaque) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -1736,7 +1729,6 @@ ffi_fn! {
                     )),
                 };
                 unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
             return;
         };
@@ -1763,7 +1755,6 @@ ffi_fn! {
                         )),
                     };
                     unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
-                    unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
                 }
             });
             return;
@@ -1775,7 +1766,6 @@ ffi_fn! {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
                 unsafe { f(&mut res, borrowed_string(&s_cb), boxed.user_data()) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         });
         if let Some(join_cb) = st.on_activity_join.clone()
@@ -2032,7 +2022,6 @@ ffi_fn! {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
                 unsafe { f(&mut res, Discord_GuildMinimalSpan::default(), boxed.user_data()) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -2058,7 +2047,6 @@ ffi_fn! {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
                 unsafe { f(&mut res, Discord_GuildChannelSpan::default(), boxed.user_data()) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -2088,7 +2076,6 @@ ffi_fn! {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
                 unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -2562,10 +2549,6 @@ fn deliver_messages_cb(
                 size: handles.len(),
             };
             unsafe { f(&mut res, span, boxed.user_data()) };
-            for h in &mut handles {
-                unsafe { drop_opaque::<MessageData>(&mut h.opaque) };
-            }
-            unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
         }
     };
     if let Some(state) = client_state(client) {
@@ -2689,10 +2672,6 @@ ffi_fn! {
                     size: handles.len(),
                 };
                 unsafe { f(&mut res, span, boxed.user_data()) };
-                for h in &mut handles {
-                    unsafe { drop_opaque::<UserMessageSummaryData>(&mut h.opaque) };
-                }
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -2959,11 +2938,10 @@ fn deliver_default_device(
     let boxed = CallbackBox::new(cb, free, ud);
     let run = move || {
         if let Some(f) = boxed.func {
-            let mut dev = Discord_AudioDevice {
+            let dev = Discord_AudioDevice {
                 opaque: box_opaque(AudioDeviceData::default_device()),
             };
             unsafe { f(&dev, boxed.user_data()) };
-            unsafe { drop_opaque::<AudioDeviceData>(&mut dev.opaque) };
         }
     };
     if let Some(state) = client_state(client) {
@@ -2990,7 +2968,6 @@ fn deliver_default_devices(
                 size: 1,
             };
             unsafe { f(span, boxed.user_data()) };
-            unsafe { drop_opaque::<AudioDeviceData>(&mut dev[0].opaque) };
         }
     };
     if let Some(state) = client_state(client) {
@@ -3164,8 +3141,6 @@ ffi_fn! {
                     opaque: box_opaque(settings),
                 };
                 unsafe { f(&mut res, &mut vs, boxed.user_data()) };
-                unsafe { drop_opaque::<super::state::VoiceSettingsData>(&mut vs.opaque) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -3344,8 +3319,6 @@ ffi_fn! {
                     opaque: box_opaque(GuildVoiceSnapshotData::default()),
                 };
                 unsafe { f(&mut res, &mut snap, boxed.user_data()) };
-                unsafe { drop_opaque::<GuildVoiceSnapshotData>(&mut snap.opaque) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {
@@ -3371,7 +3344,6 @@ ffi_fn! {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
                 unsafe { f(&mut res, Discord_GuildChannelSpan::default(), boxed.user_data()) };
-                unsafe { drop_opaque::<ClientResultData>(&mut res.opaque) };
             }
         };
         if let Some(state) = client_state(client) {

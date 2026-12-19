@@ -3,7 +3,11 @@
 
 #![allow(non_snake_case)]
 
+use std::collections::HashSet;
 use std::ffi::c_void;
+use std::sync::LazyLock;
+
+use peerparty_core::sync::traced::Mutex;
 
 use crate::sys::ffi::ffi_fn;
 
@@ -38,9 +42,14 @@ use super::state::{
 
 // ---- Generic boxing helpers ----
 
+static LIVE_OPAQUES: LazyLock<Mutex<HashSet<usize>>> =
+    LazyLock::new(|| Mutex::new("discord.social.opaques", HashSet::new()));
+
 #[inline]
 pub fn box_opaque<T>(val: T) -> *mut c_void {
-    Box::into_raw(Box::new(val)).cast()
+    let ptr: *mut c_void = Box::into_raw(Box::new(val)).cast();
+    LIVE_OPAQUES.lock().insert(ptr as usize);
+    ptr
 }
 
 #[inline]
@@ -49,8 +58,12 @@ pub unsafe fn drop_opaque<T>(slot: *mut *mut c_void) {
         return;
     }
     let ptr = unsafe { *slot };
-    if !ptr.is_null() {
-        unsafe { *slot = std::ptr::null_mut() };
+    if ptr.is_null() {
+        return;
+    }
+    unsafe { *slot = std::ptr::null_mut() };
+    let removed = LIVE_OPAQUES.lock().remove(&(ptr as usize));
+    if removed {
         drop(unsafe { Box::from_raw(ptr.cast::<T>()) });
     }
 }
