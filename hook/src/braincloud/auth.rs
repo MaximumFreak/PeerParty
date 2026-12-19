@@ -158,13 +158,14 @@ fn hex_val(b: u8) -> Option<u8> {
 /// Refused HTTP paths: S2S server-to-server dispatcher, admin, billing, store, IAP,
 /// currency, wallet, entitlement, redemption, and catalog endpoints (`LEGAL.md`).
 pub fn is_refused_http_path(path: &str) -> bool {
-    let without_query = path.split('?').next().unwrap_or(path);
+    let without_query = path.split(['?', '#']).next().unwrap_or(path);
     let decoded = percent_decode(without_query);
     if decoded.contains('\0') || decoded.contains("..") {
         return true;
     }
-    let lower = decoded.to_ascii_lowercase();
-    for seg in lower.split('/').filter(|s| !s.is_empty()) {
+    let normalized = decoded.replace('\\', "/").to_ascii_lowercase();
+    for raw_seg in normalized.split('/').filter(|s| !s.is_empty()) {
+        let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
         if matches!(
             seg,
             "s2sdispatcher"
@@ -252,6 +253,14 @@ pub fn is_refused_service_op(service: &str, operation: &str) -> bool {
         "finalize_steam_transaction",
         "get_sales_inventory",
         "get_eligible_promotions",
+        "receipt",
+        "wallet",
+        "entitlement",
+        "iap",
+        "billing",
+        "refund",
+        "award_vc",
+        "consume_vc",
     ];
     REFUSED_OP_SUBSTRINGS.iter().any(|s| op.contains(s))
 }
@@ -451,10 +460,10 @@ fn handle_player_state(op: &str, data: &Json, session_id: &str, game_id: &str) -
             let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.auth");
             if let Json::Obj(entries) = data.get("attributes") {
                 for (k, v) in entries {
-                    if st.attributes.len() >= MAX_ATTRIBUTES && !st.attributes.contains_key(k) {
+                    let key = truncate_utf8(k, 128).to_string();
+                    if st.attributes.len() >= MAX_ATTRIBUTES && !st.attributes.contains_key(&key) {
                         break;
                     }
-                    let key = truncate_utf8(k, 128).to_string();
                     let val = match v {
                         Json::Str(s) => truncate_utf8(s, MAX_STRING_LEN).to_string(),
                         other => truncate_utf8(&other.to_string(), MAX_STRING_LEN).to_string(),
@@ -589,6 +598,11 @@ mod tests {
         assert!(is_refused_http_path("/admin/users"));
         assert!(is_refused_http_path("/v1/purchase/verify"));
         assert!(is_refused_http_path("/dispatcherv2/../s2sdispatcher"));
+        assert!(is_refused_http_path("/s2sdispatcher#frag"));
+        assert!(is_refused_http_path("/\\s2sdispatcher"));
+        assert!(is_refused_http_path("/billing;v=1"));
+        assert!(is_refused_service_op("custom", "AWARD_VC"));
+        assert!(is_refused_service_op("custom", "REFUND_ORDER"));
         assert!(!is_refused_http_path("/dispatcherv2"));
         assert!(!is_refused_http_path("/dispatcherv2?foo=bar"));
 
