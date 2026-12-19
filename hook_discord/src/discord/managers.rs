@@ -8,7 +8,7 @@ use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use peerparty_core::{Attr, Lobby, Permission, Query, Value};
+use peerparty_core::{Attr, Lobby, PeerId, Permission, Query, Value};
 
 use super::abi::{
     DISCORD_BRANCH_LEN, DISCORD_LOBBY_SECRET_LEN, DISCORD_LOBBY_TYPE_PUBLIC, DISCORD_LOCALE_LEN,
@@ -32,7 +32,7 @@ use super::abi::{
 use super::pump_core;
 use super::state::{
     ActivityData, ActivityManagerObj, AppManagerObj, CoreObject, ImageManagerObj, LobbyManagerObj,
-    LobbyMemberTransactionObj, LobbySearchQueryObj, LobbyTransactionObj, LocalLobby, NS,
+    LobbyMemberTransactionObj, LobbySearchQueryObj, LobbyTransactionObj, LocalLobby, MetaOp, NS,
     NetworkManagerObj, OVERLAY_VISIBLE, OverlayManagerObj, PendingJoin, PendingSearch,
     RelationshipManagerObj, SOCK_LOBBY_CHAT, SOCK_LOBBY_NET, SOCK_NET, SearchFilter, SearchSort,
     StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj, clear_active_state_if,
@@ -96,18 +96,24 @@ ffi_fn! {
         }
         let ptr = core.cast::<CoreObject>();
         let was_active = clear_active_state_if(&unsafe { &*ptr }.state);
-        // Leave any LAN lobbies this instance owned or joined.
-        let lan_ids: Vec<String> = {
+        // Leave any LAN lobbies this instance owned or joined and close open P2P peers.
+        let (lan_ids, net_peers): (Vec<String>, Vec<PeerId>) = {
             let st = lock_sdk(&unsafe { &*ptr }.state, "discord.destroy");
-            st.lobbies
+            let lobbies = st
+                .lobbies
                 .values()
                 .filter(|l| l.connected && !l.lan_id.is_empty())
                 .map(|l| l.lan_id.clone())
-                .collect()
+                .collect();
+            let peers = st.net_peers.values().flatten().copied().collect();
+            (lobbies, peers)
         };
         if let Some(lan) = lan() {
             for id in lan_ids {
                 let _ = lan.leave(&id);
+            }
+            for peer in net_peers {
+                lan.close(peer, Some(SOCK_NET));
             }
             if was_active {
                 net::set_presence("discord", Vec::new());
@@ -838,7 +844,7 @@ ffi_fn! {
         }
         let k = read_cstr(key);
         let v = read_cstr(value);
-        unsafe { (*txn.cast::<LobbyTransactionObj>()).set_meta.push((k, v)) };
+        unsafe { (*txn.cast::<LobbyTransactionObj>()).meta_ops.push(MetaOp::Set(k, v)) };
         DISCORD_RESULT_OK
     }
 }
@@ -852,7 +858,7 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         let k = read_cstr(key);
-        unsafe { (*txn.cast::<LobbyTransactionObj>()).del_meta.push(k) };
+        unsafe { (*txn.cast::<LobbyTransactionObj>()).meta_ops.push(MetaOp::Delete(k)) };
         DISCORD_RESULT_OK
     }
 }
@@ -885,7 +891,7 @@ ffi_fn! {
         }
         let k = read_cstr(key);
         let v = read_cstr(value);
-        unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).set_meta.push((k, v)) };
+        unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).meta_ops.push(MetaOp::Set(k, v)) };
         DISCORD_RESULT_OK
     }
 }
@@ -899,7 +905,7 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         let k = read_cstr(key);
-        unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).del_meta.push(k) };
+        unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).meta_ops.push(MetaOp::Delete(k)) };
         DISCORD_RESULT_OK
     }
 }
@@ -1033,8 +1039,7 @@ ffi_fn! {
             owner_id: None,
             capacity: None,
             locked: None,
-            set_meta: Vec::new(),
-            del_meta: Vec::new(),
+            meta_ops: Vec::new(),
         });
         unsafe { *transaction = Box::into_raw(obj).cast() };
         DISCORD_RESULT_OK
@@ -1063,8 +1068,7 @@ ffi_fn! {
         }
         let obj = Box::new(LobbyMemberTransactionObj {
             vtable: member_txn_vtable(),
-            set_meta: Vec::new(),
-            del_meta: Vec::new(),
+            meta_ops: Vec::new(),
         });
         unsafe { *transaction = Box::into_raw(obj).cast() };
         DISCORD_RESULT_OK
@@ -1078,11 +1082,13 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: LobbyCallback,
     ) {
+        let txn = (!transaction.is_null())
+            .then(|| unsafe { Box::from_raw(transaction.cast::<LobbyTransactionObj>()) });
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
         let data = callback_data as usize;
-        if transaction.is_null() {
+        let Some(txn) = txn else {
             lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                 if let Some(f) = callback {
                     let mut l = DiscordLobby::default();
@@ -1090,17 +1096,20 @@ ffi_fn! {
                 }
             });
             return;
-        }
-        let txn = unsafe { Box::from_raw(transaction.cast::<LobbyTransactionObj>()) };
+        };
         let lobby_type = txn.lobby_type.unwrap_or(DISCORD_LOBBY_TYPE_PUBLIC);
         let capacity = txn.capacity.unwrap_or(16).max(1);
         let locked = txn.locked.unwrap_or(false);
         let mut metadata = BTreeMap::new();
-        for (k, v) in txn.set_meta {
-            metadata.insert(k, v);
-        }
-        for k in txn.del_meta {
-            metadata.remove(&k);
+        for op in txn.meta_ops {
+            match op {
+                MetaOp::Set(k, v) => {
+                    metadata.insert(k, v);
+                }
+                MetaOp::Delete(k) => {
+                    metadata.remove(&k);
+                }
+            }
         }
 
         let me_id = my_user_id();
@@ -1163,6 +1172,13 @@ ffi_fn! {
                 }
                 Err(e) => {
                     log!("discord: create_lobby LAN error: {e:?}");
+                    st.push_cb(move || {
+                        if let Some(f) = callback {
+                            let mut out = DiscordLobby::default();
+                            unsafe { f(data as *mut c_void, DISCORD_RESULT_INTERNAL_ERROR, &mut out) };
+                        }
+                    });
+                    return;
                 }
             }
         }
@@ -1187,17 +1203,18 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        let txn = (!transaction.is_null())
+            .then(|| unsafe { Box::from_raw(transaction.cast::<LobbyTransactionObj>()) });
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
         let data = callback_data as usize;
-        if transaction.is_null() {
+        let Some(txn) = txn else {
             lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_INVALID_PAYLOAD);
             });
             return;
-        }
-        let txn = unsafe { Box::from_raw(transaction.cast::<LobbyTransactionObj>()) };
+        };
         let mut st = lock_sdk(&core.state, "discord.lobby");
         let new_owner_peer = txn.owner_id.and_then(|uid| peer_of_user(&mut st, uid));
         let res = if let Some(local) = st.lobbies.get_mut(&lobby_id) {
@@ -1213,11 +1230,15 @@ ffi_fn! {
             if let Some(uid) = txn.owner_id {
                 local.owner_id = uid;
             }
-            for (k, v) in txn.set_meta {
-                local.metadata.insert(k, v);
-            }
-            for k in txn.del_meta {
-                local.metadata.remove(&k);
+            for op in txn.meta_ops {
+                match op {
+                    MetaOp::Set(k, v) => {
+                        local.metadata.insert(k, v);
+                    }
+                    MetaOp::Delete(k) => {
+                        local.metadata.remove(&k);
+                    }
+                }
             }
             if let Some(lan) = lan() {
                 if let Some(owner_peer) = new_owner_peer
@@ -1694,36 +1715,50 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        let txn = (!transaction.is_null())
+            .then(|| unsafe { Box::from_raw(transaction.cast::<LobbyMemberTransactionObj>()) });
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
         let data = callback_data as usize;
-        if transaction.is_null() {
+        let Some(txn) = txn else {
             lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_INVALID_PAYLOAD);
             });
             return;
-        }
-        let txn = unsafe { Box::from_raw(transaction.cast::<LobbyMemberTransactionObj>()) };
+        };
         let mut st = lock_sdk(&core.state, "discord.lobby");
         let res = if user_id != my_user_id() {
             DISCORD_RESULT_INVALID_PERMISSIONS
         } else if let Some(local) = st.lobbies.get_mut(&lobby_id) {
             let entry = local.member_metadata.entry(user_id).or_default();
-            let mut set_attrs = Vec::with_capacity(txn.set_meta.len());
-            for (k, v) in txn.set_meta {
-                entry.insert(k.clone(), v.clone());
-                set_attrs.push(Attr {
-                    key: k,
-                    value: Value::Str(v),
-                    public: true,
-                });
+            let mut net_ops: BTreeMap<String, Option<String>> = BTreeMap::new();
+            for op in txn.meta_ops {
+                match op {
+                    MetaOp::Set(k, v) => {
+                        entry.insert(k.clone(), v.clone());
+                        net_ops.insert(k, Some(v));
+                    }
+                    MetaOp::Delete(k) => {
+                        entry.remove(&k);
+                        net_ops.insert(k, None);
+                    }
+                }
             }
-            for k in &txn.del_meta {
-                entry.remove(k);
+            let mut set_attrs = Vec::new();
+            let mut del_keys = Vec::new();
+            for (k, v) in net_ops {
+                match v {
+                    Some(val) => set_attrs.push(Attr {
+                        key: k,
+                        value: Value::Str(val),
+                        public: true,
+                    }),
+                    None => del_keys.push(k),
+                }
             }
             if let Some(lan) = lan() {
-                let _ = lan.update(&local.lan_id, None, &set_attrs, &txn.del_meta);
+                let _ = lan.update(&local.lan_id, None, &set_attrs, &del_keys);
             }
             DISCORD_RESULT_OK
         } else {
@@ -1746,6 +1781,12 @@ ffi_fn! {
             return;
         };
         let cb_data = callback_data as usize;
+        if data_ptr.is_null() && data_length > 0 {
+            lock_sdk(&core.state, "discord.lobby").push_cb(move || {
+                invoke_result(callback, cb_data, DISCORD_RESULT_INVALID_PAYLOAD);
+            });
+            return;
+        }
         let payload = if data_ptr.is_null() || data_length == 0 {
             Vec::new()
         } else {
@@ -1820,25 +1861,32 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        let q = (!query.is_null())
+            .then(|| unsafe { Box::from_raw(query.cast::<LobbySearchQueryObj>()) });
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
         let data = callback_data as usize;
-        if query.is_null() {
+        let Some(q) = q else {
             lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_INVALID_PAYLOAD);
             });
             return;
-        }
-        let q = unsafe { Box::from_raw(query.cast::<LobbySearchQueryObj>()) };
+        };
         let mut st = lock_sdk(&core.state, "discord.lobby");
         if let Some(lan) = lan() {
+            // Avoid truncating unfiltered/unsorted LAN results before local filtering and sorting.
+            let max_results = if q.filters.is_empty() && q.sort.is_none() {
+                q.limit.unwrap_or(50)
+            } else {
+                q.limit.unwrap_or(50).max(256)
+            };
             let sid = lan.search(Query {
                 namespace: NS.into(),
                 lobby_id: None,
                 member: None,
                 filters: Vec::new(),
-                max_results: q.limit.unwrap_or(50),
+                max_results,
             });
             st.pending_searches.insert(
                 sid,
@@ -2007,6 +2055,9 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        if data.is_null() && data_length > 0 {
+            return DISCORD_RESULT_INVALID_PAYLOAD;
+        }
         let payload = if data.is_null() || data_length == 0 {
             &[][..]
         } else {
@@ -2158,6 +2209,9 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        if data.is_null() && data_length > 0 {
+            return DISCORD_RESULT_INVALID_PAYLOAD;
+        }
         let payload = if data.is_null() || data_length == 0 {
             &[][..]
         } else {
@@ -2579,6 +2633,9 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        if data.is_null() && data_length > 0 {
+            return DISCORD_RESULT_INVALID_PAYLOAD;
+        }
         let path = match storage_file_path(core, name) {
             Ok(p) => p,
             Err(e) => return e,
@@ -2692,6 +2749,9 @@ ffi_fn! {
         let Ok(meta) = std::fs::metadata(&path) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
+        if !meta.is_file() {
+            return DISCORD_RESULT_NOT_FOUND;
+        }
         let mut out = DiscordFileStat {
             size: meta.len(),
             last_modified: meta
