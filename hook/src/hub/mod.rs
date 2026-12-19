@@ -35,6 +35,7 @@ pub static DNS: &[&DnsService] = &[
     &crate::colyseus::DNS,
     &crate::pragma::DNS,
     &crate::braincloud::DNS,
+    &crate::hydra::DNS,
     &crate::xboxlive::DNS,
     &crate::photon::DNS,
     &crate::demonware::DNS,
@@ -66,6 +67,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::colyseus::HTTPS,
     &crate::pragma::HTTPS,
     &crate::braincloud::HTTPS,
+    &crate::hydra::HTTPS,
     &crate::playfab::HTTPS,
 ];
 
@@ -97,6 +99,8 @@ pub static OTHER_LOBBIES: &[&str] = &[
     crate::colyseus::ROOM_NS,
     crate::pragma::PARTY_NS,
     crate::pragma::GAME_NS,
+    crate::hydra::PARTY_NS,
+    crate::hydra::MATCH_NS,
     crate::braincloud::LOBBY_NS,
     crate::shift::session::NS,
     crate::blaze::NS,
@@ -162,6 +166,7 @@ mod tests {
             ("demo.colyseus.dev", "colyseus"),
             ("api.pragma.gg", "pragma"),
             ("social.pragmaplatform.com", "pragma"),
+            ("wb-hydra.wbgames.com", "hydra"),
             ("api.braincloudservers.com", "braincloud"),
             ("sharedprod.braincloudservers.com", "braincloud"),
             ("social.xboxlive.com", "xboxlive"),

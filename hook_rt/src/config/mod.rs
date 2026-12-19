@@ -143,6 +143,8 @@ pub struct SdkConfig {
     pub pragma_hosts: Vec<String>,
     pub braincloud: Option<bool>,
     pub braincloud_hosts: Vec<String>,
+    pub hydra: Option<bool>,
+    pub hydra_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -175,6 +177,7 @@ pub struct SdkConfig {
     pub colyseus_dir: Option<PathBuf>,
     pub pragma_dir: Option<PathBuf>,
     pub braincloud_dir: Option<PathBuf>,
+    pub hydra_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -383,6 +386,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                hydra: switch(env::HYDRA),
+                hydra_hosts: env::parse_list(&get(env::HYDRA_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -411,6 +419,7 @@ impl HookConfig {
                 colyseus_dir: dir(env::COLYSEUS_DIR),
                 pragma_dir: dir(env::PRAGMA_DIR),
                 braincloud_dir: dir(env::BRAINCLOUD_DIR),
+                hydra_dir: dir(env::HYDRA_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -548,6 +557,10 @@ impl HookConfig {
 
     pub fn braincloud_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::BRAINCLOUD_DIR, self.sdk.braincloud_dir.as_ref())
+    }
+
+    pub fn hydra_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::HYDRA_DIR, self.sdk.hydra_dir.as_ref())
     }
 
     pub fn galaxy_dir(&self) -> Option<PathBuf> {

@@ -297,6 +297,8 @@ mod tests {
             service_for(Some("game.pragmaplatform.com:10000")).name,
             "pragma"
         );
+        assert_eq!(service_for(Some("wb-hydra.wbgames.com:443")).name, "hydra");
+        assert_eq!(service_for(Some("dokken-api.wbgames.com")).name, "hydra");
         assert_eq!(
             service_for(Some("api.braincloudservers.com")).name,
             "braincloud"

@@ -1442,6 +1442,7 @@ mod tests {
                 ("colyseus", "lan"),
                 ("pragma", "lan"),
                 ("braincloud", "lan"),
+                ("hydra", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),
