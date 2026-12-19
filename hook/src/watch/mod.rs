@@ -179,6 +179,7 @@ pub fn init(module: *mut core::ffi::c_void) {
         }
     }
     crate::sys::wine::log_if_present();
+    ensure_plugin_dll_dir(&exe);
     crate::cpu::init_from_env();
     crate::window::init_from_env();
     let notified = register_notification();
@@ -211,6 +212,141 @@ pub fn init(module: *mut core::ffi::c_void) {
     crate::gfwl::init(&gfwl_mods);
     if !notified {
         poll_modules();
+    }
+}
+
+/// Finds a Unity native plugin folder (`<stem>_Data/Plugins/<arch>` or
+/// `<stem>_Data/Plugins`) when the executable's directory contains `;`.
+///
+/// Semicolons inside a folder path (for example, HTML-escaped install folder names)
+/// split `;`-delimited `PATH` lookups so P/Invoke calls like `LoadLibrary("steam_api64")`
+/// fail with `DllNotFoundException`.
+fn find_plugin_dll_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    if !dir.to_string_lossy().contains(';') {
+        return None;
+    }
+    let stem = exe.file_stem()?.to_str()?;
+    let plugins = dir.join(format!("{stem}_Data")).join("Plugins");
+    let arch = if cfg!(target_pointer_width = "64") {
+        "x86_64"
+    } else {
+        "x86"
+    };
+    let arch_dir = plugins.join(arch);
+    if arch_dir.is_dir() {
+        return Some(arch_dir);
+    }
+    plugins.is_dir().then_some(plugins)
+}
+
+/// Resolves a bare DLL name (e.g. `"steam_api64"` or `"steam_api64.dll"`) inside
+/// `plugin_dir`. Returns `None` for absolute/relative paths or missing files.
+fn resolve_plugin_dll(plugin_dir: &Path, name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.contains('\\') || name.contains('/') || name.contains(':') {
+        return None;
+    }
+    let exact = plugin_dir.join(name);
+    if exact.is_file() {
+        return Some(exact);
+    }
+    if !name.to_ascii_lowercase().ends_with(".dll") {
+        let with_ext = plugin_dir.join(format!("{name}.dll"));
+        if with_ext.is_file() {
+            return Some(with_ext);
+        }
+    }
+    None
+}
+
+type LoadLibraryExWFn =
+    unsafe extern "system" fn(*const u16, *mut core::ffi::c_void, u32) -> *mut core::ffi::c_void;
+
+static PLUGIN_DLL_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static LOAD_EX_W_SLOT: crate::sys::detour::DetourSlot<LoadLibraryExWFn> =
+    crate::sys::detour::DetourSlot::new();
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn load_library_ex_w_hook(
+        name: *const u16,
+        file: *mut core::ffi::c_void,
+        flags: u32,
+    ) -> *mut core::ffi::c_void {
+        let Some(real) = LOAD_EX_W_SLOT.get() else {
+            return ptr::null_mut();
+        };
+        let handle = unsafe { real.call(name, file, flags) };
+        if !handle.is_null() || name.is_null() {
+            return handle;
+        }
+        thread_local!(static INSIDE: Cell<bool> = const { Cell::new(false) });
+        if INSIDE.with(|i| i.replace(true)) {
+            return handle;
+        }
+        struct Leave;
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                INSIDE.with(|i| i.set(false));
+            }
+        }
+        let _leave = Leave;
+        let Some(plugin_dir) = PLUGIN_DLL_DIR.get() else {
+            return handle;
+        };
+        let mut len = 0usize;
+        while len < 512 && unsafe { *name.add(len) } != 0 {
+            len += 1;
+        }
+        if len == 0 || len == 512 {
+            return handle;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(name, len) };
+        let req = String::from_utf16_lossy(slice);
+        let Some(full) = resolve_plugin_dll(plugin_dir, &req) else {
+            return handle;
+        };
+        let Some(full_str) = full.to_str() else {
+            return handle;
+        };
+        let w = wide(full_str);
+        let retry = unsafe { real.call(w.as_ptr(), file, flags) };
+        if !retry.is_null() {
+            log!(
+                "loader: resolved bare '{}' from semicolon install path -> {}",
+                req,
+                full.display()
+            );
+            return retry;
+        }
+        handle
+    }
+}
+
+/// Hooks `KERNELBASE.dll!LoadLibraryExW` when the install path contains `;` so bare
+/// native plugin lookups fall back to `<exe_dir>/<stem>_Data/Plugins/<arch>/<name>`.
+/// (`SetDllDirectoryW` rejects paths containing `;` with `ERROR_INVALID_PARAMETER`.)
+fn ensure_plugin_dll_dir(exe: &Path) {
+    let Some(plugin_dir) = find_plugin_dll_dir(exe) else {
+        return;
+    };
+    let _ = PLUGIN_DLL_DIR.set(plugin_dir.clone());
+    let kb = unsafe { GetModuleHandleW(wide("KERNELBASE.dll").as_ptr()) };
+    if kb.is_null() {
+        return;
+    }
+    let Some(addr) = (unsafe { GetProcAddress(kb, c"LoadLibraryExW".as_ptr().cast()) }) else {
+        return;
+    };
+    if LOAD_EX_W_SLOT.arm_at(
+        addr as usize,
+        load_library_ex_w_hook as LoadLibraryExWFn,
+        "loader:",
+        "LoadLibraryExW",
+    ) {
+        log!(
+            "loader: install path contains ';'; hooked LoadLibraryExW for {}",
+            plugin_dir.display()
+        );
     }
 }
 
@@ -1628,5 +1764,61 @@ mod tests {
                 "no SDK image to probe: no Steam client here and PPTEST_SDK_DLLS names none",
             );
         }
+    }
+
+    #[test]
+    fn find_plugin_dll_dir_handles_semicolon_paths() {
+        let base = std::env::temp_dir().join(format!("peerparty-semi-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let normal_dir = base.join("normal_game");
+        let normal_arch = normal_dir.join("App_Data").join("Plugins").join(
+            if cfg!(target_pointer_width = "64") {
+                "x86_64"
+            } else {
+                "x86"
+            },
+        );
+        std::fs::create_dir_all(&normal_arch).unwrap();
+        assert_eq!(find_plugin_dll_dir(&normal_dir.join("App.exe")), None);
+
+        let semi_dir = base.join("escaped;folder;game");
+        let semi_plugins = semi_dir.join("App_Data").join("Plugins");
+        std::fs::create_dir_all(&semi_plugins).unwrap();
+        assert_eq!(
+            find_plugin_dll_dir(&semi_dir.join("App.exe")),
+            Some(semi_plugins.clone())
+        );
+
+        let semi_arch = semi_plugins.join(if cfg!(target_pointer_width = "64") {
+            "x86_64"
+        } else {
+            "x86"
+        });
+        std::fs::create_dir_all(&semi_arch).unwrap();
+        assert_eq!(
+            find_plugin_dll_dir(&semi_dir.join("App.exe")),
+            Some(semi_arch.clone())
+        );
+
+        let dummy_dll = semi_arch.join("native_plugin.dll");
+        std::fs::write(&dummy_dll, b"").unwrap();
+        assert_eq!(
+            resolve_plugin_dll(&semi_arch, "native_plugin"),
+            Some(dummy_dll.clone())
+        );
+        assert_eq!(
+            resolve_plugin_dll(&semi_arch, "native_plugin.dll"),
+            Some(dummy_dll)
+        );
+        assert_eq!(
+            resolve_plugin_dll(&semi_arch, "sub\\native_plugin.dll"),
+            None
+        );
+        assert_eq!(
+            resolve_plugin_dll(&semi_arch, "C:\\native_plugin.dll"),
+            None
+        );
+        assert_eq!(resolve_plugin_dll(&semi_arch, "missing"), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
