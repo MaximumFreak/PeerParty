@@ -373,25 +373,16 @@ fn players_saves(
             );
             return Ok((Vec::new(), None));
         };
-        let (p, lock) = if p > 0 && !shared && (l.copy_saves || seed) {
-            // Release before copying: `saves.copy` checks that no player lock is held.
-            drop(lock);
-            copy_from_first(&saves, p, l.copy_saves, seed);
-            match saves.lock_player(p) {
-                Ok(l) => (p, l),
-                Err(_) => match saves.lock_first_free(0) {
-                    Some((next_p, next_lock)) => (next_p, next_lock),
-                    None => {
-                        eprintln!(
-                            "peerparty: every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives"
-                        );
-                        return Ok((Vec::new(), None));
-                    }
-                },
-            }
-        } else {
-            (p, lock)
-        };
+        if p > 0 && !shared && (l.copy_saves || seed) {
+            // Keep `lock` held: `saves.copy` calls `not_running()`, which rejects any
+            // running player (including player 1 when `p > 0`), so dropping `lock` here
+            // only opens a TOCTOU race where another instance can acquire slot `p` or
+            // race with an unlocked copy. The hook seeds saves when the game opens them.
+            eprintln!(
+                "peerparty: player {} will seed saves from player 1 as the game opens them (another player is already running)",
+                p + 1
+            );
+        }
         eprintln!(
             "peerparty: this copy is player {} (the first no other copy of the game is)",
             p + 1
