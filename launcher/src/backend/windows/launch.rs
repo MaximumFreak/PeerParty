@@ -24,7 +24,9 @@ use peerparty_protocol::session::{InstanceId, InstanceSpec};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx};
+use windows_sys::Win32::System::Memory::{
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, QueueUserAPC, ResumeThread, STARTUPINFOW,
@@ -1242,7 +1244,9 @@ unsafe fn write_remote_process(process: HANDLE, bytes: &[u8]) -> Result<usize, S
             ptr::null_mut(),
         ) == 0
         {
-            return Err(os_error("WriteProcessMemory"));
+            let err = os_error("WriteProcessMemory");
+            VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+            return Err(err);
         }
         Ok(remote as usize)
     }
