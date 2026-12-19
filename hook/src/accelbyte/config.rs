@@ -22,6 +22,9 @@ const MAX_HOST_LEN: usize = 255;
 /// Built-in cloud suffix covering AGS Public Cloud and Private Cloud domains.
 const BUILTIN_SUFFIXES: &[&str] = &[".accelbyte.io"];
 
+/// Built-in crash/telemetry reporter hosts excluded from `BUILTIN_SUFFIXES`.
+const BUILTIN_EXCLUDED_HOSTS: &[&str] = &["blackbox.accelbyte.io", "*.blackbox.accelbyte.io"];
+
 /// Known AccelByte SDK file name prefixes beside the game executable or in `*_Data/Managed`.
 const SDK_MARKER_PREFIXES: &[&str] = &["accelbyte", "onlinesubsystemaccelbyte", "libaccelbyte"];
 
@@ -155,6 +158,9 @@ pub fn is_host_with(host: &str, custom: &[String]) -> bool {
     if BUILTIN_SUFFIXES
         .iter()
         .any(|suf| h.len() > suf.len() && h.ends_with(suf))
+        && !BUILTIN_EXCLUDED_HOSTS
+            .iter()
+            .any(|pat| matches_pattern(&h, pat))
     {
         return true;
     }
@@ -228,6 +234,21 @@ mod tests {
         assert!(is_host_with("eu.private-ags.test.", &custom));
         assert!(!is_host_with("private-ags.test", &custom));
         assert!(!is_host_with("www.example.com", &custom));
+    }
+
+    #[test]
+    fn excludes_builtin_telemetry_hosts_unless_custom() {
+        assert!(!is_host_with("blackbox.accelbyte.io", &[]));
+        assert!(!is_host_with("BLACKBOX.ACCELBYTE.IO.:443", &[]));
+        assert!(!is_host_with("sub.blackbox.accelbyte.io", &[]));
+        assert!(!is_host_with("a.b.blackbox.accelbyte.io:8443", &[]));
+        assert!(is_host_with("notblackbox.accelbyte.io", &[]));
+        assert!(is_host_with("demo.accelbyte.io", &[]));
+        assert!(is_host_with("foo.prod.gamingservices.accelbyte.io", &[]));
+
+        let override_hosts = parse_config_hosts(r#"{"hosts":["blackbox.accelbyte.io"]}"#);
+        assert!(is_host_with("blackbox.accelbyte.io", &override_hosts));
+        assert!(!is_host_with("sub.blackbox.accelbyte.io", &override_hosts));
     }
 
     #[test]
