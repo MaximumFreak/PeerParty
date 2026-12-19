@@ -70,6 +70,14 @@ fn initialize(i: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
     hr
 }
 
+struct BusyGuard;
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        DETOURS.busy.store(false, Ordering::Release);
+    }
+}
+
 /// The game made GameInput object `obj` (`legacy`: through `GameInputCreate`, which
 /// answers the v0 interface and maybe later ones): its methods are hooked through it,
 /// on the game's own thread (never the loader lock).
@@ -77,10 +85,11 @@ fn created(obj: usize, legacy: bool) {
     if obj == 0 || crate::watch::in_loader() || DETOURS.busy.swap(true, Ordering::AcqRel) {
         return;
     }
+    let _busy = BusyGuard;
     let mut found = Vec::new();
     collect(obj, legacy, &mut found);
     let n = hook_found(&found);
-    DETOURS.busy.store(false, Ordering::Release);
+    drop(_busy);
     if n > 0 {
         log!(
             "input: GameInput created: {n} of its methods hooked ({} interface versions)",
@@ -180,10 +189,9 @@ pub fn install() -> usize {
     if crate::watch::in_loader() || DETOURS.busy.swap(true, Ordering::AcqRel) {
         return 0;
     }
+    let _busy = BusyGuard;
     let found = versions();
-    let n = hook_found(&found);
-    DETOURS.busy.store(false, Ordering::Release);
-    n
+    hook_found(&found)
 }
 
 /// v0: GetCurrentReading 4, GetNextReading 5, GetPreviousReading 6,
@@ -195,7 +203,6 @@ pub fn install() -> usize {
 /// v4 drops RegisterKeyboardLayoutCallback, RegisterSystemButtonCallback, and StopCallback,
 /// changes RegisterDeviceCallback (8) to a 6-arg signature, and moves UnregisterCallback to 9.
 pub(super) fn hook_found(found: &[Found]) -> usize {
-    let mut n = 0;
     for f in found {
         if matches!(f.api, Api::V0 | Api::V1To3 | Api::V4) {
             let mut prev = DETOURS.prev_vtables.lock();
@@ -203,96 +210,101 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
                 prev.push(f.vt as usize);
             }
         }
-        n += arm(
-            &DETOURS.current,
-            unsafe { *f.vt.add(4) },
-            current_detours(),
-            "IGameInput::GetCurrentReading",
-        );
-        n += arm(
-            &DETOURS.next,
-            unsafe { *f.vt.add(5) },
-            next_detours(),
-            "IGameInput::GetNextReading",
-        );
-        n += if f.api == Api::V0 {
-            arm(
-                &DETOURS.register_v0,
-                unsafe { *f.vt.add(8) },
-                register_v0_detours(),
-                "IGameInput::RegisterReadingCallback (v0)",
-            )
-        } else {
-            arm(
-                &DETOURS.register,
-                unsafe { *f.vt.add(7) },
-                register_detours(),
-                "IGameInput::RegisterReadingCallback",
-            )
-        };
-        match f.api {
-            Api::V0 => {
-                n += arm(
-                    &DETOURS.register_device,
-                    unsafe { *f.vt.add(9) },
-                    register_device_detours(),
-                    "IGameInput::RegisterDeviceCallback (v0)",
-                );
-                n += arm(
-                    &DETOURS.stop_callback,
-                    unsafe { *f.vt.add(12) },
-                    stop_callback_detours(),
-                    "IGameInput::StopCallback (v0)",
-                );
-                n += arm(
-                    &DETOURS.unregister_v0,
-                    unsafe { *f.vt.add(13) },
-                    unregister_v0_detours(),
-                    "IGameInput::UnregisterCallback (v0)",
-                );
-            }
-            Api::V1To3 => {
-                n += arm(
-                    &DETOURS.register_device,
+    }
+    let mut n = 0;
+    crate::sys::detour::batch(|| {
+        for f in found {
+            n += arm(
+                &DETOURS.current,
+                unsafe { *f.vt.add(4) },
+                current_detours(),
+                "IGameInput::GetCurrentReading",
+            );
+            n += arm(
+                &DETOURS.next,
+                unsafe { *f.vt.add(5) },
+                next_detours(),
+                "IGameInput::GetNextReading",
+            );
+            n += if f.api == Api::V0 {
+                arm(
+                    &DETOURS.register_v0,
                     unsafe { *f.vt.add(8) },
-                    register_device_detours(),
-                    "IGameInput::RegisterDeviceCallback",
-                );
-                n += arm(
-                    &DETOURS.stop_callback,
-                    unsafe { *f.vt.add(11) },
-                    stop_callback_detours(),
-                    "IGameInput::StopCallback",
-                );
-                n += arm(
-                    &DETOURS.unregister,
-                    unsafe { *f.vt.add(12) },
-                    unregister_detours(),
-                    "IGameInput::UnregisterCallback",
-                );
-            }
-            Api::V4 => {
-                n += arm(
-                    &DETOURS.register_device_v4,
-                    unsafe { *f.vt.add(8) },
-                    register_device_v4_detours(),
-                    "IGameInput::RegisterDeviceCallback (v4)",
-                );
-                n += arm(
-                    &DETOURS.unregister,
-                    unsafe { *f.vt.add(9) },
-                    unregister_detours(),
-                    "IGameInput::UnregisterCallback (v4)",
-                );
-            }
-            Api::Unknown => {
-                // Unknown future interface version: do not guess vtable slots past
-                // RegisterReadingCallback (7), as v4 demonstrated slot shifts (e.g.
-                // UnregisterCallback moved from 12 to 9 while slot 12 became
-                // FindDeviceFromPlatformString).
+                    register_v0_detours(),
+                    "IGameInput::RegisterReadingCallback (v0)",
+                )
+            } else {
+                arm(
+                    &DETOURS.register,
+                    unsafe { *f.vt.add(7) },
+                    register_detours(),
+                    "IGameInput::RegisterReadingCallback",
+                )
+            };
+            match f.api {
+                Api::V0 => {
+                    n += arm(
+                        &DETOURS.register_device,
+                        unsafe { *f.vt.add(9) },
+                        register_device_detours(),
+                        "IGameInput::RegisterDeviceCallback (v0)",
+                    );
+                    n += arm(
+                        &DETOURS.stop_callback,
+                        unsafe { *f.vt.add(12) },
+                        stop_callback_detours(),
+                        "IGameInput::StopCallback (v0)",
+                    );
+                    n += arm(
+                        &DETOURS.unregister_v0,
+                        unsafe { *f.vt.add(13) },
+                        unregister_v0_detours(),
+                        "IGameInput::UnregisterCallback (v0)",
+                    );
+                }
+                Api::V1To3 => {
+                    n += arm(
+                        &DETOURS.register_device,
+                        unsafe { *f.vt.add(8) },
+                        register_device_detours(),
+                        "IGameInput::RegisterDeviceCallback",
+                    );
+                    n += arm(
+                        &DETOURS.stop_callback,
+                        unsafe { *f.vt.add(11) },
+                        stop_callback_detours(),
+                        "IGameInput::StopCallback",
+                    );
+                    n += arm(
+                        &DETOURS.unregister,
+                        unsafe { *f.vt.add(12) },
+                        unregister_detours(),
+                        "IGameInput::UnregisterCallback",
+                    );
+                }
+                Api::V4 => {
+                    n += arm(
+                        &DETOURS.register_device_v4,
+                        unsafe { *f.vt.add(8) },
+                        register_device_v4_detours(),
+                        "IGameInput::RegisterDeviceCallback (v4)",
+                    );
+                    n += arm(
+                        &DETOURS.unregister,
+                        unsafe { *f.vt.add(9) },
+                        unregister_detours(),
+                        "IGameInput::UnregisterCallback (v4)",
+                    );
+                }
+                Api::Unknown => {
+                    // Unknown future interface version: do not guess vtable slots past
+                    // RegisterReadingCallback (7), as v4 demonstrated slot shifts (e.g.
+                    // UnregisterCallback moved from 12 to 9 while slot 12 became
+                    // FindDeviceFromPlatformString).
+                }
             }
         }
-    }
+    });
     n
 }
 

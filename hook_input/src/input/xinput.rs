@@ -121,96 +121,109 @@ pub(super) fn in_xinput() -> bool {
 
 pub(super) fn hook_xinput(dll: &str) -> usize {
     let Some(m) = module(dll) else { return 0 };
-    let mut n = 0;
-    let mut names = Vec::new();
-    for (name, label, is_ex) in [
+    // Resolve every export before entering `detour::batch` so loader/GetProcAddress calls
+    // stay outside the batch window.
+    let get_state_addrs = [
         (
-            c"XInputGetState".as_ptr() as *const u8,
+            proc_addr(m, c"XInputGetState".as_ptr() as *const u8),
             "XInputGetState",
             false,
         ),
-        (100 as *const u8, "XInputGetStateEx", true),
-    ] {
-        if let Some(a) = proc_addr(m, name)
-            && arm_slot(
-                &GLOBALS.detours.xinput.states,
-                a,
-                state_detours(),
-                label,
-                |slot| {
-                    GLOBALS.detours.xinput.states_is_ex[slot].store(is_ex, Ordering::Relaxed);
-                },
-            )
-            .is_some()
-        {
-            names.push(format!("{label} at {a:#x}"));
-            n += 1;
+        (proc_addr(m, 100 as *const u8), "XInputGetStateEx", true),
+    ];
+    let keystroke_addr = proc_addr(m, c"XInputGetKeystroke".as_ptr().cast());
+    let set_state_addr = proc_addr(m, c"XInputSetState".as_ptr().cast());
+    let caps_addr = proc_addr(m, c"XInputGetCapabilities".as_ptr().cast());
+    let caps_ex_addr = proc_addr(m, 108 as *const u8);
+    let enable_addr = proc_addr(m, c"XInputEnable".as_ptr().cast());
+    let battery_addr = proc_addr(m, c"XInputGetBatteryInformation".as_ptr().cast());
+    let audio_ids_addr = proc_addr(m, c"XInputGetAudioDeviceIds".as_ptr().cast());
+    let dsound_addr = proc_addr(m, c"XInputGetDSoundAudioDeviceGuids".as_ptr().cast());
+    let mut n = 0;
+    let mut names = Vec::new();
+    crate::sys::detour::batch(|| {
+        for (addr, label, is_ex) in get_state_addrs {
+            if let Some(a) = addr
+                && arm_slot(
+                    &GLOBALS.detours.xinput.states,
+                    a,
+                    state_detours(),
+                    label,
+                    |slot| {
+                        GLOBALS.detours.xinput.states_is_ex[slot].store(is_ex, Ordering::Relaxed);
+                    },
+                )
+                .is_some()
+            {
+                names.push(format!("{label} at {a:#x}"));
+                n += 1;
+            }
         }
-    }
-    if let Some(a) = proc_addr(m, c"XInputGetKeystroke".as_ptr().cast()) {
-        n += arm(
-            &GLOBALS.detours.xinput.keystrokes,
-            a,
-            keystroke_detours(),
-            "XInputGetKeystroke",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"XInputSetState".as_ptr().cast()) {
-        n += arm(
-            &GLOBALS.detours.xinput.set_states,
-            a,
-            per_slot!(SetState, [0, 1, 2, 3, 4, 5], set_state, (pad: u32, v: *mut u8) -> u32),
-            "XInputSetState",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"XInputGetCapabilities".as_ptr().cast()) {
-        n += arm(
-            &GLOBALS.detours.xinput.capabilities,
-            a,
-            per_slot!(GetCapabilities, [0, 1, 2, 3, 4, 5], capabilities, (pad: u32, flags: u32, out: *mut u8) -> u32),
-            "XInputGetCapabilities",
-        );
-    }
-    if let Some(a) = proc_addr(m, 108 as *const u8) {
-        n += arm(
-            &GLOBALS.detours.xinput.capabilities_ex,
-            a,
-            per_slot!(GetCapabilitiesEx, [0, 1, 2, 3, 4, 5], capabilities_ex, (reserved: u32, pad: u32, flags: u32, out: *mut u8) -> u32),
-            "XInputGetCapabilitiesEx",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"XInputEnable".as_ptr().cast()) {
-        n += arm(
-            &GLOBALS.detours.xinput.enables,
-            a,
-            per_slot!(XInputEnableFn, [0, 1, 2, 3, 4, 5], xinput_enable, (enable: i32) -> ()),
-            "XInputEnable",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"XInputGetBatteryInformation".as_ptr().cast()) {
-        n += arm(
-            &GLOBALS.detours.xinput.batteries,
-            a,
-            per_slot!(GetBattery, [0, 1, 2, 3, 4, 5], battery, (pad: u32, kind: u8, out: *mut u8) -> u32),
-            "XInputGetBatteryInformation",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"XInputGetAudioDeviceIds".as_ptr().cast()) {
-        n += arm(
-            &GLOBALS.detours.xinput.audio_ids,
-            a,
-            per_slot!(GetAudioDeviceIds, [0, 1, 2, 3, 4, 5], audio_ids, (pad: u32, render: *mut u16, render_n: *mut u32, capture: *mut u16, capture_n: *mut u32) -> u32),
-            "XInputGetAudioDeviceIds",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"XInputGetDSoundAudioDeviceGuids".as_ptr().cast()) {
-        n += arm(
-            &GLOBALS.detours.xinput.dsound_guids,
-            a,
-            per_slot!(GetDSoundGuids, [0, 1, 2, 3, 4, 5], dsound_guids, (pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16]) -> u32),
-            "XInputGetDSoundAudioDeviceGuids",
-        );
-    }
+        if let Some(a) = keystroke_addr {
+            n += arm(
+                &GLOBALS.detours.xinput.keystrokes,
+                a,
+                keystroke_detours(),
+                "XInputGetKeystroke",
+            );
+        }
+        if let Some(a) = set_state_addr {
+            n += arm(
+                &GLOBALS.detours.xinput.set_states,
+                a,
+                per_slot!(SetState, [0, 1, 2, 3, 4, 5], set_state, (pad: u32, v: *mut u8) -> u32),
+                "XInputSetState",
+            );
+        }
+        if let Some(a) = caps_addr {
+            n += arm(
+                &GLOBALS.detours.xinput.capabilities,
+                a,
+                per_slot!(GetCapabilities, [0, 1, 2, 3, 4, 5], capabilities, (pad: u32, flags: u32, out: *mut u8) -> u32),
+                "XInputGetCapabilities",
+            );
+        }
+        if let Some(a) = caps_ex_addr {
+            n += arm(
+                &GLOBALS.detours.xinput.capabilities_ex,
+                a,
+                per_slot!(GetCapabilitiesEx, [0, 1, 2, 3, 4, 5], capabilities_ex, (reserved: u32, pad: u32, flags: u32, out: *mut u8) -> u32),
+                "XInputGetCapabilitiesEx",
+            );
+        }
+        if let Some(a) = enable_addr {
+            n += arm(
+                &GLOBALS.detours.xinput.enables,
+                a,
+                per_slot!(XInputEnableFn, [0, 1, 2, 3, 4, 5], xinput_enable, (enable: i32) -> ()),
+                "XInputEnable",
+            );
+        }
+        if let Some(a) = battery_addr {
+            n += arm(
+                &GLOBALS.detours.xinput.batteries,
+                a,
+                per_slot!(GetBattery, [0, 1, 2, 3, 4, 5], battery, (pad: u32, kind: u8, out: *mut u8) -> u32),
+                "XInputGetBatteryInformation",
+            );
+        }
+        if let Some(a) = audio_ids_addr {
+            n += arm(
+                &GLOBALS.detours.xinput.audio_ids,
+                a,
+                per_slot!(GetAudioDeviceIds, [0, 1, 2, 3, 4, 5], audio_ids, (pad: u32, render: *mut u16, render_n: *mut u32, capture: *mut u16, capture_n: *mut u32) -> u32),
+                "XInputGetAudioDeviceIds",
+            );
+        }
+        if let Some(a) = dsound_addr {
+            n += arm(
+                &GLOBALS.detours.xinput.dsound_guids,
+                a,
+                per_slot!(GetDSoundGuids, [0, 1, 2, 3, 4, 5], dsound_guids, (pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16]) -> u32),
+                "XInputGetDSoundAudioDeviceGuids",
+            );
+        }
+    });
     if !names.is_empty() {
         log!("input: {dll}: {}", names.join(", "));
     }
