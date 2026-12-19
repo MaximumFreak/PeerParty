@@ -1169,14 +1169,15 @@ mod run {
                 }
 
                 // Keep Steam's Vulkan overlay layer, preloaded `gameoverlayrenderer.so`,
-                // MangoHud/vkBasalt/Proton FSR scaling, Heroic's EOS Overlay, and host
-                // steamclient overlay callbacks from conflicting with split-screen slots,
-                // and disable Proton's Xalia gamepad-to-UI shim so launchers don't react
-                // across slots.
+                // MangoHud/vkBasalt/obs-vkcapture/Proton FSR scaling, Heroic's EOS Overlay,
+                // and host steamclient overlay callbacks from conflicting with split-screen
+                // slots, and disable Proton's Xalia gamepad-to-UI shim so launchers don't
+                // react across slots.
                 env.set_default("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
                 env.set_default("PRESSURE_VESSEL_REMOVE_GAME_OVERLAY", "1");
                 env.set_default("DISABLE_MANGOHUD", "1");
                 env.set_default("DISABLE_VKBASALT", "1");
+                env.set_default("DISABLE_OBS_VKCAPTURE", "1");
                 // Override ambient `WINE_FULLSCREEN_FSR=1` inherited from launchers
                 // (FSR is off when unset, so `set_default` would be a no-op).
                 env.set_if_not_explicit("WINE_FULLSCREEN_FSR", "0");
@@ -1194,11 +1195,33 @@ mod run {
                     .get("LD_PRELOAD")
                     .map(|v| v.to_string_lossy().into_owned())
                 {
-                    match crate::backend::linux::vk_layer::strip_mangohud_ld_preload(Some(
-                        &existing_preload,
-                    )) {
-                        Some(filtered) => env.set("LD_PRELOAD", filtered),
+                    let filtered = crate::backend::linux::vk_layer::strip_mangohud_ld_preload(
+                        Some(&existing_preload),
+                    );
+                    match crate::backend::linux::vk_layer::strip_obs_glcapture_ld_preload(
+                        filtered.as_deref(),
+                    ) {
+                        Some(kept) => env.set("LD_PRELOAD", kept),
                         None => env.remove("LD_PRELOAD"),
+                    }
+                }
+                if slot == 0 && !self.split.no_cpu_balance {
+                    let has_gamemode_cmd = self.command.iter().any(|arg| {
+                        Path::new(arg)
+                            .file_name()
+                            .is_some_and(|n| n == "gamemoderun")
+                    });
+                    let preload_str = env
+                        .get("LD_PRELOAD")
+                        .map(|v| v.to_string_lossy().into_owned());
+                    if has_gamemode_cmd
+                        || crate::backend::linux::vk_layer::has_gamemode_preload(
+                            preload_str.as_deref(),
+                        )
+                    {
+                        eprintln!(
+                            "peerparty: GameMode detected with split-screen CPU balancing; set pin_cores=no in gamemode.ini if gamemoded overrides per-slot core pinning"
+                        );
                     }
                 }
 

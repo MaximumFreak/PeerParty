@@ -259,6 +259,11 @@ fn is_mangohud_preload_token(token: &str) -> bool {
     file_name.starts_with("libMangoHud") && file_name.contains(".so")
 }
 
+fn is_obs_glcapture_preload_token(token: &str) -> bool {
+    let file_name = token.rsplit('/').next().unwrap_or(token);
+    file_name.starts_with("libobs_glcapture") && file_name.contains(".so")
+}
+
 /// Removes MangoHud preload libraries (`libMangoHud*.so*`) from an `LD_PRELOAD`
 /// value, splitting on `:` and ASCII whitespace as `ld.so` does and preserving
 /// all other entries in order. Returns `None` if no entries remain.
@@ -273,6 +278,34 @@ pub fn strip_mangohud_ld_preload(existing: Option<&str>) -> Option<String> {
     } else {
         Some(kept.join(":"))
     }
+}
+
+/// Removes `obs-vkcapture` OpenGL preload libraries (`libobs_glcapture*.so*`) from an
+/// `LD_PRELOAD` value, splitting on `:` and ASCII whitespace as `ld.so` does and
+/// preserving all other entries in order. Returns `None` if no entries remain.
+pub fn strip_obs_glcapture_ld_preload(existing: Option<&str>) -> Option<String> {
+    let prev = existing?;
+    let kept: Vec<&str> = prev
+        .split(|c: char| c == ':' || c.is_ascii_whitespace())
+        .filter(|entry| !entry.is_empty() && !is_obs_glcapture_preload_token(entry))
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(":"))
+    }
+}
+
+/// Returns `true` when an `LD_PRELOAD` value contains GameMode's auto-preload library
+/// (`libgamemodeauto*.so*`).
+pub fn has_gamemode_preload(existing: Option<&str>) -> bool {
+    existing.is_some_and(|prev| {
+        prev.split(|c: char| c == ':' || c.is_ascii_whitespace())
+            .any(|entry| {
+                let file_name = entry.rsplit('/').next().unwrap_or(entry);
+                file_name.starts_with("libgamemodeauto") && file_name.contains(".so")
+            })
+    })
 }
 
 /// Prepends `library_path` ahead of an existing `LD_PRELOAD` value using `:`,
@@ -570,5 +603,39 @@ mod tests {
             )),
             Some("/usr/lib/gameoverlayrenderer.so:/tmp/libMangoHud_notes.txt".to_string())
         );
+    }
+
+    #[test]
+    fn strip_obs_glcapture_ld_preload_removes_obs_and_preserves_others() {
+        assert_eq!(strip_obs_glcapture_ld_preload(None), None);
+        assert_eq!(strip_obs_glcapture_ld_preload(Some("   ")), None);
+        assert_eq!(
+            strip_obs_glcapture_ld_preload(Some("/usr/$LIB/obs_glcapture/libobs_glcapture.so")),
+            None
+        );
+        assert_eq!(
+            strip_obs_glcapture_ld_preload(Some(
+                "/home/player/.local/share/peerparty/vk_layer/$LIB/libpeerparty_vk_layer.so:/usr/$LIB/obs_glcapture/libobs_glcapture.so libgamemodeauto.so.0"
+            )),
+            Some(
+                "/home/player/.local/share/peerparty/vk_layer/$LIB/libpeerparty_vk_layer.so:libgamemodeauto.so.0"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            strip_obs_glcapture_ld_preload(Some("/tmp/libobs_glcapture_notes.txt")),
+            Some("/tmp/libobs_glcapture_notes.txt".to_string())
+        );
+    }
+
+    #[test]
+    fn has_gamemode_preload_detects_bare_and_full_paths() {
+        assert!(!has_gamemode_preload(None));
+        assert!(!has_gamemode_preload(Some("/usr/lib/libcustom.so")));
+        assert!(has_gamemode_preload(Some("libgamemodeauto.so.0")));
+        assert!(has_gamemode_preload(Some(
+            "/usr/lib/a.so /usr/$LIB/libgamemodeauto.so.0"
+        )));
+        assert!(!has_gamemode_preload(Some("/tmp/libgamemodeauto.txt")));
     }
 }
