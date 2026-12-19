@@ -297,6 +297,14 @@ mod tests {
             service_for(Some("game.pragmaplatform.com:10000")).name,
             "pragma"
         );
+        assert_eq!(
+            service_for(Some("api.braincloudservers.com")).name,
+            "braincloud"
+        );
+        assert_eq!(
+            service_for(Some("sharedprod.braincloudservers.com:443")).name,
+            "braincloud"
+        );
         // RallyHere's hosts come from the game's config: none known here, so none are its.
         assert!(services().iter().any(|s| s.name == "rallyhere"));
         assert_ne!(service_for(Some("api.rallyhere.example")).name, "rallyhere");

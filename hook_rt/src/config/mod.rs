@@ -141,6 +141,8 @@ pub struct SdkConfig {
     pub colyseus_hosts: Vec<String>,
     pub pragma: Option<bool>,
     pub pragma_hosts: Vec<String>,
+    pub braincloud: Option<bool>,
+    pub braincloud_hosts: Vec<String>,
     pub xbl: Option<bool>,
     pub demonware: Option<bool>,
     pub shift: Option<bool>,
@@ -171,6 +173,7 @@ pub struct SdkConfig {
     pub normcore_dir: Option<PathBuf>,
     pub colyseus_dir: Option<PathBuf>,
     pub pragma_dir: Option<PathBuf>,
+    pub braincloud_dir: Option<PathBuf>,
     pub galaxy_dir: Option<PathBuf>,
     pub demonware_dir: Option<PathBuf>,
 }
@@ -374,6 +377,11 @@ impl HookConfig {
                     .into_iter()
                     .map(String::from)
                     .collect(),
+                braincloud: switch(env::BRAINCLOUD),
+                braincloud_hosts: env::parse_list(&get(env::BRAINCLOUD_HOSTS).unwrap_or_default())
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 xbl: switch(env::XBL),
                 demonware: switch(env::DEMONWARE),
                 shift: switch(env::SHIFT),
@@ -400,6 +408,7 @@ impl HookConfig {
                 normcore_dir: dir(env::NORMCORE_DIR),
                 colyseus_dir: dir(env::COLYSEUS_DIR),
                 pragma_dir: dir(env::PRAGMA_DIR),
+                braincloud_dir: dir(env::BRAINCLOUD_DIR),
                 galaxy_dir: dir(env::GALAXY_DIR),
                 demonware_dir: dir(env::DEMONWARE_DIR),
             },
@@ -535,6 +544,10 @@ impl HookConfig {
         Self::live_dir(env::PRAGMA_DIR, self.sdk.pragma_dir.as_ref())
     }
 
+    pub fn braincloud_dir(&self) -> Option<PathBuf> {
+        Self::live_dir(env::BRAINCLOUD_DIR, self.sdk.braincloud_dir.as_ref())
+    }
+
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
@@ -667,6 +680,9 @@ mod tests {
                 "pragma.example.test, *.pragma.test",
             ),
             ("PEERPARTY_PRAGMA_DIR", r"C:\pragma"),
+            ("PEERPARTY_BRAINCLOUD", "1"),
+            ("PEERPARTY_BRAINCLOUD_HOSTS", "bc.example.test, *.bc.test"),
+            ("PEERPARTY_BRAINCLOUD_DIR", r"C:\braincloud"),
             ("PEERPARTY_GALAXY_DIR", r"C:\g"),
             ("PEERPARTY_DEMONWARE_DIR", r"C:\dw"),
             ("PEERPARTY_SHIFT", "1"),
@@ -731,6 +747,9 @@ mod tests {
         assert_eq!(c.sdk.pragma, Some(true));
         assert_eq!(c.sdk.pragma_hosts, ["pragma.example.test", "*.pragma.test"]);
         assert_eq!(c.sdk.pragma_dir, Some(PathBuf::from(r"C:\pragma")));
+        assert_eq!(c.sdk.braincloud, Some(true));
+        assert_eq!(c.sdk.braincloud_hosts, ["bc.example.test", "*.bc.test"]);
+        assert_eq!(c.sdk.braincloud_dir, Some(PathBuf::from(r"C:\braincloud")));
         assert_eq!(c.sdk.galaxy_dir, Some(PathBuf::from(r"C:\g")));
         assert_eq!(c.sdk.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);

@@ -1441,6 +1441,7 @@ mod tests {
                 ("normcore", "lan"),
                 ("colyseus", "lan"),
                 ("pragma", "lan"),
+                ("braincloud", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),
