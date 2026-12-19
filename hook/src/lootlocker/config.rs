@@ -162,7 +162,7 @@ pub fn is_host_with(host: &str, custom: &[String]) -> bool {
 
 /// Whether `host` is a LootLocker host for this process.
 pub fn is_host(host: &str) -> bool {
-    is_host_with(host, custom_hosts())
+    is_host_with(host, custom_hosts()) || crate::https::learn::is_learned("lootlocker", host)
 }
 
 fn dir_has_sdk_marker(dir: &Path) -> bool {

@@ -11,6 +11,7 @@
 //! - client.rs: the client side, for the few requests passed on to a real service.
 
 pub(crate) mod client;
+pub(crate) mod learn;
 pub(crate) mod server;
 pub(crate) mod tls;
 
@@ -65,6 +66,17 @@ pub fn cert_names() -> Vec<&'static str> {
             if !names.contains(&n) {
                 names.push(n);
             }
+        }
+    }
+    names
+}
+
+/// Every name the certificate carries, including dynamically learned BaaS hosts.
+pub fn cert_names_owned() -> Vec<String> {
+    let mut names: Vec<String> = cert_names().into_iter().map(str::to_string).collect();
+    for host in learn::all_learned_hosts() {
+        if !names.contains(&host) {
+            names.push(host);
         }
     }
     names

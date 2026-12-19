@@ -20,7 +20,9 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, OnceLock};
+
+use peerparty_core::sync::traced::Mutex;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -105,12 +107,67 @@ struct Cert {
 unsafe impl Send for Cert {}
 unsafe impl Sync for Cert {}
 
+struct CertCache {
+    current: Option<(u64, Arc<Cert>)>,
+    previous: Vec<Arc<Cert>>,
+}
+
+impl CertCache {
+    const fn new() -> Self {
+        Self {
+            current: None,
+            previous: Vec::new(),
+        }
+    }
+
+    fn current_if_fresh(&self, target_gen: u64) -> Option<Arc<Cert>> {
+        let (cert_gen, cert) = self.current.as_ref()?;
+        (*cert_gen >= target_gen).then(|| Arc::clone(cert))
+    }
+
+    fn store(&mut self, target_gen: u64, cert: Arc<Cert>) -> Arc<Cert> {
+        if let Some(existing) = self.current_if_fresh(target_gen) {
+            return existing;
+        }
+        if let Some((_, old)) = self.current.replace((target_gen, Arc::clone(&cert))) {
+            self.previous.push(old);
+        }
+        cert
+    }
+
+    fn match_encoded(&self, bytes: &[u8]) -> Option<isize> {
+        if let Some((_, ref c)) = self.current
+            && c.encoded.as_slice() == bytes
+        {
+            return Some(c.engine);
+        }
+        for c in self.previous.iter().rev() {
+            if c.encoded.as_slice() == bytes {
+                return Some(c.engine);
+            }
+        }
+        None
+    }
+
+    fn snapshot_all(&self) -> Vec<Arc<Cert>> {
+        let mut out = Vec::with_capacity(self.previous.len() + usize::from(self.current.is_some()));
+        if let Some((_, ref c)) = self.current {
+            out.push(Arc::clone(c));
+        }
+        for c in self.previous.iter().rev() {
+            out.push(Arc::clone(c));
+        }
+        out
+    }
+}
+
 /// Consolidated process-wide TLS certificate and crypt32 hook state.
 ///
-/// Lock discipline: completely lock-free (`OnceLock` + `DetourSlot` + `AtomicUsize`); detour
-/// installation is serialized by `detour::arm_at` without holding locks across crypt32 callbacks.
+/// Lock discipline: `cert` is a leaf `Mutex<CertCache>` held only to inspect/clone `Arc<Cert>`
+/// entries; never hold it across `make_cert()`, SChannel I/O, or crypt32 callbacks. Detour
+/// installation is serialized by `detour::arm_at`.
 struct TlsState {
-    cert: OnceLock<Option<Cert>>,
+    cert: LazyLock<Mutex<CertCache>>,
     pin: OnceLock<Option<std::ffi::CString>>,
     get_chain: DetourSlot<GetChainFn>,
     /// Where crypt32's `CertGetCertificateChain` is, noted when crypt32 loads.
@@ -123,7 +180,7 @@ struct TlsState {
 impl TlsState {
     const fn new() -> Self {
         Self {
-            cert: OnceLock::new(),
+            cert: LazyLock::new(|| Mutex::new("https.tls.cert", CertCache::new())),
             pin: OnceLock::new(),
             get_chain: DetourSlot::new(),
             chain_target: std::sync::atomic::AtomicUsize::new(0),
@@ -139,24 +196,47 @@ pub(super) fn os_error(what: &str) -> String {
     format!("{what}: {}", io::Error::last_os_error())
 }
 
-/// The certificate and server credentials, made on first use.
-fn cert() -> Option<&'static Cert> {
-    STATE
-        .cert
-        .get_or_init(|| match make_cert() {
-            Ok(c) => {
+/// The certificate and server credentials, minted on first use and refreshed whenever
+/// `learn::generation()` advances so newly discovered hosts get a SAN without restarting.
+fn cert() -> Option<Arc<Cert>> {
+    let target_gen = super::learn::generation();
+    if let Some(c) = crate::sys::lock(&STATE.cert).current_if_fresh(target_gen) {
+        return Some(c);
+    }
+    let minted = match make_cert() {
+        Ok(c) => {
+            let arc = Arc::new(c);
+            if target_gen == 0 {
                 log!(
                     "https tls certificate ready ({} bytes, key container {CONTAINER})",
-                    c.encoded.len()
+                    arc.encoded.len()
                 );
-                Some(c)
+            } else {
+                log!(
+                    "https tls certificate refreshed for learned hosts (gen={target_gen}, {} bytes, key container {CONTAINER})",
+                    arc.encoded.len()
+                );
             }
-            Err(e) => {
-                log!("https tls unavailable: {e}{}", crate::sys::wine::tag());
-                None
-            }
-        })
-        .as_ref()
+            arc
+        }
+        Err(e) => {
+            log!("https tls unavailable: {e}{}", crate::sys::wine::tag());
+            return crate::sys::lock(&STATE.cert)
+                .current
+                .as_ref()
+                .map(|(_, c)| Arc::clone(c));
+        }
+    };
+    Some(crate::sys::lock(&STATE.cert).store(target_gen, minted))
+}
+
+/// Ensures the latest cert is minted for the current learned-host generation and returns
+/// all cached certs (current first, then prior certs kept alive for in-flight connections).
+fn all_certs() -> Vec<Arc<Cert>> {
+    if cert().is_none() {
+        return Vec::new();
+    }
+    crate::sys::lock(&STATE.cert).snapshot_all()
 }
 
 pub fn ready() -> bool {
@@ -290,7 +370,7 @@ fn make_cert() -> Result<Cert, String> {
     // subjectAltName: every name the services on this server answer for
     // (`HttpsService::cert_names`: PlayFab's, Unity Gaming Services', Demonware's sign-in
     // hosts and the Xbox Live friends hosts, each named by its own module).
-    let mut dns: Vec<Vec<u16>> = super::cert_names().iter().map(|n| wide(n)).collect();
+    let mut dns: Vec<Vec<u16>> = super::cert_names_owned().iter().map(|n| wide(n)).collect();
     let mut entries: Vec<CERT_ALT_NAME_ENTRY> = dns
         .iter_mut()
         .map(|d| CERT_ALT_NAME_ENTRY {
@@ -516,7 +596,8 @@ pub fn curl_pin() -> Option<&'static std::ffi::CStr> {
     STATE
         .pin
         .get_or_init(|| {
-            let der = public_key_info(cert()?)?;
+            let c = cert()?;
+            let der = public_key_info(&c)?;
             let hash = crate::util::crypto::sha256(&der);
             std::ffi::CString::new(format!("sha256//{}", crate::util::encoding::base64(&hash))).ok()
         })
@@ -568,16 +649,15 @@ fn public_key_info(cert: &Cert) -> Option<Vec<u8>> {
 }
 
 fn is_ours(context: *const CERT_CONTEXT) -> Option<isize> {
-    let cert = STATE.cert.get()?.as_ref()?;
     if context.is_null() {
         return None;
     }
     let c = unsafe { &*context };
-    if c.cbCertEncoded as usize != cert.encoded.len() || c.pbCertEncoded.is_null() {
+    if c.cbCertEncoded == 0 || c.pbCertEncoded.is_null() {
         return None;
     }
     let bytes = unsafe { std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize) };
-    (bytes == cert.encoded.as_slice()).then_some(cert.engine)
+    crate::sys::lock(&STATE.cert).match_encoded(bytes)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -716,20 +796,31 @@ fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi::c_void) -
     text[4] == 0 && String::from_utf16_lossy(&text[..4]).eq_ignore_ascii_case("ROOT")
 }
 
-/// The real ROOT store and an in-memory store with our certificate, as one collection
-/// store; the real store itself if anything fails.
-fn with_our_root(
-    real: *mut core::ffi::c_void,
-    ours: *const CERT_CONTEXT,
-) -> *mut core::ffi::c_void {
+/// The real ROOT store and an in-memory store with our cached certificates, as one
+/// collection store; the real store itself if anything fails.
+fn with_our_root(real: *mut core::ffi::c_void, ours: &[Arc<Cert>]) -> *mut core::ffi::c_void {
     use windows_sys::Win32::Security::Cryptography::CertAddStoreToCollection;
+    if ours.is_empty() {
+        return real;
+    }
     unsafe {
         let mem = CertOpenStore(CERT_STORE_PROV_MEMORY as _, 0, 0, 0, ptr::null());
         if mem.is_null() {
             return real;
         }
-        if CertAddCertificateContextToStore(mem, ours, CERT_STORE_ADD_ALWAYS, ptr::null_mut()) == 0
-        {
+        let mut added = 0usize;
+        for c in ours {
+            if CertAddCertificateContextToStore(
+                mem,
+                c.context as *const CERT_CONTEXT,
+                CERT_STORE_ADD_ALWAYS,
+                ptr::null_mut(),
+            ) != 0
+            {
+                added += 1;
+            }
+        }
+        if added == 0 {
             CertCloseStore(mem, 0);
             return real;
         }
@@ -778,13 +869,14 @@ crate::sys::ffi::ffi_fn! {
             return store;
         }
         let _err = LastErrorGuard::new();
-        let Some(ours) = cert().map(|c| c.context as *const CERT_CONTEXT) else {
+        let ours = all_certs();
+        if ours.is_empty() {
             return store;
-        };
+        }
         crate::log_throttled!(2, |n| {
             log!("tls: the game read the ROOT certificate store n={n}; PeerParty's certificate listed in this process only")
         });
-        with_our_root(store, ours)
+        with_our_root(store, &ours)
     }
 }
 
@@ -1422,11 +1514,12 @@ mod tests {
         assert_eq!(none, 0, "not listed before arming");
         assert_eq!(arm_root_store(), 1);
         assert_eq!(arm_root_store(), 1, "arming twice is harmless");
+        let expected_ours = all_certs().len();
         let (after, ours) = count_ours(open("ROOT", CERT_STORE_PROV_SYSTEM_W));
-        assert_eq!((after, ours), (before + 1, 1));
+        assert_eq!((after, ours), (before + expected_ours, expected_ours));
         assert_eq!(
             count_ours(open("root", CERT_STORE_PROV_SYSTEM_A)).1,
-            1,
+            expected_ours,
             "ANSI name, any case"
         );
         assert_eq!(
@@ -1510,5 +1603,42 @@ mod tests {
         for key in &keys[1..] {
             assert_eq!(key, &keys[0], "concurrent init must use the same keypair");
         }
+    }
+
+    #[test]
+    fn cert_cache_refreshes_and_keeps_prior_certs_trusted() {
+        let fake_cert = |tag: u8, engine: isize| {
+            Arc::new(Cert {
+                context: ptr::null_mut(),
+                encoded: vec![tag; 8],
+                engine,
+                credentials: SecHandle {
+                    dwLower: 0,
+                    dwUpper: 0,
+                },
+            })
+        };
+        let mut cache = CertCache::new();
+        assert!(cache.current_if_fresh(0).is_none());
+        assert_eq!(cache.match_encoded(&[1; 8]), None);
+
+        let c0 = fake_cert(1, 101);
+        cache.store(0, Arc::clone(&c0));
+        assert!(cache.current_if_fresh(0).is_some());
+        assert!(cache.current_if_fresh(1).is_none());
+        assert_eq!(cache.match_encoded(&[1; 8]), Some(101));
+        assert_eq!(cache.snapshot_all().len(), 1);
+
+        let c1 = fake_cert(2, 202);
+        cache.store(1, Arc::clone(&c1));
+        assert!(cache.current_if_fresh(1).is_some());
+        assert_eq!(cache.match_encoded(&[2; 8]), Some(202));
+        // Prior cert remains trusted for in-flight connections.
+        assert_eq!(cache.match_encoded(&[1; 8]), Some(101));
+        assert_eq!(cache.match_encoded(&[3; 8]), None);
+        let all = cache.snapshot_all();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].encoded, vec![2; 8]);
+        assert_eq!(all[1].encoded, vec![1; 8]);
     }
 }

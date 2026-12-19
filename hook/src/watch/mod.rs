@@ -711,6 +711,8 @@ fn consider_non_sdk_module(m: &Mod, table: &pe::ExportTable, names: &[&str], lis
         attach_crypt32(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("sspicli.dll") {
         attach_sspicli(m, &table.code);
+    } else if m.name.eq_ignore_ascii_case("secur32.dll") {
+        attach_secur32(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("xcurl.dll") {
         attach_xcurl(m, &table.code);
     } else if !listed && table.code.iter().any(|e| e.name == "curl_easy_setopt") {
@@ -879,6 +881,27 @@ fn attach_sspicli(m: &Mod, exports: &[pe::Export]) {
             "schannel {} hooked {n} (SChannel's certificate check, for PeerParty's own hosts only)",
             m.full
         );
+    }
+    if crate::https::learn::wanted() {
+        let n = crate::https::learn::attach_sspicli(exports);
+        if n > 0 {
+            log!(
+                "https-learn {} hooked {n} (BaaS host auto-discovery)",
+                m.full
+            );
+        }
+    }
+}
+
+fn attach_secur32(m: &Mod, exports: &[pe::Export]) {
+    if crate::https::learn::wanted() {
+        let n = crate::https::learn::attach_secur32(exports);
+        if n > 0 {
+            log!(
+                "https-learn {} hooked {n} (BaaS host auto-discovery)",
+                m.full
+            );
+        }
     }
 }
 
