@@ -50,7 +50,7 @@ const FRONT_MAP: &str = "Local\\peerparty.front";
 
 /// Where the last game in front writes its process id (null if it couldn't be shared).
 fn front_slot() -> *mut u32 {
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Memory::{
         CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
     };
@@ -67,9 +67,9 @@ fn front_slot() -> *mut u32 {
         if map.is_null() {
             return std::ptr::null_mut();
         }
-        MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4)
-            .Value
-            .cast()
+        let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4);
+        CloseHandle(map);
+        view.Value.cast()
     }
 }
 
