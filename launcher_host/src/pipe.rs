@@ -31,7 +31,9 @@ use std::time::Duration;
 
 use peerparty_protocol::ipc::{HookMsg, HostMsg, MAX_HOOK_LINE, read_line_capped};
 use peerparty_protocol::json::Json;
-use peerparty_protocol::transport::{IpcEndpoint, IpcStreams, TcpIpcServer, token_from_bytes};
+use peerparty_protocol::transport::{
+    IpcEndpoint, IpcStream, IpcStreams, TcpIpcServer, token_from_bytes,
+};
 
 use super::platform::{self, PipePlatformState, PipeWakeup};
 
@@ -193,6 +195,27 @@ pub fn to_value(v: &Json) -> serde_json::Value {
     }
 }
 
+/// Write half of a TCP IPC connection. Half-closes the send direction on drop so the
+/// hook sees EOF even while `peerparty-pipe-in` still holds the shared `IpcStream`
+/// read half.
+struct TcpWriteHalf(IpcStream);
+
+impl Write for TcpWriteHalf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for TcpWriteHalf {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+    }
+}
+
 /// Accepts TCP connections one after another; one from off this PC, or that doesn't
 /// open with the token, is dropped (`TcpIpcServer::accept`).
 fn listen_tcp(
@@ -208,7 +231,7 @@ fn listen_tcp(
                     break;
                 }
                 let _ = write.set_write_timeout(Some(TCP_WRITE_TIMEOUT));
-                writer.replace(Box::new(write));
+                writer.replace(Box::new(TcpWriteHalf(write)));
                 let tx = tx.clone();
                 let _ = std::thread::Builder::new()
                     .name("peerparty-pipe-in".into())
