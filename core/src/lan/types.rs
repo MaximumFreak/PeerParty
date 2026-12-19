@@ -420,11 +420,9 @@ pub(crate) fn check_auth_ticket_bytes(ticket: &[u8], claimed: PeerId) -> Option<
             PeerId::of_key(&key) == claimed && identity_key::ticket_proves(&key, &sig, "", &nonce),
         );
     }
-    let scan_limit = ticket.len().min(MAX_TICKET_SCAN);
-    let scan_end = scan_limit.checked_sub(TICKET_LEN)?;
-    let upper = end.min(scan_end + 1);
+    let start = end.saturating_sub(MAX_TICKET_SCAN);
     let mut attempts = 0usize;
-    for i in (0..upper).rev() {
+    for i in (start..end).rev() {
         let t = &ticket[i..i + TICKET_LEN];
         if &t[..4] != TICKET_MAGIC {
             continue;

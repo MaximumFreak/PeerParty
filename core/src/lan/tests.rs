@@ -1478,11 +1478,18 @@ fn auth_ticket_proof_found_in_suffix_and_padded_buffers() {
     assert_eq!(check_auth_ticket_bytes(&exact, me), Some(true));
     assert_eq!(check_auth_ticket_bytes(&exact, other), Some(false));
 
-    // Zero-padded fixed-size buffer (e.g. 1024-byte Steam auth ticket buffer).
+    // Zero-padded fixed-size buffer (e.g. 1024-byte auth ticket buffer).
     let mut padded = exact.clone();
     padded.resize(1024, 0);
     assert_eq!(check_auth_ticket_bytes(&padded, me), Some(true));
     assert_eq!(check_auth_ticket_bytes(&padded, other), Some(false));
+
+    // Trailing padding on a ticket larger than the 4096-byte scan window.
+    let mut large_padded = vec![0xAA; 4500];
+    large_padded.extend_from_slice(&proof);
+    large_padded.resize(5000, 0);
+    assert_eq!(check_auth_ticket_bytes(&large_padded, me), Some(true));
+    assert_eq!(check_auth_ticket_bytes(&large_padded, other), Some(false));
 
     // Random or repeated magic bytes without a valid signature are ignored.
     let mut fake = vec![0u8; 256];

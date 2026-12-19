@@ -304,7 +304,7 @@ impl FrameHeader {
     /// Hides the frame (nothing to write when it's hidden already).
     pub fn hide(&self) {
         if self.is_visible() {
-            let seq = self.seq.load(Ordering::Acquire);
+            let seq = self.begin_write();
             self.visible.store(0, Ordering::Release);
             self.end_write(seq);
         }
