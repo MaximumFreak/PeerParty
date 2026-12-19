@@ -86,12 +86,18 @@ pub fn push_notification(val: &Json) {
 /// Runs a bounded LAN lobby search on `Front::Hydra` and waits up to `timeout` for results.
 pub fn search_lobbies(lan: &Lan, query: peerparty_core::Query, timeout: Duration) -> Vec<Lobby> {
     ensure_pump_started();
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
+        if st.search_waiters.len() >= MAX_PENDING_SEARCHES {
+            return Vec::new();
+        }
+    }
     let (tx, rx) = mpsc::channel();
     let ticket = lan.search(query);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
         if st.search_waiters.len() >= MAX_PENDING_SEARCHES {
-            st.search_waiters.clear();
+            return Vec::new();
         }
         st.search_waiters.insert(ticket, tx);
     }

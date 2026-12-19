@@ -97,7 +97,12 @@ players on one PC, directly with friends, and after its online services have clo
     WebSocket notifications run over the local LAN; order, payment, store, and
     entitlement endpoints or inventory grant/purchase mutations are refused with
     `403` / `ERROR_FORBIDDEN` and never grant entitlements;
-  - WB Games Hydra (`*.wbgames.com`, or configured custom hosts),
+  - WB Games Hydra (`*.wbgames.com`, or configured custom hosts) access, sessions,
+    accounts, profiles, friends, parties, custom lobbies, matchmaking, `/batch`,
+    Realtime WebSocket notifications, and local UDP rollback matches run over the
+    local LAN; commerce, store, purchase, entitlement, transaction, billing, order,
+    and payment endpoints and SSC verbs are refused with `503` and never grant
+    entitlements;
   - brainCloud (`*.braincloudservers.com` or configured custom endpoints) `/dispatcherv2`
     authentication, player state, friends, presence, lobbies, chat, groups, entities,
     global entities, leaderboards, statistics, and RTT WebSocket notifications run over

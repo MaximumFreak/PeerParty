@@ -374,7 +374,10 @@ fn decode_at(data: &[u8], pos: &mut usize, depth: usize) -> Option<Json> {
             decode_map(data, pos, n, depth + 1)
         }
         tag::COMPRESSED => {
-            let _fmt = read_u8(data, pos)?;
+            let fmt = read_u8(data, pos)?;
+            if fmt != 0 {
+                return None;
+            }
             let inner = decode_at(data, pos, depth + 1)?;
             Some(inner)
         }
