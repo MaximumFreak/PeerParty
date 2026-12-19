@@ -1287,11 +1287,15 @@ unsafe fn might_match_w(name: *const u16) -> bool {
     if !name.is_aligned() {
         return true;
     }
+    let Some(end) = crate::sys::win::readable_end(name as usize) else {
+        return false;
+    };
+    let max_len = (end.saturating_sub(name as usize) / std::mem::size_of::<u16>()).min(32768);
     let mut len = 0usize;
-    while len < 32768 && unsafe { *name.add(len) } != 0 {
+    while len < max_len && unsafe { *name.add(len) } != 0 {
         len += 1;
     }
-    if len == 0 || len == 32768 {
+    if len == 0 || len == max_len {
         return false;
     }
     let s = unsafe { std::slice::from_raw_parts(name, len) };
@@ -1314,11 +1318,15 @@ unsafe fn might_match_a(name: *const u8) -> bool {
     if (name as usize) < 0x10000 {
         return false;
     }
+    let Some(end) = crate::sys::win::readable_end(name as usize) else {
+        return false;
+    };
+    let max_len = end.saturating_sub(name as usize).min(32768);
     let mut len = 0usize;
-    while len < 32768 && unsafe { *name.add(len) } != 0 {
+    while len < max_len && unsafe { *name.add(len) } != 0 {
         len += 1;
     }
-    if len == 0 || len == 32768 {
+    if len == 0 || len == max_len {
         return false;
     }
     let s = unsafe { std::slice::from_raw_parts(name, len) };

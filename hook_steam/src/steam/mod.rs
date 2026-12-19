@@ -985,10 +985,10 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_register(obj: usize, id: i32) {
         let mut gs = false;
-        if obj != 0 {
+        if obj != 0 && crate::sys::win::readable(obj.wrapping_add(size_of::<usize>()), 1) {
             // CCallbackBase: vtable, then m_nCallbackFlags (k_ECallbackFlagsGameServer = 2),
             // set before the object registers.
-            let flags = unsafe { *((obj + size_of::<usize>()) as *const u8) };
+            let flags = unsafe { *(obj.wrapping_add(size_of::<usize>()) as *const u8) };
             gs = flags & 2 != 0;
             let mut reg = lock_sdk(&STATE.registered, "steam.registered");
             let list = reg.entry(id).or_default();

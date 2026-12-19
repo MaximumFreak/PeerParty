@@ -196,6 +196,7 @@ impl RegChar for u8 {
     fn encode(s: &str) -> Option<Vec<Self>> {
         use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
         let w: Vec<u16> = s.encode_utf16().collect();
+        let mut used_default = 0i32;
         let n = unsafe {
             WideCharToMultiByte(
                 CP_ACP,
@@ -205,14 +206,14 @@ impl RegChar for u8 {
                 std::ptr::null_mut(),
                 0,
                 std::ptr::null(),
-                std::ptr::null_mut(),
+                &mut used_default,
             )
         };
-        if n <= 0 {
+        if n <= 0 || used_default != 0 {
             return None;
         }
         let mut out = vec![0u8; n as usize + 1];
-        unsafe {
+        let written = unsafe {
             WideCharToMultiByte(
                 CP_ACP,
                 0,
@@ -221,9 +222,12 @@ impl RegChar for u8 {
                 out.as_mut_ptr(),
                 n,
                 std::ptr::null(),
-                std::ptr::null_mut(),
+                &mut used_default,
             )
         };
+        if written <= 0 || used_default != 0 {
+            return None;
+        }
         Some(out)
     }
     fn key_exists(key: isize, sub: *const Self) -> bool {
