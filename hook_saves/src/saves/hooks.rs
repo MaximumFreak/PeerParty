@@ -36,11 +36,15 @@ fn route_str(path: Option<String>, intent: Intent) -> Route {
 /// Encodes `p` as NUL-terminated ANSI (`CP_ACP`); when `reject_lossy` is true, returns
 /// `None` if any character cannot be represented in the active code page.
 fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
-    use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
+    use windows_sys::Win32::Globalization::{
+        CP_SYMBOL, CP_UTF7, CP_UTF8, GetACP, WideCharToMultiByte,
+    };
+    const CP_GB18030: u32 = 54936;
     let w: Vec<u16> = p.encode_utf16().collect();
+    let acp = unsafe { GetACP() };
     let n = unsafe {
         WideCharToMultiByte(
-            CP_ACP,
+            acp,
             0,
             w.as_ptr(),
             w.len() as i32,
@@ -55,14 +59,16 @@ fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
     }
     let mut out = vec![0u8; n as usize + 1];
     let mut lossy = 0i32;
-    let lossy_ptr = if reject_lossy {
+    // Windows rejects non-null `lpUsedDefaultChar` with ERROR_INVALID_PARAMETER for
+    // UTF-7, UTF-8, symbol, and GB18030 code pages.
+    let lossy_ptr = if reject_lossy && !matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
         &mut lossy as *mut i32
     } else {
         std::ptr::null_mut()
     };
-    unsafe {
+    let written = unsafe {
         WideCharToMultiByte(
-            CP_ACP,
+            acp,
             0,
             w.as_ptr(),
             w.len() as i32,
@@ -72,7 +78,7 @@ fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
             lossy_ptr,
         )
     };
-    if reject_lossy && lossy != 0 {
+    if written <= 0 || (reject_lossy && lossy != 0) {
         None
     } else {
         Some(out)
