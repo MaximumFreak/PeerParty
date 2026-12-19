@@ -767,6 +767,7 @@ struct PeerState {
     slots: Vec<i32>,
     started: bool,
     waiting_for_snapshot: bool,
+    snapshot_source: Option<i32>,
     rtt: u32,
 }
 
@@ -851,6 +852,9 @@ impl Plugin {
             for slot in &peer.slots {
                 self.last_repeatable.remove(slot);
                 self.v3_pending_rpcs.remove(slot);
+                for map in self.pending_inputs.values_mut() {
+                    map.remove(slot);
+                }
             }
             for owner in &mut self.v3_slots {
                 if owner.is_some_and(|(a, _)| a == actor) {
@@ -865,13 +869,34 @@ impl Plugin {
         }
         let mut out = Vec::new();
         if self.mode == ProtocolMode::V3 {
-            let has_running_peer = self
+            let replacement = self
                 .peers
-                .values()
-                .any(|p| p.started && !p.waiting_for_snapshot);
-            if !has_running_peer {
-                for peer in self.peers.values_mut() {
-                    peer.waiting_for_snapshot = false;
+                .iter()
+                .find(|&(_, p)| p.started && !p.waiting_for_snapshot)
+                .map(|(&a, _)| a);
+            match replacement {
+                None => {
+                    for peer in self.peers.values_mut() {
+                        peer.waiting_for_snapshot = false;
+                        peer.snapshot_source = None;
+                    }
+                }
+                Some(src) => {
+                    let mut need_reissue = false;
+                    for peer in self.peers.values_mut() {
+                        if peer.waiting_for_snapshot && peer.snapshot_source == Some(actor) {
+                            peer.snapshot_source = Some(src);
+                            need_reissue = true;
+                        }
+                    }
+                    if need_reissue {
+                        out.push(OutEvent {
+                            to: src,
+                            code: PROTOCOL_EVENT,
+                            reliable: true,
+                            payload: encode_frame_snapshot_request(0),
+                        });
+                    }
                 }
             }
             return out;
@@ -987,6 +1012,9 @@ impl Plugin {
             count += 1;
             match msg_id {
                 MSG_JOIN => {
+                    if self.mode == ProtocolMode::V3 {
+                        break;
+                    }
                     if self.mode == ProtocolMode::Auto {
                         self.mode = ProtocolMode::V1_2;
                     }
@@ -1026,6 +1054,7 @@ impl Plugin {
                                 slots: assigned.clone(),
                                 started: false,
                                 waiting_for_snapshot: false,
+                                snapshot_source: None,
                                 rtt: 0,
                             },
                         );
@@ -1102,6 +1131,7 @@ impl Plugin {
                         slots: Vec::new(),
                         started: false,
                         waiting_for_snapshot: false,
+                        snapshot_source: None,
                         rtt: 0,
                     });
                     if self.sim_start_ms.is_none() {
@@ -1154,6 +1184,9 @@ impl Plugin {
                         ));
                         self.send_sim_start_v3(sender, elapsed, need_snapshot, &mut out);
                         if need_snapshot && let Some(src) = snapshot_source {
+                            if let Some(peer) = self.peers.get_mut(&sender) {
+                                peer.snapshot_source = Some(src);
+                            }
                             out.push(OutEvent {
                                 to: src,
                                 code: PROTOCOL_EVENT,
@@ -1164,6 +1197,9 @@ impl Plugin {
                     }
                 }
                 MSG_SESSION_CONFIG => {
+                    if self.mode == ProtocolMode::V3 {
+                        break;
+                    }
                     let Some(requested) = r.read_bool() else {
                         break;
                     };
@@ -1185,6 +1221,9 @@ impl Plugin {
                     }
                 }
                 MSG_RUNTIME_CONFIG => {
+                    if self.mode == ProtocolMode::V3 {
+                        break;
+                    }
                     let Some(requested) = r.read_bool() else {
                         break;
                     };
@@ -1204,6 +1243,23 @@ impl Plugin {
                     if self.mode == ProtocolMode::V3 {
                         // Quantum 3.x AddPlayer { PlayerSlot, Data }
                         let player_slot = index;
+                        let raw_data = data.unwrap_or_default();
+                        if raw_data.len() > u16::MAX as usize - 8 {
+                            log.push(format!(
+                                "photon quantum v3: rejecting AddPlayer from actor {sender} slot={player_slot} (data too large: {} bytes)",
+                                raw_data.len()
+                            ));
+                            out.push(OutEvent {
+                                to: sender,
+                                code: PROTOCOL_EVENT,
+                                reliable: true,
+                                payload: encode_add_player_failed(
+                                    player_slot,
+                                    "Player data too large",
+                                ),
+                            });
+                            continue;
+                        }
                         let existing_idx = self
                             .v3_slots
                             .iter()
@@ -1228,7 +1284,6 @@ impl Plugin {
                         {
                             peer.slots.push(player_idx as i32);
                         }
-                        let raw_data = data.unwrap_or_default();
                         let mut rpc = Vec::with_capacity(8 + raw_data.len());
                         rpc.extend_from_slice(&sender.to_le_bytes());
                         rpc.extend_from_slice(&player_slot.to_le_bytes());
@@ -1277,6 +1332,9 @@ impl Plugin {
                         }
                         self.last_repeatable.remove(&idx_i32);
                         self.v3_pending_rpcs.remove(&idx_i32);
+                        for map in self.pending_inputs.values_mut() {
+                            map.remove(&idx_i32);
+                        }
                         log.push(format!(
                             "photon quantum v3: RemovePlayer from actor {sender} slot={player_slot} (player_idx={player_idx})"
                         ));
@@ -1379,6 +1437,7 @@ impl Plugin {
                             });
                             if last && let Some(p) = self.peers.get_mut(&actor) {
                                 p.waiting_for_snapshot = false;
+                                p.snapshot_source = None;
                                 // Replay any verified ticks already emitted after the snapshot
                                 // tick so the late joiner's decoder has a contiguous stream.
                                 for (hist_tick, hist_payload) in &self.v3_tick_history {
@@ -1639,7 +1698,7 @@ impl Plugin {
                 .peers
                 .values()
                 .filter(|p| p.started)
-                .map(|p| p.rtt as i32)
+                .map(|p| p.rtt.min(i32::MAX as u32) as i32)
                 .max()
                 .unwrap_or(0);
             let server_secs = self
@@ -2294,5 +2353,81 @@ mod tests {
         let (_, _, _, replayed_tick, _) = decode_v3_verified_packet(&snap_out[1].payload);
         assert_eq!(replayed_tick, 61);
         assert!(!p.peers[&2].waiting_for_snapshot);
+    }
+
+    #[test]
+    fn v3_review_edge_cases_snapshot_failover_guards_and_slot_cleanup() {
+        let mut p = Plugin::new();
+        let mut log = Vec::new();
+        let cfg = sample_v3_config(4, 4);
+
+        // Start session with actors 1 and 2 running past start tick.
+        let req1 = encode_start_request("c1", "3.0.1.0", 0, &cfg, &[1]);
+        let _ = p.handle(1, PROTOCOL_EVENT, &req1, 1000, &mut log);
+        let req2 = encode_start_request("c2", "3.0.1.0", 0, &cfg, &[1]);
+        let _ = p.handle(2, PROTOCOL_EVENT, &req2, 1005, &mut log);
+
+        // Stray v1.2 MSG_JOIN must be ignored in V3 mode.
+        let mut v12_join = BitWriter::new();
+        v12_join.write_u8(MSG_JOIN);
+        v12_join.write_string(Some("legacy"));
+        v12_join.write_string(Some("1.2.4"));
+        v12_join.write_i32(1);
+        let join_out = p.handle(9, PROTOCOL_EVENT, &v12_join.finish(), 1006, &mut log);
+        assert!(join_out.is_empty());
+        assert!(!p.peers.contains_key(&9));
+
+        // Oversized AddPlayer data must be rejected without assigning a slot.
+        let mut big_add = BitWriter::new();
+        big_add.write_u8(MSG_SET_PLAYER_DATA);
+        big_add.write_i32(0);
+        let big_buf = vec![0xabu8; u16::MAX as usize - 4];
+        big_add.write_bytes(Some(&big_buf));
+        let big_out = p.handle(1, PROTOCOL_EVENT, &big_add.finish(), 1007, &mut log);
+        assert_eq!(big_out.len(), 1);
+        assert_eq!(big_out[0].payload[0], MSG_ADD_PLAYER_FAILED);
+        assert!(p.v3_slots.iter().all(Option::is_none));
+
+        // Advance one tick so actor 3 needs a snapshot on late join.
+        let mut add1 = BitWriter::new();
+        add1.write_u8(MSG_SET_PLAYER_DATA);
+        add1.write_i32(0);
+        add1.write_bytes(Some(&[1]));
+        let _ = p.handle(1, PROTOCOL_EVENT, &add1.finish(), 1010, &mut log);
+        let inp60 = encode_v3_client_input(0, 60, &[1, 2, 3, 4], 0);
+        let _ = p.handle(1, INPUT_EVENT, &inp60, 1015, &mut log);
+        // Buffer a future tick input on slot 0, then remove actor 1's slot -> pending_inputs pruned.
+        let inp65 = encode_v3_client_input(0, 65, &[9, 9, 9, 9], 0);
+        let _ = p.handle(1, INPUT_EVENT, &inp65, 1016, &mut log);
+        assert!(
+            p.pending_inputs
+                .get(&65)
+                .is_some_and(|m| m.contains_key(&0))
+        );
+        let mut rem1 = BitWriter::new();
+        rem1.write_u8(MSG_REMOVE_PLAYER);
+        rem1.write_i32(0);
+        let _ = p.handle(1, PROTOCOL_EVENT, &rem1.finish(), 1017, &mut log);
+        assert!(
+            p.pending_inputs
+                .get(&65)
+                .is_none_or(|m| !m.contains_key(&0))
+        );
+
+        // Actor 3 late-joins -> snapshot requested from actor 1.
+        let req3 = encode_start_request("c3", "3.0.1.0", 0, &cfg, &[1]);
+        let out3 = p.handle(3, PROTOCOL_EVENT, &req3, 1020, &mut log);
+        assert_eq!(out3.len(), 2);
+        assert_eq!(out3[1].to, 1);
+        assert_eq!(out3[1].payload[0], MSG_FRAME_SNAPSHOT_REQUEST);
+        assert_eq!(p.peers[&3].snapshot_source, Some(1));
+
+        // Actor 1 disconnects before replying -> snapshot request re-issued to actor 2.
+        let left_out = p.left(1, &mut log);
+        assert_eq!(left_out.len(), 1);
+        assert_eq!(left_out[0].to, 2);
+        assert_eq!(left_out[0].payload[0], MSG_FRAME_SNAPSHOT_REQUEST);
+        assert!(p.peers[&3].waiting_for_snapshot);
+        assert_eq!(p.peers[&3].snapshot_source, Some(2));
     }
 }

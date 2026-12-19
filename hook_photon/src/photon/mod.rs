@@ -177,7 +177,7 @@ fn is_voice_room(name: &str) -> bool {
 }
 
 /// The active rooms this PC's own game is in on PeerParty's Photon servers, as
-/// `(room_name, actor_nr)` pairs. Photon has no invites: the overlay says how
+/// `(app_id, room_name, actor_nr)` triples. Photon has no invites: the overlay says how
 /// players join it instead.
 static LOCAL_ROOMS: Mutex<Vec<(String, String, i32)>> =
     Mutex::new("photon.local_rooms", Vec::new());
