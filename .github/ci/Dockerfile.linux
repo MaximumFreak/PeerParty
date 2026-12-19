@@ -28,9 +28,12 @@ RUN apt-get update -qq -o Acquire::Retries=3 \
       libxkbcommon-dev \
       libxrandr-dev \
       lld \
+      mesa-vulkan-drivers \
       pkg-config \
       python3 \
       tar \
+      vulkan-tools \
+      xvfb \
       xz-utils \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* /usr/share/info/* \
     && curl -fsSL --retry 4 --retry-all-errors https://sh.rustup.rs \
@@ -47,4 +50,6 @@ RUN apt-get update -qq -o Acquire::Retries=3 \
     && rustc --version \
     && cargo clippy --version \
     && cargo nextest --version \
-    && ld.lld --version
+    && ld.lld --version \
+    && xvfb-run --help >/dev/null \
+    && test -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
