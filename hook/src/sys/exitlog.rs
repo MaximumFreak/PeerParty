@@ -12,6 +12,7 @@ use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
 
 type Terminate = unsafe extern "system" fn(usize, u32) -> i32;
+type SetUnhandledFilter = unsafe extern "system" fn(usize) -> usize;
 type UnhandledFilter = unsafe extern "system" fn(
     *const windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
 ) -> i32;
@@ -22,6 +23,7 @@ const EXCEPTION_IN_PAGE_ERROR: u32 = 0xC000_0006;
 struct ExitLogHooks {
     exit: DetourSlot<unsafe extern "system" fn(u32)>,
     terminate: DetourSlot<Terminate>,
+    set_filter: DetourSlot<SetUnhandledFilter>,
 }
 
 impl ExitLogHooks {
@@ -29,6 +31,7 @@ impl ExitLogHooks {
         Self {
             exit: DetourSlot::new(),
             terminate: DetourSlot::new(),
+            set_filter: DetourSlot::new(),
         }
     }
 }
@@ -72,6 +75,17 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
             if p_addr != self_addr {
                 PREV_FILTER.store(p_addr, Ordering::Release);
             }
+        }
+        if let Some(e) = kernelbase
+            .iter()
+            .find(|e| e.name == "SetUnhandledExceptionFilter")
+        {
+            let target: SetUnhandledFilter = unsafe { std::mem::transmute(e.addr) };
+            n += arm(
+                &HOOKS.set_filter,
+                target,
+                set_unhandled_exception_filter_hook as SetUnhandledFilter,
+            );
         }
     }
     n
@@ -293,6 +307,23 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn swap_chained_filter(slot: &AtomicUsize, filter: usize, self_addr: usize) -> usize {
+    if filter == self_addr {
+        return slot.load(Ordering::Acquire);
+    }
+    slot.swap(filter, Ordering::AcqRel)
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// Keeps PeerParty's crash logger at the front of the unhandled-exception chain when a
+    /// game or CRT later calls `SetUnhandledExceptionFilter`, while preserving the caller's
+    /// filter in `PREV_FILTER` so it still runs right after we log.
+    unsafe extern "system" fn set_unhandled_exception_filter_hook(filter: usize) -> usize {
+        let self_addr = unhandled_exception_filter as UnhandledFilter as usize;
+        swap_chained_filter(&PREV_FILTER, filter, self_addr)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +350,18 @@ mod tests {
     fn format_hex_bytes_formats_compact_lowercase() {
         assert_eq!(format_hex_bytes(&[]), "");
         assert_eq!(format_hex_bytes(&[0x48, 0x8b, 0x05, 0x00]), "48 8b 05 00");
+    }
+
+    #[test]
+    fn swap_chained_filter_preserves_chain_and_ignores_self() {
+        let slot = AtomicUsize::new(0x1000);
+        let self_addr = 0x9999;
+        assert_eq!(swap_chained_filter(&slot, 0x2000, self_addr), 0x1000);
+        assert_eq!(slot.load(Ordering::Acquire), 0x2000);
+        assert_eq!(swap_chained_filter(&slot, self_addr, self_addr), 0x2000);
+        assert_eq!(slot.load(Ordering::Acquire), 0x2000);
+        assert_eq!(swap_chained_filter(&slot, 0, self_addr), 0x2000);
+        assert_eq!(slot.load(Ordering::Acquire), 0);
     }
 }
 
