@@ -94,7 +94,7 @@ impl SeatState {
 
     pub(super) fn reset_transient(&self) {
         self.shm_pad_held.store(false, Ordering::Relaxed);
-        self.opening.store(0, Ordering::Relaxed);
+        self.opening.store(0, Ordering::Release);
         self.opening_first_ms.store(0, Ordering::Relaxed);
         self.opening_reads.store(0, Ordering::Relaxed);
     }
@@ -189,7 +189,7 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
     SEAT.mouse_device_key
         .store(snap.mouse.device_key, Ordering::Relaxed);
     let count = snap.effective_pad_count();
-    let mut hash = (count as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut hash = 0x517c_c1b7_2722_0a95u64 ^ (count as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     for i in 0..count {
         if let Some(p) = snap.pad_at(i) {
             let slot_bits = p.xinput_slot.map_or(0xffu64, u64::from);
@@ -200,6 +200,7 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
             hash = hash.rotate_left(7) ^ mix.wrapping_mul(0xbf58_476d_1ce4_e5b9);
         }
     }
+    let hash = if hash == 0 { 1 } else { hash };
     if SEAT.multi_hash.load(Ordering::Acquire) != hash {
         let mut pads = super::lock_state(&SEAT.pads, "seat::pads");
         if SEAT.multi_hash.load(Ordering::Relaxed) != hash {
@@ -250,7 +251,7 @@ pub(super) fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
         };
         SEAT.opening_first_ms.store(0, Ordering::Relaxed);
         SEAT.opening_reads.store(0, Ordering::Relaxed);
-        SEAT.opening.store(opening, Ordering::Relaxed);
+        SEAT.opening.store(opening, Ordering::Release);
     }
     let seen = if any_connected {
         SeatStatus::Controller
@@ -279,7 +280,7 @@ pub(super) const OPENING_HOLD_READS: u32 = 3;
 /// read, with the packet number moved so a game that skips unchanged packets sees both
 /// the press and its release.
 pub(super) fn replay_opening(out: *mut u8) {
-    let buttons = SEAT.opening.load(Ordering::Relaxed);
+    let buttons = SEAT.opening.load(Ordering::Acquire);
     if buttons == 0 || out.is_null() {
         return;
     }
@@ -430,6 +431,45 @@ pub(super) fn player_slot_index() -> usize {
     })
 }
 
+fn steam_input_owns_handle<'a>(
+    snap: &InputSnapshot,
+    handle: u64,
+    idx: Option<i32>,
+    base: usize,
+    all_handles: impl FnOnce() -> std::borrow::Cow<'a, [u64]>,
+) -> bool {
+    if !snap.any_pad_connected() {
+        return false;
+    }
+    match idx {
+        Some(gi @ 0..=3) if snap.port_for_xinput(gi as u8).is_some() => true,
+        Some(0..)
+            if (0..snap.effective_pad_count()).all(|i| {
+                snap.pad_at(i)
+                    .is_none_or(|p| !p.connected || p.xinput_slot.is_some())
+            }) =>
+        {
+            false
+        }
+        _ => {
+            let known_xinput = idx.is_some_and(|gi| gi >= 0);
+            let list = all_handles();
+            (0..snap.effective_pad_count()).any(|i| {
+                snap.pad_at(i).filter(|p| p.connected).is_some_and(|p| {
+                    // When Steam Input reported an XInput slot that did not match any
+                    // `xinput_slot` in `snap`, never re-match it by list position against
+                    // a pad that already has a known `xinput_slot`.
+                    if known_xinput && p.xinput_slot.is_some() {
+                        return false;
+                    }
+                    let target = p.xinput_slot.map(usize::from).unwrap_or(base + i);
+                    list.get(target) == Some(&handle)
+                })
+            })
+        }
+    }
+}
+
 /// Whether Steam Input's actions read for controller `handle` are held at rest:
 /// everything while the overlay has the controllers; in a split-screen copy, every
 /// controller but its own. Steam Input numbers its controllers itself; `xinput_index`
@@ -450,37 +490,16 @@ pub fn steam_input_held(
                 &GLOBALS.api_usage.steam_input,
                 "Steam Input actions (its own controllers only)",
             );
-            if !snap.any_pad_connected() {
-                note_steam_handle(handle, false);
-                return true;
-            }
-            let idx = xinput_index(handle);
-            let own = match idx {
-                Some(gi @ 0..=3) if snap.port_for_xinput(gi as u8).is_some() => true,
-                Some(gi @ 0..)
-                    if (0..snap.effective_pad_count()).all(|i| {
-                        snap.pad_at(i)
-                            .is_none_or(|p| !p.connected || p.xinput_slot.is_some())
-                    }) =>
-                {
-                    let _ = gi;
-                    false
-                }
-                _ => {
-                    let list = all_handles();
-                    let base = player_slot_index();
-                    let mut matched = false;
-                    for i in 0..snap.effective_pad_count() {
-                        if let Some(p) = snap.pad_at(i).filter(|p| p.connected) {
-                            let target = p.xinput_slot.map(usize::from).unwrap_or(base + i);
-                            if list.get(target) == Some(&handle) {
-                                matched = true;
-                                break;
-                            }
-                        }
-                    }
-                    matched
-                }
+            let own = if snap.any_pad_connected() {
+                steam_input_owns_handle(
+                    &snap,
+                    handle,
+                    xinput_index(handle),
+                    player_slot_index(),
+                    || std::borrow::Cow::Owned(all_handles()),
+                )
+            } else {
+                false
             };
             note_steam_handle(handle, own);
             !own
@@ -502,26 +521,13 @@ pub fn steam_input_visible(
             if !snap.any_pad_connected() {
                 return false;
             }
-            match xinput_index(handle) {
-                Some(gi @ 0..=3) if snap.port_for_xinput(gi as u8).is_some() => true,
-                Some(0..)
-                    if (0..snap.effective_pad_count()).all(|i| {
-                        snap.pad_at(i)
-                            .is_none_or(|p| !p.connected || p.xinput_slot.is_some())
-                    }) =>
-                {
-                    false
-                }
-                _ => {
-                    let base = player_slot_index();
-                    (0..snap.effective_pad_count()).any(|i| {
-                        snap.pad_at(i).filter(|p| p.connected).is_some_and(|p| {
-                            let target = p.xinput_slot.map(usize::from).unwrap_or(base + i);
-                            all_handles.get(target) == Some(&handle)
-                        })
-                    })
-                }
-            }
+            steam_input_owns_handle(
+                &snap,
+                handle,
+                xinput_index(handle),
+                player_slot_index(),
+                || std::borrow::Cow::Borrowed(all_handles),
+            )
         }
     }
 }
@@ -648,5 +654,58 @@ mod tests {
         let s0 = virtual_policy_stamp(0x1000, 1, 2, &snap_a);
         assert_ne!(s0, virtual_policy_stamp(0x1000, 1, 2, &snap_kb));
         assert_ne!(s0, virtual_policy_stamp(0x1000, 1, 2, &snap_mouse));
+    }
+
+    #[test]
+    fn note_seat_snap_populates_pads_even_for_zero_pad_snapshot() {
+        let _turn = crate::overlay::test_turn();
+        *super::super::lock_state(&SEAT.pads, "seat::pads") = None;
+        SEAT.multi_hash.store(0, Ordering::Release);
+
+        let empty = InputSnapshot::default();
+        note_seat_snap(&empty, 0);
+
+        assert_ne!(SEAT.multi_hash.load(Ordering::Acquire), 0);
+        let guard = super::super::lock_state(&SEAT.pads, "seat::pads");
+        let (_, count) = guard.expect("zero-pad snapshot should still initialize SEAT.pads");
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn steam_input_mixed_pads_does_not_leak_other_players_xinput_handle() {
+        let pad_xinput = VirtualPad {
+            connected: true,
+            xinput_slot: Some(0),
+            ..Default::default()
+        };
+        let pad_hid = VirtualPad {
+            connected: true,
+            xinput_slot: None,
+            hid_key: 0xABCD,
+            ..Default::default()
+        };
+        let mut snap = InputSnapshot {
+            pad: pad_xinput,
+            pad_count: 2,
+            ..Default::default()
+        };
+        snap.pads[0] = pad_xinput;
+        snap.pads[1] = pad_hid;
+
+        // `0x2222` is another player's XInput controller (slot 1), listed at index 0 in
+        // `GetConnectedControllers`. Even though `snap` also owns a non-XInput pad (port 1),
+        // `0x2222` must not falsely match port 0's `xinput_slot == Some(0)` via `list[0]`.
+        let list = [0x2222u64, 0x3333u64];
+        assert!(!steam_input_owns_handle(&snap, 0x2222, Some(1), 0, || {
+            std::borrow::Cow::Borrowed(&list)
+        },));
+        // Own XInput slot 0 matches directly via `port_for_xinput`.
+        assert!(steam_input_owns_handle(&snap, 0x1111, Some(0), 0, || {
+            std::borrow::Cow::Borrowed(&list)
+        },));
+        // Own non-XInput pad at port 1 still matches `list[base + 1]`.
+        assert!(steam_input_owns_handle(&snap, 0x3333, None, 0, || {
+            std::borrow::Cow::Borrowed(&list)
+        },));
     }
 }
