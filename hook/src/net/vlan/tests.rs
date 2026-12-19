@@ -842,6 +842,71 @@ fn claim_slot_reserves_pid_atomically_and_skips_unregistered_in_snapshot() {
 }
 
 #[test]
+fn claim_slot_preferred_reserves_pid_before_register_in_board() {
+    let key = format!("test-claim-pref-{}", std::process::id());
+    let board = open_board(&key).expect("open test board");
+    let preferred = claim_slot(Some(&board), Some(0), false);
+    assert_eq!(preferred, 0);
+    // An un-slotted claim racing before `register_in_board` must not steal slot 0.
+    let next = claim_slot(Some(&board), None, false);
+    assert_eq!(next, 1);
+    unregister_from_board(&board, 0);
+    unregister_from_board(&board, 1);
+}
+
+#[test]
+fn with_snapshot_preserves_cached_entries_on_board_mutex_timeout() {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{ReleaseMutex, WaitForSingleObject};
+
+    let key = format!("test-snap-timeout-{}", std::process::id());
+    let board = open_board(&key).expect("open test board");
+    let p0 = PeerId([0x63; 16]);
+    let vip0 = Ipv4Addr::new(10, 240, 2, 9);
+    let back0 = backing_for_slot(0);
+    register_in_board(&board, 0, p0, vip0, back0);
+    let mtx = board.mutex as usize;
+    let st = State {
+        slot: 0,
+        peer_id: p0,
+        virtual_ip: vip0,
+        virtual_mac: redact::vlan_mac(&p0.0),
+        backing_ip: back0,
+        loopback_base: 0,
+        loopback_span: 16,
+        hostname_lower: String::new(),
+        synthetic_hostname: None,
+        real_ifaces: OnceLock::new(),
+        board: Some(board),
+        snap: traced::Mutex::new("vlan.test.timeout_snap", (None, Vec::new())),
+    };
+
+    let initial: Vec<usize> =
+        with_snapshot(&st, true, |snap| snap.iter().map(|s| s.slot).collect());
+    assert_eq!(initial, vec![0]);
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let w = unsafe { WaitForSingleObject(mtx as HANDLE, 1000) };
+        assert_eq!(w, WAIT_OBJECT_0);
+        let _ = locked_tx.send(());
+        let _ = done_rx.recv();
+        unsafe { ReleaseMutex(mtx as HANDLE) };
+    });
+    locked_rx.recv().unwrap();
+
+    // Board mutex is held by another thread, so `with_board` times out; `with_snapshot`
+    // must keep returning the cached slot instead of wiping it to empty.
+    let cached: Vec<usize> = with_snapshot(&st, true, |snap| snap.iter().map(|s| s.slot).collect());
+    assert_eq!(cached, vec![0]);
+
+    let _ = done_tx.send(());
+    holder.join().unwrap();
+    unregister_from_board(st.board.as_ref().unwrap(), 0);
+}
+
+#[test]
 fn board_port_op_clears_mcast_entries_when_udp_port_closes() {
     use super::board::{board_mcast_op, board_port_op};
 
