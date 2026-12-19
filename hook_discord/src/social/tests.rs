@@ -612,6 +612,23 @@ fn double_dropping_same_handle_pointer_is_noop() {
 }
 
 #[test]
+fn drop_opaque_rejects_mismatched_type_without_freeing_live_handle() {
+    unsafe {
+        let mut wrong = Discord_ClientResult {
+            opaque: super::handles::box_opaque(super::state::ActivityData::default()),
+        };
+        let orig = wrong.opaque;
+        // Dropping with the wrong type must not remove or free the live allocation.
+        Discord_ClientResult_Drop(&mut wrong);
+        assert!(wrong.opaque.is_null());
+
+        let mut right = Discord_Activity { opaque: orig };
+        Discord_Activity_Drop(&mut right);
+        assert!(right.opaque.is_null());
+    }
+}
+
+#[test]
 fn persistent_callback_lifetime_and_reentrant_free() {
     let _g = crate::test_guard();
     struct Ctx {
