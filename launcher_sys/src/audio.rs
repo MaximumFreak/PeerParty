@@ -339,6 +339,10 @@ mod unix_audio {
         slots: Vec<SlotState>,
         legacy_muted_pids: HashSet<u32>,
         legacy_unmute_pids: HashSet<u32>,
+        /// Monotonic generation per PID in `legacy_unmute_pids` so a finished
+        /// `sync_streams_once` pass does not clear a newer concurrent unmute request.
+        legacy_unmute_epochs: HashMap<u32, u64>,
+        next_legacy_unmute_epoch: u64,
         snapshot: LiveAudioSnapshot,
         last_logged_sig: String,
         /// Remembered `(stream_id -> (slot, sink_index))` so we log transitions once.
@@ -364,6 +368,8 @@ mod unix_audio {
                 slots: Vec::new(),
                 legacy_muted_pids: HashSet::new(),
                 legacy_unmute_pids: HashSet::new(),
+                legacy_unmute_epochs: HashMap::new(),
+                next_legacy_unmute_epoch: 0,
                 snapshot: LiveAudioSnapshot::default(),
                 last_logged_sig: String::new(),
                 last_stream_routes: HashMap::new(),
@@ -598,8 +604,12 @@ mod unix_audio {
                 if mute {
                     g.legacy_muted_pids.insert(pid);
                     g.legacy_unmute_pids.remove(&pid);
+                    g.legacy_unmute_epochs.remove(&pid);
                 } else if g.legacy_muted_pids.remove(&pid) {
                     g.legacy_unmute_pids.insert(pid);
+                    g.next_legacy_unmute_epoch = g.next_legacy_unmute_epoch.wrapping_add(1);
+                    let epoch = g.next_legacy_unmute_epoch;
+                    g.legacy_unmute_epochs.insert(pid, epoch);
                 }
                 g.dirty_streams = true;
             }
@@ -614,6 +624,7 @@ mod unix_audio {
                 if g.legacy_muted_pids.remove(&old) {
                     g.legacy_muted_pids.insert(new);
                     g.legacy_unmute_pids.remove(&new);
+                    g.legacy_unmute_epochs.remove(&new);
                     g.dirty_streams = true;
                     updated = true;
                 }
@@ -1145,7 +1156,15 @@ mod unix_audio {
     }
 
     fn sync_streams_once(lock: &Mutex<SharedState>) {
-        let (host_pid, slots_cfg, mut snap, legacy_muted, legacy_unmute, saved_default_sink) = {
+        let (
+            host_pid,
+            slots_cfg,
+            mut snap,
+            legacy_muted,
+            legacy_unmute,
+            legacy_unmute_epochs,
+            saved_default_sink,
+        ) = {
             let g = lock.lock();
             if g.stop
                 || (g.slots.is_empty()
@@ -1160,6 +1179,7 @@ mod unix_audio {
                 g.snapshot.clone(),
                 g.legacy_muted_pids.clone(),
                 g.legacy_unmute_pids.clone(),
+                g.legacy_unmute_epochs.clone(),
                 g.saved_default_sink.clone(),
             )
         };
@@ -1265,15 +1285,19 @@ mod unix_audio {
             .iter()
             .flat_map(|&p| process_tree_and_pgid(p))
             .collect();
-        let legacy_unmute_set: HashSet<u32> = legacy_unmute
+        let legacy_unmute_trees: Vec<(u32, HashSet<u32>)> = legacy_unmute
             .iter()
-            .flat_map(|&p| process_tree_and_pgid(p))
+            .map(|&p| (p, process_tree_and_pgid(p)))
+            .collect();
+        let legacy_unmute_set: HashSet<u32> = legacy_unmute_trees
+            .iter()
+            .flat_map(|(_, tree)| tree.iter().copied())
             .collect();
 
         let mut matched_slots: HashSet<usize> = HashSet::new();
         let mut slot_mute_failed: HashSet<usize> = HashSet::new();
         let mut slot_move_failed: HashSet<usize> = HashSet::new();
-        let mut legacy_unmute_failed = false;
+        let mut legacy_unmute_failed: HashSet<u32> = HashSet::new();
         for si in &streams {
             let mut matched: Option<(usize, &'static str)> = None;
             if si.peerparty_session == Some(host_pid)
@@ -1389,8 +1413,12 @@ mod unix_audio {
                     .stderr(Stdio::null())
                     .status()
                     .is_ok_and(|s| s.success());
-                if !ok {
-                    legacy_unmute_failed = true;
+                if !ok && let Some(p) = si.process_id {
+                    for (root_pid, tree) in &legacy_unmute_trees {
+                        if tree.contains(&p) {
+                            legacy_unmute_failed.insert(*root_pid);
+                        }
+                    }
                 }
             }
         }
@@ -1415,9 +1443,13 @@ mod unix_audio {
                     }
                 }
             }
-            if !legacy_unmute_failed {
-                for pid in &legacy_unmute {
+            for pid in &legacy_unmute {
+                if !legacy_unmute_failed.contains(pid)
+                    && !g.legacy_muted_pids.contains(pid)
+                    && g.legacy_unmute_epochs.get(pid) == legacy_unmute_epochs.get(pid)
+                {
                     g.legacy_unmute_pids.remove(pid);
+                    g.legacy_unmute_epochs.remove(pid);
                 }
             }
         }
