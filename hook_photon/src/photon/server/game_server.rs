@@ -174,7 +174,7 @@ impl Server {
         c.actor = nr;
         c.left = false;
         if super::super::from_this_pc(addr) {
-            super::super::joined_locally(&gk.1, nr);
+            super::super::joined_locally(&gk.0.0, &gk.1, nr);
         }
         self.publish_room(&gk);
         self.log(&format!(
@@ -218,6 +218,10 @@ impl Server {
             );
         }
         for e in cache {
+            // Newly joined actors start subscribed only to interest group 0.
+            if e.group != 0 {
+                continue;
+            }
             let mut p = vec![];
             if e.sender != 0 {
                 p.push((key::ACTOR_NR, Value::Int(e.sender)));
@@ -288,7 +292,7 @@ impl Server {
         if !g.has_active_actors() {
             g.keep_until = now + g.empty_ttl.max(0) as i64;
         }
-        super::super::left(&gk.1, nr);
+        super::super::left(&gk.0.0, &gk.1, nr);
         for l in fusion_lines {
             (self.cfg.log)(&l);
         }
@@ -365,7 +369,7 @@ impl Server {
             g.cache.retain(|e| e.sender != nr);
         }
         let left = g.actors.len();
-        super::super::left(&gk.1, nr);
+        super::super::left(&gk.0.0, &gk.1, nr);
         for l in fusion_lines {
             (self.cfg.log)(&l);
         }
@@ -907,7 +911,7 @@ impl Server {
                 if let Some(pos) = g
                     .cache
                     .iter()
-                    .position(|e| e.code == code && e.sender == me)
+                    .position(|e| e.code == code && e.sender == me && e.group == group)
                 {
                     let delete_null = g.flags & flag::DELETE_NULL_PROPS != 0;
                     let old_weight = g.cache[pos].weight;
@@ -947,13 +951,15 @@ impl Server {
                             channel,
                             reliable: true,
                             slice,
+                            group,
                         });
                     }
                 }
             }
             2 if targets.is_none() && receivers != 2 => {
-                // Legacy PUN Classic ReplaceCache: replace all (code, sender == me) entries.
-                g.cache.retain(|e| !(e.code == code && e.sender == me));
+                // Legacy PUN Classic ReplaceCache: replace all (code, sender == me, group) entries.
+                g.cache
+                    .retain(|e| !(e.code == code && e.sender == me && e.group == group));
                 let weight = data.as_ref().map_or(0, Value::weight);
                 if g.cache.len() < CACHE_EVENTS
                     && g.cache.iter().map(|e| e.weight).sum::<usize>() + weight <= CACHE_BYTES
@@ -969,6 +975,7 @@ impl Server {
                         channel,
                         reliable: true,
                         slice,
+                        group,
                     });
                 }
             }
@@ -1049,6 +1056,7 @@ impl Server {
                         channel,
                         reliable: true,
                         slice,
+                        group,
                     });
                 }
             }
