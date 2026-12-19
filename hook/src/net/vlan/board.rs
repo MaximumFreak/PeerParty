@@ -148,6 +148,20 @@ pub(super) fn claim_slot(
         .unwrap_or(fallback);
     }
     if let Some(s) = preferred {
+        if let Some(b) = board
+            && (s as usize) < MAX_SLOTS
+        {
+            let pid = unsafe { GetCurrentProcessId() };
+            with_board(b, |shm| {
+                let entry = &mut shm.slots[s as usize];
+                prune_slot(entry);
+                if !entry.pids.contains(&pid)
+                    && let Some(empty) = entry.pids.iter_mut().find(|p| **p == 0)
+                {
+                    *empty = pid;
+                }
+            });
+        }
         return s;
     }
     let Some(b) = board else { return 0 };
@@ -287,7 +301,7 @@ pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSna
         }];
         return f(&single);
     };
-    let fresh = with_board(b, |shm| {
+    let Some(fresh) = with_board(b, |shm| {
         let mut out = Vec::new();
         for (i, s) in shm.slots.iter_mut().enumerate() {
             let live = s.pids.iter().any(|&p| p != 0) && (i == st.slot as usize || prune_slot(s));
@@ -322,8 +336,10 @@ pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSna
             });
         }
         out
-    })
-    .unwrap_or_default();
+    }) else {
+        let g = crate::sys::lock(&st.snap);
+        return f(&g.1);
+    };
     let mut g = crate::sys::lock(&st.snap);
     g.0 = Some(Instant::now());
     g.1 = fresh;

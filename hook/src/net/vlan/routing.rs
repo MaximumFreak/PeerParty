@@ -841,7 +841,7 @@ pub(super) fn get_or_create_ext_udp(
             target.port()
         );
     });
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("peerparty-vlan-ext".into())
         .spawn(move || {
             let _bypass = BypassGuard::enter();
@@ -864,7 +864,24 @@ pub(super) fn get_or_create_ext_udp(
             }
             drop(global);
             crate::sys::lock(&aliases).clear();
+        })
+    {
+        crate::log_throttled!(4, |n| {
+            log!("vlan: failed to spawn external UDP reader on slot {slot}: {e} (n={n})");
         });
+        ext.dead.store(true, Ordering::Relaxed);
+        let removed = {
+            let mut map = crate::sys::lock(&RUNTIME.ext_udp);
+            if map.get(&s).is_some_and(|cur| Arc::ptr_eq(cur, &ext)) {
+                map.remove(&s)
+            } else {
+                None
+            }
+        };
+        drop(removed);
+        drop(ext);
+        return None;
+    }
     Some(ext)
 }
 
