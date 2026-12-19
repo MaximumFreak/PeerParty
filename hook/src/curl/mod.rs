@@ -602,6 +602,9 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
     let mut text_value = None;
     let url = (option == OPT_URL && value != 0)
         .then(|| crate::sys::read::utf8(value, URL_MAX).unwrap_or_default());
+    if let Some(u) = &url {
+        crate::https::learn::inspect_url(u);
+    }
     let body_opt = matches!(
         option,
         OPT_READFUNCTION | OPT_WRITEFUNCTION | OPT_READDATA | OPT_WRITEDATA

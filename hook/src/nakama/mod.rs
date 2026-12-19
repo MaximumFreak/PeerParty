@@ -96,7 +96,7 @@ pub fn wanted() -> bool {
 
 /// Ensures a listener on `<ip>:7350` (Nakama's default port) is bound once, auto-detecting
 /// TLS vs plain HTTP/WS and registered with `peerparty_core::own::tcp`.
-fn ensure_port_7350(ip: Ipv4Addr) {
+pub(crate) fn ensure_port_7350(ip: Ipv4Addr) {
     static BOUND: OnceLock<()> = OnceLock::new();
     BOUND.get_or_init(
         || match TcpListener::bind(SocketAddrV4::new(ip, NAKAMA_PORT)) {

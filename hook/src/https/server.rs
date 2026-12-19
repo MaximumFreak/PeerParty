@@ -60,6 +60,15 @@ pub fn serve(conn: TcpStream) {
             return;
         };
         let close = connection_closes(&req);
+        if let Some(raw_host) = req.header("Host")
+            && super::learn::is_pending_probe(raw_host)
+            && super::learn::resolve_probe(raw_host, &req.path).is_none()
+        {
+            let _ = tls.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
         let service = super::service_for(req.header("Host"));
         if let Some(upgrade) = service.upgrade
             && req
@@ -86,6 +95,15 @@ pub fn serve_plain(mut conn: TcpStream) {
             return;
         };
         let close = connection_closes(&req);
+        if let Some(raw_host) = req.header("Host")
+            && super::learn::is_pending_probe(raw_host)
+            && super::learn::resolve_probe(raw_host, &req.path).is_none()
+        {
+            let _ = conn.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
         let service = super::service_for(req.header("Host"));
         if req
             .header("Upgrade")

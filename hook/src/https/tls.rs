@@ -17,9 +17,11 @@
 //!   back as a collection of the real store and an in-memory store with the certificate.
 //!   Windows' stores aren't written; see "trust for Unity's own TLS" below.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use peerparty_core::sync::traced::Mutex;
@@ -34,13 +36,15 @@ use windows_sys::Win32::Security::Authentication::Identity::{
 };
 use windows_sys::Win32::Security::Credentials::SecHandle;
 use windows_sys::Win32::Security::Cryptography::{
-    CERT_ALT_NAME_ENTRY, CERT_ALT_NAME_ENTRY_0, CERT_ALT_NAME_INFO, CERT_CHAIN_ENGINE_CONFIG,
-    CERT_CONTEXT, CERT_EXTENSION, CERT_EXTENSIONS, CRYPT_ALGORITHM_IDENTIFIER, CRYPT_INTEGER_BLOB,
-    CRYPT_KEY_PROV_INFO, CertAddCertificateContextToStore, CertCloseStore,
-    CertCreateCertificateChainEngine, CertCreateSelfSignCertificate,
-    CertFreeCertificateChainEngine, CertFreeCertificateContext, CertOpenStore, CertStrToNameW,
-    CryptAcquireContextW, CryptDestroyKey, CryptEncodeObjectEx, CryptGenKey, CryptGetUserKey,
-    CryptReleaseContext, MS_ENH_RSA_AES_PROV_W, X509_ALTERNATE_NAME,
+    CERT_ALT_NAME_ENTRY, CERT_ALT_NAME_ENTRY_0, CERT_ALT_NAME_INFO, CERT_BASIC_CONSTRAINTS2_INFO,
+    CERT_CHAIN_ENGINE_CONFIG, CERT_CONTEXT, CERT_EXTENSION, CERT_EXTENSIONS, CERT_INFO,
+    CRYPT_ALGORITHM_IDENTIFIER, CRYPT_INTEGER_BLOB, CRYPT_KEY_PROV_INFO,
+    CertAddCertificateContextToStore, CertCloseStore, CertCreateCertificateChainEngine,
+    CertCreateCertificateContext, CertCreateSelfSignCertificate, CertFreeCertificateContext,
+    CertOpenStore, CertSetCertificateContextProperty, CertStrToNameW, CryptAcquireContextW,
+    CryptDestroyKey, CryptEncodeObjectEx, CryptGenKey, CryptGetUserKey, CryptReleaseContext,
+    CryptSignAndEncodeCertificate, MS_ENH_RSA_AES_PROV_W, X509_ALTERNATE_NAME,
+    X509_BASIC_CONSTRAINTS2, X509_CERT_TO_BE_SIGNED,
 };
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
@@ -49,15 +53,18 @@ use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
 use crate::sys::win::{LastErrorGuard, wide};
 
-const SUBJECT: &str = "CN=*.playfabapi.com";
+const ROOT_CA_SUBJECT: &str = "CN=PeerParty Local Root CA";
 const CONTAINER: &str = "peerparty-playfab";
 /// Cross-process mutex serializing initialization of the shared `CONTAINER` key set.
 /// Starts with `peerparty` (after `Local\`) so `instance.rs`'s `shared_on_purpose()`
 /// prefix match never renames it per process.
 const CONTAINER_MUTEX: &str = "Local\\peerparty-tls-key-init";
 const CONTAINER_MUTEX_TIMEOUT_MS: u32 = 30_000;
+const MAX_DYNAMIC_CERTS: usize = 64;
 
 const X509_ASN_ENCODING: u32 = 1;
+const CERT_V3: u32 = 2;
+const CERT_KEY_PROV_INFO_PROP_ID: u32 = 2;
 const CERT_X500_NAME_STR: u32 = 3;
 const PROV_RSA_AES: u32 = 24;
 const CRYPT_NEWKEYSET: u32 = 0x8;
@@ -95,10 +102,27 @@ const SEC_I_RENEGOTIATE: i32 = 0x0009_0321;
 /// The most handshake bytes held while waiting for a message to be whole.
 pub(super) const MAX_HANDSHAKE: usize = 64 * 1024;
 
+/// Monotonic serial number for leaf certificates signed by the session Root CA.
+static NEXT_SERIAL: AtomicU64 = AtomicU64::new(0x1000);
+
+/// Single per-process self-signed Root CA trusted in-process via `CertOpenStore("ROOT")`
+/// and `CertGetCertificateChain`'s exclusive chain engine. All server leaf certs (base and
+/// per-SNI dynamic certs) are signed by this CA so `reads_root_early` clients (UnityTls)
+/// trust newly learned or probed hosts without re-reading the ROOT store.
+struct RootCa {
+    context: *mut CERT_CONTEXT,
+    encoded: Vec<u8>,
+    engine: isize,
+}
+
+unsafe impl Send for RootCa {}
+unsafe impl Sync for RootCa {}
+
 struct Cert {
     #[cfg_attr(not(test), allow(dead_code))]
     context: *mut CERT_CONTEXT,
     encoded: Vec<u8>,
+    /// Borrowed from `RootCa` (never freed per leaf cert).
     engine: isize,
     credentials: SecHandle,
 }
@@ -110,6 +134,8 @@ unsafe impl Sync for Cert {}
 struct CertCache {
     current: Option<(u64, Arc<Cert>)>,
     previous: Vec<Arc<Cert>>,
+    /// Per-SNI leaf certs signed by `RootCa` for offline-probed or dynamically learned hosts.
+    by_host: BTreeMap<String, Arc<Cert>>,
 }
 
 impl CertCache {
@@ -117,6 +143,7 @@ impl CertCache {
         Self {
             current: None,
             previous: Vec::new(),
+            by_host: BTreeMap::new(),
         }
     }
 
@@ -135,11 +162,31 @@ impl CertCache {
         cert
     }
 
+    fn get_host(&self, host: &str) -> Option<Arc<Cert>> {
+        self.by_host.get(host).cloned()
+    }
+
+    fn store_host(&mut self, host: String, cert: Arc<Cert>) -> Arc<Cert> {
+        if let Some(existing) = self.by_host.get(&host) {
+            return Arc::clone(existing);
+        }
+        if self.by_host.len() >= MAX_DYNAMIC_CERTS {
+            return cert;
+        }
+        self.by_host.insert(host, Arc::clone(&cert));
+        cert
+    }
+
     fn match_encoded(&self, bytes: &[u8]) -> Option<isize> {
         if let Some((_, ref c)) = self.current
             && c.encoded.as_slice() == bytes
         {
             return Some(c.engine);
+        }
+        for c in self.by_host.values() {
+            if c.encoded.as_slice() == bytes {
+                return Some(c.engine);
+            }
         }
         for c in self.previous.iter().rev() {
             if c.encoded.as_slice() == bytes {
@@ -148,25 +195,15 @@ impl CertCache {
         }
         None
     }
-
-    fn snapshot_all(&self) -> Vec<Arc<Cert>> {
-        let mut out = Vec::with_capacity(self.previous.len() + usize::from(self.current.is_some()));
-        if let Some((_, ref c)) = self.current {
-            out.push(Arc::clone(c));
-        }
-        for c in self.previous.iter().rev() {
-            out.push(Arc::clone(c));
-        }
-        out
-    }
 }
 
 /// Consolidated process-wide TLS certificate and crypt32 hook state.
 ///
 /// Lock discipline: `cert` is a leaf `Mutex<CertCache>` held only to inspect/clone `Arc<Cert>`
-/// entries; never hold it across `make_cert()`, SChannel I/O, or crypt32 callbacks. Detour
+/// entries; never hold it across cert minting, SChannel I/O, or crypt32 callbacks. Detour
 /// installation is serialized by `detour::arm_at`.
 struct TlsState {
+    ca: OnceLock<Option<RootCa>>,
     cert: LazyLock<Mutex<CertCache>>,
     pin: OnceLock<Option<std::ffi::CString>>,
     get_chain: DetourSlot<GetChainFn>,
@@ -180,6 +217,7 @@ struct TlsState {
 impl TlsState {
     const fn new() -> Self {
         Self {
+            ca: OnceLock::new(),
             cert: LazyLock::new(|| Mutex::new("https.tls.cert", CertCache::new())),
             pin: OnceLock::new(),
             get_chain: DetourSlot::new(),
@@ -196,14 +234,39 @@ pub(super) fn os_error(what: &str) -> String {
     format!("{what}: {}", io::Error::last_os_error())
 }
 
-/// The certificate and server credentials, minted on first use and refreshed whenever
-/// `learn::generation()` advances so newly discovered hosts get a SAN without restarting.
+/// The single per-process session Root CA, created once on first use.
+fn root_ca() -> Option<&'static RootCa> {
+    STATE
+        .ca
+        .get_or_init(|| match make_root_ca() {
+            Ok(ca) => {
+                log!(
+                    "https tls session Root CA ready ({} bytes, key container {CONTAINER})",
+                    ca.encoded.len()
+                );
+                Some(ca)
+            }
+            Err(e) => {
+                log!(
+                    "https tls Root CA unavailable: {e}{}",
+                    crate::sys::wine::tag()
+                );
+                None
+            }
+        })
+        .as_ref()
+}
+
+/// The base server leaf certificate and credentials, signed by `root_ca()`, minted on first
+/// use and refreshed whenever `learn::generation()` advances.
 fn cert() -> Option<Arc<Cert>> {
+    let ca = root_ca()?;
     let target_gen = super::learn::generation();
     if let Some(c) = crate::sys::lock(&STATE.cert).current_if_fresh(target_gen) {
         return Some(c);
     }
-    let minted = match make_cert() {
+    let names = super::cert_names_owned();
+    let minted = match make_leaf_cert(ca, "*.playfabapi.com", &names) {
         Ok(c) => {
             let arc = Arc::new(c);
             if target_gen == 0 {
@@ -233,20 +296,40 @@ fn cert() -> Option<Arc<Cert>> {
     {
         unsafe {
             FreeCredentialsHandle(&discarded.credentials);
-            CertFreeCertificateChainEngine(discarded.engine as _);
             CertFreeCertificateContext(discarded.context);
         }
     }
     Some(stored)
 }
 
-/// Ensures the latest cert is minted for the current learned-host generation and returns
-/// all cached certs (current first, then prior certs kept alive for in-flight connections).
-fn all_certs() -> Vec<Arc<Cert>> {
-    if cert().is_none() {
-        return Vec::new();
+/// Returns (or mints and caches) a per-SNI leaf certificate for `host` signed by `root_ca()`.
+fn cert_for_host(host: &str) -> Option<Arc<Cert>> {
+    let ca = root_ca()?;
+    let norm = super::learn::normalize_host(host);
+    if norm.is_empty() {
+        return cert();
     }
-    crate::sys::lock(&STATE.cert).snapshot_all()
+    if let Some(c) = crate::sys::lock(&STATE.cert).get_host(&norm) {
+        return Some(c);
+    }
+    let names = vec![norm.clone()];
+    let minted = match make_leaf_cert(ca, &norm, &names) {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            log!("https tls dynamic cert for {norm} failed: {e}");
+            return cert();
+        }
+    };
+    let stored = crate::sys::lock(&STATE.cert).store_host(norm, Arc::clone(&minted));
+    if !Arc::ptr_eq(&stored, &minted)
+        && let Ok(discarded) = Arc::try_unwrap(minted)
+    {
+        unsafe {
+            FreeCredentialsHandle(&discarded.credentials);
+            CertFreeCertificateContext(discarded.context);
+        }
+    }
+    Some(stored)
 }
 
 pub fn ready() -> bool {
@@ -296,21 +379,17 @@ impl Drop for KeyContainerLock {
     }
 }
 
-fn make_cert() -> Result<Cert, String> {
-    // Serialize key-container open/create, key generation, certificate signing, and
-    // SChannel credential acquisition across concurrent processes sharing `CONTAINER`,
-    // so two processes starting on a fresh account cannot both run `CryptGenKey` and
-    // overwrite each other's key pair.
-    let _container_lock = KeyContainerLock::acquire()?;
-    struct Prov(usize);
-    impl Drop for Prov {
-        fn drop(&mut self) {
-            unsafe { CryptReleaseContext(self.0, 0) };
-        }
+struct Prov(usize);
+impl Drop for Prov {
+    fn drop(&mut self) {
+        unsafe { CryptReleaseContext(self.0, 0) };
     }
+}
+
+fn acquire_key_provider() -> Result<Prov, String> {
     let container = wide(CONTAINER);
     let mut prov = 0usize;
-    let _prov = unsafe {
+    unsafe {
         let open = |prov: &mut usize, flags: u32| {
             CryptAcquireContextW(
                 prov,
@@ -338,13 +417,13 @@ fn make_cert() -> Result<Cert, String> {
             return Err(os_error("CryptGenKey"));
         }
         CryptDestroyKey(key);
-        prov_guard
-    };
+        Ok(prov_guard)
+    }
+}
 
-    // Subject name.
-    let subject = wide(SUBJECT);
+fn encode_x500_name(subject_str: &str) -> Result<Vec<u8>, String> {
+    let subject = wide(subject_str);
     let mut name_len = 0u32;
-    let mut name;
     unsafe {
         if CertStrToNameW(
             X509_ASN_ENCODING,
@@ -358,7 +437,7 @@ fn make_cert() -> Result<Cert, String> {
         {
             return Err(os_error("CertStrToName"));
         }
-        name = vec![0u8; name_len as usize];
+        let mut name = vec![0u8; name_len as usize];
         if CertStrToNameW(
             X509_ASN_ENCODING,
             subject.as_ptr(),
@@ -371,16 +450,13 @@ fn make_cert() -> Result<Cert, String> {
         {
             return Err(os_error("CertStrToName"));
         }
+        name.truncate(name_len as usize);
+        Ok(name)
     }
-    let name_blob = CRYPT_INTEGER_BLOB {
-        cbData: name_len,
-        pbData: name.as_mut_ptr(),
-    };
+}
 
-    // subjectAltName: every name the services on this server answer for
-    // (`HttpsService::cert_names`: PlayFab's, Unity Gaming Services', Demonware's sign-in
-    // hosts and the Xbox Live friends hosts, each named by its own module).
-    let mut dns: Vec<Vec<u16>> = super::cert_names_owned().iter().map(|n| wide(n)).collect();
+fn encode_san_extension(dns_names: &[String]) -> Result<Vec<u8>, String> {
+    let mut dns: Vec<Vec<u16>> = dns_names.iter().map(|n| wide(n)).collect();
     let mut entries: Vec<CERT_ALT_NAME_ENTRY> = dns
         .iter_mut()
         .map(|d| CERT_ALT_NAME_ENTRY {
@@ -395,7 +471,6 @@ fn make_cert() -> Result<Cert, String> {
         rgAltEntry: entries.as_mut_ptr(),
     };
     let mut alt_len = 0u32;
-    let mut alt_der;
     unsafe {
         if CryptEncodeObjectEx(
             X509_ASN_ENCODING,
@@ -407,9 +482,9 @@ fn make_cert() -> Result<Cert, String> {
             &mut alt_len,
         ) == 0
         {
-            return Err(os_error("CryptEncodeObjectEx"));
+            return Err(os_error("CryptEncodeObjectEx(SAN)"));
         }
-        alt_der = vec![0u8; alt_len as usize];
+        let mut alt_der = vec![0u8; alt_len as usize];
         if CryptEncodeObjectEx(
             X509_ASN_ENCODING,
             X509_ALTERNATE_NAME,
@@ -420,15 +495,66 @@ fn make_cert() -> Result<Cert, String> {
             &mut alt_len,
         ) == 0
         {
-            return Err(os_error("CryptEncodeObjectEx"));
+            return Err(os_error("CryptEncodeObjectEx(SAN)"));
         }
+        alt_der.truncate(alt_len as usize);
+        Ok(alt_der)
+    }
+}
+
+fn make_root_ca() -> Result<RootCa, String> {
+    let _container_lock = KeyContainerLock::acquire()?;
+    let prov = acquire_key_provider()?;
+
+    let mut name = encode_x500_name(ROOT_CA_SUBJECT)?;
+    let name_blob = CRYPT_INTEGER_BLOB {
+        cbData: name.len() as u32,
+        pbData: name.as_mut_ptr(),
+    };
+
+    // BasicConstraints: CA=TRUE (critical) so both CryptoAPI and mbedTLS (UnityTls)
+    // accept leaf certs signed by this Root CA.
+    let bc = CERT_BASIC_CONSTRAINTS2_INFO {
+        fCA: 1,
+        fPathLenConstraint: 0,
+        dwPathLenConstraint: 0,
+    };
+    let mut bc_len = 0u32;
+    let mut bc_der;
+    unsafe {
+        if CryptEncodeObjectEx(
+            X509_ASN_ENCODING,
+            X509_BASIC_CONSTRAINTS2,
+            &bc as *const _ as *const _,
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+            &mut bc_len,
+        ) == 0
+        {
+            return Err(os_error("CryptEncodeObjectEx(BasicConstraints2)"));
+        }
+        bc_der = vec![0u8; bc_len as usize];
+        if CryptEncodeObjectEx(
+            X509_ASN_ENCODING,
+            X509_BASIC_CONSTRAINTS2,
+            &bc as *const _ as *const _,
+            0,
+            ptr::null(),
+            bc_der.as_mut_ptr().cast(),
+            &mut bc_len,
+        ) == 0
+        {
+            return Err(os_error("CryptEncodeObjectEx(BasicConstraints2)"));
+        }
+        bc_der.truncate(bc_len as usize);
     }
     let mut ext = CERT_EXTENSION {
-        pszObjId: c"2.5.29.17".as_ptr() as *mut u8,
-        fCritical: 0,
+        pszObjId: c"2.5.29.19".as_ptr() as *mut u8,
+        fCritical: 1,
         Value: CRYPT_INTEGER_BLOB {
-            cbData: alt_len,
-            pbData: alt_der.as_mut_ptr(),
+            cbData: bc_der.len() as u32,
+            pbData: bc_der.as_mut_ptr(),
         },
     };
     let exts = CERT_EXTENSIONS {
@@ -456,7 +582,7 @@ fn make_cert() -> Result<Cert, String> {
     };
     let context = unsafe {
         CertCreateSelfSignCertificate(
-            prov,
+            prov.0,
             &name_blob,
             0,
             &key_info,
@@ -467,20 +593,22 @@ fn make_cert() -> Result<Cert, String> {
         )
     };
     if context.is_null() {
-        return Err(os_error("CertCreateSelfSignCertificate"));
+        return Err(os_error("CertCreateSelfSignCertificate(RootCA)"));
     }
-    // A crypt32 other than Windows' (Wine's) is taken at its word only this far: a
-    // certificate with no encoding is no certificate.
-    if unsafe { (*context).pbCertEncoded.is_null() || (*context).cbCertEncoded == 0 } {
+    if unsafe {
+        (*context).pbCertEncoded.is_null()
+            || (*context).cbCertEncoded == 0
+            || (*context).pCertInfo.is_null()
+    } {
         unsafe { CertFreeCertificateContext(context) };
-        return Err("CertCreateSelfSignCertificate made an empty certificate".into());
+        return Err("CertCreateSelfSignCertificate(RootCA) made an empty certificate".into());
     }
     let encoded = unsafe {
         std::slice::from_raw_parts((*context).pbCertEncoded, (*context).cbCertEncoded as usize)
             .to_vec()
     };
 
-    // A chain engine whose only root is this certificate.
+    // A chain engine whose sole trusted root is this session Root CA.
     let store = unsafe { CertOpenStore(CERT_STORE_PROV_MEMORY as _, 0, 0, 0, ptr::null()) };
     if store.is_null() {
         let err = os_error("CertOpenStore");
@@ -510,6 +638,125 @@ fn make_cert() -> Result<Cert, String> {
         }
         return Err(err);
     }
+    Ok(RootCa {
+        context,
+        encoded,
+        engine: engine as isize,
+    })
+}
+
+fn make_leaf_cert(ca: &RootCa, subject_cn: &str, dns_names: &[String]) -> Result<Cert, String> {
+    let _container_lock = KeyContainerLock::acquire()?;
+    let prov = acquire_key_provider()?;
+
+    let mut subject_der = encode_x500_name(&format!("CN={subject_cn}"))?;
+    let mut alt_der = encode_san_extension(dns_names)?;
+    let mut san_ext = CERT_EXTENSION {
+        pszObjId: c"2.5.29.17".as_ptr() as *mut u8,
+        fCritical: 0,
+        Value: CRYPT_INTEGER_BLOB {
+            cbData: alt_der.len() as u32,
+            pbData: alt_der.as_mut_ptr(),
+        },
+    };
+    let serial_num = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
+    let mut serial_bytes = serial_num.to_le_bytes();
+    // Keep MSB clear so the ASN.1 INTEGER is strictly positive.
+    serial_bytes[7] &= 0x7F;
+
+    let alg = CRYPT_ALGORITHM_IDENTIFIER {
+        pszObjId: c"1.2.840.113549.1.1.11".as_ptr() as *mut u8, // sha256RSA
+        Parameters: CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: ptr::null_mut(),
+        },
+    };
+
+    let ca_info = unsafe { &*(*ca.context).pCertInfo };
+    let mut cert_info: CERT_INFO = unsafe { std::mem::zeroed() };
+    cert_info.dwVersion = CERT_V3;
+    cert_info.SerialNumber = CRYPT_INTEGER_BLOB {
+        cbData: serial_bytes.len() as u32,
+        pbData: serial_bytes.as_mut_ptr(),
+    };
+    cert_info.SignatureAlgorithm = alg;
+    cert_info.Issuer = ca_info.Subject;
+    cert_info.NotBefore = ca_info.NotBefore;
+    cert_info.NotAfter = ca_info.NotAfter;
+    cert_info.Subject = CRYPT_INTEGER_BLOB {
+        cbData: subject_der.len() as u32,
+        pbData: subject_der.as_mut_ptr(),
+    };
+    cert_info.SubjectPublicKeyInfo = ca_info.SubjectPublicKeyInfo;
+    cert_info.cExtension = 1;
+    cert_info.rgExtension = &mut san_ext;
+
+    let mut encoded_len = 0u32;
+    let mut encoded;
+    unsafe {
+        if CryptSignAndEncodeCertificate(
+            prov.0,
+            AT_KEYEXCHANGE,
+            X509_ASN_ENCODING,
+            X509_CERT_TO_BE_SIGNED,
+            &cert_info as *const _ as *const _,
+            &alg,
+            ptr::null(),
+            ptr::null_mut(),
+            &mut encoded_len,
+        ) == 0
+        {
+            return Err(os_error("CryptSignAndEncodeCertificate"));
+        }
+        encoded = vec![0u8; encoded_len as usize];
+        if CryptSignAndEncodeCertificate(
+            prov.0,
+            AT_KEYEXCHANGE,
+            X509_ASN_ENCODING,
+            X509_CERT_TO_BE_SIGNED,
+            &cert_info as *const _ as *const _,
+            &alg,
+            ptr::null(),
+            encoded.as_mut_ptr(),
+            &mut encoded_len,
+        ) == 0
+        {
+            return Err(os_error("CryptSignAndEncodeCertificate"));
+        }
+        encoded.truncate(encoded_len as usize);
+    }
+
+    let context = unsafe {
+        CertCreateCertificateContext(X509_ASN_ENCODING, encoded.as_ptr(), encoded.len() as u32)
+    };
+    if context.is_null() {
+        return Err(os_error("CertCreateCertificateContext"));
+    }
+
+    let mut container_w = wide(CONTAINER);
+    let mut provider_w = wide("Microsoft Enhanced RSA and AES Cryptographic Provider");
+    let key_info = CRYPT_KEY_PROV_INFO {
+        pwszContainerName: container_w.as_mut_ptr(),
+        pwszProvName: provider_w.as_mut_ptr(),
+        dwProvType: PROV_RSA_AES,
+        dwFlags: 0,
+        cProvParam: 0,
+        rgProvParam: ptr::null_mut(),
+        dwKeySpec: AT_KEYEXCHANGE,
+    };
+    if unsafe {
+        CertSetCertificateContextProperty(
+            context,
+            CERT_KEY_PROV_INFO_PROP_ID,
+            0,
+            &key_info as *const _ as *const _,
+        )
+    } == 0
+    {
+        let err = os_error("CertSetCertificateContextProperty");
+        unsafe { CertFreeCertificateContext(context) };
+        return Err(err);
+    }
 
     // SChannel server credentials.
     let mut creds_cert = context;
@@ -536,17 +783,13 @@ fn make_cert() -> Result<Cert, String> {
         )
     };
     if rc != SEC_E_OK {
-        unsafe {
-            CertFreeCertificateChainEngine(engine);
-            CertCloseStore(store, 0);
-            CertFreeCertificateContext(context);
-        }
+        unsafe { CertFreeCertificateContext(context) };
         return Err(format!("AcquireCredentialsHandle {rc:#x}"));
     }
     Ok(Cert {
         context,
         encoded,
-        engine: engine as isize,
+        engine: ca.engine,
         credentials,
     })
 }
@@ -667,6 +910,11 @@ fn is_ours(context: *const CERT_CONTEXT) -> Option<isize> {
         return None;
     }
     let bytes = unsafe { std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize) };
+    if let Some(Some(ca)) = STATE.ca.get()
+        && ca.encoded.as_slice() == bytes
+    {
+        return Some(ca.engine);
+    }
     crate::sys::lock(&STATE.cert).match_encoded(bytes)
 }
 
@@ -806,31 +1054,22 @@ fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi::c_void) -
     text[4] == 0 && String::from_utf16_lossy(&text[..4]).eq_ignore_ascii_case("ROOT")
 }
 
-/// The real ROOT store and an in-memory store with our cached certificates, as one
+/// The real ROOT store and an in-memory store with PeerParty's session Root CA, as one
 /// collection store; the real store itself if anything fails.
-fn with_our_root(real: *mut core::ffi::c_void, ours: &[Arc<Cert>]) -> *mut core::ffi::c_void {
+fn with_our_root(real: *mut core::ffi::c_void, ca: &RootCa) -> *mut core::ffi::c_void {
     use windows_sys::Win32::Security::Cryptography::CertAddStoreToCollection;
-    if ours.is_empty() {
-        return real;
-    }
     unsafe {
         let mem = CertOpenStore(CERT_STORE_PROV_MEMORY as _, 0, 0, 0, ptr::null());
         if mem.is_null() {
             return real;
         }
-        let mut added = 0usize;
-        for c in ours {
-            if CertAddCertificateContextToStore(
-                mem,
-                c.context as *const CERT_CONTEXT,
-                CERT_STORE_ADD_ALWAYS,
-                ptr::null_mut(),
-            ) != 0
-            {
-                added += 1;
-            }
-        }
-        if added == 0 {
+        if CertAddCertificateContextToStore(
+            mem,
+            ca.context as *const CERT_CONTEXT,
+            CERT_STORE_ADD_ALWAYS,
+            ptr::null_mut(),
+        ) == 0
+        {
             CertCloseStore(mem, 0);
             return real;
         }
@@ -879,14 +1118,13 @@ crate::sys::ffi::ffi_fn! {
             return store;
         }
         let _err = LastErrorGuard::new();
-        let ours = all_certs();
-        if ours.is_empty() {
+        let Some(ca) = root_ca() else {
             return store;
-        }
+        };
         crate::log_throttled!(2, |n| {
-            log!("tls: the game read the ROOT certificate store n={n}; PeerParty's certificate listed in this process only")
+            log!("tls: the game read the ROOT certificate store n={n}; PeerParty's Root CA listed in this process only")
         });
-        with_our_root(store, &ours)
+        with_our_root(store, ca)
     }
 }
 
@@ -986,6 +1224,71 @@ impl TlsStream {
     }
 }
 
+/// Extracts the lowercase ASCII SNI hostname from a TLS ClientHello record, if present.
+fn parse_client_hello_sni(buf: &[u8]) -> Option<String> {
+    if buf.len() < 9 || buf[0] != 0x16 || buf[1] != 0x03 {
+        return None;
+    }
+    let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+    let rec_end = 5usize.checked_add(rec_len)?;
+    let rec = buf.get(5..rec_end)?;
+    if rec.len() < 4 || rec[0] != 0x01 {
+        return None;
+    }
+    let hs_len = ((rec[1] as usize) << 16) | ((rec[2] as usize) << 8) | (rec[3] as usize);
+    let body = rec.get(4..4usize.checked_add(hs_len)?)?;
+
+    // Skip client_version (2) + random (32).
+    let mut pos = 34usize;
+    let sid_len = *body.get(pos)? as usize;
+    pos = pos.checked_add(1)?.checked_add(sid_len)?;
+
+    let cs_hi = *body.get(pos)?;
+    let cs_lo = *body.get(pos + 1)?;
+    let cs_len = u16::from_be_bytes([cs_hi, cs_lo]) as usize;
+    pos = pos.checked_add(2)?.checked_add(cs_len)?;
+
+    let comp_len = *body.get(pos)? as usize;
+    pos = pos.checked_add(1)?.checked_add(comp_len)?;
+
+    let ext_hi = *body.get(pos)?;
+    let ext_lo = *body.get(pos + 1)?;
+    let ext_total = u16::from_be_bytes([ext_hi, ext_lo]) as usize;
+    pos = pos.checked_add(2)?;
+    let ext_end = pos.checked_add(ext_total)?;
+    let exts = body.get(pos..ext_end)?;
+
+    let mut epos = 0usize;
+    while epos + 4 <= exts.len() {
+        let etype = u16::from_be_bytes([exts[epos], exts[epos + 1]]);
+        let elen = u16::from_be_bytes([exts[epos + 2], exts[epos + 3]]) as usize;
+        epos += 4;
+        let data = exts.get(epos..epos.checked_add(elen)?)?;
+        epos += elen;
+        if etype == 0x0000 {
+            if data.len() < 2 {
+                return None;
+            }
+            let list_len = u16::from_be_bytes([data[0], data[1]]) as usize;
+            let list = data.get(2..2usize.checked_add(list_len)?)?;
+            let mut lpos = 0usize;
+            while lpos + 3 <= list.len() {
+                let name_type = list[lpos];
+                let name_len = u16::from_be_bytes([list[lpos + 1], list[lpos + 2]]) as usize;
+                lpos += 3;
+                let name_bytes = list.get(lpos..lpos.checked_add(name_len)?)?;
+                lpos += name_len;
+                if name_type == 0x00 {
+                    let s = std::str::from_utf8(name_bytes).ok()?;
+                    return Some(s.trim_end_matches('.').to_ascii_lowercase());
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
 /// The server side of a handshake on `ctx`: the first one (`have_ctx` false), or one
 /// the client starts later (`SEC_I_RENEGOTIATE`). `incoming` holds what was read and
 /// not used; what is left over after the handshake stays there.
@@ -995,7 +1298,30 @@ fn handshake(
     mut have_ctx: bool,
     incoming: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let cert = cert().ok_or_else(|| io::Error::other("no certificate"))?;
+    let cert = if !have_ctx {
+        // Read the first TLS record so we can inspect SNI and serve a per-host leaf cert
+        // signed by our session Root CA for probed or dynamically learned hosts.
+        while incoming.len() < 5 {
+            read_more(sock, incoming)?;
+        }
+        if incoming[0] == 0x16 {
+            let rec_len = u16::from_be_bytes([incoming[3], incoming[4]]) as usize;
+            let need = 5usize.saturating_add(rec_len);
+            if need > MAX_HANDSHAKE {
+                return Err(io::Error::other("handshake too long"));
+            }
+            while incoming.len() < need {
+                read_more(sock, incoming)?;
+            }
+        }
+        match parse_client_hello_sni(incoming).as_deref() {
+            Some(host) if super::learn::needs_dynamic_cert(host) => cert_for_host(host),
+            _ => cert(),
+        }
+    } else {
+        cert()
+    }
+    .ok_or_else(|| io::Error::other("no certificate"))?;
     {
         loop {
             if incoming.is_empty() {
@@ -1524,7 +1850,8 @@ mod tests {
         assert_eq!(none, 0, "not listed before arming");
         assert_eq!(arm_root_store(), 1);
         assert_eq!(arm_root_store(), 1, "arming twice is harmless");
-        let expected_ours = all_certs().len();
+        // Only PeerParty's single session Root CA is listed in ROOT.
+        let expected_ours = 1;
         let (after, ours) = count_ours(open("ROOT", CERT_STORE_PROV_SYSTEM_W));
         assert_eq!((after, ours), (before + expected_ours, expected_ours));
         assert_eq!(
@@ -1587,18 +1914,20 @@ mod tests {
 
     #[test]
     fn concurrent_make_cert_shares_one_keypair() {
+        let ca = root_ca().expect("session Root CA");
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
         let threads: Vec<_> = (0..4)
-            .map(|_| {
+            .map(|i| {
                 let barrier = std::sync::Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     barrier.wait();
-                    let cert = make_cert().expect("concurrent make_cert");
+                    let host = format!("concurrent-{i}.example.test");
+                    let cert =
+                        make_leaf_cert(ca, &host, std::slice::from_ref(&host)).expect("leaf cert");
                     assert!(!cert.encoded.is_empty());
                     let spki = public_key_info(&cert).expect("public key info");
                     unsafe {
                         FreeCredentialsHandle(&cert.credentials);
-                        CertFreeCertificateChainEngine(cert.engine as _);
                         CertFreeCertificateContext(cert.context);
                     }
                     spki
@@ -1637,7 +1966,6 @@ mod tests {
         assert!(cache.current_if_fresh(0).is_some());
         assert!(cache.current_if_fresh(1).is_none());
         assert_eq!(cache.match_encoded(&[1; 8]), Some(101));
-        assert_eq!(cache.snapshot_all().len(), 1);
 
         let c1 = fake_cert(2, 202);
         cache.store(1, Arc::clone(&c1));
@@ -1645,10 +1973,107 @@ mod tests {
         assert_eq!(cache.match_encoded(&[2; 8]), Some(202));
         // Prior cert remains trusted for in-flight connections.
         assert_eq!(cache.match_encoded(&[1; 8]), Some(101));
-        assert_eq!(cache.match_encoded(&[3; 8]), None);
-        let all = cache.snapshot_all();
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[0].encoded, vec![2; 8]);
-        assert_eq!(all[1].encoded, vec![1; 8]);
+
+        let c_sni = fake_cert(3, 101);
+        cache.store_host("nk.probed.test".into(), Arc::clone(&c_sni));
+        assert_eq!(cache.match_encoded(&[3; 8]), Some(101));
+        assert_eq!(cache.match_encoded(&[4; 8]), None);
+    }
+
+    #[test]
+    fn parses_tls_client_hello_sni_safely() {
+        fn build_client_hello(sni: Option<&str>) -> Vec<u8> {
+            let mut exts = Vec::new();
+            if let Some(host) = sni {
+                let h = host.as_bytes();
+                let list_len = (3 + h.len()) as u16;
+                let ext_len = (2 + list_len as usize) as u16;
+                exts.extend_from_slice(&0x0000u16.to_be_bytes());
+                exts.extend_from_slice(&ext_len.to_be_bytes());
+                exts.extend_from_slice(&list_len.to_be_bytes());
+                exts.push(0x00); // host_name
+                exts.extend_from_slice(&(h.len() as u16).to_be_bytes());
+                exts.extend_from_slice(h);
+            }
+            let mut body = Vec::new();
+            body.extend_from_slice(&[0x03, 0x03]); // TLS 1.2
+            body.extend_from_slice(&[0xAA; 32]); // random
+            body.push(0); // session_id len
+            body.extend_from_slice(&2u16.to_be_bytes()); // cipher_suites len
+            body.extend_from_slice(&[0x13, 0x01]);
+            body.push(1); // compression len
+            body.push(0);
+            body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+            body.extend_from_slice(&exts);
+
+            let mut hs = Vec::new();
+            hs.push(0x01); // ClientHello
+            let blen = body.len();
+            hs.push(((blen >> 16) & 0xFF) as u8);
+            hs.push(((blen >> 8) & 0xFF) as u8);
+            hs.push((blen & 0xFF) as u8);
+            hs.extend_from_slice(&body);
+
+            let mut rec = Vec::new();
+            rec.push(0x16); // Handshake
+            rec.extend_from_slice(&[0x03, 0x01]);
+            rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+            rec.extend_from_slice(&hs);
+            rec
+        }
+
+        let ch = build_client_hello(Some("NK.Offline-Probe.Test."));
+        assert_eq!(
+            parse_client_hello_sni(&ch),
+            Some("nk.offline-probe.test".to_string())
+        );
+        assert_eq!(parse_client_hello_sni(&build_client_hello(None)), None);
+        assert_eq!(parse_client_hello_sni(b"GET / HTTP/1.1\r\n"), None);
+        assert_eq!(parse_client_hello_sni(&ch[..20]), None);
+    }
+
+    #[test]
+    fn dynamic_sni_leaf_cert_is_trusted_by_root_ca_chain_engine() {
+        let leaf = cert_for_host("nk.offline-probe.test").expect("dynamic leaf cert");
+        assert_eq!(is_ours(leaf.context), Some(leaf.engine));
+        let mut para: CERT_CHAIN_PARA = unsafe { std::mem::zeroed() };
+        para.cbSize = std::mem::size_of::<CERT_CHAIN_PARA>() as u32;
+        let mut chain = ptr::null_mut();
+        let built = unsafe {
+            CertGetCertificateChain(
+                leaf.engine as _,
+                leaf.context,
+                ptr::null(),
+                ptr::null_mut(),
+                &para,
+                0,
+                ptr::null(),
+                &mut chain,
+            )
+        };
+        assert_ne!(built, 0, "{}", io::Error::last_os_error());
+        let check_host = |host: &str| {
+            let name = wide(host);
+            let mut ssl = SslPolicy {
+                size: std::mem::size_of::<SslPolicy>() as u32,
+                auth_type: 2,
+                checks: 0,
+                server_name: name.as_ptr(),
+            };
+            let policy = CERT_CHAIN_POLICY_PARA {
+                cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
+                dwFlags: 0,
+                pvExtraPolicyPara: &mut ssl as *mut _ as *mut _,
+            };
+            let mut status: CERT_CHAIN_POLICY_STATUS = unsafe { std::mem::zeroed() };
+            status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
+            let ok =
+                unsafe { CertVerifyCertificateChainPolicy(4 as _, chain, &policy, &mut status) };
+            assert_ne!(ok, 0);
+            status.dwError
+        };
+        assert_eq!(check_host("nk.offline-probe.test"), 0);
+        assert_eq!(check_host("other.example.test"), 0x800B_010F);
+        unsafe { CertFreeCertificateChain(chain) };
     }
 }

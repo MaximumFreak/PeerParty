@@ -205,6 +205,30 @@ fn dns_answer(
     a_record(*HOOKS.record_copy.get()?, ip, name, charset).map(Ok)
 }
 
+/// Offline DNS-failure fallback answer for a speculative BaaS probe.
+fn dns_probe_answer(
+    host: &str,
+    ty: u16,
+    name: *const core::ffi::c_void,
+    charset: u32,
+) -> Option<Result<*mut DnsRecord, i32>> {
+    if ty != DNS_TYPE_A && ty != DNS_TYPE_AAAA {
+        return None;
+    }
+    let ip: std::net::Ipv4Addr = offline_probe_redirect(host)?.parse().ok()?;
+    if ty == DNS_TYPE_AAAA {
+        return Some(Err(DNS_INFO_NO_RECORDS));
+    }
+    a_record(*HOOKS.record_copy.get()?, ip, name, charset).map(Ok)
+}
+
+fn offline_probe_redirect(host: &str) -> Option<String> {
+    if BYPASS.with(|b| b.get()) || crate::net::skip("dns") {
+        return None;
+    }
+    crate::https::learn::try_offline_probe(host)
+}
+
 /// An A record for `name` (a string in `charset`) at `ip`, allocated by dnsapi.
 fn a_record(
     copy: RecordCopyEx,
@@ -465,6 +489,14 @@ fn redirect_w(host: &str) -> Option<*const u16> {
     Some(interned(redirect(host)?)?.1.as_ptr())
 }
 
+fn probe_a(host: &str) -> Option<*const i8> {
+    Some(interned(offline_probe_redirect(host)?)?.0.as_ptr())
+}
+
+fn probe_w(host: &str) -> Option<*const u16> {
+    Some(interned(offline_probe_redirect(host)?)?.1.as_ptr())
+}
+
 fn host_a(p: *const i8) -> String {
     if p.is_null() {
         "-".into()
@@ -485,6 +517,7 @@ trait DnsChar: Copy {
     const CHARSET: u32;
     fn read_host(p: *const Self) -> String;
     fn redirect_ptr(host: &str) -> Option<*const Self>;
+    fn probe_ptr(host: &str) -> Option<*const Self>;
 }
 
 impl DnsChar for i8 {
@@ -494,6 +527,9 @@ impl DnsChar for i8 {
     }
     fn redirect_ptr(host: &str) -> Option<*const Self> {
         redirect_a(host)
+    }
+    fn probe_ptr(host: &str) -> Option<*const Self> {
+        probe_a(host)
     }
 }
 
@@ -505,6 +541,9 @@ impl DnsChar for u16 {
     fn redirect_ptr(host: &str) -> Option<*const Self> {
         redirect_w(host)
     }
+    fn probe_ptr(host: &str) -> Option<*const Self> {
+        probe_w(host)
+    }
 }
 
 unsafe fn gai_impl<C: DnsChar>(
@@ -512,16 +551,23 @@ unsafe fn gai_impl<C: DnsChar>(
     node: *const C,
     service: *const C,
     result: *mut *mut u8,
-    call: impl FnOnce(*const C) -> i32,
+    mut call: impl FnMut(*const C) -> i32,
 ) -> i32 {
     let host = C::read_host(node);
     let service_name = C::read_host(service);
-    let node = if node.is_null() {
-        node
+    let redirected = if node.is_null() {
+        None
     } else {
-        C::redirect_ptr(&host).unwrap_or(node)
+        C::redirect_ptr(&host)
     };
-    let rc = call(node);
+    let mut rc = call(redirected.unwrap_or(node));
+    if rc != 0
+        && redirected.is_none()
+        && !node.is_null()
+        && let Some(probe) = C::probe_ptr(&host)
+    {
+        rc = call(probe);
+    }
     let _err = LastErrorGuard::new();
     let addrs = if rc == 0 && !result.is_null() {
         read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
@@ -541,16 +587,24 @@ unsafe fn gaiex_impl<C: DnsChar>(
     service: *const C,
     result: *mut *mut u8,
     overlapped: *mut core::ffi::c_void,
-    call: impl FnOnce(*const C) -> i32,
+    mut call: impl FnMut(*const C) -> i32,
 ) -> i32 {
     let host = C::read_host(name);
     let service_name = C::read_host(service);
-    let name = if name.is_null() {
-        name
+    let redirected = if name.is_null() {
+        None
     } else {
-        C::redirect_ptr(&host).unwrap_or(name)
+        C::redirect_ptr(&host)
     };
-    let rc = call(name);
+    let mut rc = call(redirected.unwrap_or(name));
+    if rc != 0
+        && redirected.is_none()
+        && overlapped.is_null()
+        && !name.is_null()
+        && let Some(probe) = C::probe_ptr(&host)
+    {
+        rc = call(probe);
+    }
     let _err = LastErrorGuard::new();
     // Overlapped lookups complete later; the addresses aren't filled in yet.
     let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
@@ -591,6 +645,22 @@ unsafe fn dns_query_impl<C: DnsChar>(
     }
     let rc = call();
     let _err = LastErrorGuard::new();
+    if rc != 0
+        && !name.is_null()
+        && !results.is_null()
+        && let Some(answer) = dns_probe_answer(&host, ty, name.cast(), C::CHARSET)
+    {
+        return match answer {
+            Ok(r) => {
+                unsafe { *results = r.cast() };
+                0
+            }
+            Err(code) => {
+                unsafe { *results = std::ptr::null_mut() };
+                code
+            }
+        };
+    }
     if rc == 0 && !results.is_null() {
         note_dns_records(unsafe { *results }.cast());
     }
@@ -708,8 +778,15 @@ crate::sys::ffi::ffi_fn! {
         };
         let host = host_a(name);
         // gethostbyname takes a dotted address too; NULL and "" both resolve the local host.
-        let name = redirect_a(ghbn_lookup_host(name, &host)).unwrap_or(name);
-        let r = unsafe { hook.call(name) };
+        let redirected = redirect_a(ghbn_lookup_host(name, &host));
+        let mut r = unsafe { hook.call(redirected.unwrap_or(name)) };
+        if r.is_null()
+            && redirected.is_none()
+            && !name.is_null()
+            && let Some(probe) = probe_a(&host)
+        {
+            r = unsafe { hook.call(probe) };
+        }
         let _err = LastErrorGuard::new();
         if !r.is_null() {
             note_hostent(r);
@@ -745,6 +822,27 @@ crate::sys::ffi::ffi_fn! {
         }
         let rc = unsafe { hook.call(req, res, cancel) };
         let _err = LastErrorGuard::new();
+        if rc != 0
+            && !req.is_null()
+            && !res.is_null()
+            && unsafe { (*req).callback.is_null() }
+        {
+            let (name, ty) = unsafe { ((*req).name, (*req).ty) };
+            let host = host_w(name);
+            if !name.is_null()
+                && let Some(answer) = dns_probe_answer(&host, ty, name.cast(), CHARSET_UNICODE)
+            {
+                let (status, records) = match answer {
+                    Ok(r) => (0, r),
+                    Err(code) => (code, std::ptr::null_mut()),
+                };
+                unsafe {
+                    (*res).status = status;
+                    (*res).records = records;
+                }
+                return status;
+            }
+        }
         if rc == 0 && !res.is_null() {
             note_dns_records(unsafe { (*res).records });
         }

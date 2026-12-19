@@ -711,8 +711,6 @@ fn consider_non_sdk_module(m: &Mod, table: &pe::ExportTable, names: &[&str], lis
         attach_crypt32(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("sspicli.dll") {
         attach_sspicli(m, &table.code);
-    } else if m.name.eq_ignore_ascii_case("secur32.dll") {
-        attach_secur32(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("xcurl.dll") {
         attach_xcurl(m, &table.code);
     } else if !listed && table.code.iter().any(|e| e.name == "curl_easy_setopt") {
@@ -727,6 +725,8 @@ fn consider_non_sdk_module(m: &Mod, table: &pe::ExportTable, names: &[&str], lis
         crate::normcore::attach_native(&m.name, &table.code);
     } else if m.name.eq_ignore_ascii_case("winhttp.dll") {
         attach_winhttp(m, &table.code);
+    } else if m.name.eq_ignore_ascii_case("wininet.dll") {
+        attach_wininet(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("user32.dll") {
         attach_user32(m, &table.code);
     } else if m.name.eq_ignore_ascii_case("dnsapi.dll") {
@@ -882,27 +882,6 @@ fn attach_sspicli(m: &Mod, exports: &[pe::Export]) {
             m.full
         );
     }
-    if crate::https::learn::wanted() {
-        let n = crate::https::learn::attach_sspicli(exports);
-        if n > 0 {
-            log!(
-                "https-learn {} hooked {n} (BaaS host auto-discovery)",
-                m.full
-            );
-        }
-    }
-}
-
-fn attach_secur32(m: &Mod, exports: &[pe::Export]) {
-    if crate::https::learn::wanted() {
-        let n = crate::https::learn::attach_secur32(exports);
-        if n > 0 {
-            log!(
-                "https-learn {} hooked {n} (BaaS host auto-discovery)",
-                m.full
-            );
-        }
-    }
 }
 
 fn attach_xcurl(m: &Mod, exports: &[pe::Export]) {
@@ -918,6 +897,26 @@ fn attach_winhttp(m: &Mod, exports: &[pe::Export]) {
             "winhttp {} hooked {n} (service HTTP calls are traced)",
             m.full
         );
+    } else if crate::https::learn::wanted() {
+        let n = crate::https::learn::attach_winhttp(exports);
+        if n > 0 {
+            log!(
+                "https-learn {} hooked {n} (pre-DNS BaaS host auto-discovery)",
+                m.full
+            );
+        }
+    }
+}
+
+fn attach_wininet(m: &Mod, exports: &[pe::Export]) {
+    if crate::https::learn::wanted() {
+        let n = crate::https::learn::attach_wininet(exports);
+        if n > 0 {
+            log!(
+                "https-learn {} hooked {n} (pre-DNS BaaS host auto-discovery)",
+                m.full
+            );
+        }
     }
 }
 
