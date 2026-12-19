@@ -54,6 +54,19 @@ pub(super) unsafe fn gather_wsabufs_any(
     Some(out)
 }
 
+/// Total byte length of a WSABUF array without copying its contents.
+pub(super) unsafe fn wsabufs_total_len(bufs: *const u8, count: u32) -> u32 {
+    if bufs.is_null() || count == 0 {
+        return 0;
+    }
+    let mut total = 0u32;
+    for i in 0..(count as usize).min(1024) {
+        let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>().add(i)) };
+        total = total.saturating_add(b.len);
+    }
+    total
+}
+
 pub(super) enum UdpSendKind {
     Sync {
         len: i32,
@@ -62,6 +75,8 @@ pub(super) enum UdpSendKind {
         sent: *mut u32,
         ov: *mut u8,
         done: *mut u8,
+        bufs: *const u8,
+        count: u32,
     },
 }
 
@@ -104,7 +119,7 @@ pub(super) unsafe fn dispatch_udp_send(
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         ),
-        UdpSendKind::Wsa { sent, ov, done } => (sent, ov, done),
+        UdpSendKind::Wsa { sent, ov, done, .. } => (sent, ov, done),
     };
     if !own_udp && crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
         match unsafe { crate::net::vlan::plan_udp_send(s, to, len) } {
@@ -122,10 +137,7 @@ pub(super) unsafe fn dispatch_udp_send(
                 local_port,
                 dest,
             } => {
-                let need_payload = STATE.fwd().is_some_and(|f| f.has_relay_peers())
-                    || (matches!(kind, UdpSendKind::Wsa { .. })
-                        && targets.is_empty()
-                        && !wsa_sent.is_null());
+                let need_payload = STATE.fwd().is_some_and(|f| f.has_relay_peers());
                 let payload = if need_payload {
                     gather(fwd::MAX_BROADCAST_PAYLOAD, false)
                 } else {
@@ -155,7 +167,13 @@ pub(super) unsafe fn dispatch_udp_send(
                         }
                         return sent;
                     }
-                    UdpSendKind::Wsa { sent, ov, done } => {
+                    UdpSendKind::Wsa {
+                        sent,
+                        ov,
+                        done,
+                        bufs,
+                        count,
+                    } => {
                         let mut last_rc = 0;
                         let mut dummy_sent = 0u32;
                         for (i, t) in targets.iter().enumerate() {
@@ -180,7 +198,7 @@ pub(super) unsafe fn dispatch_udp_send(
                                 return send_to(buf.as_ptr(), len.min(ADDR_MAX), sent, ov, done);
                             }
                             if !sent.is_null() {
-                                unsafe { *sent = payload.as_ref().map_or(0, |p| p.len() as u32) };
+                                unsafe { *sent = wsabufs_total_len(bufs, count) };
                             }
                         }
                         return last_rc;
@@ -192,7 +210,7 @@ pub(super) unsafe fn dispatch_udp_send(
                     return match ext.send_to(&p, dest) {
                         Ok(n) => match kind {
                             UdpSendKind::Sync { .. } => n as i32,
-                            UdpSendKind::Wsa { sent, ov, done } => {
+                            UdpSendKind::Wsa { sent, ov, done, .. } => {
                                 if (!ov.is_null() || !done.is_null())
                                     && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
                                 {
@@ -501,7 +519,13 @@ crate::sys::ffi::ffi_fn! {
                 to,
                 len,
                 own_udp,
-                UdpSendKind::Wsa { sent, ov, done },
+                UdpSendKind::Wsa {
+                    sent,
+                    ov,
+                    done,
+                    bufs,
+                    count,
+                },
                 |max, allow_empty| {
                     if allow_empty {
                         gather_wsabufs_any(bufs, count, max)
@@ -581,6 +605,8 @@ crate::sys::ffi::ffi_fn! {
                 PENDING.insert_routine(ov as usize, f);
                 routine = completion_shim as *const () as *mut u8;
             }
+        } else {
+            PENDING.overlapped_reused(ov as usize);
         }
         let r = unsafe { real.call(s, bufs, count, got, flags, from, fromlen, ov, routine) };
         let err = LastErrorGuard::new();

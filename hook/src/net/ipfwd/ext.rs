@@ -94,6 +94,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.wsaioctl.get() else {
             return -1;
         };
+        PENDING.overlapped_reused(ov as usize);
         let r = unsafe {
             real.call(s, code, inbuf, inlen, outbuf, outlen, returned, ov, done)
         };
@@ -224,6 +225,8 @@ crate::sys::ffi::ffi_fn! {
                 PENDING.insert_routine(ov as usize, f);
                 routine = completion_shim as *const () as *mut u8;
             }
+        } else {
+            PENDING.overlapped_reused(ov as usize);
         }
         let r = unsafe { real(s, msg, got, ov, routine) };
         let err = LastErrorGuard::new();
@@ -260,6 +263,7 @@ crate::sys::ffi::ffi_fn! {
         PENDING.overlapped_reused(ov as usize);
         let (to, len) = unsafe { msg_name(msg) };
         let len = if len.is_null() { 0 } else { unsafe { *len } };
+        let (bufs, count) = unsafe { msg_buffers(msg) };
         let own_udp = resolve_udp_own_in_detour(s, to);
         unsafe {
             dispatch_udp_send(
@@ -267,9 +271,14 @@ crate::sys::ffi::ffi_fn! {
                 to,
                 len,
                 own_udp,
-                UdpSendKind::Wsa { sent, ov, done },
+                UdpSendKind::Wsa {
+                    sent,
+                    ov,
+                    done,
+                    bufs,
+                    count,
+                },
                 |max, allow_empty| {
-                    let (bufs, count) = msg_buffers(msg);
                     if allow_empty {
                         gather_wsabufs_any(bufs, count, max)
                     } else {
