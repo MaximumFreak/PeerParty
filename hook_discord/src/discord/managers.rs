@@ -1,6 +1,6 @@
 //! `IDiscord*Manager` FFI implementations backed by PeerParty's LAN engine.
 //!
-//! Every top-level `extern "system" fn` is wrapped in `ffi_fn!` so panics cannot unwind
+//! Every top-level `extern "C" fn` is wrapped in `ffi_fn!` so panics cannot unwind
 //! across the C ABI boundary.
 
 use std::collections::BTreeMap;
@@ -90,7 +90,7 @@ pub fn core_vtable() -> IDiscordCore {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_destroy(core: *mut IDiscordCore) {
+    unsafe extern "C" fn core_destroy(core: *mut IDiscordCore) {
         if core.is_null() {
             return;
         }
@@ -124,7 +124,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_run_callbacks(core: *mut IDiscordCore) -> i32 {
+    unsafe extern "C" fn core_run_callbacks(core: *mut IDiscordCore) -> i32 {
         if core.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
@@ -135,7 +135,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_set_log_hook(
+    unsafe extern "C" fn core_set_log_hook(
         _core: *mut IDiscordCore,
         _min_level: i32,
         _hook_data: *mut c_void,
@@ -145,7 +145,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_application_manager(
+    unsafe extern "C" fn core_get_application_manager(
         core: *mut IDiscordCore,
     ) -> *mut IDiscordApplicationManager {
         if core.is_null() {
@@ -157,7 +157,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_user_manager(core: *mut IDiscordCore) -> *mut IDiscordUserManager {
+    unsafe extern "C" fn core_get_user_manager(core: *mut IDiscordCore) -> *mut IDiscordUserManager {
         if core.is_null() {
             return std::ptr::null_mut();
         }
@@ -167,7 +167,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_image_manager(core: *mut IDiscordCore) -> *mut IDiscordImageManager {
+    unsafe extern "C" fn core_get_image_manager(core: *mut IDiscordCore) -> *mut IDiscordImageManager {
         if core.is_null() {
             return std::ptr::null_mut();
         }
@@ -177,7 +177,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_activity_manager(
+    unsafe extern "C" fn core_get_activity_manager(
         core: *mut IDiscordCore,
     ) -> *mut IDiscordActivityManager {
         if core.is_null() {
@@ -189,7 +189,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_relationship_manager(
+    unsafe extern "C" fn core_get_relationship_manager(
         core: *mut IDiscordCore,
     ) -> *mut IDiscordRelationshipManager {
         if core.is_null() {
@@ -201,7 +201,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_lobby_manager(core: *mut IDiscordCore) -> *mut IDiscordLobbyManager {
+    unsafe extern "C" fn core_get_lobby_manager(core: *mut IDiscordCore) -> *mut IDiscordLobbyManager {
         if core.is_null() {
             return std::ptr::null_mut();
         }
@@ -211,7 +211,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_network_manager(
+    unsafe extern "C" fn core_get_network_manager(
         core: *mut IDiscordCore,
     ) -> *mut IDiscordNetworkManager {
         if core.is_null() {
@@ -223,7 +223,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_overlay_manager(
+    unsafe extern "C" fn core_get_overlay_manager(
         core: *mut IDiscordCore,
     ) -> *mut IDiscordOverlayManager {
         if core.is_null() {
@@ -235,7 +235,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_storage_manager(
+    unsafe extern "C" fn core_get_storage_manager(
         core: *mut IDiscordCore,
     ) -> *mut IDiscordStorageManager {
         if core.is_null() {
@@ -247,7 +247,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_store_manager(core: *mut IDiscordCore) -> *mut IDiscordStoreManager {
+    unsafe extern "C" fn core_get_store_manager(core: *mut IDiscordCore) -> *mut IDiscordStoreManager {
         if core.is_null() {
             return std::ptr::null_mut();
         }
@@ -257,7 +257,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_voice_manager(core: *mut IDiscordCore) -> *mut IDiscordVoiceManager {
+    unsafe extern "C" fn core_get_voice_manager(core: *mut IDiscordCore) -> *mut IDiscordVoiceManager {
         if core.is_null() {
             return std::ptr::null_mut();
         }
@@ -267,7 +267,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn core_get_achievement_manager(
+    unsafe extern "C" fn core_get_achievement_manager(
         core: *mut IDiscordCore,
     ) -> *mut IDiscordAchievementManager {
         if core.is_null() {
@@ -293,7 +293,7 @@ pub fn app_vtable() -> IDiscordApplicationManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn app_validate_or_exit(
+    unsafe extern "C" fn app_validate_or_exit(
         mgr: *mut IDiscordApplicationManager,
         callback_data: *mut c_void,
         callback: ResultCallback,
@@ -308,7 +308,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn app_get_current_locale(
+    unsafe extern "C" fn app_get_current_locale(
         _mgr: *mut IDiscordApplicationManager,
         locale: *mut c_char,
     ) {
@@ -317,7 +317,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn app_get_current_branch(
+    unsafe extern "C" fn app_get_current_branch(
         _mgr: *mut IDiscordApplicationManager,
         branch: *mut c_char,
     ) {
@@ -326,7 +326,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn app_get_oauth2_token(
+    unsafe extern "C" fn app_get_oauth2_token(
         mgr: *mut IDiscordApplicationManager,
         callback_data: *mut c_void,
         callback: OAuth2Callback,
@@ -344,7 +344,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn app_get_ticket(
+    unsafe extern "C" fn app_get_ticket(
         mgr: *mut IDiscordApplicationManager,
         callback_data: *mut c_void,
         callback: TicketCallback,
@@ -374,7 +374,7 @@ pub fn user_vtable() -> IDiscordUserManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn user_get_current_user(
+    unsafe extern "C" fn user_get_current_user(
         _mgr: *mut IDiscordUserManager,
         current_user: *mut DiscordUser,
     ) -> i32 {
@@ -387,7 +387,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn user_get_user(
+    unsafe extern "C" fn user_get_user(
         mgr: *mut IDiscordUserManager,
         user_id: DiscordUserId,
         callback_data: *mut c_void,
@@ -423,7 +423,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn user_get_current_user_premium_type(
+    unsafe extern "C" fn user_get_current_user_premium_type(
         _mgr: *mut IDiscordUserManager,
         premium_type: *mut i32,
     ) -> i32 {
@@ -436,7 +436,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn user_current_user_has_flag(
+    unsafe extern "C" fn user_current_user_has_flag(
         _mgr: *mut IDiscordUserManager,
         _flag: i32,
         has_flag: *mut bool,
@@ -462,7 +462,7 @@ pub fn image_vtable() -> IDiscordImageManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn image_fetch(
+    unsafe extern "C" fn image_fetch(
         mgr: *mut IDiscordImageManager,
         handle: DiscordImageHandle,
         _refresh: bool,
@@ -481,7 +481,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn image_get_dimensions(
+    unsafe extern "C" fn image_get_dimensions(
         _mgr: *mut IDiscordImageManager,
         _handle: DiscordImageHandle,
         dimensions: *mut DiscordImageDimensions,
@@ -494,7 +494,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn image_get_data(
+    unsafe extern "C" fn image_get_data(
         _mgr: *mut IDiscordImageManager,
         _handle: DiscordImageHandle,
         _data: *mut u8,
@@ -521,7 +521,7 @@ pub fn activity_vtable() -> IDiscordActivityManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn activity_register_command(
+    unsafe extern "C" fn activity_register_command(
         _mgr: *mut IDiscordActivityManager,
         _command: *const c_char,
     ) -> i32 {
@@ -530,7 +530,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn activity_register_steam(
+    unsafe extern "C" fn activity_register_steam(
         _mgr: *mut IDiscordActivityManager,
         _steam_id: u32,
     ) -> i32 {
@@ -539,7 +539,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn activity_update_activity(
+    unsafe extern "C" fn activity_update_activity(
         mgr: *mut IDiscordActivityManager,
         activity: *mut c_void,
         callback_data: *mut c_void,
@@ -564,7 +564,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn activity_clear_activity(
+    unsafe extern "C" fn activity_clear_activity(
         mgr: *mut IDiscordActivityManager,
         callback_data: *mut c_void,
         callback: ResultCallback,
@@ -581,7 +581,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn activity_send_request_reply(
+    unsafe extern "C" fn activity_send_request_reply(
         mgr: *mut IDiscordActivityManager,
         user_id: DiscordUserId,
         reply: i32,
@@ -617,7 +617,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn activity_send_invite(
+    unsafe extern "C" fn activity_send_invite(
         mgr: *mut IDiscordActivityManager,
         user_id: DiscordUserId,
         _action_type: i32,
@@ -653,7 +653,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn activity_accept_invite(
+    unsafe extern "C" fn activity_accept_invite(
         mgr: *mut IDiscordActivityManager,
         user_id: DiscordUserId,
         callback_data: *mut c_void,
@@ -698,7 +698,7 @@ pub fn relationship_vtable() -> IDiscordRelationshipManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn rel_filter(
+    unsafe extern "C" fn rel_filter(
         mgr: *mut IDiscordRelationshipManager,
         filter_data: *mut c_void,
         filter: RelationshipFilterFn,
@@ -730,7 +730,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn rel_count(
+    unsafe extern "C" fn rel_count(
         mgr: *mut IDiscordRelationshipManager,
         count: *mut i32,
     ) -> i32 {
@@ -747,7 +747,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn rel_get(
+    unsafe extern "C" fn rel_get(
         mgr: *mut IDiscordRelationshipManager,
         user_id: DiscordUserId,
         relationship: *mut c_void,
@@ -768,7 +768,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn rel_get_at(
+    unsafe extern "C" fn rel_get_at(
         mgr: *mut IDiscordRelationshipManager,
         index: u32,
         relationship: *mut c_void,
@@ -804,7 +804,7 @@ fn lobby_txn_vtable() -> IDiscordLobbyTransaction {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ltxn_set_type(txn: *mut IDiscordLobbyTransaction, lobby_type: i32) -> i32 {
+    unsafe extern "C" fn ltxn_set_type(txn: *mut IDiscordLobbyTransaction, lobby_type: i32) -> i32 {
         if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
@@ -814,7 +814,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ltxn_set_owner(txn: *mut IDiscordLobbyTransaction, owner_id: DiscordUserId) -> i32 {
+    unsafe extern "C" fn ltxn_set_owner(txn: *mut IDiscordLobbyTransaction, owner_id: DiscordUserId) -> i32 {
         if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
@@ -824,7 +824,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ltxn_set_capacity(txn: *mut IDiscordLobbyTransaction, capacity: u32) -> i32 {
+    unsafe extern "C" fn ltxn_set_capacity(txn: *mut IDiscordLobbyTransaction, capacity: u32) -> i32 {
         if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
@@ -834,7 +834,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ltxn_set_metadata(
+    unsafe extern "C" fn ltxn_set_metadata(
         txn: *mut IDiscordLobbyTransaction,
         key: *const c_char,
         value: *const c_char,
@@ -853,7 +853,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ltxn_delete_metadata(
+    unsafe extern "C" fn ltxn_delete_metadata(
         txn: *mut IDiscordLobbyTransaction,
         key: *const c_char,
     ) -> i32 {
@@ -870,7 +870,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ltxn_set_locked(txn: *mut IDiscordLobbyTransaction, locked: bool) -> i32 {
+    unsafe extern "C" fn ltxn_set_locked(txn: *mut IDiscordLobbyTransaction, locked: bool) -> i32 {
         if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
@@ -887,7 +887,7 @@ fn member_txn_vtable() -> IDiscordLobbyMemberTransaction {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn mtxn_set_metadata(
+    unsafe extern "C" fn mtxn_set_metadata(
         txn: *mut IDiscordLobbyMemberTransaction,
         key: *const c_char,
         value: *const c_char,
@@ -906,7 +906,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn mtxn_delete_metadata(
+    unsafe extern "C" fn mtxn_delete_metadata(
         txn: *mut IDiscordLobbyMemberTransaction,
         key: *const c_char,
     ) -> i32 {
@@ -932,7 +932,7 @@ fn search_query_vtable() -> IDiscordLobbySearchQuery {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lsq_filter(
+    unsafe extern "C" fn lsq_filter(
         q: *mut IDiscordLobbySearchQuery,
         key: *const c_char,
         comparison: i32,
@@ -955,7 +955,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lsq_sort(
+    unsafe extern "C" fn lsq_sort(
         q: *mut IDiscordLobbySearchQuery,
         key: *const c_char,
         cast: i32,
@@ -976,7 +976,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lsq_limit(q: *mut IDiscordLobbySearchQuery, limit: u32) -> i32 {
+    unsafe extern "C" fn lsq_limit(q: *mut IDiscordLobbySearchQuery, limit: u32) -> i32 {
         if q.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
@@ -986,7 +986,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lsq_distance(q: *mut IDiscordLobbySearchQuery, distance: i32) -> i32 {
+    unsafe extern "C" fn lsq_distance(q: *mut IDiscordLobbySearchQuery, distance: i32) -> i32 {
         if q.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
@@ -1038,7 +1038,7 @@ pub fn lobby_vtable() -> IDiscordLobbyManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_create_txn(
+    unsafe extern "C" fn lobby_get_create_txn(
         _mgr: *mut IDiscordLobbyManager,
         transaction: *mut *mut IDiscordLobbyTransaction,
     ) -> i32 {
@@ -1059,7 +1059,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_update_txn(
+    unsafe extern "C" fn lobby_get_update_txn(
         _mgr: *mut IDiscordLobbyManager,
         _lobby_id: DiscordLobbyId,
         transaction: *mut *mut IDiscordLobbyTransaction,
@@ -1069,7 +1069,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_member_update_txn(
+    unsafe extern "C" fn lobby_get_member_update_txn(
         _mgr: *mut IDiscordLobbyManager,
         _lobby_id: DiscordLobbyId,
         _user_id: DiscordUserId,
@@ -1088,7 +1088,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_create(
+    unsafe extern "C" fn lobby_create(
         mgr: *mut IDiscordLobbyManager,
         transaction: *mut IDiscordLobbyTransaction,
         callback_data: *mut c_void,
@@ -1208,7 +1208,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_update(
+    unsafe extern "C" fn lobby_update(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         transaction: *mut IDiscordLobbyTransaction,
@@ -1278,7 +1278,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_delete(
+    unsafe extern "C" fn lobby_delete(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         callback_data: *mut c_void,
@@ -1305,7 +1305,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_connect(
+    unsafe extern "C" fn lobby_connect(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         secret: *const c_char,
@@ -1392,7 +1392,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_connect_with_activity_secret(
+    unsafe extern "C" fn lobby_connect_with_activity_secret(
         mgr: *mut IDiscordLobbyManager,
         activity_secret: *const c_char,
         callback_data: *mut c_void,
@@ -1419,7 +1419,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_disconnect(
+    unsafe extern "C" fn lobby_disconnect(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         callback_data: *mut c_void,
@@ -1447,7 +1447,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get(
+    unsafe extern "C" fn lobby_get(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         lobby: *mut DiscordLobby,
@@ -1468,7 +1468,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_activity_secret(
+    unsafe extern "C" fn lobby_get_activity_secret(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         secret: *mut c_char,
@@ -1489,7 +1489,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_metadata_value(
+    unsafe extern "C" fn lobby_get_metadata_value(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         key: *const c_char,
@@ -1515,7 +1515,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_metadata_key(
+    unsafe extern "C" fn lobby_get_metadata_key(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         index: i32,
@@ -1540,7 +1540,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_metadata_count(
+    unsafe extern "C" fn lobby_metadata_count(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         count: *mut i32,
@@ -1561,7 +1561,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_member_count(
+    unsafe extern "C" fn lobby_member_count(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         count: *mut i32,
@@ -1582,7 +1582,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_member_user_id(
+    unsafe extern "C" fn lobby_get_member_user_id(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         index: i32,
@@ -1607,7 +1607,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_member_user(
+    unsafe extern "C" fn lobby_get_member_user(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         user_id: DiscordUserId,
@@ -1636,7 +1636,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_member_metadata_value(
+    unsafe extern "C" fn lobby_get_member_metadata_value(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         user_id: DiscordUserId,
@@ -1663,7 +1663,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_member_metadata_key(
+    unsafe extern "C" fn lobby_get_member_metadata_key(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         user_id: DiscordUserId,
@@ -1693,7 +1693,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_member_metadata_count(
+    unsafe extern "C" fn lobby_member_metadata_count(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         user_id: DiscordUserId,
@@ -1719,7 +1719,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_update_member(
+    unsafe extern "C" fn lobby_update_member(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         user_id: DiscordUserId,
@@ -1781,7 +1781,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_send_message(
+    unsafe extern "C" fn lobby_send_message(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         data_ptr: *mut u8,
@@ -1847,7 +1847,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_search_query(
+    unsafe extern "C" fn lobby_get_search_query(
         _mgr: *mut IDiscordLobbyManager,
         query: *mut *mut IDiscordLobbySearchQuery,
     ) -> i32 {
@@ -1867,7 +1867,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_search(
+    unsafe extern "C" fn lobby_search(
         mgr: *mut IDiscordLobbyManager,
         query: *mut IDiscordLobbySearchQuery,
         callback_data: *mut c_void,
@@ -1926,7 +1926,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_count(mgr: *mut IDiscordLobbyManager, count: *mut i32) {
+    unsafe extern "C" fn lobby_count(mgr: *mut IDiscordLobbyManager, count: *mut i32) {
         if count.is_null() {
             return;
         }
@@ -1940,7 +1940,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_get_lobby_id(
+    unsafe extern "C" fn lobby_get_lobby_id(
         mgr: *mut IDiscordLobbyManager,
         index: i32,
         lobby_id: *mut DiscordLobbyId,
@@ -1961,7 +1961,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_connect_voice(
+    unsafe extern "C" fn lobby_connect_voice(
         mgr: *mut IDiscordLobbyManager,
         _lobby_id: DiscordLobbyId,
         callback_data: *mut c_void,
@@ -1977,7 +1977,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_disconnect_voice(
+    unsafe extern "C" fn lobby_disconnect_voice(
         mgr: *mut IDiscordLobbyManager,
         _lobby_id: DiscordLobbyId,
         callback_data: *mut c_void,
@@ -1993,7 +1993,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_connect_network(
+    unsafe extern "C" fn lobby_connect_network(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
     ) -> i32 {
@@ -2010,7 +2010,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_disconnect_network(
+    unsafe extern "C" fn lobby_disconnect_network(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
     ) -> i32 {
@@ -2025,7 +2025,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_flush_network(_mgr: *mut IDiscordLobbyManager) -> i32 {
+    unsafe extern "C" fn lobby_flush_network(_mgr: *mut IDiscordLobbyManager) -> i32 {
         if let Some(lan) = lan() {
             lan.tick();
         }
@@ -2034,7 +2034,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_open_network_channel(
+    unsafe extern "C" fn lobby_open_network_channel(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         channel_id: u8,
@@ -2053,7 +2053,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn lobby_send_network_message(
+    unsafe extern "C" fn lobby_send_network_message(
         mgr: *mut IDiscordLobbyManager,
         lobby_id: DiscordLobbyId,
         user_id: DiscordUserId,
@@ -2109,7 +2109,7 @@ pub fn network_vtable() -> IDiscordNetworkManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn net_get_peer_id(
+    unsafe extern "C" fn net_get_peer_id(
         _mgr: *mut IDiscordNetworkManager,
         peer_id: *mut DiscordNetworkPeerId,
     ) {
@@ -2120,7 +2120,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn net_flush(_mgr: *mut IDiscordNetworkManager) -> i32 {
+    unsafe extern "C" fn net_flush(_mgr: *mut IDiscordNetworkManager) -> i32 {
         if let Some(lan) = lan() {
             lan.tick();
         }
@@ -2129,7 +2129,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn net_open_peer(
+    unsafe extern "C" fn net_open_peer(
         mgr: *mut IDiscordNetworkManager,
         peer_id: DiscordNetworkPeerId,
         route_data: *const c_char,
@@ -2146,7 +2146,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn net_update_peer(
+    unsafe extern "C" fn net_update_peer(
         mgr: *mut IDiscordNetworkManager,
         peer_id: DiscordNetworkPeerId,
         route_data: *const c_char,
@@ -2156,7 +2156,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn net_close_peer(
+    unsafe extern "C" fn net_close_peer(
         mgr: *mut IDiscordNetworkManager,
         peer_id: DiscordNetworkPeerId,
     ) -> i32 {
@@ -2175,7 +2175,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn net_open_channel(
+    unsafe extern "C" fn net_open_channel(
         mgr: *mut IDiscordNetworkManager,
         peer_id: DiscordNetworkPeerId,
         channel_id: DiscordNetworkChannelId,
@@ -2192,7 +2192,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn net_close_channel(
+    unsafe extern "C" fn net_close_channel(
         mgr: *mut IDiscordNetworkManager,
         peer_id: DiscordNetworkPeerId,
         channel_id: DiscordNetworkChannelId,
@@ -2208,7 +2208,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn net_send_message(
+    unsafe extern "C" fn net_send_message(
         mgr: *mut IDiscordNetworkManager,
         peer_id: DiscordNetworkPeerId,
         channel_id: DiscordNetworkChannelId,
@@ -2277,7 +2277,7 @@ pub fn overlay_vtable() -> IDiscordOverlayManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_is_enabled(_mgr: *mut IDiscordOverlayManager, enabled: *mut bool) {
+    unsafe extern "C" fn overlay_is_enabled(_mgr: *mut IDiscordOverlayManager, enabled: *mut bool) {
         if !enabled.is_null() {
             unsafe { *enabled = true };
         }
@@ -2285,7 +2285,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_is_locked(_mgr: *mut IDiscordOverlayManager, locked: *mut bool) {
+    unsafe extern "C" fn overlay_is_locked(_mgr: *mut IDiscordOverlayManager, locked: *mut bool) {
         if !locked.is_null() {
             let visible = OVERLAY_VISIBLE.load(Ordering::Acquire) || overlay::visible();
             unsafe { *locked = !visible };
@@ -2294,7 +2294,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_set_locked(
+    unsafe extern "C" fn overlay_set_locked(
         mgr: *mut IDiscordOverlayManager,
         locked: bool,
         callback_data: *mut c_void,
@@ -2315,7 +2315,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_open_activity_invite(
+    unsafe extern "C" fn overlay_open_activity_invite(
         mgr: *mut IDiscordOverlayManager,
         _action_type: i32,
         callback_data: *mut c_void,
@@ -2340,7 +2340,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_open_guild_invite(
+    unsafe extern "C" fn overlay_open_guild_invite(
         mgr: *mut IDiscordOverlayManager,
         _code: *const c_char,
         callback_data: *mut c_void,
@@ -2356,7 +2356,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_open_voice_settings(
+    unsafe extern "C" fn overlay_open_voice_settings(
         mgr: *mut IDiscordOverlayManager,
         callback_data: *mut c_void,
         callback: ResultCallback,
@@ -2371,7 +2371,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_init_drawing_dxgi(
+    unsafe extern "C" fn overlay_init_drawing_dxgi(
         _mgr: *mut IDiscordOverlayManager,
         _swapchain: *mut c_void,
         _use_message_forwarding: bool,
@@ -2381,15 +2381,15 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_on_present(_mgr: *mut IDiscordOverlayManager) {}
+    unsafe extern "C" fn overlay_on_present(_mgr: *mut IDiscordOverlayManager) {}
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_forward_message(_mgr: *mut IDiscordOverlayManager, _msg: *mut c_void) {}
+    unsafe extern "C" fn overlay_forward_message(_mgr: *mut IDiscordOverlayManager, _msg: *mut c_void) {}
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_key_event(
+    unsafe extern "C" fn overlay_key_event(
         _mgr: *mut IDiscordOverlayManager,
         _down: bool,
         _key_code: *const c_char,
@@ -2398,14 +2398,14 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_char_event(
+    unsafe extern "C" fn overlay_char_event(
         _mgr: *mut IDiscordOverlayManager,
         _character: *const c_char,
     ) {}
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_mouse_button_event(
+    unsafe extern "C" fn overlay_mouse_button_event(
         _mgr: *mut IDiscordOverlayManager,
         _down: u8,
         _click_count: i32,
@@ -2416,7 +2416,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_mouse_motion_event(
+    unsafe extern "C" fn overlay_mouse_motion_event(
         _mgr: *mut IDiscordOverlayManager,
         _x: i32,
         _y: i32,
@@ -2424,14 +2424,14 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_ime_commit_text(
+    unsafe extern "C" fn overlay_ime_commit_text(
         _mgr: *mut IDiscordOverlayManager,
         _text: *const c_char,
     ) {}
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_ime_set_composition(
+    unsafe extern "C" fn overlay_ime_set_composition(
         _mgr: *mut IDiscordOverlayManager,
         _text: *const c_char,
         _underlines: *mut super::abi::DiscordImeUnderline,
@@ -2442,27 +2442,27 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_ime_cancel_composition(_mgr: *mut IDiscordOverlayManager) {}
+    unsafe extern "C" fn overlay_ime_cancel_composition(_mgr: *mut IDiscordOverlayManager) {}
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_set_ime_composition_range_callback(
+    unsafe extern "C" fn overlay_set_ime_composition_range_callback(
         _mgr: *mut IDiscordOverlayManager,
         _data: *mut c_void,
-        _cb: Option<unsafe extern "system" fn(*mut c_void, i32, i32, *mut DiscordRect, u32)>,
+        _cb: Option<unsafe extern "C" fn(*mut c_void, i32, i32, *mut DiscordRect, u32)>,
     ) {}
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_set_ime_selection_bounds_callback(
+    unsafe extern "C" fn overlay_set_ime_selection_bounds_callback(
         _mgr: *mut IDiscordOverlayManager,
         _data: *mut c_void,
-        _cb: Option<unsafe extern "system" fn(*mut c_void, DiscordRect, DiscordRect, bool)>,
+        _cb: Option<unsafe extern "C" fn(*mut c_void, DiscordRect, DiscordRect, bool)>,
     ) {}
 }
 
 ffi_fn! {
-    unsafe extern "system" fn overlay_is_point_inside_click_zone(
+    unsafe extern "C" fn overlay_is_point_inside_click_zone(
         _mgr: *mut IDiscordOverlayManager,
         _x: i32,
         _y: i32,
@@ -2532,7 +2532,7 @@ fn storage_list_files(core: &CoreObject) -> Vec<(String, u64, u64)> {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_read(
+    unsafe extern "C" fn storage_read(
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
         data: *mut u8,
@@ -2569,7 +2569,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_read_async(
+    unsafe extern "C" fn storage_read_async(
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
         callback_data: *mut c_void,
@@ -2598,7 +2598,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_read_async_partial(
+    unsafe extern "C" fn storage_read_async_partial(
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
         offset: u64,
@@ -2633,7 +2633,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_write(
+    unsafe extern "C" fn storage_write(
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
         data: *mut u8,
@@ -2668,7 +2668,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_write_async(
+    unsafe extern "C" fn storage_write_async(
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
         data: *mut u8,
@@ -2687,7 +2687,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_delete(
+    unsafe extern "C" fn storage_delete(
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
     ) -> i32 {
@@ -2706,7 +2706,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_exists(
+    unsafe extern "C" fn storage_exists(
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
         exists: *mut bool,
@@ -2727,7 +2727,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_count(mgr: *mut IDiscordStorageManager, count: *mut i32) {
+    unsafe extern "C" fn storage_count(mgr: *mut IDiscordStorageManager, count: *mut i32) {
         if count.is_null() {
             return;
         }
@@ -2740,7 +2740,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_stat(
+    unsafe extern "C" fn storage_stat(
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
         stat: *mut DiscordFileStat,
@@ -2781,7 +2781,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_stat_at(
+    unsafe extern "C" fn storage_stat_at(
         mgr: *mut IDiscordStorageManager,
         index: i32,
         stat: *mut DiscordFileStat,
@@ -2808,7 +2808,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn storage_get_path(
+    unsafe extern "C" fn storage_get_path(
         mgr: *mut IDiscordStorageManager,
         path: *mut c_char,
     ) -> i32 {
@@ -2846,7 +2846,7 @@ pub fn store_vtable() -> IDiscordStoreManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_fetch_skus(
+    unsafe extern "C" fn store_fetch_skus(
         mgr: *mut IDiscordStoreManager,
         callback_data: *mut c_void,
         callback: ResultCallback,
@@ -2861,7 +2861,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_count_skus(_mgr: *mut IDiscordStoreManager, count: *mut i32) {
+    unsafe extern "C" fn store_count_skus(_mgr: *mut IDiscordStoreManager, count: *mut i32) {
         if !count.is_null() {
             unsafe { *count = 0 };
         }
@@ -2869,7 +2869,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_get_sku(
+    unsafe extern "C" fn store_get_sku(
         _mgr: *mut IDiscordStoreManager,
         _sku_id: DiscordSnowflake,
         _sku: *mut DiscordSku,
@@ -2879,7 +2879,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_get_sku_at(
+    unsafe extern "C" fn store_get_sku_at(
         _mgr: *mut IDiscordStoreManager,
         _index: i32,
         _sku: *mut DiscordSku,
@@ -2889,7 +2889,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_fetch_entitlements(
+    unsafe extern "C" fn store_fetch_entitlements(
         mgr: *mut IDiscordStoreManager,
         callback_data: *mut c_void,
         callback: ResultCallback,
@@ -2904,7 +2904,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_count_entitlements(
+    unsafe extern "C" fn store_count_entitlements(
         _mgr: *mut IDiscordStoreManager,
         count: *mut i32,
     ) {
@@ -2915,7 +2915,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_get_entitlement(
+    unsafe extern "C" fn store_get_entitlement(
         _mgr: *mut IDiscordStoreManager,
         _entitlement_id: DiscordSnowflake,
         _entitlement: *mut DiscordEntitlement,
@@ -2925,7 +2925,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_get_entitlement_at(
+    unsafe extern "C" fn store_get_entitlement_at(
         _mgr: *mut IDiscordStoreManager,
         _index: i32,
         _entitlement: *mut DiscordEntitlement,
@@ -2935,7 +2935,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_has_sku_entitlement(
+    unsafe extern "C" fn store_has_sku_entitlement(
         _mgr: *mut IDiscordStoreManager,
         _sku_id: DiscordSnowflake,
         has_entitlement: *mut bool,
@@ -2949,7 +2949,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn store_start_purchase(
+    unsafe extern "C" fn store_start_purchase(
         mgr: *mut IDiscordStoreManager,
         _sku_id: DiscordSnowflake,
         callback_data: *mut c_void,
@@ -2984,7 +2984,7 @@ pub fn voice_vtable() -> IDiscordVoiceManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_get_input_mode(
+    unsafe extern "C" fn voice_get_input_mode(
         mgr: *mut IDiscordVoiceManager,
         input_mode: *mut DiscordInputMode,
     ) -> i32 {
@@ -3000,7 +3000,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_set_input_mode(
+    unsafe extern "C" fn voice_set_input_mode(
         mgr: *mut IDiscordVoiceManager,
         input_mode: DiscordInputMode,
         callback_data: *mut c_void,
@@ -3017,7 +3017,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_is_self_mute(
+    unsafe extern "C" fn voice_is_self_mute(
         mgr: *mut IDiscordVoiceManager,
         mute: *mut bool,
     ) -> i32 {
@@ -3033,7 +3033,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_set_self_mute(
+    unsafe extern "C" fn voice_set_self_mute(
         mgr: *mut IDiscordVoiceManager,
         mute: bool,
     ) -> i32 {
@@ -3046,7 +3046,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_is_self_deaf(
+    unsafe extern "C" fn voice_is_self_deaf(
         mgr: *mut IDiscordVoiceManager,
         deaf: *mut bool,
     ) -> i32 {
@@ -3062,7 +3062,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_set_self_deaf(
+    unsafe extern "C" fn voice_set_self_deaf(
         mgr: *mut IDiscordVoiceManager,
         deaf: bool,
     ) -> i32 {
@@ -3075,7 +3075,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_is_local_mute(
+    unsafe extern "C" fn voice_is_local_mute(
         mgr: *mut IDiscordVoiceManager,
         user_id: DiscordSnowflake,
         mute: *mut bool,
@@ -3097,7 +3097,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_set_local_mute(
+    unsafe extern "C" fn voice_set_local_mute(
         mgr: *mut IDiscordVoiceManager,
         user_id: DiscordSnowflake,
         mute: bool,
@@ -3113,7 +3113,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_get_local_volume(
+    unsafe extern "C" fn voice_get_local_volume(
         mgr: *mut IDiscordVoiceManager,
         user_id: DiscordSnowflake,
         volume: *mut u8,
@@ -3135,7 +3135,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn voice_set_local_volume(
+    unsafe extern "C" fn voice_set_local_volume(
         mgr: *mut IDiscordVoiceManager,
         user_id: DiscordSnowflake,
         volume: u8,
@@ -3165,7 +3165,7 @@ pub fn achievement_vtable() -> IDiscordAchievementManager {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ach_set(
+    unsafe extern "C" fn ach_set(
         mgr: *mut IDiscordAchievementManager,
         achievement_id: DiscordSnowflake,
         percent_complete: u8,
@@ -3184,7 +3184,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ach_fetch(
+    unsafe extern "C" fn ach_fetch(
         mgr: *mut IDiscordAchievementManager,
         callback_data: *mut c_void,
         callback: ResultCallback,
@@ -3200,7 +3200,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ach_count(mgr: *mut IDiscordAchievementManager, count: *mut i32) {
+    unsafe extern "C" fn ach_count(mgr: *mut IDiscordAchievementManager, count: *mut i32) {
         if count.is_null() {
             return;
         }
@@ -3213,7 +3213,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ach_get(
+    unsafe extern "C" fn ach_get(
         mgr: *mut IDiscordAchievementManager,
         achievement_id: DiscordSnowflake,
         out: *mut DiscordUserAchievement,
@@ -3241,7 +3241,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn ach_get_at(
+    unsafe extern "C" fn ach_get_at(
         mgr: *mut IDiscordAchievementManager,
         index: i32,
         out: *mut DiscordUserAchievement,
