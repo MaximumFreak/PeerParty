@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -26,14 +26,16 @@ use super::{CHAT_SOCK, SIGNAL_SOCK, lobbies, social};
 const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 pub const MESSAGE_MAX: usize = 1 << 20;
+const MAX_READ_BUF: usize = MESSAGE_MAX + 64;
 const MAX_SOCKETS: usize = 32;
+const MAX_OUTGOING_QUEUE: usize = 64;
 const MAX_PENDING_SEARCHES: usize = 128;
 const MAX_EARLY_SEARCHES: usize = 32;
 const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<String>>,
+    sockets: HashMap<u64, SyncSender<String>>,
     search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
     early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
@@ -57,12 +59,24 @@ pub fn broadcast_rtt(service: &str, operation: &str, data: Json) {
         ("data", data),
     ])
     .to_string();
-    let txs: Vec<Sender<String>> = {
+    let txs: Vec<(u64, SyncSender<String>)> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
-        st.sockets.values().cloned().collect()
+        st.sockets
+            .iter()
+            .map(|(id, tx)| (*id, tx.clone()))
+            .collect()
     };
-    for tx in txs {
-        let _ = tx.send(text.clone());
+    let mut stalled = Vec::new();
+    for (id, tx) in txs {
+        if tx.try_send(text.clone()).is_err() {
+            stalled.push(id);
+        }
+    }
+    if !stalled.is_empty() {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
+        for id in stalled {
+            st.sockets.remove(&id);
+        }
     }
 }
 
@@ -288,7 +302,7 @@ fn serve_stream<S: Read + Write>(
     }
 
     let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::sync_channel::<String>(MAX_OUTGOING_QUEUE);
 
     let registered = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
@@ -335,6 +349,11 @@ fn serve_stream<S: Read + Write>(
                 break 'conn;
             }
 
+            if op == 0 && frag_op == 0 {
+                let _ = stream.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
+                let _ = stream.flush();
+                break 'conn;
+            }
             let effective_op = if op == 0 { frag_op } else { op };
             if op != 0 {
                 frag_op = op;
@@ -351,8 +370,9 @@ fn serve_stream<S: Read + Write>(
                 if (effective_op == OP_TEXT || effective_op == OP_BINARY)
                     && let Ok(text) = std::str::from_utf8(&frag_buf)
                     && let Some(reply) = handle_rtt_text_frame(text)
+                    && tx.try_send(reply).is_err()
                 {
-                    let _ = tx.send(reply);
+                    break 'conn;
                 }
                 frag_buf.clear();
                 frag_op = 0;
@@ -366,7 +386,9 @@ fn serve_stream<S: Read + Write>(
         match stream.read(&mut tmp) {
             Ok(0) => break,
             Ok(n) => {
-                if read_buf.len().saturating_add(n) > MESSAGE_MAX {
+                if read_buf.len().saturating_add(n) > MAX_READ_BUF {
+                    let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
+                    let _ = stream.flush();
                     break;
                 }
                 read_buf.extend_from_slice(&tmp[..n]);

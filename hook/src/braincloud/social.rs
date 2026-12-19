@@ -19,6 +19,8 @@ const MAX_FRIENDS: usize = 256;
 const MAX_CHANNELS: usize = 32;
 const MAX_MESSAGES_PER_CHANNEL: usize = 100;
 const MAX_GROUPS: usize = 32;
+const MAX_MEMBERS_PER_GROUP: usize = 64;
+const MAX_GROUP_DATA_BYTES: usize = 32 * 1024;
 const MAX_CHAT_BYTES: usize = 16 * 1024;
 
 #[derive(Clone)]
@@ -486,9 +488,6 @@ fn handle_chat(op: &str, data: &Json) -> Json {
                 )]),
                 other => other.clone(),
             };
-            if content.to_string().len() > MAX_CHAT_BYTES {
-                return err_response(400, REASON_BAD_REQUEST, "chat message too large");
-            }
             let msg = ChatMessage {
                 msg_id: format!("bc-msg-{}", next_id()),
                 channel_id: ch_id.clone(),
@@ -499,6 +498,10 @@ fn handle_chat(op: &str, data: &Json) -> Json {
                 ver: 1,
             };
             let msg_json = chat_msg_json(&msg);
+            let raw = msg_json.to_string();
+            if raw.len() > MAX_CHAT_BYTES {
+                return err_response(400, REASON_BAD_REQUEST, "chat message too large");
+            }
             let msg_id = msg.msg_id.clone();
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.social");
@@ -515,7 +518,6 @@ fn handle_chat(op: &str, data: &Json) -> Json {
             ws::broadcast_rtt("chat", "INCOMING", msg_json.clone());
             // Relay chat message to LAN peers outside lock.
             if let Some(lan) = crate::net::lan_if_started() {
-                let raw = msg_json.to_string();
                 let self_id = lan.me();
                 for (peer_id, _) in lan.peers() {
                     if peer_id != self_id {
@@ -539,6 +541,10 @@ fn handle_group(op: &str, data: &Json) -> Json {
             if st.groups.len() >= MAX_GROUPS {
                 return err_response(400, REASON_BAD_REQUEST, "group limit reached");
             }
+            let gdata = data.get("data").clone();
+            if gdata.to_string().len() > MAX_GROUP_DATA_BYTES {
+                return err_response(400, REASON_BAD_REQUEST, "group data too large");
+            }
             let gid = format!("bc-grp-{}", next_id());
             let mut members = HashSet::new();
             members.insert(self_pid.clone());
@@ -549,7 +555,7 @@ fn handle_group(op: &str, data: &Json) -> Json {
                     .to_string(),
                 owner_id: self_pid,
                 is_open: data.get("isOpenGroup").as_bool().unwrap_or(true),
-                data: data.get("data").clone(),
+                data: gdata,
                 members,
                 created_at: now_ms(),
             };
@@ -594,6 +600,9 @@ fn handle_group(op: &str, data: &Json) -> Json {
         "JOIN_GROUP" => {
             let gid = data.get_str("groupId").unwrap_or("");
             if let Some(grp) = st.groups.get_mut(gid) {
+                if grp.members.len() >= MAX_MEMBERS_PER_GROUP && !grp.members.contains(&self_pid) {
+                    return err_response(400, REASON_BAD_REQUEST, "group member limit reached");
+                }
                 grp.members.insert(self_pid);
                 ok_response(group_json(grp))
             } else {
@@ -625,8 +634,12 @@ fn handle_group(op: &str, data: &Json) -> Json {
         }
         "UPDATE_GROUP_DATA" => {
             let gid = data.get_str("groupId").unwrap_or("");
+            let gdata = data.get("data").clone();
+            if gdata.to_string().len() > MAX_GROUP_DATA_BYTES {
+                return err_response(400, REASON_BAD_REQUEST, "group data too large");
+            }
             if let Some(grp) = st.groups.get_mut(gid) {
-                grp.data = data.get("data").clone();
+                grp.data = gdata;
                 ok_response(group_json(grp))
             } else {
                 err_response(404, REASON_NOT_FOUND, "group not found")
@@ -697,5 +710,31 @@ mod tests {
         );
         assert_eq!(grp.get("status").as_i64(), Some(200));
         assert_eq!(grp.get("data").get_str("name"), Some("Squad"));
+
+        let huge_chat = handle_message(
+            "chat",
+            "POST_CHAT_MESSAGE",
+            &Json::obj(vec![
+                ("channelId", Json::str("0:gl:lobby1")),
+                (
+                    "content",
+                    Json::obj(vec![("text", Json::str("x".repeat(MAX_CHAT_BYTES - 10)))]),
+                ),
+            ]),
+        );
+        assert_eq!(huge_chat.get("status").as_i64(), Some(400));
+
+        let huge_grp = handle_message(
+            "group",
+            "CREATE_GROUP",
+            &Json::obj(vec![
+                ("name", Json::str("Big")),
+                (
+                    "data",
+                    Json::obj(vec![("blob", Json::str("y".repeat(MAX_GROUP_DATA_BYTES)))]),
+                ),
+            ]),
+        );
+        assert_eq!(huge_grp.get("status").as_i64(), Some(400));
     }
 }

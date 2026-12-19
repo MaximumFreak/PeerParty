@@ -445,8 +445,17 @@ fn handle_find_or_create(data: &Json, game_id: &str, allow_create: bool) -> Json
 
 fn handle_create(data: &Json, game_id: &str) -> Json {
     let lobby_type = truncate_utf8(data.get_str("lobbyType").unwrap_or("default"), 128).to_string();
+    if lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies")
+        .lobbies
+        .len()
+        >= MAX_LOBBIES
+    {
+        return err_response(400, REASON_BAD_REQUEST, "lobby limit reached");
+    }
+
     let rating = data.get("rating").as_i64().unwrap_or(0);
-    let is_open = data.get("isReady").as_bool().unwrap_or(true);
+    let is_open = data.get("isOpen").as_bool().unwrap_or(true);
+    let is_ready = data.get("isReady").as_bool().unwrap_or(true);
     let max_members = data
         .get("maxMembers")
         .as_i64()
@@ -476,8 +485,8 @@ fn handle_create(data: &Json, game_id: &str) -> Json {
         owner_profile_id: member.profile_id.clone(),
         rating,
         max_members,
-        is_open: true,
-        state: if is_open { "ready" } else { "setup" }.to_string(),
+        is_open,
+        state: if is_ready { "ready" } else { "setup" }.to_string(),
         settings,
         connect_host: "127.0.0.1".to_string(),
         connect_port: 7777,
@@ -486,16 +495,25 @@ fn handle_create(data: &Json, game_id: &str) -> Json {
         created_at: now_ms(),
     };
 
-    if let Some(lan_id) = publish_lobby_to_lan(&rec) {
-        rec.lan_id = Some(lan_id);
-    }
-
-    {
+    let inserted = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         if st.lobbies.len() >= MAX_LOBBIES {
-            return err_response(400, REASON_BAD_REQUEST, "lobby limit reached");
+            false
+        } else {
+            st.lobbies.insert(lobby_id.clone(), rec.clone());
+            true
         }
-        st.lobbies.insert(lobby_id.clone(), rec.clone());
+    };
+    if !inserted {
+        return err_response(400, REASON_BAD_REQUEST, "lobby limit reached");
+    }
+
+    if let Some(lan_id) = publish_lobby_to_lan(&rec) {
+        rec.lan_id = Some(lan_id.clone());
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
+        if let Some(stored) = st.lobbies.get_mut(&lobby_id) {
+            stored.lan_id = Some(lan_id);
+        }
     }
 
     push_lobby_rtt("MEMBER_JOIN", &rec);
@@ -556,7 +574,7 @@ fn handle_leave(data: &Json) -> Json {
     let lobby_id = data.get_str("lobbyId").unwrap_or("");
     let self_pid = local_profile_id();
 
-    let (removed_lan_id, updated_rec) = {
+    let (lan_id_to_leave, updated_rec) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return ok_response(Json::obj(vec![]));
@@ -567,20 +585,32 @@ fn handle_leave(data: &Json) -> Json {
             st.lobbies.remove(lobby_id);
             (lan_id, None)
         } else {
-            (None, Some(rec.clone()))
+            if rec.owner_profile_id == self_pid
+                && let Some(next_owner) = rec.members.first()
+            {
+                rec.owner_profile_id = next_owner.profile_id.clone();
+                rec.owner_cx_id = next_owner.cx_id.clone();
+            }
+            (rec.lan_id.clone(), Some(rec.clone()))
         }
     };
 
-    if let Some(lan_id) = removed_lan_id
-        && let Some(lan) = crate::net::lan_if_started()
-    {
-        let _ = lan.leave(&lan_id);
-    }
-
     if let Some(rec) = updated_rec {
-        let _ = publish_lobby_to_lan(&rec);
+        if let Some(ref lan_id) = lan_id_to_leave
+            && let Some(lan) = crate::net::lan_if_started()
+            && !lan.is_owner(lan_id)
+        {
+            let _ = lan.leave(lan_id);
+        } else {
+            let _ = publish_lobby_to_lan(&rec);
+        }
         push_lobby_rtt("MEMBER_LEFT", &rec);
     } else {
+        if let Some(lan_id) = lan_id_to_leave
+            && let Some(lan) = crate::net::lan_if_started()
+        {
+            let _ = lan.leave(&lan_id);
+        }
         ws::broadcast_rtt(
             "lobby",
             "DISBANDED",
@@ -768,5 +798,58 @@ mod tests {
             "api.braincloudservers.com",
         );
         assert_eq!(left.get("status").as_i64(), Some(200));
+    }
+
+    #[test]
+    fn create_honors_is_open_and_leave_reassigns_owner() {
+        let created = handle_message(
+            "CREATE_LOBBY",
+            &Json::obj(vec![
+                ("lobbyType", Json::str("private_room")),
+                ("isOpen", Json::Bool(false)),
+            ]),
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(created.get("status").as_i64(), Some(200));
+        assert_eq!(
+            created.get("data").get("lobby").get("isOpen").as_bool(),
+            Some(false)
+        );
+        let lid = created
+            .get("data")
+            .get_str("lobbyId")
+            .expect("lobbyId")
+            .to_string();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
+            if let Some(rec) = st.lobbies.get_mut(&lid) {
+                rec.members.push(LobbyMember {
+                    profile_id: "bc-profile-peer2".to_string(),
+                    cx_id: "bc-cx-peer2".to_string(),
+                    name: "Peer2".to_string(),
+                    team: "all".to_string(),
+                    is_ready: false,
+                    extra: Json::obj(vec![]),
+                });
+            }
+        }
+        let left = handle_message(
+            "LEAVE_LOBBY",
+            &Json::obj(vec![("lobbyId", Json::str(&lid))]),
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(left.get("status").as_i64(), Some(200));
+        let data = handle_message(
+            "GET_LOBBY_DATA",
+            &Json::obj(vec![("lobbyId", Json::str(&lid))]),
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(
+            data.get("data").get_str("ownerProfileId"),
+            Some("bc-profile-peer2")
+        );
     }
 }

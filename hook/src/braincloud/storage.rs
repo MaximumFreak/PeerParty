@@ -62,6 +62,11 @@ fn state() -> &'static Mutex<StorageState> {
     STATE.get_or_init(|| Mutex::new("braincloud.storage", StorageState::default()))
 }
 
+fn disk_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new("braincloud.storage.disk", ()))
+}
+
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -119,17 +124,37 @@ fn ensure_loaded(st: &mut StorageState) {
             }
         }
     }
+    if let Json::Obj(boards) = root.get("leaderboards") {
+        for (lb_id, entries) in boards.iter().take(MAX_LEADERBOARDS) {
+            let mut list = Vec::new();
+            for item in entries.as_arr().iter().take(MAX_SCORES_PER_LB) {
+                if let Some(pid) = item.get_str("playerId") {
+                    list.push(ScoreEntry {
+                        player_id: pid.to_string(),
+                        name: item.get_str("name").unwrap_or("Player").to_string(),
+                        score: item.get("score").as_i64().unwrap_or(0),
+                        data: item.get("data").clone(),
+                        created_at: item.get("createdAt").as_i64().unwrap_or_else(now_ms),
+                        updated_at: item.get("updatedAt").as_i64().unwrap_or_else(now_ms),
+                    });
+                }
+            }
+            list.sort_by_key(|a| std::cmp::Reverse(a.score));
+            st.leaderboards.insert(lb_id.clone(), list);
+        }
+    }
 }
 
 fn persist_snapshot(snapshot: String) {
     if snapshot.len() > MAX_DISK_BYTES {
         return;
     }
+    let _guard = lock_ordered(disk_lock(), LockLevel::SdkState, "braincloud.storage.disk");
     let path = disk_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!("json.{}.tmp", next_id()));
     if std::fs::write(&tmp, snapshot.as_bytes()).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
@@ -148,12 +173,33 @@ fn serialize_state(st: &StorageState) -> String {
         .iter()
         .map(|(k, v)| (k.clone(), Json::int(*v)))
         .collect();
+    let lbs: Vec<(String, Json)> = st
+        .leaderboards
+        .iter()
+        .map(|(k, entries)| {
+            let arr = entries
+                .iter()
+                .map(|e| {
+                    Json::obj(vec![
+                        ("playerId", Json::str(&e.player_id)),
+                        ("name", Json::str(&e.name)),
+                        ("score", Json::int(e.score)),
+                        ("data", e.data.clone()),
+                        ("createdAt", Json::int(e.created_at)),
+                        ("updatedAt", Json::int(e.updated_at)),
+                    ])
+                })
+                .collect();
+            (k.clone(), Json::Arr(arr))
+        })
+        .collect();
 
     Json::obj(vec![
         ("entities", Json::Arr(entities)),
         ("globalEntities", Json::Arr(global_entities)),
         ("playerStats", Json::Obj(p_stats)),
         ("globalStats", Json::Obj(g_stats)),
+        ("leaderboards", Json::Obj(lbs)),
     ])
     .to_string()
 }
@@ -435,8 +481,9 @@ fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
             "INCREMENT_USER_ENTITY_DATA" | "INCREMENT_GLOBAL_ENTITY_DATA" => {
                 let entity_id = data.get_str("entityId").unwrap_or("");
                 if let Some(ent) = map.get_mut(entity_id) {
+                    let mut candidate = ent.data.clone();
                     if let (Json::Obj(target), Json::Obj(deltas)) =
-                        (&mut ent.data, data.get("data"))
+                        (&mut candidate, data.get("data"))
                     {
                         for (k, dv) in deltas {
                             if let Some(delta) = dv.as_i64() {
@@ -451,11 +498,16 @@ fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
                             }
                         }
                     }
-                    ent.version += 1;
-                    ent.updated_at = now_ms();
-                    let out = entity_to_json(ent);
-                    snapshot = Some(serialize_state(&st));
-                    ok_response(out)
+                    if candidate.to_string().len() > MAX_ENTITY_BYTES {
+                        err_response(400, REASON_BAD_REQUEST, "entity payload too large")
+                    } else {
+                        ent.data = candidate;
+                        ent.version += 1;
+                        ent.updated_at = now_ms();
+                        let out = entity_to_json(ent);
+                        snapshot = Some(serialize_state(&st));
+                        ok_response(out)
+                    }
                 } else {
                     err_response(404, REASON_NOT_FOUND, "entity not found")
                 }
@@ -471,129 +523,141 @@ fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
 
 fn handle_leaderboard(op: &str, data: &Json) -> Json {
     let pname = local_player_name();
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
-    ensure_loaded(&mut st);
+    let mut snapshot = None;
+    let resp = {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.storage");
+        ensure_loaded(&mut st);
 
-    match op {
-        "POST_SCORE_TO_LEADERBOARD"
-        | "POST_SCORE_TO_DYNAMIC_LEADERBOARD"
-        | "POST_SCORE_TO_DYNAMIC_LEADERBOARD_UTC"
-        | "POST_SCORE_TO_GROUP_LEADERBOARD" => {
-            let lb_id =
-                truncate_utf8(data.get_str("leaderboardId").unwrap_or("default"), 128).to_string();
-            let score = data.get("score").as_i64().unwrap_or(0);
-            let extra = data.get("data").clone();
-            let pid = local_profile_id();
-            let now = now_ms();
+        match op {
+            "POST_SCORE_TO_LEADERBOARD"
+            | "POST_SCORE_TO_DYNAMIC_LEADERBOARD"
+            | "POST_SCORE_TO_DYNAMIC_LEADERBOARD_UTC"
+            | "POST_SCORE_TO_GROUP_LEADERBOARD" => {
+                let lb_id = truncate_utf8(data.get_str("leaderboardId").unwrap_or("default"), 128)
+                    .to_string();
+                let score = data.get("score").as_i64().unwrap_or(0);
+                let extra = data.get("data").clone();
+                let pid = local_profile_id();
+                let now = now_ms();
 
-            if st.leaderboards.len() >= MAX_LEADERBOARDS && !st.leaderboards.contains_key(&lb_id) {
-                return err_response(400, REASON_BAD_REQUEST, "leaderboard limit reached");
-            }
-            let board = st.leaderboards.entry(lb_id).or_default();
-            if let Some(existing) = board.iter_mut().find(|e| e.player_id == pid) {
-                existing.score = score;
-                existing.name = pname;
-                existing.data = extra;
-                existing.updated_at = now;
-            } else if board.len() < MAX_SCORES_PER_LB {
-                board.push(ScoreEntry {
-                    player_id: pid,
-                    name: pname,
-                    score,
-                    data: extra,
-                    created_at: now,
-                    updated_at: now,
-                });
-            }
-            board.sort_by_key(|a| std::cmp::Reverse(a.score));
-            ok_response(Json::obj(vec![]))
-        }
-        "GET_GLOBAL_LEADERBOARD_PAGE"
-        | "GET_GLOBAL_LEADERBOARD_VIEW"
-        | "GET_SOCIAL_LEADERBOARD"
-        | "GET_SOCIAL_LEADERBOARD_BY_VERSION"
-        | "GET_GROUP_SOCIAL_LEADERBOARD"
-        | "GET_PLAYERS_SOCIAL_LEADERBOARD" => {
-            let lb_id = data.get_str("leaderboardId").unwrap_or("default");
-            let entries = st.leaderboards.get(lb_id).cloned().unwrap_or_default();
-            let list: Vec<Json> = entries
-                .iter()
-                .enumerate()
-                .map(|(i, e)| {
-                    Json::obj(vec![
-                        ("playerId", Json::str(&e.player_id)),
-                        ("name", Json::str(&e.name)),
-                        ("score", Json::int(e.score)),
-                        ("rank", Json::int((i + 1) as i64)),
-                        ("data", e.data.clone()),
-                        ("createdAt", Json::int(e.created_at)),
-                        ("updatedAt", Json::int(e.updated_at)),
-                    ])
-                })
-                .collect();
-            ok_response(Json::obj(vec![
-                ("leaderboard", Json::Arr(list.clone())),
-                ("social_leaderboard", Json::Arr(list)),
-                ("server_time", Json::int(now_ms())),
-                ("timeBeforeReset", Json::int(86_400_000)),
-                ("moreBefore", Json::Bool(false)),
-                ("moreAfter", Json::Bool(false)),
-            ]))
-        }
-        "GET_PLAYER_SCORE" => {
-            let lb_id = data.get_str("leaderboardId").unwrap_or("default");
-            let pid = local_profile_id();
-            let score_json = st
-                .leaderboards
-                .get(lb_id)
-                .and_then(|b| b.iter().find(|e| e.player_id == pid))
-                .map(|e| {
-                    Json::obj(vec![
-                        ("leaderboardId", Json::str(lb_id)),
-                        ("score", Json::int(e.score)),
-                        ("data", e.data.clone()),
-                        ("createdAt", Json::int(e.created_at)),
-                        ("updatedAt", Json::int(e.updated_at)),
-                    ])
-                })
-                .unwrap_or(Json::Null);
-            ok_response(Json::obj(vec![("score", score_json)]))
-        }
-        "GET_PLAYER_SCORES_FROM_LEADERBOARDS" => {
-            let pid = local_profile_id();
-            let mut scores = Vec::new();
-            for item in data.get("leaderboardIds").as_arr() {
-                if let Some(lb_id) = item.as_str()
-                    && let Some(board) = st.leaderboards.get(lb_id)
-                    && let Some(e) = board.iter().find(|e| e.player_id == pid)
+                if st.leaderboards.len() >= MAX_LEADERBOARDS
+                    && !st.leaderboards.contains_key(&lb_id)
                 {
-                    scores.push(Json::obj(vec![
-                        ("leaderboardId", Json::str(lb_id)),
-                        ("score", Json::int(e.score)),
-                        ("data", e.data.clone()),
-                    ]));
+                    err_response(400, REASON_BAD_REQUEST, "leaderboard limit reached")
+                } else {
+                    let board = st.leaderboards.entry(lb_id).or_default();
+                    if let Some(existing) = board.iter_mut().find(|e| e.player_id == pid) {
+                        existing.score = score;
+                        existing.name = pname;
+                        existing.data = extra;
+                        existing.updated_at = now;
+                    } else if board.len() < MAX_SCORES_PER_LB {
+                        board.push(ScoreEntry {
+                            player_id: pid,
+                            name: pname,
+                            score,
+                            data: extra,
+                            created_at: now,
+                            updated_at: now,
+                        });
+                    }
+                    board.sort_by_key(|a| std::cmp::Reverse(a.score));
+                    snapshot = Some(serialize_state(&st));
+                    ok_response(Json::obj(vec![]))
                 }
             }
-            ok_response(Json::obj(vec![("scores", Json::Arr(scores))]))
-        }
-        "LIST_ALL_LEADERBOARDS" => {
-            let list: Vec<Json> = st
-                .leaderboards
-                .keys()
-                .map(|k| Json::obj(vec![("leaderboardId", Json::str(k))]))
-                .collect();
-            ok_response(Json::obj(vec![("leaderboardList", Json::Arr(list))]))
-        }
-        "REMOVE_PLAYER_SCORE" => {
-            let lb_id = data.get_str("leaderboardId").unwrap_or("default");
-            let pid = local_profile_id();
-            if let Some(board) = st.leaderboards.get_mut(lb_id) {
-                board.retain(|e| e.player_id != pid);
+            "GET_GLOBAL_LEADERBOARD_PAGE"
+            | "GET_GLOBAL_LEADERBOARD_VIEW"
+            | "GET_SOCIAL_LEADERBOARD"
+            | "GET_SOCIAL_LEADERBOARD_BY_VERSION"
+            | "GET_GROUP_SOCIAL_LEADERBOARD"
+            | "GET_PLAYERS_SOCIAL_LEADERBOARD" => {
+                let lb_id = data.get_str("leaderboardId").unwrap_or("default");
+                let entries = st.leaderboards.get(lb_id).cloned().unwrap_or_default();
+                let list: Vec<Json> = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        Json::obj(vec![
+                            ("playerId", Json::str(&e.player_id)),
+                            ("name", Json::str(&e.name)),
+                            ("score", Json::int(e.score)),
+                            ("rank", Json::int((i + 1) as i64)),
+                            ("data", e.data.clone()),
+                            ("createdAt", Json::int(e.created_at)),
+                            ("updatedAt", Json::int(e.updated_at)),
+                        ])
+                    })
+                    .collect();
+                ok_response(Json::obj(vec![
+                    ("leaderboard", Json::Arr(list.clone())),
+                    ("social_leaderboard", Json::Arr(list)),
+                    ("server_time", Json::int(now_ms())),
+                    ("timeBeforeReset", Json::int(86_400_000)),
+                    ("moreBefore", Json::Bool(false)),
+                    ("moreAfter", Json::Bool(false)),
+                ]))
             }
-            ok_response(Json::obj(vec![]))
+            "GET_PLAYER_SCORE" => {
+                let lb_id = data.get_str("leaderboardId").unwrap_or("default");
+                let pid = local_profile_id();
+                let score_json = st
+                    .leaderboards
+                    .get(lb_id)
+                    .and_then(|b| b.iter().find(|e| e.player_id == pid))
+                    .map(|e| {
+                        Json::obj(vec![
+                            ("leaderboardId", Json::str(lb_id)),
+                            ("score", Json::int(e.score)),
+                            ("data", e.data.clone()),
+                            ("createdAt", Json::int(e.created_at)),
+                            ("updatedAt", Json::int(e.updated_at)),
+                        ])
+                    })
+                    .unwrap_or(Json::Null);
+                ok_response(Json::obj(vec![("score", score_json)]))
+            }
+            "GET_PLAYER_SCORES_FROM_LEADERBOARDS" => {
+                let pid = local_profile_id();
+                let mut scores = Vec::new();
+                for item in data.get("leaderboardIds").as_arr() {
+                    if let Some(lb_id) = item.as_str()
+                        && let Some(board) = st.leaderboards.get(lb_id)
+                        && let Some(e) = board.iter().find(|e| e.player_id == pid)
+                    {
+                        scores.push(Json::obj(vec![
+                            ("leaderboardId", Json::str(lb_id)),
+                            ("score", Json::int(e.score)),
+                            ("data", e.data.clone()),
+                        ]));
+                    }
+                }
+                ok_response(Json::obj(vec![("scores", Json::Arr(scores))]))
+            }
+            "LIST_ALL_LEADERBOARDS" => {
+                let list: Vec<Json> = st
+                    .leaderboards
+                    .keys()
+                    .map(|k| Json::obj(vec![("leaderboardId", Json::str(k))]))
+                    .collect();
+                ok_response(Json::obj(vec![("leaderboardList", Json::Arr(list))]))
+            }
+            "REMOVE_PLAYER_SCORE" => {
+                let lb_id = data.get_str("leaderboardId").unwrap_or("default");
+                let pid = local_profile_id();
+                if let Some(board) = st.leaderboards.get_mut(lb_id) {
+                    board.retain(|e| e.player_id != pid);
+                }
+                snapshot = Some(serialize_state(&st));
+                ok_response(Json::obj(vec![]))
+            }
+            _ => err_response(404, REASON_NOT_FOUND, "unsupported leaderboard operation"),
         }
-        _ => err_response(404, REASON_NOT_FOUND, "unsupported leaderboard operation"),
+    };
+    if let Some(s) = snapshot {
+        persist_snapshot(s);
     }
+    resp
 }
 
 fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
@@ -625,11 +689,12 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
             "UPDATE_INCREMENT" | "INCREMENT_USER_STATS" | "PROCESS_STATISTICS" => {
                 if let Json::Obj(entries) = data.get("statistics") {
                     for (k, v) in entries {
-                        if map.len() >= MAX_STATS && !map.contains_key(k) {
+                        let key = truncate_utf8(k, 128).to_string();
+                        if map.len() >= MAX_STATS && !map.contains_key(&key) {
                             break;
                         }
                         if let Some(delta) = v.as_i64() {
-                            let entry = map.entry(truncate_utf8(k, 128).to_string()).or_insert(0);
+                            let entry = map.entry(key).or_insert(0);
                             *entry = entry.saturating_add(delta);
                         }
                     }
@@ -692,6 +757,13 @@ fn handle_script(op: &str, data: &Json) -> Json {
         "admin",
         "iap",
         "receipt",
+        "promo",
+        "redemption",
+        "catalog",
+        "sales",
+        "credit",
+        "debit",
+        "award",
     ];
     if REFUSED_SCRIPTS.iter().any(|s| script_name.contains(s)) {
         return err_response(
@@ -764,11 +836,13 @@ mod tests {
 
     #[test]
     fn refuses_commerce_cloud_scripts() {
-        let res = handle_message(
-            "script",
-            "RUN",
-            &Json::obj(vec![("scriptName", Json::str("GrantEntitlements"))]),
-        );
-        assert_eq!(res.get("status").as_i64(), Some(403));
+        for name in ["GrantEntitlements", "AwardPromoBonus", "CreditWallet"] {
+            let res = handle_message(
+                "script",
+                "RUN",
+                &Json::obj(vec![("scriptName", Json::str(name))]),
+            );
+            assert_eq!(res.get("status").as_i64(), Some(403));
+        }
     }
 }
