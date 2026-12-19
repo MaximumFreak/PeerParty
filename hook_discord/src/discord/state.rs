@@ -634,6 +634,12 @@ pub fn parse_activity_secret(s: &str) -> Option<(DiscordLobbyId, &str)> {
 
 // ---- Heap-allocated Transaction & Search Query Objects ----
 
+#[derive(Clone, Debug)]
+pub enum MetaOp {
+    Set(String, String),
+    Delete(String),
+}
+
 #[repr(C)]
 pub struct LobbyTransactionObj {
     pub vtable: IDiscordLobbyTransaction,
@@ -641,15 +647,13 @@ pub struct LobbyTransactionObj {
     pub owner_id: Option<DiscordUserId>,
     pub capacity: Option<u32>,
     pub locked: Option<bool>,
-    pub set_meta: Vec<(String, String)>,
-    pub del_meta: Vec<String>,
+    pub meta_ops: Vec<MetaOp>,
 }
 
 #[repr(C)]
 pub struct LobbyMemberTransactionObj {
     pub vtable: IDiscordLobbyMemberTransaction,
-    pub set_meta: Vec<(String, String)>,
-    pub del_meta: Vec<String>,
+    pub meta_ops: Vec<MetaOp>,
 }
 
 #[derive(Clone, Debug)]

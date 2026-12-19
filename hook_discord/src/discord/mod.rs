@@ -40,7 +40,7 @@ use state::{
     OverlayManagerObj, RelationshipManagerObj, SOCK_LOBBY_CHAT, SOCK_LOBBY_NET, SOCK_NET, State,
     StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj, active_state,
     discord_lobby_id, discord_user_id, lan, lobby_matches_filters, lock_sdk, make_user,
-    my_route_data, network_peer_id, set_active_state, sort_search_results,
+    my_route_data, my_user_id, network_peer_id, set_active_state, sort_search_results,
 };
 
 pub use state::NS;
@@ -482,10 +482,10 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
                 .copied()
                 .unwrap_or_else(|| discord_lobby_id(&lobby));
             let uid = discord_user_id(member);
-            if let Some(l) = lan_lobby
+            if let Some(l) = &lan_lobby
                 && l.namespace == NS
             {
-                let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
+                let local = LocalLobby::from_lan_lobby(l, true, lan_ref);
                 st.lan_to_discord_lobby
                     .insert(local.lan_id.clone(), local.id);
                 st.lobbies.insert(local.id, local);
@@ -500,6 +500,23 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
                     });
                 }
                 MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
+                    let is_self = lan_ref.map_or_else(|| uid == my_user_id(), |l| l.me() == member);
+                    if is_self {
+                        if let Some(local) = st.lobbies.get_mut(&lid) {
+                            local.connected = false;
+                            local.members.retain(|&m| m != uid);
+                            local.member_names.remove(&uid);
+                            local.member_metadata.remove(&uid);
+                        }
+                        st.lobby_network_connected.remove(&lid);
+                        st.lobby_channels.retain(|&(id, _), _| id != lid);
+                    } else if lan_lobby.is_none()
+                        && let Some(local) = st.lobbies.get_mut(&lid)
+                    {
+                        local.members.retain(|&m| m != uid);
+                        local.member_names.remove(&uid);
+                        local.member_metadata.remove(&uid);
+                    }
                     st.push_cb(move || {
                         if let Some(f) = lobby_events.and_then(|e| e.on_member_disconnect) {
                             unsafe { f(event_data as *mut c_void, lid, uid) };

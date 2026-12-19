@@ -775,3 +775,245 @@ fn storage_read_null_buffer_and_partial_u64_bounds() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lobby_and_member_transactions_preserve_metadata_op_order() {
+    static CREATED_ID: AtomicUsize = AtomicUsize::new(0);
+    static LAST_RES: AtomicI32 = AtomicI32::new(-1);
+
+    unsafe extern "system" fn on_lobby(_: *mut c_void, res: i32, lobby: *mut DiscordLobby) {
+        LAST_RES.store(res, Ordering::SeqCst);
+        if res == DISCORD_RESULT_OK && !lobby.is_null() {
+            CREATED_ID.store(unsafe { (*lobby).id } as usize, Ordering::SeqCst);
+        }
+    }
+    unsafe extern "system" fn on_res(_: *mut c_void, res: i32) {
+        LAST_RES.store(res, Ordering::SeqCst);
+    }
+
+    let mut params = DiscordCreateParams {
+        client_id: 888,
+        ..Default::default()
+    };
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    unsafe {
+        let lm = ((*core).get_lobby_manager)(core);
+        let um = ((*core).get_user_manager)(core);
+        let mut me = DiscordUser::default();
+        assert_eq!(((*um).get_current_user)(um, &mut me), DISCORD_RESULT_OK);
+
+        // Create lobby: delete then set same key -> must keep final value; set then delete -> absent.
+        let mut txn = std::ptr::null_mut();
+        assert_eq!(
+            ((*lm).get_lobby_create_transaction)(lm, &mut txn),
+            DISCORD_RESULT_OK
+        );
+        ((*txn).delete_metadata)(txn, c"reset".as_ptr());
+        ((*txn).set_metadata)(txn, c"reset".as_ptr(), c"kept".as_ptr());
+        ((*txn).set_metadata)(txn, c"gone".as_ptr(), c"tmp".as_ptr());
+        ((*txn).delete_metadata)(txn, c"gone".as_ptr());
+
+        CREATED_ID.store(0, Ordering::SeqCst);
+        ((*lm).create_lobby)(lm, txn, std::ptr::null_mut(), Some(on_lobby));
+        ((*core).run_callbacks)(core);
+        assert_eq!(LAST_RES.load(Ordering::SeqCst), DISCORD_RESULT_OK);
+        let lid = CREATED_ID.load(Ordering::SeqCst) as DiscordLobbyId;
+
+        let mut val = [0 as c_char; 4096];
+        assert_eq!(
+            ((*lm).get_lobby_metadata_value)(lm, lid, c"reset".as_ptr(), val.as_mut_ptr()),
+            DISCORD_RESULT_OK
+        );
+        assert_eq!(cstr(val.as_ptr()), "kept");
+        assert_eq!(
+            ((*lm).get_lobby_metadata_value)(lm, lid, c"gone".as_ptr(), val.as_mut_ptr()),
+            DISCORD_RESULT_NOT_FOUND
+        );
+
+        // Update lobby: delete then re-set "reset" in same transaction.
+        let mut utxn = std::ptr::null_mut();
+        assert_eq!(
+            ((*lm).get_lobby_update_transaction)(lm, lid, &mut utxn),
+            DISCORD_RESULT_OK
+        );
+        ((*utxn).delete_metadata)(utxn, c"reset".as_ptr());
+        ((*utxn).set_metadata)(utxn, c"reset".as_ptr(), c"updated".as_ptr());
+        ((*lm).update_lobby)(lm, lid, utxn, std::ptr::null_mut(), Some(on_res));
+        ((*core).run_callbacks)(core);
+        assert_eq!(LAST_RES.load(Ordering::SeqCst), DISCORD_RESULT_OK);
+        assert_eq!(
+            ((*lm).get_lobby_metadata_value)(lm, lid, c"reset".as_ptr(), val.as_mut_ptr()),
+            DISCORD_RESULT_OK
+        );
+        assert_eq!(cstr(val.as_ptr()), "updated");
+
+        // Member transaction: delete then set keeps final value; set then delete removes it.
+        let mut mtxn = std::ptr::null_mut();
+        assert_eq!(
+            ((*lm).get_member_update_transaction)(lm, lid, me.id, &mut mtxn),
+            DISCORD_RESULT_OK
+        );
+        ((*mtxn).delete_metadata)(mtxn, c"ready".as_ptr());
+        ((*mtxn).set_metadata)(mtxn, c"ready".as_ptr(), c"1".as_ptr());
+        ((*mtxn).set_metadata)(mtxn, c"ephemeral".as_ptr(), c"x".as_ptr());
+        ((*mtxn).delete_metadata)(mtxn, c"ephemeral".as_ptr());
+        ((*lm).update_member)(lm, lid, me.id, mtxn, std::ptr::null_mut(), Some(on_res));
+        ((*core).run_callbacks)(core);
+        assert_eq!(LAST_RES.load(Ordering::SeqCst), DISCORD_RESULT_OK);
+        assert_eq!(
+            ((*lm).get_member_metadata_value)(lm, lid, me.id, c"ready".as_ptr(), val.as_mut_ptr()),
+            DISCORD_RESULT_OK
+        );
+        assert_eq!(cstr(val.as_ptr()), "1");
+        assert_eq!(
+            ((*lm).get_member_metadata_value)(
+                lm,
+                lid,
+                me.id,
+                c"ephemeral".as_ptr(),
+                val.as_mut_ptr(),
+            ),
+            DISCORD_RESULT_NOT_FOUND
+        );
+
+        ((*core).destroy)(core);
+    }
+}
+
+#[test]
+fn member_status_disconnect_clears_local_and_remote_membership() {
+    let mut st = State::new(DISCORD_VERSION_3, 42);
+    let self_peer = PeerId([1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let other_peer = PeerId([2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let self_uid = super::state::discord_user_id(self_peer);
+    let other_uid = super::state::discord_user_id(other_peer);
+    assert_eq!(self_uid, super::state::my_user_id());
+
+    let lid = 5001;
+    st.lan_to_discord_lobby.insert("discord-5001".into(), lid);
+    st.lobbies.insert(
+        lid,
+        super::state::LocalLobby {
+            id: lid,
+            lan_id: "discord-5001".into(),
+            r#type: DISCORD_LOBBY_TYPE_PUBLIC,
+            owner_id: self_uid,
+            secret: "sec".into(),
+            capacity: 4,
+            locked: false,
+            metadata: Default::default(),
+            members: vec![self_uid, other_uid],
+            member_names: [(self_uid, "Me".into()), (other_uid, "Peer".into())]
+                .into_iter()
+                .collect(),
+            member_metadata: [
+                (self_uid, Default::default()),
+                (other_uid, Default::default()),
+            ]
+            .into_iter()
+            .collect(),
+            connected: true,
+        },
+    );
+    st.lobby_network_connected.insert(lid);
+    st.lobby_channels.insert((lid, 0), true);
+
+    // Remote peer leaves -> removed from cached members, self stays connected.
+    handle_lan_event(
+        &mut st,
+        Event::MemberStatus {
+            lobby: "discord-5001".into(),
+            member: other_peer,
+            status: MemberStatus::Disconnected,
+        },
+    );
+    let local = st.lobbies.get(&lid).expect("lobby present");
+    assert!(local.connected);
+    assert_eq!(local.members, vec![self_uid]);
+    assert!(st.lobby_network_connected.contains(&lid));
+
+    // Self kicked -> marked disconnected and lobby network state cleared.
+    handle_lan_event(
+        &mut st,
+        Event::MemberStatus {
+            lobby: "discord-5001".into(),
+            member: self_peer,
+            status: MemberStatus::Kicked,
+        },
+    );
+    let local = st.lobbies.get(&lid).expect("lobby present");
+    assert!(!local.connected);
+    assert!(local.members.is_empty());
+    assert!(!st.lobby_network_connected.contains(&lid));
+    assert!(st.lobby_channels.is_empty());
+}
+
+#[test]
+fn null_buffer_with_nonzero_len_and_stat_dir_are_rejected() {
+    static LAST_RES: AtomicI32 = AtomicI32::new(-1);
+    unsafe extern "system" fn on_res(_: *mut c_void, res: i32) {
+        LAST_RES.store(res, Ordering::SeqCst);
+    }
+
+    let mut params = DiscordCreateParams::default();
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    let tmp = std::env::temp_dir().join(format!("peerparty-discord-null-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::create_dir_all(tmp.join("subdir"));
+    {
+        let obj = unsafe { &*core.cast::<CoreObject>() };
+        lock_sdk(&obj.state, "discord.test").storage_dir_override = Some(tmp.clone());
+    }
+
+    unsafe {
+        let sm = ((*core).get_storage_manager)(core);
+        assert_eq!(
+            ((*sm).write)(sm, c"save.bin".as_ptr(), std::ptr::null_mut(), 8),
+            DISCORD_RESULT_INVALID_PAYLOAD
+        );
+        let mut st = DiscordFileStat::default();
+        assert_eq!(
+            ((*sm).stat)(sm, c"subdir".as_ptr(), &mut st),
+            DISCORD_RESULT_NOT_FOUND
+        );
+
+        let lm = ((*core).get_lobby_manager)(core);
+        LAST_RES.store(-1, Ordering::SeqCst);
+        ((*lm).send_lobby_message)(
+            lm,
+            1,
+            std::ptr::null_mut(),
+            4,
+            std::ptr::null_mut(),
+            Some(on_res),
+        );
+        ((*core).run_callbacks)(core);
+        assert_eq!(
+            LAST_RES.load(Ordering::SeqCst),
+            DISCORD_RESULT_INVALID_PAYLOAD
+        );
+        assert_eq!(
+            ((*lm).send_network_message)(lm, 1, 2, 0, std::ptr::null_mut(), 4),
+            DISCORD_RESULT_INVALID_PAYLOAD
+        );
+
+        let nm = ((*core).get_network_manager)(core);
+        assert_eq!(
+            ((*nm).send_message)(nm, 2, 0, std::ptr::null_mut(), 4),
+            DISCORD_RESULT_INVALID_PAYLOAD
+        );
+
+        ((*core).destroy)(core);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
