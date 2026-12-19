@@ -185,7 +185,7 @@ impl Server {
                     .map_or(SocketAddr::new(a.ip, 0), |c| c.addr)
             })
             .collect();
-        super::room_changed(&gk.1, addrs, g.max_players.clamp(0, 255) as u8);
+        super::room_changed(&gk.0.0, &gk.1, addrs, g.max_players.clamp(0, 255) as u8);
     }
 
     pub fn connection_count(&self) -> usize {
@@ -941,6 +941,7 @@ mod tests {
         );
         assert_eq!(srv.games[&gk].cache.len(), 1);
         assert_eq!(srv.games[&gk].cache[0].slice, 0);
+        assert_eq!(srv.games[&gk].cache[0].group, 3);
 
         // SliceIncreaseIndex -> slice 1, cache event 2.
         srv.on_raise_event(
@@ -1434,5 +1435,162 @@ mod tests {
         };
         assert_eq!(r.code, op::WEB_RPC);
         assert_eq!(r.ret, err::OPERATION_INVALID);
+    }
+
+    #[test]
+    fn late_join_skips_nonzero_group_cache_and_voice_event_202_uses_groups() {
+        let mut srv = test_server();
+        let game_sock = socket_index(Role::Game, false);
+        let app = ("voice-app".into(), "1.0".into());
+        let gk = (app.clone(), "room".into());
+        let mut g = Game::new((app.clone(), String::new(), 0), 0);
+        g.created = true;
+        g.last_actor = 1;
+        let mut a1 = actor(1, "u1", None, false);
+        a1.conn = 1;
+        a1.groups[0] |= 1u64 << 5;
+        g.actors.push(a1);
+        srv.games.insert(gk.clone(), g);
+
+        let mut c1 = dummy_conn(game_sock, 45101, "voice-app", "u1");
+        c1.game = Some(gk.clone());
+        c1.actor = 1;
+        srv.conns.insert(1, c1);
+
+        // Cache one event in group 0 and one in group 5.
+        srv.on_raise_event(
+            1,
+            Request {
+                code: op::RAISE_EVENT,
+                params: vec![(key::CODE, Value::Byte(41)), (key::CACHE, Value::Byte(4))],
+            },
+            0,
+            true,
+            0,
+        );
+        srv.on_raise_event(
+            1,
+            Request {
+                code: op::RAISE_EVENT,
+                params: vec![
+                    (key::CODE, Value::Byte(42)),
+                    (key::CACHE, Value::Byte(4)),
+                    (key::GROUP, Value::Byte(5)),
+                ],
+            },
+            0,
+            true,
+            0,
+        );
+
+        // Actor 2 joins late -> should receive cached event 41 (group 0) but NOT 42 (group 5).
+        let mut c2 = dummy_conn(game_sock, 45102, "voice-app", "u2");
+        c2.game = Some(gk.clone());
+        srv.conns.insert(2, c2);
+        srv.on_op(
+            2,
+            Request {
+                code: op::JOIN_GAME,
+                params: vec![(key::GAME_ID, Value::Str("room".into()))],
+            },
+            0,
+            true,
+            false,
+            10,
+        );
+        let join_ev_codes: Vec<u8> = decode_msgs(srv.conns.get_mut(&2).unwrap())
+            .into_iter()
+            .filter_map(|m| match m {
+                Msg::Event(e) => Some(e.code),
+                _ => None,
+            })
+            .collect();
+        assert!(join_ev_codes.contains(&41), "group-0 cached event replayed");
+        assert!(
+            !join_ev_codes.contains(&42),
+            "non-zero group cached event must not replay on join"
+        );
+        let _ = decode_msgs(srv.conns.get_mut(&1).unwrap());
+
+        // Voice event 202 on group 5, channel 1 (unreliable): actor 2 not in group 5 yet -> dropped.
+        srv.on_raise_event(
+            1,
+            Request {
+                code: op::RAISE_EVENT,
+                params: vec![
+                    (key::CODE, Value::Byte(202)),
+                    (key::GROUP, Value::Byte(5)),
+                    (key::DATA, Value::Bytes(vec![1, 2, 3])),
+                ],
+            },
+            1,
+            false,
+            20,
+        );
+        assert!(decode_msgs(srv.conns.get_mut(&2).unwrap()).is_empty());
+
+        // Actor 2 subscribes to group 5 via CHANGE_GROUPS -> receives voice event 202 on channel 1.
+        srv.on_op(
+            2,
+            Request {
+                code: op::CHANGE_GROUPS,
+                params: vec![(key::ADD, Value::Bytes(vec![5]))],
+            },
+            0,
+            true,
+            false,
+            30,
+        );
+        let _ = decode_msgs(srv.conns.get_mut(&2).unwrap());
+        srv.on_raise_event(
+            1,
+            Request {
+                code: op::RAISE_EVENT,
+                params: vec![
+                    (key::CODE, Value::Byte(202)),
+                    (key::GROUP, Value::Byte(5)),
+                    (key::DATA, Value::Bytes(vec![4, 5, 6])),
+                ],
+            },
+            1,
+            false,
+            40,
+        );
+        let voice_msgs = decode_msgs(srv.conns.get_mut(&2).unwrap());
+        assert!(
+            voice_msgs
+                .iter()
+                .any(|m| matches!(m, Msg::Event(e) if e.code == 202)),
+            "subscribed actor should receive voice event 202"
+        );
+
+        // Empty REMOVE array unsubscribes from all non-zero groups.
+        srv.on_op(
+            2,
+            Request {
+                code: op::CHANGE_GROUPS,
+                params: vec![(key::REMOVE, Value::Bytes(vec![]))],
+            },
+            0,
+            true,
+            false,
+            50,
+        );
+        let _ = decode_msgs(srv.conns.get_mut(&2).unwrap());
+        srv.on_raise_event(
+            1,
+            Request {
+                code: op::RAISE_EVENT,
+                params: vec![
+                    (key::CODE, Value::Byte(202)),
+                    (key::GROUP, Value::Byte(5)),
+                    (key::DATA, Value::Bytes(vec![7, 8, 9])),
+                ],
+            },
+            1,
+            false,
+            60,
+        );
+        assert!(decode_msgs(srv.conns.get_mut(&2).unwrap()).is_empty());
     }
 }

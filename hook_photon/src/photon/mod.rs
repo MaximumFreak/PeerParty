@@ -179,17 +179,18 @@ fn is_voice_room(name: &str) -> bool {
 /// The active rooms this PC's own game is in on PeerParty's Photon servers, as
 /// `(room_name, actor_nr)` pairs. Photon has no invites: the overlay says how
 /// players join it instead.
-static LOCAL_ROOMS: Mutex<Vec<(String, i32)>> = Mutex::new("photon.local_rooms", Vec::new());
+static LOCAL_ROOMS: Mutex<Vec<(String, String, i32)>> =
+    Mutex::new("photon.local_rooms", Vec::new());
 
 /// Picks the room to surface from `LOCAL_ROOMS`: prefer the most recently joined
 /// non-voice room so a Photon Voice secondary room doesn't clobber the gameplay room.
-fn pick_local_room(rooms: &[(String, i32)]) -> Option<String> {
+fn pick_local_room(rooms: &[(String, String, i32)]) -> Option<String> {
     rooms
         .iter()
         .rev()
-        .find(|(r, _)| !is_voice_room(r))
+        .find(|(_, r, _)| !is_voice_room(r))
         .or_else(|| rooms.last())
-        .map(|(r, _)| r.clone())
+        .map(|(_, r, _)| r.clone())
 }
 
 /// The room this PC's game is in on PeerParty's Photon servers, if any.
@@ -207,23 +208,25 @@ pub(crate) fn from_this_pc(addr: SocketAddr) -> bool {
         && crate::net::vlan::other_slot_peer_for_backing(addr.ip()).is_none()
 }
 
-/// A client from this PC (loopback) joined `room` as actor `nr` (server.rs).
-pub(crate) fn joined_locally(room: &str, nr: i32) {
+/// A client from this PC (loopback) joined `(app_id, room)` as actor `nr` (server.rs).
+pub(crate) fn joined_locally(app_id: &str, room: &str, nr: i32) {
     let mut rooms = lock_sdk(&LOCAL_ROOMS, "photon.local_rooms");
-    rooms.retain(|(name, actor)| !(name == room && *actor == nr));
-    rooms.push((room.to_string(), nr));
+    rooms.retain(|(app, name, actor)| !(app == app_id && name == room && *actor == nr));
+    rooms.push((app_id.to_string(), room.to_string(), nr));
 }
 
-/// Actor `nr` left `room` (server.rs): remove only that entry so leaving a secondary
-/// (e.g. voice) room does not wipe the active gameplay room.
-pub(crate) fn left(room: &str, nr: i32) {
+/// Actor `nr` left `(app_id, room)` (server.rs): remove only that entry so leaving a
+/// secondary (e.g. voice) room—even one sharing the same room name under another
+/// AppId—does not wipe the active gameplay room.
+pub(crate) fn left(app_id: &str, room: &str, nr: i32) {
     let mut rooms = lock_sdk(&LOCAL_ROOMS, "photon.local_rooms");
-    rooms.retain(|(name, actor)| !(name == room && *actor == nr));
+    rooms.retain(|(app, name, actor)| !(app == app_id && name == room && *actor == nr));
 }
 
 /// A room with players on this PC's Photon servers: where its players connect from.
 #[derive(Clone)]
 struct RoomSnap {
+    app_id: String,
     code: String,
     addrs: Vec<SocketAddr>,
     max: u8,
@@ -266,12 +269,13 @@ fn peer_at(lan: &peerparty_core::Lan, addr: SocketAddr) -> Option<PeerId> {
 }
 
 /// Who is in a room of ours now (server.rs). Empty `addrs`: the room is gone.
-pub(crate) fn room_changed(code: &str, addrs: Vec<SocketAddr>, max: u8) {
+pub(crate) fn room_changed(app_id: &str, code: &str, addrs: Vec<SocketAddr>, max: u8) {
     {
         let mut r = lock_sdk(&ROOMS, "photon.rooms");
-        r.retain(|x| x.code != code);
+        r.retain(|x| !(x.app_id == app_id && x.code == code));
         if !addrs.is_empty() {
             r.push(RoomSnap {
+                app_id: app_id.to_string(),
                 code: code.to_string(),
                 addrs,
                 max,
@@ -874,24 +878,31 @@ mod glue_tests {
         assert!(!is_voice_room("ABCD"));
         assert!(!is_voice_room("voice_lobby"));
 
-        let mut local = vec![("ABCD".to_string(), 1)];
+        let mut local = vec![("app-game".to_string(), "ABCD".to_string(), 1)];
         assert_eq!(pick_local_room(&local), Some("ABCD".to_string()));
-        local.push(("ABCD_voice_".to_string(), 1));
+        local.push(("app-voice".to_string(), "ABCD_voice_".to_string(), 1));
         assert_eq!(pick_local_room(&local), Some("ABCD".to_string()));
-        local.retain(|(r, a)| !(r == "ABCD_voice_" && *a == 1));
+        local.retain(|(app, r, a)| !(app == "app-voice" && r == "ABCD_voice_" && *a == 1));
+        assert_eq!(pick_local_room(&local), Some("ABCD".to_string()));
+        // Same room code under a different AppId (e.g. Realtime + Voice sharing room name)
+        // must not overwrite or wipe the primary room on leave.
+        local.push(("app-voice".to_string(), "ABCD".to_string(), 1));
+        local.retain(|(app, r, a)| !(app == "app-voice" && r == "ABCD" && *a == 1));
         assert_eq!(pick_local_room(&local), Some("ABCD".to_string()));
         local.clear();
-        local.push(("ONLY_voice".to_string(), 2));
+        local.push(("app-voice".to_string(), "ONLY_voice".to_string(), 2));
         assert_eq!(pick_local_room(&local), Some("ONLY_voice".to_string()));
 
         let me = PeerId::random();
         let other = PeerId::random();
         let voice = RoomSnap {
+            app_id: "app-voice".into(),
             code: "ABCD_voice_".into(),
             addrs: vec![],
             max: 4,
         };
         let game = RoomSnap {
+            app_id: "app-game".into(),
             code: "ABCD".into(),
             addrs: vec![],
             max: 4,

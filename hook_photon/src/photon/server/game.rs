@@ -87,6 +87,7 @@ pub(super) struct Cached {
     pub(super) channel: u8,
     pub(super) reliable: bool,
     pub(super) slice: i32,
+    pub(super) group: u8,
 }
 
 pub(super) struct Game {
