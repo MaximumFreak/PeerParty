@@ -11,6 +11,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -45,307 +46,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Check formatting (rustfmt)
-        run: |
-          set -euo pipefail
-          CHANNEL="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
-          if [ -z "$CHANNEL" ]; then
-            echo "Failed to read channel from rust-toolchain.toml" >&2
-            exit 1
-          fi
-          for i in 1 2 3; do
-            if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt --no-self-update; then
-              break
-            fi
-            if [ "$i" -eq 3 ]; then
-              echo "rustup toolchain install failed" >&2
-              exit 1
-            fi
-            sleep $((i * 5))
-          done
-          RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --all -- --check
-
       - name: Repository hygiene checks
         run: |
-          python3 - << 'EOF'
-          import pathlib, re, subprocess, sys, tomllib
-
-          required = [
-              "LICENSE",
-              "LEGAL.md",
-              "README.md",
-              "SECURITY.md",
-              "AGENTS.md",
-              "THIRD-PARTY-NOTICES.md",
-              "hook_photon/src/photon/LICENSE-Luxon",
-              "vendor/retour/LICENSE",
-          ]
-          missing = [f for f in required if not pathlib.Path(f).is_file()]
-          if missing:
-              sys.exit(f"Missing required files: {', '.join(missing)}")
-
-          banned = {
-              ".exe", ".dll", ".pdb", ".lib", ".exp", ".sys", ".bin", ".dat", ".pak",
-              ".zip", ".7z", ".rar", ".tar", ".gz", ".cab", ".msi", ".so", ".dylib",
-              ".obj", ".o", ".a",
-          }
-          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-          bad = [p for p in tracked if pathlib.Path(p).suffix.lower() in banned]
-          if bad:
-              sys.exit("Banned binary or archive files tracked in git:\n" + "\n".join(bad))
-
-          ws = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
-          members = ws.get("workspace", {}).get("members", [])
-          if not members:
-              sys.exit("Cargo.toml: empty [workspace].members")
-          if len(members) != len(set(members)):
-              dups = sorted({m for m in members if members.count(m) > 1})
-              sys.exit(f"Cargo.toml: duplicate workspace members: {', '.join(dups)}")
-
-          for member in members:
-              member_dir = pathlib.Path(member)
-              if not member_dir.is_dir():
-                  sys.exit(f"Cargo.toml: workspace member directory missing on disk: {member}")
-              manifest = member_dir / "Cargo.toml"
-              if not manifest.is_file():
-                  sys.exit(f"Cargo.toml: workspace member manifest missing on disk: {manifest}")
-              if not (member_dir / "src").is_dir():
-                  sys.exit(f"Cargo.toml: workspace member src/ directory missing on disk: {member}/src")
-              text = manifest.read_text(encoding="utf-8")
-              if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
-                  sys.exit(f"{manifest}: missing license field")
-
-          disk_crates = sorted(
-              p.parent.as_posix() for p in pathlib.Path(".").glob("*/Cargo.toml")
-          )
-          orphan_crates = sorted(set(disk_crates) - set(members))
-          if orphan_crates:
-              sys.exit(
-                  "Top-level crate directories missing from Cargo.toml [workspace].members:\n"
-                  + "\n".join(orphan_crates)
-              )
-
-          hook_members = sorted(m for m in members if m == "hook" or m.startswith("hook_"))
-          hook_src_dirs = [f"{m}/src" for m in hook_members]
-          launcher_src_dirs = sorted(
-              f"{m}/src" for m in members if m == "launcher" or m.startswith("launcher_")
-          )
-          vk_src_dirs = ["vk_layer/src"] if "vk_layer" in members else []
-          all_src_dirs = sorted(f"{m}/src" for m in members)
-
-          # Verify expected core/protocol/vk_proto/hook* crates are covered by the hygiene scans.
-          expected_scan_crates = {"base", "core", "protocol", "vk_proto", *hook_members}
-          missing_unwrap_coverage = sorted(
-              m for m in expected_scan_crates if f"{m}/src" not in all_src_dirs
-          )
-          if missing_unwrap_coverage:
-              sys.exit(
-                  "Workspace crates missing from brittle .unwrap() hygiene scan: "
-                  + ", ".join(missing_unwrap_coverage)
-              )
-          if "hook_rt/src" not in hook_src_dirs:
-              sys.exit("hook_rt/src missing from hook_src_dirs hygiene scan list")
-
-          # Every production extern FFI entry point in hook*/src/ and vk_layer/src/ must be
-          # wrapped in ffi_fn! (or explicitly allowlisted below with direct catch_unwind/catch_ffi)
-          # so Rust 2024's nounwind extern ABI never aborts the game process on a panic.
-          ffi_allowlist = {
-              ("hook/src/lib.rs", "DllMain"),
-              ("hook/src/curl/mod.rs", "setopt"),
-              ("hook/src/sys/swap.rs", "chained_get_proc"),
-          }
-          for rel, fn_name in sorted(ffi_allowlist):
-              p = pathlib.Path(rel)
-              if not p.is_file():
-                  sys.exit(f"Stale ffi_allowlist path (file missing): {rel}")
-              if not re.search(rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")):
-                  sys.exit(f"Stale ffi_allowlist symbol `{fn_name}` not found in {rel}")
-          test_mod_re = re.compile(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+")
-          ffi_fn_prefix_re = re.compile(
-              r"ffi_fn!\s*\{\s*(?:on_panic\s*=\s*[^;]+;\s*)?(?://[^\n]*\n\s*|#\[[^\]]*\]\s*)*\Z"
-          )
-          bare_ffi = []
-          for root in [*hook_src_dirs, *vk_src_dirs]:
-              is_vk = root == "vk_layer/src"
-              pat = (
-                  r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
-                  if is_vk
-                  else r'(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
-              )
-              for f in sorted(pathlib.Path(root).rglob("*.rs")):
-                  if "test" in f.name:
-                      continue
-                  text = f.read_text(encoding="utf-8")
-                  tm = test_mod_re.search(text) if is_vk else re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
-                  prod = text[:tm.start()] if tm else text
-                  rel = f.as_posix()
-                  for m in re.finditer(pat, prod):
-                      if (rel, m.group(1)) in ffi_allowlist:
-                          continue
-                      if is_vk and ffi_fn_prefix_re.search(prod[:m.start()]):
-                          continue
-                      snip = prod[m.end():m.end() + 300]
-                      semi, brace = snip.find(";"), snip.find("{")
-                      if brace != -1 and (semi == -1 or brace < semi):
-                          ln = prod[:m.start()].count("\n") + 1
-                          bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
-          if bare_ffi:
-              sys.exit("Bare extern FFI entry points in hook/src or vk_layer/src (wrap in ffi_fn!):\n" + "\n".join(bare_ffi))
-
-          # Reject brittle map/option/collection `.unwrap()` calls in production
-          # base/core/hook/launcher/vk_layer code so a missing entry or race cannot panic
-          # the launcher, a networking thread, or an injected game hook.
-          # (OnceLock `.get().unwrap()`, slice `.try_into().unwrap()`, and infallible `last_mut()`
-          # after `push()` are intentionally excluded.)
-          cfg_test_re = re.compile(r"^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
-
-          def iter_prod_lines(path):
-              lines = path.read_text(encoding="utf-8").splitlines()
-              if any(l.strip().startswith("#![cfg(test)]") for l in lines[:20]):
-                  return
-              in_test_item = False
-              test_brace_depth = 0
-              seen_test_brace = False
-              for i, line in enumerate(lines, 1):
-                  code = line.split("//", 1)[0]
-                  if not in_test_item:
-                      m = cfg_test_re.match(code)
-                      if m:
-                          in_test_item = True
-                          test_brace_depth = 0
-                          seen_test_brace = False
-                          after = code[m.end():]
-                          opens = after.count("{")
-                          closes = after.count("}")
-                          if opens > 0:
-                              seen_test_brace = True
-                              test_brace_depth += opens - closes
-                              if test_brace_depth <= 0:
-                                  in_test_item = False
-                          elif ";" in after:
-                              in_test_item = False
-                          continue
-                  else:
-                      opens = code.count("{")
-                      closes = code.count("}")
-                      if opens > 0:
-                          seen_test_brace = True
-                      test_brace_depth += opens - closes
-                      if (seen_test_brace and test_brace_depth <= 0) or (not seen_test_brace and ";" in code):
-                          in_test_item = False
-                      continue
-                  yield i, line, code
-
-          brittle_unwrap_re = re.compile(
-              r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
-          )
-          brittle_unwraps = []
-          for root in all_src_dirs:
-              for f in sorted(pathlib.Path(root).rglob("*.rs")):
-                  rel = f.as_posix()
-                  if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
-                      continue
-                  for i, line, code in iter_prod_lines(f):
-                      if brittle_unwrap_re.search(code):
-                          brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
-          if brittle_unwraps:
-              sys.exit("Brittle map/option .unwrap() in workspace production code:\n" + "\n".join(brittle_unwraps))
-
-          # Ban raw detour types in production hook*/src/ outside hook_rt/src/ so all
-          # detours go through DetourSlot (hook_lock serialization + non-panicking access).
-          raw_detour_re = re.compile(r"OnceLock\s*<\s*GenericDetour|\b(?:RawDetour|static_detour)\b")
-          raw_detours = []
-          for root in hook_src_dirs:
-              if root == "hook_rt/src":
-                  continue
-              for f in sorted(pathlib.Path(root).rglob("*.rs")):
-                  rel = f.as_posix()
-                  if "test" in f.name or "/tests/" in rel:
-                      continue
-                  for i, line, code in iter_prod_lines(f):
-                      if raw_detour_re.search(code):
-                          raw_detours.append(f"{rel}:{i} {line.strip()}")
-          if raw_detours:
-              sys.exit("Raw detour types outside hook_rt/src (use DetourSlot):\n" + "\n".join(raw_detours))
-
-          # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex in
-          # production hook*/src/ outside hook_rt/src/ so every hook lock participates in
-          # contention/deadlock tracing (traced::Mutex). Strip traced::{...} groups before
-          # matching and join multi-line `use` statements so nested traced imports do not
-          # false-positive and rustfmt-wrapped imports do not slip past.
-          traced_group_re = re.compile(r"\btraced::\{[^{}]*\}")
-          untraced_mutex_re = re.compile(
-              r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
-          )
-          untraced_mutexes = []
-          for root in hook_src_dirs:
-              if root == "hook_rt/src":
-                  continue
-              for f in sorted(pathlib.Path(root).rglob("*.rs")):
-                  rel = f.as_posix()
-                  if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
-                      continue
-                  buf_start = None
-                  buf_parts = []
-                  for i, line, code in iter_prod_lines(f):
-                      if buf_start is not None:
-                          buf_parts.append(code.strip())
-                          if ";" in code:
-                              joined = " ".join(buf_parts)
-                              if untraced_mutex_re.search(traced_group_re.sub("", joined)):
-                                  untraced_mutexes.append(f"{rel}:{buf_start} {joined}")
-                              buf_start = None
-                              buf_parts = []
-                          continue
-                      stripped = code.lstrip()
-                      if (
-                          stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
-                          and ";" not in code
-                      ):
-                          buf_start = i
-                          buf_parts = [code.strip()]
-                          continue
-                      if untraced_mutex_re.search(traced_group_re.sub("", code)):
-                          untraced_mutexes.append(f"{rel}:{i} {line.strip()}")
-          if untraced_mutexes:
-              sys.exit(
-                  "Untraced Mutex in hook*/src/ outside hook_rt/src (use traced::Mutex):\n"
-                  + "\n".join(untraced_mutexes)
-              )
-
-          # Enforce centralized PEERPARTY_* environment variable constants:
-          # production code outside protocol/src/env.rs (and core/src/env.rs, since
-          # peerparty_core intentionally has no dependency on peerparty_protocol) must
-          # reference env constants instead of raw "PEERPARTY_..." string literals
-          # (compile-time env!()/option_env!() macros syntactically require literals).
-          env_allowlist = {"protocol/src/env.rs", "core/src/env.rs"}
-          missing_env_allowlist = [rel for rel in sorted(env_allowlist) if not pathlib.Path(rel).is_file()]
-          if missing_env_allowlist:
-              sys.exit(
-                  "Stale env_allowlist paths (missing on disk): "
-                  + ", ".join(missing_env_allowlist)
-              )
-          env_lit_re = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+"')
-          raw_env_lits = []
-          for member in members:
-              src_dir = pathlib.Path(member) / "src"
-              if not src_dir.is_dir():
-                  continue
-              for f in sorted(src_dir.rglob("*.rs")):
-                  rel = f.as_posix()
-                  if rel in env_allowlist or "test" in f.name or "/tests/" in rel:
-                      continue
-                  for i, line, code in iter_prod_lines(f):
-                      if env_lit_re.search(code):
-                          raw_env_lits.append(f"{rel}:{i} {line.strip()}")
-          if raw_env_lits:
-              sys.exit(
-                  "Raw PEERPARTY_* string literals outside protocol/src/env.rs (use peerparty_protocol::env::*):\n"
-                  + "\n".join(raw_env_lits)
-              )
-
-          print("Hygiene checks passed.")
-          EOF
+          python3 tools/hygiene_check.py
           python3 -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Compute affected crates and hook cache key
@@ -368,6 +71,43 @@ jobs:
           lookup-only: true
           enableCrossOsArchive: true
 
+  fmt:
+    name: Format Check (rustfmt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Cache rustfmt toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.rustup/toolchains
+          key: rustfmt-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+
+      - name: Check formatting (rustfmt)
+        run: |
+          set -euo pipefail
+          CHANNEL="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
+          if [ -z "$CHANNEL" ]; then
+            echo "Failed to read channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          if ! RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --version >/dev/null 2>&1; then
+            for i in 1 2 3; do
+              if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt --no-self-update; then
+                break
+              fi
+              if [ "$i" -eq 3 ]; then
+                echo "rustup toolchain install failed" >&2
+                exit 1
+              fi
+              sleep $((i * 5))
+            done
+          fi
+          RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --all -- --check
+
   win-core:
     name: Windows Tests (core)
     needs: changes
@@ -386,7 +126,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-dev-core
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
@@ -434,7 +173,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-dev-hook-v2
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
@@ -484,7 +222,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-clippy
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
@@ -542,7 +279,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-dev-launcher
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
@@ -593,44 +329,17 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-testexe-hook-x64-v2
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: Build and verify x64 hook DLL
-        shell: pwsh
-        env:
-          RUSTC_WRAPPER: sccache
-        run: |
-          $ErrorActionPreference = "Stop"
-          $workspace = (Get-Location).Path
-          $target = Join-Path $workspace "target"
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
-          $flags = @(
-            "--remap-path-prefix=$env:USERPROFILE=~",
-            "--remap-path-prefix=$cargoHome=~/.cargo",
-            "--remap-path-prefix=$rustupHome=~/.rustup",
-            "--remap-path-prefix=$target=target",
-            "--remap-path-prefix=$workspace=.",
-            "-Clink-arg=/PDBALTPATH:%_PDB%",
-            "-Ctarget-feature=+crt-static",
-            "-Cforce-frame-pointers=yes"
-          )
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-
-          cargo build --profile testexe --locked -p peerparty_hook --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "x64 hook build failed" }
-          $dll = "target/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll"
-          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path $dll)))
-          if ($latin -match "vcruntime140\.dll") {
-            throw "peerparty_hook64.dll imports vcruntime140.dll; static CRT flag did not apply"
-          }
-          New-Item -ItemType Directory -Force "hook-out" | Out-Null
-          Copy-Item $dll "hook-out/peerparty_hook64.dll"
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x64
+          profile: testexe
+          use-sccache: "true"
 
       - name: Show sccache stats
         if: always()
@@ -665,44 +374,17 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-testexe-hook-x86-v2
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: Build and verify x86 hook DLL
-        shell: pwsh
-        env:
-          RUSTC_WRAPPER: sccache
-        run: |
-          $ErrorActionPreference = "Stop"
-          $workspace = (Get-Location).Path
-          $target = Join-Path $workspace "target"
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
-          $flags = @(
-            "--remap-path-prefix=$env:USERPROFILE=~",
-            "--remap-path-prefix=$cargoHome=~/.cargo",
-            "--remap-path-prefix=$rustupHome=~/.rustup",
-            "--remap-path-prefix=$target=target",
-            "--remap-path-prefix=$workspace=.",
-            "-Clink-arg=/PDBALTPATH:%_PDB%",
-            "-Ctarget-feature=+crt-static",
-            "-Cforce-frame-pointers=yes"
-          )
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-
-          cargo build --profile testexe --locked -p peerparty_hook --target i686-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "x86 hook build failed" }
-          $dll = "target/i686-pc-windows-msvc/testexe/peerparty_hook.dll"
-          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path $dll)))
-          if ($latin -match "vcruntime140\.dll") {
-            throw "peerparty_hook32.dll imports vcruntime140.dll; static CRT flag did not apply"
-          }
-          New-Item -ItemType Directory -Force "hook-out" | Out-Null
-          Copy-Item $dll "hook-out/peerparty_hook32.dll"
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x86
+          profile: testexe
+          use-sccache: "true"
 
       - name: Show sccache stats
         if: always()
@@ -730,13 +412,6 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
 
@@ -772,43 +447,30 @@ jobs:
           key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
-      - name: Install pinned Rust toolchain
+      - name: Check prebuilt hook DLLs
+        id: hooks_check
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           $haveHooks = (Test-Path "hook-dlls/peerparty_hook64.dll") -and (Test-Path "hook-dlls/peerparty_hook32.dll")
-          $targetArgs = if ($haveHooks) { @() } else { @("--target", "i686-pc-windows-msvc") }
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal @targetArgs --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
-          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
-            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
-          }
-          if ($lld) {
-            Write-Host "Enabling lld-link ($($lld.Source ?? $lld.FullName)) for Windows MSVC targets"
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "CARGO_TARGET_I686_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
           if ($haveHooks) {
             $dir = (Resolve-Path "hook-dlls").Path
             "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "need_i686=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             Write-Host "Using prebuilt hook DLLs from $dir"
           } else {
+            "need_i686=i686-pc-windows-msvc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
           }
+
+      - name: Setup Rust (Windows)
+        uses: ./.github/actions/setup-rust-win
+        with:
+          target: ${{ steps.hooks_check.outputs.need_i686 }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-testexe-launcher-v2
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
@@ -849,86 +511,15 @@ jobs:
         run: sccache --show-stats
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $exe = (Resolve-Path "target/testexe/peerparty.exe").Path
-          $exeBytes = [IO.File]::ReadAllBytes($exe)
-          $latin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
-          if ($latin -match "vcruntime140\.dll") {
-            throw "peerparty.exe imports vcruntime140.dll; static CRT flag did not apply"
-          }
-
-          $hook64 = if (Test-Path "hook-dlls/peerparty_hook64.dll") { "hook-dlls/peerparty_hook64.dll" } else { "target/hook/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll" }
-          $hook32 = if (Test-Path "hook-dlls/peerparty_hook32.dll") { "hook-dlls/peerparty_hook32.dll" } else { "target/hook/i686-pc-windows-msvc/testexe/peerparty_hook.dll" }
-          foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
-            $want = (Get-Item $entry[1]).Length
-            if ($want -le 0) { throw "$($entry[2]) hook DLL is empty" }
-            $found = $false
-            foreach ($m in [regex]::Matches($latin, [regex]::Escape($entry[0] + [char]0 + [char]0))) {
-              if ($m.Index + 16 -le $exeBytes.Length -and [BitConverter]::ToUInt64($exeBytes, $m.Index + 8) -eq $want) {
-                $found = $true
-              }
-            }
-            if (-not $found) { throw "Embedded $($entry[2]) hook DLL header check failed" }
-          }
-
-          powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
-          if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
+        uses: ./.github/actions/verify-win-exe
+        with:
+          exe: target/testexe/peerparty.exe
+          fallback-profile: testexe
 
       - name: Run headless Windows runtime probes
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $exe = (Resolve-Path "target/testexe/peerparty.exe").Path
-
-          $helpOut = (& $exe --help 2>&1 | Out-String)
-          if ($LASTEXITCODE -ne 0 -or $helpOut -notmatch '--split-screen' -or $helpOut -notmatch '--new-room') {
-            throw "peerparty.exe --help smoke check failed (exit=$LASTEXITCODE): $helpOut"
-          }
-          $roomOut = (& $exe --new-room 2>&1 | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $roomOut -notmatch 'PP1-[A-Z0-9-]+') {
-            throw "peerparty.exe --new-room smoke check failed (exit=$LASTEXITCODE): $roomOut"
-          }
-          Write-Host "CLI smoke checks passed (--help, --new-room)."
-
-          # Run the deterministic SDK-free Windows runtime probes:
-          # - split_screen: hook injection, starter-to-game handover, LocalLow/Registry/GameDir
-          #   save isolation, XInput/keyboard virtual input block, Close all teardown, --player 2
-          # - warp_capture: headless WARP D3D11/DXGI GPU capture (zero-copy virtual DXGI swapchain
-          #   and real swapchain D3d11Capture copy-capture, resize handling, shared-ring delivery,
-          #   and clean teardown)
-          # - warp_d3d12_capture: headless WARP D3D12/DXGI GPU capture (zero-copy virtual DXGI
-          #   swapchain and real swapchain D3d12Capture copy-capture, resize handling, shared-ring
-          #   delivery, and clean teardown)
-          # - window_input_probe: headless hook_window/hook_input runtime probe (focus/foreground
-          #   spoofing, WM_CAPTURECHANGED suppression, WH_KEYBOARD_LL/WH_MOUSE_LL interception,
-          #   and ClipCursor containment)
-          # - opengl_capture: headless software GDI OpenGL capture (opengl32.dll SwapBuffers hook,
-          #   readback into the shared-memory frame ring, resize handling, and clean teardown)
-          # - saves_isolation: headless hook_saves isolation probe (concurrent APPDATA/LOCALAPPDATA
-          #   writes, GetFileAttributesW/FindFirstFileW/MoveFileExW/DeleteFileW/INI isolation,
-          #   on-disk per-slot persistence, and clean teardown)
-          # - pf_rest: two-copy local PlayFab HTTPS/TLS REST lobby, stats, user data, and friends
-          # - ugs: two-copy local Unity Gaming Services auth, lobby, Wire WebSocket, and Relay UDP
-          # - ipfwd: two-copy typed-IP async Winsock overlapped UDP forwarding over loopback room
-          # - party_chat: two-copy PlayFab Party chat, text, permissions, and manual voice streams
-          # - starter / starter_menu: starter-to-game SDK handover and first-player slot ownership
-          $expectedProbes = @("split_screen", "warp_capture", "warp_d3d12_capture", "window_input_probe", "opengl_capture", "saves_isolation", "pf_rest", "ugs", "ipfwd", "party_chat", "starter", "starter_menu")
-          $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Only ($expectedProbes -join ",") -Jobs 4 | Tee-Object -FilePath $probeLog
-          $probeRc = $LASTEXITCODE
-          $probeText = if (Test-Path $probeLog) { Get-Content -LiteralPath $probeLog -Raw } else { "" }
-          $missing = @($expectedProbes | Where-Object { $probeText -notmatch "(?m)^$([regex]::Escape($_))\s+pass\b" })
-          if ($probeRc -ne 0 -or $missing.Count -gt 0) {
-            Write-Host "::group::Failed runtime probe job logs"
-            Get-ChildItem -Path (Join-Path $env:TEMP "ppwork") -Recurse -Include "out.txt","err.txt","*.err" -ErrorAction SilentlyContinue | ForEach-Object {
-              Write-Host "=== $($_.FullName) ==="
-              Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
-            }
-            Write-Host "::endgroup::"
-            throw "Headless Windows runtime probes failed (exit=$probeRc, missing=$($missing -join ','))"
-          }
+        uses: ./.github/actions/run-win-probes
+        with:
+          exe: target/testexe/peerparty.exe
 
       - name: Upload peerparty.exe build artifact
         uses: actions/upload-artifact@v6
@@ -959,7 +550,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-linux-dev-v3
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
@@ -974,8 +564,10 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          apt-get update -qq -o Acquire::Retries=3
-          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
+          if ! command -v xvfb-run >/dev/null 2>&1 || [ ! -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            apt-get update -qq -o Acquire::Retries=3
+            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
+          fi
 
       - name: Run Linux Clippy and tests
         shell: bash
@@ -1050,7 +642,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-linux-testexe-launcher-v3
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
@@ -1095,8 +686,10 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          apt-get update -qq -o Acquire::Retries=3
-          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
+          if ! command -v xvfb-run >/dev/null 2>&1 || [ ! -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            apt-get update -qq -o Acquire::Retries=3
+            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
+          fi
           python3 tests/linux_runtime_probe.py \
             --peerparty target/testexe/peerparty \
             --vk-layer target/release/libpeerparty_vk_layer.so
@@ -1130,6 +723,7 @@ jobs:
     name: Build & Test
     needs:
       - changes
+      - fmt
       - win-core
       - win-hook
       - win-clippy
@@ -1154,7 +748,7 @@ jobs:
           for name, info in needs.items():
               res = info.get("result", "unknown")
               print(f"  {name}: {res}")
-              if name == "changes" and res != "success":
+              if name in ("changes", "fmt") and res != "success":
                   bad.append((name, res))
               elif res not in ("success", "skipped"):
                   bad.append((name, res))
@@ -1286,68 +880,9 @@ jobs:
 
       - name: Update rolling nightly tag and pre-release
         if: steps.guard.outputs.should_publish == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          WIN_SHA: ${{ steps.win_sha.outputs.sha256 }}
-          LINUX_SHA: ${{ steps.package.outputs.sha256 }}
-          TARGET_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          retry() {
-            local attempt=1 delay=2
-            while true; do
-              if "$@"; then
-                return 0
-              fi
-              if [ "$attempt" -ge 5 ]; then
-                echo "Command failed after $attempt attempts: $*" >&2
-                return 1
-              fi
-              echo "Attempt $attempt failed; retrying in ${delay}s: $*" >&2
-              sleep "$delay"
-              attempt=$((attempt + 1))
-              delay=$((delay * 2))
-            done
-          }
-
-          SHORT_SHA="${TARGET_SHA:0:7}"
-          STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          TITLE="PeerParty Nightly (${SHORT_SHA})"
-          NOTES=$(printf 'Rolling build from `main`.\n\nCommit: `%s`\nBuilt: %s\n\nSHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$TARGET_SHA" "$STAMP" "$WIN_SHA" "$LINUX_SHA")
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f nightly "$TARGET_SHA"
-          retry git push -f origin refs/tags/nightly
-          # Brief settle pause after force-updating the tag before mutating the linked release.
-          sleep 2
-
-          if gh release view nightly >/dev/null 2>&1; then
-            retry gh release edit nightly \
-              --title "$TITLE" \
-              --notes "$NOTES" \
-              --target "$TARGET_SHA" \
-              --prerelease
-            retry gh release upload nightly \
-              release-assets/peerparty.exe \
-              release-assets/peerparty.exe.sha256 \
-              release-assets/PeerParty-Linux-SteamOS.AppImage \
-              release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
-              THIRD-PARTY-NOTICES.md \
-              --clobber
-            gh release delete-asset nightly peerparty-linux-x86_64.tar.gz --yes 2>/dev/null || true
-            gh release delete-asset nightly peerparty-linux-x86_64.tar.gz.sha256 --yes 2>/dev/null || true
-            gh release delete-asset nightly PeerParty-x86_64.AppImage --yes 2>/dev/null || true
-            gh release delete-asset nightly PeerParty-x86_64.AppImage.sha256 --yes 2>/dev/null || true
-          else
-            retry gh release create nightly \
-              release-assets/peerparty.exe \
-              release-assets/peerparty.exe.sha256 \
-              release-assets/PeerParty-Linux-SteamOS.AppImage \
-              release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
-              THIRD-PARTY-NOTICES.md \
-              --target "$TARGET_SHA" \
-              --title "$TITLE" \
-              --notes "$NOTES" \
-              --prerelease
-          fi
+        uses: ./.github/actions/publish-nightly
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          win-sha: ${{ steps.win_sha.outputs.sha256 }}
+          linux-sha: ${{ steps.package.outputs.sha256 }}
+          target-sha: ${{ github.sha }}

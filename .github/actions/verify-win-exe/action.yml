@@ -1,0 +1,81 @@
+name: Verify Windows peerparty.exe
+description: Verifies static CRT, embedded x64/x86 hook DLL headers, DLL search safety, and optional SHA-256 staging.
+
+inputs:
+  exe:
+    description: Path to built peerparty.exe
+    required: true
+  hook64:
+    description: Path to x64 hook DLL (fallback checked if missing)
+    required: false
+    default: "hook-dlls/peerparty_hook64.dll"
+  hook32:
+    description: Path to x86 hook DLL (fallback checked if missing)
+    required: false
+    default: "hook-dlls/peerparty_hook32.dll"
+  fallback-profile:
+    description: Fallback hook profile directory under target/hook/<triple>/<profile> when prebuilt hook-dlls are absent
+    required: false
+    default: "testexe"
+  dist-dir:
+    description: Optional output directory to copy peerparty.exe and peerparty.exe.sha256 into
+    required: false
+    default: ""
+
+outputs:
+  sha256:
+    description: Lowercase SHA-256 digest of peerparty.exe
+    value: ${{ steps.verify.outputs.sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - name: Verify embedded hooks, static CRT, and DLL search safety
+      id: verify
+      shell: pwsh
+      env:
+        VERIFY_EXE: ${{ inputs.exe }}
+        VERIFY_HOOK64: ${{ inputs.hook64 }}
+        VERIFY_HOOK32: ${{ inputs.hook32 }}
+        FALLBACK_PROFILE: ${{ inputs.fallback-profile }}
+        DIST_DIR: ${{ inputs.dist-dir }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $exe = (Resolve-Path $env:VERIFY_EXE).Path
+        $hook64Path = if (Test-Path $env:VERIFY_HOOK64) { $env:VERIFY_HOOK64 } else { "target/hook/x86_64-pc-windows-msvc/$env:FALLBACK_PROFILE/peerparty_hook.dll" }
+        $hook32Path = if (Test-Path $env:VERIFY_HOOK32) { $env:VERIFY_HOOK32 } else { "target/hook/i686-pc-windows-msvc/$env:FALLBACK_PROFILE/peerparty_hook.dll" }
+        $hook64 = (Resolve-Path $hook64Path).Path
+        $hook32 = (Resolve-Path $hook32Path).Path
+
+        foreach ($file in @($exe, $hook64, $hook32)) {
+          $b = [IO.File]::ReadAllBytes($file)
+          $latin = [Text.Encoding]::GetEncoding(28591).GetString($b)
+          if ($latin -match "vcruntime140\.dll") {
+            throw "$file imports vcruntime140.dll; static CRT flag did not apply"
+          }
+        }
+
+        $exeBytes = [IO.File]::ReadAllBytes($exe)
+        $exeLatin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
+        foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
+          $want = (Get-Item $entry[1]).Length
+          if ($want -le 0) { throw "$($entry[2]) hook DLL is empty" }
+          $found = $false
+          foreach ($m in [regex]::Matches($exeLatin, [regex]::Escape($entry[0] + [char]0 + [char]0))) {
+            if ($m.Index + 16 -le $exeBytes.Length -and [BitConverter]::ToUInt64($exeBytes, $m.Index + 8) -eq $want) {
+              $found = $true
+            }
+          }
+          if (-not $found) { throw "Embedded $($entry[2]) hook DLL header check failed" }
+        }
+
+        powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
+        if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
+
+        $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+        if ($env:DIST_DIR) {
+          New-Item -ItemType Directory -Force $env:DIST_DIR | Out-Null
+          Copy-Item $exe (Join-Path $env:DIST_DIR "peerparty.exe")
+          [IO.File]::WriteAllText((Join-Path $env:DIST_DIR "peerparty.exe.sha256"), "$hash  peerparty.exe`n", (New-Object Text.UTF8Encoding $false))
+        }
+        "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

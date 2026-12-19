@@ -1,0 +1,44 @@
+name: Run Headless Windows Runtime Probes
+description: Runs CLI smoke checks and deterministic SDK-free Windows runtime probes against a built peerparty.exe.
+
+inputs:
+  exe:
+    description: Path to built peerparty.exe
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Run headless Windows runtime probes
+      shell: pwsh
+      env:
+        PROBE_EXE: ${{ inputs.exe }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $exe = (Resolve-Path $env:PROBE_EXE).Path
+
+        $helpOut = (& $exe --help 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0 -or $helpOut -notmatch '--split-screen' -or $helpOut -notmatch '--new-room') {
+          throw "peerparty.exe --help smoke check failed (exit=$LASTEXITCODE): $helpOut"
+        }
+        $roomOut = (& $exe --new-room 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $roomOut -notmatch 'PP1-[A-Z0-9-]+') {
+          throw "peerparty.exe --new-room smoke check failed (exit=$LASTEXITCODE): $roomOut"
+        }
+        Write-Host "CLI smoke checks passed (--help, --new-room)."
+
+        $expectedProbes = @("split_screen", "warp_capture", "warp_d3d12_capture", "window_input_probe", "opengl_capture", "saves_isolation", "pf_rest", "ugs", "ipfwd", "party_chat", "starter", "starter_menu")
+        $probeLog = Join-Path $env:RUNNER_TEMP "win-runtime-probes.log"
+        powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_all.ps1 -SkipBuild -Exe $exe -Only ($expectedProbes -join ",") -Jobs 4 | Tee-Object -FilePath $probeLog
+        $probeRc = $LASTEXITCODE
+        $probeText = if (Test-Path $probeLog) { Get-Content -LiteralPath $probeLog -Raw } else { "" }
+        $missing = @($expectedProbes | Where-Object { $probeText -notmatch "(?m)^$([regex]::Escape($_))\s+pass\b" })
+        if ($probeRc -ne 0 -or $missing.Count -gt 0) {
+          Write-Host "::group::Failed runtime probe job logs"
+          Get-ChildItem -Path (Join-Path $env:TEMP "ppwork") -Recurse -Include "out.txt","err.txt","*.err" -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "=== $($_.FullName) ==="
+            Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
+          }
+          Write-Host "::endgroup::"
+          throw "Headless Windows runtime probes failed (exit=$probeRc, missing=$($missing -join ','))"
+        }

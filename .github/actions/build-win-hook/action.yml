@@ -1,0 +1,73 @@
+name: Build Windows Hook DLL
+description: Builds and verifies the x64 or x86 peerparty_hook DLL with static CRT and path remapping.
+
+inputs:
+  arch:
+    description: Target architecture ('x64' or 'x86')
+    required: true
+  profile:
+    description: Cargo build profile ('testexe' or 'release')
+    required: true
+  use-sccache:
+    description: Whether to wrap rustc with sccache ('true' or 'false')
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Build and verify ${{ inputs.arch }} hook DLL (${{ inputs.profile }})
+      shell: pwsh
+      env:
+        HOOK_ARCH: ${{ inputs.arch }}
+        HOOK_PROFILE: ${{ inputs.profile }}
+        USE_SCCACHE: ${{ inputs.use-sccache }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        if ($env:HOOK_ARCH -eq "x64") {
+          $targetTriple = "x86_64-pc-windows-msvc"
+          $outName = "peerparty_hook64.dll"
+        } elseif ($env:HOOK_ARCH -eq "x86") {
+          $targetTriple = "i686-pc-windows-msvc"
+          $outName = "peerparty_hook32.dll"
+        } else {
+          throw "Unsupported arch '$env:HOOK_ARCH' (expected 'x64' or 'x86')"
+        }
+
+        if ($env:USE_SCCACHE -eq "true") {
+          $env:RUSTC_WRAPPER = "sccache"
+        }
+
+        $workspace = (Get-Location).Path
+        $target = Join-Path $workspace "target"
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+        $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+        $flags = @(
+          "--remap-path-prefix=$env:USERPROFILE=~",
+          "--remap-path-prefix=$cargoHome=~/.cargo",
+          "--remap-path-prefix=$rustupHome=~/.rustup",
+          "--remap-path-prefix=$target=target",
+          "--remap-path-prefix=$workspace=.",
+          "-Clink-arg=/PDBALTPATH:%_PDB%",
+          "-Ctarget-feature=+crt-static",
+          "-Cforce-frame-pointers=yes"
+        )
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+
+        if ($env:HOOK_PROFILE -eq "release") {
+          cargo build --release --locked -p peerparty_hook --target $targetTriple
+          $profileDir = "release"
+        } else {
+          cargo build --profile $env:HOOK_PROFILE --locked -p peerparty_hook --target $targetTriple
+          $profileDir = $env:HOOK_PROFILE
+        }
+        if ($LASTEXITCODE -ne 0) { throw "$env:HOOK_ARCH $env:HOOK_PROFILE hook build failed" }
+
+        $dll = (Resolve-Path "target/$targetTriple/$profileDir/peerparty_hook.dll").Path
+        $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($dll))
+        if ($latin -match "vcruntime140\.dll") {
+          throw "$outName imports vcruntime140.dll; static CRT flag did not apply"
+        }
+        New-Item -ItemType Directory -Force "hook-out" | Out-Null
+        Copy-Item $dll "hook-out/$outName"

@@ -102,40 +102,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-testexe-hook-x64-v2
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build x64 hook DLL (testexe profile)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $workspace = (Get-Location).Path
-          $target = Join-Path $workspace "target"
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
-          $flags = @(
-            "--remap-path-prefix=$env:USERPROFILE=~",
-            "--remap-path-prefix=$cargoHome=~/.cargo",
-            "--remap-path-prefix=$rustupHome=~/.rustup",
-            "--remap-path-prefix=$target=target",
-            "--remap-path-prefix=$workspace=.",
-            "-Clink-arg=/PDBALTPATH:%_PDB%",
-            "-Ctarget-feature=+crt-static",
-            "-Cforce-frame-pointers=yes"
-          )
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-
-          cargo build --profile testexe --locked -p peerparty_hook --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "x64 hook build failed" }
-
-          $dll = (Resolve-Path "target/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll").Path
-          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($dll))
-          if ($latin -match "vcruntime140\.dll") {
-            throw "peerparty_hook64.dll imports vcruntime140.dll; static CRT flag did not apply"
-          }
-          New-Item -ItemType Directory -Force "hook-out" | Out-Null
-          Copy-Item $dll "hook-out/peerparty_hook64.dll"
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x64
+          profile: testexe
 
       - name: Upload x64 hook DLL
         uses: actions/upload-artifact@v6
@@ -165,40 +138,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-testexe-hook-x86-v2
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build x86 hook DLL (testexe profile)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $workspace = (Get-Location).Path
-          $target = Join-Path $workspace "target"
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
-          $flags = @(
-            "--remap-path-prefix=$env:USERPROFILE=~",
-            "--remap-path-prefix=$cargoHome=~/.cargo",
-            "--remap-path-prefix=$rustupHome=~/.rustup",
-            "--remap-path-prefix=$target=target",
-            "--remap-path-prefix=$workspace=.",
-            "-Clink-arg=/PDBALTPATH:%_PDB%",
-            "-Ctarget-feature=+crt-static",
-            "-Cforce-frame-pointers=yes"
-          )
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-
-          cargo build --profile testexe --locked -p peerparty_hook --target i686-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "x86 hook build failed" }
-
-          $dll = (Resolve-Path "target/i686-pc-windows-msvc/testexe/peerparty_hook.dll").Path
-          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($dll))
-          if ($latin -match "vcruntime140\.dll") {
-            throw "peerparty_hook32.dll imports vcruntime140.dll; static CRT flag did not apply"
-          }
-          New-Item -ItemType Directory -Force "hook-out" | Out-Null
-          Copy-Item $dll "hook-out/peerparty_hook32.dll"
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x86
+          profile: testexe
 
       - name: Upload x86 hook DLL
         uses: actions/upload-artifact@v6
@@ -223,13 +169,6 @@ jobs:
       sha256: ${{ steps.verify.outputs.sha256 }}
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
 
@@ -264,43 +203,30 @@ jobs:
           key: hooks-testexe-v4-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
-      - name: Install pinned Rust toolchain
+      - name: Check prebuilt hook DLLs
+        id: hooks_check
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           $haveHooks = (Test-Path "hook-dlls/peerparty_hook64.dll") -and (Test-Path "hook-dlls/peerparty_hook32.dll")
-          $targetArgs = if ($haveHooks) { @() } else { @("--target", "i686-pc-windows-msvc") }
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal @targetArgs --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
-          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
-            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
-          }
-          if ($lld) {
-            Write-Host "Enabling lld-link ($($lld.Source ?? $lld.FullName)) for Windows MSVC targets"
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "CARGO_TARGET_I686_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
           if ($haveHooks) {
             $dir = (Resolve-Path "hook-dlls").Path
             "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "need_i686=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             Write-Host "Using prebuilt hook DLLs from $dir"
           } else {
+            "need_i686=i686-pc-windows-msvc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
           }
+
+      - name: Setup Rust (Windows)
+        uses: ./.github/actions/setup-rust-win
+        with:
+          target: ${{ steps.hooks_check.outputs.need_i686 }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-win-testexe-launcher-v2
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Windows peerparty.exe (testexe profile)
@@ -331,43 +257,11 @@ jobs:
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         id: verify
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $exe = (Resolve-Path "target/testexe/peerparty.exe").Path
-          $hook64 = if (Test-Path "hook-dlls/peerparty_hook64.dll") { (Resolve-Path "hook-dlls/peerparty_hook64.dll").Path } else { (Resolve-Path "target/hook/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll").Path }
-          $hook32 = if (Test-Path "hook-dlls/peerparty_hook32.dll") { (Resolve-Path "hook-dlls/peerparty_hook32.dll").Path } else { (Resolve-Path "target/hook/i686-pc-windows-msvc/testexe/peerparty_hook.dll").Path }
-
-          foreach ($file in @($exe, $hook64, $hook32)) {
-            $b = [IO.File]::ReadAllBytes($file)
-            $latin = [Text.Encoding]::GetEncoding(28591).GetString($b)
-            if ($latin -match "vcruntime140\.dll") {
-              throw "$file imports vcruntime140.dll; static CRT flag did not apply"
-            }
-          }
-
-          $exeBytes = [IO.File]::ReadAllBytes($exe)
-          $exeLatin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
-          foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
-            $want = (Get-Item $entry[1]).Length
-            $found = $false
-            foreach ($m in [regex]::Matches($exeLatin, [regex]::Escape($entry[0] + [char]0 + [char]0))) {
-              if ($m.Index + 16 -le $exeBytes.Length -and [BitConverter]::ToUInt64($exeBytes, $m.Index + 8) -eq $want) {
-                $found = $true
-              }
-            }
-            if (-not $found) { throw "Embedded $($entry[2]) hook DLL check failed" }
-          }
-
-          powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
-          if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
-
-          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
-          New-Item -ItemType Directory -Force "dist-win" | Out-Null
-          Copy-Item $exe "dist-win/peerparty.exe"
-          [IO.File]::WriteAllText("dist-win/peerparty.exe.sha256", "$hash  peerparty.exe`n", (New-Object Text.UTF8Encoding $false))
-
-          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        uses: ./.github/actions/verify-win-exe
+        with:
+          exe: target/testexe/peerparty.exe
+          fallback-profile: testexe
+          dist-dir: dist-win
 
       - name: Upload Windows nightly binary
         uses: actions/upload-artifact@v6
@@ -397,7 +291,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-linux-testexe-launcher-v3
-          cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux / SteamOS binary and Vulkan capture layer
@@ -467,68 +360,9 @@ jobs:
         uses: ./.github/actions/package-appimage
 
       - name: Update rolling nightly tag and pre-release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          WIN_SHA: ${{ needs.build-windows.outputs.sha256 }}
-          LINUX_SHA: ${{ steps.package.outputs.sha256 }}
-          TARGET_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          retry() {
-            local attempt=1 delay=2
-            while true; do
-              if "$@"; then
-                return 0
-              fi
-              if [ "$attempt" -ge 5 ]; then
-                echo "Command failed after $attempt attempts: $*" >&2
-                return 1
-              fi
-              echo "Attempt $attempt failed; retrying in ${delay}s: $*" >&2
-              sleep "$delay"
-              attempt=$((attempt + 1))
-              delay=$((delay * 2))
-            done
-          }
-
-          SHORT_SHA="${TARGET_SHA:0:7}"
-          STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          TITLE="PeerParty Nightly (${SHORT_SHA})"
-          NOTES=$(printf 'Rolling build from `main`.\n\nCommit: `%s`\nBuilt: %s\n\nSHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$TARGET_SHA" "$STAMP" "$WIN_SHA" "$LINUX_SHA")
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f nightly "$TARGET_SHA"
-          retry git push -f origin refs/tags/nightly
-          # Brief settle pause after force-updating the tag before mutating the linked release.
-          sleep 2
-
-          if gh release view nightly >/dev/null 2>&1; then
-            retry gh release edit nightly \
-              --title "$TITLE" \
-              --notes "$NOTES" \
-              --target "$TARGET_SHA" \
-              --prerelease
-            retry gh release upload nightly \
-              release-assets/peerparty.exe \
-              release-assets/peerparty.exe.sha256 \
-              release-assets/PeerParty-Linux-SteamOS.AppImage \
-              release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
-              THIRD-PARTY-NOTICES.md \
-              --clobber
-            gh release delete-asset nightly peerparty-linux-x86_64.tar.gz --yes 2>/dev/null || true
-            gh release delete-asset nightly peerparty-linux-x86_64.tar.gz.sha256 --yes 2>/dev/null || true
-            gh release delete-asset nightly PeerParty-x86_64.AppImage --yes 2>/dev/null || true
-            gh release delete-asset nightly PeerParty-x86_64.AppImage.sha256 --yes 2>/dev/null || true
-          else
-            retry gh release create nightly \
-              release-assets/peerparty.exe \
-              release-assets/peerparty.exe.sha256 \
-              release-assets/PeerParty-Linux-SteamOS.AppImage \
-              release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
-              THIRD-PARTY-NOTICES.md \
-              --target "$TARGET_SHA" \
-              --title "$TITLE" \
-              --notes "$NOTES" \
-              --prerelease
-          fi
+        uses: ./.github/actions/publish-nightly
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          win-sha: ${{ needs.build-windows.outputs.sha256 }}
+          linux-sha: ${{ steps.package.outputs.sha256 }}
+          target-sha: ${{ github.sha }}

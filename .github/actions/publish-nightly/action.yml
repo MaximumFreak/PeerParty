@@ -1,0 +1,87 @@
+name: Publish Rolling Nightly Pre-release
+description: Force-updates the rolling nightly tag and GitHub Pre-release assets with retry logic.
+
+inputs:
+  token:
+    description: GitHub token with contents:write permission
+    required: true
+  win-sha:
+    description: SHA-256 digest of peerparty.exe
+    required: true
+  linux-sha:
+    description: SHA-256 digest of PeerParty-Linux-SteamOS.AppImage
+    required: true
+  target-sha:
+    description: Git commit SHA to tag and release
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Update rolling nightly tag and pre-release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        WIN_SHA: ${{ inputs.win-sha }}
+        LINUX_SHA: ${{ inputs.linux-sha }}
+        TARGET_SHA: ${{ inputs.target-sha }}
+      run: |
+        set -euo pipefail
+        retry() {
+          local attempt=1 delay=2
+          while true; do
+            if "$@"; then
+              return 0
+            fi
+            if [ "$attempt" -ge 5 ]; then
+              echo "Command failed after $attempt attempts: $*" >&2
+              return 1
+            fi
+            echo "Attempt $attempt failed; retrying in ${delay}s: $*" >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+            delay=$((delay * 2))
+          done
+        }
+
+        SHORT_SHA="${TARGET_SHA:0:7}"
+        STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
+        TITLE="PeerParty Nightly (${SHORT_SHA})"
+        NOTES=$(printf 'Rolling build from `main`.\n\nCommit: `%s`\nBuilt: %s\n\nSHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$TARGET_SHA" "$STAMP" "$WIN_SHA" "$LINUX_SHA")
+
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git tag -f nightly "$TARGET_SHA"
+        retry git push -f origin refs/tags/nightly
+        # Brief settle pause after force-updating the tag before mutating the linked release.
+        sleep 2
+
+        if gh release view nightly >/dev/null 2>&1; then
+          retry gh release edit nightly \
+            --title "$TITLE" \
+            --notes "$NOTES" \
+            --target "$TARGET_SHA" \
+            --prerelease
+          retry gh release upload nightly \
+            release-assets/peerparty.exe \
+            release-assets/peerparty.exe.sha256 \
+            release-assets/PeerParty-Linux-SteamOS.AppImage \
+            release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+            THIRD-PARTY-NOTICES.md \
+            --clobber
+          gh release delete-asset nightly peerparty-linux-x86_64.tar.gz --yes 2>/dev/null || true
+          gh release delete-asset nightly peerparty-linux-x86_64.tar.gz.sha256 --yes 2>/dev/null || true
+          gh release delete-asset nightly PeerParty-x86_64.AppImage --yes 2>/dev/null || true
+          gh release delete-asset nightly PeerParty-x86_64.AppImage.sha256 --yes 2>/dev/null || true
+        else
+          retry gh release create nightly \
+            release-assets/peerparty.exe \
+            release-assets/peerparty.exe.sha256 \
+            release-assets/PeerParty-Linux-SteamOS.AppImage \
+            release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+            THIRD-PARTY-NOTICES.md \
+            --target "$TARGET_SHA" \
+            --title "$TITLE" \
+            --notes "$NOTES" \
+            --prerelease
+        fi

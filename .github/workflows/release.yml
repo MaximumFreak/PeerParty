@@ -27,6 +27,7 @@ permissions:
   contents: write
   id-token: write
   attestations: write
+  packages: read
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -107,7 +108,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-win-dev-workspace
-          cache-workspace-crates: true
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
@@ -137,36 +137,10 @@ jobs:
           shared-key: release-win-lto-hook-x64
 
       - name: Build shipping x64 hook DLL
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $workspace = (Get-Location).Path
-          $target = Join-Path $workspace "target"
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
-          $flags = @(
-            "--remap-path-prefix=$env:USERPROFILE=~",
-            "--remap-path-prefix=$cargoHome=~/.cargo",
-            "--remap-path-prefix=$rustupHome=~/.rustup",
-            "--remap-path-prefix=$target=target",
-            "--remap-path-prefix=$workspace=.",
-            "-Clink-arg=/PDBALTPATH:%_PDB%",
-            "-Ctarget-feature=+crt-static",
-            "-Cforce-frame-pointers=yes"
-          )
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-
-          cargo build --release --locked -p peerparty_hook --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "x64 release hook build failed" }
-
-          $dll = (Resolve-Path "target/x86_64-pc-windows-msvc/release/peerparty_hook.dll").Path
-          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($dll))
-          if ($latin -match "vcruntime140\.dll") {
-            throw "peerparty_hook64.dll imports vcruntime140.dll; static CRT flag did not apply"
-          }
-          New-Item -ItemType Directory -Force "hook-out" | Out-Null
-          Copy-Item $dll "hook-out/peerparty_hook64.dll"
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x64
+          profile: release
 
       - name: Upload x64 hook DLL
         uses: actions/upload-artifact@v6
@@ -197,36 +171,10 @@ jobs:
           shared-key: release-win-lto-hook-x86
 
       - name: Build shipping x86 hook DLL
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $workspace = (Get-Location).Path
-          $target = Join-Path $workspace "target"
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
-          $flags = @(
-            "--remap-path-prefix=$env:USERPROFILE=~",
-            "--remap-path-prefix=$cargoHome=~/.cargo",
-            "--remap-path-prefix=$rustupHome=~/.rustup",
-            "--remap-path-prefix=$target=target",
-            "--remap-path-prefix=$workspace=.",
-            "-Clink-arg=/PDBALTPATH:%_PDB%",
-            "-Ctarget-feature=+crt-static",
-            "-Cforce-frame-pointers=yes"
-          )
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-
-          cargo build --release --locked -p peerparty_hook --target i686-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "x86 release hook build failed" }
-
-          $dll = (Resolve-Path "target/i686-pc-windows-msvc/release/peerparty_hook.dll").Path
-          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($dll))
-          if ($latin -match "vcruntime140\.dll") {
-            throw "peerparty_hook32.dll imports vcruntime140.dll; static CRT flag did not apply"
-          }
-          New-Item -ItemType Directory -Force "hook-out" | Out-Null
-          Copy-Item $dll "hook-out/peerparty_hook32.dll"
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x86
+          profile: release
 
       - name: Upload x86 hook DLL
         uses: actions/upload-artifact@v6
@@ -245,13 +193,6 @@ jobs:
       sha256: ${{ steps.verify.outputs.sha256 }}
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
         with:
@@ -269,28 +210,8 @@ jobs:
           name: release-hook-x86
           path: hook-dlls
 
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
-          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
-            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
-          }
-          if ($lld) {
-            Write-Host "Enabling lld-link ($($lld.Source ?? $lld.FullName)) for Windows MSVC targets"
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "CARGO_TARGET_I686_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
+      - name: Setup Rust (Windows)
+        uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -324,43 +245,16 @@ jobs:
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         id: verify
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $exe = (Resolve-Path "target/release/peerparty.exe").Path
-          $hook64 = (Resolve-Path "hook-dlls/peerparty_hook64.dll").Path
-          $hook32 = (Resolve-Path "hook-dlls/peerparty_hook32.dll").Path
+        uses: ./.github/actions/verify-win-exe
+        with:
+          exe: target/release/peerparty.exe
+          fallback-profile: release
+          dist-dir: dist-win
 
-          foreach ($file in @($exe, $hook64, $hook32)) {
-            $b = [IO.File]::ReadAllBytes($file)
-            $latin = [Text.Encoding]::GetEncoding(28591).GetString($b)
-            if ($latin -match "vcruntime140\.dll") {
-              throw "$file imports vcruntime140.dll; static CRT flag did not apply"
-            }
-          }
-
-          $exeBytes = [IO.File]::ReadAllBytes($exe)
-          $exeLatin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
-          foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
-            $want = (Get-Item $entry[1]).Length
-            $found = $false
-            foreach ($m in [regex]::Matches($exeLatin, [regex]::Escape($entry[0] + [char]0 + [char]0))) {
-              if ($m.Index + 16 -le $exeBytes.Length -and [BitConverter]::ToUInt64($exeBytes, $m.Index + 8) -eq $want) {
-                $found = $true
-              }
-            }
-            if (-not $found) { throw "Embedded $($entry[2]) hook DLL check failed" }
-          }
-
-          powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
-          if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
-
-          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
-          New-Item -ItemType Directory -Force "dist-win" | Out-Null
-          Copy-Item $exe "dist-win/peerparty.exe"
-          [IO.File]::WriteAllText("dist-win/peerparty.exe.sha256", "$hash  peerparty.exe`n", (New-Object Text.UTF8Encoding $false))
-
-          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Run headless Windows runtime probes on shipping binary
+        uses: ./.github/actions/run-win-probes
+        with:
+          exe: target/release/peerparty.exe
 
       - name: Upload Windows release binary
         uses: actions/upload-artifact@v6
@@ -373,7 +267,12 @@ jobs:
   build-linux:
     name: Build Linux / SteamOS (peerparty)
     needs: prepare
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 25
 
     steps:
@@ -382,27 +281,32 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Rust (Linux + GUI deps)
-        uses: ./.github/actions/setup-rust-linux
-        with:
-          install-gui-deps: "true"
-
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-linux-lto-launcher
+          shared-key: release-linux-lto-launcher-v2
 
-      - name: Install headless Vulkan ICD (Lavapipe)
+      - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          sudo apt-get update -qq -o Acquire::Retries=3
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools
+          if ! command -v xvfb-run >/dev/null 2>&1 || [ ! -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            apt-get update -qq -o Acquire::Retries=3
+            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
+          fi
 
       - name: Run Linux workspace tests
+        shell: bash
         env:
           PEERPARTY_HOOKS: none
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
         run: |
           set -euo pipefail
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
           PKGS_OUT="$(python3 tools/workspace_graph.py linux-test-pkgs)"
           ARGS=()
           for pkg in $PKGS_OUT; do
@@ -412,16 +316,17 @@ jobs:
             echo "No Linux-testable workspace crates discovered" >&2
             exit 1
           fi
-          cargo test --locked "${ARGS[@]}"
+          cargo nextest run --profile ci --locked "${ARGS[@]}"
 
       - name: Build shipping Linux / SteamOS binary and Vulkan capture layer
+        shell: bash
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
         run: |
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-          export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+          export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo build --release --locked -p peerparty
           cargo build --release --locked -p peerparty_vk_layer
 
@@ -439,6 +344,14 @@ jobs:
           assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
           print("Verified Linux ELF binary, Vulkan capture layer .so, and PNG icon.")
           EOF
+
+      - name: Run headless Linux runtime and Vulkan layer probes on shipping binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/linux_runtime_probe.py \
+            --peerparty target/release/peerparty \
+            --vk-layer target/release/libpeerparty_vk_layer.so
 
       - name: Upload Linux release binary
         uses: actions/upload-artifact@v6
