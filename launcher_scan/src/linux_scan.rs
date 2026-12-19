@@ -104,28 +104,60 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
     libs
 }
 
-/// A Lutris game's configuration (YAML): the `exe` in its `game:` section, without its
-/// quotes. Only that one value is needed, so this reads just that shape.
-pub fn lutris_exe(yml: &str) -> Option<String> {
+fn strip_yaml_inline_comment(raw: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut prev_ws = true;
+    for (idx, ch) in raw.char_indices() {
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '#' if !in_single && !in_double && prev_ws => return &raw[..idx],
+            _ => {}
+        }
+        prev_ws = ch.is_ascii_whitespace();
+    }
+    raw
+}
+
+fn unquote_yaml_scalar(raw: &str) -> &str {
+    let v = strip_yaml_inline_comment(raw).trim();
+    if v.len() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+    {
+        &v[1..v.len() - 1]
+    } else {
+        v
+    }
+}
+
+fn lutris_game_field(yml: &str, field: &str) -> Option<String> {
     let mut in_game = false;
     for line in yml.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         if !line.starts_with([' ', '\t']) {
-            in_game = line.trim_end() == "game:";
+            in_game = strip_yaml_inline_comment(trimmed).trim() == "game:";
             continue;
         }
-        if in_game && let Some(v) = line.trim().strip_prefix("exe:") {
-            let v = v.trim();
-            let v = v
-                .strip_prefix(['"', '\''])
-                .and_then(|v| v.strip_suffix(['"', '\'']))
-                .unwrap_or(v);
+        if in_game && let Some(v) = trimmed.strip_prefix(field) {
+            let v = unquote_yaml_scalar(v);
             return (!v.is_empty()).then(|| v.to_string());
         }
     }
     None
+}
+
+/// A Lutris game's configuration (YAML): the `exe` in its `game:` section, without its
+/// quotes. Only that one value is needed, so this reads just that shape.
+pub fn lutris_exe(yml: &str) -> Option<String> {
+    lutris_game_field(yml, "exe:")
+}
+
+fn lutris_working_dir(yml: &str) -> Option<String> {
+    lutris_game_field(yml, "working_dir:")
 }
 
 /// A Lutris configuration's file name as a name: `some-game-1712345678.yml` is
@@ -283,15 +315,21 @@ fn lutris(send: &dyn Fn(Game)) {
             .collect();
         files.sort();
         for file in files {
-            let Some(exe) = fs::read_to_string(&file)
-                .ok()
-                .as_deref()
-                .and_then(lutris_exe)
-                .map(|raw| expand_lutris_path(&raw, home_dir.as_deref()))
-                .filter(|e| e.is_file())
-            else {
+            let Ok(text) = fs::read_to_string(&file) else {
                 continue;
             };
+            let Some(raw_exe) = lutris_exe(&text) else {
+                continue;
+            };
+            let mut exe = expand_lutris_path(&raw_exe, home_dir.as_deref());
+            if exe.is_relative()
+                && let Some(wd) = lutris_working_dir(&text)
+            {
+                exe = expand_lutris_path(&wd, home_dir.as_deref()).join(exe);
+            }
+            if !exe.is_file() {
+                continue;
+            }
             let stem = file
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -418,6 +456,19 @@ mod tests {
         assert_eq!(
             lutris_exe("game:\n  # exe: commented\n  exe: /g/x.exe\n").as_deref(),
             Some("/g/x.exe")
+        );
+        assert_eq!(
+            lutris_exe("game: # inline comment\n  exe: \"/g/x.exe\" # note\n").as_deref(),
+            Some("/g/x.exe")
+        );
+        assert_eq!(
+            lutris_exe("game:\n  exe: \"/g/mismatched'\n").as_deref(),
+            Some("\"/g/mismatched'")
+        );
+        assert_eq!(
+            lutris_working_dir("game:\n  exe: bin/app.exe\n  working_dir: ~/Games/demo # dir\n")
+                .as_deref(),
+            Some("~/Games/demo")
         );
         assert_eq!(lutris_exe("game:\n  exe:\n"), None);
         assert_eq!(
