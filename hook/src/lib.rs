@@ -44,6 +44,7 @@ mod eos;
 mod galaxy;
 mod gamespy;
 mod gfwl;
+mod hydra;
 mod lootlocker;
 mod nakama;
 mod normcore;

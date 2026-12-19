@@ -97,6 +97,7 @@ players on one PC, directly with friends, and after its online services have clo
     WebSocket notifications run over the local LAN; order, payment, store, and
     entitlement endpoints or inventory grant/purchase mutations are refused with
     `403` / `ERROR_FORBIDDEN` and never grant entitlements;
+  - WB Games Hydra (`*.wbgames.com`, or configured custom hosts),
   - brainCloud (`*.braincloudservers.com` or configured custom endpoints) `/dispatcherv2`
     authentication, player state, friends, presence, lobbies, chat, groups, entities,
     global entities, leaderboards, statistics, and RTT WebSocket notifications run over
@@ -216,6 +217,7 @@ compatible with.
 - Normcore is a trademark of Normal VR, Inc.
 - Colyseus is a trademark of its respective owner.
 - Pragma and Pragma Engine are trademarks of Pragma Platform, Inc.
+- WB Games and Hydra are trademarks of Warner Bros. Entertainment Inc.
 - brainCloud is a trademark of bitHeads Inc.
 - ODIN and 4Players are trademarks of 4Players GmbH.
 - All other trademarks, game names and game artwork are the property of their owners.
