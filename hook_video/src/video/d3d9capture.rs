@@ -39,7 +39,7 @@ use super::d3d9_com::{
     IDirect3DDevice9On12, IDirect3DQuery9, IDirect3DSurface9, IDirect3DSwapChain9,
 };
 use crate::log;
-use crate::sys::detour::{Armed, DetourSlot};
+use crate::sys::detour::DetourSlot;
 
 const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
@@ -813,28 +813,24 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
     }
     let a9 = com::proc(system, c"Direct3DCreate9");
     let a9ex = com::proc(system, c"Direct3DCreate9Ex");
-    let mut n = 0;
     crate::sys::detour::batch(|| {
         if let Some(a) = a9 {
-            n += usize::from(
-                HOOKS
-                    .create9
-                    .try_arm_at(a, create9 as Create9, "video", "Direct3DCreate9", true)
-                    == Armed::Hooked,
-            );
+            HOOKS
+                .create9
+                .try_arm_at(a, create9 as Create9, "video", "Direct3DCreate9", true);
         }
         if let Some(a) = a9ex {
-            n += usize::from(
-                HOOKS.create9ex.try_arm_at(
-                    a,
-                    create9ex as Create9Ex,
-                    "video",
-                    "Direct3DCreate9Ex",
-                    true,
-                ) == Armed::Hooked,
+            HOOKS.create9ex.try_arm_at(
+                a,
+                create9ex as Create9Ex,
+                "video",
+                "Direct3DCreate9Ex",
+                true,
             );
         }
     });
+    let n = usize::from(HOOKS.create9.get().is_some_and(|h| h.is_enabled()))
+        + usize::from(HOOKS.create9ex.get().is_some_and(|h| h.is_enabled()));
     log!(
         "video: d3d9.dll loaded in a split-screen copy: {n} of 2 entry points hooked; the Direct3D 9 hooks go in at the game's first Direct3DCreate9"
     );

@@ -1038,34 +1038,32 @@ pub fn install() -> bool {
     let swap3 = target_swap.query::<IDXGISwapChain3>();
     let resize1 = swap3.as_ref().map(DxgiSwapChain3Ext::resize_buffers1_slot);
     let set_color_space = swap3.as_ref().map(DxgiSwapChain3Ext::set_color_space1_slot);
-    let mut fullscreen = 0;
-    let mut n = 0;
+    let fullscreen = super::fullscreen::install_dxgi(target_swap_raw);
+    drop(swap3);
+    drop(swap1);
+    drop(unwrapped_swap);
+    drop(swap);
+    drop(ctx);
+    drop(dev);
+    drop(win);
+    d3d12::install();
+    super::vram::install_dxgi();
     crate::sys::detour::batch(|| {
-        fullscreen = super::fullscreen::install_dxgi(target_swap_raw);
-        drop(swap3);
-        drop(swap1);
-        drop(unwrapped_swap);
-        drop(swap);
-        drop(ctx);
-        drop(dev);
-        drop(win);
-        d3d12::install();
-        super::vram::install_dxgi();
-        n += arm(&HOOKS.present, present, present_hook as Present, "Present");
-        n += arm(
+        arm(&HOOKS.present, present, present_hook as Present, "Present");
+        arm(
             &HOOKS.resize,
             resize,
             resize_hook as Resize,
             "ResizeBuffers",
         );
         if let Some(a) = present1 {
-            n += arm(&HOOKS.present1, a, present1_hook as Present1, "Present1");
+            arm(&HOOKS.present1, a, present1_hook as Present1, "Present1");
         }
         if let Some(a) = resize1 {
-            n += arm(&HOOKS.resize1, a, resize1_hook as Resize1, "ResizeBuffers1");
+            arm(&HOOKS.resize1, a, resize1_hook as Resize1, "ResizeBuffers1");
         }
         if let Some(a) = set_color_space {
-            n += arm(
+            arm(
                 &HOOKS.set_color_space,
                 a,
                 set_color_space_hook as SetColorSpace,
@@ -1073,16 +1071,21 @@ pub fn install() -> bool {
             );
         }
     });
+    let any_enabled = HOOKS.present.get().is_some_and(|h| h.is_enabled())
+        || HOOKS.resize.get().is_some_and(|h| h.is_enabled())
+        || HOOKS.present1.get().is_some_and(|h| h.is_enabled())
+        || HOOKS.resize1.get().is_some_and(|h| h.is_enabled())
+        || HOOKS.set_color_space.get().is_some_and(|h| h.is_enabled());
     STATE.early_done.store(true, Ordering::Release);
     log!("video: {fullscreen} DXGI fullscreen calls hooked (a copy in a pane stays windowed)");
-    n > 0
+    any_enabled
 }
 
-fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
+fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str)
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    usize::from(slot.try_arm_at(addr, detour, "video", label, true) == Armed::Hooked)
+    let _ = slot.try_arm_at(addr, detour, "video", label, true);
 }
 
 /// `swap`'s device by API, and its owned COM reference.

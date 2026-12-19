@@ -139,12 +139,11 @@ pub fn install_dxgi() -> bool {
         "IDXGIAdapter3::QueryVideoMemoryInfo",
         true,
     );
-    if armed == crate::sys::detour::Armed::Hooked {
+    let enabled = HOOKS.query_video_mem.get().is_some_and(|h| h.is_enabled());
+    if armed == crate::sys::detour::Armed::Hooked && enabled {
         log!("video: DXGI VRAM budget sharing active (fair share for {n} copies)");
-        true
-    } else {
-        HOOKS.query_video_mem.get().is_some()
     }
+    enabled
 }
 
 fn dedicated_vram_of(adapter: usize) -> u64 {

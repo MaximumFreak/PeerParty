@@ -129,39 +129,55 @@ pub(super) fn install_dxgi_output() -> usize {
     let Some(output) = output else {
         return 0;
     };
+    let get_desc_addr = output.get_desc_slot();
+    let modes_addr = output.get_display_mode_list_slot();
+    let closest_addr = output.find_closest_matching_mode_slot();
+    let (modes1_addr, closest1_addr) = match output.query::<IDXGIOutput1>() {
+        Some(out1) => (
+            Some(out1.get_display_mode_list1_slot()),
+            Some(out1.find_closest_matching_mode1_slot()),
+        ),
+        None => (None, None),
+    };
+    drop(output);
+    drop(factory);
     let mut n = 0;
-    n += arm(
-        &OUTPUT_HOOKS.get_desc,
-        output.get_desc_slot(),
-        output_get_desc as OutputGetDesc,
-        "IDXGIOutput::GetDesc",
-    );
-    n += arm(
-        &OUTPUT_HOOKS.modes,
-        output.get_display_mode_list_slot(),
-        output_get_modes as GetDisplayModeList,
-        "IDXGIOutput::GetDisplayModeList",
-    );
-    n += arm(
-        &OUTPUT_HOOKS.closest,
-        output.find_closest_matching_mode_slot(),
-        output_find_closest as FindClosestMode,
-        "IDXGIOutput::FindClosestMatchingMode",
-    );
-    if let Some(out1) = output.query::<IDXGIOutput1>() {
+    crate::sys::detour::batch(|| {
         n += arm(
-            &OUTPUT_HOOKS.modes1,
-            out1.get_display_mode_list1_slot(),
-            output_get_modes1 as GetDisplayModeList1,
-            "IDXGIOutput1::GetDisplayModeList1",
+            &OUTPUT_HOOKS.get_desc,
+            get_desc_addr,
+            output_get_desc as OutputGetDesc,
+            "IDXGIOutput::GetDesc",
         );
         n += arm(
-            &OUTPUT_HOOKS.closest1,
-            out1.find_closest_matching_mode1_slot(),
-            output_find_closest1 as FindClosestMode1,
-            "IDXGIOutput1::FindClosestMatchingMode1",
+            &OUTPUT_HOOKS.modes,
+            modes_addr,
+            output_get_modes as GetDisplayModeList,
+            "IDXGIOutput::GetDisplayModeList",
         );
-    }
+        n += arm(
+            &OUTPUT_HOOKS.closest,
+            closest_addr,
+            output_find_closest as FindClosestMode,
+            "IDXGIOutput::FindClosestMatchingMode",
+        );
+        if let Some(a) = modes1_addr {
+            n += arm(
+                &OUTPUT_HOOKS.modes1,
+                a,
+                output_get_modes1 as GetDisplayModeList1,
+                "IDXGIOutput1::GetDisplayModeList1",
+            );
+        }
+        if let Some(a) = closest1_addr {
+            n += arm(
+                &OUTPUT_HOOKS.closest1,
+                a,
+                output_find_closest1 as FindClosestMode1,
+                "IDXGIOutput1::FindClosestMatchingMode1",
+            );
+        }
+    });
     n
 }
 
