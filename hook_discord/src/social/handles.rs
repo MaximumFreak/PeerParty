@@ -3,7 +3,8 @@
 
 #![allow(non_snake_case)]
 
-use std::collections::HashSet;
+use std::any::TypeId;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::LazyLock;
 
@@ -42,18 +43,18 @@ use super::state::{
 
 // ---- Generic boxing helpers ----
 
-static LIVE_OPAQUES: LazyLock<Mutex<HashSet<usize>>> =
-    LazyLock::new(|| Mutex::new("discord.social.opaques", HashSet::new()));
+static LIVE_OPAQUES: LazyLock<Mutex<HashMap<usize, TypeId>>> =
+    LazyLock::new(|| Mutex::new("discord.social.opaques", HashMap::new()));
 
 #[inline]
-pub fn box_opaque<T>(val: T) -> *mut c_void {
+pub fn box_opaque<T: 'static>(val: T) -> *mut c_void {
     let ptr: *mut c_void = Box::into_raw(Box::new(val)).cast();
-    LIVE_OPAQUES.lock().insert(ptr as usize);
+    LIVE_OPAQUES.lock().insert(ptr as usize, TypeId::of::<T>());
     ptr
 }
 
 #[inline]
-pub unsafe fn drop_opaque<T>(slot: *mut *mut c_void) {
+pub unsafe fn drop_opaque<T: 'static>(slot: *mut *mut c_void) {
     if slot.is_null() {
         return;
     }
@@ -62,8 +63,16 @@ pub unsafe fn drop_opaque<T>(slot: *mut *mut c_void) {
         return;
     }
     unsafe { *slot = std::ptr::null_mut() };
-    let removed = LIVE_OPAQUES.lock().remove(&(ptr as usize));
-    if removed {
+    let matched = {
+        let mut live = LIVE_OPAQUES.lock();
+        if live.get(&(ptr as usize)) == Some(&TypeId::of::<T>()) {
+            live.remove(&(ptr as usize));
+            true
+        } else {
+            false
+        }
+    };
+    if matched {
         drop(unsafe { Box::from_raw(ptr.cast::<T>()) });
     }
 }
@@ -86,7 +95,7 @@ pub unsafe fn mut_opaque<'a, T>(ptr: *mut c_void) -> Option<&'a mut T> {
     }
 }
 
-pub unsafe fn write_handle<H, T>(out: *mut H, val: T, set: fn(&mut H, *mut c_void)) {
+pub unsafe fn write_handle<H, T: 'static>(out: *mut H, val: T, set: fn(&mut H, *mut c_void)) {
     if !out.is_null() {
         set(unsafe { &mut *out }, box_opaque(val));
     }
