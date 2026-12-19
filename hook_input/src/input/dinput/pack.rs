@@ -290,10 +290,10 @@ pub(super) unsafe fn emit_joystick_events(
         let e = unsafe { data.add(w as usize * sz) };
         unsafe {
             std::ptr::write_bytes(e, 0, sz);
-            *(e as *mut u32) = o.ofs;
-            *(e.add(4) as *mut u32) = value;
-            *(e.add(8) as *mut u32) = at;
-            *(e.add(12) as *mut u32) = next_seq();
+            std::ptr::write_unaligned(e as *mut u32, o.ofs);
+            std::ptr::write_unaligned(e.add(4) as *mut u32, value);
+            std::ptr::write_unaligned(e.add(8) as *mut u32, at);
+            std::ptr::write_unaligned(e.add(12) as *mut u32, next_seq());
         }
         given[a..a + width].copy_from_slice(&now[a..a + width]);
         w += 1;
@@ -327,10 +327,10 @@ pub(super) unsafe fn emit_pinned_keyboard_events(
             let e = unsafe { data.add(w as usize * sz) };
             unsafe {
                 std::ptr::write_bytes(e, 0, sz);
-                *(e as *mut u32) = dik as u32;
-                *(e.add(4) as *mut u32) = u32::from(now[dik]);
-                *(e.add(8) as *mut u32) = at;
-                *(e.add(12) as *mut u32) = next_seq();
+                std::ptr::write_unaligned(e as *mut u32, dik as u32);
+                std::ptr::write_unaligned(e.add(4) as *mut u32, u32::from(now[dik]));
+                std::ptr::write_unaligned(e.add(8) as *mut u32, at);
+                std::ptr::write_unaligned(e.add(12) as *mut u32, next_seq());
             }
             given[dik] = now[dik];
             w += 1;
@@ -363,10 +363,10 @@ pub(super) unsafe fn emit_pinned_mouse_events(
             let e = unsafe { data.add(w as usize * sz) };
             unsafe {
                 std::ptr::write_bytes(e, 0, sz);
-                *(e as *mut u32) = ofs;
-                *(e.add(4) as *mut u32) = val;
-                *(e.add(8) as *mut u32) = at;
-                *(e.add(12) as *mut u32) = next_seq();
+                std::ptr::write_unaligned(e as *mut u32, ofs);
+                std::ptr::write_unaligned(e.add(4) as *mut u32, val);
+                std::ptr::write_unaligned(e.add(8) as *mut u32, at);
+                std::ptr::write_unaligned(e.add(12) as *mut u32, next_seq());
             }
             w += 1;
             true
@@ -435,7 +435,12 @@ pub(super) fn keep_events(
     let mut w = 0usize;
     for r in 0..n as usize {
         let e = unsafe { data.add(r * size) };
-        let (ofs, value) = unsafe { (*(e as *const u32), *(e.add(4) as *const u32)) };
+        let (ofs, value) = unsafe {
+            (
+                std::ptr::read_unaligned(e as *const u32),
+                std::ptr::read_unaligned(e.add(4) as *const u32),
+            )
+        };
         if keep(ofs, value) {
             if w != r {
                 unsafe { std::ptr::copy(e, data.add(w * size), size) };
