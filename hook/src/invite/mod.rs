@@ -68,7 +68,13 @@ fn front_slot() -> *mut u32 {
             return std::ptr::null_mut();
         }
         let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4);
-        CloseHandle(map);
+        if view.Value.is_null() {
+            CloseHandle(map);
+            return std::ptr::null_mut();
+        }
+        // Keep `map` open for the process lifetime: closing the last handle removes
+        // `Local\peerparty.front` from the Windows object namespace even while this
+        // view stays mapped, which isolates each game's PID slot into its own section.
         view.Value.cast()
     }
 }
