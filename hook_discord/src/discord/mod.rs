@@ -52,7 +52,7 @@ use crate::sys::pe::Export;
 use crate::sys::win::LastErrorGuard;
 use crate::{invite, log};
 
-type DiscordCreateFn = unsafe extern "system" fn(
+type DiscordCreateFn = unsafe extern "C" fn(
     DiscordVersion,
     *mut DiscordCreateParams,
     *mut *mut IDiscordCore,
@@ -87,7 +87,7 @@ pub fn attach(_base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
 }
 
 ffi_fn! {
-    unsafe extern "system" fn detour_discord_create(
+    unsafe extern "C" fn detour_discord_create(
         version: DiscordVersion,
         params: *mut DiscordCreateParams,
         result: *mut *mut IDiscordCore,
