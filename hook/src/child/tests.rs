@@ -2,7 +2,7 @@ use std::fs;
 
 use super::console::{console_program, console_subsystem, hidden_console};
 use super::env::{companion_block, filter_block};
-use super::filter::{Follow, has_server_arg, verdict};
+use super::filter::{Follow, dir_has_sdk_dll, has_server_arg, verdict};
 use super::handover::game_window_min;
 use super::hook::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS};
 use super::inject::pe_imports_dll;
@@ -71,6 +71,7 @@ fn follows(image: &str, root: &str, sdk_seen: bool) -> bool {
         norm_dir(root).as_deref(),
         &[],
         sdk_seen,
+        false,
     )
     .is_ok()
 }
@@ -165,7 +166,8 @@ fn follows_the_games_own_programs_only() {
             &[],
             norm_dir(root).as_deref(),
             &[],
-            true
+            true,
+            false,
         ),
         Ok(Follow::CompanionServer)
     );
@@ -178,7 +180,8 @@ fn follows_the_games_own_programs_only() {
             &[],
             norm_dir(root).as_deref(),
             &[],
-            true
+            true,
+            false,
         ),
         Ok(Follow::CompanionServer)
     );
@@ -192,7 +195,8 @@ fn follows_the_games_own_programs_only() {
             &[],
             norm_dir(root).as_deref(),
             &[],
-            true
+            true,
+            false,
         ),
         Ok(Follow::CompanionServer)
     );
@@ -205,7 +209,8 @@ fn follows_the_games_own_programs_only() {
             &[],
             norm_dir(root).as_deref(),
             &[],
-            true
+            true,
+            false,
         )
         .is_err()
     );
@@ -219,7 +224,8 @@ fn follows_the_games_own_programs_only() {
             &[],
             None,
             &[],
-            false
+            false,
+            false,
         )
         .is_err()
     );
@@ -240,7 +246,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             &[],
             root.as_deref(),
             &temps,
-            false
+            false,
+            false,
         ),
         Ok(Follow::HandOver)
     );
@@ -253,7 +260,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             &[],
             root.as_deref(),
             &temps,
-            false
+            false,
+            false,
         ),
         Ok(Follow::HandOver)
     );
@@ -267,7 +275,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             &[],
             root.as_deref(),
             &temps,
-            true
+            true,
+            false,
         )
         .is_err()
     );
@@ -287,7 +296,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
                 &[],
                 root.as_deref(),
                 &temps,
-                false
+                false,
+                false,
             )
             .is_err(),
             "{blocked}"
@@ -303,7 +313,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             &[],
             root.as_deref(),
             &temps,
-            false
+            false,
+            false,
         )
         .is_err()
     );
@@ -318,7 +329,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             &packages,
             None,
             &temps,
-            false
+            false,
+            false,
         ),
         Ok(Follow::HandOver)
     );
@@ -331,7 +343,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             &[],
             None,
             &temps,
-            false
+            false,
+            false,
         )
         .is_err()
     );
@@ -402,7 +415,8 @@ fn never_follows_anti_cheat_installers_or_crash_reporters() {
             &[],
             None,
             &[],
-            false
+            false,
+            false,
         )
         .is_err()
     );
@@ -415,7 +429,8 @@ fn never_follows_anti_cheat_installers_or_crash_reporters() {
             &[],
             None,
             &[],
-            false
+            false,
+            false,
         )
         .is_ok()
     );
@@ -433,7 +448,8 @@ fn packaged_games_follow_their_package() {
             &packages,
             None,
             &[],
-            false
+            false,
+            false,
         ),
         Ok(Follow::HandOver)
     );
@@ -446,7 +462,8 @@ fn packaged_games_follow_their_package() {
             &packages,
             None,
             &[],
-            true
+            true,
+            false,
         ),
         Ok(Follow::CompanionServer)
     );
@@ -459,7 +476,8 @@ fn packaged_games_follow_their_package() {
             &packages,
             None,
             &[],
-            false
+            false,
+            false,
         )
         .is_err()
     );
@@ -550,7 +568,8 @@ fn companion_env_strips_ui_and_injects_server_vars() {
             &[],
             root.as_deref(),
             &[],
-            false
+            false,
+            false,
         ),
         Ok(Follow::HandOver)
     );
@@ -563,7 +582,8 @@ fn companion_env_strips_ui_and_injects_server_vars() {
             &[],
             None,
             &[],
-            true
+            true,
+            false,
         ),
         Ok(Follow::CompanionServer)
     );
@@ -576,7 +596,8 @@ fn companion_env_strips_ui_and_injects_server_vars() {
             &[],
             None,
             &[],
-            true
+            true,
+            false,
         ),
         Ok(Follow::HandOver)
     );
@@ -589,7 +610,8 @@ fn companion_env_strips_ui_and_injects_server_vars() {
             &[],
             root.as_deref(),
             &[],
-            true
+            true,
+            false,
         )
         .is_err()
     );
@@ -704,15 +726,15 @@ fn follows_java_runtime_outside_root_before_sdk_loads() {
     let java = r"c:\users\me\appdata\roaming\runtime\bin\java.exe";
 
     assert_eq!(
-        verdict(javaw, "", None, false, &[], root, &[], false),
+        verdict(javaw, "", None, false, &[], root, &[], false, false),
         Ok(Follow::HandOver)
     );
     assert_eq!(
-        verdict(java, "", None, false, &[], None, &[], false),
+        verdict(java, "", None, false, &[], None, &[], false, false),
         Ok(Follow::HandOver)
     );
     // Once a game SDK has loaded, external Java runtimes are no longer followed.
-    assert!(verdict(javaw, "", None, false, &[], root, &[], true).is_err());
+    assert!(verdict(javaw, "", None, false, &[], root, &[], true, false).is_err());
     // Unrelated programs outside the game's folder are still not followed.
     assert!(
         verdict(
@@ -724,7 +746,157 @@ fn follows_java_runtime_outside_root_before_sdk_loads() {
             root,
             &[],
             false,
+            false,
         )
         .is_err()
     );
+}
+
+#[test]
+fn follows_colocated_sdk_helpers_after_sdk_loads() {
+    let root = norm_dir(r"D:\Games\Some Game");
+    let helper = norm_path(r"D:\Games\Some Game\resources\social\win32-x64\social-helper.exe");
+
+    // After the parent loads an SDK, a co-located SDK helper inside the game tree
+    // is followed as SdkHelper (no hand-over, no dedicated-server flag).
+    assert_eq!(
+        verdict(
+            &helper,
+            "",
+            None,
+            false,
+            &[],
+            root.as_deref(),
+            &[],
+            true,
+            true,
+        ),
+        Ok(Follow::SdkHelper)
+    );
+    // Without a co-located SDK DLL, unrelated tools remain unfollowed after sdk_seen.
+    assert!(
+        verdict(
+            &helper,
+            "",
+            None,
+            false,
+            &[],
+            root.as_deref(),
+            &[],
+            true,
+            false,
+        )
+        .is_err()
+    );
+    // Before sdk_seen, a child inside the game tree follows as normal HandOver.
+    assert_eq!(
+        verdict(
+            &helper,
+            "",
+            None,
+            false,
+            &[],
+            root.as_deref(),
+            &[],
+            false,
+            true,
+        ),
+        Ok(Follow::HandOver)
+    );
+    // Packaged games also follow co-located SDK helpers after sdk_seen.
+    let packages = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
+    assert_eq!(
+        verdict(
+            &norm_path(r"C:\XboxGames\Some Game\Content\social\helper.exe"),
+            "",
+            None,
+            false,
+            &packages,
+            None,
+            &[],
+            true,
+            true,
+        ),
+        Ok(Follow::SdkHelper)
+    );
+    // Denylisted executables are never followed even if co-located with an SDK DLL.
+    for blocked in [
+        r"D:\Games\Some Game\resources\social\crashpad_handler.exe",
+        r"D:\Games\Some Game\resources\social\UnityCrashHandler64.exe",
+        r"D:\Games\Some Game\resources\social\CefSharp.BrowserSubprocess.exe",
+        r"D:\Games\Some Game\resources\social\start_protected_game.exe",
+    ] {
+        assert!(
+            verdict(
+                &norm_path(blocked),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &[],
+                true,
+                true,
+            )
+            .is_err(),
+            "{blocked}"
+        );
+    }
+    // Co-located SDK helpers outside the game root are still rejected.
+    assert!(
+        verdict(
+            &norm_path(r"C:\Other\social-helper.exe"),
+            "",
+            None,
+            false,
+            &[],
+            root.as_deref(),
+            &[],
+            true,
+            true,
+        )
+        .is_err()
+    );
+    // Companion server classification takes precedence over SdkHelper.
+    assert_eq!(
+        verdict(
+            &norm_path(r"D:\Games\Some Game\GameServer.exe"),
+            "",
+            None,
+            false,
+            &[],
+            root.as_deref(),
+            &[],
+            true,
+            true,
+        ),
+        Ok(Follow::CompanionServer)
+    );
+}
+
+#[test]
+fn dir_has_sdk_dll_detects_known_sdks() {
+    let base = std::env::temp_dir().join(format!("peerparty-sdk-dir-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let exe = base.join("helper.exe");
+    fs::write(&exe, b"").unwrap();
+    assert!(!dir_has_sdk_dll(&exe.to_string_lossy()));
+
+    fs::write(base.join("custom_audio.dll"), b"").unwrap();
+    assert!(!dir_has_sdk_dll(&exe.to_string_lossy()));
+
+    for dll in [
+        "discord_partner_sdk.dll",
+        "discord_game_sdk.dll",
+        "EOSSDK-Win64-Shipping.dll",
+        "steam_api64.dll",
+        "PlayFabParty.dll",
+    ] {
+        let p = base.join(dll);
+        fs::write(&p, b"").unwrap();
+        assert!(dir_has_sdk_dll(&exe.to_string_lossy()), "{dll}");
+        let _ = fs::remove_file(&p);
+    }
+    let _ = fs::remove_dir_all(&base);
 }
