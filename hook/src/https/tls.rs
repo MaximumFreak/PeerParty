@@ -227,7 +227,17 @@ fn cert() -> Option<Arc<Cert>> {
                 .map(|(_, c)| Arc::clone(c));
         }
     };
-    Some(crate::sys::lock(&STATE.cert).store(target_gen, minted))
+    let stored = crate::sys::lock(&STATE.cert).store(target_gen, Arc::clone(&minted));
+    if !Arc::ptr_eq(&stored, &minted)
+        && let Ok(discarded) = Arc::try_unwrap(minted)
+    {
+        unsafe {
+            FreeCredentialsHandle(&discarded.credentials);
+            CertFreeCertificateChainEngine(discarded.engine as _);
+            CertFreeCertificateContext(discarded.context);
+        }
+    }
+    Some(stored)
 }
 
 /// Ensures the latest cert is minted for the current learned-host generation and returns

@@ -42,12 +42,15 @@ static ENCRYPT_SSPICLI: DetourSlot<EncryptMessageFn> = DetourSlot::new();
 static ENCRYPT_SECUR32: DetourSlot<EncryptMessageFn> = DetourSlot::new();
 static HAS_LEARNED: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static PERSIST_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct LearnState {
     /// Service name -> learned exact hostnames (lowercase, no port).
     learned: LazyLock<Mutex<HashMap<&'static str, Vec<String>>>>,
     /// `(service, host)` pairs already processed (learned, skipped, or persisted).
     seen: LazyLock<Mutex<HashSet<(&'static str, String)>>>,
+    /// Serializes read-modify-write updates to `config.json` in this process.
+    persist: LazyLock<Mutex<()>>,
 }
 
 impl LearnState {
@@ -55,6 +58,7 @@ impl LearnState {
         Self {
             learned: LazyLock::new(|| Mutex::new("https.learn.hosts", HashMap::new())),
             seen: LazyLock::new(|| Mutex::new("https.learn.seen", HashSet::new())),
+            persist: LazyLock::new(|| Mutex::new("https.learn.persist", ())),
         }
     }
 }
@@ -246,7 +250,11 @@ pub fn parse_http_target_and_host(bytes: &[u8]) -> Option<(&str, &str)> {
         return None;
     }
     let slice = &bytes[..bytes.len().min(MAX_PEEK_BYTES)];
-    let text = std::str::from_utf8(slice).ok()?;
+    let header_slice = slice
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(slice, |end| &slice[..end]);
+    let text = std::str::from_utf8(header_slice).ok()?;
     let mut lines = text.split("\r\n");
     let req_line = lines.next()?;
     let mut parts = req_line.split(' ');
@@ -368,6 +376,7 @@ fn parse_existing_hosts(text: &str) -> Vec<String> {
 /// Atomically merges `host` into `config.json` (`{"hosts":[...]}`), enforcing
 /// `MAX_HOSTS` and `MAX_CONFIG_BYTES`. Returns `Ok(true)` if the file was updated.
 pub fn persist_host(path: &Path, host: &str) -> std::io::Result<bool> {
+    let _guard = crate::sys::lock(&STATE.persist);
     let mut hosts = match std::fs::metadata(path) {
         Ok(meta) if meta.len() <= MAX_CONFIG_BYTES as u64 => std::fs::read_to_string(path)
             .map(|t| parse_existing_hosts(&t))
@@ -389,9 +398,16 @@ pub fn persist_host(path: &Path, host: &str) -> std::io::Result<bool> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json.as_bytes())?;
-    std::fs::rename(&tmp, path)?;
+    let seq = PERSIST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, json.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(true)
 }
 
@@ -578,12 +594,19 @@ mod tests {
             parse_http_target_and_host(b"GET http://a HTTP/2.0\r\nHost: nk.example.test\r\n\r\n"),
             None
         );
-        // Invalid UTF-8 bytes don't panic.
+        // Invalid UTF-8 bytes in request line don't panic.
         assert_eq!(
             parse_http_target_and_host(
                 b"GET /v2/account \xff\xfe HTTP/1.1\r\nHost: a.test\r\n\r\n"
             ),
             None
+        );
+        // Binary body after header terminator does not prevent parsing headers.
+        assert_eq!(
+            parse_http_target_and_host(
+                b"POST /v2/rpc/bin HTTP/1.1\r\nHost: nk.example.test\r\n\r\n\xff\xfe\x80"
+            ),
+            Some(("/v2/rpc/bin", "nk.example.test"))
         );
     }
 
