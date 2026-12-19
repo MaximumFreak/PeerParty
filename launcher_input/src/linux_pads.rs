@@ -1568,6 +1568,18 @@ mod device {
             None
         };
         let has_ff = ff.is_some();
+        // Attach FF_RUMBLE before spawning the reader thread so an immediate exit
+        // (and its release_steam_companion call) cannot race ahead and leave a
+        // disconnected evdev fd stuck on deck.ff.
+        if let Some(ff_handle) = ff {
+            let mut guard = list.lock();
+            if let Some(deck) = guard
+                .iter_mut()
+                .find(|h| h.alive.load(Ordering::Acquire) && Arc::ptr_eq(&h.alive, &deck_alive))
+            {
+                deck.ff = Some(ff_handle);
+            }
+        }
         let init_t = Translate::with_xbox_labels(ranges, xbox_labels);
         let stop = threads.clone();
         let vpath = path.clone();
@@ -1611,15 +1623,6 @@ mod device {
         if !threads.spawn("peerparty-deck-steam-input", read) {
             crate::steamdeck_hid::release_steam_companion(&path);
             return;
-        }
-        if let Some(ff_handle) = ff {
-            let mut guard = list.lock();
-            if let Some(deck) = guard.iter_mut().find(|h| {
-                h.alive.load(Ordering::Acquire)
-                    && h.path.starts_with(crate::steamdeck_hid::HIDRAW_PATH_PREFIX)
-            }) {
-                deck.ff = Some(ff_handle);
-            }
         }
         peerparty_launcher_rt::logging::shell_note(&format!(
             "steamdeck_hid: attached Steam Input companion {path} ({product:?}, rumble={has_ff})"
