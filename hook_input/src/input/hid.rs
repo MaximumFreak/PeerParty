@@ -556,45 +556,53 @@ pub fn install() -> usize {
     let Some(kb) = module("kernelbase.dll") else {
         return 0;
     };
+    let read_addr = proc_addr(kb, c"ReadFile".as_ptr().cast());
+    let read_ex_addr = proc_addr(kb, c"ReadFileEx".as_ptr().cast());
+    let write_addr = proc_addr(kb, c"WriteFile".as_ptr().cast());
+    let write_ex_addr = proc_addr(kb, c"WriteFileEx".as_ptr().cast());
+    let ioctl_addr = proc_addr(kb, c"DeviceIoControl".as_ptr().cast());
+    let close_addr = proc_addr(kb, c"CloseHandle".as_ptr().cast());
     let mut n = 0;
-    if let Some(a) = proc_addr(kb, c"ReadFile".as_ptr().cast()) {
-        n += arm(&DETOURS.read, a, read_file as ReadFile, "ReadFile");
-    }
-    if let Some(a) = proc_addr(kb, c"ReadFileEx".as_ptr().cast()) {
-        n += arm(
-            &DETOURS.read_ex,
-            a,
-            read_file_ex as ReadFileEx,
-            "ReadFileEx",
-        );
-    }
-    if let Some(a) = proc_addr(kb, c"WriteFile".as_ptr().cast()) {
-        n += arm(&DETOURS.write, a, write_file as WriteFile, "WriteFile");
-    }
-    if let Some(a) = proc_addr(kb, c"WriteFileEx".as_ptr().cast()) {
-        n += arm(
-            &DETOURS.write_ex,
-            a,
-            write_file_ex as WriteFileEx,
-            "WriteFileEx",
-        );
-    }
-    if let Some(a) = proc_addr(kb, c"DeviceIoControl".as_ptr().cast()) {
-        n += arm(
-            &DETOURS.ioctl,
-            a,
-            device_io_control as DeviceIoControl,
-            "DeviceIoControl",
-        );
-    }
-    if let Some(a) = proc_addr(kb, c"CloseHandle".as_ptr().cast()) {
-        n += arm(
-            &DETOURS.close,
-            a,
-            close_handle as CloseHandleFn,
-            "CloseHandle",
-        );
-    }
+    crate::sys::detour::batch(|| {
+        if let Some(a) = read_addr {
+            n += arm(&DETOURS.read, a, read_file as ReadFile, "ReadFile");
+        }
+        if let Some(a) = read_ex_addr {
+            n += arm(
+                &DETOURS.read_ex,
+                a,
+                read_file_ex as ReadFileEx,
+                "ReadFileEx",
+            );
+        }
+        if let Some(a) = write_addr {
+            n += arm(&DETOURS.write, a, write_file as WriteFile, "WriteFile");
+        }
+        if let Some(a) = write_ex_addr {
+            n += arm(
+                &DETOURS.write_ex,
+                a,
+                write_file_ex as WriteFileEx,
+                "WriteFileEx",
+            );
+        }
+        if let Some(a) = ioctl_addr {
+            n += arm(
+                &DETOURS.ioctl,
+                a,
+                device_io_control as DeviceIoControl,
+                "DeviceIoControl",
+            );
+        }
+        if let Some(a) = close_addr {
+            n += arm(
+                &DETOURS.close,
+                a,
+                close_handle as CloseHandleFn,
+                "CloseHandle",
+            );
+        }
+    });
     n + crate::overlapped::install()
 }
 

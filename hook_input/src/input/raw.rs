@@ -46,47 +46,54 @@ pub(super) fn hook_raw_input() -> usize {
     let Some(m) = module("user32.dll") else {
         return 0;
     };
+    let data_addr = proc_addr(m, c"GetRawInputData".as_ptr().cast());
+    let buffer_addr = proc_addr(m, c"GetRawInputBuffer".as_ptr().cast());
+    let list_addr = proc_addr(m, c"GetRawInputDeviceList".as_ptr().cast());
+    let info_w_addr = proc_addr(m, c"GetRawInputDeviceInfoW".as_ptr().cast());
+    let info_a_addr = proc_addr(m, c"GetRawInputDeviceInfoA".as_ptr().cast());
     let mut n = 0;
-    if let Some(a) = proc_addr(m, c"GetRawInputData".as_ptr().cast()) {
-        n += arm_detour(
-            &GLOBALS.detours.raw.data,
-            a,
-            raw_input_data as GetRawInputData,
-            "GetRawInputData",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"GetRawInputBuffer".as_ptr().cast()) {
-        n += arm_detour(
-            &GLOBALS.detours.raw.buffer,
-            a,
-            raw_input_buffer as GetRawInputBuffer,
-            "GetRawInputBuffer",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"GetRawInputDeviceList".as_ptr().cast()) {
-        n += arm_detour(
-            &GLOBALS.detours.raw.list,
-            a,
-            raw_device_list as GetRawInputDeviceList,
-            "GetRawInputDeviceList",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoW".as_ptr().cast()) {
-        n += arm_detour(
-            &GLOBALS.detours.raw.info_w,
-            a,
-            raw_device_info_w as GetRawInputDeviceInfo,
-            "GetRawInputDeviceInfoW",
-        );
-    }
-    if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoA".as_ptr().cast()) {
-        n += arm_detour(
-            &GLOBALS.detours.raw.info_a,
-            a,
-            raw_device_info_a as GetRawInputDeviceInfo,
-            "GetRawInputDeviceInfoA",
-        );
-    }
+    crate::sys::detour::batch(|| {
+        if let Some(a) = data_addr {
+            n += arm_detour(
+                &GLOBALS.detours.raw.data,
+                a,
+                raw_input_data as GetRawInputData,
+                "GetRawInputData",
+            );
+        }
+        if let Some(a) = buffer_addr {
+            n += arm_detour(
+                &GLOBALS.detours.raw.buffer,
+                a,
+                raw_input_buffer as GetRawInputBuffer,
+                "GetRawInputBuffer",
+            );
+        }
+        if let Some(a) = list_addr {
+            n += arm_detour(
+                &GLOBALS.detours.raw.list,
+                a,
+                raw_device_list as GetRawInputDeviceList,
+                "GetRawInputDeviceList",
+            );
+        }
+        if let Some(a) = info_w_addr {
+            n += arm_detour(
+                &GLOBALS.detours.raw.info_w,
+                a,
+                raw_device_info_w as GetRawInputDeviceInfo,
+                "GetRawInputDeviceInfoW",
+            );
+        }
+        if let Some(a) = info_a_addr {
+            n += arm_detour(
+                &GLOBALS.detours.raw.info_a,
+                a,
+                raw_device_info_a as GetRawInputDeviceInfo,
+                "GetRawInputDeviceInfoA",
+            );
+        }
+    });
     n
 }
 

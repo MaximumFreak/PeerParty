@@ -42,8 +42,8 @@ pub(in crate::input) fn module_loaded() -> usize {
         }
         if !crate::watch::in_loader() {
             n += hook_existing();
-        } else if !DETOURS.deferred_hook_existing.swap(true, Ordering::Relaxed) {
-            let _ = std::thread::Builder::new()
+        } else if !DETOURS.deferred_hook_existing.swap(true, Ordering::AcqRel) {
+            let spawned = std::thread::Builder::new()
                 .name("peerparty-dinput".into())
                 .spawn(|| {
                     let k = hook_existing();
@@ -51,6 +51,11 @@ pub(in crate::input) fn module_loaded() -> usize {
                         log!("input: DirectInput8 deferred hook_existing: {k} methods hooked");
                     }
                 });
+            if spawned.is_err() {
+                DETOURS
+                    .deferred_hook_existing
+                    .store(false, Ordering::Release);
+            }
         }
     }
     if let Some(m) = module("dinput.dll") {
@@ -82,6 +87,22 @@ pub(in crate::input) fn module_loaded() -> usize {
     n
 }
 
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(reserved: *const std::ffi::c_void, flags: u32) -> i32;
+    fn CoUninitialize();
+}
+
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 /// Hooks the methods through objects of the hook's own: one per interface (A and W),
 /// and a keyboard of each (its methods are every device's).
 fn hook_existing() -> usize {
@@ -93,6 +114,8 @@ fn hook_existing() -> usize {
     let Some(export) = proc_addr(m, c"DirectInput8Create".as_ptr().cast()) else {
         return 0;
     };
+    // Initialize COM on fresh worker threads (S_OK or S_FALSE: this call's to undo).
+    let _com = ComGuard(unsafe { CoInitializeEx(std::ptr::null(), 0) } >= 0);
     let create = |instance: isize, version: u32, iid: &[u8; 16], out: &mut usize| -> i32 {
         match DETOURS.create.get() {
             Some(h) => unsafe { h.call(instance, version, iid, out, 0) },
@@ -131,6 +154,7 @@ fn hook_existing() -> usize {
         }
         release(di);
     }
+    drop(_com);
     // Keep external COM calls outside `detour::batch` so `addrs` slots are not published
     // while still disabled across slow COM/HID round-trips and reentrant DLL loads cannot
     // attach to this thread's open batch.

@@ -291,12 +291,15 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
                 last = ctx.Eip;
             }
             if started.elapsed() > LOADER_TIMEOUT {
+                let _ = ResumeThread(pi.hThread);
                 return Err(format!(
                     "the game never reached its entry point within {} s (waited at {at:#x}; last seen at {last:#x})",
                     LOADER_TIMEOUT.as_secs()
                 ));
             }
-            ResumeThread(pi.hThread);
+            if ResumeThread(pi.hThread) == u32::MAX {
+                return Err(os_error("ResumeThread"));
+            }
         }
     }
 }
