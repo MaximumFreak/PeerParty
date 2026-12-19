@@ -206,19 +206,18 @@ fn dns_answer(
 }
 
 /// Offline DNS-failure fallback answer for a speculative BaaS probe.
+/// Only probes IPv4 (`DNS_TYPE_A`) queries so healthy IPv4-only hosts whose `AAAA`
+/// lookup returns `DNS_INFO_NO_RECORDS` do not pollute `pending_probes`.
 fn dns_probe_answer(
     host: &str,
     ty: u16,
     name: *const core::ffi::c_void,
     charset: u32,
 ) -> Option<Result<*mut DnsRecord, i32>> {
-    if ty != DNS_TYPE_A && ty != DNS_TYPE_AAAA {
+    if ty != DNS_TYPE_A {
         return None;
     }
     let ip: std::net::Ipv4Addr = offline_probe_redirect(host)?.parse().ok()?;
-    if ty == DNS_TYPE_AAAA {
-        return Some(Err(DNS_INFO_NO_RECORDS));
-    }
     a_record(*HOOKS.record_copy.get()?, ip, name, charset).map(Ok)
 }
 

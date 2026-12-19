@@ -103,6 +103,7 @@ static WININET_OPEN_W: DetourSlot<HttpOpenRequestWFn> = DetourSlot::new();
 
 static HAS_LEARNED: AtomicBool = AtomicBool::new(false);
 static HAS_PENDING_PROBES: AtomicBool = AtomicBool::new(false);
+static HAS_REJECTED_PROBES: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static PERSIST_SEQ: AtomicU64 = AtomicU64::new(0);
 static CONFIG_SCANNED: OnceLock<()> = OnceLock::new();
@@ -295,6 +296,18 @@ pub fn is_pending_probe(host: &str) -> bool {
         return false;
     }
     crate::sys::lock(&STATE.pending_probes).contains(&norm)
+}
+
+/// Whether `host` was previously probed offline and rejected (negative cache).
+pub fn is_rejected_probe(host: &str) -> bool {
+    if !HAS_REJECTED_PROBES.load(Ordering::Relaxed) {
+        return false;
+    }
+    let norm = normalize_host(host);
+    if norm.is_empty() {
+        return false;
+    }
+    crate::sys::lock(&STATE.rejected_probes).contains(&norm)
 }
 
 /// Whether `sni` needs a per-host leaf certificate signed by PeerParty's session Root CA
@@ -639,6 +652,7 @@ pub fn resolve_probe(raw_host: &str, target: &str) -> Option<&'static str> {
         let mut rejected = crate::sys::lock(&STATE.rejected_probes);
         if rejected.len() < MAX_REJECTED_PROBES {
             rejected.insert(host.clone());
+            HAS_REJECTED_PROBES.store(true, Ordering::Release);
         }
     }
     let path_only = target.split('?').next().unwrap_or(target);
@@ -1455,6 +1469,7 @@ BaseUrl=https://unrelated.example.test/
         // Non-matching path removes from pending and negative-caches it.
         assert_eq!(resolve_probe(&host, "/v1/telemetry/ping"), None);
         assert!(!is_pending_probe(&host));
+        assert!(is_rejected_probe(&host));
         assert!(crate::sys::lock(&STATE.rejected_probes).contains(&host));
     }
 }
