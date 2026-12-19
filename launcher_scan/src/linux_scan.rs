@@ -238,13 +238,41 @@ fn heroic_games_folder(root: &Path, seen: &mut heroic::Seen, send: &dyn Fn(Game)
     }
 }
 
+fn expand_lutris_path(raw: &str, home: Option<&Path>) -> PathBuf {
+    let normalized = raw.replace('\\', "/");
+    if let Some(h) = home {
+        if normalized == "~" {
+            return h.to_path_buf();
+        }
+        if let Some(rest) = normalized.strip_prefix("~/") {
+            return h.join(rest);
+        }
+    }
+    PathBuf::from(normalized)
+}
+
 fn lutris(send: &dyn Fn(Game)) {
-    let dirs = [
-        xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("lutris/games")),
-        xdg_dir("XDG_CONFIG_HOME", ".config").map(|d| d.join("lutris/games")),
-    ];
+    let home_dir = home();
+    let mut dirs = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(d) = xdg_dir("XDG_DATA_HOME", ".local/share") {
+        push_unique(d.join("lutris/games"));
+    }
+    if let Some(d) = xdg_dir("XDG_CONFIG_HOME", ".config") {
+        push_unique(d.join("lutris/games"));
+    }
+    if let Some(h) = &home_dir {
+        push_unique(h.join(".local/share/lutris/games"));
+        push_unique(h.join(".config/lutris/games"));
+        push_unique(h.join(".var/app/net.lutris.Lutris/data/lutris/games"));
+        push_unique(h.join(".var/app/net.lutris.Lutris/config/lutris/games"));
+    }
     let mut seen = heroic::Seen::default();
-    for dir in dirs.into_iter().flatten() {
+    for dir in dirs {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -259,7 +287,7 @@ fn lutris(send: &dyn Fn(Game)) {
                 .ok()
                 .as_deref()
                 .and_then(lutris_exe)
-                .map(PathBuf::from)
+                .map(|raw| expand_lutris_path(&raw, home_dir.as_deref()))
                 .filter(|e| e.is_file())
             else {
                 continue;
@@ -370,6 +398,17 @@ mod tests {
         assert_eq!(
             lutris_exe(yml).as_deref(),
             Some("/home/player/Games/tidewatch/drive_c/Tidewatch/Tidewatch.exe")
+        );
+        assert_eq!(
+            expand_lutris_path(
+                "~/Games\\tidewatch\\drive_c\\Tidewatch.exe",
+                Some(Path::new("/home/player"))
+            ),
+            PathBuf::from("/home/player/Games/tidewatch/drive_c/Tidewatch.exe")
+        );
+        assert_eq!(
+            expand_lutris_path("/opt/games\\App.exe", Some(Path::new("/home/player"))),
+            PathBuf::from("/opt/games/App.exe")
         );
         assert_eq!(
             lutris_exe("system:\n  exe: /x\n"),

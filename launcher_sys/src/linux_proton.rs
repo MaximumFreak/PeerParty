@@ -8,7 +8,7 @@
 //! prefix (or Heroic/Lutris runner) so the game launches cleanly without falling back to a
 //! bare `wine` binary that doesn't exist on SteamOS.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -577,7 +577,15 @@ fn resolve_for_exe_with_xdg(
     }
 
     // 3. Lutris YAML runner / prefix match.
-    if let Some(r) = resolve_lutris(exe, home) {
+    if let Some(r) = resolve_lutris(
+        exe,
+        home,
+        data_dir,
+        steam_roots,
+        &libraries,
+        xdg_config_home,
+        xdg_data_home,
+    ) {
         return Some(r);
     }
 
@@ -1279,50 +1287,520 @@ fn resolve_heroic(
     None
 }
 
-fn resolve_lutris(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
-    let exe_str = exe.to_string_lossy();
-    let dir = home.join(".config/lutris/games");
-    let Ok(rd) = fs::read_dir(&dir) else {
-        return None;
-    };
-    for entry in rd.flatten() {
-        let Ok(text) = fs::read_to_string(entry.path()) else {
+#[derive(Default)]
+struct LutrisYaml {
+    exe: Option<String>,
+    prefix: Option<String>,
+    working_dir: Option<String>,
+    arch: Option<String>,
+    wine_version: Option<String>,
+    custom_wine_path: Option<String>,
+    esync: Option<bool>,
+    fsync: Option<bool>,
+    overrides: BTreeMap<String, String>,
+    env: BTreeMap<String, String>,
+}
+
+impl LutrisYaml {
+    fn merge_from(&mut self, other: Self) {
+        if other.exe.is_some() {
+            self.exe = other.exe;
+        }
+        if other.prefix.is_some() {
+            self.prefix = other.prefix;
+        }
+        if other.working_dir.is_some() {
+            self.working_dir = other.working_dir;
+        }
+        if other.arch.is_some() {
+            self.arch = other.arch;
+        }
+        if other.wine_version.is_some() {
+            self.wine_version = other.wine_version;
+        }
+        if other.custom_wine_path.is_some() {
+            self.custom_wine_path = other.custom_wine_path;
+        }
+        if other.esync.is_some() {
+            self.esync = other.esync;
+        }
+        if other.fsync.is_some() {
+            self.fsync = other.fsync;
+        }
+        self.overrides.extend(other.overrides);
+        self.env.extend(other.env);
+    }
+}
+
+fn strip_yaml_scalar(raw: &str) -> String {
+    let v = raw.trim();
+    if v.len() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+    {
+        v[1..v.len() - 1].to_string()
+    } else {
+        v.to_string()
+    }
+}
+
+fn parse_yaml_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "1" | "on" => Some(true),
+        "false" | "no" | "0" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_lutris_yaml(text: &str) -> LutrisYaml {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        None,
+        Game,
+        Wine,
+        System,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SubMap {
+        None,
+        WineOverrides,
+        SystemEnv,
+    }
+
+    let mut out = LutrisYaml::default();
+    let mut section = Section::None;
+    let mut submap = SubMap::None;
+    let mut submap_indent: usize = 0;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line
+            .bytes()
+            .take_while(|&b| b == b' ' || b == b'\t')
+            .count();
+        if indent == 0 {
+            submap = SubMap::None;
+            section = match trimmed {
+                "game:" => Section::Game,
+                "wine:" => Section::Wine,
+                "system:" => Section::System,
+                _ => Section::None,
+            };
+            continue;
+        }
+
+        if submap != SubMap::None && indent <= submap_indent {
+            submap = SubMap::None;
+        }
+
+        let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
             continue;
         };
-        if !text.contains(exe_str.as_ref()) {
+        let key = strip_yaml_scalar(raw_key);
+        let val = strip_yaml_scalar(raw_val);
+
+        if submap != SubMap::None {
+            if !key.is_empty() {
+                match submap {
+                    SubMap::WineOverrides => {
+                        out.overrides.insert(key, val);
+                    }
+                    SubMap::SystemEnv => {
+                        out.env.insert(key, val);
+                    }
+                    SubMap::None => {}
+                }
+            }
             continue;
         }
-        let mut prefix: Option<PathBuf> = None;
-        let mut wine_bin: Option<PathBuf> = None;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some(v) = trimmed.strip_prefix("prefix:") {
-                let v = v.trim().trim_matches(|c| c == '\'' || c == '"');
-                if !v.is_empty() {
-                    prefix = Some(PathBuf::from(v));
+
+        match section {
+            Section::Game => match key.as_str() {
+                "exe" if !val.is_empty() => out.exe = Some(val),
+                "prefix" if !val.is_empty() => out.prefix = Some(val),
+                "working_dir" if !val.is_empty() => out.working_dir = Some(val),
+                "arch" if !val.is_empty() => out.arch = Some(val),
+                _ => {}
+            },
+            Section::Wine => match key.as_str() {
+                "version" if !val.is_empty() => out.wine_version = Some(val),
+                "custom_wine_path" if !val.is_empty() => out.custom_wine_path = Some(val),
+                "esync" => out.esync = parse_yaml_bool(&val),
+                "fsync" => out.fsync = parse_yaml_bool(&val),
+                "overrides" if val.is_empty() => {
+                    submap = SubMap::WineOverrides;
+                    submap_indent = indent;
                 }
-            } else if let Some(v) = trimmed.strip_prefix("version:") {
-                let v = v.trim().trim_matches(|c| c == '\'' || c == '"');
-                let cand = home
-                    .join(".local/share/lutris/runners/wine")
-                    .join(v)
-                    .join("bin/wine");
-                if cand.is_file() {
-                    wine_bin = Some(cand);
+                _ => {}
+            },
+            Section::System => {
+                if key == "env" && val.is_empty() {
+                    submap = SubMap::SystemEnv;
+                    submap_indent = indent;
+                }
+            }
+            Section::None => {}
+        }
+    }
+    out
+}
+
+fn parse_lutris_conf_runner_dir(conf: &str, home: &Path) -> Option<PathBuf> {
+    let mut in_lutris = false;
+    for line in conf.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_lutris = trimmed.eq_ignore_ascii_case("[lutris]");
+            continue;
+        }
+        if in_lutris
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim().eq_ignore_ascii_case("runner_dir")
+        {
+            let val = strip_yaml_scalar(v);
+            if !val.is_empty() {
+                return Some(expand_tilde(&val.replace('\\', "/"), home));
+            }
+        }
+    }
+    None
+}
+
+fn lutris_dirs(
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut config_dirs = Vec::new();
+    let mut push_cfg = |dir: PathBuf| {
+        if !config_dirs.contains(&dir) {
+            config_dirs.push(dir);
+        }
+    };
+    if let Some(d) = xdg_data_home {
+        push_cfg(d.join("lutris"));
+    }
+    if let Some(c) = xdg_config_home {
+        push_cfg(c.join("lutris"));
+    }
+    push_cfg(home.join(".local/share/lutris"));
+    push_cfg(home.join(".config/lutris"));
+    push_cfg(home.join(".var/app/net.lutris.Lutris/data/lutris"));
+    push_cfg(home.join(".var/app/net.lutris.Lutris/config/lutris"));
+
+    let mut runner_dirs = Vec::new();
+    let mut push_runner = |dir: PathBuf| {
+        if !runner_dirs.contains(&dir) {
+            runner_dirs.push(dir);
+        }
+    };
+    for cfg_dir in &config_dirs {
+        if let Ok(conf) = fs::read_to_string(cfg_dir.join("lutris.conf"))
+            && let Some(rd) = parse_lutris_conf_runner_dir(&conf, home)
+        {
+            push_runner(rd);
+        }
+    }
+    if let Some(d) = xdg_data_home {
+        push_runner(d.join("lutris/runners"));
+    }
+    push_runner(home.join(".local/share/lutris/runners"));
+    push_runner(home.join(".var/app/net.lutris.Lutris/data/lutris/runners"));
+
+    (config_dirs, runner_dirs)
+}
+
+fn expand_lutris_path(raw: &str, home: &Path) -> PathBuf {
+    expand_tilde(&raw.replace('\\', "/"), home)
+}
+
+fn is_proton_binary(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "proton")
+}
+
+fn find_lutris_wine_in_dir(wine_dir: &Path, version: &str) -> Option<(PathBuf, bool, String)> {
+    let mut candidates = vec![version.to_string()];
+    if !version.ends_with("-x86_64") {
+        candidates.push(format!("{version}-x86_64"));
+    }
+    for cand_ver in candidates {
+        let base = wine_dir.join(&cand_ver);
+        let proton = base.join("proton");
+        if proton.is_file() {
+            return Some((proton, true, format!("Lutris ({cand_ver})")));
+        }
+        let wine = base.join("bin/wine");
+        if wine.is_file() {
+            return Some((wine, false, format!("Lutris Wine ({cand_ver})")));
+        }
+        let proton_wine = base.join("files/bin/wine");
+        if proton_wine.is_file() {
+            return Some((proton_wine, false, format!("Lutris Wine ({cand_ver})")));
+        }
+    }
+    None
+}
+
+fn resolve_lutris_wine_runner(
+    cfg: &LutrisYaml,
+    home: &Path,
+    runner_dirs: &[PathBuf],
+    steam_roots: &[PathBuf],
+    libraries: &[PathBuf],
+) -> Option<(PathBuf, bool, String)> {
+    let version = cfg
+        .wine_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ge-proton");
+
+    if version.eq_ignore_ascii_case("custom") {
+        let custom = cfg
+            .custom_wine_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| expand_lutris_path(p, home))?;
+        return custom.is_file().then(|| {
+            (
+                custom.clone(),
+                is_proton_binary(&custom),
+                "Lutris Wine (custom)".into(),
+            )
+        });
+    }
+
+    if version.eq_ignore_ascii_case("system") {
+        for cand in ["/usr/bin/wine", "/usr/local/bin/wine"] {
+            let p = PathBuf::from(cand);
+            if p.is_file() {
+                return Some((p, false, "Lutris Wine (system)".into()));
+            }
+        }
+        return None;
+    }
+
+    for rd in runner_dirs {
+        let wine_dir = rd.join("wine");
+        if let Some(found) = find_lutris_wine_in_dir(&wine_dir, version) {
+            return Some(found);
+        }
+    }
+
+    let wants_proton = version.eq_ignore_ascii_case("ge-proton")
+        || version.to_ascii_lowercase().contains("proton");
+    if wants_proton {
+        // Scan Lutris wine runner dirs for GE-Proton / Proton builds when `ge-proton`
+        // alias is used (Lutris's default).
+        let mut best: Option<(i32, PathBuf, bool, String)> = None;
+        let pref_norm = normalize_tool_name(version);
+        for rd in runner_dirs {
+            let Ok(entries) = fs::read_dir(rd.join("wine")) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.to_ascii_lowercase().contains("proton") {
+                    continue;
+                }
+                let score = tool_score(&name, Some(&pref_norm), true);
+                let (bin, is_proton) = if path.join("proton").is_file() {
+                    (path.join("proton"), true)
+                } else if path.join("files/bin/wine").is_file() {
+                    (path.join("files/bin/wine"), false)
+                } else if path.join("bin/wine").is_file() {
+                    (path.join("bin/wine"), false)
+                } else {
+                    continue;
+                };
+                if best.as_ref().is_none_or(|(b, _, _, _)| score > *b) {
+                    best = Some((score, bin, is_proton, format!("Lutris ({name})")));
                 }
             }
         }
-        if let Some(bin) = wine_bin {
-            let mut env = Vec::new();
-            if let Some(p) = &prefix {
-                env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
+        if let Some((_, bin, is_proton, label)) = best {
+            return Some((bin, is_proton, label));
+        }
+
+        if let Some((proton, proton_name)) =
+            find_proton_in_roots(steam_roots, libraries, Some(version))
+        {
+            return Some((proton, true, format!("Lutris ({proton_name})")));
+        }
+    }
+
+    None
+}
+
+fn resolve_lutris(
+    exe: &Path,
+    home: &Path,
+    data_dir: &Path,
+    steam_roots: &[PathBuf],
+    libraries: &[PathBuf],
+    xdg_config_home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+) -> Option<ResolvedRunner> {
+    let (config_dirs, runner_dirs) = lutris_dirs(home, xdg_config_home, xdg_data_home);
+    for cfg_dir in &config_dirs {
+        let games_dir = cfg_dir.join("games");
+        let Ok(rd) = fs::read_dir(&games_dir) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "yml"))
+            .collect();
+        files.sort();
+
+        for file in files {
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let game_cfg = parse_lutris_yaml(&text);
+            let Some(raw_exe) = game_cfg.exe.as_deref() else {
+                continue;
+            };
+            let mut candidate_exe = expand_lutris_path(raw_exe, home);
+            if candidate_exe.is_relative()
+                && let Some(wd) = game_cfg.working_dir.as_deref()
+            {
+                candidate_exe = expand_lutris_path(wd, home).join(candidate_exe);
             }
+            if !path_matches_exe(exe, &candidate_exe) {
+                continue;
+            }
+
+            // Cascade: system.yml -> runners/wine.yml -> games/<id>.yml.
+            let mut merged = LutrisYaml::default();
+            if let Ok(sys_text) = fs::read_to_string(cfg_dir.join("system.yml")) {
+                merged.merge_from(parse_lutris_yaml(&sys_text));
+            }
+            if let Ok(wine_text) = fs::read_to_string(cfg_dir.join("runners/wine.yml")) {
+                merged.merge_from(parse_lutris_yaml(&wine_text));
+            }
+            merged.merge_from(game_cfg);
+
+            let Some((bin, is_proton, label)) =
+                resolve_lutris_wine_runner(&merged, home, &runner_dirs, steam_roots, libraries)
+            else {
+                continue;
+            };
+
+            let prefix = merged
+                .prefix
+                .as_deref()
+                .map(|p| expand_lutris_path(p, home));
+
+            let mut prefix_args: Vec<OsString> = Vec::new();
+            if is_proton && let Some(slr) = find_linux_runtime(libraries, home, xdg_data_home) {
+                prefix_args.push(slr.into_os_string());
+                prefix_args.push("--verb=waitforexitandrun".into());
+                prefix_args.push("--".into());
+            }
+            prefix_args.push(bin.into_os_string());
+            if is_proton {
+                prefix_args.push("waitforexitandrun".into());
+            }
+
+            let mut env = Vec::new();
+            let mut env_remove = Vec::new();
+            let compat_data = if is_proton {
+                let client_install = steam_roots
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| home.join(".local/share/Steam"));
+                let install_path = exe.parent().unwrap_or(exe).to_path_buf();
+                let compat = prefix
+                    .as_deref()
+                    .map(proton_compat_root)
+                    .unwrap_or_else(|| data_dir.join("prefixes").join(prefix_slug(exe)));
+                let _ = fs::create_dir_all(&compat);
+                env.push((
+                    "STEAM_COMPAT_CLIENT_INSTALL_PATH".into(),
+                    client_install.to_string_lossy().into_owned(),
+                ));
+                env.push(("STEAM_COMPAT_APP_ID".into(), "0".into()));
+                env.push((
+                    "STEAM_COMPAT_INSTALL_PATH".into(),
+                    install_path.to_string_lossy().into_owned(),
+                ));
+                if let Some(lib_paths) = join_library_paths(libraries) {
+                    env.push(("STEAM_COMPAT_LIBRARY_PATHS".into(), lib_paths));
+                }
+                env.push((
+                    "STEAM_COMPAT_DATA_PATH".into(),
+                    compat.to_string_lossy().into_owned(),
+                ));
+                env.push((
+                    "WINEPREFIX".into(),
+                    compat.join("pfx").to_string_lossy().into_owned(),
+                ));
+                if let Some(mounts) =
+                    compat_mounts_for_paths(home, &[install_path.as_path(), compat.as_path()])
+                {
+                    env.push(("STEAM_COMPAT_MOUNTS".into(), mounts));
+                }
+                env.push(("SteamAppId".into(), "0".into()));
+                env_remove.push("SteamGameId".into());
+                env.push(("SteamOverlayGameId".into(), String::new()));
+                Some(compat)
+            } else {
+                if let Some(p) = &prefix {
+                    env.push(("WINEPREFIX".into(), p.to_string_lossy().into_owned()));
+                }
+                prefix
+            };
+
+            if let Some(arch) = merged.arch.as_deref()
+                && (arch == "win32" || arch == "win64")
+            {
+                env.push(("WINEARCH".into(), arch.to_string()));
+            }
+            if let Some(esync) = merged.esync {
+                env.push(("WINEESYNC".into(), if esync { "1" } else { "0" }.into()));
+            }
+            if let Some(fsync) = merged.fsync {
+                env.push(("WINEFSYNC".into(), if fsync { "1" } else { "0" }.into()));
+            }
+
+            let mut dll_overrides: Vec<String> = Vec::new();
+            if let Some(sys_ovr) = merged.env.get("WINEDLLOVERRIDES")
+                && !sys_ovr.trim().is_empty()
+            {
+                dll_overrides.push(sys_ovr.trim().to_string());
+            }
+            for (dll, mode) in &merged.overrides {
+                if !dll.is_empty() {
+                    dll_overrides.push(format!("{dll}={mode}"));
+                }
+            }
+            if !dll_overrides.is_empty() {
+                env.push(("WINEDLLOVERRIDES".into(), dll_overrides.join(";")));
+            }
+            for (k, v) in merged.env {
+                if !k.is_empty() && k != "WINEDLLOVERRIDES" {
+                    env.push((k, v));
+                }
+            }
+
             return Some(ResolvedRunner {
-                prefix_args: vec![bin.into_os_string()],
+                prefix_args,
                 env,
-                env_remove: Vec::new(),
-                compat_data: prefix,
-                label: "Lutris Wine".into(),
+                env_remove,
+                compat_data,
+                label,
             });
         }
     }
@@ -2583,6 +3061,139 @@ mod tests {
             "{:?}",
             resolved.env
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_lutris_supports_flatpak_cascade_tilde_and_env() {
+        let root =
+            std::env::temp_dir().join(format!("peerparty-lutris-cascade-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let data_dir = root.join("data");
+        let flatpak_lutris = home.join(".var/app/net.lutris.Lutris/data/lutris");
+        let custom_runners = home.join("custom-runners");
+
+        mkfile(
+            &flatpak_lutris.join("lutris.conf"),
+            "[lutris]\nrunner_dir = ~/custom-runners\n",
+        );
+        mkfile(
+            &flatpak_lutris.join("system.yml"),
+            "system:\n  env:\n    BASE_FLAG: from_sys\n    OVERRIDE_ME: sys\n    WINEDLLOVERRIDES: d3d9=n\n",
+        );
+        mkfile(
+            &flatpak_lutris.join("runners/wine.yml"),
+            "wine:\n  version: wine-ge-8-26\n  esync: true\n  fsync: false\n  overrides:\n    dinput8: n,b\n",
+        );
+        let game_exe = home.join("Games/demo/drive_c/Demo/App.exe");
+        mkfile(&game_exe, "MZ");
+        let wine_bin = custom_runners.join("wine/wine-ge-8-26-x86_64/bin/wine");
+        mkfile(&wine_bin, "#!/bin/sh\n");
+
+        // Decoy file mentioning the exe path only in a comment must not match.
+        mkfile(
+            &flatpak_lutris.join("games/00-decoy-111111.yml"),
+            &format!(
+                "game:\n  # exe: {}\n  exe: /nonexistent/other.exe\n",
+                game_exe.display()
+            ),
+        );
+        mkfile(
+            &flatpak_lutris.join("games/01-demo-1712345678.yml"),
+            "game:\n  exe: ~/Games\\demo\\drive_c\\Demo\\App.exe\n  prefix: ~/Games/demo\n  arch: win64\nwine:\n  fsync: true\n  overrides:\n    xinput1_4: n,b\nsystem:\n  env:\n    OVERRIDE_ME: game\n",
+        );
+
+        let resolved = resolve_for_exe_with_xdg(&game_exe, &home, &data_dir, &[], None, None)
+            .expect("should resolve Flatpak Lutris game");
+        assert_eq!(resolved.prefix_args.len(), 1);
+        assert_eq!(Path::new(&resolved.prefix_args[0]), wine_bin);
+        assert_eq!(resolved.compat_data, Some(home.join("Games/demo")));
+        assert!(resolved.env.contains(&("WINEARCH".into(), "win64".into())));
+        assert!(resolved.env.contains(&("WINEESYNC".into(), "1".into())));
+        assert!(resolved.env.contains(&("WINEFSYNC".into(), "1".into())));
+        assert!(
+            resolved
+                .env
+                .contains(&("BASE_FLAG".into(), "from_sys".into()))
+        );
+        assert!(
+            resolved
+                .env
+                .contains(&("OVERRIDE_ME".into(), "game".into()))
+        );
+        let ovr = resolved
+            .env
+            .iter()
+            .find(|(k, _)| k == "WINEDLLOVERRIDES")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        assert!(ovr.contains("d3d9=n"), "{ovr}");
+        assert!(ovr.contains("dinput8=n,b"), "{ovr}");
+        assert!(ovr.contains("xinput1_4=n,b"), "{ovr}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_lutris_defaults_to_ge_proton_and_supports_custom_wine() {
+        let root =
+            std::env::temp_dir().join(format!("peerparty-lutris-proton-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let data_dir = root.join("data");
+        let xdg_data = root.join("xdg_data");
+        let steam_root = root.join("Steam");
+        let ge_proton = steam_root.join("compatibilitytools.d/GE-Proton9-20/proton");
+        mkfile(&ge_proton, "#!/bin/sh\n");
+
+        let game_exe = home.join("Games/p1/App.exe");
+        mkfile(&game_exe, "MZ");
+        mkfile(
+            &xdg_data.join("lutris/games/p1-1712345678.yml"),
+            "game:\n  exe: ~/Games/p1/App.exe\n  prefix: ~/Games/p1/pfx\n",
+        );
+
+        let resolved = resolve_for_exe_with_xdg(
+            &game_exe,
+            &home,
+            &data_dir,
+            &[steam_root],
+            None,
+            Some(&xdg_data),
+        )
+        .expect("should resolve default ge-proton via Steam compatibilitytools.d");
+        assert!(
+            resolved.label.contains("GE-Proton9-20"),
+            "{}",
+            resolved.label
+        );
+        assert_eq!(resolved.compat_data, Some(home.join("Games/p1")));
+        assert!(resolved.env.iter().any(|(k, v)| {
+            k == "STEAM_COMPAT_DATA_PATH" && Path::new(v) == home.join("Games/p1")
+        }));
+        assert!(
+            resolved
+                .env
+                .iter()
+                .any(|(k, v)| { k == "WINEPREFIX" && Path::new(v) == home.join("Games/p1/pfx") })
+        );
+
+        // Custom wine version resolves custom_wine_path with tilde expansion.
+        let custom_exe = home.join("Games/p2/Custom.exe");
+        let custom_wine = home.join("opt/my-wine/bin/wine");
+        mkfile(&custom_exe, "MZ");
+        mkfile(&custom_wine, "#!/bin/sh\n");
+        mkfile(
+            &xdg_data.join("lutris/games/p2-1712345679.yml"),
+            "game:\n  exe: ~/Games/p2/Custom.exe\n  prefix: ~/Games/p2/prefix\nwine:\n  version: custom\n  custom_wine_path: ~/opt/my-wine/bin/wine\n",
+        );
+        let custom_res =
+            resolve_for_exe_with_xdg(&custom_exe, &home, &data_dir, &[], None, Some(&xdg_data))
+                .expect("should resolve custom wine path");
+        assert_eq!(custom_res.prefix_args.len(), 1);
+        assert_eq!(Path::new(&custom_res.prefix_args[0]), custom_wine);
+        assert_eq!(custom_res.label, "Lutris Wine (custom)");
+
         let _ = fs::remove_dir_all(&root);
     }
 }
