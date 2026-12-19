@@ -63,23 +63,24 @@ fn create_rejects_null_and_invalid_version() {
 
 #[test]
 fn bootstrap_callbacks_user_and_store_stay_honest() {
+    let _g = crate::test_guard();
     static USER_UPDATED: AtomicBool = AtomicBool::new(false);
     static REL_REFRESHED: AtomicBool = AtomicBool::new(false);
     static ROUTE_SEEN: AtomicBool = AtomicBool::new(false);
     static LAST_RES: AtomicI32 = AtomicI32::new(-1);
 
-    unsafe extern "system" fn on_user(_: *mut c_void) {
+    unsafe extern "C" fn on_user(_: *mut c_void) {
         USER_UPDATED.store(true, Ordering::SeqCst);
     }
-    unsafe extern "system" fn on_refresh(_: *mut c_void) {
+    unsafe extern "C" fn on_refresh(_: *mut c_void) {
         REL_REFRESHED.store(true, Ordering::SeqCst);
     }
-    unsafe extern "system" fn on_route(_: *mut c_void, route: *const c_char) {
+    unsafe extern "C" fn on_route(_: *mut c_void, route: *const c_char) {
         if !route.is_null() && cstr(route).starts_with("peerparty:") {
             ROUTE_SEEN.store(true, Ordering::SeqCst);
         }
     }
-    unsafe extern "system" fn on_res(_: *mut c_void, res: i32) {
+    unsafe extern "C" fn on_res(_: *mut c_void, res: i32) {
         LAST_RES.store(res, Ordering::SeqCst);
     }
 
@@ -163,17 +164,18 @@ fn bootstrap_callbacks_user_and_store_stay_honest() {
 
 #[test]
 fn activity_v2_and_v3_and_overlay_toggle() {
+    let _g = crate::test_guard();
     static JOIN_CALLED: AtomicBool = AtomicBool::new(false);
     static TOGGLE_LOCKED: AtomicI32 = AtomicI32::new(-1);
     static RES: AtomicI32 = AtomicI32::new(-1);
 
-    unsafe extern "system" fn on_join(_: *mut c_void, _sec: *const c_char) {
+    unsafe extern "C" fn on_join(_: *mut c_void, _sec: *const c_char) {
         JOIN_CALLED.store(true, Ordering::SeqCst);
     }
-    unsafe extern "system" fn on_toggle(_: *mut c_void, locked: bool) {
+    unsafe extern "C" fn on_toggle(_: *mut c_void, locked: bool) {
         TOGGLE_LOCKED.store(i32::from(locked), Ordering::SeqCst);
     }
-    unsafe extern "system" fn on_res(_: *mut c_void, r: i32) {
+    unsafe extern "C" fn on_res(_: *mut c_void, r: i32) {
         RES.store(r, Ordering::SeqCst);
     }
 
@@ -260,26 +262,21 @@ fn activity_v2_and_v3_and_overlay_toggle() {
 
 #[test]
 fn lobby_crud_metadata_search_and_messages() {
+    let _g = crate::test_guard();
     static CREATED_ID: AtomicUsize = AtomicUsize::new(0);
     static LAST_RES: AtomicI32 = AtomicI32::new(-1);
     static MSG_LEN: AtomicUsize = AtomicUsize::new(0);
 
-    unsafe extern "system" fn on_lobby(_: *mut c_void, res: i32, lobby: *mut DiscordLobby) {
+    unsafe extern "C" fn on_lobby(_: *mut c_void, res: i32, lobby: *mut DiscordLobby) {
         LAST_RES.store(res, Ordering::SeqCst);
         if res == DISCORD_RESULT_OK && !lobby.is_null() {
             CREATED_ID.store(unsafe { (*lobby).id } as usize, Ordering::SeqCst);
         }
     }
-    unsafe extern "system" fn on_res(_: *mut c_void, res: i32) {
+    unsafe extern "C" fn on_res(_: *mut c_void, res: i32) {
         LAST_RES.store(res, Ordering::SeqCst);
     }
-    unsafe extern "system" fn on_msg(
-        _: *mut c_void,
-        _lid: i64,
-        _uid: i64,
-        _data: *mut u8,
-        len: u32,
-    ) {
+    unsafe extern "C" fn on_msg(_: *mut c_void, _lid: i64, _uid: i64, _data: *mut u8, len: u32) {
         MSG_LEN.store(len as usize, Ordering::SeqCst);
     }
 
@@ -442,6 +439,7 @@ fn lobby_crud_metadata_search_and_messages() {
 
 #[test]
 fn storage_voice_and_achievements() {
+    let _g = crate::test_guard();
     let mut params = DiscordCreateParams::default();
     let mut core: *mut IDiscordCore = std::ptr::null_mut();
     assert_eq!(
@@ -593,8 +591,9 @@ fn generate_lobby_id_is_positive_distinct_and_roundtrips() {
 
 #[test]
 fn event_tables_are_copied_by_value_during_create() {
+    let _g = crate::test_guard();
     static USER_FIRED: AtomicBool = AtomicBool::new(false);
-    unsafe extern "system" fn on_user(_: *mut c_void) {
+    unsafe extern "C" fn on_user(_: *mut c_void) {
         USER_FIRED.store(true, Ordering::SeqCst);
     }
     USER_FIRED.store(false, Ordering::SeqCst);
@@ -627,7 +626,7 @@ fn event_tables_are_copied_by_value_during_create() {
 #[test]
 fn handle_lan_event_ignores_foreign_namespaces() {
     static DELETED_LOBBY: AtomicUsize = AtomicUsize::new(0);
-    unsafe extern "system" fn on_delete(_: *mut c_void, lid: i64, _reason: u32) {
+    unsafe extern "C" fn on_delete(_: *mut c_void, lid: i64, _reason: u32) {
         DELETED_LOBBY.store(lid as usize, Ordering::SeqCst);
     }
     DELETED_LOBBY.store(0, Ordering::SeqCst);
@@ -692,10 +691,11 @@ fn handle_lan_event_ignores_foreign_namespaces() {
 
 #[test]
 fn storage_read_null_buffer_and_partial_u64_bounds() {
+    let _g = crate::test_guard();
     static LAST_RES: AtomicI32 = AtomicI32::new(-1);
     static LAST_LEN: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-    unsafe extern "system" fn on_read(_: *mut c_void, res: i32, _data: *mut u8, len: u32) {
+    unsafe extern "C" fn on_read(_: *mut c_void, res: i32, _data: *mut u8, len: u32) {
         LAST_RES.store(res, Ordering::SeqCst);
         LAST_LEN.store(len as usize, Ordering::SeqCst);
     }
@@ -778,16 +778,17 @@ fn storage_read_null_buffer_and_partial_u64_bounds() {
 
 #[test]
 fn lobby_and_member_transactions_preserve_metadata_op_order() {
+    let _g = crate::test_guard();
     static CREATED_ID: AtomicUsize = AtomicUsize::new(0);
     static LAST_RES: AtomicI32 = AtomicI32::new(-1);
 
-    unsafe extern "system" fn on_lobby(_: *mut c_void, res: i32, lobby: *mut DiscordLobby) {
+    unsafe extern "C" fn on_lobby(_: *mut c_void, res: i32, lobby: *mut DiscordLobby) {
         LAST_RES.store(res, Ordering::SeqCst);
         if res == DISCORD_RESULT_OK && !lobby.is_null() {
             CREATED_ID.store(unsafe { (*lobby).id } as usize, Ordering::SeqCst);
         }
     }
-    unsafe extern "system" fn on_res(_: *mut c_void, res: i32) {
+    unsafe extern "C" fn on_res(_: *mut c_void, res: i32) {
         LAST_RES.store(res, Ordering::SeqCst);
     }
 
@@ -967,8 +968,9 @@ fn member_status_disconnect_clears_local_and_remote_membership() {
 
 #[test]
 fn null_buffer_with_nonzero_len_and_stat_dir_are_rejected() {
+    let _g = crate::test_guard();
     static LAST_RES: AtomicI32 = AtomicI32::new(-1);
-    unsafe extern "system" fn on_res(_: *mut c_void, res: i32) {
+    unsafe extern "C" fn on_res(_: *mut c_void, res: i32) {
         LAST_RES.store(res, Ordering::SeqCst);
     }
 

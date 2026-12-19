@@ -176,6 +176,7 @@ fn activity_handle_getters_and_setters() {
 
 #[test]
 fn client_connect_presence_lobbies_messages_and_calls() {
+    let _g = crate::test_guard();
     static STATUS_SEEN: AtomicI32 = AtomicI32::new(-1);
     static LOBBY_CREATED_ID: AtomicU64 = AtomicU64::new(0);
     static JOIN_SEEN: AtomicBool = AtomicBool::new(false);
@@ -556,6 +557,7 @@ fn client_result_drop_is_safe_on_null() {
 
 #[test]
 fn persistent_callback_lifetime_and_reentrant_free() {
+    let _g = crate::test_guard();
     struct Ctx {
         client: *mut Discord_Client,
         called: AtomicBool,
