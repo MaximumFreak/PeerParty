@@ -486,11 +486,15 @@ impl DisplayChar for u16 {
     const DEVMODE_PELS_WIDTH: usize = DEVMODEW_PELS_WIDTH;
     const DEVMODE_PELS_HEIGHT: usize = DEVMODEW_PELS_HEIGHT;
     fn display_key(dev: *const Self) -> String {
-        if dev.is_null() {
+        if dev.is_null() || !dev.is_aligned() {
             return String::new();
         }
+        let Some(end) = crate::sys::win::readable_end(dev as usize) else {
+            return String::new();
+        };
+        let max_len = (end.saturating_sub(dev as usize) / std::mem::size_of::<u16>()).min(64);
         let mut n = 0;
-        while n < 64 && unsafe { *dev.add(n) } != 0 {
+        while n < max_len && unsafe { *dev.add(n) } != 0 {
             n += 1;
         }
         String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
@@ -506,8 +510,12 @@ impl DisplayChar for u8 {
         if dev.is_null() {
             return String::new();
         }
+        let Some(end) = crate::sys::win::readable_end(dev as usize) else {
+            return String::new();
+        };
+        let max_len = end.saturating_sub(dev as usize).min(64);
         let mut n = 0;
-        while n < 64 && unsafe { *dev.add(n) } != 0 {
+        while n < max_len && unsafe { *dev.add(n) } != 0 {
             n += 1;
         }
         String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()

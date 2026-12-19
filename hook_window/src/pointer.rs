@@ -129,7 +129,9 @@ pub fn translate(
     let mut out = Vec::with_capacity(2);
     // The wheel's low word has the keys too, as the buttons' do.
     p.keys = (w & MODS) as u32;
-    let lp = ((x as u16 as u32) | ((y as u16 as u32) << 16)) as isize;
+    let cx = x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u32;
+    let cy = y.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u32;
+    let lp = (cx | (cy << 16)) as isize;
     let mut first = 0;
     if !p.entered {
         p.entered = true;
