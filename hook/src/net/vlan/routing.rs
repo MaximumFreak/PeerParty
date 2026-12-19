@@ -829,18 +829,6 @@ pub(super) fn get_or_create_ext_udp(
         aliases: aliases.clone(),
         by_local: by_local.clone(),
     });
-    let mut map = crate::sys::lock(&RUNTIME.ext_udp);
-    if let Some(prev) = map.get(&s) {
-        return Some(prev.clone());
-    }
-    map.insert(s, ext.clone());
-    drop(map);
-    crate::log::throttled_key(("vlan ext udp", target.port()), 2, |n| {
-        log!(
-            "vlan: external UDP companion for slot {slot} port {} -> ext_port {own_port} (n={n})",
-            target.port()
-        );
-    });
     if let Err(e) = std::thread::Builder::new()
         .name("peerparty-vlan-ext".into())
         .spawn(move || {
@@ -869,19 +857,28 @@ pub(super) fn get_or_create_ext_udp(
         crate::log_throttled!(4, |n| {
             log!("vlan: failed to spawn external UDP reader on slot {slot}: {e} (n={n})");
         });
-        ext.dead.store(true, Ordering::Relaxed);
-        let removed = {
-            let mut map = crate::sys::lock(&RUNTIME.ext_udp);
-            if map.get(&s).is_some_and(|cur| Arc::ptr_eq(cur, &ext)) {
-                map.remove(&s)
-            } else {
-                None
-            }
-        };
-        drop(removed);
-        drop(ext);
         return None;
     }
+    let existing = {
+        let mut map = crate::sys::lock(&RUNTIME.ext_udp);
+        if let Some(prev) = map.get(&s) {
+            Some(prev.clone())
+        } else {
+            map.insert(s, ext.clone());
+            None
+        }
+    };
+    if let Some(prev) = existing {
+        ext.dead.store(true, Ordering::Relaxed);
+        drop(ext);
+        return Some(prev);
+    }
+    crate::log::throttled_key(("vlan ext udp", target.port()), 2, |n| {
+        log!(
+            "vlan: external UDP companion for slot {slot} port {} -> ext_port {own_port} (n={n})",
+            target.port()
+        );
+    });
     Some(ext)
 }
 
