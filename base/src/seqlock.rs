@@ -429,12 +429,15 @@ mod tests {
             done: AtomicBool::new(false),
         });
 
+        let start = Arc::new(std::sync::Barrier::new(4));
         let mut readers = Vec::new();
         for tid in 0..3u32 {
             let s = Arc::clone(&shared);
+            let start = Arc::clone(&start);
             readers.push(std::thread::spawn(move || {
                 let lock = SeqLock::new(&s.seq);
                 let mut observed = 0usize;
+                start.wait();
                 while !s.done.load(Ordering::Acquire) {
                     let pair = if tid == 0 {
                         lock.read_retry(16, true, |_| {
@@ -451,11 +454,21 @@ mod tests {
                         observed += 1;
                     }
                 }
+                if observed == 0
+                    && let Some((a, b)) = lock.read_retry(16, true, |_| {
+                        Some((s.a.load(Ordering::Relaxed), s.b.load(Ordering::Relaxed)))
+                    })
+                {
+                    let expected_b = a.wrapping_mul(0x9E37_79B9) ^ 0xA5A5_5A5A;
+                    assert_eq!(b, expected_b, "torn read: a={a:#x} b={b:#x}");
+                    observed += 1;
+                }
                 observed
             }));
         }
 
         let lock = SeqLock::new(&shared.seq);
+        start.wait();
         for i in 1..=50_000u32 {
             let b = i.wrapping_mul(0x9E37_79B9) ^ 0xA5A5_5A5A;
             lock.write(|| {

@@ -34,7 +34,9 @@ use peerparty_protocol::env;
 use peerparty_protocol::ipc::{
     HookMsg, HostMsg, MAX_HOST_LINE, Notice, msg_type, read_line_capped,
 };
-use peerparty_protocol::transport::{IpcEndpoint, IpcStreams, TcpIpcClient, launcher_pid};
+use peerparty_protocol::transport::{
+    IpcEndpoint, IpcStream, IpcStreams, TcpIpcClient, launcher_pid,
+};
 
 use crate::log;
 use crate::util::json::Json;
@@ -218,11 +220,11 @@ fn open_pipe(name: &str, write: bool) -> Option<std::fs::File> {
 
 /// Our end of the connection to write to. A TCP one keeps its port listed as ours
 /// (`own::tcp`) while either end of it lives, and says it's done when the writer ends
-/// (the read end is a second handle on the same socket, so dropping this alone wouldn't).
+/// (the read end shares the same socket, so dropping this alone wouldn't).
 enum Up {
     Pipe(std::fs::File),
     Tcp {
-        stream: std::net::TcpStream,
+        stream: IpcStream,
         _held: Arc<peerparty_core::own::Held>,
     },
 }

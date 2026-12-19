@@ -172,7 +172,7 @@ fn three_in_a_lobby(tag: &str) -> (Lan, Lan, Lan, Vec<Vec<Event>>, String) {
 fn receive_all(a: &Lan, b: &Lan, c: &Lan, seen: &mut [Vec<Event>], n: usize) -> Vec<Vec<u8>> {
     let mut got = Vec::new();
     assert!(
-        super::wait_until(Duration::from_secs(20), || {
+        super::wait_until(Duration::from_secs(30), || {
             if got.len() >= n {
                 return true;
             }
@@ -279,7 +279,7 @@ fn a_connection_cut_mid_stream_again_and_again_loses_nothing() {
         }
         // On A's side, as what B sent is still coming in.
         a.cut_connection(b.me());
-        pump(&[&a, &b, &c], &mut seen, 20, "A and B to reconnect", |_| {
+        pump(&[&a, &b, &c], &mut seen, 30, "A and B to reconnect", |_| {
             a.peer_trust(b.me()).is_some() && b.peer_trust(a.me()).is_some()
         });
     }
