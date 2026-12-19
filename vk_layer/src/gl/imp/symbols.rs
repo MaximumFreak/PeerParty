@@ -412,8 +412,11 @@ pub(super) struct EglFuncs {
 }
 
 pub(super) fn egl_funcs() -> Option<&'static EglFuncs> {
-    static FN: OnceLock<Option<EglFuncs>> = OnceLock::new();
-    FN.get_or_init(|| unsafe {
+    static FN: OnceLock<EglFuncs> = OnceLock::new();
+    if let Some(f) = FN.get() {
+        return Some(f);
+    }
+    let resolved = unsafe {
         let load_sym = |name: &CStr| -> *mut c_void {
             let p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
             if !p.is_null() {
@@ -444,7 +447,7 @@ pub(super) fn egl_funcs() -> Option<&'static EglFuncs> {
                 (!p.is_null()).then(|| std::mem::transmute::<*mut c_void, $ty>(p))
             }};
         }
-        Some(EglFuncs {
+        EglFuncs {
             get_current_context: req_core!(c"eglGetCurrentContext", PfnEglGetCurrentContext),
             query_surface: req_core!(c"eglQuerySurface", PfnEglQuerySurface),
             query_string: req_core!(c"eglQueryString", PfnEglQueryString),
@@ -461,9 +464,9 @@ pub(super) fn egl_funcs() -> Option<&'static EglFuncs> {
                 c"eglDupNativeFenceFDANDROID",
                 PfnEglDupNativeFenceFDANDROID
             ),
-        })
-    })
-    .as_ref()
+        }
+    };
+    Some(FN.get_or_init(|| resolved))
 }
 
 #[derive(Clone, Copy)]
@@ -474,8 +477,11 @@ pub(super) struct GlxFuncs {
 }
 
 pub(super) fn glx_funcs() -> Option<&'static GlxFuncs> {
-    static FN: OnceLock<Option<GlxFuncs>> = OnceLock::new();
-    FN.get_or_init(|| unsafe {
+    static FN: OnceLock<GlxFuncs> = OnceLock::new();
+    if let Some(f) = FN.get() {
+        return Some(f);
+    }
+    let resolved = unsafe {
         let load_sym = |name: &CStr, libs: &[&CStr]| -> *mut c_void {
             let p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
             if !p.is_null() {
@@ -499,13 +505,13 @@ pub(super) fn glx_funcs() -> Option<&'static GlxFuncs> {
         }
         let qd_p = load_sym(c"glXQueryDrawable", &[c"libGLX.so.0", c"libGL.so.1"]);
         let xg_p = load_sym(c"XGetGeometry", &[c"libX11.so.6"]);
-        Some(GlxFuncs {
+        GlxFuncs {
             get_current_context: std::mem::transmute::<*mut c_void, PfnGlxGetCurrentContext>(cur_p),
             query_drawable: (!qd_p.is_null())
                 .then(|| std::mem::transmute::<*mut c_void, PfnGlxQueryDrawable>(qd_p)),
             x_get_geometry: (!xg_p.is_null())
                 .then(|| std::mem::transmute::<*mut c_void, PfnXGetGeometry>(xg_p)),
-        })
-    })
-    .as_ref()
+        }
+    };
+    Some(FN.get_or_init(|| resolved))
 }
