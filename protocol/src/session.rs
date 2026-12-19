@@ -469,8 +469,7 @@ impl PaneSlot {
                 width: pane_h,
                 height: pane_w,
             };
-            self.aspect
-                .size_for(p, self.fit, mon_h.max(mon_w), mon_w.max(mon_h))
+            self.aspect.size_for(p, self.fit, mon_h, mon_w)
         } else {
             let p = PaneRect {
                 x: 0,
@@ -1442,6 +1441,13 @@ mod tests {
             (1, 90, true)
         );
         assert_eq!(s.virtual_size_for(960, 1080, 1920, 1080), (1080, 960));
+        let mut fill_16_9 = s;
+        fill_16_9.fit = PaneFit::Fill;
+        fill_16_9.aspect = VirtualAspect::Ratio { num: 16, den: 9 };
+        assert_eq!(
+            fill_16_9.virtual_size_for(960, 1080, 1920, 1080),
+            (1080, 608)
+        );
         let wire = s.encode();
         assert!(wire.ends_with(",m1,r90"), "{wire}");
         assert_eq!(PaneSlot::decode(&wire), Some(s));
