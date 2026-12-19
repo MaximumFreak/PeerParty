@@ -546,6 +546,10 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
                         };
                         break;
                     }
+                    if canceled() {
+                        result = CANCELED;
+                        break;
+                    }
                     at = end;
                     if at >= d.len() {
                         break;
@@ -624,6 +628,10 @@ crate::sys::ffi::ffi_fn! {
                     let p = Progress { client_data: cd, local, filename: c_name.as_ptr(), transferred: contents.len() as u32, total: contents.len() as u32 };
                     unsafe { call(progress_cb, &p) };
                 }
+                if req.canceled.load(Ordering::Relaxed) {
+                    result = CANCELED;
+                    break;
+                }
                 match answer {
                     WRITE_CONTINUE => continue,
                     WRITE_COMPLETE => break,
@@ -663,11 +671,21 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn duplicate_file(src: &std::path::Path, dst: &std::path::Path) -> bool {
+    if src == dst {
+        return src.is_file();
+    }
+    let Ok(bytes) = std::fs::read(src) else {
+        return false;
+    };
+    crate::saves::write_whole(dst, &bytes).is_ok()
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn player_duplicate(_h: usize, o: *const DuplicateOptions, cd: usize, cb: usize) {
         let ok = !o.is_null() && {
             let (src, dst) = unsafe { (text((*o).source), text((*o).destination)) };
-            matches!((path(Store::Player, &src), path(Store::Player, &dst)), (Some(s), Some(d)) if std::fs::copy(&s, &d).is_ok())
+            matches!((path(Store::Player, &src), path(Store::Player, &dst)), (Some(s), Some(d)) if duplicate_file(&s, &d))
         };
         complete(cb, Done { result: if ok { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
     }
@@ -862,5 +880,30 @@ mod tests {
         assert_eq!(write_chunk_size(0), 4096);
         assert_eq!(write_chunk_size(8192), 8192);
         assert_eq!(write_chunk_size(u32::MAX), MAX_WRITE_CHUNK);
+    }
+
+    #[test]
+    fn duplicate_file_preserves_self_copy_and_copies_to_new_destination() {
+        use super::*;
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-eos-storage-dup-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("slot1.sav");
+        let dst = dir.join("slot2.sav");
+        let missing = dir.join("missing.sav");
+        std::fs::write(&src, b"save-payload-123").unwrap();
+
+        // Duplicating a file onto itself must not truncate it.
+        assert!(duplicate_file(&src, &src));
+        assert_eq!(std::fs::read(&src).unwrap(), b"save-payload-123");
+
+        // Self-duplicating a nonexistent file fails.
+        assert!(!duplicate_file(&missing, &missing));
+
+        // Duplicating to a distinct destination copies full contents.
+        assert!(duplicate_file(&src, &dst));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"save-payload-123");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
