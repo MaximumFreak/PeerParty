@@ -189,7 +189,7 @@ fn ansi_nul(s: &str) -> Vec<u8> {
         return s.as_bytes().iter().copied().chain(Some(0)).collect();
     }
     let mut out = vec![0u8; n as usize + 1];
-    unsafe {
+    let written = unsafe {
         WideCharToMultiByte(
             CP_ACP,
             0,
@@ -201,6 +201,9 @@ fn ansi_nul(s: &str) -> Vec<u8> {
             std::ptr::null_mut(),
         )
     };
+    if written <= 0 {
+        return s.as_bytes().iter().copied().chain(Some(0)).collect();
+    }
     out
 }
 
