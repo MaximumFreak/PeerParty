@@ -779,7 +779,7 @@ impl Server {
                         }
                         super::super::quantum::Probe::UnsupportedVersion { version } => {
                             quantum_lines.push(format!(
-                                "gap: photon room '{}' got Photon Quantum protocol event {code} (version '{version}', only 1.2.x is currently implemented; {})",
+                                "gap: photon room '{}' got Photon Quantum protocol event {code} (version '{version}', only 1.2.x and 3.x are currently implemented; {})",
                                 gk.1,
                                 head(bytes)
                             ));
