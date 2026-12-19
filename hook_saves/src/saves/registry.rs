@@ -199,6 +199,9 @@ impl RegChar for u8 {
         };
         const CP_GB18030: u32 = 54936;
         let w: Vec<u16> = s.encode_utf16().collect();
+        if w.is_empty() {
+            return Some(vec![0]);
+        }
         let acp = unsafe { GetACP() };
         let mut used_default = 0i32;
         let used_ptr = if matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
@@ -1399,5 +1402,10 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ansi_encode_handles_empty_string() {
+        assert_eq!(<u8 as RegChar>::encode(""), Some(vec![0]));
     }
 }

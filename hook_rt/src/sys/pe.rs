@@ -38,6 +38,9 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
         let sections_n = u16_at(base, coff + 2)? as usize;
         let opt_size = u16_at(base, coff + 16)? as usize;
         let opt = coff + 20;
+        if opt_size < 60 {
+            return Err("unknown optional header");
+        }
         // The data directories start at 96 in PE32 (x86) and 112 in PE32+ (x64).
         let (dirs, num_dirs_off) = match u16_at(base, opt)? {
             0x20b => (opt + 112, opt + 108),
@@ -687,6 +690,8 @@ mod tests {
             (0x10bu16, opt + 92)
         };
         let dirs = num_dirs_off + 4;
+        let opt_size = ((dirs + 16) - opt) as u16;
+        img[lfanew + 20..lfanew + 22].copy_from_slice(&opt_size.to_le_bytes());
         let img_len = img.len() as u32;
         img[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
         img[opt + 56..opt + 60].copy_from_slice(&img_len.to_le_bytes());
@@ -740,8 +745,9 @@ mod tests {
         assert!(unsafe { exports(img.as_ptr()) }.is_err());
         assert!(unsafe { code_ranges(img.as_ptr()) }.is_err());
 
-        // Truncated optional header (opt_size < 60) is rejected by code_ranges.
+        // Truncated optional header (opt_size < 60) is rejected by exports and code_ranges.
         img[coff + 16..coff + 18].copy_from_slice(&32u16.to_le_bytes());
+        assert!(unsafe { exports(img.as_ptr()) }.is_err());
         assert!(unsafe { code_ranges(img.as_ptr()) }.is_err());
     }
 
