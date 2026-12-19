@@ -486,6 +486,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("odin", false)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -725,6 +729,12 @@ pub const FRONTS: &[FrontEntry] = &[
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
+        invite_carrier: false,
+    },
+    FrontEntry {
+        name: "Odin",
+        label: "ODIN Voice",
+        layer: "odin",
         invite_carrier: false,
     },
     FrontEntry {

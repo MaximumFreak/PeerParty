@@ -75,6 +75,8 @@ pub enum Front {
     BrainCloud,
     /// Vivox voice chat (vivox.rs), drained from the game's message polling.
     Vivox,
+    /// ODIN Voice (4Players) native C SDK stand-in (odin/), drained from its pump thread.
+    Odin,
     /// Games for Windows Live (gfwl/).
     Gfwl,
     /// Gearbox SHiFT (shift/), drained from its HTTP/XMPP handlers.
@@ -93,7 +95,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 26] = [
+    pub const ALL: [Front; 27] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -113,6 +115,7 @@ impl Front {
         Front::Pragma,
         Front::BrainCloud,
         Front::Vivox,
+        Front::Odin,
         Front::Gfwl,
         Front::Shift,
         Front::Blaze,
@@ -144,6 +147,7 @@ impl Front {
             Front::Pragma => "Pragma",
             Front::BrainCloud => "BrainCloud",
             Front::Vivox => "Vivox",
+            Front::Odin => "Odin",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",
             Front::Blaze => "Blaze",

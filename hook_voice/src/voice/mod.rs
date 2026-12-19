@@ -56,6 +56,7 @@ use crate::log;
 mod aec;
 mod com;
 mod endpoints;
+pub(crate) mod odin;
 pub(crate) mod vivox;
 
 pub use endpoints::{
