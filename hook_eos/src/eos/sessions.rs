@@ -15,7 +15,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
 use std::sync::LazyLock;
 
-use peerparty_core::{Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, Permission, Value};
+use peerparty_core::{
+    Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, Op, Permission, Value,
+};
 
 use super::abi::{self, result::*};
 use super::ids::{self, intern, text};
@@ -425,6 +427,19 @@ fn done(cb: usize, cd: usize, result: i32) {
     });
 }
 
+/// Refreshes session state and registered players from the live lobby so an update built
+/// from an earlier `UpdateSessionModification` snapshot does not clobber concurrent
+/// `StartSession`, `EndSession`, or `RegisterPlayers`/`UnregisterPlayers` changes.
+fn preserve_live_session_attrs(edited: &mut Lobby, live: &Lobby) {
+    for key in [KEY_STATE, KEY_REGISTERED] {
+        if let Some(v) = hidden(live, key) {
+            set_hidden(edited, key, v);
+        } else {
+            peerparty_core::remove_attr(&mut edited.attrs, key);
+        }
+    }
+}
+
 /// Applies an edit to a session we host.
 fn edit_hosted(name: &str, f: impl FnOnce(&mut Lobby)) -> Result<(), i32> {
     let id = session_id(name).ok_or(NOT_FOUND)?;
@@ -586,6 +601,9 @@ eos_fn! {
             }
         } else {
             let id = edited.id.clone();
+            if let Some(live) = lan.lobby(&id) {
+                preserve_live_session_attrs(&mut edited, &live);
+            }
             let r = lan.update(&id, Some(&edited), &[], &[]);
             trace("EOS_Sessions_UpdateSession", || format!("updated {name} -> {r:?}"));
             finish(r.map_or_else(lobby_error, |_| SUCCESS), name, id)
@@ -680,7 +698,7 @@ eos_fn! {
         let presence = api_version >= 2
             && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
         trace("EOS_Sessions_JoinSession", || format!("{name} -> {} owner={}", target.id, target.owner));
-        {
+        let err = {
             let mut h = super::lock_sdk(&H, "eos.sessions.h");
             h.ids.insert(target.id.clone());
             if let Some(waiting) = h.joins.get_mut(&target.id) {
@@ -692,22 +710,20 @@ eos_fn! {
                 });
                 return;
             }
-        }
-        match lan.join(&target) {
-            Ok(()) => {
-                super::lock_sdk(&H, "eos.sessions.h")
-                    .joins
-                    .entry(target.id)
-                    .or_default()
-                    .push(PendingJoin {
+            match lan.join(&target) {
+                Ok(()) => {
+                    h.joins.entry(target.id).or_default().push(PendingJoin {
                         name,
                         presence,
                         cb,
                         cd,
                     });
+                    return;
+                }
+                Err(e) => e,
             }
-            Err(e) => done(cb, cd, lobby_error(e)),
-        }
+        };
+        done(cb, cd, lobby_error(err));
     };
     start_session(_h: usize, o: *const abi::PtrOptions, cd: usize, cb: usize) => {
         set_state(o, cd, cb, STATE_IN_PROGRESS, &[STATE_PENDING, STATE_ENDED]);
@@ -946,10 +962,13 @@ eos_fn! {
     };
     is_user_in_session(_h: usize, o: *const NameAndUser) -> i32 => {
         if o.is_null() { return INVALID_PARAMETERS; }
-        let (name, user) = unsafe { (name_of((*o).SessionName), ids::peer_of_puid((*o).TargetUserId)) };
-        let l = name.and_then(|n| session_id(&n)).and_then(|id| lan()?.lobby(&id));
+        let Some(name) = (unsafe { name_of((*o).SessionName) }) else {
+            return INVALID_PARAMETERS;
+        };
+        let user = ids::peer_of_puid(unsafe { (*o).TargetUserId });
+        let l = session_id(&name).and_then(|id| lan()?.lobby(&id));
         match (l, user) {
-            (Some(l), Some(u)) if l.member(u).is_some() => SUCCESS,
+            (Some(l), Some(u)) if l.member(u).is_some() || players_of(&l).contains(&u) => SUCCESS,
             (None, _) => SESSION_INVALID,
             _ => NOT_FOUND,
         }
@@ -965,12 +984,14 @@ eos_fn! {
 
 // ---- search ----
 
-fn filter_key(f: &Filter) -> &str {
+fn filter_matches(f: &Filter, key: &str, op: Op) -> bool {
     match f {
-        Filter::Attr { key, .. } => key,
-        Filter::Bucket { .. } => "bucket",
-        Filter::MinMembers(_) => "nonemptyonly",
-        Filter::MinSlots(_) => "minslotsavailable",
+        Filter::Attr {
+            key: k, op: fop, ..
+        } => k.eq_ignore_ascii_case(key) && *fop == op,
+        Filter::Bucket { op: fop, .. } => key.eq_ignore_ascii_case("bucket") && *fop == op,
+        Filter::MinMembers(_) => key.eq_ignore_ascii_case("nonemptyonly"),
+        Filter::MinSlots(_) => key.eq_ignore_ascii_case("minslotsavailable"),
     }
 }
 
@@ -997,9 +1018,9 @@ eos_fn! {
             "emptyonly" => return super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |_| SUCCESS),
             _ => Filter::Attr { key: a.key.clone(), op, value: a.value },
         };
+        let key = a.key;
         super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
-            let k = filter_key(&filter).to_string();
-            s.query.filters.retain(|f| !filter_key(f).eq_ignore_ascii_case(&k));
+            s.query.filters.retain(|f| !filter_matches(f, &key, op));
             s.query.filters.push(filter);
             SUCCESS
         })
@@ -1008,9 +1029,11 @@ eos_fn! {
         let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
             return INVALID_PARAMETERS;
         };
+        let op = AttrCopy::op(unsafe { (*o).ComparisonOp });
         super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
-            s.query.filters.retain(|f| !filter_key(f).eq_ignore_ascii_case(&k));
-            SUCCESS
+            let before = s.query.filters.len();
+            s.query.filters.retain(|f| !filter_matches(f, &k, op));
+            if s.query.filters.len() == before { NOT_FOUND } else { SUCCESS }
         })
     };
     search_set_id(h: usize, o: *const abi::PtrOptions) -> i32 => {
@@ -1026,26 +1049,25 @@ eos_fn! {
     };
     search_find(h: usize, _o: usize, cd: usize, cb: usize) => {
         let Some(lan) = lan() else { return done(cb, cd, NO_CONNECTION); };
-        let query = {
+        let err = {
             let mut hs = super::lock_sdk(&H, "eos.sessions.h");
             match hs.search.searches.get_mut(&h) {
-                Some(s) if s.searching => Err(ALREADY_PENDING),
+                Some(s) if s.searching => Some(ALREADY_PENDING),
                 Some(s) => {
                     s.searching = true;
                     s.results.clear();
-                    Ok(s.query.clone())
+                    let query = s.query.clone();
+                    // A search for one session or player that finds nothing is NotFound.
+                    let specific = query.lobby_id.is_some() || query.member.is_some();
+                    let search = lan.search(query);
+                    hs.search.finds.insert(search, (h, cb, cd, specific));
+                    None
                 }
-                None => Err(INVALID_PARAMETERS),
+                None => Some(INVALID_PARAMETERS),
             }
         };
-        match query {
-            Ok(query) => {
-                // A search for one session or player that finds nothing is NotFound.
-                let specific = query.lobby_id.is_some() || query.member.is_some();
-                let search = lan.search(query);
-                super::lock_sdk(&H, "eos.sessions.h").search.finds.insert(search, (h, cb, cd, specific));
-            }
-            Err(r) => done(cb, cd, r),
+        if let Some(r) = err {
+            done(cb, cd, r);
         }
     };
     search_copy(h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
@@ -1416,7 +1438,7 @@ fn drop_local_session(lobby: &str) -> Vec<PendingJoin> {
     let mut h = super::lock_sdk(&H, "eos.sessions.h");
     h.sessions.retain(|_, s| s.id != lobby);
     h.registered.remove(lobby);
-    let mut out = Vec::new();
+    let mut out = h.joins.remove(lobby).unwrap_or_default();
     h.delivering.retain(|_, (id, waiters)| {
         if id == lobby {
             out.append(waiters);
@@ -2250,5 +2272,211 @@ mod tests {
         assert!(!should_drop_session(me, other, MemberStatus::Kicked));
         assert!(!should_drop_session(me, other, MemberStatus::Left));
         assert!(!should_drop_session(me, other, MemberStatus::Disconnected));
+    }
+
+    #[test]
+    fn search_parameters_distinguish_comparison_ops_and_report_not_found() {
+        let mut sh = 0usize;
+        assert_eq!(
+            unsafe {
+                create_search(
+                    0,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 10,
+                    },
+                    &mut sh,
+                )
+            },
+            SUCCESS
+        );
+        let min_skill = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"skill".as_ptr(),
+            Value: abi::AttrValue { AsInt64: 10 },
+            ValueType: abi::ATTR_INT64,
+        };
+        let max_skill = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"skill".as_ptr(),
+            Value: abi::AttrValue { AsInt64: 20 },
+            ValueType: abi::ATTR_INT64,
+        };
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &min_skill,
+                        ComparisonOp: 3, // Ge
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &max_skill,
+                        ComparisonOp: 5, // Le
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            crate::eos::lock_sdk(&H, "eos.sessions.h").search.searches[&sh]
+                .query
+                .filters
+                .len(),
+            2
+        );
+        assert_eq!(
+            unsafe {
+                search_remove_parameter(
+                    sh,
+                    &RemoveParameterOptions {
+                        ApiVersion: 1,
+                        Key: c"SKILL".as_ptr(),
+                        ComparisonOp: 3, // Ge
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_remove_parameter(
+                    sh,
+                    &RemoveParameterOptions {
+                        ApiVersion: 1,
+                        Key: c"SKILL".as_ptr(),
+                        ComparisonOp: 3, // Ge already removed
+                    },
+                )
+            },
+            NOT_FOUND
+        );
+        assert_eq!(
+            crate::eos::lock_sdk(&H, "eos.sessions.h").search.searches[&sh]
+                .query
+                .filters
+                .len(),
+            1
+        );
+        unsafe { search_release(sh) };
+    }
+
+    #[test]
+    fn preserve_live_session_attrs_keeps_state_and_registered_players() {
+        let p1 = peerparty_core::PeerId([0x61; 16]);
+        let p2 = peerparty_core::PeerId([0x62; 16]);
+
+        let mut edited = Lobby::new(NS);
+        set_hidden(&mut edited, KEY_STATE, STATE_PENDING.to_string());
+        set_registered(&mut edited, &[p1]);
+        peerparty_core::set_attr(
+            &mut edited.attrs,
+            Attr {
+                key: "map".into(),
+                value: Value::Str("arena".into()),
+                public: true,
+            },
+        );
+
+        let mut live = Lobby::new(NS);
+        set_hidden(&mut live, KEY_STATE, STATE_IN_PROGRESS.to_string());
+        set_registered(&mut live, &[p1, p2]);
+
+        preserve_live_session_attrs(&mut edited, &live);
+        assert_eq!(state(&edited), STATE_IN_PROGRESS);
+        assert_eq!(registered(&edited), vec![p1, p2]);
+        assert_eq!(
+            edited.attr("map").map(|a| a.value.text()).as_deref(),
+            Some("arena")
+        );
+    }
+
+    #[test]
+    fn drop_local_session_cancels_in_flight_joins_and_delivering() {
+        let _guard = super::super::test_lock();
+        let id = "drop-both-sess".to_string();
+        let other = "keep-other-sess".to_string();
+        let token = {
+            let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+            h.joins.insert(
+                id.clone(),
+                vec![PendingJoin {
+                    name: "s1".into(),
+                    presence: false,
+                    cb: 11,
+                    cd: 101,
+                }],
+            );
+            h.joins.insert(
+                other.clone(),
+                vec![PendingJoin {
+                    name: "s-other".into(),
+                    presence: false,
+                    cb: 33,
+                    cd: 303,
+                }],
+            );
+            let token = h.next_delivery;
+            h.next_delivery = h.next_delivery.wrapping_add(1);
+            h.delivering.insert(
+                token,
+                (
+                    id.clone(),
+                    vec![PendingJoin {
+                        name: "s2".into(),
+                        presence: false,
+                        cb: 22,
+                        cd: 202,
+                    }],
+                ),
+            );
+            token
+        };
+        let dropped = drop_local_session(&id);
+        assert_eq!(dropped.len(), 2);
+        let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+        assert!(!h.joins.contains_key(&id));
+        assert!(!h.delivering.contains_key(&token));
+        assert!(h.joins.remove(&other).is_some());
+    }
+
+    #[test]
+    fn is_user_in_session_rejects_null_and_empty_session_name() {
+        assert_eq!(
+            unsafe {
+                is_user_in_session(
+                    0,
+                    &NameAndUser {
+                        ApiVersion: 1,
+                        SessionName: std::ptr::null(),
+                        TargetUserId: 0,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                is_user_in_session(
+                    0,
+                    &NameAndUser {
+                        ApiVersion: 1,
+                        SessionName: c"".as_ptr(),
+                        TargetUserId: 0,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
     }
 }
