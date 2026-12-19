@@ -45,8 +45,8 @@
 # $Matrix = @{ <PPTEST_* variable> = [ordered]@{ <label> = @(<the DLL>, <files kept
 # beside it>) } } instead: every SDK version and build of it you have.
 # -Label '*pattern*' keeps the builds whose labels match.
-# Usage: tests\run_all.ps1 [-SkipBuild] [-AllBuilds [-Label <pattern>]] [-Only photon,eos_rtc,...] [-Jobs <n>]
-param([switch]$SkipBuild, [switch]$AllBuilds, [string]$Label = '*', [string[]]$Only = @(), [int]$Jobs = 0)
+# Usage: tests\run_all.ps1 [-SkipBuild] [-Exe <path>] [-AllBuilds [-Label <pattern>]] [-Only photon,eos_rtc,...] [-Jobs <n>]
+param([switch]$SkipBuild, [string]$Exe = '', [switch]$AllBuilds, [string]$Label = '*', [string[]]$Only = @(), [int]$Jobs = 0)
 # PowerShell -File passes `-Only a,b` as a single string; normalize comma-separated entries.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 # cargo and peerparty report on stderr; Windows PowerShell would stop on that.
@@ -67,7 +67,7 @@ $suiteStart = Get-Date
 if ($Jobs -lt 1) { $Jobs = [Math]::Max(4, [Math]::Min(8, [int]([Environment]::ProcessorCount / 2))) }
 # .cargo/config.toml compiles through sccache: without it every cargo step would fail
 # (PowerShell can't set RUSTC_WRAPPER to the empty value that turns it off).
-if (-not $env:RUSTC_WRAPPER -and -not (Get-Command sccache -ErrorAction SilentlyContinue)) {
+if (-not $SkipBuild -and -not $Exe -and -not $env:RUSTC_WRAPPER -and -not (Get-Command sccache -ErrorAction SilentlyContinue)) {
     Write-Error 'sccache is not installed: winget install Mozilla.sccache (or take rustc-wrapper out of .cargo\config.toml)'
     exit 1
 }
@@ -92,7 +92,12 @@ function Get-TargetDir {
     try { return (cargo metadata --format-version 1 --no-deps 2>$null | ConvertFrom-Json).target_directory }
     finally { Pop-Location }
 }
-$Built = Join-Path (Get-TargetDir) 'testexe\peerparty.exe'
+if ($Exe) {
+    $SkipBuild = $true
+    $Built = [IO.Path]::GetFullPath($Exe)
+} else {
+    $Built = Join-Path (Get-TargetDir) 'testexe\peerparty.exe'
+}
 # This run's copy of it (step 2).
 $PeerParty = Join-Path $RunDir 'peerparty.exe'
 function Want($name) { $Only.Count -eq 0 -or $Only -contains $name }
@@ -631,7 +636,7 @@ try {
         Note 'testexe build' 'pass' '' ((Get-Date) - $t).TotalSeconds
     }
     elseif ($prepared.Count -gt 0 -and -not (Test-Path -LiteralPath $Built)) {
-        throw "no testexe build at $Built (run without -SkipBuild)"
+        throw "no peerparty.exe build at $Built (run without -SkipBuild)"
     }
     # This run's own copy: a build while the tests run can then replace the original.
     if ($prepared.Count -gt 0) { Copy-Item -LiteralPath $Built $PeerParty -Force }
