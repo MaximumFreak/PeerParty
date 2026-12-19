@@ -51,6 +51,13 @@ pub(super) fn event_bit(h: usize) -> u64 {
     1u64 << event_bit_index(h)
 }
 
+/// NTSTATUS success check for `OVERLAPPED.Internal`: values below `0x8000_0000`
+/// are success/informational (`NT_SUCCESS`).
+#[inline]
+pub(super) fn nt_status_ok(internal: usize) -> bool {
+    (internal as u32) < 0x8000_0000
+}
+
 /// The event an OVERLAPPED names (0 for none or one we can't read).
 pub(super) unsafe fn ov_event(ov: *mut u8) -> usize {
     if ov.is_null() || !crate::sys::read::readable(ov as usize, OV_EVENT + size_of::<usize>()) {
@@ -351,7 +358,7 @@ impl PendingState {
             if crate::sys::read::readable(ov, size_of::<usize>()) {
                 let st = unsafe { std::ptr::read_volatile(ov as *const usize) };
                 if st != STATUS_PENDING {
-                    self.completed(ov, st == 0);
+                    self.completed(ov, nt_status_ok(st));
                 }
             }
         }
@@ -599,8 +606,7 @@ crate::sys::ffi::ffi_fn! {
             let _err = LastErrorGuard::new();
             let n = unsafe { *removed }.min(count) as usize;
             for e in unsafe { std::slice::from_raw_parts(entries, n) } {
-                // Internal holds the NTSTATUS: below 0x8000_0000 is success.
-                PENDING.completed(e.ov as usize, (e.internal as u32) < 0x8000_0000);
+                PENDING.completed(e.ov as usize, nt_status_ok(e.internal));
             }
         }
         r

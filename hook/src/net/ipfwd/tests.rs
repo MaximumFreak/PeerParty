@@ -4,12 +4,12 @@ use peerparty_core::sync::traced::{Mutex, MutexGuard};
 
 use super::addr::{AF_INET, AF_INET6, parse, parse_addr, rewritten, rewritten_addr, tcp_target};
 use super::pending::{
-    MAX_PENDING, OV_EVENT, PENDING, Pending, STATUS_PENDING, event_bit, event_bit_index, ov_event,
-    should_wrap_io,
+    MAX_PENDING, OV_EVENT, PENDING, Pending, STATUS_PENDING, event_bit, event_bit_index,
+    nt_status_ok, ov_event, should_wrap_io,
 };
 use super::state::STATE;
 use super::wait::signalled;
-use super::ws2::{ConnectPlan, WsaBuf, gather_wsabufs, plan_connect_with};
+use super::ws2::{ConnectPlan, WsaBuf, gather_wsabufs, plan_connect_with, wsabufs_total_len};
 
 unsafe extern "system" fn routine(_: u32, _: u32, _: *mut u8, _: u32) {}
 
@@ -242,6 +242,48 @@ fn gather_wsabufs_combines_slices_and_enforces_limit() {
     let got = unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 64) };
     assert_eq!(got.as_deref(), Some(&b"hello world"[..]));
     assert!(unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 5) }.is_none());
+    assert_eq!(unsafe { wsabufs_total_len(bufs.as_ptr().cast(), 3) }, 11);
+    assert_eq!(unsafe { wsabufs_total_len(std::ptr::null(), 3) }, 0);
+    assert_eq!(unsafe { wsabufs_total_len(bufs.as_ptr().cast(), 0) }, 0);
+
+    // Total length does not cap at broadcast payload limits and saturates on overflow.
+    let large = [
+        WsaBuf {
+            len: 32_000,
+            buf: std::ptr::null(),
+        },
+        WsaBuf {
+            len: 33_507,
+            buf: std::ptr::null(),
+        },
+    ];
+    assert_eq!(
+        unsafe { wsabufs_total_len(large.as_ptr().cast(), 2) },
+        65_507
+    );
+    let overflow = [
+        WsaBuf {
+            len: u32::MAX - 4,
+            buf: std::ptr::null(),
+        },
+        WsaBuf {
+            len: 10,
+            buf: std::ptr::null(),
+        },
+    ];
+    assert_eq!(
+        unsafe { wsabufs_total_len(overflow.as_ptr().cast(), 2) },
+        u32::MAX
+    );
+}
+
+#[test]
+fn nt_status_ok_matches_nt_success_range() {
+    assert!(nt_status_ok(0));
+    assert!(nt_status_ok(0x4000_0001));
+    assert!(nt_status_ok(0x7FFF_FFFF));
+    assert!(!nt_status_ok(0x8000_0000));
+    assert!(!nt_status_ok(0xC000_0120));
 }
 
 #[test]
