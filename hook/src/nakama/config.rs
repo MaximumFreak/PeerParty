@@ -184,7 +184,32 @@ fn dir_has_sdk_marker(dir: &Path) -> bool {
     false
 }
 
-/// Scans the game folder (and Unity `*_Data/Managed` if present) for Nakama SDK assemblies.
+/// Scans a game directory (including Unity `*_Data/Managed` and Godot C# `data_*`)
+/// for Nakama SDK assemblies.
+fn dir_tree_has_sdk_marker(dir: &Path) -> bool {
+    if dir_has_sdk_marker(dir) {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let path = entry.path();
+        if name.ends_with("_data") {
+            let managed = path.join("Managed");
+            if dir_has_sdk_marker(&managed) {
+                return true;
+            }
+        } else if name.starts_with("data_") && dir_has_sdk_marker(&path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Scans the game folder (Unity `*_Data/Managed` and Godot C# `data_*` if present)
+/// for Nakama SDK assemblies.
 pub fn sdk_detected() -> bool {
     static DETECTED: OnceLock<bool> = OnceLock::new();
     *DETECTED.get_or_init(|| {
@@ -194,22 +219,7 @@ pub fn sdk_detected() -> bool {
         let Some(dir) = exe.parent() else {
             return false;
         };
-        if dir_has_sdk_marker(dir) {
-            return true;
-        }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.ends_with("_data") {
-                let managed = entry.path().join("Managed");
-                if dir_has_sdk_marker(&managed) {
-                    return true;
-                }
-            }
-        }
-        false
+        dir_tree_has_sdk_marker(dir)
     })
 }
 
@@ -240,5 +250,26 @@ mod tests {
         assert_eq!(sanitize_pattern(""), None);
         assert_eq!(sanitize_pattern("*.bad.*.host"), None);
         assert_eq!(sanitize_pattern("bad/path.test"), None);
+    }
+
+    #[test]
+    fn detects_sdk_marker_in_root_unity_and_godot_data_dirs() {
+        let base = std::env::temp_dir().join(format!("peerparty-nakama-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(!dir_tree_has_sdk_marker(&base));
+
+        let godot = base.join("data_TestGame_windows_x86_64");
+        std::fs::create_dir_all(&godot).unwrap();
+        std::fs::write(godot.join("Nakama.dll"), b"").unwrap();
+        assert!(dir_tree_has_sdk_marker(&base));
+
+        let _ = std::fs::remove_dir_all(&base);
+        let unity = base.join("TestGame_Data").join("Managed");
+        std::fs::create_dir_all(&unity).unwrap();
+        std::fs::write(unity.join("Nakama.dll"), b"").unwrap();
+        assert!(dir_tree_has_sdk_marker(&base));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
