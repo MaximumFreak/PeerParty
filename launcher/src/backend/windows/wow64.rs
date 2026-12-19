@@ -32,7 +32,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     WOW64_CONTEXT_INTEGER, Wow64GetThreadContext, Wow64SetThreadContext, WriteProcessMemory,
 };
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAllocEx, VirtualProtectEx,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAllocEx,
+    VirtualFreeEx, VirtualProtectEx,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32EnumProcessModulesEx, K32GetModuleBaseNameW, LIST_MODULES_32BIT,
@@ -178,20 +179,33 @@ unsafe fn park_on_stub(
 ) -> Result<(), String> {
     unsafe {
         let h = pi.hProcess;
-        let flag = VirtualAllocEx(h, ptr::null(), 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        let stub = VirtualAllocEx(h, ptr::null(), 12, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if flag.is_null() || stub.is_null() {
+        let flag_ptr = VirtualAllocEx(h, ptr::null(), 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let stub_ptr = VirtualAllocEx(h, ptr::null(), 12, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let free_allocs = |flag_p: *mut c_void, stub_p: *mut c_void| {
+            if !flag_p.is_null() {
+                VirtualFreeEx(h, flag_p, 0, MEM_RELEASE);
+            }
+            if !stub_p.is_null() {
+                VirtualFreeEx(h, stub_p, 0, MEM_RELEASE);
+            }
+        };
+        if flag_ptr.is_null() || stub_ptr.is_null() {
+            free_allocs(flag_ptr, stub_ptr);
             return Err(os_error("VirtualAllocEx(start stub)"));
         }
         // A WOW64 process's memory is all below 4 GB.
-        let (flag, stub) = (flag as usize as u32, stub as usize as u32);
+        let (flag, stub) = (flag_ptr as usize as u32, stub_ptr as usize as u32);
         // mov byte ptr [flag], 1; spin: jmp spin
         let mut code = [0xC6, 0x05, 0, 0, 0, 0, 0x01, 0xEB, 0xFE];
         code[2..6].copy_from_slice(&flag.to_le_bytes());
         let spin = stub + 7;
-        write_code(h, stub, &code)?;
+        if let Err(e) = write_code(h, stub, &code) {
+            free_allocs(flag_ptr, stub_ptr);
+            return Err(e);
+        }
         let mut old = 0u32;
         if VirtualProtectEx(h, stub as *const c_void, 12, PAGE_EXECUTE_READ, &mut old) == 0 {
+            free_allocs(flag_ptr, stub_ptr);
             return Err(os_error("VirtualProtectEx(start stub exec)"));
         }
         let target = match start {
@@ -199,6 +213,7 @@ unsafe fn park_on_stub(
             Start::Eip => mem::replace(&mut ctx.Eip, stub),
         };
         if Wow64SetThreadContext(pi.hThread, ctx) == 0 {
+            free_allocs(flag_ptr, stub_ptr);
             return Err(os_error("Wow64SetThreadContext"));
         }
         let parked = park(pi, spin, Some(flag));

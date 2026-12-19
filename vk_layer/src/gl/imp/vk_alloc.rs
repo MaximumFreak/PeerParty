@@ -77,6 +77,9 @@ impl Drop for GlxVkAllocator {
             }
             (self.destroy_device)(self.device, ptr::null());
             (self.destroy_instance)(self.instance, ptr::null());
+            if !self._lib.is_null() {
+                libc::dlclose(self._lib);
+            }
         }
     }
 }
@@ -95,7 +98,10 @@ impl GlxVkAllocator {
         let gipa: vk::PfnVkGetInstanceProcAddr = unsafe { std::mem::transmute(gipa_ptr) };
 
         let create_instance: vk::PfnVkCreateInstance = unsafe {
-            let f = gipa(ptr::null_mut(), c"vkCreateInstance".as_ptr())?;
+            let Some(f) = gipa(ptr::null_mut(), c"vkCreateInstance".as_ptr()) else {
+                libc::dlclose(lib);
+                return None;
+            };
             std::mem::transmute_copy(&f)
         };
 

@@ -865,6 +865,14 @@ pub fn sync_installed_binaries(
     build_id: &str,
 ) -> Result<bool, String> {
     let _guard = INSTALL_LOCK.lock();
+    sync_installed_binaries_locked(current_exe, install_dir, build_id)
+}
+
+fn sync_installed_binaries_locked(
+    current_exe: &Path,
+    install_dir: &Path,
+    build_id: &str,
+) -> Result<bool, String> {
     let installed_bin = install_dir.join("peerparty");
     copy_atomic(current_exe, &installed_bin, true)?;
 
@@ -892,6 +900,7 @@ pub fn sync_installed_binaries(
 /// Installs PeerParty into `paths` (no root/sudo) and registers it in Steam's
 /// `shortcuts.vdf` when `paths.steam_root` is present.
 pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
+    let _guard = INSTALL_LOCK.lock();
     for d in [
         &paths.install_dir,
         &paths.bin_dir,
@@ -904,7 +913,7 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
     let installed_bin = paths.install_dir.join("peerparty");
     let build_id = current_build_id();
     let copied_windows_exe =
-        sync_installed_binaries(&paths.current_exe, &paths.install_dir, &build_id)?;
+        sync_installed_binaries_locked(&paths.current_exe, &paths.install_dir, &build_id)?;
 
     #[cfg(unix)]
     {
@@ -961,7 +970,9 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
                     fs::read(&vdf_path).map_err(|e| format!("{}: {e}", vdf_path.display()))?;
                 if !raw.is_empty() {
                     let bak = config_dir.join("shortcuts.vdf.peerparty.bak");
-                    let _ = fs::copy(&vdf_path, &bak);
+                    if !bak.exists() {
+                        let _ = fs::copy(&vdf_path, &bak);
+                    }
                 }
                 Some(raw)
             } else {
