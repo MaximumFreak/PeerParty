@@ -11,7 +11,7 @@ use std::ffi::c_char;
 use std::sync::LazyLock;
 
 use peerparty_core::{
-    Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, MemberStatus, Permission, Value,
+    Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, MemberStatus, Op, Permission, Value,
 };
 
 use super::abi::{self, result::*};
@@ -289,23 +289,29 @@ fn drop_join(id: &str) {
     }
 }
 
-/// Starts a join (`start`), or adds the call to the one already in flight for `id`.
+/// Starts a join (`start`), or adds the call to the one already in flight (or waiting
+/// out JOIN_LATENCY) for `id`.
 fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(), LobbyError>) {
-    {
+    let err = {
         let mut h = super::lock_sdk(&H, "eos.lobby.h");
         if let Some(waiting) = h.joins.get_mut(&id) {
             waiting.push((cb, cd));
             return;
         }
-    }
-    match start() {
-        Ok(()) => {
-            let mut h = super::lock_sdk(&H, "eos.lobby.h");
-            h.joins.entry(id.clone()).or_default().push((cb, cd));
-            h.held.entry(id).or_default();
+        if let Some((_, waiting)) = h.delivering.values_mut().find(|(l, _)| l == &id) {
+            waiting.push((cb, cd));
+            return;
         }
-        Err(e) => complete(cb, cd, lobby_error(e), &id),
-    }
+        match start() {
+            Ok(()) => {
+                h.joins.entry(id.clone()).or_default().push((cb, cd));
+                h.held.entry(id).or_default();
+                return;
+            }
+            Err(e) => e,
+        }
+    };
+    complete(cb, cd, lobby_error(err), &id);
 }
 
 unsafe fn member_action(
@@ -354,17 +360,26 @@ eos_fn! {
                     .map(|l| (**l).clone())
             })
             .flatten();
-        let (Some(lan), Some(target)) = (lan(), target) else {
+        let Some(target) = target else {
             return complete(cb, cd, INVALID_PARAMETERS, "");
+        };
+        let Some(lan) = lan() else {
+            return complete(cb, cd, NO_CONNECTION, &target.id);
         };
         trace("EOS_Lobby_JoinLobby", || format!("{} owner={}", target.id, target.owner));
         let id = target.id.clone();
         begin_join(id, cb, cd, || lan.join(&target));
     };
     join_lobby_by_id(_h: usize, o: *const abi::JoinLobbyByIdOptions, cd: usize, cb: usize) => {
-        let id = (!o.is_null()).then(|| unsafe { text((*o).LobbyId) }).flatten();
-        let (Some(lan), Some(id)) = (lan(), id) else {
+        let id = (!o.is_null())
+            .then(|| unsafe { text((*o).LobbyId) })
+            .flatten()
+            .filter(|s| !s.is_empty());
+        let Some(id) = id else {
             return complete(cb, cd, INVALID_PARAMETERS, "");
+        };
+        let Some(lan) = lan() else {
+            return complete(cb, cd, NO_CONNECTION, &id);
         };
         begin_join(id.clone(), cb, cd, || lan.join_by_id(NS, &id));
     };
@@ -885,12 +900,14 @@ eos_fn! {
 
 // ---- search ----
 
-fn filter_key(f: &Filter) -> Option<&str> {
+fn filter_matches(f: &Filter, key: &str, op: Op) -> bool {
     match f {
-        Filter::Attr { key, .. } => Some(key),
-        Filter::Bucket { .. } => Some("bucket"),
-        Filter::MinMembers(_) => Some("mincurrentmembers"),
-        Filter::MinSlots(_) => Some("minslotsavailable"),
+        Filter::Attr {
+            key: k, op: fop, ..
+        } => k.eq_ignore_ascii_case(key) && *fop == op,
+        Filter::Bucket { op: fop, .. } => key.eq_ignore_ascii_case("bucket") && *fop == op,
+        Filter::MinMembers(_) => key.eq_ignore_ascii_case("mincurrentmembers"),
+        Filter::MinSlots(_) => key.eq_ignore_ascii_case("minslotsavailable"),
     }
 }
 
@@ -921,9 +938,9 @@ eos_fn! {
             "minslotsavailable" => Filter::MinSlots(as_int(&a.value)),
             _ => Filter::Attr { key: a.key.clone(), op, value: a.value.clone() },
         };
+        let key = a.key;
         super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {
-            let k = filter_key(&filter).map(|k| k.to_ascii_lowercase());
-            s.query.filters.retain(|f| filter_key(f).map(|x| x.to_ascii_lowercase()) != k);
+            s.query.filters.retain(|f| !filter_matches(f, &key, op));
             s.query.filters.push(filter);
             SUCCESS
         })
@@ -932,9 +949,10 @@ eos_fn! {
         let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
             return INVALID_PARAMETERS;
         };
+        let op = AttrCopy::op(unsafe { (*o).ComparisonOp });
         super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {
             let before = s.query.filters.len();
-            s.query.filters.retain(|f| !filter_key(f).is_some_and(|x| x.eq_ignore_ascii_case(&k)));
+            s.query.filters.retain(|f| !filter_matches(f, &k, op));
             if s.query.filters.len() == before { NOT_FOUND } else { SUCCESS }
         })
     };
@@ -948,33 +966,32 @@ eos_fn! {
         let Some(lan) = lan() else {
             return later(move || unsafe { call(cb, &abi::Completion { ResultCode: NO_CONNECTION, ClientData: cd }) });
         };
-        let query = {
+        let err = {
             let mut hs = super::lock_sdk(&H, "eos.lobby.h");
             match hs.search.searches.get_mut(&h) {
-                Some(s) if s.searching => Err(ALREADY_PENDING),
+                Some(s) if s.searching => Some(ALREADY_PENDING),
                 Some(s) => {
                     // Exactly one of: a lobby id, a member, or attribute parameters.
                     let modes = s.query.lobby_id.is_some() as u8
                         + s.query.member.is_some() as u8
                         + (!s.query.filters.is_empty()) as u8;
                     if modes != 1 {
-                        Err(INVALID_PARAMETERS)
+                        Some(INVALID_PARAMETERS)
                     } else {
                         s.searching = true;
                         s.results.clear();
-                        Ok(s.query.clone())
+                        let q = s.query.clone();
+                        trace("EOS_LobbySearch_Find", || format!("{q:?}"));
+                        let id = lan.search(q);
+                        hs.search.finds.insert(id, (h, cb, cd, ()));
+                        None
                     }
                 }
-                None => Err(INVALID_PARAMETERS),
+                None => Some(INVALID_PARAMETERS),
             }
         };
-        match query {
-            Ok(q) => {
-                trace("EOS_LobbySearch_Find", || format!("{q:?}"));
-                let id = lan.search(q);
-                super::lock_sdk(&H, "eos.lobby.h").search.finds.insert(id, (h, cb, cd, ()));
-            }
-            Err(r) => later(move || unsafe { call(cb, &abi::Completion { ResultCode: r, ClientData: cd }) }),
+        if let Some(r) = err {
+            later(move || unsafe { call(cb, &abi::Completion { ResultCode: r, ClientData: cd }) });
         }
     };
     search_copy_result(h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
@@ -2123,5 +2140,173 @@ mod tests {
         unsafe { hard_mute_member(0, std::ptr::null(), 1, on_mute as *const () as usize) };
         super::super::run_later();
         assert_eq!(MUTE_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
+    }
+
+    #[test]
+    fn search_parameters_distinguish_comparison_ops_on_same_key() {
+        let mut sh = 0usize;
+        assert_eq!(
+            unsafe {
+                create_search(
+                    0,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 10,
+                    },
+                    &mut sh,
+                )
+            },
+            SUCCESS
+        );
+        let min_lvl = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"level".as_ptr(),
+            Value: abi::AttrValue { AsInt64: 5 },
+            ValueType: abi::ATTR_INT64,
+        };
+        let max_lvl = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"level".as_ptr(),
+            Value: abi::AttrValue { AsInt64: 10 },
+            ValueType: abi::ATTR_INT64,
+        };
+        let min_lvl_updated = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"LEVEL".as_ptr(),
+            Value: abi::AttrValue { AsInt64: 8 },
+            ValueType: abi::ATTR_INT64,
+        };
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &min_lvl,
+                        ComparisonOp: 3, // Ge
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &max_lvl,
+                        ComparisonOp: 5, // Le
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &min_lvl_updated,
+                        ComparisonOp: 3, // Ge
+                    },
+                )
+            },
+            SUCCESS
+        );
+        {
+            let h = crate::eos::lock_sdk(&H, "eos.lobby.h");
+            let filters = &h.search.searches[&sh].query.filters;
+            assert_eq!(filters.len(), 2);
+            assert!(filters.iter().any(|f| matches!(
+                f,
+                Filter::Attr {
+                    op: Op::Ge,
+                    value: Value::Int(8),
+                    ..
+                }
+            )));
+            assert!(filters.iter().any(|f| matches!(
+                f,
+                Filter::Attr {
+                    op: Op::Le,
+                    value: Value::Int(10),
+                    ..
+                }
+            )));
+        }
+        assert_eq!(
+            unsafe {
+                search_remove_parameter(
+                    sh,
+                    &abi::RemoveParameterOptions {
+                        ApiVersion: 1,
+                        Key: c"level".as_ptr(),
+                        ComparisonOp: 3, // Ge
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_remove_parameter(
+                    sh,
+                    &abi::RemoveParameterOptions {
+                        ApiVersion: 1,
+                        Key: c"level".as_ptr(),
+                        ComparisonOp: 3, // Ge already removed
+                    },
+                )
+            },
+            NOT_FOUND
+        );
+        assert_eq!(
+            crate::eos::lock_sdk(&H, "eos.lobby.h").search.searches[&sh]
+                .query
+                .filters
+                .len(),
+            1
+        );
+        unsafe { search_release(sh) };
+    }
+
+    #[test]
+    fn begin_join_coalesces_with_delivering_and_join_by_id_rejects_empty() {
+        let _guard = super::super::test_lock();
+        let id = "delivering-coalesce-lobby".to_string();
+        let token = {
+            let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+            let token = h.next_delivery;
+            h.next_delivery = h.next_delivery.wrapping_add(1);
+            h.delivering.insert(token, (id.clone(), vec![(1, 10)]));
+            token
+        };
+        let mut started = 0;
+        begin_join(id.clone(), 2, 20, || {
+            started += 1;
+            Ok(())
+        });
+        assert_eq!(started, 0);
+        {
+            let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+            assert_eq!(h.delivering[&token].1, vec![(1, 10), (2, 20)]);
+            h.delivering.remove(&token);
+        }
+
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static EMPTY_RES: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_empty(info: *const abi::CompletionId) {
+            EMPTY_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+        let opts = abi::JoinLobbyByIdOptions {
+            ApiVersion: 1,
+            LobbyId: c"".as_ptr(),
+            LocalUserId: 0,
+        };
+        unsafe { join_lobby_by_id(0, &opts, 1, on_empty as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(EMPTY_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
     }
 }
