@@ -35,9 +35,14 @@ const DRM_MODIFIER_DEPS: [&CStr; 4] = [
     c"VK_KHR_maintenance1",
 ];
 
+const MAX_PNEXT_CHAIN_DEPTH: usize = 64;
+
 unsafe fn find_layer_instance_info(p_next: *const c_void) -> *mut vk::VkLayerInstanceCreateInfo {
     let mut cur = p_next.cast::<vk::VkBaseInStructure>();
-    while !cur.is_null() {
+    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
+        if cur.is_null() {
+            break;
+        }
         let s_type = unsafe { (*cur).s_type };
         if s_type == vk::VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO {
             let info = cur.cast_mut().cast::<vk::VkLayerInstanceCreateInfo>();
@@ -52,7 +57,10 @@ unsafe fn find_layer_instance_info(p_next: *const c_void) -> *mut vk::VkLayerIns
 
 unsafe fn find_layer_device_info(p_next: *const c_void) -> *mut vk::VkLayerDeviceCreateInfo {
     let mut cur = p_next.cast::<vk::VkBaseInStructure>();
-    while !cur.is_null() {
+    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
+        if cur.is_null() {
+            break;
+        }
         let s_type = unsafe { (*cur).s_type };
         if s_type == vk::VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO {
             let info = cur.cast_mut().cast::<vk::VkLayerDeviceCreateInfo>();

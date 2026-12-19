@@ -471,15 +471,24 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         });
         let early = std::mem::take(&mut s.early);
         if let Err(e) = s.deliver(&early) {
-            sh.log(&format!("{tag}: {e}"));
             closed.store(true, Ordering::Relaxed);
-            None
+            s.bridge = BridgeState::Idle {
+                retry_at: Instant::now() + Duration::from_secs(10),
+            };
+            Err(format!("{tag}: {e}"))
         } else {
-            Some((keys, tx_state))
+            Ok((keys, tx_state))
         }
     };
-    let Some((keys, tx_state)) = dgram_parts else {
-        return;
+    let (keys, tx_state) = match dgram_parts {
+        Ok(parts) => parts,
+        Err(msg) => {
+            in_half.close_both();
+            sh.log(&msg);
+            sh.host.tunnel_down(mesh, false);
+            sh.host.tunnel_closed(mesh);
+            return;
+        }
     };
 
     let control = Arc::new(DirectControl {
