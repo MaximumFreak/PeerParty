@@ -108,24 +108,26 @@ crate::sys::ffi::ffi_fn! {
             }
         };
         let asked_suspended = flags & CREATE_SUSPENDED != 0;
-        let companion_block = if mode == Follow::CompanionServer {
-            let key = crate::net::game_key();
-            let game = key.strip_prefix("exe:").unwrap_or(&key).to_string();
-            let mut extras = vec![
-                (peerparty_protocol::env::DEDICATED, "1".to_string()),
-                (peerparty_protocol::env::GAME, game),
-            ];
-            let host = crate::config::HookConfig::global()
-                .process
-                .companion_of
-                .clone()
-                .or_else(|| crate::net::lan().map(|l| l.me().hex()));
-            if let Some(host) = host {
-                extras.push((peerparty_protocol::env::COMPANION_OF, host));
+        let companion_block = match mode {
+            Follow::CompanionServer => {
+                let key = crate::net::game_key();
+                let game = key.strip_prefix("exe:").unwrap_or(&key).to_string();
+                let mut extras = vec![
+                    (peerparty_protocol::env::DEDICATED, "1".to_string()),
+                    (peerparty_protocol::env::GAME, game),
+                ];
+                let host = crate::config::HookConfig::global()
+                    .process
+                    .companion_of
+                    .clone()
+                    .or_else(|| crate::net::lan().map(|l| l.me().hex()));
+                if let Some(host) = host {
+                    extras.push((peerparty_protocol::env::COMPANION_OF, host));
+                }
+                companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &extras)
             }
-            companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &extras)
-        } else {
-            None
+            Follow::SdkHelper => companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &[]),
+            Follow::HandOver => None,
         };
         let (child_env, child_flags) = match &companion_block {
             Some(Block::Wide(b)) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
@@ -146,10 +148,18 @@ crate::sys::ffi::ffi_fn! {
             .flatten();
         match inject(info, &image) {
             Ok(()) => {
-                if mode == Follow::CompanionServer {
-                    log!("child: peerparty goes into companion server {image} (pid {}){console}", info.pid);
-                } else {
-                    log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
+                match mode {
+                    Follow::CompanionServer => log!(
+                        "child: peerparty goes into companion server {image} (pid {}){console}",
+                        info.pid
+                    ),
+                    Follow::SdkHelper => log!(
+                        "child: peerparty goes into SDK helper {image} (pid {}){console}",
+                        info.pid
+                    ),
+                    Follow::HandOver => {
+                        log!("child: peerparty goes into {image} (pid {}){console}", info.pid)
+                    }
                 }
                 if let Some(event) = event {
                     hand_over_when_claimed(event, info.process, info.pid, &image);

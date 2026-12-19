@@ -132,10 +132,48 @@ fn never_followed(path: &str) -> Option<&'static str> {
 pub(super) enum Follow {
     /// A starter launching the real game: the child may claim the overlay and LAN slot.
     HandOver,
-    /// A running game launching a sidecar server (e.g. TerrariaServer.exe): the parent
-    /// keeps the overlay, split-screen pane, and player slot while the child joins the
-    /// same LAN mesh as a dedicated companion server.
+    /// A running game launching a sidecar server (e.g. a dedicated server exe): the
+    /// parent keeps the overlay, split-screen pane, and player slot while the child
+    /// joins the same LAN mesh as a dedicated companion server.
     CompanionServer,
+    /// A running game launching a co-located SDK helper inside its install tree (e.g.
+    /// a voice, social, or matchmaking helper beside a game SDK DLL): the parent keeps
+    /// the overlay, split-screen pane, and player slot while the helper keeps the room
+    /// environment without `PEERPARTY_DEDICATED=1`.
+    SdkHelper,
+}
+
+/// SDK DLL filename prefixes whose presence beside a child executable marks it as a
+/// co-located SDK helper that should still be followed after the parent loads an SDK.
+const SDK_DLL_PREFIXES: &[&str] = &[
+    "discord_partner_sdk",
+    "discord_game_sdk",
+    "eossdk-",
+    "steam_api",
+    "playfab",
+    "galaxy",
+    "vivoxsdk",
+    "xlive",
+    "nakama",
+    "photon",
+];
+
+fn is_sdk_dll_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".dll") && SDK_DLL_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+/// Whether the directory holding `path` contains a known game/social/voice SDK DLL.
+pub(super) fn dir_has_sdk_dll(path: &str) -> bool {
+    let Some(dir) = std::path::Path::new(path).parent() else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|entry| entry.file_name().to_str().is_some_and(is_sdk_dll_name))
 }
 
 /// Command-line flags indicating a game is re-executing its own binary as a server.
@@ -194,15 +232,27 @@ pub(super) fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'sta
     let self_path = std::env::current_exe()
         .ok()
         .map(|p| norm_path(&p.to_string_lossy()));
+    let sdk_seen = STATE.sdk_seen();
+    let packages = STATE.package_roots();
+    let root = STATE.game_root().or(STATE.unreal_root());
+    let in_tree =
+        root.is_some_and(|r| path.starts_with(r)) || packages.iter().any(|r| path.starts_with(r));
+    let colocated_sdk = sdk_seen
+        && in_tree
+        && never_followed(&path).is_none()
+        && self_path.as_deref() != Some(path.as_str())
+        && !is_companion_server(&path, cmdline, self_path.as_deref())
+        && dir_has_sdk_dll(&path);
     verdict(
         &path,
         cmdline,
         self_path.as_deref(),
         follow_all(),
-        STATE.package_roots(),
-        STATE.game_root().or(STATE.unreal_root()),
+        packages,
+        root,
         STATE.temp_roots(),
-        STATE.sdk_seen(),
+        sdk_seen,
+        colocated_sdk,
     )
 }
 
@@ -216,12 +266,15 @@ pub(super) fn verdict(
     root: Option<&str>,
     temps: &[String],
     sdk_seen: bool,
+    colocated_sdk: bool,
 ) -> Result<Follow, &'static str> {
     if let Some(why) = never_followed(path) {
         return Err(why);
     }
     let mode = if sdk_seen && is_companion_server(path, cmdline, self_path) {
         Follow::CompanionServer
+    } else if sdk_seen && colocated_sdk {
+        Follow::SdkHelper
     } else {
         Follow::HandOver
     };
@@ -237,8 +290,8 @@ pub(super) fn verdict(
         Some(root) if path.starts_with(root) => {
             if !sdk_seen {
                 Ok(Follow::HandOver)
-            } else if mode == Follow::CompanionServer {
-                Ok(Follow::CompanionServer)
+            } else if matches!(mode, Follow::CompanionServer | Follow::SdkHelper) {
+                Ok(mode)
             } else {
                 Err("this process is the game (a game SDK loaded), so what it starts isn't")
             }
