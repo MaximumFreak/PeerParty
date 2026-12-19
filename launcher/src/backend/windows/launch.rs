@@ -1262,13 +1262,15 @@ pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usi
 /// `LoadLibraryW` is valid in the game.
 pub unsafe fn inject_x64(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), String> {
     unsafe {
-        let remote = write_remote(pi, &wide_bytes(dll.as_os_str()))?;
         let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
         let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
             .ok_or_else(|| os_error("GetProcAddress(LoadLibraryW)"))?;
+        let remote = write_remote(pi, &wide_bytes(dll.as_os_str()))?;
         let apc: unsafe extern "system" fn(usize) = mem::transmute(load_library);
         if QueueUserAPC(Some(apc), pi.hThread, remote) == 0 {
-            return Err(os_error("QueueUserAPC"));
+            let err = os_error("QueueUserAPC");
+            VirtualFreeEx(pi.hProcess, remote as *mut c_void, 0, MEM_RELEASE);
+            return Err(err);
         }
         Ok(())
     }
@@ -1314,10 +1316,10 @@ pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, String> {
             if machine != 0 {
                 return Err(format!("child process is 32-bit (machine {machine:#x})"));
             }
-            let remote = write_remote_process(h, &wide_bytes(dll.as_os_str()))?;
             let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
             let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
                 .ok_or_else(|| os_error("GetProcAddress(LoadLibraryW)"))?;
+            let remote = write_remote_process(h, &wide_bytes(dll.as_os_str()))?;
             let start: unsafe extern "system" fn(*mut c_void) -> u32 = mem::transmute(load_library);
             let thread = CreateRemoteThread(
                 h,
@@ -1329,7 +1331,9 @@ pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, String> {
                 ptr::null_mut(),
             );
             if thread.is_null() {
-                return Err(os_error("CreateRemoteThread"));
+                let err = os_error("CreateRemoteThread");
+                VirtualFreeEx(h, remote as *mut c_void, 0, MEM_RELEASE);
+                return Err(err);
             }
             CloseHandle(thread);
             Ok(true)
