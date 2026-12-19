@@ -237,7 +237,10 @@ struct GlState {
     skip_swap_logged: AtomicBool,
     obs_skip_swap_logged: AtomicBool,
     reshade_skip_swap_logged: AtomicBool,
-    dwm_flush_post_swap_checked: AtomicBool,
+    /// True while OpenGL is the active presenting API (cleared when yielding to DXGI/D3D9/Vulkan).
+    gl_active: AtomicBool,
+    /// Paced-swap counter used to throttle lazy `dwmapi!DwmFlush` hooking until installed.
+    dwm_check_counter: AtomicU32,
     swap_control: OnceLock<Option<SwapControl>>,
 }
 
@@ -256,7 +259,8 @@ impl GlState {
             skip_swap_logged: AtomicBool::new(false),
             obs_skip_swap_logged: AtomicBool::new(false),
             reshade_skip_swap_logged: AtomicBool::new(false),
-            dwm_flush_post_swap_checked: AtomicBool::new(false),
+            gl_active: AtomicBool::new(false),
+            dwm_check_counter: AtomicU32::new(0),
             swap_control: OnceLock::new(),
         }
     }
@@ -410,7 +414,6 @@ pub fn install() -> bool {
     let gdi_addr = com::proc(com::module("gdi32.dll"), c"SwapBuffers")
         .filter(|&a| a != swap && Some(a) != layer_addr);
     let delete_ctx_addr = com::proc(m, c"wglDeleteContext");
-    let dwm_flush_addr = com::proc(com::module("dwmapi.dll"), c"DwmFlush");
     crate::sys::detour::batch(|| {
         if !arm(&HOOKS.swap, Some(swap), "wglSwapBuffers", swap_hook as Swap) {
             return;
@@ -433,12 +436,6 @@ pub fn install() -> bool {
             "wglDeleteContext",
             delete_context_hook as DeleteContext,
         );
-        arm(
-            &HOOKS.dwm_flush,
-            dwm_flush_addr,
-            "DwmFlush",
-            dwm_flush_hook as DwmFlush,
-        );
     });
     if !HOOKS.swap.get().is_some_and(|h| h.is_enabled()) {
         return false;
@@ -446,13 +443,11 @@ pub fn install() -> bool {
     let layer = HOOKS.swap_layer.get().is_some_and(|h| h.is_enabled());
     let gdi = HOOKS.gdi_swap.get().is_some_and(|h| h.is_enabled());
     let del = HOOKS.delete_context.get().is_some_and(|h| h.is_enabled());
-    let dwm = HOOKS.dwm_flush.get().is_some_and(|h| h.is_enabled());
     log!(
-        "present: OpenGL's swaps hooked (wglSwapBuffers{}{}{}{})",
+        "present: OpenGL's swaps hooked (wglSwapBuffers{}{}{})",
         if layer { ", wglSwapLayerBuffers" } else { "" },
         if gdi { ", gdi32 SwapBuffers" } else { "" },
-        if del { ", wglDeleteContext" } else { "" },
-        if dwm { ", dwmapi DwmFlush" } else { "" }
+        if del { ", wglDeleteContext" } else { "" }
     );
     true
 }
@@ -479,9 +474,9 @@ fn try_install_dwm_flush() {
 }
 
 /// Returns `true` when `DwmFlush` should return `S_OK` immediately instead of blocking
-/// on DWM VSync because PeerParty's own split-screen frame pacer is active.
-pub(crate) fn should_bypass_dwm_flush(pacing_wanted: bool) -> bool {
-    pacing_wanted
+/// on DWM VSync because OpenGL is actively presenting under PeerParty's split-screen pacer.
+pub(crate) fn should_bypass_dwm_flush(pacing_wanted: bool, gl_active: bool) -> bool {
+    pacing_wanted && gl_active
 }
 
 const TEXTURE_2D: u32 = 0x0DE1;
@@ -657,6 +652,7 @@ fn on_swap(dc: usize) -> SwapOutcome {
     let size = client_size(dc);
     let hwnd = size.map_or(0, |s| s.2);
     if let Some(higher_api) = super::higher_layer_presents(hwnd) {
+        STATE.gl_active.store(false, Ordering::Release);
         crate::log_throttled!(2, |n| log!(
             "video: ignoring OpenGL swap on hwnd 0x{hwnd:x} while {higher_api} is active on the same window (call {n})"
         ));
@@ -670,19 +666,20 @@ fn on_swap(dc: usize) -> SwapOutcome {
         super::report_viewport(w, h, hwnd, "opengl");
     }
     if super::lower_layer_presents(|| hwnd) {
+        STATE.gl_active.store(false, Ordering::Release);
         return SwapOutcome {
             handled: false,
             skip_real: false,
         };
     }
+    STATE.gl_active.store(true, Ordering::Release);
     super::presented();
     let pacing_wanted = super::capture::pacing_wanted();
-    if pacing_wanted
-        && !STATE
-            .dwm_flush_post_swap_checked
-            .swap(true, Ordering::Relaxed)
-    {
-        try_install_dwm_flush();
+    if pacing_wanted && HOOKS.dwm_flush.get().is_none() {
+        let tick = STATE.dwm_check_counter.fetch_add(1, Ordering::Relaxed);
+        if should_check_obs(tick) {
+            try_install_dwm_flush();
+        }
     }
     sync_swap_interval(pacing_wanted);
     let dmabuf = super::capture::dmabuf_active();
@@ -1345,7 +1342,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn dwm_flush_hook() -> i32 {
-        if should_bypass_dwm_flush(super::capture::pacing_wanted()) {
+        if should_bypass_dwm_flush(
+            super::capture::pacing_wanted(),
+            STATE.gl_active.load(Ordering::Acquire),
+        ) {
             return 0;
         }
         HOOKS.dwm_flush.get().map_or(0, |d| unsafe { d.call() })
@@ -1357,9 +1357,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn should_bypass_dwm_flush_tracks_pacing_wanted() {
-        assert!(!should_bypass_dwm_flush(false));
-        assert!(should_bypass_dwm_flush(true));
+    fn should_bypass_dwm_flush_requires_pacing_and_active_gl() {
+        assert!(!should_bypass_dwm_flush(false, false));
+        assert!(!should_bypass_dwm_flush(false, true));
+        assert!(!should_bypass_dwm_flush(true, false));
+        assert!(should_bypass_dwm_flush(true, true));
     }
 
     #[test]
