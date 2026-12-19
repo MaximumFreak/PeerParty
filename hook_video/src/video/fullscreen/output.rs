@@ -141,28 +141,35 @@ pub(super) fn install_dxgi_output() -> usize {
     };
     drop(output);
     drop(factory);
-    let mut n = 0;
+    let enabled_count = || {
+        usize::from(OUTPUT_HOOKS.get_desc.get().is_some_and(|h| h.is_enabled()))
+            + usize::from(OUTPUT_HOOKS.modes.get().is_some_and(|h| h.is_enabled()))
+            + usize::from(OUTPUT_HOOKS.closest.get().is_some_and(|h| h.is_enabled()))
+            + usize::from(OUTPUT_HOOKS.modes1.get().is_some_and(|h| h.is_enabled()))
+            + usize::from(OUTPUT_HOOKS.closest1.get().is_some_and(|h| h.is_enabled()))
+    };
+    let before = enabled_count();
     crate::sys::detour::batch(|| {
-        n += arm(
+        let _ = arm(
             &OUTPUT_HOOKS.get_desc,
             get_desc_addr,
             output_get_desc as OutputGetDesc,
             "IDXGIOutput::GetDesc",
         );
-        n += arm(
+        let _ = arm(
             &OUTPUT_HOOKS.modes,
             modes_addr,
             output_get_modes as GetDisplayModeList,
             "IDXGIOutput::GetDisplayModeList",
         );
-        n += arm(
+        let _ = arm(
             &OUTPUT_HOOKS.closest,
             closest_addr,
             output_find_closest as FindClosestMode,
             "IDXGIOutput::FindClosestMatchingMode",
         );
         if let Some(a) = modes1_addr {
-            n += arm(
+            let _ = arm(
                 &OUTPUT_HOOKS.modes1,
                 a,
                 output_get_modes1 as GetDisplayModeList1,
@@ -170,7 +177,7 @@ pub(super) fn install_dxgi_output() -> usize {
             );
         }
         if let Some(a) = closest1_addr {
-            n += arm(
+            let _ = arm(
                 &OUTPUT_HOOKS.closest1,
                 a,
                 output_find_closest1 as FindClosestMode1,
@@ -178,7 +185,7 @@ pub(super) fn install_dxgi_output() -> usize {
             );
         }
     });
-    n
+    enabled_count().saturating_sub(before)
 }
 
 /// Pure helper: a monitor's DXGI display mode list as a copy in pane `(vw, vh)` sees it:

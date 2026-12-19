@@ -460,11 +460,11 @@ fn install_now() {
             ),
         ] {
             let target: GetProc = unsafe { std::mem::transmute(addr) };
-            if let Ok(h) = unsafe { GenericDetour::new(target, detour) } {
-                let _ = slot.as_once_lock().set(h);
-                if let Some(d) = slot.get() {
-                    prepared.push((addr, d));
-                }
+            if let Ok(h) = unsafe { GenericDetour::new(target, detour) }
+                && slot.as_once_lock().set(h).is_ok()
+                && let Some(d) = slot.get()
+            {
+                prepared.push((addr, d));
             }
         }
         if prepared.is_empty() {

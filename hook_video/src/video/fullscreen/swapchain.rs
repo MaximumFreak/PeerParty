@@ -123,28 +123,66 @@ pub fn install_dxgi(swap: usize) -> usize {
         }
     }
     drop(unwrapped_swap);
-    let mut n = 0;
+    let enabled_count = || {
+        usize::from(
+            SWAPCHAIN_HOOKS
+                .set_fullscreen
+                .get()
+                .is_some_and(|h| h.is_enabled()),
+        ) + usize::from(
+            SWAPCHAIN_HOOKS
+                .get_fullscreen
+                .get()
+                .is_some_and(|h| h.is_enabled()),
+        ) + usize::from(
+            SWAPCHAIN_HOOKS
+                .resize_target
+                .get()
+                .is_some_and(|h| h.is_enabled()),
+        ) + usize::from(
+            SWAPCHAIN_HOOKS
+                .create_swap_chain
+                .get()
+                .is_some_and(|h| h.is_enabled()),
+        ) + usize::from(
+            SWAPCHAIN_HOOKS
+                .make_association
+                .get()
+                .is_some_and(|h| h.is_enabled()),
+        ) + usize::from(
+            SWAPCHAIN_HOOKS
+                .create_for_hwnd
+                .get()
+                .is_some_and(|h| h.is_enabled()),
+        ) + usize::from(
+            SWAPCHAIN_HOOKS
+                .create_for_composition
+                .get()
+                .is_some_and(|h| h.is_enabled()),
+        )
+    };
+    let before = enabled_count();
     crate::sys::detour::batch(|| {
-        n += arm(
+        let _ = arm(
             &SWAPCHAIN_HOOKS.set_fullscreen,
             set_fs_addr,
             set_fullscreen as SetFullscreen,
             "IDXGISwapChain::SetFullscreenState",
         );
-        n += arm(
+        let _ = arm(
             &SWAPCHAIN_HOOKS.get_fullscreen,
             get_fs_addr,
             get_fullscreen as GetFullscreen,
             "IDXGISwapChain::GetFullscreenState",
         );
-        n += arm(
+        let _ = arm(
             &SWAPCHAIN_HOOKS.resize_target,
             resize_target_addr,
             resize_target as ResizeTarget,
             "IDXGISwapChain::ResizeTarget",
         );
         if let Some(a) = create_swap_addr {
-            n += arm(
+            let _ = arm(
                 &SWAPCHAIN_HOOKS.create_swap_chain,
                 a,
                 create_swap_chain as CreateSwapChain,
@@ -152,7 +190,7 @@ pub fn install_dxgi(swap: usize) -> usize {
             );
         }
         if let Some(a) = make_assoc_addr {
-            n += arm(
+            let _ = arm(
                 &SWAPCHAIN_HOOKS.make_association,
                 a,
                 make_window_association as MakeWindowAssociation,
@@ -160,7 +198,7 @@ pub fn install_dxgi(swap: usize) -> usize {
             );
         }
         if let Some(a) = create_hwnd_addr {
-            n += arm(
+            let _ = arm(
                 &SWAPCHAIN_HOOKS.create_for_hwnd,
                 a,
                 create_for_hwnd as CreateForHwnd,
@@ -168,7 +206,7 @@ pub fn install_dxgi(swap: usize) -> usize {
             );
         }
         if let Some(a) = create_comp_addr {
-            n += arm(
+            let _ = arm(
                 &SWAPCHAIN_HOOKS.create_for_composition,
                 a,
                 create_for_composition as CreateForComposition,
@@ -176,8 +214,7 @@ pub fn install_dxgi(swap: usize) -> usize {
             );
         }
     });
-    n += install_dxgi_output();
-    n
+    enabled_count().saturating_sub(before) + install_dxgi_output()
 }
 
 /// A swap chain was made: what's known of the one before at its address goes (a
