@@ -1332,8 +1332,24 @@ impl LutrisYaml {
     }
 }
 
+fn strip_yaml_inline_comment(raw: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut prev_ws = true;
+    for (idx, ch) in raw.char_indices() {
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '#' if !in_single && !in_double && prev_ws => return &raw[..idx],
+            _ => {}
+        }
+        prev_ws = ch.is_ascii_whitespace();
+    }
+    raw
+}
+
 fn strip_yaml_scalar(raw: &str) -> String {
-    let v = raw.trim();
+    let v = strip_yaml_inline_comment(raw).trim();
     if v.len() >= 2
         && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
     {
@@ -1382,7 +1398,7 @@ fn parse_lutris_yaml(text: &str) -> LutrisYaml {
             .count();
         if indent == 0 {
             submap = SubMap::None;
-            section = match trimmed {
+            section = match strip_yaml_inline_comment(trimmed).trim() {
                 "game:" => Section::Game,
                 "wine:" => Section::Wine,
                 "system:" => Section::System,
@@ -1598,7 +1614,7 @@ fn resolve_lutris_wine_runner(
     if wants_proton {
         // Scan Lutris wine runner dirs for GE-Proton / Proton builds when `ge-proton`
         // alias is used (Lutris's default).
-        let mut best: Option<(i32, PathBuf, bool, String)> = None;
+        let mut best: Option<(i32, String, PathBuf, bool, String)> = None;
         let pref_norm = normalize_tool_name(version);
         for rd in runner_dirs {
             let Ok(entries) = fs::read_dir(rd.join("wine")) else {
@@ -1623,12 +1639,20 @@ fn resolve_lutris_wine_runner(
                 } else {
                     continue;
                 };
-                if best.as_ref().is_none_or(|(b, _, _, _)| score > *b) {
-                    best = Some((score, bin, is_proton, format!("Lutris ({name})")));
+                if best.as_ref().is_none_or(|(b_score, b_name, _, _, _)| {
+                    score > *b_score || (score == *b_score && name > *b_name)
+                }) {
+                    best = Some((
+                        score,
+                        name.clone(),
+                        bin,
+                        is_proton,
+                        format!("Lutris ({name})"),
+                    ));
                 }
             }
         }
-        if let Some((_, bin, is_proton, label)) = best {
+        if let Some((_, _, bin, is_proton, label)) = best {
             return Some((bin, is_proton, label));
         }
 
@@ -1640,6 +1664,47 @@ fn resolve_lutris_wine_runner(
     }
 
     None
+}
+
+fn lutris_companion_config_dir(
+    dir: &Path,
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(d) = xdg_data_home
+        && dir == d.join("lutris")
+    {
+        return Some(
+            xdg_config_home
+                .map(|c| c.join("lutris"))
+                .unwrap_or_else(|| home.join(".config/lutris")),
+        );
+    }
+    if dir == home.join(".local/share/lutris") {
+        return Some(home.join(".config/lutris"));
+    }
+    if dir == home.join(".var/app/net.lutris.Lutris/data/lutris") {
+        return Some(home.join(".var/app/net.lutris.Lutris/config/lutris"));
+    }
+    None
+}
+
+fn is_reserved_lutris_env_key(key: &str) -> bool {
+    matches!(
+        key,
+        "WINEPREFIX"
+            | "STEAM_COMPAT_DATA_PATH"
+            | "STEAM_COMPAT_CLIENT_INSTALL_PATH"
+            | "STEAM_COMPAT_APP_ID"
+            | "STEAM_COMPAT_INSTALL_PATH"
+            | "STEAM_COMPAT_LIBRARY_PATHS"
+            | "STEAM_COMPAT_MOUNTS"
+            | "SteamAppId"
+            | "SteamGameId"
+            | "SteamOverlayGameId"
+            | "WINEDLLOVERRIDES"
+    )
 }
 
 fn resolve_lutris(
@@ -1682,10 +1747,24 @@ fn resolve_lutris(
                 continue;
             }
 
-            // Cascade: system.yml -> runners/wine.yml -> games/<id>.yml.
+            // Cascade: companion config dir (when games live in a data dir) -> cfg_dir
+            // for system.yml and runners/wine.yml -> games/<id>.yml.
             let mut merged = LutrisYaml::default();
+            let companion =
+                lutris_companion_config_dir(cfg_dir, home, xdg_config_home, xdg_data_home)
+                    .filter(|c| c != cfg_dir);
+            if let Some(comp) = &companion
+                && let Ok(sys_text) = fs::read_to_string(comp.join("system.yml"))
+            {
+                merged.merge_from(parse_lutris_yaml(&sys_text));
+            }
             if let Ok(sys_text) = fs::read_to_string(cfg_dir.join("system.yml")) {
                 merged.merge_from(parse_lutris_yaml(&sys_text));
+            }
+            if let Some(comp) = &companion
+                && let Ok(wine_text) = fs::read_to_string(comp.join("runners/wine.yml"))
+            {
+                merged.merge_from(parse_lutris_yaml(&wine_text));
             }
             if let Ok(wine_text) = fs::read_to_string(cfg_dir.join("runners/wine.yml")) {
                 merged.merge_from(parse_lutris_yaml(&wine_text));
@@ -1790,7 +1869,7 @@ fn resolve_lutris(
                 env.push(("WINEDLLOVERRIDES".into(), dll_overrides.join(";")));
             }
             for (k, v) in merged.env {
-                if !k.is_empty() && k != "WINEDLLOVERRIDES" {
+                if !k.is_empty() && !is_reserved_lutris_env_key(&k) {
                     env.push((k, v));
                 }
             }
@@ -3194,6 +3273,73 @@ mod tests {
         assert_eq!(Path::new(&custom_res.prefix_args[0]), custom_wine);
         assert_eq!(custom_res.label, "Lutris Wine (custom)");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_lutris_guards_reserved_env_strips_comments_and_pairs_split_dirs() {
+        let root =
+            std::env::temp_dir().join(format!("peerparty-lutris-review-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let data_dir = root.join("data");
+        let xdg_data = root.join("xdg_data");
+        let xdg_config = root.join("xdg_config");
+
+        // Global system.yml & runners/wine.yml live under xdg_config while games live in xdg_data.
+        mkfile(
+            &xdg_config.join("lutris/system.yml"),
+            "system: # global\n  env:\n    WINEPREFIX: /evil/override\n    STEAM_COMPAT_DATA_PATH: /evil/compat\n    SAFE_VAR: ok # inline comment\n",
+        );
+        mkfile(
+            &xdg_config.join("lutris/runners/wine.yml"),
+            "wine: # defaults\n  esync: true # enabled\n",
+        );
+        // Two GE-Proton dirs in Lutris runner_dir -> higher name wins deterministically.
+        mkfile(
+            &xdg_data.join("lutris/runners/wine/GE-Proton9-10/proton"),
+            "#!/bin/sh\n",
+        );
+        mkfile(
+            &xdg_data.join("lutris/runners/wine/GE-Proton9-25/proton"),
+            "#!/bin/sh\n",
+        );
+        let game_exe = home.join("Games/s1/App.exe");
+        mkfile(&game_exe, "MZ");
+        mkfile(
+            &xdg_data.join("lutris/games/s1-1712345680.yml"),
+            "game: # entry\n  exe: \"~/Games/s1/App.exe\" # main\n  prefix: ~/Games/s1/pfx\n",
+        );
+
+        let resolved = resolve_for_exe_with_xdg(
+            &game_exe,
+            &home,
+            &data_dir,
+            &[],
+            Some(&xdg_config),
+            Some(&xdg_data),
+        )
+        .expect("should resolve split XDG data/config Lutris game");
+        assert!(
+            resolved.label.contains("GE-Proton9-25"),
+            "expected newest GE-Proton9-25, got {}",
+            resolved.label
+        );
+        assert!(resolved.env.contains(&("WINEESYNC".into(), "1".into())));
+        assert!(resolved.env.contains(&("SAFE_VAR".into(), "ok".into())));
+        // Reserved PeerParty/Proton vars must not be shadowed by system.env.
+        assert!(
+            !resolved
+                .env
+                .iter()
+                .any(|(k, v)| k == "WINEPREFIX" && v == "/evil/override")
+        );
+        assert!(
+            !resolved
+                .env
+                .iter()
+                .any(|(k, v)| k == "STEAM_COMPAT_DATA_PATH" && v == "/evil/compat")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }
