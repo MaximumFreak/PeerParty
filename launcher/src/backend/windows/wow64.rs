@@ -291,7 +291,8 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
                 last = ctx.Eip;
             }
             if started.elapsed() > LOADER_TIMEOUT {
-                let _ = ResumeThread(pi.hThread);
+                // Keep pi.hThread suspended: callers restore patched code before terminating
+                // or honoring --keep-suspended.
                 return Err(format!(
                     "the game never reached its entry point within {} s (waited at {at:#x}; last seen at {last:#x})",
                     LOADER_TIMEOUT.as_secs()
