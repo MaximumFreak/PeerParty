@@ -127,6 +127,7 @@ pub fn snap_stamp() -> (usize, u32, u32) {
         .try_with(std::cell::Cell::get)
         .ok()
         .flatten()
+        .filter(|(b, ..)| *b == h.0)
         .map_or(0, |(_, s, ..)| s);
     (h.0, h.1, p)
 }
@@ -446,9 +447,25 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
                     std::thread::yield_now();
                 }
             }
-            let last = (*crate::sys::lock(&SHM.last))
+            let seen = SEEN
+                .try_with(std::cell::Cell::get)
+                .ok()
+                .flatten()
+                .filter(|(h, _, _)| *h == at)
+                .map(|(_, _, s)| s);
+            let shared = (*crate::sys::lock(&SHM.last))
                 .filter(|(h, _)| *h == at)
                 .map(|(_, s)| s);
+            let last = match (seen, shared) {
+                (Some(a), Some(b)) => {
+                    if a.seq.wrapping_sub(b.seq) < 0x8000_0000 {
+                        Some(a)
+                    } else {
+                        Some(b)
+                    }
+                }
+                (a, b) => a.or(b),
+            };
             crate::log_throttled!(1, |n| {
                 log!(
                     "input: the session was writing this copy's input for {TRIES} tries ({n} time(s) so far): {}",
@@ -868,5 +885,64 @@ mod tests {
         if !v.is_null() {
             let _ = unsafe { Box::from_raw(v) };
         }
+    }
+
+    #[test]
+    fn snap_stamp_ignores_stale_pads_from_previous_block() {
+        let prev_seen = SEEN.with(std::cell::Cell::get);
+        let prev_pads = SEEN_PADS.with(std::cell::Cell::get);
+
+        SEEN.with(|c| c.set(Some((0x2000, 12, InputSnapshot::default()))));
+        SEEN_PADS.with(|c| {
+            c.set(Some((
+                0x1000,
+                99,
+                1,
+                [VirtualPad::default(); MAX_PADS_PER_INSTANCE],
+                0,
+            )))
+        });
+        assert_eq!(snap_stamp(), (0x2000, 12, 0));
+
+        SEEN_PADS.with(|c| {
+            c.set(Some((
+                0x2000,
+                42,
+                1,
+                [VirtualPad::default(); MAX_PADS_PER_INSTANCE],
+                0,
+            )))
+        });
+        assert_eq!(snap_stamp(), (0x2000, 12, 42));
+
+        SEEN.with(|c| c.set(prev_seen));
+        SEEN_PADS.with(|c| c.set(prev_pads));
+    }
+
+    #[test]
+    fn read_from_contention_falls_back_to_thread_local_seen() {
+        let header = InputHeader::new();
+        header.init();
+        header.publish(&InputSnapshot {
+            mode: InputMode::Virtual,
+            pad: VirtualPad {
+                connected: true,
+                buttons: 0x1000,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let first = read_from(&header).unwrap();
+        assert_eq!(first.mode, InputMode::Virtual);
+        assert_eq!(first.pad.buttons, 0x1000);
+
+        // Simulate `SHM.last` missing (e.g. `try_lock` missed or cleared) while the writer
+        // holds an odd seqlock sequence; thread-local `SEEN` should still stand in instead
+        // of degrading to `BlockAll`.
+        *crate::sys::lock(&SHM.last) = None;
+        header.seq.fetch_add(1, Ordering::AcqRel);
+        let fallback = read_from(&header).unwrap();
+        assert_eq!(fallback.mode, InputMode::Virtual);
+        assert_eq!(fallback.pad.buttons, 0x1000);
     }
 }
