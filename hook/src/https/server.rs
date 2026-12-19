@@ -61,8 +61,9 @@ pub fn serve(conn: TcpStream) {
         };
         let close = connection_closes(&req);
         if let Some(raw_host) = req.header("Host")
-            && super::learn::is_pending_probe(raw_host)
-            && super::learn::resolve_probe(raw_host, &req.path).is_none()
+            && (super::learn::is_rejected_probe(raw_host)
+                || (super::learn::is_pending_probe(raw_host)
+                    && super::learn::resolve_probe(raw_host, &req.path).is_none()))
         {
             let _ = tls.write_all(
                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -96,8 +97,9 @@ pub fn serve_plain(mut conn: TcpStream) {
         };
         let close = connection_closes(&req);
         if let Some(raw_host) = req.header("Host")
-            && super::learn::is_pending_probe(raw_host)
-            && super::learn::resolve_probe(raw_host, &req.path).is_none()
+            && (super::learn::is_rejected_probe(raw_host)
+                || (super::learn::is_pending_probe(raw_host)
+                    && super::learn::resolve_probe(raw_host, &req.path).is_none()))
         {
             let _ = conn.write_all(
                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",

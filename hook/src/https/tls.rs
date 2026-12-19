@@ -131,6 +131,17 @@ struct Cert {
 unsafe impl Send for Cert {}
 unsafe impl Sync for Cert {}
 
+impl Drop for Cert {
+    fn drop(&mut self) {
+        if !self.context.is_null() {
+            unsafe {
+                FreeCredentialsHandle(&self.credentials);
+                CertFreeCertificateContext(self.context);
+            }
+        }
+    }
+}
+
 struct CertCache {
     current: Option<(u64, Arc<Cert>)>,
     previous: Vec<Arc<Cert>>,
@@ -157,9 +168,16 @@ impl CertCache {
             return existing;
         }
         if let Some((_, old)) = self.current.replace((target_gen, Arc::clone(&cert))) {
-            self.previous.push(old);
+            self.push_previous(old);
         }
         cert
+    }
+
+    fn push_previous(&mut self, cert: Arc<Cert>) {
+        if self.previous.len() >= MAX_DYNAMIC_CERTS {
+            self.previous.remove(0);
+        }
+        self.previous.push(cert);
     }
 
     fn get_host(&self, host: &str) -> Option<Arc<Cert>> {
@@ -170,8 +188,11 @@ impl CertCache {
         if let Some(existing) = self.by_host.get(&host) {
             return Arc::clone(existing);
         }
-        if self.by_host.len() >= MAX_DYNAMIC_CERTS {
-            return cert;
+        if self.by_host.len() >= MAX_DYNAMIC_CERTS
+            && let Some(first_key) = self.by_host.keys().next().cloned()
+            && let Some(evicted) = self.by_host.remove(&first_key)
+        {
+            self.push_previous(evicted);
         }
         self.by_host.insert(host, Arc::clone(&cert));
         cert
@@ -291,14 +312,7 @@ fn cert() -> Option<Arc<Cert>> {
         }
     };
     let stored = crate::sys::lock(&STATE.cert).store(target_gen, Arc::clone(&minted));
-    if !Arc::ptr_eq(&stored, &minted)
-        && let Ok(discarded) = Arc::try_unwrap(minted)
-    {
-        unsafe {
-            FreeCredentialsHandle(&discarded.credentials);
-            CertFreeCertificateContext(discarded.context);
-        }
-    }
+    drop(minted);
     Some(stored)
 }
 
@@ -321,14 +335,7 @@ fn cert_for_host(host: &str) -> Option<Arc<Cert>> {
         }
     };
     let stored = crate::sys::lock(&STATE.cert).store_host(norm, Arc::clone(&minted));
-    if !Arc::ptr_eq(&stored, &minted)
-        && let Ok(discarded) = Arc::try_unwrap(minted)
-    {
-        unsafe {
-            FreeCredentialsHandle(&discarded.credentials);
-            CertFreeCertificateContext(discarded.context);
-        }
-    }
+    drop(minted);
     Some(stored)
 }
 
@@ -1925,12 +1932,7 @@ mod tests {
                     let cert =
                         make_leaf_cert(ca, &host, std::slice::from_ref(&host)).expect("leaf cert");
                     assert!(!cert.encoded.is_empty());
-                    let spki = public_key_info(&cert).expect("public key info");
-                    unsafe {
-                        FreeCredentialsHandle(&cert.credentials);
-                        CertFreeCertificateContext(cert.context);
-                    }
-                    spki
+                    public_key_info(&cert).expect("public key info")
                 })
             })
             .collect();
@@ -1978,6 +1980,19 @@ mod tests {
         cache.store_host("nk.probed.test".into(), Arc::clone(&c_sni));
         assert_eq!(cache.match_encoded(&[3; 8]), Some(101));
         assert_eq!(cache.match_encoded(&[4; 8]), None);
+
+        // Exceeding MAX_DYNAMIC_CERTS evicts the oldest entry into `previous`
+        // while keeping both the newly inserted and recently evicted certs trusted.
+        for i in 0..MAX_DYNAMIC_CERTS {
+            let c = fake_cert((10 + i) as u8, 101);
+            cache.store_host(format!("host-{i:03}.example.test"), c);
+        }
+        assert_eq!(cache.by_host.len(), MAX_DYNAMIC_CERTS);
+        assert_eq!(
+            cache.match_encoded(&[(10 + MAX_DYNAMIC_CERTS - 1) as u8; 8]),
+            Some(101)
+        );
+        assert!(cache.previous.len() <= MAX_DYNAMIC_CERTS);
     }
 
     #[test]
