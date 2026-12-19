@@ -14,6 +14,8 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::ops::Deref;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A token's shortest and longest length (hex digits: 128 bits at least).
@@ -145,11 +147,42 @@ impl ShmBacking {
     }
 }
 
+/// One half of an authenticated TCP IPC connection. Both halves share a single OS
+/// socket handle via `Arc` rather than duplicating the handle with `TcpStream::try_clone`
+/// (`WSADuplicateSocketW` on Windows, which can drop half-close FIN notifications on
+/// loopback when the writer handle shuts down while the reader handle is still open).
+#[derive(Debug)]
+pub struct IpcStream(Arc<TcpStream>);
+
+impl Deref for IpcStream {
+    type Target = TcpStream;
+
+    fn deref(&self) -> &TcpStream {
+        &self.0
+    }
+}
+
+impl Read for IpcStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for IpcStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
 /// One authenticated connection, as a stream to read lines from (wrap it in a
 /// `BufReader` for `ipc::read_line_capped`) and one to write them to.
 pub struct IpcStreams {
-    pub read: TcpStream,
-    pub write: TcpStream,
+    pub read: IpcStream,
+    pub write: IpcStream,
 }
 
 impl IpcStreams {
@@ -157,9 +190,10 @@ impl IpcStreams {
         stream.set_read_timeout(None)?;
         stream.set_write_timeout(None)?;
         let _ = stream.set_nodelay(true);
+        let shared = Arc::new(stream);
         Ok(IpcStreams {
-            write: stream.try_clone()?,
-            read: stream,
+            read: IpcStream(Arc::clone(&shared)),
+            write: IpcStream(shared),
         })
     }
 }
@@ -244,9 +278,8 @@ impl TcpIpcServer {
         if !ct_eq(given.as_bytes(), self.token.as_bytes()) {
             return Err(refused("an IPC connection without the token"));
         }
-        // Duplicate the socket and enable TCP_NODELAY before sending "OK\n" so the peer
-        // cannot send its first message + FIN while WSADuplicateSocketW is still in flight
-        // on Windows.
+        // Configure TCP_NODELAY and clear timeouts before sending "OK\n" so the peer's
+        // first message cannot race socket setup.
         let mut streams = IpcStreams::new(s)?;
         streams.write.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
         streams.write.write_all(b"OK\n")?;
