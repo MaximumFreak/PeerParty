@@ -141,14 +141,14 @@ fn read_u32_le(buf: &[u8], off: &mut usize) -> Option<u32> {
 }
 
 fn read_fixed_ascii(buf: &[u8], off: &mut usize, width: usize) -> Option<String> {
-    if *off > buf.len() {
+    let end = (*off).checked_add(width)?;
+    if end > buf.len() {
         return None;
     }
-    let limit = (*off).saturating_add(width).min(buf.len());
-    let slice = &buf[*off..limit];
+    let slice = &buf[*off..end];
     let nul = slice.iter().position(|b| *b == 0).unwrap_or(slice.len());
     let s = String::from_utf8_lossy(&slice[..nul]).into_owned();
-    *off = (*off).saturating_add(width).min(buf.len());
+    *off = end;
     Some(s)
 }
 
@@ -186,19 +186,17 @@ pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
             let num_frames = (buf[off] as usize).min(MAX_FRAMES_PER_SLOT);
             let num_checksums = (buf[off + 1] as usize).min(MAX_FRAMES_PER_SLOT);
             off += 2;
+            let needed = num_frames.saturating_add(num_checksums).saturating_mul(4);
+            if off.checked_add(needed)? > buf.len() {
+                return None;
+            }
             let mut inputs = Vec::with_capacity(num_frames);
             for _ in 0..num_frames {
-                let Some(v) = read_u32_le(buf, &mut off) else {
-                    break;
-                };
-                inputs.push(v);
+                inputs.push(read_u32_le(buf, &mut off)?);
             }
             let mut checksums = Vec::with_capacity(num_checksums);
             for _ in 0..num_checksums {
-                let Some(v) = read_u32_le(buf, &mut off) else {
-                    break;
-                };
-                checksums.push(v);
+                checksums.push(read_u32_le(buf, &mut off)?);
             }
             ClientPacket::Input {
                 start_frame,
@@ -215,12 +213,9 @@ pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
             off += 1;
             let mut ack_frames = Vec::with_capacity(n);
             for _ in 0..n {
-                let Some(f) = read_u32_le(buf, &mut off) else {
-                    break;
-                };
-                ack_frames.push(f);
+                ack_frames.push(read_u32_le(buf, &mut off)?);
             }
-            let server_seq = read_u32_le(buf, &mut off).unwrap_or(0);
+            let server_seq = read_u32_le(buf, &mut off)?;
             ClientPacket::PlayerInputAck {
                 ack_frames,
                 server_seq,
@@ -418,11 +413,17 @@ pub fn port() -> u16 {
     ensure_started()
 }
 
+fn evict_idle_matches(st: &mut RollbackState) {
+    st.matches
+        .retain(|_, m| m.last_activity.elapsed() < MATCH_IDLE_TTL);
+    st.addr_to_match
+        .retain(|_, mid| st.matches.contains_key(mid));
+}
+
 /// Registers an expected match before clients connect.
 pub fn register_match(match_id: &str, expected_players: u8) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
-    st.matches
-        .retain(|_, m| m.last_activity.elapsed() < MATCH_IDLE_TTL);
+    evict_idle_matches(&mut st);
     if st.matches.len() >= MAX_MATCHES && !st.matches.contains_key(match_id) {
         return;
     }
@@ -445,9 +446,13 @@ pub fn ensure_started() -> u16 {
             UdpSocket::bind(("0.0.0.0", DEFAULT_PORT)).or_else(|_| UdpSocket::bind(("0.0.0.0", 0)));
         let Ok(sock) = sock else {
             crate::log!("hydra rollback server: failed to bind UDP socket");
-            return DEFAULT_PORT;
+            return 0;
         };
-        let bound = sock.local_addr().map_or(DEFAULT_PORT, |a| a.port());
+        let Ok(local_addr) = sock.local_addr() else {
+            crate::log!("hydra rollback server: failed to inspect bound UDP socket");
+            return 0;
+        };
+        let bound = local_addr.port();
         BOUND_PORT.store(bound, Ordering::Release);
         peerparty_core::own::udp(bound).forever();
         let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
@@ -490,8 +495,18 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             } else {
                 match_id
             };
-            st.matches
-                .retain(|_, m| m.last_activity.elapsed() < MATCH_IDLE_TTL);
+            evict_idle_matches(&mut st);
+            if let Some(old_mid) = st.addr_to_match.get(&src).cloned()
+                && old_mid != mid
+            {
+                if let Some(old_m) = st.matches.get_mut(&old_mid) {
+                    old_m.players.retain(|p| p.addr != src);
+                    if old_m.players.is_empty() {
+                        st.matches.remove(&old_mid);
+                    }
+                }
+                st.addr_to_match.remove(&src);
+            }
             if st.matches.len() >= MAX_MATCHES && !st.matches.contains_key(&mid) {
                 return out;
             }
@@ -597,7 +612,15 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 let ack_seq = m.next_seq();
                 out.push((src, encode_input_ack(ack_seq, ack_frame)));
 
-                let mp = (m.players.len() as u8).clamp(1, MAX_SLOTS as u8);
+                let max_idx_count = m
+                    .players
+                    .iter()
+                    .map(|p| p.player_index.saturating_add(1))
+                    .max()
+                    .unwrap_or(1);
+                let mp = (m.players.len() as u8)
+                    .max(max_idx_count)
+                    .clamp(1, MAX_SLOTS as u8);
                 let mut start_frames = vec![0u32; usize::from(mp)];
                 let mut slots: Vec<Vec<u32>> = vec![Vec::new(); usize::from(mp)];
                 for p in &m.players {
@@ -745,5 +768,31 @@ mod tests {
         assert_eq!(pi[5], 2);
         // 5 header + 1 num_players + 2*4 start_frames + 2*1 num_frames + 14 footer + 3*4 inputs
         assert_eq!(pi.len(), 5 + 1 + 8 + 2 + 14 + 12);
+    }
+
+    #[test]
+    fn rejects_truncated_packets() {
+        // Truncated NewConnection (missing env_id bytes).
+        let mut short_conn = vec![ClientMsgType::NewConnection as u8];
+        short_conn.extend_from_slice(&1u32.to_le_bytes());
+        short_conn.extend_from_slice(&[0u8; 6 + 25 + 45 + 10]);
+        assert!(parse_client_packet(&short_conn).is_none());
+
+        // Truncated Input claiming 2 frames but supplying only 1.
+        let mut short_inp = vec![ClientMsgType::Input as u8];
+        short_inp.extend_from_slice(&2u32.to_le_bytes());
+        short_inp.extend_from_slice(&0u32.to_le_bytes());
+        short_inp.extend_from_slice(&0u32.to_le_bytes());
+        short_inp.push(2);
+        short_inp.push(0);
+        short_inp.extend_from_slice(&0x1234u32.to_le_bytes());
+        assert!(parse_client_packet(&short_inp).is_none());
+
+        // Truncated PlayerInputAck missing server_seq.
+        let mut short_ack = vec![ClientMsgType::PlayerInputAck as u8];
+        short_ack.extend_from_slice(&3u32.to_le_bytes());
+        short_ack.push(1);
+        short_ack.extend_from_slice(&5u32.to_le_bytes());
+        assert!(parse_client_packet(&short_ack).is_none());
     }
 }

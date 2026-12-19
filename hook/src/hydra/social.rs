@@ -114,10 +114,15 @@ pub fn handle_social(method: &str, path: &str, body: &Json) -> (u16, Json) {
     }
 
     if clean.starts_with("/friends/me/invitations") {
+        let path_target = clean
+            .strip_prefix("/friends/me/invitations/incoming/")
+            .or_else(|| clean.strip_prefix("/friends/me/invitations/outgoing/"))
+            .or_else(|| clean.strip_prefix("/friends/me/invitations/"))
+            .filter(|s| !s.contains('/'));
         let target = body
             .get_str("account_id")
             .or_else(|| body.get_str("sent_to"))
-            .or_else(|| clean.strip_prefix("/friends/me/invitations/"))
+            .or(path_target)
             .unwrap_or("")
             .trim()
             .to_string();

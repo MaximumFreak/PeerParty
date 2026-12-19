@@ -342,8 +342,10 @@ pub fn on_lan_lobby_updated(l: &Lobby) {
         if st.notified_matches.contains_key(&match_id) {
             false
         } else {
-            if st.notified_matches.len() >= MAX_LOBBIES {
-                st.notified_matches.clear();
+            if st.notified_matches.len() >= MAX_LOBBIES
+                && let Some(evict) = st.notified_matches.keys().next().cloned()
+            {
+                st.notified_matches.remove(&evict);
             }
             st.notified_matches.insert(match_id.clone(), true);
             true
@@ -415,6 +417,10 @@ fn launch_lobby_match(lobby: &mut HydraLobby, template_id: &str) {
     let match_id = random_text(24, b"0123456789abcdef");
     let match_key = random_text(32, b"0123456789abcdef");
     let udp_port = rollback::port();
+    if udp_port == 0 {
+        crate::log!("hydra: rollback UDP server unavailable; skipping match launch");
+        return;
+    }
     let expected = (lobby.members.iter().filter(|m| !m.is_bot).count() as u8).clamp(1, 4);
     rollback::register_match(&match_id, expected);
     let host_ip = resolve_host_ip(crate::net::lan().map(|l| l.me()));
@@ -460,8 +466,14 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
             rec.lan_lobby_id = publish_lan_lobby(&rec, ns);
             let doc = rec.to_document();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-            if st.lobbies.len() >= MAX_LOBBIES {
-                st.lobbies.clear();
+            if st.lobbies.len() >= MAX_LOBBIES
+                && let Some(evict) = st
+                    .lobbies
+                    .keys()
+                    .find(|k| st.active_lobby_id.as_deref() != Some(k.as_str()))
+                    .cloned()
+            {
+                st.lobbies.remove(&evict);
             }
             st.active_lobby_id = Some(rec.lobby_id.clone());
             st.lobbies.insert(rec.lobby_id.clone(), rec);
