@@ -132,6 +132,28 @@ pub fn dispatch_message(
         | "userItems"
         | "script" => storage::handle_message(svc, operation, data),
         "globalApp" => auth::ok_response(Json::obj(vec![])),
+        "gamification" => {
+            let op = operation.trim().to_ascii_uppercase();
+            let payload = match op.as_str() {
+                "READ_XP_LEVELS" => Json::obj(vec![("xp_levels", Json::Arr(Vec::new()))]),
+                "READ_ACHIEVEMENTS" => Json::obj(vec![("achievements", Json::Arr(Vec::new()))]),
+                "READ_MILESTONES" => Json::obj(vec![("milestones", Json::Arr(Vec::new()))]),
+                "READ_QUESTS" => Json::obj(vec![("quests", Json::Arr(Vec::new()))]),
+                _ => Json::obj(vec![]),
+            };
+            auth::ok_response(payload)
+        }
+        "event" => {
+            let op = operation.trim().to_ascii_uppercase();
+            let payload = match op.as_str() {
+                "GET_EVENTS" => Json::obj(vec![
+                    ("incoming_events", Json::Arr(Vec::new())),
+                    ("sent_events", Json::Arr(Vec::new())),
+                ]),
+                _ => Json::obj(vec![]),
+            };
+            auth::ok_response(payload)
+        }
         _ => auth::err_response(
             404,
             auth::REASON_NOT_FOUND,
@@ -206,6 +228,15 @@ pub fn handle(req: &Request) -> (u16, String) {
         let operation = msg.get_str("operation").unwrap_or("");
         let data = msg.get("data");
         let (refused, resp) = dispatch_message(service, operation, data, session_id, game_id, host);
+        let status = resp.get("status").as_i64().unwrap_or(0);
+        if status != 200 {
+            crate::log!(
+                "braincloud: {service}.{operation} -> {status} ({})",
+                resp.get_str("status_message").unwrap_or("")
+            );
+        } else {
+            crate::log!("braincloud: {service}.{operation} -> 200");
+        }
         if !refused {
             all_refused = false;
         }
@@ -262,5 +293,33 @@ mod tests {
             body: b"{}".to_vec(),
         });
         assert_eq!(s2s_status, 403);
+    }
+
+    #[test]
+    fn dispatches_entity_read_by_type_gamification_and_events() {
+        let (status, body) = post_dispatcher(
+            r#"{"packetId":3,"sessionId":"s","gameId":"12345","messages":[
+                {"service":"entity","operation":"READ_BY_TYPE","data":{"entityType":"prefs"}},
+                {"service":"gamification","operation":"READ_XP_LEVELS","data":{}},
+                {"service":"gamification","operation":"READ_ACHIEVEMENTS","data":{}},
+                {"service":"gamification","operation":"READ_MILESTONES","data":{}},
+                {"service":"event","operation":"GET_EVENTS","data":{}}
+            ]}"#,
+        );
+        assert_eq!(status, 200);
+        let j = Json::parse(&body).expect("json");
+        let resps = j.get("responses").as_arr();
+        assert_eq!(resps.len(), 5);
+        for r in resps {
+            assert_eq!(r.get("status").as_i64(), Some(200));
+        }
+        assert!(resps[1].get("data").get("xp_levels").as_arr().is_empty());
+        assert!(
+            resps[4]
+                .get("data")
+                .get("incoming_events")
+                .as_arr()
+                .is_empty()
+        );
     }
 }

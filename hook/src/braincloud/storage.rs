@@ -416,6 +416,7 @@ fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
                 }
             }
             "GET_ENTITIES_BY_TYPE"
+            | "READ_BY_TYPE"
             | "GET_LIST"
             | "GET_LIST_BY_INDEXED_ID"
             | "GET_SHARED_ENTITIES_FOR_PROFILE_ID"

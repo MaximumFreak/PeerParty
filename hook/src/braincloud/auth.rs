@@ -17,6 +17,7 @@ pub const REASON_FORBIDDEN: i64 = 40301;
 pub const REASON_NOT_FOUND: i64 = 40401;
 
 const MAX_ATTRIBUTES: usize = 256;
+const MAX_IDENTITIES: usize = 32;
 const MAX_SUMMARY_BYTES: usize = 32 * 1024;
 const MAX_STRING_LEN: usize = 1024;
 
@@ -27,6 +28,7 @@ struct AuthState {
     country_code: String,
     timezone_offset: i64,
     attributes: HashMap<String, String>,
+    identities: HashMap<String, String>,
     summary_friend_data: Option<Json>,
     last_game_id: String,
 }
@@ -42,6 +44,7 @@ fn state() -> &'static Mutex<AuthState> {
                 country_code: "US".to_string(),
                 timezone_offset: 0,
                 attributes: HashMap::new(),
+                identities: HashMap::new(),
                 summary_friend_data: None,
                 last_game_id: "00000".to_string(),
             },
@@ -507,21 +510,49 @@ fn handle_player_state(op: &str, data: &Json, session_id: &str, game_id: &str) -
     }
 }
 
-fn handle_identity(op: &str, _data: &Json) -> Json {
+fn handle_identity(op: &str, data: &Json) -> Json {
     match op {
-        "GET_IDENTITIES" => ok_response(Json::obj(vec![(
-            "identities",
-            Json::obj(vec![("Universal", Json::str(local_profile_id()))]),
-        )])),
+        "GET_IDENTITIES" => {
+            let pid = local_profile_id();
+            let mut pairs = vec![("Universal".to_string(), Json::str(&pid))];
+            let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.auth");
+            for (k, v) in &st.identities {
+                if k != "Universal" {
+                    pairs.push((k.clone(), Json::str(v)));
+                }
+            }
+            ok_response(Json::obj(vec![("identities", Json::Obj(pairs))]))
+        }
         "GET_EXPIRED_IDENTITIES" => ok_response(Json::obj(vec![("identities", Json::obj(vec![]))])),
         "GET_IDENTITY_STATUS" => ok_response(Json::obj(vec![("status", Json::str("VALID"))])),
+        "ATTACH" | "ATTACH_NONLOGIN_UNIVERSAL_ID" | "ATTACH_PARENT_WITH_IDENTITY" => {
+            let auth_type = data.get_str("authenticationType").unwrap_or("").trim();
+            let ext_id = data
+                .get_str("externalId")
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_utf8(s, 128).to_string())
+                .unwrap_or_else(local_profile_id);
+            if !auth_type.is_empty() {
+                let key = truncate_utf8(auth_type, 64).to_string();
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.auth");
+                if st.identities.len() < MAX_IDENTITIES || st.identities.contains_key(&key) {
+                    st.identities.insert(key, ext_id);
+                }
+                crate::log!("braincloud: identity.ATTACH type={auth_type}");
+            }
+            ok_response(Json::obj(vec![]))
+        }
+        "DETACH" => {
+            if let Some(auth_type) = data.get_str("authenticationType") {
+                lock_ordered(state(), LockLevel::SdkState, "braincloud.auth")
+                    .identities
+                    .remove(auth_type.trim());
+            }
+            ok_response(Json::obj(vec![]))
+        }
         "REFRESH_IDENTITY"
-        | "ATTACH"
-        | "DETACH"
         | "MERGE"
-        | "ATTACH_NONLOGIN_UNIVERSAL_ID"
         | "UPDATE_UNIVERSAL_ID_LOGIN"
-        | "ATTACH_PARENT_WITH_IDENTITY"
         | "SWITCH_TO_CHILD_PROFILE"
         | "SWITCH_TO_PARENT_PROFILE" => ok_response(Json::obj(vec![])),
         _ => err_response(404, REASON_NOT_FOUND, "unsupported identity operation"),
@@ -530,7 +561,7 @@ fn handle_identity(op: &str, _data: &Json) -> Json {
 
 fn handle_rtt_registration(op: &str, session_id: &str, game_id: &str, host: &str) -> Json {
     match op {
-        "REQUEST_SYSTEM_CONNECTION" => {
+        "REQUEST_SYSTEM_CONNECTION" | "REQUEST_CLIENT_CONNECTION" => {
             let clean_host = super::config::normalize_host(host);
             let target_host = if clean_host.is_empty() {
                 "api.braincloudservers.com".to_string()
@@ -648,5 +679,71 @@ mod tests {
         assert!(!eps.is_empty());
         assert_eq!(eps[0].get_str("host"), Some("api.braincloudservers.com"));
         assert_eq!(eps[0].get("port").as_i64(), Some(443));
+
+        let client_rtt = handle_message(
+            "rttRegistration",
+            "REQUEST_CLIENT_CONNECTION",
+            &Json::obj(vec![]),
+            "sess-2",
+            "12345",
+            "api.braincloudservers.com:443",
+        );
+        assert_eq!(client_rtt.get("status").as_i64(), Some(200));
+        assert!(!client_rtt.get("data").get("endpoints").as_arr().is_empty());
+    }
+
+    #[test]
+    fn identity_attach_persists_until_detach() {
+        let attach = handle_message(
+            "identity",
+            "ATTACH",
+            &Json::obj(vec![
+                ("authenticationType", Json::str("Steam")),
+                ("externalId", Json::str("76561198000000001")),
+            ]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(attach.get("status").as_i64(), Some(200));
+
+        let list = handle_message(
+            "identity",
+            "GET_IDENTITIES",
+            &Json::obj(vec![]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(list.get("status").as_i64(), Some(200));
+        let ids = list.get("data").get("identities");
+        assert_eq!(ids.get_str("Steam"), Some("76561198000000001"));
+        assert!(ids.get_str("Universal").is_some());
+
+        let detach = handle_message(
+            "identity",
+            "DETACH",
+            &Json::obj(vec![("authenticationType", Json::str("Steam"))]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(detach.get("status").as_i64(), Some(200));
+
+        let list_after = handle_message(
+            "identity",
+            "GET_IDENTITIES",
+            &Json::obj(vec![]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert!(
+            list_after
+                .get("data")
+                .get("identities")
+                .get_str("Steam")
+                .is_none()
+        );
     }
 }
