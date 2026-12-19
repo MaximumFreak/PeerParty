@@ -190,8 +190,9 @@ unsafe fn park_on_stub(
             }
         };
         if flag_ptr.is_null() || stub_ptr.is_null() {
+            let err = os_error("VirtualAllocEx(start stub)");
             free_allocs(flag_ptr, stub_ptr);
-            return Err(os_error("VirtualAllocEx(start stub)"));
+            return Err(err);
         }
         // A WOW64 process's memory is all below 4 GB.
         let (flag, stub) = (flag_ptr as usize as u32, stub_ptr as usize as u32);
@@ -205,16 +206,18 @@ unsafe fn park_on_stub(
         }
         let mut old = 0u32;
         if VirtualProtectEx(h, stub as *const c_void, 12, PAGE_EXECUTE_READ, &mut old) == 0 {
+            let err = os_error("VirtualProtectEx(start stub exec)");
             free_allocs(flag_ptr, stub_ptr);
-            return Err(os_error("VirtualProtectEx(start stub exec)"));
+            return Err(err);
         }
         let target = match start {
             Start::Eax => mem::replace(&mut ctx.Eax, stub),
             Start::Eip => mem::replace(&mut ctx.Eip, stub),
         };
         if Wow64SetThreadContext(pi.hThread, ctx) == 0 {
+            let err = os_error("Wow64SetThreadContext");
             free_allocs(flag_ptr, stub_ptr);
-            return Err(os_error("Wow64SetThreadContext"));
+            return Err(err);
         }
         let parked = park(pi, spin, Some(flag));
         // Whatever happened, the game must not keep spinning on our stub.
