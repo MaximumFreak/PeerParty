@@ -813,6 +813,18 @@ fn lobby_and_member_transactions_preserve_metadata_op_order() {
             ((*lm).get_lobby_create_transaction)(lm, &mut txn),
             DISCORD_RESULT_OK
         );
+        assert_eq!(
+            ((*txn).set_metadata)(txn, c"".as_ptr(), c"v".as_ptr()),
+            DISCORD_RESULT_INVALID_PAYLOAD
+        );
+        assert_eq!(
+            ((*txn).set_metadata)(txn, c"peerparty:discord:secret".as_ptr(), c"v".as_ptr()),
+            DISCORD_RESULT_INVALID_PAYLOAD
+        );
+        assert_eq!(
+            ((*txn).delete_metadata)(txn, c"peerparty:discord:locked".as_ptr()),
+            DISCORD_RESULT_INVALID_PAYLOAD
+        );
         ((*txn).delete_metadata)(txn, c"reset".as_ptr());
         ((*txn).set_metadata)(txn, c"reset".as_ptr(), c"kept".as_ptr());
         ((*txn).set_metadata)(txn, c"gone".as_ptr(), c"tmp".as_ptr());
