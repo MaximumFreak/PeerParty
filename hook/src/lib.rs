@@ -35,6 +35,7 @@ mod window;
 mod accelbyte;
 mod beamable;
 mod blaze;
+mod braincloud;
 mod coherence;
 mod colyseus;
 mod demonware;

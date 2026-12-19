@@ -103,6 +103,10 @@ pub fn serve_plain(mut conn: TcpStream) {
                 crate::pragma::ws::serve_plain(conn, &req, pending);
                 return;
             }
+            if service.name == "braincloud" {
+                crate::braincloud::ws::serve_plain(conn, &req, pending);
+                return;
+            }
             if service.name == "colyseus" {
                 crate::colyseus::ws::serve_plain(conn, &req, pending);
                 return;

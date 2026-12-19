@@ -71,6 +71,8 @@ pub enum Front {
     /// Colyseus HTTP matchmaker and WebSocket room relay (colyseus/), drained from their own thread.
     Colyseus,
     Pragma,
+    /// brainCloud /dispatcherv2 and RTT WebSocket stand-in (braincloud/), drained from its own thread.
+    BrainCloud,
     /// Vivox voice chat (vivox.rs), drained from the game's message polling.
     Vivox,
     /// Games for Windows Live (gfwl/).
@@ -91,7 +93,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 25] = [
+    pub const ALL: [Front; 26] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -109,6 +111,7 @@ impl Front {
         Front::Normcore,
         Front::Colyseus,
         Front::Pragma,
+        Front::BrainCloud,
         Front::Vivox,
         Front::Gfwl,
         Front::Shift,
@@ -139,6 +142,7 @@ impl Front {
             Front::Normcore => "Normcore",
             Front::Colyseus => "Colyseus",
             Front::Pragma => "Pragma",
+            Front::BrainCloud => "BrainCloud",
             Front::Vivox => "Vivox",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",

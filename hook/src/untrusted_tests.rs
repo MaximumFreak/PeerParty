@@ -1173,3 +1173,29 @@ fn colyseus_parsers_reject_hostile_bytes() {
         }
     });
 }
+
+#[test]
+fn braincloud_parsers_reject_hostile_bytes() {
+    survives("braincloud::config_and_http", |b| {
+        let text = String::from_utf8_lossy(b);
+        let _ = crate::braincloud::config::parse_config_hosts(&text);
+        let _ = crate::braincloud::config::is_host(&text);
+        let _ = crate::braincloud::auth::percent_decode(&text);
+        let _ = crate::braincloud::auth::is_refused_http_path(&text);
+        let _ = crate::braincloud::ws::handle_rtt_text_frame(&text);
+        crate::braincloud::lobbies::on_lan_signal(b);
+        crate::braincloud::social::on_lan_chat_packet(b);
+        for (method, path) in [
+            ("POST", "/dispatcherv2"),
+            ("POST", "/s2sdispatcher"),
+            ("GET", "/health"),
+        ] {
+            let _ = crate::braincloud::handle(&Request {
+                method: method.into(),
+                path: path.into(),
+                headers: vec![("Host".into(), "api.braincloudservers.com".into())],
+                body: b.to_vec(),
+            });
+        }
+    });
+}

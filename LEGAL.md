@@ -97,6 +97,12 @@ players on one PC, directly with friends, and after its online services have clo
     WebSocket notifications run over the local LAN; order, payment, store, and
     entitlement endpoints or inventory grant/purchase mutations are refused with
     `403` / `ERROR_FORBIDDEN` and never grant entitlements;
+  - brainCloud (`*.braincloudservers.com` or configured custom endpoints) `/dispatcherv2`
+    authentication, player state, friends, presence, lobbies, chat, groups, entities,
+    global entities, leaderboards, statistics, and RTT WebSocket notifications run over
+    the local LAN; commerce, IAP, virtual currency, store, catalog, redemption,
+    promotion, S2S, and entitlement-grant services and paths are refused with `403` and
+    never grant entitlements;
   - Gearbox SHiFT (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`) discovery,
     sign-in, profile, friends, presence, sessions, XMPP messaging/rooms and real-time
     notifications are answered locally with PeerParty's own tokens and LAN peers; store,
@@ -207,6 +213,7 @@ compatible with.
 - Normcore is a trademark of Normal VR, Inc.
 - Colyseus is a trademark of its respective owner.
 - Pragma and Pragma Engine are trademarks of Pragma Platform, Inc.
+- brainCloud is a trademark of bitHeads Inc.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.
