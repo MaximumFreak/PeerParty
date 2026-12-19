@@ -64,28 +64,36 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
         n += arm(&HOOKS.terminate, target, terminate_hook as Terminate);
     }
     if !FILTER_INSTALLED.swap(true, Ordering::AcqRel) {
-        let prev = unsafe {
-            windows_sys::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(
-                unhandled_exception_filter,
-            ))
-        };
-        if let Some(p) = prev {
-            let p_addr = p as usize;
-            let self_addr = unhandled_exception_filter as UnhandledFilter as usize;
-            if p_addr != self_addr {
-                PREV_FILTER.store(p_addr, Ordering::Release);
-            }
-        }
-        if let Some(e) = kernelbase
+        let armed = if let Some(e) = kernelbase
             .iter()
             .find(|e| e.name == "SetUnhandledExceptionFilter")
         {
             let target: SetUnhandledFilter = unsafe { std::mem::transmute(e.addr) };
-            n += arm(
+            arm(
                 &HOOKS.set_filter,
                 target,
                 set_unhandled_exception_filter_hook as SetUnhandledFilter,
-            );
+            )
+        } else {
+            0
+        };
+        n += armed;
+
+        let self_addr = unhandled_exception_filter as UnhandledFilter as usize;
+        let prev_addr = if armed > 0 {
+            HOOKS
+                .set_filter
+                .call_or(0, |h| unsafe { h.call(self_addr) })
+        } else {
+            unsafe {
+                windows_sys::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(
+                    unhandled_exception_filter,
+                ))
+            }
+            .map_or(0, |p| p as usize)
+        };
+        if prev_addr != 0 && prev_addr != self_addr {
+            let _ = PREV_FILTER.compare_exchange(0, prev_addr, Ordering::AcqRel, Ordering::Acquire);
         }
     }
     n
