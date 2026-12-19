@@ -94,7 +94,7 @@ function Get-TargetDir {
 }
 if ($Exe) {
     $SkipBuild = $true
-    $Built = [IO.Path]::GetFullPath($Exe)
+    $Built = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Exe)
 } else {
     $Built = Join-Path (Get-TargetDir) 'testexe\peerparty.exe'
 }
