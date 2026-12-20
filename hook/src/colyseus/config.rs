@@ -182,7 +182,22 @@ fn dir_has_sdk_marker(dir: &Path) -> bool {
     false
 }
 
-/// Scans the game folder (and Unity `*_Data/Managed` if present) for Colyseus SDK DLLs.
+fn electron_package_has_colyseus(dir: &Path) -> bool {
+    let pkg = dir.join("resources").join("app").join("package.json");
+    let Ok(meta) = std::fs::metadata(&pkg) else {
+        return false;
+    };
+    if meta.len() > MAX_CONFIG_BYTES as u64 {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&pkg) else {
+        return false;
+    };
+    text.to_ascii_lowercase().contains("colyseus")
+}
+
+/// Scans the game folder (Unity `*_Data/Managed` or Electron `resources/app/package.json`)
+/// for Colyseus SDK markers.
 pub fn sdk_detected() -> bool {
     static DETECTED: OnceLock<bool> = OnceLock::new();
     *DETECTED.get_or_init(|| {
@@ -192,7 +207,7 @@ pub fn sdk_detected() -> bool {
         let Some(dir) = exe.parent() else {
             return false;
         };
-        if dir_has_sdk_marker(dir) {
+        if dir_has_sdk_marker(dir) || electron_package_has_colyseus(dir) {
             return true;
         }
         let Ok(entries) = std::fs::read_dir(dir) else {

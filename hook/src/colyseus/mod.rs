@@ -107,16 +107,19 @@ pub fn handle(req: &Request) -> (u16, String) {
     let body = std::str::from_utf8(&req.body).unwrap_or("");
 
     if clean == "/matchmake" || clean.starts_with("/matchmake/") {
+        crate::https::server::add_header("Access-Control-Allow-Origin", "*");
+        crate::https::server::add_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        crate::https::server::add_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Authorization",
+        );
         if method == "OPTIONS" {
-            crate::https::server::add_header("Access-Control-Allow-Origin", "*");
-            crate::https::server::add_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            crate::https::server::add_header(
-                "Access-Control-Allow-Headers",
-                "Content-Type, Authorization",
-            );
+            crate::log!("colyseus OPTIONS {clean} -> 204");
             return (204, String::new());
         }
-        return rooms::handle_matchmake(&method, clean, body);
+        let (code, resp) = rooms::handle_matchmake(&method, clean, body);
+        crate::log!("colyseus {method} {clean} -> {code}");
+        return (code, resp);
     }
     if method == "GET" && (clean == "/" || clean == "/health") {
         return (
