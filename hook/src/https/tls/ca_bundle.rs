@@ -1,11 +1,12 @@
 use std::ptr;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Security::Cryptography::{CERT_CONTEXT, CertCloseStore, CertOpenStore};
 
 use crate::sys::win::wide;
 
-use super::RootCa;
 use super::root_store::{CERT_STORE_PROV_SYSTEM_W, enter_making_guard};
+use super::{RootCa, root_ca};
 
 // ---- PEM CA bundle export for OpenSSL / statically-linked libcurl ----
 //
@@ -137,12 +138,78 @@ fn set_process_env(name: &str, value: &str) {
     }
 }
 
+static PRESEEDED_EXISTING_CA: OnceLock<Option<String>> = OnceLock::new();
+static SESSION_CA_PEM_PATH: OnceLock<Option<std::ffi::CString>> = OnceLock::new();
+
+/// Ensures PeerParty's session Root CA is written to a standalone per-PID PEM file
+/// (`%TEMP%\peerparty\session-ca-<pid>.pem`) and returns its C string path for
+/// statically-linked OpenSSL `SSL_CTX_load_verify_locations`.
+pub fn session_ca_pem_path() -> Option<&'static std::ffi::CStr> {
+    SESSION_CA_PEM_PATH
+        .get_or_init(|| {
+            let ca = root_ca()?;
+            let dir = std::env::temp_dir().join("peerparty");
+            std::fs::create_dir_all(&dir).ok()?;
+            let pid = std::process::id();
+            let final_path = dir.join(format!("session-ca-{pid}.pem"));
+            let tmp_path = dir.join(format!("session-ca-{pid}.pem.tmp"));
+            let pem = der_to_pem(&ca.encoded);
+            std::fs::write(&tmp_path, pem.as_bytes()).ok()?;
+            if std::fs::rename(&tmp_path, &final_path).is_err() {
+                let _ = std::fs::remove_file(&final_path);
+                if std::fs::rename(&tmp_path, &final_path).is_err() {
+                    std::fs::write(&final_path, pem.as_bytes()).ok()?;
+                    let _ = std::fs::remove_file(&tmp_path);
+                }
+            }
+            std::ffi::CString::new(final_path.to_string_lossy().as_bytes()).ok()
+        })
+        .as_deref()
+}
+
+fn ca_bundle_path() -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join("peerparty")
+        .join(format!("ca-bundle-{}.pem", std::process::id()))
+}
+
+/// Pre-seeds `SSL_CERT_FILE` and `CURL_CA_BUNDLE` to this process's deterministic
+/// per-PID CA bundle path before the game's C runtime snapshots the PEB environment
+/// block during `mainCRTStartup`. Games that statically link the MSVC CRT ignore
+/// later `SetEnvironmentVariableW` / `ucrtbase!_wputenv_s` updates.
+///
+/// Safe to call under the loader lock (`DllMain` / `attach_crypt32`): only reads
+/// `GetTempPathW` / `GetCurrentProcessId` and sets process environment variables.
+pub fn preseed_ca_bundle_env() {
+    let target = ca_bundle_path();
+    let target_str = target.to_string_lossy().into_owned();
+    PRESEEDED_EXISTING_CA.get_or_init(|| {
+        for key in ["SSL_CERT_FILE", "CURL_CA_BUNDLE"] {
+            if let Ok(val) = std::env::var(key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(&target_str) {
+                    return Some(val);
+                }
+            }
+        }
+        None
+    });
+    set_process_env("SSL_CERT_FILE", &target_str);
+    set_process_env("CURL_CA_BUNDLE", &target_str);
+}
+
 fn read_existing_ca_bundle_env() -> Option<String> {
-    for key in ["SSL_CERT_FILE", "CURL_CA_BUNDLE"] {
-        let Ok(path) = std::env::var(key) else {
-            continue;
-        };
-        if path.trim().is_empty() {
+    let target_str = ca_bundle_path().to_string_lossy().into_owned();
+    let candidates: Vec<String> = if let Some(Some(prev)) = PRESEEDED_EXISTING_CA.get() {
+        vec![prev.clone()]
+    } else {
+        ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
+            .into_iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .collect()
+    };
+    for path in candidates {
+        if path.trim().is_empty() || path.trim().eq_ignore_ascii_case(&target_str) {
             continue;
         }
         let Ok(meta) = std::fs::metadata(&path) else {

@@ -211,6 +211,59 @@ pub unsafe fn code_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'stat
     }
 }
 
+/// Readable, non-discardable section ranges `(start_va, len)` of a mapped PE image.
+///
+/// # Safety
+/// `base` must point to a mapped PE image in the current process for the duration of the call.
+pub unsafe fn data_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'static str> {
+    const SCN_MEM_READ: u32 = 0x4000_0000;
+    const SCN_MEM_DISCARDABLE: u32 = 0x0200_0000;
+    unsafe {
+        if base.is_null() || u16_at(base, 0)? != 0x5a4d {
+            return Err("not a PE");
+        }
+        let lfanew = u32_at(base, 0x3c)? as usize;
+        if lfanew > 0x1000 || u32_at(base, lfanew)? != 0x4550 {
+            return Err("not a PE");
+        }
+        let coff = lfanew + 4;
+        let sections_n = u16_at(base, coff + 2)? as usize;
+        let opt_size = u16_at(base, coff + 16)? as usize;
+        let opt = coff + 20;
+        if opt_size < 60 || !matches!(u16_at(base, opt)?, 0x10b | 0x20b) {
+            return Err("unknown optional header");
+        }
+        let image_size = u32_at(base, opt + 56)? as usize;
+        let inside =
+            |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
+        if sections_n > 96 {
+            return Err("too many sections");
+        }
+        let sec_off = opt + opt_size;
+        if !inside(sec_off, sections_n * 40) {
+            return Err("section table outside the image");
+        }
+        let mut out = Vec::new();
+        for i in 0..sections_n {
+            let o = sec_off + i * 40;
+            let chars = u32_at(base, o + 36)?;
+            if chars & SCN_MEM_READ == 0 || chars & SCN_MEM_DISCARDABLE != 0 {
+                continue;
+            }
+            let va = u32_at(base, o + 12)? as usize;
+            let size = (u32_at(base, o + 8)? as usize).max(u32_at(base, o + 16)? as usize);
+            let end = va.saturating_add(size).min(image_size);
+            if end > va
+                && let Some(start) = (base as usize).checked_add(va)
+                && start.checked_add(end - va).is_some()
+            {
+                out.push((start, end - va));
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// A loaded image's file version (`VS_FIXEDFILEINFO`'s, as "a.b.c.d"), from its version
 /// resource: what the hooks file matches a module's build by (config/hooks.rs).
 ///

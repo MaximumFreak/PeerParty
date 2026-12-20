@@ -267,8 +267,13 @@ pub fn attach_crypt32(exports: &[Export]) -> bool {
     }
     let noted = tls::note_crypt32(exports);
     tls::note_open_store(exports);
-    if services().iter().any(|s| (s.reads_root_early)()) && tls::arm_root_store() == 1 {
-        log!("tls: ROOT store reads hooked (PeerParty's certificate is listed in this game only)");
+    if services().iter().any(|s| (s.reads_root_early)()) {
+        tls::preseed_ca_bundle_env();
+        if tls::arm_root_store() == 1 {
+            log!(
+                "tls: ROOT store reads hooked (PeerParty's certificate is listed in this game only)"
+            );
+        }
     }
     noted
 }

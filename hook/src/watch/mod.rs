@@ -572,18 +572,17 @@ fn consider(m: Mod) {
     }
 }
 
-/// A module with a hooks file entry for its build (config/hooks.rs): its curl is found
-/// by its bytes, exports or not.
+/// Hooks a listed module's curl by signature, or auto-discovers static libcurl/OpenSSL.
 fn attach_listed_curl(m: &Mod) -> bool {
-    let listed = if crate::curl::enabled() {
-        crate::config::hooks::for_module(&m.name, m.base as usize, &m.full)
-    } else {
-        None
-    };
-    listed.is_some_and(|hooks| {
+    if !crate::curl::enabled() {
+        return false;
+    }
+    if let Some(hooks) = crate::config::hooks::for_module(&m.name, m.base as usize, &m.full) {
         crate::curl::attach_listed(m.base as usize, &m.name, hooks);
-        true
-    })
+        return true;
+    }
+    crate::curl::auto::attach(m.base as usize, &m.name, &m.full);
+    false
 }
 
 fn log_already_attached(m: &Mod, kind: sdk::Sdk, first: &str) {
