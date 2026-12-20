@@ -30,6 +30,11 @@ pub fn add_header(name: &str, value: &str) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn take_headers() -> Vec<(String, String)> {
+    EXTRA.with(|e| std::mem::take(&mut *e.borrow_mut()))
+}
+
 /// Replaces the response body for the current request with raw binary bytes and an
 /// explicit `Content-Type`. Call it from `handle`; cleared once the answer is sent.
 pub fn set_binary_body(content_type: &'static str, body: Vec<u8>) {
