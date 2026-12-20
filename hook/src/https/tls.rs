@@ -1057,22 +1057,30 @@ fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi::c_void) -
         // Named providers ("System", "SystemRegistry") take a wide store name; all other
         // named providers ("File", "Reg", "PKCS7", etc.) pass non-string `pvPara` values
         // (such as an OS `HANDLE` or `HKEY`) that must never be dereferenced as a string.
-        let name = unsafe { std::ffi::CStr::from_ptr(provider as *const core::ffi::c_char) };
-        match name.to_bytes() {
-            n if n.eq_ignore_ascii_case(b"System") || n.eq_ignore_ascii_case(b"SystemRegistry") => {
-                true
-            }
-            _ => return false,
+        let Some(name) = crate::sys::read::cstr(p) else {
+            return false;
+        };
+        if name.eq_ignore_ascii_case("System") || name.eq_ignore_ascii_case("SystemRegistry") {
+            true
+        } else {
+            return false;
         }
     };
     // At most 5 units: "ROOT" and its terminator.
+    let unit_size = if wide_name { 2usize } else { 1usize };
     let mut text = [0u16; 5];
     for (i, slot) in text.iter_mut().enumerate() {
+        let Some(addr) = (para as usize).checked_add(i * unit_size) else {
+            return false;
+        };
+        if !crate::sys::win::readable(addr, unit_size) {
+            return false;
+        }
         let c = unsafe {
             if wide_name {
-                std::ptr::read_unaligned((para as *const u16).add(i))
+                std::ptr::read_unaligned(addr as *const u16)
             } else {
-                *(para as *const u8).add(i) as u16
+                *(addr as *const u8) as u16
             }
         };
         *slot = c;

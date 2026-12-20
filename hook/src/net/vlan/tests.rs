@@ -641,6 +641,7 @@ fn ip_addr_table_compacts_secondary_ipv4_rows() {
     unsafe {
         rewrite_ip_addr_table(
             (&mut tbl as *mut FakeTable<_>).cast::<MIB_IPADDRTABLE>(),
+            size_of_val(&tbl),
             vip,
         );
     }
