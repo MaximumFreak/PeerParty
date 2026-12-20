@@ -1,0 +1,640 @@
+//! waveIn / waveOut on the chosen devices, each on its own thread.
+use super::opus::from_microphone;
+use super::*;
+
+/// Windows `WAVEFORMATEX` (`mmreg.h` under `pshpack1.h`): 18 bytes with no tail padding.
+#[repr(C, packed(2))]
+struct WaveFormatEx {
+    format_tag: u16,
+    channels: u16,
+    samples_per_sec: u32,
+    avg_bytes_per_sec: u32,
+    block_align: u16,
+    bits_per_sample: u16,
+    cb_size: u16,
+}
+
+const _: () =
+    assert!(size_of::<WaveFormatEx>() == 18 && std::mem::offset_of!(WaveFormatEx, cb_size) == 16);
+
+#[repr(C)]
+struct WaveHdr {
+    data: *mut u8,
+    buffer_length: u32,
+    bytes_recorded: u32,
+    user: usize,
+    flags: u32,
+    loops: u32,
+    next: usize,
+    reserved: usize,
+}
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn waveInOpen(
+        h: *mut usize,
+        dev: u32,
+        fmt: *const WaveFormatEx,
+        cb: usize,
+        inst: usize,
+        flags: u32,
+    ) -> u32;
+    fn waveInPrepareHeader(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
+    fn waveInUnprepareHeader(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
+    fn waveInAddBuffer(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
+    fn waveInStart(h: usize) -> u32;
+    fn waveInReset(h: usize) -> u32;
+    fn waveInClose(h: usize) -> u32;
+    fn waveOutOpen(
+        h: *mut usize,
+        dev: u32,
+        fmt: *const WaveFormatEx,
+        cb: usize,
+        inst: usize,
+        flags: u32,
+    ) -> u32;
+    fn waveOutPrepareHeader(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
+    fn waveOutUnprepareHeader(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
+    fn waveOutWrite(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
+    fn waveOutReset(h: usize) -> u32;
+    fn waveOutClose(h: usize) -> u32;
+    fn waveInGetNumDevs() -> u32;
+    fn waveInMessage(h: usize, msg: u32, a: usize, b: usize) -> u32;
+    fn waveOutMessage(h: usize, msg: u32, a: usize, b: usize) -> u32;
+    fn waveOutGetNumDevs() -> u32;
+}
+
+/// The waveIn / waveOut number of endpoint `id` (DRV_QUERYFUNCTIONINSTANCEID gives
+/// each wave device's endpoint id).
+pub(super) fn wave_index(output: bool, id: &str) -> Option<u32> {
+    const QUERY_ID: u32 = 0x0800 + 17;
+    const QUERY_ID_SIZE: u32 = 0x0800 + 18;
+    let message = |dev: u32, msg: u32, a: usize, b: usize| unsafe {
+        if output {
+            waveOutMessage(dev as usize, msg, a, b)
+        } else {
+            waveInMessage(dev as usize, msg, a, b)
+        }
+    };
+    let count = if output {
+        output_count()
+    } else {
+        input_count()
+    };
+    (0..count).find(|&dev| {
+        let mut size = 0u32;
+        if message(dev, QUERY_ID_SIZE, &mut size as *mut u32 as usize, 0) != 0
+            || !(2..=4096).contains(&size)
+        {
+            return false;
+        }
+        // Rounded up: an odd byte count mustn't let the driver write past the end.
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        if message(dev, QUERY_ID, buf.as_mut_ptr() as usize, size as usize) != 0 {
+            return false;
+        }
+        let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..n]).eq_ignore_ascii_case(id)
+    })
+}
+
+/// The wave device to open for an endpoint (the communications default when Windows
+/// can't say which one it is).
+fn wave_device(output: bool, ep: Option<&Endpoint>) -> u32 {
+    ep.and_then(|e| wave_index(output, &e.id))
+        .unwrap_or_else(|| communications(output))
+}
+
+fn label(ep: Option<&Endpoint>) -> String {
+    ep.map_or_else(
+        || "the communications default".to_string(),
+        |e| format!("'{}'", e.name),
+    )
+}
+
+/// The endpoints the devices should be on now: [microphone, speakers].
+fn targets() -> [Option<Endpoint>; 2] {
+    [endpoints::effective(false), endpoints::effective(true)]
+}
+
+/// How often an open device checks whether it should move.
+const RECHECK: Duration = Duration::from_millis(250);
+
+/// The speakers open now: Some(endpoint id, or None for the communications
+/// default by number), None while closed.
+pub(super) static SPEAKERS_OPEN: Mutex<Option<Option<String>>> =
+    Mutex::new("voice.speakers_open", None);
+
+/// The communications default device (Sound settings), where voice chat belongs and
+/// where the echo canceller listens; the default device if Windows won't say.
+fn communications(output: bool) -> u32 {
+    const DRVM_MAPPER_CONSOLEVOICECOM_GET: u32 = 0x2000 + 23;
+    let (mut id, mut status) = (WAVE_MAPPER, 0u32);
+    let (a, b) = (
+        &mut id as *mut u32 as usize,
+        &mut status as *mut u32 as usize,
+    );
+    let r = if output {
+        unsafe { waveOutMessage(WAVE_MAPPER as usize, DRVM_MAPPER_CONSOLEVOICECOM_GET, a, b) }
+    } else {
+        unsafe { waveInMessage(WAVE_MAPPER as usize, DRVM_MAPPER_CONSOLEVOICECOM_GET, a, b) }
+    };
+    if r == 0 { id } else { WAVE_MAPPER }
+}
+
+pub(super) fn input_count() -> u32 {
+    unsafe { waveInGetNumDevs() }
+}
+
+pub(super) fn output_count() -> u32 {
+    unsafe { waveOutGetNumDevs() }
+}
+
+const WAVE_MAPPER: u32 = u32::MAX;
+const CALLBACK_EVENT: u32 = 0x0005_0000;
+const WHDR_DONE: u32 = 1;
+const BUFFERS: usize = 4;
+const HDR: u32 = std::mem::size_of::<WaveHdr>() as u32;
+
+/// Auto-reset Win32 event passed to `waveInOpen`/`waveOutOpen` (`CALLBACK_EVENT`),
+/// automatically closed on drop (always after `waveInClose`/`waveOutClose`).
+struct EventHandle(windows_sys::Win32::Foundation::HANDLE);
+
+impl EventHandle {
+    fn new() -> Option<Self> {
+        let h = unsafe {
+            windows_sys::Win32::System::Threading::CreateEventW(
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+            )
+        };
+        (!h.is_null()).then_some(Self(h))
+    }
+
+    fn raw(&self) -> usize {
+        self.0 as usize
+    }
+
+    fn wait(&self, timeout: Duration) {
+        let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(self.0, ms);
+        }
+    }
+}
+
+impl Drop for EventHandle {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// 16 kHz 16-bit PCM: mono for the microphone, stereo for the speakers.
+fn format(channels: u16) -> WaveFormatEx {
+    WaveFormatEx {
+        format_tag: 1, // WAVE_FORMAT_PCM
+        channels,
+        samples_per_sec: DEVICE_RATE,
+        avg_bytes_per_sec: DEVICE_RATE * 2 * channels as u32,
+        block_align: 2 * channels,
+        bits_per_sample: 16,
+        cb_size: 0,
+    }
+}
+
+static WANT_IN: AtomicBool = AtomicBool::new(false);
+static WANT_OUT: AtomicBool = AtomicBool::new(false);
+static STARTED: std::sync::Once = std::sync::Once::new();
+/// Per (room, speaker) queues of 16 kHz stereo samples waiting to be played.
+static QUEUES: LazyLock<Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>> =
+    LazyLock::new(|| Mutex::new("voice.queues", Default::default()));
+/// At most this much audio waits per speaker (the rest is late and dropped).
+const MAX_QUEUE: usize = DEVICE_RATE as usize * 3 / 10;
+
+/// Opens or closes the devices to match what the rooms want.
+pub(super) fn update() {
+    let (want_in, want_out) = {
+        let s = crate::sys::lock(&S);
+        (
+            s.rooms.values().any(|r| r.device_in && r.sending),
+            s.rooms.values().any(|r| r.device_out),
+        )
+    };
+    WANT_IN.store(want_in, Ordering::Relaxed);
+    WANT_OUT.store(want_out, Ordering::Relaxed);
+    let active = want_in || want_out;
+    endpoints::set_active(active);
+    if active {
+        endpoints::start();
+        STARTED.call_once(|| {
+            std::thread::spawn(capture_loop);
+            std::thread::spawn(playback_loop);
+        });
+    }
+}
+
+/// Queues a frame for the speakers at `gain` [left, right].
+pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
+    if !WANT_OUT.load(Ordering::Relaxed) {
+        return;
+    }
+    let samples = to_stereo(f);
+    let sanitize = |g: f32| if g.is_finite() { g } else { 1.0 };
+    let (gl, gr) = (sanitize(gain[0]), sanitize(gain[1]));
+    let scale = |s: i16, g: f32| (s as f32 * g).clamp(-32768.0, 32767.0) as i16;
+    let mut q = crate::sys::lock(&QUEUES);
+    let queue = q.entry((room.to_string(), peer)).or_default();
+    queue.extend(samples.iter().map(|[l, r]| [scale(*l, gl), scale(*r, gr)]));
+    while queue.len() > MAX_QUEUE {
+        queue.pop_front();
+    }
+}
+
+pub(super) fn drop_room(room: &str) {
+    crate::sys::lock(&QUEUES).retain(|(r, _), _| r != room);
+}
+
+pub(super) fn drop_peer(peer: PeerId) {
+    crate::sys::lock(&QUEUES).retain(|(_, p), _| *p != peer);
+}
+
+pub(super) fn drop_room_peer(room: &str, peer: PeerId) {
+    crate::sys::lock(&QUEUES).remove(&(room.to_string(), peer));
+}
+
+#[cfg(test)]
+pub(super) fn seed_queue_for_test(room: &str, peer: PeerId) {
+    crate::sys::lock(&QUEUES)
+        .entry((room.to_string(), peer))
+        .or_default()
+        .push_back([100, 100]);
+}
+
+#[cfg(test)]
+pub(super) fn has_queued_for_test(room: &str, peer: PeerId) -> bool {
+    crate::sys::lock(&QUEUES).contains_key(&(room.to_string(), peer))
+}
+
+/// One frame of everyone's voices, added together (interleaved stereo) into `dst`.
+fn mix_into(dst: &mut [i16; FRAME * 2]) {
+    let mut acc = [0i32; FRAME * 2];
+    let mut q = crate::sys::lock(&QUEUES);
+    for queue in q.values_mut() {
+        for o in acc.as_chunks_mut::<2>().0 {
+            match queue.pop_front() {
+                Some([l, r]) => {
+                    o[0] += l as i32;
+                    o[1] += r as i32;
+                }
+                None => break,
+            }
+        }
+    }
+    q.retain(|_, v| !v.is_empty());
+    for (d, s) in dst.iter_mut().zip(acc.iter()) {
+        *d = (*s).clamp(-32768, 32767) as i16;
+    }
+}
+
+struct Buffers {
+    hdrs: Box<[WaveHdr; BUFFERS]>,
+    _data: Vec<Vec<i16>>,
+}
+
+/// Buffers of `samples` 16-bit samples each.
+fn buffers(samples: usize) -> Buffers {
+    let mut data: Vec<Vec<i16>> = (0..BUFFERS).map(|_| vec![0i16; samples]).collect();
+    let hdrs = Box::new(std::array::from_fn(|i| WaveHdr {
+        data: data[i].as_mut_ptr() as *mut u8,
+        buffer_length: (samples * 2) as u32,
+        bytes_recorded: 0,
+        user: 0,
+        flags: 0,
+        loops: 0,
+        next: 0,
+        reserved: 0,
+    }));
+    Buffers { hdrs, _data: data }
+}
+
+/// Whether to try Windows' echo cancellation first (`PEERPARTY_VOICE_AEC=0` doesn't).
+/// Not under Wine, which has no Voice Capture DSP: waveIn from the start.
+fn aec_wanted() -> bool {
+    if crate::sys::wine::is_wine() {
+        log!(
+            "voice: no Voice Capture DSP{}; the microphone opens without echo cancellation",
+            crate::sys::wine::tag()
+        );
+        return false;
+    }
+    crate::config::HookConfig::global().net.voice_aec != Some(false)
+}
+
+/// The microphone through the Voice Capture DSP, while a room wants it and the
+/// devices stay `target`. False if the DSP couldn't start (waveIn takes over).
+fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
+    let Some(mic) = &target[0] else { return false };
+    let Some(mut cap) = aec::Capture::open(&mic.id, target[1].as_ref().map(|e| e.id.as_str()))
+    else {
+        return false;
+    };
+    log!(
+        "voice: microphone {} open, through Windows' echo cancellation and noise suppression (speakers {} as its reference)",
+        label(Some(mic)),
+        label(target[1].as_ref())
+    );
+    let mut pending: Vec<i16> = Vec::with_capacity(FRAME * 4);
+    let mut checked = Instant::now();
+    while WANT_IN.load(Ordering::Relaxed) {
+        if checked.elapsed() >= RECHECK {
+            checked = Instant::now();
+            if targets() != *target {
+                break;
+            }
+        }
+        if !cap.read(&mut pending) {
+            // A DSP that opens but can't read would otherwise be reopened at once,
+            // over and over.
+            std::thread::sleep(Duration::from_secs(1));
+            break;
+        }
+        let mut at = 0;
+        while pending.len() - at >= FRAME {
+            let frame = &pending[at..at + FRAME];
+            if gate.open(frame) {
+                from_microphone(frame);
+            }
+            at += FRAME;
+        }
+        pending.drain(..at);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(cap);
+    log!("voice: microphone closed");
+    true
+}
+
+/// Waits while a room wants the device and the targets stay as they are.
+fn wait_while_unchanged(want: &AtomicBool, target: &[Option<Endpoint>; 2]) {
+    while want.load(Ordering::Relaxed) && targets() == *target {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Whether the waveIn fallback loop should reopen to follow a mic change or retry AEC
+/// after a speaker/mic change.
+pub(super) fn should_reopen_wave_in(
+    aec: bool,
+    aec_failed_for: Option<&[Option<Endpoint>; 2]>,
+    opened_for: &[Option<Endpoint>; 2],
+    now: &[Option<Endpoint>; 2],
+) -> bool {
+    now[0] != opened_for[0] || (aec && now[0].is_some() && aec_failed_for != Some(now))
+}
+
+fn capture_loop() {
+    let mut gate = Gate { hold: 0 };
+    let aec = aec_wanted();
+    let mut aec_failed_for: Option<[Option<Endpoint>; 2]> = None;
+    loop {
+        if !WANT_IN.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let target = targets();
+        if target[0].is_none() && input_count() == 0 {
+            log!("voice: Windows has no microphone; sending nothing until one appears");
+            wait_while_unchanged(&WANT_IN, &target);
+            continue;
+        }
+        // Without an endpoint (Windows wouldn't list them) waveIn's default is tried.
+        if aec && target[0].is_some() && aec_failed_for.as_ref() != Some(&target) {
+            if capture_with_aec(&mut gate, &target) {
+                aec_failed_for = None;
+                continue;
+            }
+            aec_failed_for = Some(target.clone());
+        }
+        let ev = EventHandle::new();
+        let (cb, cb_flags) = ev.as_ref().map_or((0, 0), |e| (e.raw(), CALLBACK_EVENT));
+        let mut h = 0usize;
+        let r = unsafe {
+            waveInOpen(
+                &mut h,
+                wave_device(false, target[0].as_ref()),
+                &format(1),
+                cb,
+                0,
+                cb_flags,
+            )
+        };
+        if r != 0 {
+            log!("voice: no microphone (waveInOpen {r}); sending nothing");
+            wait_while_unchanged(&WANT_IN, &target);
+            continue;
+        }
+        log!(
+            "voice: microphone {} open (16 kHz mono, no echo cancellation)",
+            label(target[0].as_ref())
+        );
+        let mut b = buffers(FRAME);
+        let mut prepared = 0usize;
+        let mut setup_err = 0u32;
+        for hdr in b.hdrs.iter_mut() {
+            let pr = unsafe { waveInPrepareHeader(h, hdr, HDR) };
+            if pr != 0 {
+                setup_err = pr;
+                break;
+            }
+            prepared += 1;
+            let ar = unsafe { waveInAddBuffer(h, hdr, HDR) };
+            if ar != 0 {
+                setup_err = ar;
+                break;
+            }
+        }
+        if setup_err == 0 {
+            setup_err = unsafe { waveInStart(h) };
+        }
+        if setup_err != 0 {
+            log!("voice: microphone failed to start ({setup_err}); sending nothing");
+            unsafe {
+                waveInReset(h);
+                for hdr in b.hdrs[..prepared].iter_mut() {
+                    waveInUnprepareHeader(h, hdr, HDR);
+                }
+                waveInClose(h);
+            }
+            wait_while_unchanged(&WANT_IN, &target);
+            continue;
+        }
+        let mut checked = Instant::now();
+        let mut failed = false;
+        let mut samples = [0i16; FRAME];
+        while WANT_IN.load(Ordering::Relaxed) {
+            if checked.elapsed() >= RECHECK {
+                checked = Instant::now();
+                let now = targets();
+                if should_reopen_wave_in(aec, aec_failed_for.as_ref(), &target, &now) {
+                    break;
+                }
+            }
+            for hdr in b.hdrs.iter_mut() {
+                let flags = unsafe { std::ptr::read_volatile(&hdr.flags) };
+                if flags & WHDR_DONE != 0 {
+                    // Never past the buffer, whatever the driver says it recorded.
+                    let recorded = unsafe { std::ptr::read_volatile(&hdr.bytes_recorded) };
+                    let n = (recorded.min(hdr.buffer_length) as usize / 2).min(FRAME);
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            hdr.data as *const i16,
+                            samples.as_mut_ptr(),
+                            n,
+                        );
+                    }
+                    let ar = unsafe { waveInAddBuffer(h, hdr, HDR) };
+                    if ar != 0 {
+                        log!("voice: microphone read stopped (waveInAddBuffer {ar})");
+                        failed = true;
+                        break;
+                    }
+                    if n > 0 && gate.open(&samples[..n]) {
+                        from_microphone(&samples[..n]);
+                    }
+                }
+            }
+            if failed {
+                break;
+            }
+            if let Some(ev) = &ev {
+                ev.wait(RECHECK);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        unsafe {
+            waveInReset(h);
+            for hdr in b.hdrs.iter_mut() {
+                waveInUnprepareHeader(h, hdr, HDR);
+            }
+            waveInClose(h);
+        }
+        log!("voice: microphone closed");
+        if failed {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+fn playback_loop() {
+    loop {
+        if !WANT_OUT.load(Ordering::Relaxed) {
+            crate::sys::lock(&QUEUES).clear();
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        let target = targets();
+        let ev = EventHandle::new();
+        let (cb, cb_flags) = ev.as_ref().map_or((0, 0), |e| (e.raw(), CALLBACK_EVENT));
+        let mut h = 0usize;
+        let r = unsafe {
+            waveOutOpen(
+                &mut h,
+                wave_device(true, target[1].as_ref()),
+                &format(2),
+                cb,
+                0,
+                cb_flags,
+            )
+        };
+        if r != 0 {
+            log!("voice: no speakers (waveOutOpen {r}); voices aren't played");
+            wait_while_unchanged(&WANT_OUT, &target);
+            continue;
+        }
+        log!(
+            "voice: speakers {} open (16 kHz stereo)",
+            label(target[1].as_ref())
+        );
+        *crate::sys::lock(&SPEAKERS_OPEN) = Some(target[1].as_ref().map(|e| e.id.clone()));
+        let mut b = buffers(FRAME * 2);
+        let mut prepared = 0usize;
+        let mut setup_err = 0u32;
+        for hdr in b.hdrs.iter_mut() {
+            let pr = unsafe { waveOutPrepareHeader(h, hdr, HDR) };
+            if pr != 0 {
+                setup_err = pr;
+                break;
+            }
+            prepared += 1;
+            hdr.flags |= WHDR_DONE;
+        }
+        if setup_err != 0 {
+            log!("voice: speakers failed to prepare ({setup_err}); voices aren't played");
+            unsafe {
+                waveOutReset(h);
+                for hdr in b.hdrs[..prepared].iter_mut() {
+                    waveOutUnprepareHeader(h, hdr, HDR);
+                }
+                waveOutClose(h);
+            }
+            *crate::sys::lock(&SPEAKERS_OPEN) = None;
+            wait_while_unchanged(&WANT_OUT, &target);
+            continue;
+        }
+        let mut checked = Instant::now();
+        let mut failed = false;
+        let mut frame = [0i16; FRAME * 2];
+        while WANT_OUT.load(Ordering::Relaxed) {
+            if checked.elapsed() >= RECHECK {
+                checked = Instant::now();
+                if targets()[1] != target[1] {
+                    break;
+                }
+            }
+            for hdr in b.hdrs.iter_mut() {
+                let flags = unsafe { std::ptr::read_volatile(&hdr.flags) };
+                if flags & WHDR_DONE != 0 {
+                    mix_into(&mut frame);
+                    let wr = unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            frame.as_ptr(),
+                            hdr.data as *mut i16,
+                            FRAME * 2,
+                        );
+                        std::ptr::write_volatile(&mut hdr.flags, flags & !WHDR_DONE);
+                        waveOutWrite(h, hdr, HDR)
+                    };
+                    if wr != 0 {
+                        log!("voice: speakers write stopped (waveOutWrite {wr})");
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
+                break;
+            }
+            if let Some(ev) = &ev {
+                ev.wait(RECHECK);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        unsafe {
+            waveOutReset(h);
+            for hdr in b.hdrs.iter_mut() {
+                waveOutUnprepareHeader(h, hdr, HDR);
+            }
+            waveOutClose(h);
+        }
+        *crate::sys::lock(&SPEAKERS_OPEN) = None;
+        if failed {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}

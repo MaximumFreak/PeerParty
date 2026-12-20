@@ -1,0 +1,568 @@
+#![allow(non_snake_case)]
+
+use super::*;
+
+// ============================================================================
+// Messaging (Lobby & Direct Messages)
+// ============================================================================
+
+pub(super) fn send_lobby_message_impl(
+    client: *mut Discord_Client,
+    lobby_id: u64,
+    content: String,
+    metadata: BTreeMap<String, String>,
+    cb: ResultU64Cb,
+    free: Discord_FreeFn,
+    ud: *mut c_void,
+) {
+    let boxed = CallbackBox::new(cb, free, ud);
+    let Some(state) = client_state(client) else {
+        call_result_u64_cb(
+            boxed,
+            ClientResultData::err(ERROR_TYPE_CLIENT_NOT_READY, 400, "no client"),
+            0,
+        );
+        return;
+    };
+    let mut st = lock_social(&state, "discord.social.msg");
+    let Some(lobby) = st.lobbies.get(&lobby_id).cloned() else {
+        st.push_cb(move || {
+            call_result_u64_cb(
+                boxed,
+                ClientResultData::err(
+                    ERROR_TYPE_NETWORK_ERROR,
+                    HTTP_STATUS_NOT_FOUND,
+                    "lobby not found",
+                ),
+                0,
+            )
+        });
+        return;
+    };
+    let msg_id = st.next_message_id();
+    let ts = now_unix_ms();
+    let me = st.current_user();
+    let me_id = me.id;
+    let payload = encode_wire_message(lobby_id, msg_id, ts, &content, &metadata);
+    if let Some(lan_ref) = lan() {
+        for m in &lobby.members {
+            if m.id == me_id {
+                continue;
+            }
+            if let Some(peer) = st.peer_of_user(m.id) {
+                let _ = lan_ref.send(peer, SOCK_SOCIAL_LOBBY_MSG, 0, &payload, true, true, true);
+            }
+        }
+    }
+    let msg = MessageData {
+        id: msg_id,
+        channel_id: lobby_id,
+        lobby_id: Some(lobby_id),
+        author_id: me_id,
+        recipient_id: 0,
+        application_id: (st.application_id != 0).then_some(st.application_id),
+        content,
+        metadata,
+        sent_timestamp: ts,
+        edited_timestamp: 0,
+        sent_from_game: true,
+        author: Some(me),
+        recipient: None,
+        lobby: Some(lobby),
+    };
+    st.store_message(msg);
+    if let Some(created) = st.on_message_created.clone()
+        && let Some(f) = created.func
+    {
+        st.push_cb(move || unsafe { f(msg_id, created.user_data()) });
+    }
+    st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), msg_id));
+}
+
+pub(super) fn send_user_message_impl(
+    client: *mut Discord_Client,
+    recipient_id: u64,
+    content: String,
+    metadata: BTreeMap<String, String>,
+    cb: ResultU64Cb,
+    free: Discord_FreeFn,
+    ud: *mut c_void,
+) {
+    let boxed = CallbackBox::new(cb, free, ud);
+    let Some(state) = client_state(client) else {
+        call_result_u64_cb(
+            boxed,
+            ClientResultData::err(ERROR_TYPE_CLIENT_NOT_READY, 400, "no client"),
+            0,
+        );
+        return;
+    };
+    let mut st = lock_social(&state, "discord.social.dm");
+    let msg_id = st.next_message_id();
+    let ts = now_unix_ms();
+    let me = st.current_user();
+    let me_id = me.id;
+    let channel_id = dm_channel_id(me_id, recipient_id);
+    let payload = encode_wire_message(channel_id, msg_id, ts, &content, &metadata);
+    if let Some(peer) = st.peer_of_user(recipient_id)
+        && let Some(lan_ref) = lan()
+    {
+        let _ = lan_ref.send(peer, SOCK_SOCIAL_DM, 0, &payload, true, true, true);
+    }
+    let recipient = st.find_user(recipient_id);
+    let msg = MessageData {
+        id: msg_id,
+        channel_id,
+        lobby_id: None,
+        author_id: me_id,
+        recipient_id,
+        application_id: (st.application_id != 0).then_some(st.application_id),
+        content,
+        metadata,
+        sent_timestamp: ts,
+        edited_timestamp: 0,
+        sent_from_game: true,
+        author: Some(me),
+        recipient,
+        lobby: None,
+    };
+    st.store_message(msg);
+    if let Some(created) = st.on_message_created.clone()
+        && let Some(f) = created.func
+    {
+        st.push_cb(move || unsafe { f(msg_id, created.user_data()) });
+    }
+    st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), msg_id));
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_SendLobbyMessage(
+        client: *mut Discord_Client,
+        lobby_id: u64,
+        content: Discord_String,
+        cb: ResultU64Cb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        send_lobby_message_impl(
+            client,
+            lobby_id,
+            read_string(content),
+            BTreeMap::new(),
+            cb,
+            free,
+            ud,
+        );
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_SendLobbyMessageWithMetadata(
+        client: *mut Discord_Client,
+        lobby_id: u64,
+        content: Discord_String,
+        metadata: Discord_Properties,
+        cb: ResultU64Cb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        send_lobby_message_impl(
+            client,
+            lobby_id,
+            read_string(content),
+            read_properties(metadata),
+            cb,
+            free,
+            ud,
+        );
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_SendUserMessage(
+        client: *mut Discord_Client,
+        recipient_id: u64,
+        content: Discord_String,
+        cb: ResultU64Cb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        send_user_message_impl(
+            client,
+            recipient_id,
+            read_string(content),
+            BTreeMap::new(),
+            cb,
+            free,
+            ud,
+        );
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_SendUserMessageWithMetadata(
+        client: *mut Discord_Client,
+        recipient_id: u64,
+        content: Discord_String,
+        metadata: Discord_Properties,
+        cb: ResultU64Cb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        send_user_message_impl(
+            client,
+            recipient_id,
+            read_string(content),
+            read_properties(metadata),
+            cb,
+            free,
+            ud,
+        );
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_EditUserMessage(
+        client: *mut Discord_Client,
+        _recipient_id: u64,
+        message_id: u64,
+        content: Discord_String,
+        cb: ResultCb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        let new_content = read_string(content);
+        if let Some(state) = client_state(client) {
+            let mut st = lock_social(&state, "discord.social.edit");
+            if let Some(m) = st.messages.iter_mut().find(|m| m.id == message_id) {
+                m.content = new_content;
+                m.edited_timestamp = now_unix_ms();
+                if let Some(upd) = st.on_message_updated.clone()
+                    && let Some(f) = upd.func
+                {
+                    st.push_cb(move || unsafe { f(message_id, upd.user_data()) });
+                }
+            }
+            let boxed = CallbackBox::new(cb, free, ud);
+            st.push_cb(move || call_result_cb(boxed, ClientResultData::ok()));
+        } else {
+            queue_result_cb(client, cb, free, ud, ClientResultData::ok());
+        }
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_DeleteUserMessage(
+        client: *mut Discord_Client,
+        _recipient_id: u64,
+        message_id: u64,
+        cb: ResultCb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        if let Some(state) = client_state(client) {
+            let mut st = lock_social(&state, "discord.social.del");
+            let chan = st
+                .messages
+                .iter()
+                .find(|m| m.id == message_id)
+                .map(|m| m.channel_id);
+            st.messages.retain(|m| m.id != message_id);
+            if let Some(cid) = chan
+                && let Some(del) = st.on_message_deleted.clone()
+                && let Some(f) = del.func
+            {
+                st.push_cb(move || unsafe { f(message_id, cid, del.user_data()) });
+            }
+            let boxed = CallbackBox::new(cb, free, ud);
+            st.push_cb(move || call_result_cb(boxed, ClientResultData::ok()));
+        } else {
+            queue_result_cb(client, cb, free, ud, ClientResultData::ok());
+        }
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_GetMessageHandle(
+        client: *mut Discord_Client,
+        message_id: u64,
+        out: *mut Discord_MessageHandle,
+    ) -> bool {
+        let Some(state) = client_state(client) else {
+            return false;
+        };
+        let st = lock_social(&state, "discord.social.msg");
+        let Some(msg) = st.messages.iter().find(|m| m.id == message_id) else {
+            return false;
+        };
+        unsafe { write_handle(out, msg.clone(), |dst, p| dst.opaque = p) };
+        true
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_GetChannelHandle(
+        client: *mut Discord_Client,
+        channel_id: u64,
+        out: *mut Discord_ChannelHandle,
+    ) -> bool {
+        let Some(state) = client_state(client) else {
+            return false;
+        };
+        let st = lock_social(&state, "discord.social.chan");
+        if let Some(lobby) = st.lobbies.get(&channel_id) {
+            let ch = ChannelData {
+                id: lobby.id,
+                name: String::new(),
+                recipients: lobby.members.iter().map(|m| m.id).collect(),
+                r#type: super::super::abi::CHANNEL_TYPE_LOBBY,
+            };
+            unsafe { write_handle(out, ch, |dst, p| dst.opaque = p) };
+            return true;
+        }
+        if let Some(msg) = st.messages.iter().find(|m| m.channel_id == channel_id) {
+            let ch = ChannelData {
+                id: channel_id,
+                name: String::new(),
+                recipients: vec![msg.author_id, msg.recipient_id],
+                r#type: super::super::abi::CHANNEL_TYPE_DM,
+            };
+            unsafe { write_handle(out, ch, |dst, p| dst.opaque = p) };
+            return true;
+        }
+        false
+    }
+}
+
+pub(super) fn deliver_messages_cb(
+    client: *mut Discord_Client,
+    msgs: Vec<MessageData>,
+    cb: GetMessagesCb,
+    free: Discord_FreeFn,
+    ud: *mut c_void,
+) {
+    let boxed = CallbackBox::new(cb, free, ud);
+    let run = move || {
+        if let Some(f) = boxed.func {
+            let mut res = Discord_ClientResult {
+                opaque: box_opaque(ClientResultData::ok()),
+            };
+            let mut handles: Vec<Discord_MessageHandle> = msgs
+                .into_iter()
+                .map(|m| Discord_MessageHandle {
+                    opaque: box_opaque(m),
+                })
+                .collect();
+            let span = Discord_MessageHandleSpan {
+                ptr: if handles.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    handles.as_mut_ptr()
+                },
+                size: handles.len(),
+            };
+            unsafe { f(&mut res, span, boxed.user_data()) };
+        }
+    };
+    if let Some(state) = client_state(client) {
+        lock_social(&state, "discord.social.msgs").push_cb(run);
+    } else {
+        run();
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_GetLobbyMessagesWithLimit(
+        client: *mut Discord_Client,
+        lobby_id: u64,
+        limit: i32,
+        cb: GetMessagesCb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        let cap = limit.max(0) as usize;
+        let msgs: Vec<MessageData> = client_state(client)
+            .map(|s| {
+                let st = lock_social(&s, "discord.social.msgs");
+                let mut v: Vec<MessageData> = st
+                    .messages
+                    .iter()
+                    .filter(|m| m.lobby_id == Some(lobby_id))
+                    .cloned()
+                    .collect();
+                if v.len() > cap {
+                    let start = v.len() - cap;
+                    v.drain(0..start);
+                }
+                v
+            })
+            .unwrap_or_default();
+        deliver_messages_cb(client, msgs, cb, free, ud);
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_GetUserMessagesWithLimit(
+        client: *mut Discord_Client,
+        recipient_id: u64,
+        limit: i32,
+        cb: GetMessagesCb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        let cap = limit.max(0) as usize;
+        let chan = dm_channel_id(my_social_user_id(), recipient_id);
+        let msgs: Vec<MessageData> = client_state(client)
+            .map(|s| {
+                let st = lock_social(&s, "discord.social.msgs");
+                let mut v: Vec<MessageData> = st
+                    .messages
+                    .iter()
+                    .filter(|m| m.lobby_id.is_none() && m.channel_id == chan)
+                    .cloned()
+                    .collect();
+                if v.len() > cap {
+                    let start = v.len() - cap;
+                    v.drain(0..start);
+                }
+                v
+            })
+            .unwrap_or_default();
+        deliver_messages_cb(client, msgs, cb, free, ud);
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_GetUserMessageSummaries(
+        client: *mut Discord_Client,
+        cb: GetSummariesCb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        let me = my_social_user_id();
+        let summaries: Vec<UserMessageSummaryData> = client_state(client)
+            .map(|s| {
+                let st = lock_social(&s, "discord.social.summaries");
+                let mut by_peer: HashMap<u64, u64> = HashMap::new();
+                for m in &st.messages {
+                    if m.lobby_id.is_some() {
+                        continue;
+                    }
+                    let peer = if m.author_id == me {
+                        m.recipient_id
+                    } else {
+                        m.author_id
+                    };
+                    by_peer.insert(peer, m.id);
+                }
+                by_peer
+                    .into_iter()
+                    .map(|(user_id, last_message_id)| UserMessageSummaryData {
+                        user_id,
+                        last_message_id,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let boxed = CallbackBox::new(cb, free, ud);
+        let run = move || {
+            if let Some(f) = boxed.func {
+                let mut res = Discord_ClientResult {
+                    opaque: box_opaque(ClientResultData::ok()),
+                };
+                let mut handles: Vec<Discord_UserMessageSummary> = summaries
+                    .into_iter()
+                    .map(|s| Discord_UserMessageSummary {
+                        opaque: box_opaque(s),
+                    })
+                    .collect();
+                let span = Discord_UserMessageSummarySpan {
+                    ptr: if handles.is_empty() {
+                        std::ptr::null_mut()
+                    } else {
+                        handles.as_mut_ptr()
+                    },
+                    size: handles.len(),
+                };
+                unsafe { f(&mut res, span, boxed.user_data()) };
+            }
+        };
+        if let Some(state) = client_state(client) {
+            lock_social(&state, "discord.social.summaries").push_cb(run);
+        } else {
+            run();
+        }
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_CanOpenMessageInDiscord(
+        _client: *mut Discord_Client,
+        _message_id: u64,
+    ) -> bool {
+        false
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_OpenMessageInDiscord(
+        client: *mut Discord_Client,
+        _message_id: u64,
+        _merge_cb: VoidCb,
+        merge_free: Discord_FreeFn,
+        merge_ud: *mut c_void,
+        cb: ResultCb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        let _merge = CallbackBox::new(_merge_cb, merge_free, merge_ud);
+        queue_result_cb(client, cb, free, ud, ClientResultData::ok());
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_SetShowingChat(
+        _client: *mut Discord_Client,
+        _showing: bool,
+    ) {
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_SetMessageCreatedCallback(
+        client: *mut Discord_Client,
+        cb: U64Cb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_created.replace(boxed));
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_SetMessageDeletedCallback(
+        client: *mut Discord_Client,
+        cb: U64U64Cb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_deleted.replace(boxed));
+    }
+}
+
+ffi_fn! {
+    pub unsafe extern "C" fn Discord_Client_SetMessageUpdatedCallback(
+        client: *mut Discord_Client,
+        cb: U64Cb,
+        free: Discord_FreeFn,
+        ud: *mut c_void,
+    ) {
+        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+        let _old = client_state(client)
+            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_updated.replace(boxed));
+    }
+}

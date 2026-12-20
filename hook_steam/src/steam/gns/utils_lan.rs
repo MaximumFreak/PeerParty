@@ -1,0 +1,419 @@
+use super::messages::*;
+use super::sockets::*;
+use super::*;
+
+// ---- ISteamNetworkingUtils ----
+
+/// SteamRelayNetworkStatus_t, all available.
+pub(super) fn relay_bytes() -> Vec<u8> {
+    let mut b = vec![0u8; 16 + 256];
+    b[0..4].copy_from_slice(&AVAILABLE.to_le_bytes());
+    b[8..12].copy_from_slice(&AVAILABLE.to_le_bytes());
+    b[12..16].copy_from_slice(&AVAILABLE.to_le_bytes());
+    b
+}
+
+pub(super) fn pending_relay_bits(server: bool, server_used: bool) -> u8 {
+    let mut bits = if server {
+        PENDING_RELAY_SERVER
+    } else {
+        PENDING_RELAY_CLIENT
+    };
+    // `ISteamNetworkingUtils` is a process-global singleton (`server == false`), so when a
+    // game server is active also queue its relay callback.
+    if server_used {
+        bits |= PENDING_RELAY_SERVER;
+    }
+    bits
+}
+
+vtable_group! {
+    pub fn utils() {
+        "GetRelayNetworkStatus" pub(super) fn relay_status(this: usize, out: *mut u8) -> i32 {
+            if !out.is_null() {
+                let b = relay_bytes();
+                unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()) };
+            } else {
+                // `InitRelayNetworkAccess()` is an inline helper that calls
+                // `GetRelayNetworkStatus(nullptr)`: queue a status callback on the next tick.
+                let bits = pending_relay_bits(
+                    server_side(this),
+                    STATE.server_used.load(Ordering::Relaxed),
+                );
+                STATE.pending_ready.fetch_or(bits, Ordering::Release);
+            }
+            AVAILABLE
+        }
+        "GetLocalPingLocation" fn local_ping_location(_this: usize, out: *mut u8) -> f32 {
+            if !out.is_null() {
+                unsafe { std::ptr::write_bytes(out, 0, 512) };
+            }
+            1.0
+        }
+        "EstimatePingTimeBetweenTwoLocations" fn ping_between(_this: usize, _a: *const u8, _b: *const u8) -> i32 { 1 }
+        "EstimatePingTimeFromLocalHost" fn ping_from_here(_this: usize, _a: *const u8) -> i32 { 1 }
+        "ConvertPingLocationToString" fn ping_location_string(_this: usize, _loc: *const u8, buf: *mut c_char, len: i32) {
+            if let Ok(n) = usize::try_from(len)
+                && n > 0
+                && let Some(dst) = (unsafe {
+                    crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536)
+                })
+            {
+                text_into(dst, "lan");
+            }
+        }
+        "ParsePingLocationString" fn parse_ping_location(_this: usize, _s: *const c_char, out: *mut u8) -> bool {
+            if !out.is_null() {
+                unsafe { std::ptr::write_bytes(out, 0, 512) };
+            }
+            true
+        }
+        "CheckPingDataUpToDate" pub(super) fn ping_up_to_date(this: usize, age: f32) -> bool {
+            // `ISteamNetworkingUtils::InitRelayNetworkAccess()` inlines to
+            // `CheckPingDataUpToDate(1e10f)` in Valve's headers.
+            if age >= 1e9 {
+                let bits = pending_relay_bits(
+                    server_side(this),
+                    STATE.server_used.load(Ordering::Relaxed),
+                );
+                STATE.pending_ready.fetch_or(bits, Ordering::Release);
+            }
+            true
+        }
+        "GetPingToDataCenter" fn ping_to_data_center(_this: usize, _pop: u32, via: *mut u32) -> i32 {
+            if !via.is_null() {
+                unsafe { *via = 0 };
+            }
+            1
+        }
+        "GetDirectPingToPOP" fn ping_to_pop(_this: usize, _pop: u32) -> i32 { 1 }
+        "GetLocalTimestamp" fn local_timestamp(_this: usize) -> i64 { now_us() }
+        /// Callback functions for our objects (or global ones) are kept here; everything
+        /// else, and the global ones too, still goes to Steam.
+        "SetConfigValue" pub(super) fn set_config_value(this: usize, value: i32, scope: i32, obj: isize, kind: i32, arg: *const u8) -> bool {
+            if (CB_STATUS..=CB_SESSION_FAILED).contains(&value) && kind == CONFIG_PTR {
+                let f = if arg.is_null() {
+                    0
+                } else {
+                    unsafe { std::ptr::read_unaligned(arg as *const usize) }
+                };
+                let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+                let h = obj as u32;
+                match scope {
+                    SCOPE_GLOBAL => {
+                        s.global.insert(value, f);
+                    }
+                    SCOPE_LISTEN => {
+                        if let Some(l) = s.listens.get_mut(&h) {
+                            if value == CB_STATUS {
+                                l.status_cb = f;
+                            }
+                            return true;
+                        }
+                    }
+                    SCOPE_CONNECTION => {
+                        if let Some(c) = s.conns.get_mut(&h) {
+                            if value == CB_STATUS {
+                                c.status_cb = f;
+                            }
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            } else if value == CONFIG_USER_DATA
+                && (kind == CONFIG_INT64 || kind == CONFIG_INT32 || arg.is_null())
+            {
+                let v = (!arg.is_null()).then(|| unsafe {
+                    if kind == CONFIG_INT32 {
+                        i64::from(std::ptr::read_unaligned(arg as *const i32))
+                    } else {
+                        std::ptr::read_unaligned(arg as *const i64)
+                    }
+                });
+                let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+                let h = obj as u32;
+                match scope {
+                    SCOPE_GLOBAL => {
+                        s.default_user_data = v;
+                    }
+                    SCOPE_LISTEN => {
+                        if let Some(l) = s.listens.get_mut(&h) {
+                            l.user_data = v;
+                            return true;
+                        }
+                    }
+                    SCOPE_CONNECTION => {
+                        if let Some(c) = s.conns.get_mut(&h) {
+                            let Some(v) = v else {
+                                return false;
+                            };
+                            c.user_data = v;
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            call_real!(this, "SetConfigValue", fn(i32, i32, isize, i32, *const u8) -> bool, true, value, scope, obj, kind, arg)
+        }
+    }
+}
+
+// ---- LAN events ----
+
+/// The game-side callback for `which`, set globally, or 0 for Steam's callback.
+pub(super) fn global_cb(which: i32) -> usize {
+    crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
+        .global
+        .get(&which)
+        .copied()
+        .unwrap_or(0)
+}
+
+pub(super) fn post(which: i32, id: i32, data: Vec<u8>) {
+    post_to(false, which, id, data);
+}
+
+/// `post`, for the game server's dispatch when `server`.
+pub(super) fn post_to(server: bool, which: i32, id: i32, mut data: Vec<u8>) {
+    let f = global_cb(which);
+    if f != 0 {
+        let f: unsafe extern "C" fn(*mut u8) = unsafe { std::mem::transmute(f) };
+        unsafe { f(data.as_mut_ptr()) };
+    } else {
+        crate::steam::inject_to(server, id, data);
+    }
+}
+
+pub(super) fn auth_bytes() -> Vec<u8> {
+    let mut auth = vec![0u8; 260];
+    auth[..4].copy_from_slice(&AVAILABLE.to_le_bytes());
+    auth
+}
+
+pub(super) fn announce_ready(server: bool) {
+    post_to(server, CB_RELAY, RELAY_STATUS, relay_bytes());
+    post_to(server, CB_AUTH, AUTH_STATUS, auth_bytes());
+}
+
+/// Resets game-server GNS state when the local game server logs off or shuts down so a
+/// restarted listen server in the same process receives ready callbacks again and stale
+/// server listen sockets don't linger.
+pub(super) fn cleanup_server(s: &mut State) -> bool {
+    let conns: Vec<u32> = s
+        .conns
+        .iter()
+        .filter(|(_, c)| c.server)
+        .map(|(h, _)| *h)
+        .collect();
+    for h in conns {
+        close_conn(s, h, END_APP_GENERIC, "server shut down");
+    }
+    let had_ip = s.listens.values().any(|l| l.server && l.ip_port.is_some());
+    s.listens.retain(|_, l| !l.server);
+    had_ip
+}
+
+pub fn on_server_shutdown() {
+    STATE.server_used.store(false, Ordering::Relaxed);
+    STATE.server_announced.store(false, Ordering::Relaxed);
+    STATE.pending_ready.fetch_and(
+        !(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER),
+        Ordering::AcqRel,
+    );
+    let kv = {
+        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        cleanup_server(&mut s).then(|| ports_presence(s.listens.values()))
+    };
+    if let Some(kv) = kv {
+        net::set_presence("gns", kv);
+    }
+}
+
+/// Runs from the game's Steam dispatch: close reasons that arrived, then status
+/// changes waiting for the game.
+pub fn tick() {
+    let mut announced_client = false;
+    if !STATE.announced.load(Ordering::Relaxed)
+        && (crate::steam::obj::seen("SteamNetworkingSockets").is_some()
+            || crate::steam::obj::seen("SteamNetworkingUtils").is_some())
+    {
+        STATE.announced.store(true, Ordering::Relaxed);
+        announce_ready(false);
+        announced_client = true;
+    }
+    // A dedicated server never fetches the game's interfaces: tell its own dispatch.
+    let mut announced_server = false;
+    if STATE.server_used.load(Ordering::Relaxed)
+        && !STATE.server_announced.swap(true, Ordering::Relaxed)
+    {
+        announce_ready(true);
+        announced_server = true;
+    }
+    let mut pending = STATE.pending_ready.swap(0, Ordering::AcqRel);
+    if announced_client {
+        pending &= !(PENDING_AUTH_CLIENT | PENDING_RELAY_CLIENT);
+    }
+    if announced_server {
+        pending &= !(PENDING_AUTH_SERVER | PENDING_RELAY_SERVER);
+    }
+    let relay_client = pending & PENDING_RELAY_CLIENT != 0;
+    let relay_server = pending & PENDING_RELAY_SERVER != 0;
+    if relay_client && relay_server && global_cb(CB_RELAY) != 0 {
+        post_to(false, CB_RELAY, RELAY_STATUS, relay_bytes());
+    } else {
+        if relay_client {
+            post_to(false, CB_RELAY, RELAY_STATUS, relay_bytes());
+        }
+        if relay_server {
+            post_to(true, CB_RELAY, RELAY_STATUS, relay_bytes());
+        }
+    }
+    if pending & PENDING_AUTH_CLIENT != 0 {
+        post_to(false, CB_AUTH, AUTH_STATUS, auth_bytes());
+    }
+    if pending & PENDING_AUTH_SERVER != 0 {
+        post_to(true, CB_AUTH, AUTH_STATUS, auth_bytes());
+    }
+    if let Some(lan) = lan() {
+        while let Some(p) = lan.receive_where(Some(CONTROL), |s| s.starts_with(PREFIX)) {
+            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            let h = s
+                .conns
+                .iter()
+                .find(|(_, c)| c.peer == Some(p.peer) && c.socket.as_str() == p.socket.as_ref())
+                .map(|(h, _)| *h);
+            if let Some(h) = h
+                && p.data.len() >= 4
+                && let Some(c) = s.conns.get_mut(&h)
+            {
+                c.end_reason = i32::from_le_bytes([p.data[0], p.data[1], p.data[2], p.data[3]]);
+                c.end_debug = String::from_utf8_lossy(&p.data[4..]).into_owned();
+            }
+        }
+    }
+    retry_waiting();
+    flush();
+}
+
+pub fn on_event(ev: &Event) {
+    match ev {
+        Event::ChanRequest { peer, socket } if socket.starts_with(PREFIX) => {
+            incoming(*peer, socket)
+        }
+        Event::ChanOpen { peer, socket } if socket.starts_with(PREFIX) => {
+            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            if let Some(h) = find(&s, *peer, socket) {
+                set_state(&mut s, h, CONNECTED);
+            }
+        }
+        Event::ChanClosed {
+            peer,
+            socket,
+            reason,
+        } if socket.starts_with(PREFIX) => {
+            let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+            let Some(h) = find(&s, *peer, socket) else {
+                return;
+            };
+            let Some(c) = s.conns.get_mut(&h) else { return };
+            let (state, end) = match reason {
+                CloseReason::Lost => (PROBLEM, END_REMOTE_TIMEOUT),
+                _ if c.state == CONNECTING && c.listen == 0 => (CLOSED_BY_PEER, END_NO_CONNECTION),
+                _ => (CLOSED_BY_PEER, END_APP_GENERIC),
+            };
+            if c.end_reason == 0 {
+                c.end_reason = end;
+            }
+            set_state(&mut s, h, state);
+        }
+        Event::ChanRequest { peer, socket } if socket == MSG_SOCKET => {
+            log!("steam-lan messages session request from {peer}");
+            post(
+                CB_SESSION_REQUEST,
+                SESSION_REQUEST,
+                bytes(&steam_identity(steam_id(*peer))),
+            );
+        }
+        Event::ChanClosed {
+            peer,
+            socket,
+            reason,
+        } if socket == MSG_SOCKET => {
+            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
+                .sessions
+                .remove(peer);
+            if matches!(reason, CloseReason::Lost) {
+                log!(
+                    "steam-lan messages session with {} failed: PeerParty lost the player (SteamNetworkingMessagesSessionFailed_t to the game)",
+                    steam_id(*peer)
+                );
+                let mut info = session_conn_info(*peer, PROBLEM);
+                info.end_reason = END_REMOTE_TIMEOUT;
+                post(CB_SESSION_FAILED, SESSION_FAILED, bytes(&info));
+            }
+        }
+        Event::PeerLeft(peer) => {
+            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
+                .sessions
+                .remove(peer);
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn find(s: &State, peer: PeerId, socket: &str) -> Option<u32> {
+    s.conns
+        .iter()
+        .find(|(_, c)| c.peer == Some(peer) && c.socket == socket)
+        .map(|(h, _)| *h)
+}
+
+/// A LAN player connecting to one of our listen sockets: a Connecting connection
+/// until the game accepts it, or turned away if nothing listens there.
+pub(super) fn incoming(peer: PeerId, socket: &str) {
+    let Some(lan) = lan() else { return };
+    let mut parts = socket[PREFIX.len()..].split(':');
+    let (kind, port) = (
+        parts.next().unwrap_or(""),
+        parts.next().and_then(|p| p.parse::<i64>().ok()),
+    );
+    let prefer_server = if kind == "p2p" && parts.next() == Some("gs") {
+        Some(true)
+    } else {
+        None
+    };
+    let _ = my_steam_id();
+    let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+    let listen = port.and_then(|p| find_local_listen(&s, kind, p, prefer_server, true));
+    let Some((listen, cb, listen_user_data, server)) = listen else {
+        drop(s);
+        log!("steam-lan gns {peer} asked for {socket}; nothing listens there");
+        lan.close(peer, Some(socket));
+        return;
+    };
+    let cb = if cb != 0 {
+        cb
+    } else {
+        s.global.get(&CB_STATUS).copied().unwrap_or(0)
+    };
+    let addr = ip_addr(
+        lan.peer_ip(peer),
+        if kind == "ip" {
+            port.unwrap_or(0) as u16
+        } else {
+            0
+        },
+    );
+    let h = new_handle(&mut s);
+    let mut c = new_conn(Some(peer), socket.into(), listen, cb, addr);
+    c.user_data = listen_user_data.or(s.default_user_data).unwrap_or(-1);
+    c.server = server;
+    s.conns.insert(h, c);
+    set_state(&mut s, h, CONNECTING);
+    log!(
+        "steam-lan gns incoming {h:#x} from {peer} on {socket}{}",
+        if server { " (game server)" } else { "" }
+    );
+}
