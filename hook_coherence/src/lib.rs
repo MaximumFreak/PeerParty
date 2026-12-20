@@ -1,0 +1,19 @@
+//! coherence 2.0 Cloud local LAN stand-in extracted from `peerparty_hook`.
+
+pub(crate) use peerparty_hook_rt::host::net;
+pub(crate) use peerparty_hook_rt::{log, sys, util};
+
+pub(crate) mod config {
+    pub use peerparty_hook_rt::config::*;
+    pub use peerparty_hook_rt::host::modes;
+}
+
+pub(crate) mod https {
+    pub use peerparty_hook_rt::host::https::server::Request;
+    pub use peerparty_hook_rt::host::https::*;
+}
+
+mod coherence;
+pub use coherence::{
+    LOBBY_NS, ROOM_NS, WORLD_NS, cert_names, config as sdk_config, handle, redirect, wanted, ws,
+};

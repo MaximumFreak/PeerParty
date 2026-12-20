@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["app", "rt", "input", "gfx", "sys", "ui_kit", "display", "layout", "scan", "perf", "overlay", "steamos", "shell_ui", "host", "hook", "hook_rt", "hook_demonware", "hook_discord", "hook_eos", "hook_galaxy", "hook_gfwl", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_saves", "hook_shift", "hook_steam", "hook_ugs", "hook_video", "hook_voice", "hook_window", "hook_xboxlive", "base", "core", "protocol", "vk_layer", "vk_proto"]
+members = ["app", "rt", "input", "gfx", "sys", "ui_kit", "display", "layout", "scan", "perf", "overlay", "steamos", "shell_ui", "host", "hook", "hook_rt", "hook_accelbyte", "hook_beamable", "hook_braincloud", "hook_coherence", "hook_colyseus", "hook_demonware", "hook_discord", "hook_eos", "hook_galaxy", "hook_gfwl", "hook_input", "hook_lootlocker", "hook_nakama", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_saves", "hook_shift", "hook_steam", "hook_ugs", "hook_video", "hook_voice", "hook_window", "hook_xboxlive", "base", "core", "protocol", "vk_layer", "vk_proto"]
 
 [workspace.package]
-# Tagged `v<version>` in git; peerparty.exe adds the commits since that tag (launcher/build.rs).
+# Tagged `v<version>` in git; peerparty.exe adds the commits since that tag (app/build.rs).
 version = "2.0.0-beta.1"
 edition = "2024"
 license = "MIT"

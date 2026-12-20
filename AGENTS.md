@@ -5,7 +5,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 
 ## Layout
 
-The workspace has 38 crates (see `Cargo.toml`):
+The workspace has 45 crates (see `Cargo.toml`):
 
 - `base`: low-level primitives shared across hooks, app, and LAN core (`sync` including
   non-poisoning locks and `traced::Mutex`, `seqlock`, `com` RAII `ComPtr<T>`/`ComRef<'a, T>`,
@@ -43,11 +43,17 @@ The workspace has 38 crates (see `Cargo.toml`):
 - `hook_demonware`: Demonware auth, lobby, matchmaking, STUN, storage, and SChannel layer extracted from `hook`.
 - `hook_discord`: Discord Game SDK (v2/v3) and Social SDK interception layer extracted from `hook`.
 - `hook_xboxlive`: Xbox Live friends, profile, presence, privacy, GDK UI, and WinHTTP trace layer extracted from `hook`.
+- `hook_accelbyte`: AccelByte Gaming Services REST, session, party, matchmaking, CloudSave, and Lobby WebSocket stand-in layer extracted from `hook`.
+- `hook_beamable`: Beamable Cloud REST, lobby, matchmaking, party, social, CloudSave, and notification WebSocket stand-in layer extracted from `hook`.
+- `hook_braincloud`: brainCloud `/dispatcherv2` JSON batch, lobby, social, storage, and RTT WebSocket stand-in layer extracted from `hook`.
+- `hook_coherence`: coherence 2.0 Cloud REST, room/world/lobby, storage, local Replication Server, and WebSocket stand-in layer extracted from `hook`.
+- `hook_colyseus`: Colyseus HTTP matchmaking and WebSocket room relay stand-in layer extracted from `hook`.
+- `hook_lootlocker`: LootLocker Game API session, player, social, storage, and leaderboard stand-in layer extracted from `hook`.
+- `hook_nakama`: Nakama REST (`/v2/...`) and Realtime WebSocket (`/ws`) match, party, matchmaker, and storage stand-in layer extracted from `hook`.
 - `hook`: the DLL injected into the game. Wires the extracted `hook_*` crates together via
   `host.rs` (implementing `hook_rt::host::Host`), `watch/` (detecting SDK module loads),
-  and thin per-layer adapters; also hosts 14 newer protocol/BaaS SDK modules (`accelbyte`,
-  `beamable`, `blaze`, `braincloud`, `coherence`, `colyseus`, `gamespy`, `hydra`,
-  `lootlocker`, `nakama`, `normcore`, `pragma`, `pros`, `ubisoft`) alongside `curl/` (the
+  and thin per-layer adapters; also hosts 7 newer protocol/BaaS SDK modules (`blaze`,
+  `gamespy`, `hydra`, `normcore`, `pragma`, `pros`, `ubisoft`) alongside `curl/` (the
   game's own libcurl hooks, exported or pattern-matched via `hook_rt::config::hooks`),
   `https/` (local HTTPS server), `net/` (shared LAN, DNS, and the typed-IP forwarder),
   `ipc.rs`, `hub/`, `invite/`, `overlay.rs`, `child/`, `instance.rs`, `cpu.rs`,
