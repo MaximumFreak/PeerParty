@@ -107,6 +107,15 @@ pub fn handle(req: &Request) -> (u16, String) {
     let body = std::str::from_utf8(&req.body).unwrap_or("");
 
     if clean == "/matchmake" || clean.starts_with("/matchmake/") {
+        if method == "OPTIONS" {
+            crate::https::server::add_header("Access-Control-Allow-Origin", "*");
+            crate::https::server::add_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+            crate::https::server::add_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization",
+            );
+            return (204, String::new());
+        }
         return rooms::handle_matchmake(&method, clean, body);
     }
     if method == "GET" && (clean == "/" || clean == "/health") {
@@ -135,6 +144,14 @@ mod tests {
 
     #[test]
     fn matchmake_lifecycle_and_reconnect_work() {
+        let (oc, ob) = handle(&make_req(
+            "OPTIONS",
+            "/matchmake/joinOrCreate/battle_room",
+            "",
+        ));
+        assert_eq!(oc, 204);
+        assert!(ob.is_empty());
+
         let (c1, b1) = handle(&make_req(
             "POST",
             "/matchmake/joinOrCreate/battle_room",

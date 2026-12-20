@@ -222,11 +222,25 @@ fn write_http_error<S: Write>(stream: &mut S, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
-fn write_upgrade_response<S: Write>(stream: &mut S, key: &str) -> bool {
+fn handshake_response(key: &str, protocol: Option<&str>) -> String {
     let accept = ws::accept_key(key);
-    let resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-    );
+    let proto_hdr = protocol
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
+        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
+        .unwrap_or_default();
+    format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\
+         {proto_hdr}\r\n"
+    )
+}
+
+fn write_upgrade_response<S: Write>(stream: &mut S, key: &str, protocol: Option<&str>) -> bool {
+    let resp = handshake_response(key, protocol);
     stream.write_all(resp.as_bytes()).is_ok() && stream.flush().is_ok()
 }
 
@@ -290,7 +304,7 @@ fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, leftover: Vec<u8>
     let req_session_id = parse_query_param(&req.path, "sessionId").unwrap_or_default();
     let token = parse_query_param(&req.path, "reconnectionToken");
 
-    if !write_upgrade_response(&mut stream, ws_key) {
+    if !write_upgrade_response(&mut stream, ws_key, req.header("sec-websocket-protocol")) {
         return;
     }
 
@@ -524,6 +538,18 @@ mod tests {
             ],
             body: Vec::new(),
         }
+    }
+
+    #[test]
+    fn handshake_response_echoes_sec_websocket_protocol() {
+        let resp = handshake_response("dGhlIHNhbXBsZSBub25jZQ==", Some("binary, json"));
+        assert!(resp.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+        assert!(resp.contains("Sec-WebSocket-Protocol: binary\r\n"));
+        assert!(resp.ends_with("\r\n\r\n"));
+
+        let resp_no_proto = handshake_response("dGhlIHNhbXBsZSBub25jZQ==", None);
+        assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
+        assert!(resp_no_proto.ends_with("\r\n\r\n"));
     }
 
     #[test]

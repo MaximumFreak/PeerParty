@@ -307,6 +307,17 @@ pub fn claim_ws_seat(
         return Some((sid, tok));
     }
 
+    if let Some(tok) = provided_token.map(clamp_id).filter(|s| !s.is_empty())
+        && let Some((existing_sid, existing_tok)) = room
+            .seats
+            .iter()
+            .find(|(_, expected)| **expected == tok)
+            .map(|(s, t)| (s.clone(), t.clone()))
+    {
+        room.active_sessions.insert(existing_sid.clone());
+        return Some((existing_sid, existing_tok));
+    }
+
     if room.locked || room.seats.len() >= room.max_clients || room.seats.len() >= MAX_SEATS_PER_ROOM
     {
         return None;
@@ -562,6 +573,10 @@ mod tests {
 
         // A second ad-hoc WS client must be rejected because maxClients == 1.
         assert!(claim_ws_seat(&rid, "intruder", None).is_none());
+
+        // The reserved session can claim its seat by token alone even when full.
+        let claimed_by_tok = claim_ws_seat(&rid, "", Some(&tok)).expect("token-only seat");
+        assert_eq!(claimed_by_tok, (sid.clone(), tok.clone()));
 
         // The reserved session can claim its seat and survive an unconsented drop.
         let claimed = claim_ws_seat(&rid, &sid, Some(&tok)).expect("reserved seat");
