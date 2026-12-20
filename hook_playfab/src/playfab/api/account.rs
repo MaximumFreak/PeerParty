@@ -7,10 +7,15 @@ use super::{
     STATE, data_json, display_name, entity_id, entity_key, entity_token, playfab_id, with_saved,
 };
 
-/// Extracts the PlayFab Title ID from the request body (`TitleId`) or the `Host`
-/// subdomain (`<title>.playfabapi.com`), returning an empty string if neither carries one.
+/// Extracts the PlayFab Title ID from the request body (`TitleId` / `titleId`) or the
+/// `Host` subdomain (`<title>.playfabapi.com`), returning an empty string if neither
+/// carries one.
 pub(super) fn title_id_of(req: &Request, body: &Json) -> String {
-    if let Some(id) = body.get("TitleId").as_str().map(str::trim)
+    if let Some(id) = body
+        .get("TitleId")
+        .as_str()
+        .or_else(|| body.get("titleId").as_str())
+        .map(str::trim)
         && !id.is_empty()
     {
         return id.to_string();
@@ -18,6 +23,7 @@ pub(super) fn title_id_of(req: &Request, body: &Json) -> String {
     let host = req
         .header("Host")
         .unwrap_or_default()
+        .trim()
         .split(':')
         .next()
         .unwrap_or_default()
@@ -147,6 +153,8 @@ mod tests {
         assert_eq!(title_id_of(&req_with_host, &empty), "AB12C");
         let with_body = Json::obj(vec![("TitleId", Json::str("AB123"))]);
         assert_eq!(title_id_of(&req_with_host, &with_body), "AB123");
+        let with_camel = Json::obj(vec![("titleId", Json::str("CD456"))]);
+        assert_eq!(title_id_of(&req_with_host, &with_camel), "CD456");
 
         let bare = Request {
             method: "POST".into(),
@@ -155,6 +163,13 @@ mod tests {
             body: Vec::new(),
         };
         assert_eq!(title_id_of(&bare, &empty), "");
+        let padded_host = Request {
+            method: "POST".into(),
+            path: "/Client/LoginWithSteam".into(),
+            headers: vec![("Host".into(), " ab12c.playfabapi.com:443 ".into())],
+            body: Vec::new(),
+        };
+        assert_eq!(title_id_of(&padded_host, &empty), "AB12C");
     }
 
     #[test]

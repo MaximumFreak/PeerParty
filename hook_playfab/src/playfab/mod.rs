@@ -265,9 +265,7 @@ fn detect_sdk_in(dir: &std::path::Path, stem: &str) -> Option<String> {
         .join("il2cpp_data")
         .join("Metadata")
         .join("global-metadata.dat");
-    if let Ok(bytes) = std::fs::read(&meta)
-        && let Some(marker) = IL2CPP_MARKERS.iter().find(|m| contains_bytes(&bytes, m))
-    {
+    if let Some(marker) = scan_file_for_markers(&meta, IL2CPP_MARKERS) {
         return Some(format!(
             "IL2CPP metadata ({})",
             String::from_utf8_lossy(marker)
@@ -277,8 +275,44 @@ fn detect_sdk_in(dir: &std::path::Path, stem: &str) -> Option<String> {
     None
 }
 
-fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+/// Scans `path` for any byte slice in `markers` in a single pass using a fixed 64 KiB
+/// streaming buffer (with overlap so markers straddling chunk boundaries still match).
+fn scan_file_for_markers<'a>(path: &std::path::Path, markers: &[&'a [u8]]) -> Option<&'a [u8]> {
+    use std::io::Read;
+    let max_len = markers.iter().map(|m| m.len()).max().unwrap_or(0);
+    if max_len == 0 {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let overlap = max_len.saturating_sub(1);
+    let mut buf = vec![0u8; 64 * 1024 + overlap];
+    let mut carry = 0usize;
+    loop {
+        let n = match file.read(&mut buf[carry..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        let total = carry + n;
+        if let Some(found) = find_any_marker(&buf[..total], markers) {
+            return Some(found);
+        }
+        carry = total.min(overlap);
+        buf.copy_within(total - carry..total, 0);
+    }
+    None
+}
+
+fn find_any_marker<'a>(hay: &[u8], markers: &[&'a [u8]]) -> Option<&'a [u8]> {
+    for (i, &b) in hay.iter().enumerate() {
+        for &marker in markers {
+            if marker.first() == Some(&b) && hay[i..].starts_with(marker) {
+                return Some(marker);
+            }
+        }
+    }
+    None
 }
 
 static CORE: AtomicBool = AtomicBool::new(false);
@@ -542,6 +576,23 @@ mod tests {
         std::fs::create_dir_all(empty.join("game_Data/Managed")).unwrap();
         std::fs::write(empty.join("game_Data/Managed/Assembly-CSharp.dll"), b"").unwrap();
         assert_eq!(detect_sdk_in(&empty, "game"), None);
+
+        // Marker straddling the 64 KiB streaming chunk boundary must still match.
+        let boundary = base.join("boundary");
+        std::fs::create_dir_all(boundary.join("game_Data/il2cpp_data/Metadata")).unwrap();
+        let mut payload = vec![0u8; 64 * 1024 + 64];
+        let marker = b"PlayFabAuthenticationAPI";
+        let start = 64 * 1024 - 6;
+        payload[start..start + marker.len()].copy_from_slice(marker);
+        std::fs::write(
+            boundary.join("game_Data/il2cpp_data/Metadata/global-metadata.dat"),
+            payload,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_sdk_in(&boundary, "game").as_deref(),
+            Some("IL2CPP metadata (PlayFabAuthenticationAPI)")
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
