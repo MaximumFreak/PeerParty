@@ -130,14 +130,26 @@ pub(super) struct DeviceCreateInfo {
     pub features: usize,
 }
 
+const MAX_DEVICE_EXTENSIONS: usize = 4096;
+
 /// The extension names `info` asks for.
 fn asked(info: &DeviceCreateInfo) -> Vec<*const c_char> {
-    if info.exts.is_null() {
+    if info.exts.is_null() || info.ext_count == 0 {
         return Vec::new();
     }
-    (0..info.ext_count as usize)
-        .map(|i| unsafe { *info.exts.add(i) })
-        .collect()
+    let Some(end) = crate::sys::win::readable_end(info.exts as usize) else {
+        return Vec::new();
+    };
+    let readable = end.saturating_sub(info.exts as usize) / std::mem::size_of::<*const c_char>();
+    let count = (info.ext_count as usize)
+        .min(MAX_DEVICE_EXTENSIONS)
+        .min(readable);
+    let Some(exts) =
+        (unsafe { crate::sys::ffi::bounded_slice(info.exts, count, MAX_DEVICE_EXTENSIONS) })
+    else {
+        return Vec::new();
+    };
+    exts.to_vec()
 }
 
 const VK_MAX_EXTENSION_NAME_SIZE: usize = 256;

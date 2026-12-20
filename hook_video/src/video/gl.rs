@@ -915,6 +915,14 @@ fn copy(c: &mut Ctx, w: u32, h: u32) -> bool {
 
 /// Draws the overlay `f` over the back buffer (`w x h`), our context current.
 fn draw(g: &Gl, c: &mut Ctx, f: &super::Frame, w: u32, h: u32) {
+    let (Ok(fw), Ok(fh), Ok(vw), Ok(vh)) = (
+        i32::try_from(f.w),
+        i32::try_from(f.h),
+        i32::try_from(w),
+        i32::try_from(h),
+    ) else {
+        return;
+    };
     unsafe {
         if c.tex == 0 {
             (g.gen_textures)(1, &mut c.tex);
@@ -929,8 +937,8 @@ fn draw(g: &Gl, c: &mut Ctx, f: &super::Frame, w: u32, h: u32) {
                 TEXTURE_2D,
                 0,
                 0x8058,
-                f.w as i32,
-                f.h as i32,
+                fw,
+                fh,
                 0,
                 BGRA,
                 UNSIGNED_BYTE,
@@ -947,8 +955,8 @@ fn draw(g: &Gl, c: &mut Ctx, f: &super::Frame, w: u32, h: u32) {
                 0,
                 0,
                 0,
-                f.w as i32,
-                f.h as i32,
+                fw,
+                fh,
                 BGRA,
                 UNSIGNED_BYTE,
                 px.as_ptr() as *const u8,
@@ -956,7 +964,7 @@ fn draw(g: &Gl, c: &mut Ctx, f: &super::Frame, w: u32, h: u32) {
             c.seq = Some(f.seq);
         }
         if c.seq.is_some() {
-            (g.viewport)(0, 0, w as i32, h as i32);
+            (g.viewport)(0, 0, vw, vh);
             (g.matrix_mode)(0x1701);
             (g.load_identity)();
             (g.ortho)(0.0, 1.0, 1.0, 0.0, -1.0, 1.0);
