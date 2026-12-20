@@ -162,7 +162,9 @@ pub fn dispatch(
     }
     if clean.starts_with("/api/parties")
         || (clean.starts_with("/api/players/")
-            && (clean.contains("/parties") || clean.ends_with("/party-invites")))
+            && (clean.contains("/parties")
+                || clean.ends_with("/party-invites")
+                || clean.ends_with("/party/invites")))
     {
         return social::handle_parties(method, path, body);
     }
@@ -298,6 +300,19 @@ mod tests {
         );
         assert_eq!(c4, 200);
         assert!(Json::parse(&b4).expect("json").get("id").as_i64().is_some());
+
+        let (c5, b5) = dispatch(
+            "GET",
+            "/api/players/12345/party/invites",
+            "",
+            "api.beamable.com",
+            None,
+        );
+        assert_eq!(c5, 200);
+        assert!(matches!(
+            Json::parse(&b5).expect("json").get("invitations"),
+            Json::Arr(_)
+        ));
     }
 
     #[test]

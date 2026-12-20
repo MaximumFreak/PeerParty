@@ -513,7 +513,9 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
         }
         (
             "GET",
-            ["api", "players", _, "parties", "invites"] | ["api", "players", _, "party-invites"],
+            ["api", "players", _, "parties", "invites"]
+            | ["api", "players", _, "party", "invites"]
+            | ["api", "players", _, "party-invites"],
         ) => {
             let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
             let list: Vec<Json> = st
