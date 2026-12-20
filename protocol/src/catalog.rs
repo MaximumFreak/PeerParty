@@ -167,7 +167,7 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::None,
         )
     },
-    // Prism Ray Online Services (*.prismray.io, *.hydrapi.net) or custom hosts (hook/src/pros/).
+    // Prism Ray Online Services (*.prismray.io, *.hydrapi.net) or custom hosts (hook_pros/).
     SdkEntry {
         layer: Some("pros"),
         uses_https: true,
@@ -201,7 +201,7 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("beamable", "Beamable", env::MODE_BEAMABLE, AutoProbe::None)
     },
-    // Normcore (*.normcore.io) or custom hosts Matcher + LAN room stand-in (hook/src/normcore/).
+    // Normcore (*.normcore.io) or custom hosts Matcher + LAN room stand-in (hook_normcore/).
     SdkEntry {
         layer: Some("normcore"),
         uses_https: true,
@@ -213,7 +213,7 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("colyseus", "Colyseus", env::MODE_COLYSEUS, AutoProbe::None)
     },
-    // Pragma Engine (*.pragma.gg / *.pragmaplatform.com) or custom hosts stand-in (hook/src/pragma/).
+    // Pragma Engine (*.pragma.gg / *.pragmaplatform.com) or custom hosts stand-in (hook_pragma/).
     SdkEntry {
         layer: Some("pragma"),
         uses_https: true,
@@ -230,7 +230,7 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::None,
         )
     },
-    // WB Games Hydra (*.wbgames.com) or custom hosts stand-in (hook/src/hydra/).
+    // WB Games Hydra (*.wbgames.com) or custom hosts stand-in (hook_hydra/).
     SdkEntry {
         layer: Some("hydra"),
         uses_https: true,

@@ -1,0 +1,18 @@
+[package]
+name = "peerparty_hook_pros"
+description = "PROS / Hydra local LAN stand-in extracted from peerparty_hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_protocol = { path = "../protocol" }
+
+[dev-dependencies]
+peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true
