@@ -160,6 +160,8 @@ mod tests {
             ("api.prod.coherence.io", "coherence"),
             ("api.lootlocker.io", "lootlocker"),
             ("11aaa11.api.lootlocker.io", "lootlocker"),
+            ("api.lootlocker.com", "lootlocker"),
+            ("11aaa11.api.lootlocker.com", "lootlocker"),
             ("api.beamable.com", "beamable"),
             ("normcore-matcher.normcore.io", "normcore"),
             ("us-nyc-12345.colyseus.cloud", "colyseus"),

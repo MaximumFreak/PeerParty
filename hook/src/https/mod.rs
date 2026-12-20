@@ -291,6 +291,11 @@ mod tests {
             service_for(Some("11aaa11.api.lootlocker.io:443")).name,
             "lootlocker"
         );
+        assert_eq!(service_for(Some("api.lootlocker.com")).name, "lootlocker");
+        assert_eq!(
+            service_for(Some("11aaa11.api.lootlocker.com:443")).name,
+            "lootlocker"
+        );
         assert_eq!(service_for(Some("api.beamable.com")).name, "beamable");
         assert_eq!(service_for(Some("beamable.com:443")).name, "beamable");
         assert_eq!(
