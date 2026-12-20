@@ -182,7 +182,22 @@ fn dir_has_sdk_marker(dir: &Path) -> bool {
     false
 }
 
-/// Scans the game folder (and Unity `*_Data/Managed` if present) for Colyseus SDK DLLs.
+fn electron_package_has_colyseus(dir: &Path) -> bool {
+    let pkg = dir.join("resources").join("app").join("package.json");
+    let Ok(meta) = std::fs::metadata(&pkg) else {
+        return false;
+    };
+    if meta.len() > MAX_CONFIG_BYTES as u64 {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&pkg) else {
+        return false;
+    };
+    text.to_ascii_lowercase().contains("colyseus")
+}
+
+/// Scans the game folder (Unity `*_Data/Managed` or Electron `resources/app/package.json`)
+/// for Colyseus SDK markers.
 pub fn sdk_detected() -> bool {
     static DETECTED: OnceLock<bool> = OnceLock::new();
     *DETECTED.get_or_init(|| {
@@ -192,7 +207,7 @@ pub fn sdk_detected() -> bool {
         let Some(dir) = exe.parent() else {
             return false;
         };
-        if dir_has_sdk_marker(dir) {
+        if dir_has_sdk_marker(dir) || electron_package_has_colyseus(dir) {
             return true;
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -239,5 +254,31 @@ mod tests {
         assert_eq!(sanitize_pattern(""), None);
         assert_eq!(sanitize_pattern("*.bad.*.host"), None);
         assert_eq!(sanitize_pattern("bad/path.test"), None);
+    }
+
+    #[test]
+    fn detects_colyseus_in_electron_package_json() {
+        let base = std::env::temp_dir().join(format!(
+            "peerparty_colyseus_electron_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(!electron_package_has_colyseus(&base));
+
+        let app_dir = base.join("resources").join("app");
+        std::fs::create_dir_all(&app_dir).expect("create app dir");
+        let pkg = app_dir.join("package.json");
+
+        std::fs::write(&pkg, r#"{"dependencies":{"other":"1.0.0"}}"#).expect("write pkg");
+        assert!(!electron_package_has_colyseus(&base));
+
+        std::fs::write(&pkg, r#"{"dependencies":{"Colyseus.js":"0.15.0"}}"#).expect("write pkg");
+        assert!(electron_package_has_colyseus(&base));
+
+        let oversized = " ".repeat(MAX_CONFIG_BYTES + 1) + "colyseus";
+        std::fs::write(&pkg, oversized).expect("write oversized pkg");
+        assert!(!electron_package_has_colyseus(&base));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

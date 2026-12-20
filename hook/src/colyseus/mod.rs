@@ -108,15 +108,18 @@ pub fn handle(req: &Request) -> (u16, String) {
 
     if clean == "/matchmake" || clean.starts_with("/matchmake/") {
         crate::https::server::add_header("Access-Control-Allow-Origin", "*");
+        crate::https::server::add_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        crate::https::server::add_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Authorization",
+        );
         if method == "OPTIONS" {
-            crate::https::server::add_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            crate::https::server::add_header(
-                "Access-Control-Allow-Headers",
-                "Content-Type, Authorization",
-            );
+            crate::log!("colyseus OPTIONS {clean} -> 204");
             return (204, String::new());
         }
-        return rooms::handle_matchmake(&method, clean, body);
+        let (code, resp) = rooms::handle_matchmake(&method, clean, body);
+        crate::log!("colyseus {method} {clean} -> {code}");
+        return (code, resp);
     }
     if method == "GET" && (clean == "/" || clean == "/health") {
         return (
@@ -171,6 +174,14 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "Access-Control-Allow-Origin" && v == "*")
         );
+        assert!(
+            post_hdrs
+                .iter()
+                .any(|(k, v)| k == "Access-Control-Allow-Methods" && v == "GET, POST, OPTIONS")
+        );
+        assert!(post_hdrs.iter().any(
+            |(k, v)| k == "Access-Control-Allow-Headers" && v == "Content-Type, Authorization"
+        ));
         let j1 = Json::parse(&b1).expect("seat json");
         let rid = j1.get_str("roomId").map(String::from).expect("roomId");
         let tok = j1
