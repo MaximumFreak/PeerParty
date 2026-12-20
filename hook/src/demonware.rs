@@ -1,4 +1,4 @@
-pub use peerparty_hook_demonware::{active, auth, is_host, mm, schannel, storage, wanted};
+pub use peerparty_hook_demonware::{active, auth, is_host, mm, schannel, storage};
 
 #[cfg(test)]
 pub use peerparty_hook_demonware::{crypto, lobby, set_active, stun};

@@ -28,7 +28,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config::HookConfig;
-use crate::https::{HttpsService, Request};
+use crate::https::{HttpsService, Request, SchannelService};
 use crate::net::dns::DnsService;
 
 /// PeerParty LAN lobby namespace for Ubisoft Connect / Quazal / Storm sessions.
@@ -67,6 +67,13 @@ pub static HTTPS: HttpsService = HttpsService {
     upgrade: Some(storm::serve_ws),
     plain_upgrade: None,
     reads_root_early: wanted,
+};
+
+/// Ubisoft Connect uses Windows SChannel (via `sspicli`) for TLS.
+pub static SCHANNEL: SchannelService = SchannelService {
+    name: "ubisoft",
+    active_or_wanted: wanted,
+    is_active_host: |h| wanted() && is_host(h),
 };
 
 /// DNS redirection for Ubisoft Connect multiplayer, Quazal, and Storm hosts.

@@ -217,3 +217,18 @@ fn quazal_frag_overflow_discards_trailing_final_fragment() {
     let ok_r = ep.handle_datagram(&ok_pkt.encode(0), peer);
     assert_eq!(ok_r.len(), 2, "subsequent message after overflow succeeds");
 }
+
+#[test]
+fn schannel_service_is_registered_and_matches_wanted_hosts() {
+    let entry = crate::hub::SCHANNEL
+        .iter()
+        .find(|s| s.name == "ubisoft")
+        .expect("ubisoft SCHANNEL registered in hub::SCHANNEL");
+    assert_eq!(entry.name, super::SCHANNEL.name);
+    let wanted = super::wanted();
+    assert_eq!((entry.active_or_wanted)(), wanted);
+    assert_eq!((entry.is_active_host)("public-ubiservices.ubi.com"), wanted);
+    assert!(!(entry.is_active_host)("www.example.com"));
+    assert!(!(entry.is_active_host)("connect.ubisoft.com"));
+    assert!(!(entry.is_active_host)("store.ubisoft.com"));
+}

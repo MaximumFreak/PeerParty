@@ -1038,7 +1038,7 @@ fn attach_crypt32(m: &Mod, exports: &[pe::Export]) {
 }
 
 fn attach_sspicli(m: &Mod, exports: &[pe::Export]) {
-    if crate::demonware::wanted() || crate::shift::wanted() {
+    if crate::hub::SCHANNEL.iter().any(|s| (s.active_or_wanted)()) {
         let n = crate::demonware::schannel::attach(exports);
         log!(
             "schannel {} hooked {n} (SChannel's certificate check, for PeerParty's own hosts only)",
