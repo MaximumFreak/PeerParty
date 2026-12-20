@@ -28,9 +28,10 @@ const NOT_GAMES: [&str; 17] = [
 /// Programs that only show a page or a store inside a game (embedded browsers, store
 /// and launcher helpers): a window of theirs can be game-sized, so following one could
 /// hand it the overlay.
-const HELPERS: [&str; 10] = [
+const HELPERS: [&str; 11] = [
     "cefsharp.browsersubprocess",
     "cefprocess",
+    "epicwebhelper",
     "qtwebengineprocess",
     "msedgewebview2",
     "steamwebhelper",
