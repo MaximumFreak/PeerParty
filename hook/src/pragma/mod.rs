@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config::HookConfig;
-use crate::https::{HttpsService, Request};
+use crate::https::{HttpsService, Request, SchannelService};
 use crate::net::dns::DnsService;
 use crate::util::json::Json;
 
@@ -65,9 +65,17 @@ pub static HTTPS: HttpsService = HttpsService {
     name: "pragma",
     cert_names,
     is_host: config::is_host,
-    handle,
+    handle: |req| handle(req).into(),
     upgrade: Some(ws::serve_tls),
+    plain_upgrade: Some(ws::serve_plain),
     reads_root_early: wanted,
+};
+
+/// Pragma Engine clients may validate TLS through Windows SChannel.
+pub static SCHANNEL: SchannelService = SchannelService {
+    name: "pragma",
+    active_or_wanted: || active() || wanted(),
+    is_active_host: |h| active() && config::is_host(h),
 };
 
 /// DNS redirection for Pragma Engine cloud and configured custom hosts.

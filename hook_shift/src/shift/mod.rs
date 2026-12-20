@@ -290,8 +290,9 @@ pub(crate) fn http_date_now() -> String {
 }
 
 /// Handles one HTTP/1.1 request routed to PeerParty's SHiFT stand-in.
-pub fn handle(req: &Request) -> (u16, String) {
-    crate::host::https::server::add_header("Date", &http_date_now());
+pub fn handle(req: &Request) -> crate::host::https::server::HttpResponse {
+    use crate::host::https::server::HttpResponse;
+    let date = http_date_now();
     let host = req
         .header("Host")
         .map(normalize_host)
@@ -304,27 +305,36 @@ pub fn handle(req: &Request) -> (u16, String) {
     let method = req.method.as_str();
 
     let handled = handle_store(req, &path_lower)
+        .map(|(h, s, b)| (h, HttpResponse::from((s, b))))
         .or_else(|| discovery::handle(sub, req, path_only))
-        .or_else(|| session::handle(sub, req, path_only))
-        .or_else(|| whisper::handle_http(sub, req, path_only))
-        .or_else(|| account::handle(sub, req, path_only));
+        .or_else(|| {
+            session::handle(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+        })
+        .or_else(|| {
+            whisper::handle_http(sub, req, path_only)
+                .map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+        })
+        .or_else(|| {
+            account::handle(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+        });
 
-    match handled {
-        Some((handler, status, body)) => {
+    let resp = match handled {
+        Some((handler, resp)) => {
+            let status = resp.status;
             if trace::enabled() {
                 log!(
                     "shift-trace {method} https://{host}{} -> {status} ({handler}) hdrs=[{}] req={} resp={}",
                     trace::redact_path(&req.path),
                     trace::safe_headers(req),
                     trace::redact_body(&req.body, trace::TRACE_BODY_MAX),
-                    trace::redact_body(body.as_bytes(), trace::TRACE_BODY_MAX),
+                    trace::redact_body(&resp.body, trace::TRACE_BODY_MAX),
                 );
             } else {
                 crate::log::throttled_key(("shift hit", method, &host, &shape, handler), 4, |n| {
                     log!("shift {method} https://{host}{shape} -> {status} ({handler}) n={n}");
                 });
             }
-            (status, body)
+            resp
         }
         None => {
             let max = if trace::enabled() {
@@ -349,9 +359,10 @@ pub fn handle(req: &Request) -> (u16, String) {
                 ),
             ])
             .to_string();
-            (404, body)
+            HttpResponse::json(404, body)
         }
-    }
+    };
+    resp.with_header("Date", date)
 }
 
 #[cfg(test)]
@@ -439,9 +450,10 @@ mod tests {
             headers: vec![("Host".into(), "account.services.gearboxsoftware.com".into())],
             body: Vec::new(),
         };
-        let (status, body) = handle(&get_ent);
-        assert_eq!(status, 200);
-        let parsed = Json::parse(&body).expect("json");
+        let resp = handle(&get_ent);
+        assert_eq!(resp.status, 200);
+        assert!(resp.header("Date").is_some());
+        let parsed = Json::parse(resp.body_str()).expect("json");
         assert_eq!(parsed.get("entitlements"), &Json::Arr(Vec::new()));
 
         let post_redeem = Request {
@@ -450,9 +462,9 @@ mod tests {
             headers: vec![("Host".into(), "account.services.gearboxsoftware.com".into())],
             body: br#"{"code":"AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"}"#.to_vec(),
         };
-        let (status, body) = handle(&post_redeem);
-        assert_eq!(status, 503);
-        let parsed = Json::parse(&body).expect("json");
+        let resp = handle(&post_redeem);
+        assert_eq!(resp.status, 503);
+        let parsed = Json::parse(resp.body_str()).expect("json");
         assert_eq!(parsed.get("error").as_str(), Some("store_unavailable"));
     }
 
@@ -466,9 +478,10 @@ mod tests {
             headers: vec![("Host".into(), "other.services.gearboxsoftware.com".into())],
             body: br#"{"foo":"bar","token":"secret"}"#.to_vec(),
         };
-        let (status, body) = handle(&req);
-        assert_eq!(status, 404);
-        let parsed = Json::parse(&body).expect("json");
+        let resp = handle(&req);
+        assert_eq!(resp.status, 404);
+        assert!(resp.header("Date").is_some());
+        let parsed = Json::parse(resp.body_str()).expect("json");
         assert_eq!(parsed.get("error").as_str(), Some("not_implemented"));
     }
 }

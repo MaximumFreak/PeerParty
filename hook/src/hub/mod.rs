@@ -16,7 +16,7 @@
 
 pub(crate) mod accounts;
 
-use crate::https::HttpsService;
+use crate::https::{HttpsService, SchannelService};
 use crate::invite::InviteCarrier;
 use crate::net::dns::DnsService;
 use crate::overlay::OverlayListener;
@@ -69,6 +69,13 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::braincloud::HTTPS,
     &crate::hydra::HTTPS,
     &crate::playfab::HTTPS,
+];
+
+pub static SCHANNEL: &[&SchannelService] = &[
+    &crate::demonware::SCHANNEL,
+    &crate::shift::SCHANNEL,
+    &crate::pros::SCHANNEL,
+    &crate::pragma::SCHANNEL,
 ];
 
 pub static INVITES: &[&InviteCarrier] = &[
@@ -129,6 +136,11 @@ mod tests {
         https.sort_unstable();
         listed.sort_unstable();
         assert_eq!(https, listed);
+        // Every SChannel service is registered on the HTTPS server and in the catalog.
+        for s in SCHANNEL {
+            assert!(HTTPS.iter().any(|h| h.name == s.name), "{}", s.name);
+            assert!(catalog::LAYERS.iter().any(|l| l.id == s.name), "{}", s.name);
+        }
         // Every DNS layer is a catalog layer.
         for d in DNS {
             assert!(

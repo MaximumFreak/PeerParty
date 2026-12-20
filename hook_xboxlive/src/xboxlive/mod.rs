@@ -49,7 +49,7 @@ use peerparty_core::{Event, JoinResult, Lobby, PeerId};
 
 pub use state::{XboxLiveState, state};
 
-use crate::https::server::Request;
+use crate::https::server::{HttpResponse, Request};
 use crate::log;
 use crate::net::{self, Front};
 use crate::util::json::Json;
@@ -371,33 +371,39 @@ pub fn shape(path: &str) -> String {
     out
 }
 
-/// Answers one request to an Xbox Live host: (HTTP status, JSON body).
-pub fn handle(req: &Request) -> (u16, String) {
+/// Answers one request to an Xbox Live host as a typed HTTP response.
+pub fn handle(req: &Request) -> HttpResponse {
     let host = req.header("Host").unwrap_or_default().to_ascii_lowercase();
     let Some(service) = service_of(&host) else {
-        return (404, String::new());
+        return HttpResponse::empty(404);
     };
     if net::lan().is_none() {
-        return (503, String::new());
+        return HttpResponse::empty(503);
     }
     if let Some(x) = own_xuid_for(&req.method, &host, &req.path) {
         learn(x);
     }
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
-    let (status, mut out) = match service {
+    let resp = match service {
         "mpsd" => mpsd::handle(req, &body),
-        "mpa" => mpa::handle(&req.method, &req.path, &body),
-        _ => api::route(service, &req.method, &req.path, &body, &directory()),
-    };
-    if service == "privacy"
-        && status == 200
-        && let Some((200, real_answer)) = real::ask(req)
-    {
-        real::learn(&req.method, &req.path, &body, &real_answer);
-        if let Some(merged) = api::merge_privacy(&req.method, &req.path, &out, &real_answer) {
-            out = merged;
+        "mpa" => mpa::handle(&req.method, &req.path, &body).into(),
+        _ => {
+            let (status, mut out) =
+                api::route(service, &req.method, &req.path, &body, &directory());
+            if service == "privacy"
+                && status == 200
+                && let Some((200, real_answer)) = real::ask(req)
+            {
+                real::learn(&req.method, &req.path, &body, &real_answer);
+                if let Some(merged) = api::merge_privacy(&req.method, &req.path, &out, &real_answer)
+                {
+                    out = merged;
+                }
+            }
+            HttpResponse::json(status, out)
         }
-    }
+    };
+    let status = resp.status;
     let shape = shape(&req.path);
     crate::log::throttled_key(("xboxlive", &req.method, &host, &shape, &status), 3, |n| {
         log!("xboxlive {} {host}{shape} -> {status} n={n}", req.method);
@@ -412,7 +418,7 @@ pub fn handle(req: &Request) -> (u16, String) {
             );
         });
     }
-    (status, out)
+    resp
 }
 
 // ---- LAN event pump for MPSD ----

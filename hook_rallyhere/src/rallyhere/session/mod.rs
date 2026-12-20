@@ -47,9 +47,11 @@ use crate::util::json::Json;
 
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use events::{Why, changes, on_events, start_pump, told};
+#[cfg(any(test, feature = "test-util"))]
+pub use routes::browser_entry;
 pub use routes::{
-    action, audit, browser, browser_entry, browser_set, create, get, health_config, join, kick,
-    leave, my_sessions, patch, queues, regions, templates,
+    action, audit, browser, browser_set, create, get, health_config, join, kick, leave,
+    my_sessions, patch, queues, regions, templates,
 };
 pub(super) use routes::{apply, find, no_lan, not_found, not_owner, search};
 

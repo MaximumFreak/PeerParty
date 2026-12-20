@@ -58,8 +58,9 @@ pub static HTTPS: HttpsService = HttpsService {
     name: "coherence",
     cert_names,
     is_host: config::is_host,
-    handle,
+    handle: |req| handle(req).into(),
     upgrade: Some(ws::serve_tls),
+    plain_upgrade: None,
     reads_root_early: wanted,
 };
 

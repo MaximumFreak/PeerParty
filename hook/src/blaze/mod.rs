@@ -66,6 +66,7 @@ pub static HTTPS: HttpsService = HttpsService {
     is_host,
     handle,
     upgrade: None,
+    plain_upgrade: None,
     reads_root_early: wanted,
 };
 
@@ -235,7 +236,7 @@ pub fn redirect(host: &str) -> Option<String> {
 }
 
 /// Dispatches HTTP / HTTPS requests routed to the EA Blaze / DirtySDK stand-in.
-pub fn handle(req: &Request) -> (u16, String) {
+pub fn handle(req: &Request) -> crate::https::HttpResponse {
     let ip = BOUND_IP.get().copied().unwrap_or(Ipv4Addr::LOCALHOST);
     let main_port = BOUND_MAIN_PORT.load(Ordering::Relaxed);
     let qos_port = qos::udp_port_or_default();

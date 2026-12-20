@@ -208,22 +208,31 @@ fn dirty_sdk_http_endpoints() {
     };
     let ip = Ipv4Addr::new(127, 80, 0, 1);
 
-    let (status, _) = qos::handle_http(&make_req("/qos/qos?vers=1"), ip, 42128, 17502);
-    assert_eq!(status, 200);
-    let (status, _) = qos::handle_http(&make_req("/qos/firewall?vers=1"), ip, 42128, 17502);
-    assert_eq!(status, 200);
-    let (status, _) = qos::handle_http(&make_req("/qos/firetype?vers=1"), ip, 42128, 17502);
-    assert_eq!(status, 200);
-    let (status, _) = qos::handle_http(
-        &make_req("/getPeerAddress?myIP=10.0.0.5&myPort=3659"),
-        ip,
-        42128,
-        17502,
+    assert_eq!(
+        qos::handle_http(&make_req("/qos/qos?vers=1"), ip, 42128, 17502).status,
+        200
     );
-    assert_eq!(status, 200);
-    let (status, body) = qos::handle_http(&make_req("/bytevault/unlocks"), ip, 42128, 17502);
-    assert_eq!(status, 200);
-    assert_eq!(body, "{}");
+    assert_eq!(
+        qos::handle_http(&make_req("/qos/firewall?vers=1"), ip, 42128, 17502).status,
+        200
+    );
+    assert_eq!(
+        qos::handle_http(&make_req("/qos/firetype?vers=1"), ip, 42128, 17502).status,
+        200
+    );
+    assert_eq!(
+        qos::handle_http(
+            &make_req("/getPeerAddress?myIP=10.0.0.5&myPort=3659"),
+            ip,
+            42128,
+            17502,
+        )
+        .status,
+        200
+    );
+    let resp = qos::handle_http(&make_req("/bytevault/unlocks"), ip, 42128, 17502);
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body_str(), "{}");
 }
 
 #[test]
@@ -498,7 +507,7 @@ fn demangler_rejects_malformed_query_params() {
         headers: Vec::new(),
         body: Vec::new(),
     };
-    let (status, _) = qos::handle_http(&req, Ipv4Addr::new(127, 80, 0, 1), 42128, 17502);
-    assert_eq!(status, 200);
+    let resp = qos::handle_http(&req, Ipv4Addr::new(127, 80, 0, 1), 42128, 17502);
+    assert_eq!(resp.status, 200);
     assert!(qos::udp_port_or_default() > 0);
 }

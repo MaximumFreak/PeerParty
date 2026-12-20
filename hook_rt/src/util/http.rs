@@ -21,6 +21,83 @@ impl Request {
     }
 }
 
+/// Typed HTTP/1.1 response returned by stand-in route handlers without thread-local
+/// header or binary-body side channels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// Builds a JSON response (`content_type` is empty for `204` or empty body).
+    pub fn json(status: u16, body: impl Into<String>) -> Self {
+        let body = body.into();
+        let content_type = if status == 204 || body.is_empty() {
+            ""
+        } else {
+            "application/json; charset=utf-8"
+        };
+        Self {
+            status,
+            content_type,
+            headers: Vec::new(),
+            body: body.into_bytes(),
+        }
+    }
+
+    /// Builds a response with no body and no `Content-Type`.
+    pub fn empty(status: u16) -> Self {
+        Self {
+            status,
+            content_type: "",
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    /// Builds a raw binary response with an explicit `Content-Type`.
+    pub fn binary(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            content_type,
+            headers: Vec::new(),
+            body,
+        }
+    }
+
+    /// Appends a response header unless its name or value contains header-splitting characters.
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        let name = name.into();
+        let value = value.into();
+        if !value.contains(['\r', '\n']) && !name.contains(['\r', '\n', ':']) {
+            self.headers.push((name, value));
+        }
+        self
+    }
+
+    /// Case-insensitive lookup for a response header.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Views the response body as UTF-8, or `""` if it is not valid UTF-8.
+    pub fn body_str(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap_or("")
+    }
+}
+
+impl From<(u16, String)> for HttpResponse {
+    fn from((status, body): (u16, String)) -> Self {
+        Self::json(status, body)
+    }
+}
+
 /// Where `needle` first starts in `hay`.
 pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() {
@@ -251,5 +328,35 @@ mod tests {
         assert_eq!(find(b"ab", b"abc"), None);
         assert_eq!(reason(503), "Service Unavailable");
         assert_eq!(reason(299), "Bad Request");
+    }
+
+    #[test]
+    fn http_response_constructors_and_header_sanitization() {
+        let json = HttpResponse::json(200, r#"{"ok":true}"#)
+            .with_header("ETag", "\"v1\"")
+            .with_header("Bad\r\nName", "x")
+            .with_header("Bad:Name", "x")
+            .with_header("BadVal", "a\nb");
+        assert_eq!(json.status, 200);
+        assert_eq!(json.content_type, "application/json; charset=utf-8");
+        assert_eq!(json.body_str(), r#"{"ok":true}"#);
+        assert_eq!(json.header("etag"), Some("\"v1\""));
+        assert_eq!(json.headers.len(), 1);
+
+        let nc = HttpResponse::json(204, "ignored");
+        assert_eq!(nc.content_type, "");
+        let empty = HttpResponse::empty(503);
+        assert_eq!(empty.status, 503);
+        assert_eq!(empty.content_type, "");
+        assert!(empty.body.is_empty());
+
+        let bin = HttpResponse::binary(200, "application/octet-stream", vec![0xFF, 0x00]);
+        assert_eq!(bin.content_type, "application/octet-stream");
+        assert_eq!(bin.body, vec![0xFF, 0x00]);
+        assert_eq!(bin.body_str(), "");
+
+        let from_tuple = HttpResponse::from((201, "{}".to_string()));
+        assert_eq!(from_tuple.status, 201);
+        assert_eq!(from_tuple.content_type, "application/json; charset=utf-8");
     }
 }

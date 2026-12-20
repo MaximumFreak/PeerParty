@@ -1,4 +1,4 @@
-//! What the launcher (peerparty.exe), the hook in the game and the LAN core agree on,
+//! What the app (peerparty.exe), the hook in the game and the LAN core agree on,
 //! in one crate both sides build from:
 //!
 //! - `env`: the `PEERPARTY_*` variables and how their values read.
@@ -15,12 +15,14 @@
 //!   mappings, or loopback TCP with a token and a file), as environment strings.
 //! - `session`: copies of a game sharing one screen.
 //! - `saves`: where players 2–4 keep their saves, and which paths are whose.
-//! - `icon_art`: the procedural PeerParty brand icon shared by `launcher/build.rs` and UI crates.
+//! - `icon_art`: the procedural PeerParty brand icon shared by `app/build.rs` and UI crates.
+//! - `detect`: static multiplayer SDK filename classification and `CompatInfo`.
 //!
 //! No dependencies and no OS calls: it builds for the x64 and x86 hooks and for Linux
 //! alike.
 
 pub mod catalog;
+pub mod detect;
 pub mod env;
 pub mod frame_ring;
 pub mod icon_art;
@@ -35,6 +37,7 @@ pub mod transport;
 pub use catalog::{
     ANTICHEAT_PATTERNS, FRONTS, LAYERS, LayerEntry, SDKS, SdkEntry, is_anticheat_name,
 };
+pub use detect::{CompatInfo, DetectedSdk, classify_sdk_filename};
 pub use env::{SdkMode, env_bool, parse_bool, parse_list, parse_mode};
 pub use input_shm::{
     InputHeader, InputMode, InputSnapshot, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,

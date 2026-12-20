@@ -10,36 +10,8 @@ use std::time::Duration;
 
 use super::tls::TlsStream;
 use crate::log;
-pub use crate::util::http::Request;
 use crate::util::http::{Dechunk, find, reason};
-
-thread_local! {
-    /// Headers the service asked for on the answer it is building.
-    static EXTRA: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Optional binary response body `(content_type, bytes)` set by a handler for
-    /// non-JSON endpoints (e.g. compressed binary config containers).
-    static BINARY: std::cell::RefCell<Option<(&'static str, Vec<u8>)>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Adds a header to the answer the calling service is building (`handle` returns only a
-/// status and a body). Call it from `handle`; it is dropped once the answer is sent.
-pub fn add_header(name: &str, value: &str) {
-    // A line break in either would split the head.
-    if !value.contains(['\r', '\n']) && !name.contains(['\r', '\n', ':']) {
-        EXTRA.with(|e| e.borrow_mut().push((name.to_string(), value.to_string())));
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn take_headers() -> Vec<(String, String)> {
-    EXTRA.with(|e| std::mem::take(&mut *e.borrow_mut()))
-}
-
-/// Replaces the response body for the current request with raw binary bytes and an
-/// explicit `Content-Type`. Call it from `handle`; cleared once the answer is sent.
-pub fn set_binary_body(content_type: &'static str, body: Vec<u8>) {
-    BINARY.with(|b| *b.borrow_mut() = Some((content_type, body)));
-}
+pub use crate::util::http::{HttpResponse, Request};
 
 fn connection_closes(req: &Request) -> bool {
     req.headers
@@ -112,38 +84,13 @@ pub fn serve_plain(mut conn: TcpStream) {
             return;
         }
         let service = super::service_for(req.header("Host"));
-        if req
-            .header("Upgrade")
-            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        if let Some(upgrade) = service.plain_upgrade
+            && req
+                .header("Upgrade")
+                .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
         {
-            if service.name == "nakama" {
-                crate::nakama::rt::serve_plain(conn, &req, pending);
-                return;
-            }
-            if service.name == "normcore" {
-                crate::normcore::ws::serve_plain(conn, &req, pending);
-                return;
-            }
-            if service.name == "pragma" {
-                crate::pragma::ws::serve_plain(conn, &req, pending);
-                return;
-            }
-            if service.name == "hydra" {
-                crate::hydra::ws::serve_plain(conn, &req, pending);
-                return;
-            }
-            if service.name == "braincloud" {
-                crate::braincloud::ws::serve_plain(conn, &req, pending);
-                return;
-            }
-            if service.name == "colyseus" {
-                crate::colyseus::ws::serve_plain(conn, &req, pending);
-                return;
-            }
-            if service.name == "photon" {
-                crate::photon::wss::serve_plain(conn, &req, pending);
-                return;
-            }
+            upgrade(conn, &req, pending);
+            return;
         }
         if !dispatch_request(&mut conn, service, &req, close) {
             return;
@@ -203,33 +150,20 @@ fn dispatch_request<S: Write>(
     req: &Request,
     close: bool,
 ) -> bool {
-    EXTRA.with(|e| e.borrow_mut().clear());
-    BINARY.with(|b| *b.borrow_mut() = None);
-    let (status, body) = (service.handle)(req);
-    let extra: String = EXTRA.with(|e| {
-        e.borrow_mut()
-            .drain(..)
-            .map(|(k, v)| format!("{k}: {v}\r\n"))
-            .collect()
-    });
-    let binary = BINARY.with(|b| b.borrow_mut().take());
-    let (content_type, payload): (&str, Vec<u8>) = match binary {
-        Some((ct, bytes)) => (ct, bytes),
-        None => (
-            if status == 204 || body.is_empty() {
-                ""
-            } else {
-                "application/json; charset=utf-8"
-            },
-            body.into_bytes(),
-        ),
-    };
+    let resp = (service.handle)(req);
+    let status = resp.status;
+    let extra: String = resp
+        .headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
+    let content_type = resp.content_type;
     let bodiless_status = status == 204 || status == 304;
     let suppress_body = bodiless_status || req.method == "HEAD";
     let content_length = if status == 204 {
         String::new()
     } else {
-        format!("Content-Length: {}\r\n", payload.len())
+        format!("Content-Length: {}\r\n", resp.body.len())
     };
     let head = format!(
         "HTTP/1.1 {status} {}\r\n{extra}{}{content_length}X-RequestId: peerparty\r\n{}\r\n",
@@ -243,7 +177,7 @@ fn dispatch_request<S: Write>(
     );
     let mut out = head.into_bytes();
     if !suppress_body {
-        out.extend_from_slice(&payload);
+        out.extend_from_slice(&resp.body);
     }
     stream.write_all(&out).is_ok() && !close
 }
@@ -436,13 +370,16 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_request_sends_binary_payload_and_clears_tls_slot() {
-        fn bin_handler(_: &Request) -> (u16, String) {
-            set_binary_body("application/octet-stream", vec![0xDE, 0xAD, 0xBE, 0xEF]);
-            (200, String::new())
+    fn dispatch_request_sends_binary_and_json_payloads() {
+        fn bin_handler(_: &Request) -> HttpResponse {
+            HttpResponse::binary(
+                200,
+                "application/octet-stream",
+                vec![0xDE, 0xAD, 0xBE, 0xEF],
+            )
         }
-        fn json_handler(_: &Request) -> (u16, String) {
-            (200, r#"{"ok":true}"#.into())
+        fn json_handler(_: &Request) -> HttpResponse {
+            HttpResponse::json(200, r#"{"ok":true}"#)
         }
         fn no_certs() -> Vec<&'static str> {
             Vec::new()
@@ -459,6 +396,7 @@ mod tests {
             is_host: never,
             handle: bin_handler,
             upgrade: None,
+            plain_upgrade: None,
             reads_root_early: no_early,
         };
         static JSON_SVC: super::super::HttpsService = super::super::HttpsService {
@@ -467,6 +405,7 @@ mod tests {
             is_host: never,
             handle: json_handler,
             upgrade: None,
+            plain_upgrade: None,
             reads_root_early: no_early,
         };
         let req = Request {
@@ -514,11 +453,11 @@ mod tests {
 
     #[test]
     fn head_and_204_suppress_body_and_connection_close_matches_token_list() {
-        fn ok_handler(_: &Request) -> (u16, String) {
-            (200, r#"{"ok":true}"#.into())
+        fn ok_handler(_: &Request) -> HttpResponse {
+            HttpResponse::json(200, r#"{"ok":true}"#)
         }
-        fn no_content_handler(_: &Request) -> (u16, String) {
-            (204, "ignored".into())
+        fn no_content_handler(_: &Request) -> HttpResponse {
+            HttpResponse::json(204, "ignored")
         }
         fn no_certs() -> Vec<&'static str> {
             Vec::new()
@@ -535,6 +474,7 @@ mod tests {
             is_host: never,
             handle: ok_handler,
             upgrade: None,
+            plain_upgrade: None,
             reads_root_early: no_early,
         };
         static NC_SVC: super::super::HttpsService = super::super::HttpsService {
@@ -543,6 +483,7 @@ mod tests {
             is_host: never,
             handle: no_content_handler,
             upgrade: None,
+            plain_upgrade: None,
             reads_root_early: no_early,
         };
         let head_req = Request {

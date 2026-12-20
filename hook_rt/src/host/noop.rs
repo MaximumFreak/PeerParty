@@ -1,7 +1,7 @@
 //! Zero-boilerplate no-op `Host` implementation for isolated unit tests.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
@@ -42,9 +42,23 @@ impl HttpsHost for NoopHost {
         false
     }
 
-    fn add_header(&self, _: &str, _: &str) {}
+    fn is_learned_host(&self, _: &str, _: &str) -> bool {
+        false
+    }
 
-    fn set_binary_body(&self, _: &'static str, _: Vec<u8>) {}
+    fn spawn_accept_loop(
+        &self,
+        _: TcpListener,
+        _: &'static str,
+        _: &'static str,
+        _: fn(TcpStream),
+    ) -> bool {
+        false
+    }
+
+    fn spawn_auto_listener(&self, _: TcpListener, _: &'static str, _: &'static str) -> bool {
+        false
+    }
 
     fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
         Err("noop host".to_string())

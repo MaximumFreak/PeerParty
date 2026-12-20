@@ -29,8 +29,9 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
     name: "playfab",
     cert_names: || vec!["*.playfabapi.com", "playfabapi.com"],
     is_host,
-    handle,
+    handle: |req| handle(req).into(),
     upgrade: None,
+    plain_upgrade: None,
     // PlayFab's Unity SDK calls through UnityWebRequest: UnityTls reads the ROOT store
     // itself, maybe long before the first lookup.
     reads_root_early: || peerparty_hook_playfab::game_wants() == Some(true),

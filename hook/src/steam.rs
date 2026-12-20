@@ -62,8 +62,9 @@ pub mod web {
         name: "steam",
         cert_names: || vec![HOST],
         is_host,
-        handle,
+        handle: |req| handle(req).into(),
         upgrade: None,
+        plain_upgrade: None,
         // UnityWebRequest's TLS reads the ROOT store itself, before the first lookup.
         reads_root_early: || decided_early() == Some(true),
     };

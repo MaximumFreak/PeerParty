@@ -19,7 +19,7 @@ pub(crate) mod ws;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config::HookConfig;
-use crate::https::{HttpsService, Request};
+use crate::https::{HttpResponse, HttpsService, Request};
 use crate::net::dns::DnsService;
 use crate::util::json::Json;
 
@@ -57,6 +57,7 @@ pub static HTTPS: HttpsService = HttpsService {
     is_host: config::is_host,
     handle,
     upgrade: Some(ws::serve_tls),
+    plain_upgrade: Some(ws::serve_plain),
     reads_root_early: wanted,
 };
 
@@ -197,7 +198,7 @@ fn dispatch(method: &str, path: &str, host: &str, body: &Json, allow_batch: bool
 }
 
 /// Top-level HTTPS/HTTP request handler for WB Games Hydra endpoints.
-pub fn handle(req: &Request) -> (u16, String) {
+pub fn handle(req: &Request) -> HttpResponse {
     ws::ensure_pump_started();
     let method = effective_method(req);
     let host = req.header("host").unwrap_or("wb-hydra.wbgames.com");
@@ -212,10 +213,9 @@ pub fn handle(req: &Request) -> (u16, String) {
 
     if wants_binary_response(req) {
         let encoded = codec::encode_value(&resp);
-        crate::https::server::set_binary_body(CONTENT_TYPE_HYDRA_BIN, encoded);
-        return (status, String::new());
+        return HttpResponse::binary(status, CONTENT_TYPE_HYDRA_BIN, encoded);
     }
-    (status, resp.to_string())
+    HttpResponse::json(status, resp.to_string())
 }
 
 #[cfg(test)]
@@ -234,9 +234,9 @@ mod tests {
             body: Vec::new(),
         };
         assert_eq!(effective_method(&req), "GET");
-        let (status, body) = handle(&req);
-        assert_eq!(status, 200);
-        assert!(Json::parse(&body).is_some());
+        let resp = handle(&req);
+        assert_eq!(resp.status, 200);
+        assert!(Json::parse(resp.body_str()).is_some());
 
         let shop = Request {
             method: "GET".into(),
@@ -244,8 +244,7 @@ mod tests {
             headers: vec![("Host".into(), "wb-hydra.wbgames.com".into())],
             body: Vec::new(),
         };
-        let (shop_status, _) = handle(&shop);
-        assert_eq!(shop_status, 503);
+        assert_eq!(handle(&shop).status, 503);
     }
 
     #[test]
@@ -289,8 +288,9 @@ mod tests {
             ],
             body: req_payload,
         };
-        let (status, text_body) = handle(&req);
-        assert_eq!(status, 200);
-        assert!(text_body.is_empty());
+        let resp = handle(&req);
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, CONTENT_TYPE_HYDRA_BIN);
+        assert!(!resp.body.is_empty());
     }
 }

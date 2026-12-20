@@ -69,8 +69,9 @@ pub static HTTPS: HttpsService = HttpsService {
     name: "gamespy",
     cert_names,
     is_host,
-    handle,
+    handle: |req| handle(req).into(),
     upgrade: None,
+    plain_upgrade: None,
     reads_root_early: wanted,
 };
 

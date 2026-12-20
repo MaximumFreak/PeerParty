@@ -1,6 +1,6 @@
 //! Zero-sized host adapter implementing `peerparty_hook_rt::host` capability traits.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
@@ -13,7 +13,7 @@ use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use crate::{
     child, config, curl, demonware, eos, gfwl, https, hub, invite, ipc, net, overlay, playfab,
-    saves, screen_prefs, shift, steam, sys, ugs, watch, xboxlive,
+    saves, screen_prefs, steam, sys, ugs, watch, xboxlive,
 };
 
 /// Zero-sized host adapter wired once into `peerparty_hook_rt::host::set_host`.
@@ -66,12 +66,27 @@ impl HttpsHost for HookHost {
         https::serving()
     }
 
-    fn add_header(&self, name: &str, value: &str) {
-        https::server::add_header(name, value);
+    fn is_learned_host(&self, service: &str, host: &str) -> bool {
+        https::learn::is_learned(service, host)
     }
 
-    fn set_binary_body(&self, content_type: &'static str, body: Vec<u8>) {
-        https::server::set_binary_body(content_type, body);
+    fn spawn_accept_loop(
+        &self,
+        listener: TcpListener,
+        accept_name: &'static str,
+        conn_name: &'static str,
+        handler: fn(TcpStream),
+    ) -> bool {
+        https::spawn_accept_loop(listener, accept_name, conn_name, handler)
+    }
+
+    fn spawn_auto_listener(
+        &self,
+        listener: TcpListener,
+        accept_name: &'static str,
+        conn_name: &'static str,
+    ) -> bool {
+        https::spawn_accept_loop(listener, accept_name, conn_name, https::server::serve_auto)
     }
 
     fn pass_on(
@@ -100,19 +115,11 @@ impl HttpsHost for HookHost {
     }
 
     fn schannel_active(&self) -> bool {
-        demonware::active()
-            || shift::active()
-            || crate::pros::active()
-            || crate::pros::wanted()
-            || crate::pragma::active()
-            || crate::pragma::wanted()
+        hub::SCHANNEL.iter().any(|s| (s.active_or_wanted)())
     }
 
     fn schannel_host(&self, host: &str) -> bool {
-        (demonware::active() && demonware::is_host(host))
-            || (shift::active() && shift::is_host(host))
-            || (crate::pros::active() && crate::pros::config::is_host(host))
-            || (crate::pragma::active() && crate::pragma::config::is_host(host))
+        hub::SCHANNEL.iter().any(|s| (s.is_active_host)(host))
     }
 }
 

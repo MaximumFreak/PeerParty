@@ -19,8 +19,9 @@ pub mod wss {
         cert_names: peerparty_hook_photon::wss::cert_names,
         is_host: peerparty_hook_photon::wss::is_wss_host,
         // Only WebSockets are served; Photon's servers answer no plain requests.
-        handle: |_| (404, "{}".to_string()),
+        handle: |_| crate::https::HttpResponse::json(404, "{}"),
         upgrade: Some(serve),
+        plain_upgrade: Some(serve_plain),
         // UnityTls may read the ROOT store before the first connection comes here.
         reads_root_early: peerparty_hook_photon::wss::reads_root_early,
     };

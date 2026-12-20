@@ -2,6 +2,7 @@
 //! playfab/, demonware/, xboxlive/, eos/, galaxy/) all build on these, and none of them
 //! reaches into another stand-in for one.
 //!
+//! - baas.rs: host pattern matching, bounded `config.json` loading, and SDK detection.
 //! - crypto.rs: SHA-256, SHA-1, MD5, AES (CBC, GCM), HMAC-SHA256, random bytes.
 //! - encoding.rs: base64 / base64url, GUID-shaped text, random text.
 //! - http.rs: HTTP/1.1 message pieces (chunked bodies, status reasons).
@@ -10,6 +11,7 @@
 //! - time.rs: Unix time and ISO 8601 dates.
 //! - ws.rs: WebSocket (RFC 6455) handshake and framing.
 
+pub mod baas;
 pub mod crypto;
 pub mod encoding;
 pub mod http;
