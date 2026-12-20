@@ -201,27 +201,76 @@ static MODULE: AtomicUsize = AtomicUsize::new(0);
 /// The SDK's row in vt::VERSIONS, once known.
 static ROW: OnceLock<Option<usize>> = OnceLock::new();
 
-fn image(base: usize) -> &'static [u8] {
+/// Reads and validates a mapped PE header, returning `(opt_off, count, opt_size, image_size)`.
+fn pe_header(base: usize) -> Option<(usize, usize, usize, usize)> {
     unsafe {
-        let nt = base + *((base + 0x3c) as *const u32) as usize;
-        let size = *((nt + 0x18 + 0x38) as *const u32) as usize;
-        std::slice::from_raw_parts(base as *const u8, size)
+        if base == 0 || (base as *const u16).read_unaligned() != 0x5a4d {
+            return None;
+        }
+        let lfanew = (base.checked_add(0x3c)? as *const u32).read_unaligned() as usize;
+        if lfanew > 0x1000 {
+            return None;
+        }
+        let nt = base.checked_add(lfanew)?;
+        if (nt as *const u32).read_unaligned() != 0x4550 {
+            return None;
+        }
+        let count = (nt.checked_add(6)? as *const u16).read_unaligned() as usize;
+        let opt_size = (nt.checked_add(20)? as *const u16).read_unaligned() as usize;
+        if count > 96 || opt_size < 60 {
+            return None;
+        }
+        let opt_off = lfanew.checked_add(24)?;
+        let opt = base.checked_add(opt_off)?;
+        if !matches!((opt as *const u16).read_unaligned(), 0x10b | 0x20b) {
+            return None;
+        }
+        let image_size = (opt.checked_add(56)? as *const u32).read_unaligned() as usize;
+        if image_size == 0
+            || image_size > isize::MAX as usize
+            || base.checked_add(image_size).is_none()
+            || opt_off.checked_add(opt_size).is_none_or(|e| e > image_size)
+        {
+            return None;
+        }
+        Some((opt_off, count, opt_size, image_size))
     }
+}
+
+fn image(base: usize) -> &'static [u8] {
+    let Some((_, _, _, image_size)) = pe_header(base) else {
+        return &[];
+    };
+    unsafe { std::slice::from_raw_parts(base as *const u8, image_size) }
 }
 
 /// (rva, size, characteristics) of each section.
 fn sections(base: usize) -> Vec<(usize, usize, u32)> {
+    let Some((opt_off, count, opt_size, image_size)) = pe_header(base) else {
+        return Vec::new();
+    };
+    let Some(sec_off) = opt_off.checked_add(opt_size) else {
+        return Vec::new();
+    };
+    let Some(table_len) = count.checked_mul(40) else {
+        return Vec::new();
+    };
+    if sec_off
+        .checked_add(table_len)
+        .is_none_or(|e| e > image_size)
+    {
+        return Vec::new();
+    }
+    let Some(first) = base.checked_add(sec_off) else {
+        return Vec::new();
+    };
     unsafe {
-        let nt = base + *((base + 0x3c) as *const u32) as usize;
-        let count = *((nt + 6) as *const u16) as usize;
-        let opt = *((nt + 20) as *const u16) as usize;
-        let first = nt + 24 + opt;
         (0..count)
             .map(|i| {
                 let s = first + i * 40;
-                let size = *((s + 8) as *const u32) as usize;
-                let rva = *((s + 12) as *const u32) as usize;
-                let ch = *((s + 36) as *const u32);
+                let size = ((s + 8) as *const u32).read_unaligned() as usize;
+                let rva = ((s + 12) as *const u32).read_unaligned() as usize;
+                let ch = ((s + 36) as *const u32).read_unaligned();
                 (rva, size, ch)
             })
             .collect()
