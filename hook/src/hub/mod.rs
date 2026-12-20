@@ -202,4 +202,24 @@ mod tests {
         }
         assert!(DNS.iter().all(|d| !(d.is_host)("www.example.com")));
     }
+
+    #[test]
+    fn schannel_active_or_wanted_includes_wanted_before_activation() {
+        let dw = SCHANNEL
+            .iter()
+            .find(|s| s.name == "demonware")
+            .expect("demonware SCHANNEL");
+        assert_eq!(
+            (dw.active_or_wanted)(),
+            crate::demonware::active() || peerparty_hook_demonware::wanted()
+        );
+        let sh = SCHANNEL
+            .iter()
+            .find(|s| s.name == "shift")
+            .expect("shift SCHANNEL");
+        assert_eq!(
+            (sh.active_or_wanted)(),
+            crate::shift::active() || peerparty_hook_shift::wanted()
+        );
+    }
 }

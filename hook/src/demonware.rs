@@ -17,7 +17,7 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
 /// Demonware uses Windows SChannel (via `sspicli`) for TLS.
 pub static SCHANNEL: crate::https::SchannelService = crate::https::SchannelService {
     name: "demonware",
-    active_or_wanted: active,
+    active_or_wanted: || active() || peerparty_hook_demonware::wanted(),
     is_active_host: |h| active() && is_host(h),
 };
 

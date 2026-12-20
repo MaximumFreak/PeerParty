@@ -29,7 +29,7 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
 /// Gearbox SHiFT uses Windows SChannel (via `sspicli`) for TLS.
 pub static SCHANNEL: crate::https::SchannelService = crate::https::SchannelService {
     name: "shift",
-    active_or_wanted: active,
+    active_or_wanted: || active() || peerparty_hook_shift::wanted(),
     is_active_host: |h| active() && is_host(h),
 };
 
