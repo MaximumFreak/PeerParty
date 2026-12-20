@@ -2601,9 +2601,27 @@ ffi_fn! {
         lock_sdk(&core.state, "discord.storage").push_cb(move || {
             if let Some(f) = callback {
                 match outcome {
-                    Ok(mut bytes) => unsafe {
-                        f(cb_data as *mut c_void, DISCORD_RESULT_OK, bytes.as_mut_ptr(), bytes.len() as u32);
-                    },
+                    Ok(mut bytes) => {
+                        if let Ok(len) = u32::try_from(bytes.len()) {
+                            unsafe {
+                                f(
+                                    cb_data as *mut c_void,
+                                    DISCORD_RESULT_OK,
+                                    bytes.as_mut_ptr(),
+                                    len,
+                                );
+                            }
+                        } else {
+                            unsafe {
+                                f(
+                                    cb_data as *mut c_void,
+                                    DISCORD_RESULT_INTERNAL_ERROR,
+                                    std::ptr::null_mut(),
+                                    0,
+                                );
+                            }
+                        }
+                    }
                     Err(e) => unsafe {
                         f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0);
                     },

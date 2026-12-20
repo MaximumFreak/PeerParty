@@ -137,13 +137,13 @@ fn asked(info: &DeviceCreateInfo) -> Vec<*const c_char> {
     if info.exts.is_null() || info.ext_count == 0 {
         return Vec::new();
     }
-    let Some(end) = crate::sys::win::readable_end(info.exts as usize) else {
+    let count = (info.ext_count as usize).min(MAX_DEVICE_EXTENSIONS);
+    let Some(bytes) = count.checked_mul(std::mem::size_of::<*const c_char>()) else {
         return Vec::new();
     };
-    let readable = end.saturating_sub(info.exts as usize) / std::mem::size_of::<*const c_char>();
-    let count = (info.ext_count as usize)
-        .min(MAX_DEVICE_EXTENSIONS)
-        .min(readable);
+    if !crate::sys::win::readable(info.exts as usize, bytes) {
+        return Vec::new();
+    }
     let Some(exts) =
         (unsafe { crate::sys::ffi::bounded_slice(info.exts, count, MAX_DEVICE_EXTENSIONS) })
     else {
