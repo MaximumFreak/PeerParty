@@ -5,8 +5,9 @@
 
 pub mod crash_report;
 pub mod display;
+pub mod game_state;
 pub mod i18n;
-pub mod icon_art;
+pub use peerparty_protocol::icon_art;
 pub mod launch_types;
 #[cfg_attr(not(unix), allow(dead_code))]
 pub mod linux_display;

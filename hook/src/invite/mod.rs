@@ -39,12 +39,9 @@ use peerparty_protocol::ipc::{InviteBlock, Notice};
 use crate::log;
 use crate::net::{self, Front};
 
-pub const EVENT_NAME: &str = "Local\\peerparty.invite";
-/// Set by the launcher's own "Invite" button: for the game that was last in front (the
-/// launcher is in front when its button is pressed, so no game is).
-pub const EVENT_LAST: &str = "Local\\peerparty.invite.last";
-/// Set by the copy that acts on either, so whoever asked can say whether a game did.
-pub const EVENT_ACK: &str = "Local\\peerparty.invite.ack";
+pub use peerparty_protocol::ipc::{
+    INVITE_ACK_EVENT as EVENT_ACK, INVITE_EVENT as EVENT_NAME, INVITE_LAST_EVENT as EVENT_LAST,
+};
 /// Four bytes shared by every hooked game: the process id of the one last in front.
 const FRONT_MAP: &str = "Local\\peerparty.front";
 

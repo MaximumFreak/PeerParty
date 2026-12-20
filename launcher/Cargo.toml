@@ -45,6 +45,7 @@ libc = { workspace = true }
 eframe = { workspace = true, features = ["x11", "wayland"] }
 
 [build-dependencies]
+peerparty_protocol = { path = "../protocol" }
 # The exe icon's larger images (build.rs); already in the build through image.
 png = "0.18"
 
@@ -52,10 +53,6 @@ png = "0.18"
 # Windows (build.rs runs on the building system, so this is the host's, not the target's).
 [target.'cfg(windows)'.build-dependencies]
 winresource = { workspace = true }
-
-# Tests only: the name matchers (ui/pattern.rs, ui/mainexe.rs) are checked against it.
-[dev-dependencies]
-regex = { workspace = true }
 
 [lints]
 workspace = true

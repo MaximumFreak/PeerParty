@@ -15,7 +15,7 @@ use peerparty_launcher_ui_kit::widgets;
 
 struct ActivePlayersCtx<'a> {
     view: &'a ShellSessionView,
-    game: &'a peerparty_launcher_overlay::GameState,
+    game: &'a peerparty_launcher_rt::game_state::GameState,
     active_copy: usize,
 }
 
@@ -23,7 +23,7 @@ struct PeerBucket<'a> {
     title: &'a str,
     icon: Icon,
     id_prefix: &'a str,
-    peers: &'a [&'a peerparty_launcher_overlay::Peer],
+    peers: &'a [&'a peerparty_launcher_rt::game_state::Peer],
 }
 
 impl ShellUi {
@@ -64,17 +64,17 @@ impl ShellUi {
             &view.session.copies,
             active_copy,
         );
-        let local_servers: Vec<&peerparty_launcher_overlay::Peer> = game
+        let local_servers: Vec<&peerparty_launcher_rt::game_state::Peer> = game
             .peers
             .iter()
             .filter(|p| p.server && (p.this_pc || p.via.is_empty() || p.via == "lan"))
             .collect();
-        let online_players: Vec<&peerparty_launcher_overlay::Peer> = game
+        let online_players: Vec<&peerparty_launcher_rt::game_state::Peer> = game
             .peers
             .iter()
             .filter(|p| !p.this_pc && !p.server && (p.via == "room" || p.public()))
             .collect();
-        let online_servers: Vec<&peerparty_launcher_overlay::Peer> = game
+        let online_servers: Vec<&peerparty_launcher_rt::game_state::Peer> = game
             .peers
             .iter()
             .filter(|p| p.server && !p.this_pc && (p.via == "room" || p.public()))
@@ -262,7 +262,9 @@ impl ShellUi {
                                 n = l.members.len(),
                                 max = l.max.max(l.members.len() as u32)
                             );
-                            if let Some(kind) = peerparty_launcher_overlay::lobby_kind(&l.kind) {
+                            if let Some(kind) =
+                                peerparty_launcher_rt::game_state::lobby_kind(&l.kind)
+                            {
                                 s.push_str(&format!(" · {kind}"));
                             }
                             s
@@ -370,8 +372,8 @@ impl ShellUi {
                         ui,
                         Icon::Warning,
                         WARN,
-                        &peerparty_launcher_overlay::other_version_title(game),
-                        &peerparty_launcher_overlay::other_version_detail(game),
+                        &peerparty_launcher_rt::game_state::other_version_title(game),
+                        &peerparty_launcher_rt::game_state::other_version_detail(game),
                         |_| {},
                     );
                 });
@@ -380,7 +382,7 @@ impl ShellUi {
 
             for layer in &game.layers_off {
                 ui.push_id(("players-layer-off", layer), |ui| {
-                    let (title, detail) = peerparty_launcher_overlay::layer_off_text(layer);
+                    let (title, detail) = peerparty_launcher_rt::game_state::layer_off_text(layer);
                     draw_warn_card(ui, Icon::Warning, WARN, &title, &detail, |_| {});
                 });
                 ui.add_space(8.0);
@@ -428,7 +430,8 @@ impl ShellUi {
     ) {
         let view = pctx.view;
         let game = pctx.game;
-        let mut photon_rooms: Vec<(usize, &peerparty_launcher_overlay::LobbyInfo)> = Vec::new();
+        let mut photon_rooms: Vec<(usize, &peerparty_launcher_rt::game_state::LobbyInfo)> =
+            Vec::new();
         if view.session.copies.is_empty() {
             if let Some(l) = game.lobby.as_ref().filter(|l| l.kind == "photon.room") {
                 photon_rooms.push((pctx.active_copy, l));
@@ -477,7 +480,7 @@ impl ShellUi {
         &mut self,
         ui: &mut egui::Ui,
         ci: usize,
-        l: &peerparty_launcher_overlay::LobbyInfo,
+        l: &peerparty_launcher_rt::game_state::LobbyInfo,
         total_players: usize,
     ) {
         let members: Vec<String> = l
@@ -576,7 +579,7 @@ impl ShellUi {
         let base_title = if is_code {
             t!("overlay.code_from", name = sender_name, code = inv.code)
         } else {
-            peerparty_launcher_overlay::invite_text(sender_name, &inv.kind)
+            peerparty_launcher_rt::game_state::invite_text(sender_name, &inv.kind)
         };
         let title = if view.session.total_players > 1 {
             format!("{base_title} → P{}", inv.copy_idx + 1)
@@ -674,8 +677,8 @@ impl ShellUi {
         &mut self,
         ui: &mut egui::Ui,
         pctx: &ActivePlayersCtx<'_>,
-        player_peers: &[Option<&peerparty_launcher_overlay::Peer>],
-        extra_local_players: &[&peerparty_launcher_overlay::Peer],
+        player_peers: &[Option<&peerparty_launcher_rt::game_state::Peer>],
+        extra_local_players: &[&peerparty_launcher_rt::game_state::Peer],
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
@@ -831,16 +834,16 @@ impl ShellUi {
 /// isolated Proton prefixes report `this_pc: false`, or by `this_pc` + IP/name fallback),
 /// returning `(matched_per_player, remaining_network_players)` with zero duplicates.
 pub(super) fn partition_local_peers<'a>(
-    game: &'a peerparty_launcher_overlay::GameState,
+    game: &'a peerparty_launcher_rt::game_state::GameState,
     players: &[super::ShellPlayerRow],
-    copies: &[peerparty_launcher_overlay::GameState],
+    copies: &[peerparty_launcher_rt::game_state::GameState],
     active_copy: usize,
 ) -> (
-    Vec<Option<&'a peerparty_launcher_overlay::Peer>>,
-    Vec<&'a peerparty_launcher_overlay::Peer>,
+    Vec<Option<&'a peerparty_launcher_rt::game_state::Peer>>,
+    Vec<&'a peerparty_launcher_rt::game_state::Peer>,
 ) {
     let mut matched_peer_ids: Vec<String> = Vec::new();
-    let mut player_peers: Vec<Option<&'a peerparty_launcher_overlay::Peer>> =
+    let mut player_peers: Vec<Option<&'a peerparty_launcher_rt::game_state::Peer>> =
         Vec::with_capacity(players.len());
     for pl in players {
         if pl.index == active_copy {
@@ -862,7 +865,7 @@ pub(super) fn partition_local_peers<'a>(
         }
         player_peers.push(found);
     }
-    let extra_local_players: Vec<&'a peerparty_launcher_overlay::Peer> = game
+    let extra_local_players: Vec<&'a peerparty_launcher_rt::game_state::Peer> = game
         .peers
         .iter()
         .filter(|p| {

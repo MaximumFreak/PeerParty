@@ -15,6 +15,7 @@
 //!   mappings, or loopback TCP with a token and a file), as environment strings.
 //! - `session`: copies of a game sharing one screen.
 //! - `saves`: where players 2–4 keep their saves, and which paths are whose.
+//! - `icon_art`: the procedural PeerParty brand icon shared by `launcher/build.rs` and UI crates.
 //!
 //! No dependencies and no OS calls: it builds for the x64 and x86 hooks and for Linux
 //! alike.
@@ -22,6 +23,7 @@
 pub mod catalog;
 pub mod env;
 pub mod frame_ring;
+pub mod icon_art;
 pub mod input_shm;
 pub mod ipc;
 pub mod json;

@@ -275,7 +275,7 @@ pub const INET_PORTMAP: &str = "PEERPARTY_INET_PORTMAP";
 pub const INET_PORT: &str = "PEERPARTY_INET_PORT";
 /// Static internet peer endpoints (`host:port`, comma/semicolon/space separated).
 pub const INET_PEERS: &str = "PEERPARTY_INET_PEERS";
-/// `1`: include unredacted internet peer addresses in diagnostic logs (`core/src/redact.rs`).
+/// `1`: include unredacted internet peer addresses in diagnostic logs (`base/src/redact.rs`).
 pub const INET_DEBUG: &str = "PEERPARTY_INET_DEBUG";
 /// `0`: disable IPv6 for internet play.
 pub const IPV6: &str = "PEERPARTY_IPV6";
@@ -285,6 +285,8 @@ pub const LAN_DISCOVERY: &str = "PEERPARTY_LAN_DISCOVERY";
 pub const PEERS: &str = "PEERPARTY_PEERS";
 /// `1`: bind sockets to `127.0.0.1` and suppress broadcast beacons (tests).
 pub const LOOPBACK: &str = "PEERPARTY_LOOPBACK";
+/// Test-only turn count override for core's `test_ports`.
+pub const TEST_TURNS: &str = "PEERPARTY_TEST_TURNS";
 
 // --- The launcher's own --------------------------------------------------------------------
 
@@ -501,53 +503,5 @@ mod tests {
         assert!(list_contains_ci("Steam,EOS", "eos"));
         assert!(list_contains_ci("steam, eos", " STEAM "));
         assert!(!list_contains_ci("steamown", "steam"), "whole items only");
-    }
-
-    #[test]
-    fn core_env_constants_match_protocol() {
-        fn parse_env_consts(src: &str) -> Vec<(&str, &str)> {
-            let mut out = Vec::new();
-            for line in src.lines() {
-                let line = line.trim();
-                let Some(rest) = line
-                    .strip_prefix("pub(crate) const ")
-                    .or_else(|| line.strip_prefix("pub const "))
-                else {
-                    continue;
-                };
-                let Some((name, rhs)) = rest.split_once(": &str = \"") else {
-                    continue;
-                };
-                let Some((val, _)) = rhs.split_once("\";") else {
-                    continue;
-                };
-                if val.starts_with("PEERPARTY_") {
-                    out.push((name.trim(), val));
-                }
-            }
-            out
-        }
-
-        let core_consts = parse_env_consts(include_str!("../../core/src/env.rs"));
-        let protocol_consts = parse_env_consts(include_str!("env.rs"));
-
-        assert!(
-            !core_consts.is_empty(),
-            "failed to parse any PEERPARTY_* constants from core/src/env.rs"
-        );
-        assert!(
-            !protocol_consts.is_empty(),
-            "failed to parse any PEERPARTY_* constants from protocol/src/env.rs"
-        );
-
-        for (name, val) in core_consts {
-            if val == "PEERPARTY_TEST_TURNS" {
-                continue;
-            }
-            assert!(
-                protocol_consts.contains(&(name, val)),
-                "core/src/env.rs constant {name} = {val:?} is missing or differs in protocol/src/env.rs"
-            );
-        }
     }
 }

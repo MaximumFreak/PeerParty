@@ -1,6 +1,6 @@
 //! The words the launcher window and the overlay show, in the user's language.
 //!
-//! Each language is one file in `launcher/locales/` (`key = text`, one per line, `#`
+//! Each language is one file in `launcher_rt/locales/` (`key = text`, one per line, `#`
 //! comments, `\n` for a line break, `{name}` for a value filled in), built into the
 //! program. Every language has every key (a test checks); one missing would show in
 //! English. A key with plural forms has `key.one`, `key.few`, `key.many` and `key.other`

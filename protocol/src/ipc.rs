@@ -27,6 +27,13 @@ pub const MAX_HOOK_LINE: usize = 4 << 20;
 /// The longest line the hook takes from the launcher (a frame name, settings, a paste).
 pub const MAX_HOST_LINE: usize = 1 << 20;
 
+/// Named Windows event the hook's invite thread watches (`--invite` / Invite button).
+pub const INVITE_EVENT: &str = "Local\\peerparty.invite";
+/// Named Windows event inviting from the last foreground game window.
+pub const INVITE_LAST_EVENT: &str = "Local\\peerparty.invite.last";
+/// Named Windows acknowledgement event signaled by the hook once it handles an invite trigger.
+pub const INVITE_ACK_EVENT: &str = "Local\\peerparty.invite.ack";
+
 /// The most items a notice's list keeps (services, layers), and the longest text kept.
 const MAX_ITEMS: usize = 32;
 const MAX_TEXT: usize = 4096;

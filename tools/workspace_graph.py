@@ -74,12 +74,8 @@ FULL_TRIGGER_DIRS = (
 )
 CROSS_CRATE_WATCH_DIRS = (
     "core/tests",
-    "launcher/locales",
     "docs/examples/patterns",
     "docs/examples/rallyhere",
-)
-CROSS_CRATE_WATCH_FILES = (
-    "hook/src/invite/mod.rs",
 )
 
 # PR path filters matching `.github/workflows/ci.yml` behavior.
@@ -491,12 +487,6 @@ def compute_ci_plan(
                 break
             elif f.startswith("core/tests/"):
                 core_tests_only = True
-            elif f.startswith("launcher/locales/"):
-                # launcher_rt/build.rs embeds launcher/locales/*.txt for i18n.rs.
-                if "launcher_rt" in member_set:
-                    changed_members.add("launcher_rt")
-                if "launcher" in member_set:
-                    changed_members.add("launcher")
             elif f.startswith("docs/examples/patterns/"):
                 # hook_rt unit tests include_str! docs/examples/patterns/*.json.
                 if "hook_rt" in member_set:
@@ -511,9 +501,6 @@ def compute_ci_plan(
                 owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
                 if owner is not None:
                     changed_members.add(owner)
-                    # launcher/src/backend/windows/invite.rs tests include_str! hook/src/invite/mod.rs.
-                    if f == "hook/src/invite/mod.rs" and "launcher" in member_set:
-                        changed_members.add("launcher")
                 else:
                     # Conservatively run the full suite on unrecognized paths.
                     run_all = True

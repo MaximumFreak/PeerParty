@@ -151,7 +151,7 @@ fn players_tab_renders_live_session_overlay_features_and_room_settings() {
         sync: StudioSync::Full,
         pictures: vec![None, None],
     };
-    let mut game = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
+    let mut game = peerparty_launcher_rt::game_state::GameState::from_json(&serde_json::json!({
         "t": "state",
         "me": {"id": "p1", "name": "Alice", "ip": "10.240.0.1"},
         "peers": [
@@ -210,7 +210,7 @@ fn players_tab_renders_live_session_overlay_features_and_room_settings() {
                 },
             ],
             game,
-            firewall: Some(peerparty_launcher_overlay::Firewall {
+            firewall: Some(peerparty_launcher_rt::game_state::Firewall {
                 title: "Windows Firewall blocks game.exe".into(),
                 detail: "Other players can't connect to you.".into(),
             }),
@@ -283,7 +283,7 @@ fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_ale
         sync: StudioSync::Full,
         pictures: vec![None, None],
     };
-    let copy0 = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
+    let copy0 = peerparty_launcher_rt::game_state::GameState::from_json(&serde_json::json!({
         "t": "state",
         "me": {"id": "p1", "name": "Timber", "ip": "10.251.9.41"},
         "peers": [
@@ -293,7 +293,7 @@ fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_ale
         "can_invite": true,
         "codes": true
     }));
-    let mut copy1 = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
+    let mut copy1 = peerparty_launcher_rt::game_state::GameState::from_json(&serde_json::json!({
         "t": "state",
         "me": {"id": "p2", "name": "Timber2", "ip": "10.251.9.42"},
         "peers": [
@@ -2566,12 +2566,12 @@ fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter(
 
 #[test]
 fn local_player_with_this_pc_false_matches_by_me_id_without_duplicating_in_your_network() {
-    let copy0 = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
+    let copy0 = peerparty_launcher_rt::game_state::GameState::from_json(&serde_json::json!({
         "t": "state",
         "me": {"id": "0e044255d791193587641c41eeb82667", "name": "PlayerOne", "ip": "10.243.174.220"},
         "peers": []
     }));
-    let copy1 = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
+    let copy1 = peerparty_launcher_rt::game_state::GameState::from_json(&serde_json::json!({
         "t": "state",
         "me": {"id": "1f6b79b90ebb7869101fad7f5248381c", "name": "PlayerOne (2)", "ip": "10.255.160.1"},
         "peers": [
@@ -2842,7 +2842,7 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
     );
 
     shell.gamebar_tip = true;
-    view.session.firewall = Some(peerparty_launcher_overlay::Firewall {
+    view.session.firewall = Some(peerparty_launcher_rt::game_state::Firewall {
         title: "Firewall blocked".into(),
         detail: "Allow PeerParty".into(),
     });

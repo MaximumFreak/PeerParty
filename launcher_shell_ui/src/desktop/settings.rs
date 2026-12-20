@@ -49,8 +49,8 @@ impl Tab {
 }
 
 #[cfg(test)]
-pub use peerparty_launcher_overlay::layer_name;
-pub use peerparty_launcher_overlay::{layer_off_effect, layers};
+pub use peerparty_launcher_rt::game_state::layer_name;
+pub use peerparty_launcher_rt::game_state::{layer_off_effect, layers};
 
 /// The modes a service can be in, in the order the labels list them.
 pub fn mode_values() -> [&'static str; 3] {

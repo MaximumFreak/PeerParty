@@ -11,7 +11,7 @@
 //! Nothing here knows about any SDK.
 
 pub mod crypto;
-mod env;
+pub(crate) use peerparty_protocol::env;
 #[cfg(test)]
 mod fuzz_tests;
 pub mod fwd;

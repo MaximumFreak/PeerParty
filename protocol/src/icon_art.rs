@@ -1,6 +1,7 @@
 //! PeerParty's icon: three coloured nodes joined in a triangle on a dark rounded tile,
 //! with confetti (a party of peers), drawn at any size. The window uses it, and
-//! `launcher/build.rs` draws the exe's `.ico` from it, so the two always match.
+//! `launcher/build.rs` draws the exe's `.ico` from it via `peerparty_protocol::icon_art`,
+//! so the two always match.
 //!
 //! Small sizes are drawn simpler, so they stay clean rather than blurred: below 48
 //! pixels the confetti goes, at 32 and below the nodes spread out, and at 24 and below

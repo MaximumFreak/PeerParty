@@ -128,6 +128,31 @@ class HygieneCheckTests(unittest.TestCase):
             (root / "core" / "src" / "real" / "mod.rs").write_text("// ok\n", encoding="utf-8")
             self.assertEqual(hc.check_empty_src_dirs(root, ["core"]), ["core/src/ghost"])
 
+    def test_check_cross_crate_reaches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "alpha" / "src" / "sub").mkdir(parents=True)
+            (root / "beta" / "src").mkdir(parents=True)
+            (root / "docs" / "examples").mkdir(parents=True)
+            (root / "beta" / "src" / "shared.rs").write_text("// beta\n", encoding="utf-8")
+            (root / "alpha" / "src" / "sibling.rs").write_text("// alpha\n", encoding="utf-8")
+            (root / "docs" / "examples" / "sample.json").write_text("{}\n", encoding="utf-8")
+            (root / "alpha" / "build.rs").write_text(
+                '#[path = "../beta/src/shared.rs"]\nmod shared;\n',
+                encoding="utf-8",
+            )
+            (root / "alpha" / "src" / "sub" / "mod.rs").write_text(
+                '#[path = "../sibling.rs"]\n'
+                "mod sibling;\n"
+                'const OK: &str = include_str!("../../../docs/examples/sample.json");\n'
+                'const BAD: &str = include_str!("../../../beta/src/shared.rs");\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_cross_crate_reaches(root, ["alpha", "beta"])
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("alpha/build.rs:1" in e and "`beta`" in e for e in errs), errs)
+            self.assertTrue(any("alpha/src/sub/mod.rs:4" in e and "`beta`" in e for e in errs), errs)
+
     def test_check_file_sizes_ratchet(self) -> None:
         import json
 

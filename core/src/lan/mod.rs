@@ -34,10 +34,10 @@ mod types;
 
 pub use channel::ChanState;
 use channel::*;
-#[cfg(any(test, feature = "test-util"))]
-pub use config::TestTiming;
 use config::*;
-pub use config::{Options, TestIntervals, choose_internet, internet_wanted};
+pub use config::{Options, choose_internet, internet_wanted};
+#[cfg(any(test, feature = "test-util"))]
+pub use config::{TestIntervals, TestTiming};
 use inet_host::*;
 pub use lobby::JoinCheck;
 use lobby::*;

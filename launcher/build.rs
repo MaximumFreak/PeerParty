@@ -3,7 +3,7 @@
 //! target directory inside the outer one: cargo locks per target directory, and a
 //! shared one would deadlock.
 //!
-//! Also gives the exe its resources: the icon (drawn from `launcher_rt/src/icon_art.rs`,
+//! Also gives the exe its resources: the icon (drawn from `protocol/src/icon_art.rs`,
 //! the window's too), a manifest (run as the user, never elevated; the Windows versions it
 //! knows), and a version resource naming it PeerParty. The version is the package version
 //! plus a build number, the commits since git's `v<version>` tag (`git describe`): 0.1.0.5
@@ -13,9 +13,6 @@
 
 use std::env;
 use std::path::PathBuf;
-
-#[path = "../launcher_rt/src/icon_art.rs"]
-mod icon_art;
 
 mod build_support;
 

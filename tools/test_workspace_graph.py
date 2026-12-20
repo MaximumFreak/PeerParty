@@ -156,7 +156,6 @@ class LiveWorkspaceTests(unittest.TestCase):
             *wg.HOOK_ROOT_FILES,
             *wg.FULL_TRIGGER_FILES,
             *wg.NON_CODE_FILES,
-            *wg.CROSS_CRATE_WATCH_FILES,
         ):
             self.assertTrue((root / rel).is_file(), f"Watched file missing on disk: {rel}")
 
@@ -182,11 +181,10 @@ class LiveWorkspaceTests(unittest.TestCase):
         # Verify each cross-crate watched path routes to its dependent workspace crate(s).
         cross_cases = [
             ("core/tests/sample.rs", "core_pkgs", g.pkg_name["core"]),
-            ("launcher/locales/en.txt", "launcher_pkgs", g.pkg_name["launcher_rt"]),
-            ("launcher/locales/en.txt", "launcher_pkgs", g.pkg_name["launcher"]),
+            ("launcher_rt/locales/en.txt", "launcher_pkgs", g.pkg_name["launcher_rt"]),
+            ("launcher_rt/locales/en.txt", "launcher_pkgs", g.pkg_name["launcher"]),
             ("docs/examples/patterns/sample.json", "hook_pkgs", g.pkg_name["hook_rt"]),
             ("docs/examples/rallyhere/sample.json", "hook_pkgs", g.pkg_name["hook_rallyhere"]),
-            ("hook/src/invite/mod.rs", "launcher_pkgs", g.pkg_name["launcher"]),
         ]
         for changed, bucket, expected_pkg in cross_cases:
             plan = wg.compute_ci_plan(
@@ -255,6 +253,10 @@ class LiveWorkspaceTests(unittest.TestCase):
                 frozenset(),
                 f"{m} violates launcher boundary: {sorted(g.deps[m])}",
             )
+
+        # Unified Shell UI and compact software overlay are sibling renderers; neither depends on the other.
+        self.assertNotIn("launcher_overlay", g.deps["launcher_shell_ui"])
+        self.assertNotIn("launcher_shell_ui", g.deps["launcher_overlay"])
 
         # Dependency DAG must be acyclic across non-dev edges.
         indeg = {m: len(g.deps[m]) for m in g.members}

@@ -45,7 +45,7 @@ FFI_ALLOWLIST = frozenset({
     ("hook_rt/src/sys/hook.rs", "on_enter"),
 })
 
-ENV_ALLOWLIST = frozenset({"protocol/src/env.rs", "core/src/env.rs"})
+ENV_ALLOWLIST = frozenset({"protocol/src/env.rs"})
 
 TEST_MOD_RE = re.compile(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+")
 FFI_FN_PREFIX_RE = re.compile(
@@ -221,6 +221,50 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 target = m.group(0).replace("\\", "/")
                 if not (root / target).exists():
                     errors.append(f"{rel_doc}:{ln}: broken path `{target}`")
+    return errors
+
+
+CROSS_CRATE_REACH_RE = re.compile(r'(?:#\[path\s*=\s*"([^"]+)"\]|\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*\))')
+
+
+def check_cross_crate_reaches(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Reject `#[path = ...]` or `include_str!/include_bytes!` reaching into another crate."""
+    root_resolved = root.resolve()
+    member_dirs = {m: (root_resolved / m).resolve() for m in members}
+    errors: list[str] = []
+    for member in sorted(members):
+        mdir = member_dirs[member]
+        rs_files: list[pathlib.Path] = []
+        build_rs = mdir / "build.rs"
+        if build_rs.is_file():
+            rs_files.append(build_rs)
+        for sub in ("src", "build_support"):
+            sub_dir = mdir / sub
+            if sub_dir.is_dir():
+                rs_files.extend(sorted(sub_dir.rglob("*.rs")))
+        for f in rs_files:
+            rel = f.relative_to(root_resolved).as_posix()
+            for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("//", 1)[0]
+                for m in CROSS_CRATE_REACH_RE.finditer(code):
+                    target = m.group(1) or m.group(2)
+                    if ".." not in target:
+                        continue
+                    try:
+                        resolved = (f.parent / target).resolve()
+                    except OSError:
+                        continue
+                    for other, odir in member_dirs.items():
+                        if other == member:
+                            continue
+                        try:
+                            resolved.relative_to(odir)
+                        except ValueError:
+                            continue
+                        errors.append(
+                            f"{rel}:{ln}: cross-crate path reach into `{other}` (`{target}`)"
+                        )
+                        break
     return errors
 
 
@@ -493,6 +537,10 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     empty_dirs = check_empty_src_dirs(root, members)
     if empty_dirs:
         raise SystemExit("Empty directories under workspace src/ trees:\n" + "\n".join(empty_dirs))
+
+    reach_errors = check_cross_crate_reaches(root, members)
+    if reach_errors:
+        raise SystemExit("Cross-crate filesystem reaches detected:\n" + "\n".join(reach_errors))
 
     size_errors = check_file_sizes(root, members)
     if size_errors:

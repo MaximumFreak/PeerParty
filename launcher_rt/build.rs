@@ -1,20 +1,16 @@
-//! Strips comments and blank lines from `launcher/locales/*.txt` and writes them to
+//! Strips comments and blank lines from `launcher_rt/locales/*.txt` and writes them to
 //! `OUT_DIR/locales/<code>.txt` for `i18n.rs`.
 
 use std::env;
 use std::path::{Path, PathBuf};
 
 fn locales(out: &Path) {
-    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let src = root.join("launcher").join("locales");
+    let src = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("locales");
     println!("cargo:rerun-if-changed={}", src.display());
     let dir = out.join("locales");
     std::fs::create_dir_all(&dir).expect("creating the locales folder");
     for e in std::fs::read_dir(&src)
-        .expect("reading launcher/locales")
+        .expect("reading launcher_rt/locales")
         .flatten()
     {
         let p = e.path();

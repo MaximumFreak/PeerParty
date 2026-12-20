@@ -20,12 +20,12 @@ use peerparty_launcher_ui_kit::widgets;
 struct LocalRowCtx<'a> {
     view: &'a ShellSessionView,
     active_copy: usize,
-    active_game: &'a peerparty_launcher_overlay::GameState,
+    active_game: &'a peerparty_launcher_rt::game_state::GameState,
     pl: &'a ShellPlayerRow,
     col: Color32,
     is_active: bool,
     is_starting: bool,
-    matched_peer: Option<&'a peerparty_launcher_overlay::Peer>,
+    matched_peer: Option<&'a peerparty_launcher_rt::game_state::Peer>,
     expanded: bool,
     has_own_ip: bool,
     local_ip: Option<String>,
@@ -38,9 +38,9 @@ impl ShellUi {
         ui: &mut egui::Ui,
         view: &ShellSessionView,
         active_copy: usize,
-        active_game: &peerparty_launcher_overlay::GameState,
+        active_game: &peerparty_launcher_rt::game_state::GameState,
         pl: &ShellPlayerRow,
-        matched_peer: Option<&peerparty_launcher_overlay::Peer>,
+        matched_peer: Option<&peerparty_launcher_rt::game_state::Peer>,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
@@ -274,7 +274,7 @@ impl ShellUi {
                         n = l.members.len(),
                         max = l.max.max(l.members.len() as u32)
                     );
-                    if let Some(kind) = peerparty_launcher_overlay::lobby_kind(&l.kind) {
+                    if let Some(kind) = peerparty_launcher_rt::game_state::lobby_kind(&l.kind) {
                         s.push_str(&format!(" · {kind}"));
                     }
                     s
@@ -421,7 +421,7 @@ impl ShellUi {
         &mut self,
         ui: &mut egui::Ui,
         row: &LocalRowCtx<'_>,
-        peer: &peerparty_launcher_overlay::Peer,
+        peer: &peerparty_launcher_rt::game_state::Peer,
         actions: &mut Vec<ShellAction>,
     ) {
         let extra_ip = peer_connect_ip(row.active_game, peer).filter(|ip| {
@@ -479,8 +479,8 @@ impl ShellUi {
         ui: &mut egui::Ui,
         active_copy: usize,
         total_players: usize,
-        game: &peerparty_launcher_overlay::GameState,
-        peer: &peerparty_launcher_overlay::Peer,
+        game: &peerparty_launcher_rt::game_state::GameState,
+        peer: &peerparty_launcher_rt::game_state::Peer,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
@@ -761,8 +761,8 @@ pub(super) fn draw_warn_card(
 }
 
 fn ping_of(
-    game: &peerparty_launcher_overlay::GameState,
-    p: &peerparty_launcher_overlay::Peer,
+    game: &peerparty_launcher_rt::game_state::GameState,
+    p: &peerparty_launcher_rt::game_state::Peer,
 ) -> Option<String> {
     if !(p.public() || p.via == "room") {
         return None;
@@ -781,8 +781,8 @@ fn ping_of(
 }
 
 fn ip_to_type(
-    game: &peerparty_launcher_overlay::GameState,
-    p: &peerparty_launcher_overlay::Peer,
+    game: &peerparty_launcher_rt::game_state::GameState,
+    p: &peerparty_launcher_rt::game_state::Peer,
 ) -> Option<String> {
     let (.., address, _) = game
         .internet
@@ -793,8 +793,8 @@ fn ip_to_type(
 }
 
 fn peer_connect_ip(
-    game: &peerparty_launcher_overlay::GameState,
-    p: &peerparty_launcher_overlay::Peer,
+    game: &peerparty_launcher_rt::game_state::GameState,
+    p: &peerparty_launcher_rt::game_state::Peer,
 ) -> Option<String> {
     p.shown_ip().or_else(|| ip_to_type(game, p))
 }
@@ -965,8 +965,8 @@ pub(super) fn ip_copy_pill(
 }
 
 pub(super) fn peer_detail(
-    game: &peerparty_launcher_overlay::GameState,
-    p: &peerparty_launcher_overlay::Peer,
+    game: &peerparty_launcher_rt::game_state::GameState,
+    p: &peerparty_launcher_rt::game_state::Peer,
     include_ip: bool,
 ) -> String {
     let mut parts = vec![if p.server {

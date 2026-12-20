@@ -64,7 +64,6 @@ pub fn emit_version_resource(root: &Path, out: &Path) {
     } else {
         format!("{major}.{minor}.{patch}.{build} ({describe})")
     };
-    println!("cargo:rerun-if-changed=../launcher_rt/src/icon_art.rs");
     let ico = out.join("peerparty.ico");
     std::fs::write(&ico, icon::ico_file(&[16, 20, 24, 32, 40, 48, 64, 256]))
         .expect("writing peerparty.ico");
