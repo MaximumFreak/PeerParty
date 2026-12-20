@@ -411,6 +411,8 @@ fn info_now() -> PointerInfo {
 /// no more for a pointer it didn't make). Asked with no room, the count it needs.
 unsafe fn one_entry(count: *mut u32, out: *mut PointerInfo) -> i32 {
     if count.is_null() {
+        // ERROR_INVALID_PARAMETER.
+        unsafe { windows_sys::Win32::Foundation::SetLastError(87) };
         return 0;
     }
     let room = unsafe { *count };
@@ -480,6 +482,8 @@ crate::sys::ffi::ffi_fn! {
     /// A mouse has no pen or touch data.
     unsafe extern "system" fn get_pen(id: u32, out: *mut u8) -> i32 {
         if on() && id == MOUSE_ID {
+            // ERROR_NOT_FOUND.
+            unsafe { windows_sys::Win32::Foundation::SetLastError(1168) };
             return 0;
         }
         HOOKS.get_pen.get().map_or(0, |h| unsafe { h.call(id, out) })
@@ -489,6 +493,8 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_touch(id: u32, out: *mut u8) -> i32 {
         if on() && id == MOUSE_ID {
+            // ERROR_NOT_FOUND.
+            unsafe { windows_sys::Win32::Foundation::SetLastError(1168) };
             return 0;
         }
         HOOKS.get_touch.get().map_or(0, |h| unsafe { h.call(id, out) })

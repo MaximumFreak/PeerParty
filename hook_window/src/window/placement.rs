@@ -827,7 +827,7 @@ crate::sys::ffi::ffi_fn! {
         const HWND_NOTOPMOST: isize = -2;
         if after == HWND_NOTOPMOST && (flags & SWP_SHOWWINDOW_FLAG) == 0 {
             let rc = unsafe { hook.call(h, after, nx, ny, ncx, ncy, flags) };
-            if flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
+            if rc != 0 && flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
                 tell_true_place(h, (x, y));
             }
             return rc;
@@ -837,7 +837,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let (nafter, nflags) = kept_window_pos_zorder(h, nflags, live_compositor_hwnd());
         let rc = unsafe { hook.call(h, nafter, nx, ny, ncx, ncy, nflags) };
-        if flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
+        if rc != 0 && flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
             tell_true_place(h, (x, y));
         }
         rc
@@ -855,7 +855,7 @@ crate::sys::ffi::ffi_fn! {
                     told_kept("MoveWindow");
                 }
                 let rc = unsafe { hook.call(h, p.x, p.y, tw, th, repaint) };
-                if (x, y) != (p.x, p.y) {
+                if rc != 0 && (x, y) != (p.x, p.y) {
                     tell_true_place(h, (x, y));
                 }
                 rc
@@ -1086,7 +1086,7 @@ crate::sys::ffi::ffi_fn! {
             told_kept("SetWindowPlacement");
         }
         let rc = unsafe { hook.call(h, &patched) };
-        if patched.show_cmd != SW_HIDE as u32 {
+        if rc != 0 && patched.show_cmd != SW_HIDE as u32 {
             sink_behind_compositor(h);
         }
         if rc != 0 && moved {
