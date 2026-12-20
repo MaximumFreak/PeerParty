@@ -29,7 +29,6 @@ pub mod input {
     static LAST_CURSOR: Mutex<Option<(Option<usize>, i32, i32)>> = Mutex::new(None);
     static KEYS_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
     static HOTKEY_HIT: AtomicU32 = AtomicU32::new(0);
-    static WATCHED_HOTKEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     static QUEUE: Mutex<Vec<Input>> = Mutex::new(Vec::new());
 
     /// Serializes cross-crate tests that mutate the shared input queue/cursor state.
@@ -90,9 +89,7 @@ pub mod input {
     }
 
     pub fn watch_hotkeys(vks: &[u32]) {
-        let mut w = WATCHED_HOTKEYS.lock();
-        w.clear();
-        w.extend_from_slice(vks);
+        peerparty_launcher_input::input_hub::linux_raw::set_watched_hotkeys(vks);
     }
 
     pub fn take_hotkey() -> Option<u32> {
@@ -164,7 +161,11 @@ pub mod input {
             }
             return false;
         }
-        if down && key_down(0x10) && !alt_down() && WATCHED_HOTKEYS.lock().contains(&vk) {
+        if down
+            && key_down(0x10)
+            && !alt_down()
+            && peerparty_launcher_input::input_hub::linux_raw::is_watched_hotkey(vk)
+        {
             HOTKEY_HIT.store(vk, Ordering::Release);
         }
         false

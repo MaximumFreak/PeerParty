@@ -465,6 +465,14 @@ mod runtime {
         direct::take_overlay_instance()
     }
 
+    pub fn set_watched_hotkeys(vks: &[u32]) {
+        direct::set_watched_hotkeys(vks);
+    }
+
+    pub fn is_watched_hotkey(vk: u32) -> bool {
+        direct::is_watched_hotkey(vk)
+    }
+
     pub fn evdev_has_keyboard() -> bool {
         EVDEV.has_kb.load(Ordering::Acquire)
     }
@@ -499,7 +507,7 @@ mod runtime {
                                 device,
                                 vk,
                                 down,
-                                |v| v == 0x09,
+                                |v| v == 0x09 || direct::is_watched_hotkey(u32::from(v)),
                                 release_held_keys_state
                             ),
                             KbStep::HotkeyTriggered
@@ -1087,9 +1095,9 @@ mod runtime {
 #[cfg(unix)]
 pub use runtime::{
     activity_for, ensure_global_monitor, evdev_has_keyboard, evdev_has_mouse, feed_x11_button,
-    feed_x11_key, feed_x11_motion, feed_x11_wheel, release_x11_fallback, set_routing,
-    should_drop_synthetic_wayland_key, should_drop_synthetic_wayland_mouse_button,
-    take_overlay_instance,
+    feed_x11_key, feed_x11_motion, feed_x11_wheel, is_watched_hotkey, release_x11_fallback,
+    set_routing, set_watched_hotkeys, should_drop_synthetic_wayland_key,
+    should_drop_synthetic_wayland_mouse_button, take_overlay_instance,
 };
 #[cfg(unix)]
 pub(crate) use runtime::{hotplug_gen, is_inotify_active, reset_transient_state};
