@@ -539,6 +539,70 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
             }
             (200, account_view_json(&st, tag, &default_name).to_string())
         }
+        ("POST", "/basic/accounts/external_identity") => {
+            if let Some(obj) = parsed.as_ref()
+                && let Some(svc) = obj
+                    .get_str("provider_service")
+                    .or_else(|| obj.get_str("providerService"))
+                && !svc.trim().is_empty()
+                && st.external.len() < MAX_ASSOC
+            {
+                let ns = obj
+                    .get_str("provider_namespace")
+                    .or_else(|| obj.get_str("providerNamespace"))
+                    .unwrap_or("");
+                let uid = obj
+                    .get_str("user_id")
+                    .or_else(|| obj.get_str("userId"))
+                    .filter(|s| !s.trim().is_empty())
+                    .map(clamp_str)
+                    .unwrap_or_else(|| tag.to_string());
+                let entry = (clamp_str(svc), uid, clamp_str(ns));
+                if !st.external.contains(&entry) {
+                    st.external.push(entry);
+                }
+            }
+            (
+                200,
+                Json::obj(vec![("result", Json::str("ok"))]).to_string(),
+            )
+        }
+        ("DELETE", "/basic/accounts/external_identity") => {
+            if let Some(obj) = parsed.as_ref() {
+                let svc = obj
+                    .get_str("provider_service")
+                    .or_else(|| obj.get_str("providerService"))
+                    .map(str::trim);
+                let uid = obj
+                    .get_str("user_id")
+                    .or_else(|| obj.get_str("userId"))
+                    .map(str::trim);
+                let ns = obj
+                    .get_str("provider_namespace")
+                    .or_else(|| obj.get_str("providerNamespace"))
+                    .map(str::trim);
+                st.external.retain(|(es, eu, en)| {
+                    if let Some(s) = svc
+                        && es != s
+                    {
+                        return true;
+                    }
+                    if let Some(u) = uid
+                        && eu != u
+                    {
+                        return true;
+                    }
+                    if let Some(n) = ns
+                        && !n.is_empty()
+                        && en != n
+                    {
+                        return true;
+                    }
+                    false
+                });
+            }
+            (200, account_view_json(&st, tag, &default_name).to_string())
+        }
         (
             "GET",
             "/basic/accounts/available"
@@ -847,6 +911,45 @@ mod tests {
         assert_eq!(
             Json::parse(&b3).expect("json").get_bool("available"),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn external_identity_attach_and_detach_round_trips() {
+        let (c1, b1) = handle_accounts(
+            "POST",
+            "/basic/accounts/external_identity",
+            r#"{"provider_service":"test_service","provider_namespace":"ns1","external_token":"tok"}"#,
+        );
+        assert_eq!(c1, 200);
+        assert_eq!(
+            Json::parse(&b1).expect("json").get_str("result"),
+            Some("ok")
+        );
+
+        let (c2, b2) = handle_accounts("GET", "/basic/accounts/me", "");
+        assert_eq!(c2, 200);
+        let j2 = Json::parse(&b2).expect("json");
+        assert!(
+            j2.get("external")
+                .as_arr()
+                .iter()
+                .any(|e| e.get_str("providerService") == Some("test_service")
+                    && e.get_str("providerNamespace") == Some("ns1"))
+        );
+
+        let (c3, b3) = handle_accounts(
+            "DELETE",
+            "/basic/accounts/external_identity",
+            r#"{"provider_service":"test_service","provider_namespace":"ns1"}"#,
+        );
+        assert_eq!(c3, 200);
+        let j3 = Json::parse(&b3).expect("json");
+        assert!(
+            !j3.get("external")
+                .as_arr()
+                .iter()
+                .any(|e| e.get_str("providerService") == Some("test_service"))
         );
     }
 }
