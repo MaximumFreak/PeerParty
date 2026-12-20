@@ -1,7 +1,7 @@
 //! ODIN Voice 1.x C ABI stand-in (`odin_startup` / `odin_v1.h`, 44 exports).
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -39,6 +39,8 @@ const ERR_UNSUPPORTED: OdinReturnCode = ERR_FLAG | 6;
 
 const DEFAULT_RATE: u32 = 48_000;
 const DEFAULT_CHANNELS: u8 = 2;
+const MAX_TARGET_PEERS: usize = 1024;
+const MAX_MIX_STREAMS: usize = 1024;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -914,11 +916,7 @@ unsafe fn read_cstr(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    // SAFETY: non-null C string pointer provided by caller.
-    unsafe { CStr::from_ptr(ptr) }
-        .to_str()
-        .ok()
-        .map(String::from)
+    crate::sys::read::utf8(ptr as usize, MAX_USER_DATA)
 }
 
 fn error_text(code: OdinReturnCode) -> &'static str {
@@ -1503,16 +1501,36 @@ crate::sys::ffi::ffi_fn! {
             );
             return ERR_NOT_INITIALIZED;
         }
-        if (data_length > 0 && data.is_null()) || data_length > MAX_MSG_LEN {
+        if data_length > MAX_MSG_LEN {
             return ERR_INVALID_ARGUMENT;
         }
         let payload = if data_length == 0 {
             Vec::new()
+        } else if !crate::sys::read::readable(data as usize, data_length) {
+            return ERR_INVALID_ARGUMENT;
         } else {
-            unsafe { std::slice::from_raw_parts(data, data_length) }.to_vec()
+            let Some(bytes) =
+                (unsafe { crate::sys::ffi::bounded_slice(data, data_length, MAX_MSG_LEN) })
+            else {
+                return ERR_INVALID_ARGUMENT;
+            };
+            bytes.to_vec()
         };
         let target_ids: Option<Vec<u64>> = if !peer_id_list.is_null() && peer_id_list_size > 0 {
-            Some(unsafe { std::slice::from_raw_parts(peer_id_list, peer_id_list_size) }.to_vec())
+            let Some(bytes) = peer_id_list_size.checked_mul(size_of::<u64>()) else {
+                return ERR_INVALID_ARGUMENT;
+            };
+            if peer_id_list_size > MAX_TARGET_PEERS
+                || !crate::sys::read::readable(peer_id_list as usize, bytes)
+            {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let Some(ids) = (unsafe {
+                crate::sys::ffi::bounded_slice(peer_id_list, peer_id_list_size, MAX_TARGET_PEERS)
+            }) else {
+                return ERR_INVALID_ARGUMENT;
+            };
+            Some(ids.to_vec())
         } else {
             None
         };
@@ -1761,15 +1779,24 @@ crate::sys::ffi::ffi_fn! {
         if out_buffer_len == 0 {
             return 0;
         }
-        if out_buffer.is_null() {
+        let Some(out_bytes) = out_buffer_len.checked_mul(size_of::<f32>()) else {
+            return ERR_INVALID_ARGUMENT;
+        };
+        if out_buffer_len > MAX_RING_SAMPLES
+            || !crate::sys::read::readable(out_buffer as usize, out_bytes)
+        {
             return ERR_INVALID_ARGUMENT;
         }
         let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
         let Some(st) = s.streams.get_mut(&stream) else {
             return ERR_INVALID_HANDLE;
         };
+        let Some(out) = (unsafe {
+            crate::sys::ffi::bounded_slice_mut(out_buffer, out_buffer_len, MAX_RING_SAMPLES)
+        }) else {
+            return ERR_INVALID_ARGUMENT;
+        };
         let n = st.ring.len().min(out_buffer_len);
-        let out = unsafe { std::slice::from_raw_parts_mut(out_buffer, out_buffer_len) };
         for slot in &mut out[..n] {
             *slot = st.ring.pop_front().unwrap_or(0.0);
         }
@@ -1838,15 +1865,38 @@ crate::sys::ffi::ffi_fn! {
         if out_buffer_len == 0 {
             return 0;
         }
-        if out_buffer.is_null() || (stream_count > 0 && streams.is_null()) {
+        let Some(out_bytes) = out_buffer_len.checked_mul(size_of::<f32>()) else {
+            return ERR_INVALID_ARGUMENT;
+        };
+        if out_buffer_len > MAX_RING_SAMPLES
+            || !crate::sys::read::readable(out_buffer as usize, out_bytes)
+        {
             return ERR_INVALID_ARGUMENT;
         }
-        let out = unsafe { std::slice::from_raw_parts_mut(out_buffer, out_buffer_len) };
-        out.fill(0.0);
+        let Some(out) = (unsafe {
+            crate::sys::ffi::bounded_slice_mut(out_buffer, out_buffer_len, MAX_RING_SAMPLES)
+        }) else {
+            return ERR_INVALID_ARGUMENT;
+        };
         if stream_count == 0 {
+            out.fill(0.0);
             return 0;
         }
-        let handles = unsafe { std::slice::from_raw_parts(streams, stream_count) };
+        let Some(streams_bytes) = stream_count.checked_mul(size_of::<OdinMediaStreamHandle>())
+        else {
+            return ERR_INVALID_ARGUMENT;
+        };
+        if stream_count > MAX_MIX_STREAMS
+            || !crate::sys::read::readable(streams as usize, streams_bytes)
+        {
+            return ERR_INVALID_ARGUMENT;
+        }
+        let Some(handles) =
+            (unsafe { crate::sys::ffi::bounded_slice(streams, stream_count, MAX_MIX_STREAMS) })
+        else {
+            return ERR_INVALID_ARGUMENT;
+        };
+        out.fill(0.0);
         let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
         let mut max_read = 0usize;
         for &h in handles {
@@ -1940,20 +1990,33 @@ crate::sys::ffi::ffi_fn! {
             );
             return ERR_NOT_INITIALIZED;
         }
-        if output_capacity.is_null() || (input_len > 0 && input.is_null()) {
+        if output_capacity.is_null() {
             return ERR_INVALID_ARGUMENT;
         }
+        let in_slice = if input_len == 0 {
+            &[]
+        } else {
+            let Some(in_bytes) = input_len.checked_mul(size_of::<f32>()) else {
+                return ERR_INVALID_ARGUMENT;
+            };
+            if input_len > MAX_RING_SAMPLES
+                || !crate::sys::read::readable(input as usize, in_bytes)
+            {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let Some(s) =
+                (unsafe { crate::sys::ffi::bounded_slice(input, input_len, MAX_RING_SAMPLES) })
+            else {
+                return ERR_INVALID_ARGUMENT;
+            };
+            s
+        };
         let cfg = {
             let s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
             let Some(r) = s.resamplers.get(&resampler) else {
                 return ERR_INVALID_HANDLE;
             };
             (r.from_rate, r.to_rate, r.channels)
-        };
-        let in_slice = if input_len == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(input, input_len) }
         };
         let resampled = convert_interleaved_f32(in_slice, cfg.0, cfg.2, cfg.1, cfg.2);
         let cap = unsafe { *output_capacity };
