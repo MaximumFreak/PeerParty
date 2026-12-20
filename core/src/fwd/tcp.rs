@@ -358,6 +358,33 @@ impl Forwarder {
         let socket = socket.to_string();
         {
             let mut st = self.st.lock();
+            if st.tcp.contains_key(&key) || st.connecting.contains(&key) {
+                // Asked again while it's open or connecting: the one there stands.
+                return;
+            }
+            let count = st
+                .tcp
+                .keys()
+                .chain(st.connecting.iter())
+                .filter(|(p, _)| *p == peer)
+                .count();
+            let public_total = if is_public {
+                st.tcp
+                    .keys()
+                    .chain(st.connecting.iter())
+                    .filter(|(p, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
+                    .count()
+            } else {
+                0
+            };
+            if count >= MAX_TCP_PER_PEER || (is_public && public_total >= MAX_PUBLIC_TCP_TOTAL) {
+                drop(st);
+                self.log_refused(&format!(
+                    "ipfwd: refused a TCP stream to port {port}: too many streams from that peer"
+                ));
+                self.lan.close(peer, Some(&socket));
+                return;
+            }
             st.connecting.insert(key.clone());
             self.sync_incoming_tcp(&st);
         }
