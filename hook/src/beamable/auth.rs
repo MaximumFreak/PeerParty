@@ -572,34 +572,39 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
                 let svc = obj
                     .get_str("provider_service")
                     .or_else(|| obj.get_str("providerService"))
-                    .map(str::trim);
+                    .map(clamp_str);
                 let uid = obj
                     .get_str("user_id")
                     .or_else(|| obj.get_str("userId"))
-                    .map(str::trim);
+                    .map(clamp_str);
                 let ns = obj
                     .get_str("provider_namespace")
                     .or_else(|| obj.get_str("providerNamespace"))
-                    .map(str::trim);
-                st.external.retain(|(es, eu, en)| {
-                    if let Some(s) = svc
-                        && es != s
-                    {
-                        return true;
-                    }
-                    if let Some(u) = uid
-                        && eu != u
-                    {
-                        return true;
-                    }
-                    if let Some(n) = ns
-                        && !n.is_empty()
-                        && en != n
-                    {
-                        return true;
-                    }
-                    false
-                });
+                    .map(clamp_str);
+                let has_filter = svc.as_deref().is_some_and(|s| !s.is_empty())
+                    || uid.as_deref().is_some_and(|s| !s.is_empty())
+                    || ns.as_deref().is_some_and(|s| !s.is_empty());
+                if has_filter {
+                    st.external.retain(|(es, eu, en)| {
+                        if let Some(s) = svc.as_deref()
+                            && es != s
+                        {
+                            return true;
+                        }
+                        if let Some(u) = uid.as_deref()
+                            && eu != u
+                        {
+                            return true;
+                        }
+                        if let Some(n) = ns.as_deref()
+                            && !n.is_empty()
+                            && en != n
+                        {
+                            return true;
+                        }
+                        false
+                    });
+                }
             }
             (200, account_view_json(&st, tag, &default_name).to_string())
         }
@@ -950,6 +955,44 @@ mod tests {
                 .as_arr()
                 .iter()
                 .any(|e| e.get_str("providerService") == Some("test_service"))
+        );
+    }
+
+    #[test]
+    fn external_identity_delete_ignores_empty_filters_and_clamps_long_fields() {
+        let long_svc = "s".repeat(MAX_FIELD_LEN + 32);
+        let clamped_svc = clamp_str(&long_svc);
+        let post_body =
+            format!(r#"{{"provider_service":"{long_svc}","provider_namespace":"ns_guard"}}"#);
+        let (c1, _) = handle_accounts("POST", "/basic/accounts/external_identity", &post_body);
+        assert_eq!(c1, 200);
+
+        for empty_body in ["{}", r#"{"provider_namespace":""}"#] {
+            let (cd, bd) =
+                handle_accounts("DELETE", "/basic/accounts/external_identity", empty_body);
+            assert_eq!(cd, 200);
+            let jd = Json::parse(&bd).expect("json");
+            assert!(
+                jd.get("external")
+                    .as_arr()
+                    .iter()
+                    .any(
+                        |e| e.get_str("providerService") == Some(clamped_svc.as_str())
+                            && e.get_str("providerNamespace") == Some("ns_guard")
+                    )
+            );
+        }
+
+        let del_body =
+            format!(r#"{{"provider_service":"{long_svc}","provider_namespace":"ns_guard"}}"#);
+        let (c2, b2) = handle_accounts("DELETE", "/basic/accounts/external_identity", &del_body);
+        assert_eq!(c2, 200);
+        let j2 = Json::parse(&b2).expect("json");
+        assert!(
+            !j2.get("external")
+                .as_arr()
+                .iter()
+                .any(|e| e.get_str("providerService") == Some(clamped_svc.as_str()))
         );
     }
 }
