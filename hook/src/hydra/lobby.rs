@@ -156,6 +156,21 @@ fn state() -> &'static Mutex<LobbyState> {
     STATE.get_or_init(|| Mutex::new("hydra.lobby", LobbyState::default()))
 }
 
+fn insert_lobby_bounded(st: &mut LobbyState, rec: HydraLobby) {
+    if st.lobbies.len() >= MAX_LOBBIES
+        && !st.lobbies.contains_key(&rec.lobby_id)
+        && let Some(evict) = st
+            .lobbies
+            .keys()
+            .find(|k| st.active_lobby_id.as_deref() != Some(k.as_str()))
+            .cloned()
+    {
+        st.lobbies.remove(&evict);
+    }
+    st.active_lobby_id = Some(rec.lobby_id.clone());
+    st.lobbies.insert(rec.lobby_id.clone(), rec);
+}
+
 fn ssc_ok(body: Json) -> (u16, Json) {
     (
         200,
@@ -466,17 +481,7 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
             rec.lan_lobby_id = publish_lan_lobby(&rec, ns);
             let doc = rec.to_document();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-            if st.lobbies.len() >= MAX_LOBBIES
-                && let Some(evict) = st
-                    .lobbies
-                    .keys()
-                    .find(|k| st.active_lobby_id.as_deref() != Some(k.as_str()))
-                    .cloned()
-            {
-                st.lobbies.remove(&evict);
-            }
-            st.active_lobby_id = Some(rec.lobby_id.clone());
-            st.lobbies.insert(rec.lobby_id.clone(), rec);
+            insert_lobby_bounded(&mut st, rec);
             ssc_ok(Json::obj(vec![("lobby", doc)]))
         }
         "join_party_lobby" | "join_custom_game_lobby" => {
@@ -539,8 +544,7 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
                 }
                 let doc = hl.to_document();
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-                st.active_lobby_id = Some(hl.lobby_id.clone());
-                st.lobbies.insert(hl.lobby_id.clone(), hl);
+                insert_lobby_bounded(&mut st, hl);
                 return ssc_ok(Json::obj(vec![("lobby", doc)]));
             }
             ssc_ok(Json::obj(vec![("ok", Json::Bool(true))]))
@@ -606,18 +610,33 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
         | "promote_to_lobby_leader"
         | "kick_from_lobby"
         | "set_world_buffs_for_custom_game" => {
-            let doc = {
+            let republish_attr = matches!(
+                verb,
+                "set_game_mode_for_custom_game"
+                    | "update_team_style_for_custom_game"
+                    | "reset_custom_lobby_to_defaults"
+            );
+            let (doc, to_publish) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
                 let active_id = st.active_lobby_id.clone();
                 if let Some(id) = active_id
                     && let Some(l) = st.lobbies.get_mut(&id)
                 {
                     apply_lobby_mutation(l, verb, &my_id, body);
-                    Some(l.to_document())
+                    let snap = if republish_attr && l.lan_lobby_id.is_some() {
+                        Some(l.clone())
+                    } else {
+                        None
+                    };
+                    (Some(l.to_document()), snap)
                 } else {
-                    None
+                    (None, None)
                 }
             };
+            if let Some(snap) = to_publish {
+                let ns = if snap.is_custom { MATCH_NS } else { PARTY_NS };
+                publish_lan_lobby(&snap, ns);
+            }
             ssc_ok(Json::obj(vec![(
                 "lobby",
                 doc.unwrap_or_else(|| Json::obj(vec![])),
@@ -936,5 +955,17 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn insert_lobby_bounded_caps_capacity() {
+        let mut st = LobbyState::default();
+        for i in 0..=MAX_LOBBIES + 4 {
+            let mut l = HydraLobby::new_local(format!("acct-{i}"), true);
+            l.lobby_id = format!("lobby-{i}");
+            insert_lobby_bounded(&mut st, l);
+        }
+        assert_eq!(st.lobbies.len(), MAX_LOBBIES);
+        assert!(st.active_lobby_id.is_some());
     }
 }

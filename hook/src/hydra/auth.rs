@@ -20,7 +20,7 @@ fn now_u64() -> u64 {
 
 use super::config::{
     account_id_of, local_identity, peer_from_account_id, public_id_of, resolve_display_name,
-    storage_dir,
+    storage_dir, tail_chars,
 };
 
 const MAX_OBJECTS: usize = 256;
@@ -57,7 +57,8 @@ const REFUSED_SSC_TOKENS: &[&str] = &[
 
 /// Returns `true` when an HTTP path touches store, purchase, or entitlement endpoints.
 pub fn is_refused_path(path: &str) -> bool {
-    let clean = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
+    let raw_clean = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
+    let clean = format!("/{}", raw_clean.trim_start_matches('/'));
     if REFUSED_PREFIXES
         .iter()
         .any(|p| clean == *p || clean.starts_with(&format!("{p}/")))
@@ -204,7 +205,7 @@ pub fn account_json(account_id: &str) -> Json {
         (public_id_of(peer), resolve_display_name(account_id))
     } else {
         (
-            format!("pp-{}", &account_id[account_id.len().saturating_sub(8)..]),
+            format!("pp-{}", tail_chars(account_id, 8)),
             resolve_display_name(account_id),
         )
     };
@@ -470,9 +471,10 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
 /// Handles `/objects/{type}/unique/{id}` and `/objects/{type}/unique/{id}/upsert`.
 pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
     let clean = path.split('?').next().unwrap_or(path);
-    let key = clean
-        .trim_start_matches("/objects/")
-        .trim_end_matches("/upsert")
+    let without_prefix = clean.strip_prefix("/objects/").unwrap_or(clean);
+    let key = without_prefix
+        .strip_suffix("/upsert")
+        .unwrap_or(without_prefix)
         .to_string();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
     ensure_loaded(&mut st);
@@ -553,11 +555,36 @@ mod tests {
     #[test]
     fn refuses_commerce_and_store_paths() {
         assert!(is_refused_path("/commerce/products"));
+        assert!(is_refused_path("//commerce/products"));
+        assert!(is_refused_path("///store/v1/catalog"));
         assert!(is_refused_path("/store/v1/catalog"));
         assert!(is_refused_path("/entitlements/me"));
         assert!(is_refused_path("/ssc/invoke/purchase_item"));
+        assert!(is_refused_path("//ssc/invoke/buy_bundle"));
         assert!(!is_refused_path("/access"));
         assert!(!is_refused_path("/ssc/invoke/create_custom_game_lobby"));
+    }
+
+    #[test]
+    fn account_json_and_objects_handle_edge_cases_safely() {
+        let acct = account_json("ññññññññññ");
+        assert!(
+            acct.get_str("public_id")
+                .is_some_and(|p| p.starts_with("pp-"))
+        );
+
+        let (code, obj) = handle_objects(
+            "PUT",
+            "/objects/sample/upsert/upsert",
+            &Json::obj(vec![("v", Json::U64(1))]),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(obj.get_str("id"), Some("sample/upsert"));
+        let _ = handle_objects(
+            "DELETE",
+            "/objects/sample/upsert/upsert",
+            &Json::obj(vec![]),
+        );
     }
 
     #[test]

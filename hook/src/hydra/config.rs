@@ -226,6 +226,19 @@ pub fn local_identity() -> (PeerId, String, String, String) {
     (peer, account_id_of(peer), public_id_of(peer), name)
 }
 
+/// Returns the last `max_chars` Unicode scalar values of `s` without splitting UTF-8 bytes.
+pub(crate) fn tail_chars(s: &str, max_chars: usize) -> &str {
+    if max_chars == 0 {
+        return "";
+    }
+    let start = s
+        .char_indices()
+        .rev()
+        .nth(max_chars.saturating_sub(1))
+        .map_or(0, |(idx, _)| idx);
+    &s[start..]
+}
+
 /// Resolves a display name for a PeerParty-derived Hydra account ID.
 pub fn resolve_display_name(account_id: &str) -> String {
     let (_, my_id, _, my_name) = local_identity();
@@ -239,10 +252,7 @@ pub fn resolve_display_name(account_id: &str) -> String {
     {
         return name;
     }
-    format!(
-        "Player-{}",
-        &account_id[account_id.len().saturating_sub(6)..]
-    )
+    format!("Player-{}", tail_chars(account_id, 6))
 }
 
 #[cfg(test)]
@@ -274,5 +284,16 @@ mod tests {
         assert_eq!(id.len(), 32);
         assert_eq!(peer_from_account_id(&id), Some(p));
         assert_eq!(peer_from_account_id("deadbeef"), None);
+    }
+
+    #[test]
+    fn tail_chars_handles_multibyte_utf8_without_panicking() {
+        assert_eq!(tail_chars("abcdefghij", 6), "efghij");
+        assert_eq!(tail_chars("abc", 8), "abc");
+        assert_eq!(tail_chars("ñññññññññ", 6), "ññññññ");
+        assert_eq!(tail_chars("aébécé", 4), "bécé");
+        assert_eq!(tail_chars("", 4), "");
+        assert_eq!(tail_chars("abc", 0), "");
+        assert!(resolve_display_name("ñññññññññ").starts_with("Player-"));
     }
 }
