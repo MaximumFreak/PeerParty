@@ -1605,6 +1605,9 @@ mod run {
             .collect();
 
         let all_inputs: Vec<launch::SlotInput> = (0..count).map(|s| split.input(s)).collect();
+        if is_unified_launch_canceled() {
+            return Ok(Exited(Some(0)));
+        }
         let mut prewarmed_input = (count > 1).then(|| host::PrewarmedInput::prepare(&all_inputs));
         let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
         let initial_count = if simultaneous { count } else { 1 };
@@ -1675,6 +1678,12 @@ mod run {
 
         let mut launches = Vec::with_capacity(initial_count as usize);
         for slot in 0..initial_count {
+            if is_unified_launch_canceled() {
+                let pids = std::mem::take(&mut *shared_pids.lock());
+                let waiters = std::mem::take(&mut *shared_waiters.lock());
+                stop_and_wait_copies(&pids, waiters);
+                return Ok(Exited(Some(0)));
+            }
             let (pane, virt) =
                 initial_slot_geometry(&panes, &slots, slot, split.render_scale, count);
             let initial_snap = prewarmed_input
@@ -1767,13 +1776,12 @@ mod run {
     #[cfg(not(target_os = "linux"))]
     fn kill_descendants(_root_pid: u32, _sig: libc::c_int) {}
 
-    /// A session that couldn't start every copy: the ones started go (their whole process
-    /// groups), and are waited for up to a bounded deadline.
-    fn abandon(
-        pids: &[(u32, Arc<AtomicBool>)],
-        waiters: Vec<(u32, Waiter)>,
-        e: LaunchError,
-    ) -> LaunchError {
+    fn is_unified_launch_canceled() -> bool {
+        peerparty_launcher_rt::shell_state::is_unified_shell_mode()
+            && peerparty_launcher_rt::shell_state::take_close_asked()
+    }
+
+    fn stop_and_wait_copies(pids: &[(u32, Arc<AtomicBool>)], waiters: Vec<(u32, Waiter)>) {
         for (pid, ended) in pids {
             if !ended.load(Ordering::SeqCst) {
                 kill_descendants(*pid, libc::SIGKILL);
@@ -1789,6 +1797,16 @@ mod run {
                 let _ = w.join();
             }
         }
+    }
+
+    /// A session that couldn't start every copy: the ones started go (their whole process
+    /// groups), and are waited for up to a bounded deadline.
+    fn abandon(
+        pids: &[(u32, Arc<AtomicBool>)],
+        waiters: Vec<(u32, Waiter)>,
+        e: LaunchError,
+    ) -> LaunchError {
+        stop_and_wait_copies(pids, waiters);
         e
     }
 
