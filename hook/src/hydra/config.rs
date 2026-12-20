@@ -1,10 +1,10 @@
 //! Host configuration, SDK detection, and synthetic identity helpers for the
 //! WB Games Hydra local LAN stand-in.
 //!
-//! Built-in hosts cover `wbgames.com` and `*.wbgames.com` (including
-//! `wb-hydra.wbgames.com`, `dokken-api.wbgames.com`, `api.wbgames.com`,
-//! `account.wbgames.com`, and realtime subdomains). Custom deployments can be
-//! added via `PEERPARTY_HYDRA_HOSTS` or
+//! Built-in hosts cover `wbgames.com`, `*.wbgames.com`, `wbagora.com`, and
+//! `*.wbagora.com` (including `wb-hydra.wbgames.com`, `dokken-api.wbgames.com`,
+//! `api.wbgames.com`, `account.wbgames.com`, `api.wbagora.com`, and realtime
+//! subdomains). Custom deployments can be added via `PEERPARTY_HYDRA_HOSTS` or
 //! `%LOCALAPPDATA%\peerparty\hydra\<game>\config.json` (`{"hosts": [...]}`).
 
 use std::path::{Path, PathBuf};
@@ -24,8 +24,8 @@ pub const MAX_HOSTS: usize = 64;
 const MAX_HOST_LEN: usize = 255;
 
 /// Built-in cloud apexes and suffixes covering WB Games Hydra endpoints.
-const BUILTIN_APEXES: &[&str] = &["wbgames.com"];
-const BUILTIN_SUFFIXES: &[&str] = &[".wbgames.com"];
+const BUILTIN_APEXES: &[&str] = &["wbgames.com", "wbagora.com"];
+const BUILTIN_SUFFIXES: &[&str] = &[".wbgames.com", ".wbagora.com"];
 
 /// Known Hydra SDK module prefixes beside the game executable.
 const SDK_MARKER_PREFIXES: &[&str] = &["hydrasdk", "wbhydra", "wbgames"];
@@ -256,7 +256,11 @@ mod tests {
         assert!(is_host("API.WBGAMES.COM"));
         assert!(is_host("account.wbgames.com."));
         assert!(is_host("wbgames.com"));
+        assert!(is_host("wbagora.com"));
+        assert!(is_host("api.wbagora.com"));
+        assert!(is_host("app-api.wbagora.com:443"));
         assert!(!is_host("notwbgames.com"));
+        assert!(!is_host("notwbagora.com"));
         assert!(!is_host("example.org"));
     }
 

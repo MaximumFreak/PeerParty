@@ -476,6 +476,15 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
         .to_string();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
     ensure_loaded(&mut st);
+    if method == "DELETE" {
+        if st.objects.remove(&key).is_some() {
+            persist_locked(&st);
+        }
+        return (
+            200,
+            Json::obj(vec![("id", Json::str(&key)), ("deleted", Json::Bool(true))]),
+        );
+    }
     if method == "PUT" || method == "POST" || clean.ends_with("/upsert") {
         let serialized = body.to_string();
         if serialized.len() <= MAX_OBJECT_BYTES
