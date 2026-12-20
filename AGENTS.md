@@ -5,7 +5,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 
 ## Layout
 
-The workspace has 45 crates (see `Cargo.toml`):
+The workspace has 52 crates (see `Cargo.toml`):
 
 - `base`: low-level primitives shared across hooks, app, and LAN core (`sync` including
   non-poisoning locks and `traced::Mutex`, `seqlock`, `com` RAII `ComPtr<T>`/`ComRef<'a, T>`,
@@ -50,14 +50,21 @@ The workspace has 45 crates (see `Cargo.toml`):
 - `hook_colyseus`: Colyseus HTTP matchmaking and WebSocket room relay stand-in layer extracted from `hook`.
 - `hook_lootlocker`: LootLocker Game API session, player, social, storage, and leaderboard stand-in layer extracted from `hook`.
 - `hook_nakama`: Nakama REST (`/v2/...`) and Realtime WebSocket (`/ws`) match, party, matchmaker, and storage stand-in layer extracted from `hook`.
-- `hook`: the DLL injected into the game. Wires the extracted `hook_*` crates together via
-  `host.rs` (implementing `hook_rt::host::Host`), `watch/` (detecting SDK module loads),
-  and thin per-layer adapters; also hosts 7 newer protocol/BaaS SDK modules (`blaze`,
-  `gamespy`, `hydra`, `normcore`, `pragma`, `pros`, `ubisoft`) alongside `curl/` (the
-  game's own libcurl hooks, exported or pattern-matched via `hook_rt::config::hooks`),
-  `https/` (local HTTPS server), `net/` (shared LAN, DNS, and the typed-IP forwarder),
-  `ipc.rs`, `hub/`, `invite/`, `overlay.rs`, `child/`, `instance.rs`, `cpu.rs`,
-  `screen_prefs.rs`, `vr.rs`, and `sys/` (import-swap and exit logging).
+- `hook_blaze`: EA Blaze and DirtySDK Redirector, Fire2/TDF RPC, QoS, and Demangler stand-in layer extracted from `hook`.
+- `hook_gamespy`: GameSpy QR2/QR1, Master Server V2/V1, GPCM, GPSP, GameStats, NatNeg, and Sake HTTP stand-in layer extracted from `hook`.
+- `hook_hydra`: WB Games Hydra REST, `application/x-ag-binary` codec, Realtime WebSocket, and rollback match stand-in layer extracted from `hook`.
+- `hook_normcore`: Normcore Matcher HTTP/WebSocket, LAN room coordination, and native `RealtimeClient` hook layer extracted from `hook`.
+- `hook_pragma`: Pragma Engine HTTP/WebSocket JSON-RPC, gateway ports, party/game instance, and storage stand-in layer extracted from `hook`.
+- `hook_pros`: PROS / Hydra gRPC, EDS port, Push WebSocket, party/session, and storage stand-in layer extracted from `hook`.
+- `hook_ubisoft`: Ubisoft Connect Services REST, Quazal (PRUDP/RMC), and Storm NAT/Echo/WebSocket stand-in layer extracted from `hook`.
+- `hook`: the DLL injected into the game. Pure composition root wiring all extracted
+  `hook_*` SDK and subsystem crates together via `host.rs` (implementing
+  `hook_rt::host::Host`), `watch/` (detecting SDK module loads), and thin per-layer
+  adapters alongside `curl/` (the game's own libcurl hooks, exported or pattern-matched
+  via `hook_rt::config::hooks`), `https/` (local HTTPS server), `net/` (shared LAN, DNS,
+  and the typed-IP forwarder), `ipc.rs`, `hub/`, `invite/`, `overlay.rs`, `child/`,
+  `instance.rs`, `cpu.rs`, `screen_prefs.rs`, `vr.rs`, and `sys/` (import-swap and exit
+  logging).
 - `rt`: shared launcher runtime (`os`, `portable`, `i18n`, `launch_types`, `logging`, `store`, `display`, `linux_display`, `mmap`, `pin`, `shell_state`, `steamos`, `icon_art`) modularized from `app` so launcher subsystems can compile as separate workspace crates.
 - `input`: controller, HID, WGI, Linux evdev, Steam Deck hidraw, Raw Input, and per-copy virtual input hub (`pad`, `input_hub`, `input`, `wgi_pads`, `linux_pads`, `steamdeck_hid`, `wake`) modularized from `app`.
 - `gfx`: D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HDR tone mapping, pane geometry, and GPU/software egui rendering (`gpu`, `gpu_egui`, `vkblit`, `vkblit_shaders`, `dmabuf`, `tonemap`, `ring`, `frame`, `raster`, `geometry`) modularized from `app`.
