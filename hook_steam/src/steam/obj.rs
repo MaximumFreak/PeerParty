@@ -2201,9 +2201,13 @@ fn legacy_version(l: &Legacy, real: usize) -> Option<&str> {
         let flat = STATE.flat.flat_all.get();
         let v = flat.and_then(|flat| {
             version_from_vtable(l.family, flat, |i| unsafe {
-                let vt = *(real as *const usize);
-                let p = vt + i * size_of::<usize>();
-                crate::sys::read::readable(p, size_of::<usize>()).then(|| *(p as *const usize))
+                if !crate::sys::read::readable(real, size_of::<usize>()) {
+                    return None;
+                }
+                let vt = (real as *const usize).read_unaligned();
+                let p = vt.checked_add(i.checked_mul(size_of::<usize>())?)?;
+                crate::sys::read::readable(p, size_of::<usize>())
+                    .then(|| (p as *const usize).read_unaligned())
             })
         });
         if let Some(v) = v {
@@ -2298,39 +2302,41 @@ mod rtti {
     const P: usize = size_of::<usize>();
 
     unsafe fn word(p: usize) -> Option<usize> {
-        readable(p, P).then(|| unsafe { *(p as *const usize) })
+        readable(p, P).then(|| unsafe { (p as *const usize).read_unaligned() })
     }
 
     unsafe fn u32_at(p: usize) -> Option<u32> {
-        readable(p, 4).then(|| unsafe { *(p as *const u32) })
+        readable(p, 4).then(|| unsafe { (p as *const u32).read_unaligned() })
     }
 
     /// x64 locators hold image-relative offsets (signature 1, with the locator's own
     /// offset to find the image); x86 ones hold pointers (signature 0).
     unsafe fn at(p: usize, field: usize, image: usize) -> Option<usize> {
-        let v = unsafe { u32_at(p + field) }? as usize;
-        Some(if cfg!(target_pointer_width = "64") {
-            image + v
+        let v = unsafe { u32_at(p.checked_add(field)?) }? as usize;
+        if cfg!(target_pointer_width = "64") {
+            image.checked_add(v)
         } else {
-            v
-        })
+            Some(v)
+        }
     }
 
     /// The image a locator at `col` belongs to, when `col` is one.
     unsafe fn locator(col: usize) -> Option<usize> {
         let sig = unsafe { u32_at(col) }?;
         if cfg!(target_pointer_width = "64") {
-            let own = unsafe { u32_at(col + 20) }? as usize;
+            let own = unsafe { u32_at(col.checked_add(20)?) }? as usize;
             let image = col.checked_sub(own)?;
-            (sig == 1 && readable(image, 2) && unsafe { *(image as *const u16) } == 0x5A4D)
+            (sig == 1
+                && readable(image, 2)
+                && unsafe { (image as *const u16).read_unaligned() } == 0x5A4D)
                 .then_some(image)
         } else {
-            (sig == 0).then_some(0)
+            (sig == 0 && readable(col, 20)).then_some(0)
         }
     }
 
     unsafe fn type_name(td: usize) -> Option<String> {
-        let name = cstr(td + 2 * P)?;
+        let name = cstr(td.checked_add(2 * P)?)?;
         name.starts_with(".?A").then_some(name)
     }
 
@@ -2342,10 +2348,10 @@ mod rtti {
             let image = locator(col)?;
             let mut out = vec![type_name(at(col, 12, image)?)?];
             let hierarchy = at(col, 16, image)?;
-            let n = u32_at(hierarchy + 8)?.min(64) as usize;
+            let n = u32_at(hierarchy.checked_add(8)?)?.min(64) as usize;
             let bases = at(hierarchy, 12, image)?;
             for i in 0..n {
-                let entry = at(bases, 4 * i, image)?;
+                let entry = at(bases, 4usize.checked_mul(i)?, image)?;
                 if let Some(name) = at(entry, 0, image).and_then(|td| type_name(td))
                     && !out.contains(&name)
                 {
@@ -2365,8 +2371,8 @@ mod rtti {
         }
         unsafe {
             let vt = word(obj)?;
-            for i in 0..256 {
-                let e = word(vt + i * P)?;
+            for i in 0..256usize {
+                let e = word(vt.checked_add(i.checked_mul(P)?)?)?;
                 if readable(e, 24) && locator(e).is_some() {
                     return Some(i);
                 }
