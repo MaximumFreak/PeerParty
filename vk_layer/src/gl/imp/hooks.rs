@@ -1,12 +1,12 @@
 //! Exported GLX and EGL C FFI hooks.
 
 use std::cell::Cell;
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{c_char, c_void};
 use std::ptr;
 
 use peerparty_vk_proto::dmabuf::MAX_DIMENSION;
 
-use crate::ffi::ffi_fn;
+use crate::ffi::{MAX_CSTR_NAME_BYTES, bounded_cstr, ffi_fn};
 
 use super::super::GlxSizeCache;
 use super::capture::{
@@ -157,8 +157,9 @@ ffi_fn! {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXGetProcAddress(proc_name: *const c_char) -> *mut c_void {
         unsafe {
-            if !proc_name.is_null() && gl_layer_enabled() {
-                let name = CStr::from_ptr(proc_name);
+            if gl_layer_enabled()
+                && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)
+            {
                 if name == c"glXSwapBuffers" && next_glx_swap().is_some() {
                     return glXSwapBuffers as *mut c_void;
                 }
@@ -178,8 +179,9 @@ ffi_fn! {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXGetProcAddressARB(proc_name: *const c_char) -> *mut c_void {
         unsafe {
-            if !proc_name.is_null() && gl_layer_enabled() {
-                let name = CStr::from_ptr(proc_name);
+            if gl_layer_enabled()
+                && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)
+            {
                 if name == c"glXSwapBuffers" && next_glx_swap().is_some() {
                     return glXSwapBuffers as *mut c_void;
                 }
@@ -270,8 +272,9 @@ ffi_fn! {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn eglGetProcAddress(proc_name: *const c_char) -> *mut c_void {
         unsafe {
-            if !proc_name.is_null() && gl_layer_enabled() {
-                let name = CStr::from_ptr(proc_name);
+            if gl_layer_enabled()
+                && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)
+            {
                 if name == c"eglSwapBuffers" && next_egl_swap().is_some() {
                     return eglSwapBuffers as *mut c_void;
                 }

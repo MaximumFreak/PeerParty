@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, c_char};
 
-use crate::ffi::ffi_fn;
+use crate::ffi::{MAX_CSTR_NAME_BYTES, bounded_cstr, ffi_fn};
 use crate::{is_layer_enabled, vk};
 
 use super::lifecycle::{
@@ -162,10 +162,7 @@ ffi_fn! {
         p_name: *const c_char,
     ) -> vk::PfnVkVoidFunction {
         unsafe {
-            if p_name.is_null() {
-                return None;
-            }
-            let name = CStr::from_ptr(p_name);
+            let name = bounded_cstr(p_name, MAX_CSTR_NAME_BYTES)?;
             if name == c"vkGetInstanceProcAddr" {
                 return as_void_fn(peerparty_vkGetInstanceProcAddr as *const ());
             }
@@ -215,10 +212,7 @@ ffi_fn! {
         p_name: *const c_char,
     ) -> vk::PfnVkVoidFunction {
         unsafe {
-            if p_name.is_null() {
-                return None;
-            }
-            let name = CStr::from_ptr(p_name);
+            let name = bounded_cstr(p_name, MAX_CSTR_NAME_BYTES)?;
             if name == c"vkGetDeviceProcAddr" {
                 return as_void_fn(peerparty_vkGetDeviceProcAddr as *const ());
             }

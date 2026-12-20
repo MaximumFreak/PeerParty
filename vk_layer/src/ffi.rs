@@ -4,7 +4,34 @@
 //! boundary aborts the game process via `panic_cannot_unwind`. Wrapping entry points with
 //! [`ffi_fn!`] structurally enforces `catch_unwind` with a safe fallback return value.
 
+use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+/// Maximum byte length (including terminating NUL) scanned when reading Vulkan/GL
+/// symbol or extension names from raw C pointers.
+pub(crate) const MAX_CSTR_NAME_BYTES: usize = 256;
+
+/// Reads a NUL-terminated C string from `ptr`, scanning at most `max_bytes` bytes (including
+/// the terminating NUL). Returns `None` if `ptr` is null, `max_bytes == 0`, `max_bytes`
+/// exceeds `isize::MAX`, or no NUL byte is found within `max_bytes`.
+///
+/// # Safety
+/// `ptr`, when non-null, must be readable up to and including the first NUL byte or
+/// `max_bytes` bytes (whichever comes first) for lifetime `'a`.
+pub(crate) unsafe fn bounded_cstr<'a>(ptr: *const c_char, max_bytes: usize) -> Option<&'a CStr> {
+    if ptr.is_null() || max_bytes == 0 || max_bytes > isize::MAX as usize {
+        return None;
+    }
+    let p = ptr.cast::<u8>();
+    let limit = (usize::MAX - (p as usize)).min(max_bytes);
+    for i in 0..limit {
+        if unsafe { p.add(i).read() } == 0 {
+            let bytes = unsafe { std::slice::from_raw_parts(p, i + 1) };
+            return CStr::from_bytes_with_nul(bytes).ok();
+        }
+    }
+    None
+}
 
 /// Fallback values returned across an FFI boundary if a Rust panic is caught.
 pub(crate) trait FfiDefault {
@@ -165,5 +192,25 @@ mod tests {
         assert!(<*const std::ffi::c_char as FfiDefault>::ffi_default().is_null());
         assert!(<*mut u8 as FfiDefault>::ffi_default().is_null());
         assert!(<Option<u32> as FfiDefault>::ffi_default().is_none());
+    }
+
+    #[test]
+    fn bounded_cstr_checks_null_and_bounds() {
+        assert_eq!(unsafe { bounded_cstr(std::ptr::null(), 16) }, None);
+        let s = b"hello\0";
+        let p = s.as_ptr().cast::<c_char>();
+        assert_eq!(unsafe { bounded_cstr(p, 0) }, None);
+        assert_eq!(unsafe { bounded_cstr(p, 5) }, None);
+        assert_eq!(unsafe { bounded_cstr(p, (isize::MAX as usize) + 1) }, None);
+        assert_eq!(
+            unsafe { bounded_cstr(p, 6) }.and_then(|c| c.to_str().ok()),
+            Some("hello")
+        );
+        let empty = b"\0";
+        assert_eq!(
+            unsafe { bounded_cstr(empty.as_ptr().cast::<c_char>(), 1) }
+                .and_then(|c| c.to_str().ok()),
+            Some("")
+        );
     }
 }

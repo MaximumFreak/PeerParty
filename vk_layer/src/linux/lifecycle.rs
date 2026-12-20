@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use peerparty_vk_proto::dmabuf::{DRM_FORMAT_MOD_INVALID, MAX_PLANES, RAW_VK_FORMATS};
 
 use crate::capture::LocalModifierSupport;
-use crate::ffi::ffi_fn;
+use crate::ffi::{bounded_cstr, ffi_fn};
 use crate::pace::FramePacer;
 use crate::sync::Mutex;
 use crate::virtual_swapchain::{VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled};
@@ -105,7 +105,7 @@ unsafe fn query_device_extensions(
 
 fn ext_list_has(list: &[*const c_char], name: &CStr) -> bool {
     list.iter()
-        .any(|&p| !p.is_null() && unsafe { CStr::from_ptr(p) } == name)
+        .any(|&p| unsafe { bounded_cstr(p, vk::VK_MAX_EXTENSION_NAME_SIZE) } == Some(name))
 }
 
 fn supported_has(supported: &[String], name: &CStr) -> bool {
