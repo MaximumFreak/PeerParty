@@ -2,6 +2,8 @@
 //! and overlay-hotkey state shared by both Windows (`raw.rs`) and Linux (`linux_raw.rs`).
 
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -20,6 +22,8 @@ struct DirectRoutingStore {
     routing: OnceLock<Mutex<Arc<DirectRouting>>>,
     /// Pending per-keyboard overlay open request (`instance_idx + 1`, `0` = none).
     overlay_req: AtomicU32,
+    #[cfg(unix)]
+    hotkeys: [AtomicBool; 256],
 }
 
 impl DirectRoutingStore {
@@ -28,6 +32,8 @@ impl DirectRoutingStore {
             ver: AtomicU64::new(0),
             routing: OnceLock::new(),
             overlay_req: AtomicU32::new(0),
+            #[cfg(unix)]
+            hotkeys: [const { AtomicBool::new(false) }; 256],
         }
     }
 
@@ -54,6 +60,26 @@ impl DirectRoutingStore {
     fn clear_overlay_request(&self) {
         self.overlay_req.store(0, Ordering::Release);
     }
+
+    #[cfg(unix)]
+    fn set_watched_hotkeys(&self, vks: &[u32]) {
+        let mut next = [false; 256];
+        for &vk in vks {
+            if let Some(slot) = next.get_mut(vk as usize) {
+                *slot = true;
+            }
+        }
+        for (flag, &on) in self.hotkeys.iter().zip(next.iter()) {
+            flag.store(on, Ordering::Release);
+        }
+    }
+
+    #[cfg(unix)]
+    fn is_watched_hotkey(&self, vk: u32) -> bool {
+        self.hotkeys
+            .get(vk as usize)
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
 }
 
 static DIRECT: DirectRoutingStore = DirectRoutingStore::new();
@@ -68,6 +94,16 @@ pub(crate) fn take_overlay_instance() -> Option<usize> {
 
 pub(crate) fn clear_overlay_request() {
     DIRECT.clear_overlay_request();
+}
+
+#[cfg(unix)]
+pub(crate) fn set_watched_hotkeys(vks: &[u32]) {
+    DIRECT.set_watched_hotkeys(vks);
+}
+
+#[cfg(unix)]
+pub(crate) fn is_watched_hotkey(vk: u32) -> bool {
+    DIRECT.is_watched_hotkey(vk)
 }
 
 struct ActivityMap {
