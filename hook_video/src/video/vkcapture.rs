@@ -140,9 +140,21 @@ fn asked(info: &DeviceCreateInfo) -> Vec<*const c_char> {
         .collect()
 }
 
+const VK_MAX_EXTENSION_NAME_SIZE: usize = 256;
+
 fn has(list: &[*const c_char], name: &CStr) -> bool {
-    list.iter()
-        .any(|p| !p.is_null() && unsafe { CStr::from_ptr(*p) } == name)
+    list.iter().any(|p| {
+        if p.is_null() {
+            return false;
+        }
+        let Some(end) = crate::sys::win::readable_end(*p as usize) else {
+            return false;
+        };
+        let max_bytes = end
+            .saturating_sub(*p as usize)
+            .min(VK_MAX_EXTENSION_NAME_SIZE);
+        (unsafe { crate::sys::ffi::bounded_cstr(*p, max_bytes) }) == Some(name)
+    })
 }
 
 /// The physical device's extensions.
