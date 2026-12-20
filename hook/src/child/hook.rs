@@ -5,7 +5,7 @@ use crate::sys::win::LastErrorGuard;
 use super::console::{console_note, has_console, hidden_console};
 use super::env::{Block, companion_env, scrubbed_env};
 use super::filter::{Follow, follow_verdict};
-use super::handover::{hand_over_when_claimed, make_follow_event};
+use super::handover::{hand_over_when_claimed, make_follow_event, signal_parent_handover};
 use super::inject::inject;
 use super::path::{image_of, is_peerparty, long_wstr, norm_path};
 use super::state::{STATE, is_helper};
@@ -163,6 +163,8 @@ crate::sys::ffi::ffi_fn! {
                 }
                 if let Some(event) = event {
                     hand_over_when_claimed(event, info.process, info.pid, &image);
+                } else if mode == Follow::HandOver && is_helper() {
+                    signal_parent_handover();
                 }
             }
             Err(e) => {

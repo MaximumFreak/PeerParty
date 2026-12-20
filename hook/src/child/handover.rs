@@ -251,6 +251,28 @@ fn game_window() -> bool {
     look.found
 }
 
+/// In a pure starter/bridge helper (`is_helper()`) that never calls `claim_later()`
+/// itself: when it launches the real game (`Follow::HandOver`), signal its own parent's
+/// follow event (if any) so a parent that stayed alive releases the host IPC pipe,
+/// split-screen capture, and LAN slot for the grandchild.
+pub(super) fn signal_parent_handover() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    let event = unsafe {
+        OpenEventW(
+            EVENT_MODIFY_STATE,
+            0,
+            follow_event(std::process::id()).as_ptr(),
+        )
+    };
+    if !event.is_null() {
+        unsafe {
+            SetEvent(event);
+            CloseHandle(event);
+        }
+    }
+}
+
 /// In a child a parent followed (it made our event): true, and the pipe to the launcher
 /// waits until this process turns out to be the game (a game SDK, a game-sized window,
 /// or the parent gone), then connects. False otherwise: connect now.
