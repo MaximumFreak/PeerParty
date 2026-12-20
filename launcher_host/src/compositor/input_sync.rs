@@ -341,7 +341,7 @@ impl CompositorWindow {
             spec.virtual_width = Some(vw);
             spec.virtual_height = Some(vh);
             spec.dpi = Some(mb.dpi);
-            spec.focus_spoof = many;
+            spec.focus_spoof = many || spec.compositor_capture;
             if spec != inst.spec {
                 let raw_scale = self
                     .pane_render_scale_override(i)

@@ -630,10 +630,12 @@ impl SpawnCtx {
         })?;
         launch::connect(&mut env, &pipe);
         let mut spec = InstanceSpec::solo(InstanceId(slot), slot);
-        spec.focus_spoof = self.count > 1;
         // The session's window draws the copy's frames itself (host/gpu.rs), unless told
         // to show the copies' windows.
         spec.compositor_capture = !self.dwm;
+        // Compositor capture puts the session window in front of the game's real HWND,
+        // so engines checking GetForegroundWindow() need focus_spoof even for 1 player.
+        spec.focus_spoof = self.count > 1 || spec.compositor_capture;
         spec.input_assignment = self.split.input(slot).assignment(slot);
         spec.identity_override = self.split.name(slot);
         // Its saves are that player's from the hook's start (hook saves/mod.rs).
