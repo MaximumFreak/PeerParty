@@ -1134,20 +1134,32 @@ pub(crate) fn handle_lobby_message(text: &str) -> Option<String> {
     }
 }
 
+fn handshake_response(req: &Request) -> Option<String> {
+    let key = req.header("sec-websocket-key")?;
+    let accept = accept_key(key);
+    let proto_hdr = req
+        .header("sec-websocket-protocol")
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
+        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
+        .unwrap_or_default();
+    Some(format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\
+         {proto_hdr}\r\n"
+    ))
+}
+
 /// Serves an upgraded TLS WebSocket connection on `/lobby/` or `/lobby`.
 pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
     ensure_pump();
 
-    let Some(key) = req.header("sec-websocket-key") else {
+    let Some(handshake) = handshake_response(req) else {
         return;
     };
-    let accept = accept_key(key);
-    let handshake = format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\r\n"
-    );
     if tls.write_all(handshake.as_bytes()).is_err() || tls.flush().is_err() {
         return;
     }
@@ -1383,5 +1395,30 @@ mod tests {
             matched_session_id: None,
         }));
         assert!(remove_match_ticket(&extra).is_some());
+    }
+
+    #[test]
+    fn handshake_response_echoes_sec_websocket_protocol() {
+        let mut req = Request {
+            method: "GET".into(),
+            path: "/lobby/".into(),
+            headers: vec![
+                (
+                    "sec-websocket-key".into(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
+                ),
+                ("sec-websocket-protocol".into(), "v1.lobby, v2.lobby".into()),
+            ],
+            body: Vec::new(),
+        };
+        let resp = handshake_response(&req).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+        assert!(resp.contains("Sec-WebSocket-Protocol: v1.lobby\r\n"));
+        assert!(resp.ends_with("\r\n\r\n"));
+
+        req.headers.pop();
+        let resp_no_proto = handshake_response(&req).unwrap();
+        assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
+        assert!(resp_no_proto.ends_with("\r\n\r\n"));
     }
 }
