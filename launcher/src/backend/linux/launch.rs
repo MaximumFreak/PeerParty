@@ -951,15 +951,14 @@ mod run {
             env: &mut ChildEnv,
         ) -> InstanceSpec {
             let mut spec = InstanceSpec::solo(InstanceId(slot), slot);
-            spec.focus_spoof = self.count > 1;
             // The session's window draws the copy's frames itself (host/x11.rs), read back
             // into a file by its hook, unless told to leave the copies' windows be.
-            spec.compositor_capture = !self.compositor.as_deref().is_some_and(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "dwm" | "off" | "none"
-                )
-            });
+            let (compositor_capture, focus_spoof) =
+                super::slot_capture_and_focus_spoof(self.count, self.compositor.as_deref());
+            spec.compositor_capture = compositor_capture;
+            // Compositor capture puts the session window in front of the game's real window,
+            // so engines checking foreground/focus need focus_spoof even for 1 player.
+            spec.focus_spoof = focus_spoof;
             spec.input_assignment = self.split.input(slot).assignment(slot);
             spec.identity_override = self.split.name(slot);
             env.set(penv::PLAYER_SLOT, slot.to_string());
@@ -1860,6 +1859,21 @@ mod run {
     }
 }
 
+/// Resolves `(compositor_capture, focus_spoof)` for a Linux session slot from the
+/// player count and `PEERPARTY_COMPOSITOR` setting. Compositor capture places the
+/// session window in front of the game's real window, so `focus_spoof` must be
+/// enabled even for 1 player.
+fn slot_capture_and_focus_spoof(count: u32, compositor: Option<&str>) -> (bool, bool) {
+    let compositor_capture = !compositor.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "dwm" | "off" | "none"
+        )
+    });
+    let focus_spoof = count > 1 || compositor_capture;
+    (compositor_capture, focus_spoof)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2453,5 +2467,22 @@ mod tests {
             data_dir,
         );
         assert_eq!(env_wine.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"), None);
+    }
+
+    #[test]
+    fn slot_capture_and_focus_spoof_enables_spoof_for_1p_compositor_capture() {
+        assert_eq!(slot_capture_and_focus_spoof(1, None), (true, true));
+        assert_eq!(slot_capture_and_focus_spoof(1, Some("gpu")), (true, true));
+        assert_eq!(slot_capture_and_focus_spoof(1, Some("dwm")), (false, false));
+        assert_eq!(
+            slot_capture_and_focus_spoof(1, Some(" off ")),
+            (false, false)
+        );
+        assert_eq!(
+            slot_capture_and_focus_spoof(1, Some("NONE")),
+            (false, false)
+        );
+        assert_eq!(slot_capture_and_focus_spoof(2, Some("dwm")), (false, true));
+        assert_eq!(slot_capture_and_focus_spoof(2, None), (true, true));
     }
 }
