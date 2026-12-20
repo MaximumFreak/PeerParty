@@ -15,7 +15,7 @@ pub(crate) mod storage;
 pub(crate) mod ws;
 
 use crate::config::HookConfig;
-use crate::https::{HttpsService, Request};
+use crate::https::{HttpResponse, HttpsService, Request};
 use crate::net::dns::DnsService;
 use crate::util::json::Json;
 
@@ -59,6 +59,7 @@ pub static HTTPS: HttpsService = HttpsService {
     is_host: config::is_host,
     handle,
     upgrade: Some(ws::serve_tls),
+    plain_upgrade: None,
     reads_root_early: wanted,
 };
 
@@ -213,28 +214,27 @@ fn scope_header(req: &Request) -> Option<&str> {
 }
 
 /// Top-level HTTPS handler registered on PeerParty's local TLS server.
-fn handle(req: &Request) -> (u16, String) {
+fn handle(req: &Request) -> HttpResponse {
     ws::ensure_pump();
 
     // Local presigned cloudsave blob upload/download route.
     let clean = req.path.split('?').next().unwrap_or(&req.path);
     if let Some(key) = clean.strip_prefix("/pp-cloudsave/") {
         if req.body.len() > MAX_BLOB_BODY {
-            return (
+            return HttpResponse::json(
                 413,
                 auth::error_json(413, "ERR_TOO_LARGE", "cloudsave blob exceeds limit"),
             );
         }
         let (status, bytes) = storage::handle_cloudsave_blob(&req.method, key, &req.body);
         if status == 200 && req.method == "GET" {
-            crate::https::server::set_binary_body("application/octet-stream", bytes);
-            return (200, String::new());
+            return HttpResponse::binary(200, "application/octet-stream", bytes);
         }
-        return (status, String::from_utf8_lossy(&bytes).into_owned());
+        return HttpResponse::json(status, String::from_utf8_lossy(&bytes).into_owned());
     }
 
     if req.body.len() > MAX_HTTP_BODY {
-        return (
+        return HttpResponse::json(
             413,
             auth::error_json(413, "ERR_TOO_LARGE", "request body exceeds limit"),
         );
@@ -242,7 +242,7 @@ fn handle(req: &Request) -> (u16, String) {
 
     let body = std::str::from_utf8(&req.body).unwrap_or("");
     let host = req.header("host").unwrap_or("api.beamable.com");
-    dispatch(&req.method, &req.path, body, host, scope_header(req))
+    dispatch(&req.method, &req.path, body, host, scope_header(req)).into()
 }
 
 #[cfg(test)]

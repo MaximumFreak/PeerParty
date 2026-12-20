@@ -52,8 +52,9 @@ pub static HTTPS: HttpsService = HttpsService {
     name: "accelbyte",
     cert_names,
     is_host: config::is_host,
-    handle,
+    handle: |req| handle(req).into(),
     upgrade: Some(lobby_ws::serve_tls),
+    plain_upgrade: None,
     reads_root_early: wanted,
 };
 

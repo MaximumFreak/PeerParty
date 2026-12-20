@@ -1,5 +1,5 @@
 //! [`AppBackend`] implementation bridging `peerparty_shell_ui` to the
-//! `launcher` binary crate (`scan`, `saves`, `update`, `log_upload`, `steamos`, `platform`,
+//! `app` binary crate (`scan`, `saves`, `update`, `log_upload`, `steamos`, `platform`,
 //! `rfd`, `launch`, and Linux Gamescope/DRM/PipeWire helpers).
 
 use std::path::{Path, PathBuf};
@@ -9,18 +9,18 @@ use std::time::{Duration, SystemTime};
 
 use eframe::egui;
 use peerparty_shell_ui::backend::{
-    AppBackend, CompatInfo, DetectedSdkKind, GameEntry, GameSource, LaunchArgsRequest,
-    LogUploadStatus, RgbaImageData, RoomCodeInfo, SaveBackupInfo, SaveOpError, SavePlayerInfo,
-    SaveSourceKind, ScanEvent, SteamIdLook, SteamosInstallReport, UpdateChannel, UpdatePreview,
-    UpdateRelease, UpdateStatus,
+    AppBackend, CompatInfo, GameEntry, GameSource, LaunchArgsRequest, LogUploadStatus,
+    RgbaImageData, RoomCodeInfo, SaveBackupInfo, SaveOpError, SavePlayerInfo, SaveSourceKind,
+    ScanEvent, SteamIdLook, SteamosInstallReport, UpdateChannel, UpdatePreview, UpdateRelease,
+    UpdateStatus,
 };
 use peerparty_sys::diagnostics::RunDiagnosis;
 
-pub struct LauncherBackendImpl {
+pub struct AppBackendImpl {
     last_release: Mutex<Option<crate::update::Release>>,
 }
 
-impl Default for LauncherBackendImpl {
+impl Default for AppBackendImpl {
     fn default() -> Self {
         Self {
             last_release: Mutex::new(None),
@@ -30,7 +30,7 @@ impl Default for LauncherBackendImpl {
 
 pub(crate) fn backend() -> Arc<dyn AppBackend> {
     static INSTANCE: OnceLock<Arc<dyn AppBackend>> = OnceLock::new();
-    Arc::clone(INSTANCE.get_or_init(|| Arc::new(LauncherBackendImpl::default())))
+    Arc::clone(INSTANCE.get_or_init(|| Arc::new(AppBackendImpl::default())))
 }
 
 fn map_source(s: peerparty_scan::scan::Source) -> GameSource {
@@ -42,19 +42,6 @@ fn map_source(s: peerparty_scan::scan::Source) -> GameSource {
         Source::Xbox => GameSource::Xbox,
         Source::Folder => GameSource::Folder,
         Source::Added => GameSource::Added,
-    }
-}
-
-fn map_sdk(s: peerparty_scan::compat::DetectedSdk) -> DetectedSdkKind {
-    use peerparty_scan::compat::DetectedSdk;
-    match s {
-        DetectedSdk::Steamworks => DetectedSdkKind::Steamworks,
-        DetectedSdk::Eos => DetectedSdkKind::Eos,
-        DetectedSdk::PlayFab => DetectedSdkKind::PlayFab,
-        DetectedSdk::Galaxy => DetectedSdkKind::Galaxy,
-        DetectedSdk::Photon => DetectedSdkKind::Photon,
-        DetectedSdk::Ugs => DetectedSdkKind::Ugs,
-        DetectedSdk::Vivox => DetectedSdkKind::Vivox,
     }
 }
 
@@ -97,7 +84,7 @@ fn game_saves_for(
     peerparty_scan::saves::GameSaves::for_game(&k, Some(exe), game_dir)
 }
 
-impl LauncherBackendImpl {
+impl AppBackendImpl {
     fn map_release(&self, r: &crate::update::Release) -> UpdateRelease {
         *self.last_release.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.clone());
         UpdateRelease {
@@ -133,7 +120,7 @@ impl LauncherBackendImpl {
     }
 }
 
-impl AppBackend for LauncherBackendImpl {
+impl AppBackend for AppBackendImpl {
     fn version_tag(&self) -> String {
         crate::update::current_version_tag()
     }
@@ -249,11 +236,7 @@ impl AppBackend for LauncherBackendImpl {
     }
 
     fn inspect_compat(&self, exe: &Path, dir: &Path) -> CompatInfo {
-        let info = peerparty_scan::compat::inspect(exe, dir);
-        CompatInfo {
-            sdks: info.sdks.into_iter().map(map_sdk).collect(),
-            anticheat: info.anticheat,
-        }
+        peerparty_scan::compat::inspect(exe, dir)
     }
 
     fn find_game_root(&self, exe: &Path, folders: &[PathBuf]) -> Option<(PathBuf, bool)> {

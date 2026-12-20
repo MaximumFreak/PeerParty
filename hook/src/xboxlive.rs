@@ -15,6 +15,7 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
     is_host: peerparty_hook_xboxlive::is_host,
     handle,
     upgrade: Some(serve),
+    plain_upgrade: None,
     reads_root_early: || false,
 };
 
@@ -25,7 +26,7 @@ pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
     redirect: peerparty_hook_xboxlive::redirect,
 };
 
-pub(crate) fn handle(req: &crate::https::Request) -> (u16, String) {
+pub(crate) fn handle(req: &crate::https::Request) -> crate::https::HttpResponse {
     peerparty_hook_xboxlive::handle(req)
 }
 

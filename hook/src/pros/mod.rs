@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config::HookConfig;
-use crate::https::{HttpsService, Request, server};
+use crate::https::{HttpResponse, HttpsService, Request, SchannelService};
 use crate::net::dns::DnsService;
 
 /// Default PROS / Hydra Global Endpoint Dispatcher (EDS) TLS port.
@@ -61,7 +61,15 @@ pub static HTTPS: HttpsService = HttpsService {
     is_host: config::is_host,
     handle,
     upgrade: Some(push_ws::serve_tls),
+    plain_upgrade: None,
     reads_root_early: wanted,
+};
+
+/// PROS / Hydra clients may validate TLS through Windows SChannel.
+pub static SCHANNEL: SchannelService = SchannelService {
+    name: "pros",
+    active_or_wanted: || active() || wanted(),
+    is_active_host: |h| active() && config::is_host(h),
 };
 
 /// DNS redirection for PROS / Hydra cloud and configured custom hosts.
@@ -165,30 +173,42 @@ fn dispatch_rpc(service: &str, method: &str, body: &[u8]) -> Vec<u8> {
     }
 }
 
+fn grpc_resp(
+    http_status: u16,
+    grpc_status: &str,
+    msg: Option<&str>,
+    body: Vec<u8>,
+) -> HttpResponse {
+    let resp = HttpResponse::binary(http_status, "application/grpc", body)
+        .with_header("grpc-status", grpc_status);
+    match msg {
+        Some(m) => resp.with_header("grpc-message", m),
+        None => resp,
+    }
+}
+
 /// Answers PROS / Hydra gRPC-over-HTTPS requests on PeerParty's local HTTPS server.
-pub fn handle(req: &Request) -> (u16, String) {
+pub fn handle(req: &Request) -> HttpResponse {
     if auth::is_store_or_entitlement_path(&req.path) {
-        server::set_binary_body("application/grpc", Vec::new());
-        server::add_header("grpc-status", "7");
-        server::add_header(
-            "grpc-message",
-            "entitlement and economy endpoints are disabled in local play",
+        return grpc_resp(
+            403,
+            "7",
+            Some("entitlement and economy endpoints are disabled in local play"),
+            Vec::new(),
         );
-        return (403, String::new());
     }
 
     let Some((service, method)) = split_grpc_path(&req.path) else {
-        server::set_binary_body("application/grpc", Vec::new());
-        server::add_header("grpc-status", "12");
-        server::add_header("grpc-message", "unimplemented");
-        return (404, String::new());
+        return grpc_resp(404, "12", Some("unimplemented"), Vec::new());
     };
 
     if req.body.len() > pb::MAX_GRPC_PAYLOAD + 5 {
-        server::set_binary_body("application/grpc", Vec::new());
-        server::add_header("grpc-status", "8");
-        server::add_header("grpc-message", "payload exceeds maximum gRPC frame size");
-        return (413, String::new());
+        return grpc_resp(
+            413,
+            "8",
+            Some("payload exceeds maximum gRPC frame size"),
+            Vec::new(),
+        );
     }
 
     let is_grpc_ct = req
@@ -197,15 +217,21 @@ pub fn handle(req: &Request) -> (u16, String) {
     let payload = match pb::grpc_unframe(&req.body) {
         Some(p) => p,
         None if is_grpc_ct || req.body.len() > pb::MAX_GRPC_PAYLOAD => {
-            server::set_binary_body("application/grpc", Vec::new());
-            if req.body.first() == Some(&1) {
-                server::add_header("grpc-status", "12");
-                server::add_header("grpc-message", "compressed gRPC frames are unsupported");
+            return if req.body.first() == Some(&1) {
+                grpc_resp(
+                    400,
+                    "12",
+                    Some("compressed gRPC frames are unsupported"),
+                    Vec::new(),
+                )
             } else {
-                server::add_header("grpc-status", "3");
-                server::add_header("grpc-message", "malformed or truncated gRPC frame");
-            }
-            return (400, String::new());
+                grpc_resp(
+                    400,
+                    "3",
+                    Some("malformed or truncated gRPC frame"),
+                    Vec::new(),
+                )
+            };
         }
         None => &req.body,
     };
@@ -219,9 +245,7 @@ pub fn handle(req: &Request) -> (u16, String) {
             resp_pb.len()
         );
     });
-    server::set_binary_body("application/grpc", framed);
-    server::add_header("grpc-status", "0");
-    (200, String::new())
+    grpc_resp(200, "0", None, framed)
 }
 
 #[cfg(test)]
@@ -239,32 +263,39 @@ mod tests {
 
     #[test]
     fn refuses_entitlement_and_economy_rpcs_with_403() {
-        let (code1, _) = handle(&make_req(
+        let r1 = handle(&make_req(
             "/Pros.Api.Entitlement.EntitlementApi/GetEntitlements",
             pb::grpc_frame(&[]),
         ));
-        assert_eq!(code1, 403);
+        assert_eq!(r1.status, 403);
+        assert_eq!(r1.content_type, "application/grpc");
+        assert_eq!(r1.header("grpc-status"), Some("7"));
 
-        let (code2, _) = handle(&make_req(
+        let r2 = handle(&make_req(
             "/Hydra.Api.User.EconomyApi/GetUserBalances",
             pb::grpc_frame(&[]),
         ));
-        assert_eq!(code2, 403);
+        assert_eq!(r2.status, 403);
+        assert_eq!(r2.content_type, "application/grpc");
+        assert_eq!(r2.header("grpc-status"), Some("7"));
     }
 
     #[test]
     fn handles_bootstrap_and_sign_in_rpcs() {
-        let (code1, _) = handle(&make_req(
+        let r1 = handle(&make_req(
             "/Hydra.Api.GlobalEndpointDispatcher.GlobalEndpointDispatcherApi/GetEnvironmentInfo",
             pb::grpc_frame(&[]),
         ));
-        assert_eq!(code1, 200);
+        assert_eq!(r1.status, 200);
+        assert_eq!(r1.content_type, "application/grpc");
+        assert_eq!(r1.header("grpc-status"), Some("0"));
 
-        let (code2, _) = handle(&make_req(
+        let r2 = handle(&make_req(
             "/Hydra.Api.Authorization.AuthorizationApi/SignInSteam",
             pb::grpc_frame(&[]),
         ));
-        assert_eq!(code2, 200);
+        assert_eq!(r2.status, 200);
+        assert_eq!(r2.header("grpc-status"), Some("0"));
 
         // Pros.Global.Api.* and Pros.Api.SdkConfiguration.* namespace variants route cleanly.
         let env_resp = dispatch_rpc(
@@ -303,7 +334,9 @@ mod tests {
         compressed
             .headers
             .push(("Content-Type".to_string(), "application/grpc".to_string()));
-        assert_eq!(handle(&compressed).0, 400);
+        let rc = handle(&compressed);
+        assert_eq!(rc.status, 400);
+        assert_eq!(rc.header("grpc-status"), Some("12"));
 
         let mut truncated = make_req(
             "/Hydra.Api.Authorization.AuthorizationApi/SignInSteam",
@@ -313,12 +346,16 @@ mod tests {
             "Content-Type".to_string(),
             "application/grpc+proto".to_string(),
         ));
-        assert_eq!(handle(&truncated).0, 400);
+        let rt = handle(&truncated);
+        assert_eq!(rt.status, 400);
+        assert_eq!(rt.header("grpc-status"), Some("3"));
 
         let oversized = make_req(
             "/Hydra.Api.Authorization.AuthorizationApi/SignInSteam",
             vec![0u8; pb::MAX_GRPC_PAYLOAD + 6],
         );
-        assert_eq!(handle(&oversized).0, 413);
+        let ro = handle(&oversized);
+        assert_eq!(ro.status, 413);
+        assert_eq!(ro.header("grpc-status"), Some("8"));
     }
 }

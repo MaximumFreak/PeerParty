@@ -20,9 +20,17 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
     is_host: peerparty_hook_shift::is_host,
     handle: https_handle,
     upgrade: Some(upgrade),
+    plain_upgrade: None,
     // Unreal Engine's FSslCertificateManager and Gearbox's Bifrost SDK (`win_pinner.cpp`)
     // read Windows' ROOT store at startup before the first SHiFT DNS lookup.
     reads_root_early: peerparty_hook_shift::wanted,
+};
+
+/// Gearbox SHiFT uses Windows SChannel (via `sspicli`) for TLS.
+pub static SCHANNEL: crate::https::SchannelService = crate::https::SchannelService {
+    name: "shift",
+    active_or_wanted: active,
+    is_active_host: |h| active() && is_host(h),
 };
 
 /// Lookups of Gearbox SHiFT service hosts.
@@ -32,7 +40,7 @@ pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
     redirect: peerparty_hook_shift::redirect,
 };
 
-fn https_handle(req: &crate::https::Request) -> (u16, String) {
+fn https_handle(req: &crate::https::Request) -> crate::https::HttpResponse {
     peerparty_hook_shift::handle(req)
 }
 

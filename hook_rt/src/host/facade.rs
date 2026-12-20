@@ -101,20 +101,35 @@ pub mod https {
     use crate::host::traits::HttpsHost;
 
     pub mod server {
+        pub use crate::host::types::{HttpResponse, Request};
+    }
+
+    pub mod learn {
         use crate::host::traits::HttpsHost;
-        pub use crate::host::types::Request;
 
-        pub fn add_header(name: &str, value: &str) {
-            if let Some(h) = crate::host::host() {
-                HttpsHost::add_header(h, name, value);
-            }
+        pub fn is_learned(service: &str, host: &str) -> bool {
+            crate::host::host().is_some_and(|h| HttpsHost::is_learned_host(h, service, host))
         }
+    }
 
-        pub fn set_binary(content_type: &'static str, body: Vec<u8>) {
-            if let Some(h) = crate::host::host() {
-                HttpsHost::set_binary_body(h, content_type, body);
-            }
-        }
+    pub fn spawn_accept_loop(
+        listener: std::net::TcpListener,
+        accept_name: &'static str,
+        conn_name: &'static str,
+        handler: fn(std::net::TcpStream),
+    ) -> bool {
+        crate::host::host().is_some_and(|h| {
+            HttpsHost::spawn_accept_loop(h, listener, accept_name, conn_name, handler)
+        })
+    }
+
+    pub fn spawn_auto_listener(
+        listener: std::net::TcpListener,
+        accept_name: &'static str,
+        conn_name: &'static str,
+    ) -> bool {
+        crate::host::host()
+            .is_some_and(|h| HttpsHost::spawn_auto_listener(h, listener, accept_name, conn_name))
     }
 
     pub mod client {

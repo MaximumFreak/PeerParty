@@ -49,8 +49,9 @@ pub static HTTPS: HttpsService = HttpsService {
     name: "nakama",
     cert_names,
     is_host: config::is_host,
-    handle,
+    handle: |req| handle(req).into(),
     upgrade: Some(rt::serve_tls),
+    plain_upgrade: Some(rt::serve_plain),
     reads_root_early: wanted,
 };
 

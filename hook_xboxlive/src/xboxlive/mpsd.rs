@@ -24,7 +24,7 @@ use peerparty_core::{
     find_attr, set_attr,
 };
 
-use crate::https::server::Request;
+use crate::https::server::{HttpResponse, Request};
 use crate::log;
 use crate::net;
 use crate::util::json::Json;
@@ -684,15 +684,9 @@ fn lobby_has_keyword(lobby: &Lobby, keyword: &str) -> bool {
 
 // ---- Session CRUD ----
 
-fn put_session(
-    scid: &str,
-    template: &str,
-    name: &str,
-    req: &Request,
-    body: &Json,
-) -> (u16, String) {
+fn put_session(scid: &str, template: &str, name: &str, req: &Request, body: &Json) -> HttpResponse {
     let Some(lan) = net::lan() else {
-        return (503, String::new());
+        return HttpResponse::empty(503);
     };
     super::start_pump();
     let id = session_id(scid, template, name);
@@ -707,7 +701,7 @@ fn put_session(
         let trimmed = if_match.trim();
         if trimmed == "*" {
             if existing.is_none() {
-                return (412, String::new());
+                return HttpResponse::empty(412);
             }
         } else if let Some(ref lobby) = existing {
             let want = strip_etag_quotes(trimmed);
@@ -716,7 +710,7 @@ fn put_session(
                 return precondition_failed(&id, lobby);
             }
         } else {
-            return (412, String::new());
+            return HttpResponse::empty(412);
         }
     }
 
@@ -757,7 +751,7 @@ fn put_session(
             let _ = lan.leave(&id);
             super::state().mpsd.forget(&id);
             log!("xboxlive mpsd: left session {id} via PUT members.me=null");
-            return (204, String::new());
+            return HttpResponse::empty(204);
         }
 
         // Join the LAN lobby if we are not yet a member.
@@ -766,15 +760,15 @@ fn put_session(
             match lan.join(&lobby) {
                 Ok(()) => match super::wait_join(&id, JOIN_WAIT) {
                     JoinResult::Ok => {}
-                    JoinResult::Full => return (403, String::new()),
-                    JoinResult::NotAllowed => return (403, String::new()),
+                    JoinResult::Full => return HttpResponse::empty(403),
+                    JoinResult::NotAllowed => return HttpResponse::empty(403),
                     JoinResult::NotFound | JoinResult::WrongSecret | JoinResult::TimedOut => {
                         let _ = lan.leave(&id);
-                        return (404, String::new());
+                        return HttpResponse::empty(404);
                     }
                 },
                 Err(LobbyError::AlreadyIn) => {}
-                Err(_) => return (404, String::new()),
+                Err(_) => return HttpResponse::empty(404),
             }
             if let Some(fresh) = lan.lobby(&id) {
                 lobby = fresh;
@@ -820,7 +814,7 @@ fn put_session(
 
     // Session does not exist yet: create a new LAN lobby.
     if leaving {
-        return (204, String::new());
+        return HttpResponse::empty(204);
     }
     let mut constants = default_constants(16, my_xuid);
     if !body.get("constants").is_null() {
@@ -875,7 +869,7 @@ fn put_session(
             match find_lobby(&id) {
                 Some(l) if create_new => precondition_failed(&id, &l),
                 Some(l) => respond_session(200, &id, &l),
-                None => (409, String::new()),
+                None => HttpResponse::empty(409),
             }
         }
     }
@@ -894,21 +888,11 @@ fn current_etag_for(id: &str, lobby: &Lobby) -> String {
     etag
 }
 
-fn precondition_failed(id: &str, lobby: &Lobby) -> (u16, String) {
-    let m = meta(lobby);
-    let scid = text(&m, "scid");
-    let template = text(&m, "template");
-    let name = text(&m, "name");
-    let branch = text(&m, "branch");
-    let view = render_session_body(lobby, 0);
-    let (change_number, etag, _) = super::state()
-        .mpsd
-        .record_view(id, &scid, &template, &name, &branch, view);
-    crate::https::server::add_header("ETag", &format!("\"{etag}\""));
-    (412, render_session_body(lobby, change_number).to_string())
+fn precondition_failed(id: &str, lobby: &Lobby) -> HttpResponse {
+    respond_session(412, id, lobby)
 }
 
-fn respond_session(status: u16, id: &str, lobby: &Lobby) -> (u16, String) {
+fn respond_session(status: u16, id: &str, lobby: &Lobby) -> HttpResponse {
     let m = meta(lobby);
     let scid = text(&m, "scid");
     let template = text(&m, "template");
@@ -918,18 +902,18 @@ fn respond_session(status: u16, id: &str, lobby: &Lobby) -> (u16, String) {
     let (change_number, etag, _) = super::state()
         .mpsd
         .record_view(id, &scid, &template, &name, &branch, view);
-    crate::https::server::add_header("ETag", &format!("\"{etag}\""));
-    (
+    HttpResponse::json(
         status,
         render_session_body(lobby, change_number).to_string(),
     )
+    .with_header("ETag", format!("\"{etag}\""))
 }
 
-fn get_session(scid: &str, template: &str, name: &str) -> (u16, String) {
+fn get_session(scid: &str, template: &str, name: &str) -> HttpResponse {
     let id = session_id(scid, template, name);
     let Some(lobby) = find_lobby(&id) else {
         // MPSD returns 204 No Content when a requested session does not exist.
-        return (204, String::new());
+        return HttpResponse::empty(204);
     };
     respond_session(200, &id, &lobby)
 }
@@ -1289,7 +1273,7 @@ fn query_sessions(
 // ---- Top-level router ----
 
 /// Answers one request to `sessiondirectory.xboxlive.com`.
-pub fn handle(req: &Request, body: &Json) -> (u16, String) {
+pub fn handle(req: &Request, body: &Json) -> HttpResponse {
     let (path, q) = req.path.split_once('?').unwrap_or((&req.path, ""));
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     let get = req.method.eq_ignore_ascii_case("GET");
@@ -1325,9 +1309,9 @@ pub fn handle(req: &Request, body: &Json) -> (u16, String) {
             name,
             "members",
             "me",
-        ] if delete => leave_session(scid, template, name),
+        ] if delete => leave_session(scid, template, name).into(),
         // GET /serviceconfigs/{scid}/sessions
-        ["serviceconfigs", scid, "sessions"] if get => query_sessions(scid, None, q, None),
+        ["serviceconfigs", scid, "sessions"] if get => query_sessions(scid, None, q, None).into(),
         // GET /serviceconfigs/{scid}/sessiontemplates/{template}/sessions
         [
             "serviceconfigs",
@@ -1335,7 +1319,7 @@ pub fn handle(req: &Request, body: &Json) -> (u16, String) {
             "sessiontemplates",
             template,
             "sessions",
-        ] if get => query_sessions(scid, Some(template), q, None),
+        ] if get => query_sessions(scid, Some(template), q, None).into(),
         // POST /serviceconfigs/{scid}/batch
         ["serviceconfigs", scid, "batch"] if post => {
             let xs: Vec<u64> = body
@@ -1348,7 +1332,7 @@ pub fn handle(req: &Request, body: &Json) -> (u16, String) {
                         .or_else(|| x.as_u64())
                 })
                 .collect();
-            query_sessions(scid, None, q, Some(&xs))
+            query_sessions(scid, None, q, Some(&xs)).into()
         }
         // POST /serviceconfigs/{scid}/sessiontemplates/{template}/batch
         [
@@ -1368,22 +1352,22 @@ pub fn handle(req: &Request, body: &Json) -> (u16, String) {
                         .or_else(|| x.as_u64())
                 })
                 .collect();
-            query_sessions(scid, Some(template), q, Some(&xs))
+            query_sessions(scid, Some(template), q, Some(&xs)).into()
         }
         // POST /handles
-        ["handles"] if post => post_handle(body),
+        ["handles"] if post => post_handle(body).into(),
         // POST /handles/query
-        ["handles", "query"] if post => query_handles(q, body),
+        ["handles", "query"] if post => query_handles(q, body).into(),
         // GET/PUT /handles/{handleId}/session
         ["handles", handle_id, "session"] if get => {
             let Some((scid, template, name)) = resolve_handle(handle_id) else {
-                return (404, String::new());
+                return HttpResponse::empty(404);
             };
             get_session(&scid, &template, &name)
         }
         ["handles", handle_id, "session"] if put => {
             let Some((scid, template, name)) = resolve_handle(handle_id) else {
-                return (404, String::new());
+                return HttpResponse::empty(404);
             };
             put_session(&scid, &template, &name, req, body)
         }
@@ -1393,9 +1377,9 @@ pub fn handle(req: &Request, body: &Json) -> (u16, String) {
                 let lid = session_id(&h.scid, &h.template, &h.name);
                 detach_handle_from_lobby(&lid, handle_id);
             }
-            (200, String::new())
+            HttpResponse::empty(200)
         }
-        _ => (404, String::new()),
+        _ => HttpResponse::empty(404),
     }
 }
 

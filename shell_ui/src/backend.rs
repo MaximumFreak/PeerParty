@@ -1,6 +1,6 @@
-//! Narrow backend trait and UI-facing DTOs decoupling `launcher_shell_ui` from the
-//! `launcher` binary crate (`launcher_scan`, `launcher_steamos`, `update`, `log_upload`,
-//! `platform`, `launch`, `cli`, `covers`, `rfd`).
+//! Narrow backend trait and UI-facing DTOs decoupling `peerparty_shell_ui` from the
+//! `app` binary crate (`scan`, `steamos`, `update`, `log_upload`, `platform`, `launch`,
+//! `cli`, `covers`, `rfd`).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -53,55 +53,7 @@ pub enum ScanEvent {
     Done,
 }
 
-/// Multiplayer SDK detected in a game's folder.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DetectedSdkKind {
-    Steamworks,
-    Eos,
-    PlayFab,
-    Galaxy,
-    Photon,
-    Ugs,
-    Vivox,
-}
-
-impl DetectedSdkKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            DetectedSdkKind::Steamworks => "Steamworks",
-            DetectedSdkKind::Eos => "EOS",
-            DetectedSdkKind::PlayFab => "PlayFab",
-            DetectedSdkKind::Galaxy => "GOG Galaxy",
-            DetectedSdkKind::Photon => "Photon",
-            DetectedSdkKind::Ugs => "Unity Gaming Services",
-            DetectedSdkKind::Vivox => "Vivox",
-        }
-    }
-}
-
-/// Static compatibility scan result for one installed game.
-#[derive(Clone, Debug, Default)]
-pub struct CompatInfo {
-    pub sdks: Vec<DetectedSdkKind>,
-    pub anticheat: Option<String>,
-}
-
-impl CompatInfo {
-    pub fn is_multiplayer_ready(&self) -> bool {
-        self.anticheat.is_none() && !self.sdks.is_empty()
-    }
-
-    pub fn sdk_summary(&self) -> String {
-        let mut out = String::new();
-        for (i, sdk) in self.sdks.iter().enumerate() {
-            if i > 0 {
-                out.push_str(" \u{00B7} ");
-            }
-            out.push_str(sdk.label());
-        }
-        out
-    }
-}
+pub use peerparty_protocol::detect::{CompatInfo, DetectedSdk};
 
 /// Result of checking whether a Steam game has `steam_appid.txt`.
 #[derive(Clone, Debug, Default)]
@@ -282,9 +234,9 @@ pub struct LaunchArgsRequest<'a> {
     pub app_id: Option<u32>,
 }
 
-/// Narrow backend interface implemented by the `launcher` binary crate so `ShellUi`
-/// owns all desktop & in-game UI panels without depending on `launcher_scan`,
-/// `launcher_steamos`, `image`, `rfd`, or OS launch/update internals.
+/// Narrow backend interface implemented by the `app` binary crate so `ShellUi`
+/// owns all desktop & in-game UI panels without depending on `peerparty_scan`,
+/// `peerparty_steamos`, `image`, `rfd`, or OS launch/update internals.
 pub trait AppBackend: Send + Sync + 'static {
     fn version_tag(&self) -> String {
         format!("v{}", env!("CARGO_PKG_VERSION"))

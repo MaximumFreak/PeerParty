@@ -10,6 +10,7 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
     is_host: peerparty_hook_rallyhere::is_host,
     handle,
     upgrade: None,
+    plain_upgrade: None,
     reads_root_early: || false,
 };
 
@@ -20,7 +21,7 @@ pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
     redirect: peerparty_hook_rallyhere::redirect,
 };
 
-fn handle(req: &crate::https::Request) -> (u16, String) {
+fn handle(req: &crate::https::Request) -> crate::https::HttpResponse {
     peerparty_hook_rallyhere::handle(req)
 }
 

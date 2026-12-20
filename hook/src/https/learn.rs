@@ -316,17 +316,7 @@ pub fn needs_dynamic_cert(sni: &str) -> bool {
     is_pending_probe(sni) || is_any_learned(sni)
 }
 
-/// Normalizes a Host header or hostname: trims whitespace, strips `:port`, strips
-/// trailing dots, and lowercases ASCII.
-pub fn normalize_host(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let without_port = if let Some(rest) = trimmed.strip_prefix('[') {
-        rest.split(']').next().unwrap_or(trimmed)
-    } else {
-        trimmed.split(':').next().unwrap_or(trimmed)
-    };
-    without_port.trim_end_matches('.').to_ascii_lowercase()
-}
+pub use crate::util::baas::normalize_host;
 
 /// Validates and normalizes an exact hostname eligible for auto-learning.
 /// Rejects empty strings, wildcards, invalid DNS characters, localhost, IP literals,

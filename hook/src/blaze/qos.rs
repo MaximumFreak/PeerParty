@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, Ordering};
 
-use crate::https::Request;
+use crate::https::{HttpResponse, Request};
 
 static QOS_UDP_PORT: AtomicU16 = AtomicU16::new(0);
 
@@ -101,7 +101,7 @@ pub fn handle_http(
     server_ip: Ipv4Addr,
     main_port: u16,
     qos_port: u16,
-) -> (u16, String) {
+) -> HttpResponse {
     let path_only = req.path.split('?').next().unwrap_or(req.path.as_str());
     let query = req.path.split_once('?').map_or("", |(_, q)| q);
     let lower = path_only.to_ascii_lowercase();
@@ -171,16 +171,15 @@ pub fn handle_http(
 
     // ByteVault / Unlocks endpoints: strictly empty (never grant store/DLC items).
     if lower.contains("bytevault") || lower.contains("entitlement") || lower.contains("unlock") {
-        return (200, "{}".to_string());
+        return HttpResponse::json(200, "{}");
     }
 
     // Generic OK for ancillary health / config checks on Blaze hosts.
-    (200, "{}".to_string())
+    HttpResponse::json(200, "{}")
 }
 
-fn xml_ok(xml: String) -> (u16, String) {
-    crate::https::server::set_binary_body("application/xml; charset=utf-8", xml.into_bytes());
-    (200, String::new())
+fn xml_ok(xml: String) -> HttpResponse {
+    HttpResponse::binary(200, "application/xml; charset=utf-8", xml.into_bytes())
 }
 
 fn query_param(query: &str, key: &str) -> Option<String> {

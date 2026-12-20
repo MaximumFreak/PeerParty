@@ -34,8 +34,26 @@ impl HttpsHost for StubHost {
     fn serving(&self) -> bool {
         true
     }
-    fn add_header(&self, _: &str, _: &str) {}
-    fn set_binary_body(&self, _: &'static str, _: Vec<u8>) {}
+    fn is_learned_host(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn spawn_accept_loop(
+        &self,
+        _: std::net::TcpListener,
+        _: &'static str,
+        _: &'static str,
+        _: fn(TcpStream),
+    ) -> bool {
+        false
+    }
+    fn spawn_auto_listener(
+        &self,
+        _: std::net::TcpListener,
+        _: &'static str,
+        _: &'static str,
+    ) -> bool {
+        false
+    }
     fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
         Ok((200, String::new()))
     }
@@ -315,8 +333,26 @@ impl HttpsHost for AltHost {
     fn serving(&self) -> bool {
         false
     }
-    fn add_header(&self, _: &str, _: &str) {}
-    fn set_binary_body(&self, _: &'static str, _: Vec<u8>) {}
+    fn is_learned_host(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn spawn_accept_loop(
+        &self,
+        _: std::net::TcpListener,
+        _: &'static str,
+        _: &'static str,
+        _: fn(TcpStream),
+    ) -> bool {
+        false
+    }
+    fn spawn_auto_listener(
+        &self,
+        _: std::net::TcpListener,
+        _: &'static str,
+        _: &'static str,
+    ) -> bool {
+        false
+    }
     fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
         Ok((204, String::new()))
     }

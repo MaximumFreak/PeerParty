@@ -7,7 +7,7 @@
 //! Pointing every service URL back at `https://<svc>.services.gearboxsoftware.com` keeps
 //! all follow-up requests inside PeerParty's DNS redirect and local HTTPS server.
 
-use crate::host::Request;
+use crate::host::https::server::{HttpResponse, Request};
 use crate::log;
 use crate::util::json::Json;
 
@@ -55,8 +55,8 @@ pub fn parse_client_route(path: &str) -> Option<ClientRoute> {
 }
 
 /// Handles discovery, verification, service directory, and hotfix/CDN config requests.
-/// Returns `Some((handler_label, status, body))` when matched.
-pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str, u16, String)> {
+/// Returns `Some((handler_label, response))` when matched.
+pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str, HttpResponse)> {
     let lower = path.to_ascii_lowercase();
 
     if matches!(sub, Subdomain::Discovery | Subdomain::Other)
@@ -87,15 +87,24 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
             },
         );
         if route.endpoint.contains("verification") || route.endpoint.contains("hotfix") {
-            return Some(("discovery.verification", 200, verification_body(&route)));
+            return Some((
+                "discovery.verification",
+                HttpResponse::json(200, verification_body(&route)),
+            ));
         }
-        return Some(("discovery.client", 200, discovery_body(Some(&route))));
+        return Some((
+            "discovery.client",
+            HttpResponse::json(200, discovery_body(Some(&route))),
+        ));
     }
 
     match sub {
         Subdomain::Discovery => {
             if lower.contains("verification") {
-                return Some(("discovery.verification", 200, verification_body_generic()));
+                return Some((
+                    "discovery.verification",
+                    HttpResponse::json(200, verification_body_generic()),
+                ));
             }
             if lower == "/"
                 || lower.contains("authentication")
@@ -106,7 +115,10 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
                 || lower.contains("health")
                 || lower.contains("status")
             {
-                return Some(("discovery.services", 200, discovery_body(None)));
+                return Some((
+                    "discovery.services",
+                    HttpResponse::json(200, discovery_body(None)),
+                ));
             }
             None
         }
@@ -119,8 +131,10 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
             // for any other binary asset so JSON is never fed to a binary parser.
             if lower.contains("sparktms") && lower.ends_with(".cfg") {
                 let bytes = build_spark_tms_cfg(req, path);
-                crate::host::https::server::set_binary("application/octet-stream", bytes);
-                return Some(("discovery.sparktms", 200, String::new()));
+                return Some((
+                    "discovery.sparktms",
+                    HttpResponse::binary(200, "application/octet-stream", bytes),
+                ));
             }
             let wants_binary = req
                 .header("Accept")
@@ -130,7 +144,7 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
                 || lower.ends_with(".dat")
                 || lower.ends_with(".pak");
             if wants_binary {
-                return Some(("discovery.cdn.binary", 404, String::new()));
+                return Some(("discovery.cdn.binary", HttpResponse::empty(404)));
             }
             if lower.contains("sparktms")
                 || lower.contains("hotfix")
@@ -141,7 +155,10 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
                 || lower.contains("status")
                 || lower.ends_with(".json")
             {
-                return Some(("discovery.cdn", 200, empty_content_body()));
+                return Some((
+                    "discovery.cdn",
+                    HttpResponse::json(200, empty_content_body()),
+                ));
             }
             None
         }
@@ -152,7 +169,10 @@ pub fn handle(sub: Subdomain, req: &Request, path: &str) -> Option<(&'static str
                 || lower.contains("/news")
                 || lower.contains("/motd")
             {
-                return Some(("discovery.content", 200, empty_content_body()));
+                return Some((
+                    "discovery.content",
+                    HttpResponse::json(200, empty_content_body()),
+                ));
             }
             None
         }
@@ -760,15 +780,15 @@ mod tests {
             headers: Vec::new(),
             body: Vec::new(),
         };
-        let (label, status, body) = handle(
+        let (label, resp) = handle(
             Subdomain::Discovery,
             &req,
             "/v2/client/pc/steam/testtitle/authentication",
         )
         .expect("handled");
         assert_eq!(label, "discovery.client");
-        assert_eq!(status, 200);
-        let parsed = Json::parse(&body).expect("valid json");
+        assert_eq!(resp.status, 200);
+        let parsed = Json::parse(resp.body_str()).expect("valid json");
         assert_eq!(
             parsed.get("account").as_str(),
             Some("https://account.services.gearboxsoftware.com")
@@ -791,10 +811,11 @@ mod tests {
             ],
             body: Vec::new(),
         };
-        let (label, status, body) = handle(Subdomain::Cdn, &req, &req.path).expect("handled");
+        let (label, resp) = handle(Subdomain::Cdn, &req, &req.path).expect("handled");
         assert_eq!(label, "discovery.sparktms");
-        assert_eq!(status, 200);
-        assert!(body.is_empty());
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "application/octet-stream");
+        assert!(!resp.body.is_empty());
 
         let bytes = build_spark_tms_cfg(&req, &req.path);
         assert!(bytes.len() > 64);
@@ -815,9 +836,9 @@ mod tests {
             headers: vec![("Accept".into(), "application/octet-stream".into())],
             body: Vec::new(),
         };
-        let (label, status, body) = handle(Subdomain::Cdn, &req, &req.path).expect("handled");
+        let (label, resp) = handle(Subdomain::Cdn, &req, &req.path).expect("handled");
         assert_eq!(label, "discovery.cdn.binary");
-        assert_eq!(status, 404);
-        assert!(body.is_empty());
+        assert_eq!(resp.status, 404);
+        assert!(resp.body.is_empty());
     }
 }

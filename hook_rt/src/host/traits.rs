@@ -1,7 +1,7 @@
 //! Domain-scoped host capability traits implemented by `peerparty_hook`.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,8 +27,20 @@ pub trait TlsConn: io::Read + io::Write + Send {
 pub trait HttpsHost: Send + Sync {
     fn server(&self) -> Option<Ipv4Addr>;
     fn serving(&self) -> bool;
-    fn add_header(&self, name: &str, value: &str);
-    fn set_binary_body(&self, content_type: &'static str, body: Vec<u8>);
+    fn is_learned_host(&self, service: &str, host: &str) -> bool;
+    fn spawn_accept_loop(
+        &self,
+        listener: TcpListener,
+        accept_name: &'static str,
+        conn_name: &'static str,
+        handler: fn(TcpStream),
+    ) -> bool;
+    fn spawn_auto_listener(
+        &self,
+        listener: TcpListener,
+        accept_name: &'static str,
+        conn_name: &'static str,
+    ) -> bool;
     fn pass_on(
         &self,
         host: &'static str,

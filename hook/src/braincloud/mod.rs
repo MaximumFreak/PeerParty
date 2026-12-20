@@ -50,8 +50,9 @@ pub static HTTPS: HttpsService = HttpsService {
     name: "braincloud",
     cert_names,
     is_host: config::is_host,
-    handle,
+    handle: |req| handle(req).into(),
     upgrade: Some(ws::serve_tls),
+    plain_upgrade: Some(ws::serve_plain),
     reads_root_early: wanted,
 };
 

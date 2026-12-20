@@ -13,7 +13,7 @@ pub(crate) mod rooms;
 pub(crate) mod ws;
 
 use crate::config::HookConfig;
-use crate::https::{HttpsService, Request};
+use crate::https::{HttpResponse, HttpsService, Request};
 use crate::net::dns::DnsService;
 
 /// PeerParty LAN lobby namespace for Colyseus rooms.
@@ -47,6 +47,7 @@ pub static HTTPS: HttpsService = HttpsService {
     is_host: config::is_host,
     handle,
     upgrade: Some(ws::serve_tls),
+    plain_upgrade: Some(ws::serve_plain),
     reads_root_early: wanted,
 };
 
@@ -88,12 +89,12 @@ pub fn redirect(host: &str) -> Option<String> {
 }
 
 /// Answers Colyseus HTTP/HTTPS matchmaking requests on PeerParty's local HTTPS server.
-pub fn handle(req: &Request) -> (u16, String) {
+pub fn handle(req: &Request) -> HttpResponse {
     if req.body.len() > MAX_HTTP_BODY {
-        return (413, protocol::error_json(413, "request body too large"));
+        return HttpResponse::json(413, protocol::error_json(413, "request body too large"));
     }
     if protocol::is_refused_path(&req.path) {
-        return (
+        return HttpResponse::json(
             403,
             protocol::error_json(
                 protocol::ERR_MATCHMAKE_UNAUTHORIZED,
@@ -107,28 +108,30 @@ pub fn handle(req: &Request) -> (u16, String) {
     let body = std::str::from_utf8(&req.body).unwrap_or("");
 
     if clean == "/matchmake" || clean.starts_with("/matchmake/") {
-        crate::https::server::add_header("Access-Control-Allow-Origin", "*");
-        crate::https::server::add_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        crate::https::server::add_header(
-            "Access-Control-Allow-Headers",
-            "Content-Type, Authorization",
-        );
-        if method == "OPTIONS" {
+        let resp = if method == "OPTIONS" {
             crate::log!("colyseus OPTIONS {clean} -> 204");
-            return (204, String::new());
-        }
-        let (code, resp) = rooms::handle_matchmake(&method, clean, body);
-        crate::log!("colyseus {method} {clean} -> {code}");
-        return (code, resp);
+            HttpResponse::empty(204)
+        } else {
+            let (code, resp) = rooms::handle_matchmake(&method, clean, body);
+            crate::log!("colyseus {method} {clean} -> {code}");
+            HttpResponse::json(code, resp)
+        };
+        return resp
+            .with_header("Access-Control-Allow-Origin", "*")
+            .with_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            .with_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization",
+            );
     }
     if method == "GET" && (clean == "/" || clean == "/health") {
-        return (
+        return HttpResponse::json(
             200,
             crate::util::json::Json::obj(vec![("status", crate::util::json::Json::str("ok"))])
                 .to_string(),
         );
     }
-    (404, protocol::error_json(404, "endpoint not found"))
+    HttpResponse::json(404, protocol::error_json(404, "endpoint not found"))
 }
 
 #[cfg(test)]
@@ -147,42 +150,31 @@ mod tests {
 
     #[test]
     fn matchmake_lifecycle_and_reconnect_work() {
-        let _ = crate::https::server::take_headers();
-        let (oc, ob) = handle(&make_req(
+        let opts = handle(&make_req(
             "OPTIONS",
             "/matchmake/joinOrCreate/battle_room",
             "",
         ));
-        assert_eq!(oc, 204);
-        assert!(ob.is_empty());
-        let opts_hdrs = crate::https::server::take_headers();
-        assert!(
-            opts_hdrs
-                .iter()
-                .any(|(k, v)| k == "Access-Control-Allow-Origin" && v == "*")
-        );
+        assert_eq!(opts.status, 204);
+        assert!(opts.body.is_empty());
+        assert_eq!(opts.header("Access-Control-Allow-Origin"), Some("*"));
 
-        let (c1, b1) = handle(&make_req(
+        let r1 = handle(&make_req(
             "POST",
             "/matchmake/joinOrCreate/battle_room",
             r#"{"maxClients":4,"metadata":{"mode":"coop"}}"#,
         ));
-        assert_eq!(c1, 200);
-        let post_hdrs = crate::https::server::take_headers();
-        assert!(
-            post_hdrs
-                .iter()
-                .any(|(k, v)| k == "Access-Control-Allow-Origin" && v == "*")
+        assert_eq!(r1.status, 200);
+        assert_eq!(r1.header("Access-Control-Allow-Origin"), Some("*"));
+        assert_eq!(
+            r1.header("Access-Control-Allow-Methods"),
+            Some("GET, POST, OPTIONS")
         );
-        assert!(
-            post_hdrs
-                .iter()
-                .any(|(k, v)| k == "Access-Control-Allow-Methods" && v == "GET, POST, OPTIONS")
+        assert_eq!(
+            r1.header("Access-Control-Allow-Headers"),
+            Some("Content-Type, Authorization")
         );
-        assert!(post_hdrs.iter().any(
-            |(k, v)| k == "Access-Control-Allow-Headers" && v == "Content-Type, Authorization"
-        ));
-        let j1 = Json::parse(&b1).expect("seat json");
+        let j1 = Json::parse(r1.body_str()).expect("seat json");
         let rid = j1.get_str("roomId").map(String::from).expect("roomId");
         let tok = j1
             .get_str("reconnectionToken")
@@ -191,32 +183,33 @@ mod tests {
         assert_eq!(j1.get_str("name"), Some("battle_room"));
         assert_eq!(j1.get_str("processId"), Some(rooms::PROCESS_ID));
 
-        let (lc, lb) = handle(&make_req("GET", "/matchmake/battle_room", ""));
-        assert_eq!(lc, 200);
-        assert!(lb.contains(&rid));
+        let lr = handle(&make_req("GET", "/matchmake/battle_room", ""));
+        assert_eq!(lr.status, 200);
+        assert!(lr.body_str().contains(&rid));
 
-        let (jc, jb) = handle(&make_req("POST", "/matchmake/join/battle_room", "{}"));
-        assert_eq!(jc, 200);
+        let jr = handle(&make_req("POST", "/matchmake/join/battle_room", "{}"));
+        assert_eq!(jr.status, 200);
         assert_eq!(
-            Json::parse(&jb).and_then(|v| v.get_str("roomId").map(String::from)),
+            Json::parse(jr.body_str()).and_then(|v| v.get_str("roomId").map(String::from)),
             Some(rid.clone())
         );
 
-        let (bc, _) = handle(&make_req(
+        let br = handle(&make_req(
             "POST",
             &format!("/matchmake/joinById/{rid}"),
             "{}",
         ));
-        assert_eq!(bc, 200);
+        assert_eq!(br.status, 200);
 
-        let (rc, rb) = handle(&make_req(
+        let rr = handle(&make_req(
             "POST",
             &format!("/matchmake/reconnect/{rid}"),
             &format!(r#"{{"reconnectionToken":"{tok}"}}"#),
         ));
-        assert_eq!(rc, 200);
+        assert_eq!(rr.status, 200);
         assert_eq!(
-            Json::parse(&rb).and_then(|v| v.get_str("reconnectionToken").map(String::from)),
+            Json::parse(rr.body_str())
+                .and_then(|v| v.get_str("reconnectionToken").map(String::from)),
             Some(tok)
         );
     }
@@ -231,8 +224,8 @@ mod tests {
             "/purchases/verify",
             "/entitlements",
         ] {
-            let (code, _) = handle(&make_req("POST", path, "{}"));
-            assert_eq!(code, 403, "expected 403 for {path}");
+            let resp = handle(&make_req("POST", path, "{}"));
+            assert_eq!(resp.status, 403, "expected 403 for {path}");
         }
     }
 }

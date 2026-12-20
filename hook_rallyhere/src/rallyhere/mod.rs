@@ -522,25 +522,25 @@ fn segments(path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Answers one request to a RallyHere host: (HTTP status, JSON body).
-pub fn handle(req: &Request) -> (u16, String) {
+/// Answers one request to a RallyHere host as a typed HTTP response.
+pub fn handle(req: &Request) -> crate::https::server::HttpResponse {
+    use crate::https::server::HttpResponse;
     let host = config::normalize(req.header("Host").unwrap_or_default());
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     crate::log::throttled_key(("rallyhere", &req.method, &host, &path), 3, |n| {
         log!("rallyhere {} {host}{path} n={n}", req.method)
     });
     let Some(world) = World::current() else {
-        return (
-            503,
-            error_body(true, "service_unavailable", "PeerParty's LAN isn't running"),
-        );
+        let msg = error_body(true, "service_unavailable", "PeerParty's LAN isn't running");
+        return HttpResponse::json(503, msg);
     };
     session::start_pump();
     let reply = route(&world, &STATE, req);
-    if let Some(etag) = &reply.etag {
-        crate::https::server::add_header("ETag", etag);
-    }
-    (reply.status, reply.body)
+    let r = HttpResponse::json(reply.status, reply.body);
+    reply
+        .etag
+        .into_iter()
+        .fold(r, |r, e| r.with_header("ETag", e))
 }
 
 /// Dispatches a request by its first path segment, then its method and path.

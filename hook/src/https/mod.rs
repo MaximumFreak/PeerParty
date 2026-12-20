@@ -19,7 +19,7 @@ use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::OnceLock;
 
-pub use server::Request;
+pub use server::{HttpResponse, Request};
 use tls::TlsStream;
 
 use crate::log;
@@ -34,15 +34,32 @@ pub struct HttpsService {
     /// Whether a request's `Host` header (port and case as the game sent them) is one
     /// of this service's.
     pub is_host: fn(&str) -> bool,
-    /// Answers a request: (HTTP status, JSON body; empty for 204).
-    pub handle: fn(&Request) -> (u16, String),
+    /// Answers a request with a typed HTTP response (status, content type, headers, body).
+    pub handle: fn(&Request) -> HttpResponse,
     /// Takes the connection over for a WebSocket upgrade, for a service that has one:
     /// the stream, the request and the bytes read past it.
     pub upgrade: Option<fn(TlsStream, &Request, Vec<u8>)>,
+    /// Takes a cleartext WebSocket upgrade connection over, for a service supporting `ws://`.
+    pub plain_upgrade: Option<fn(std::net::TcpStream, &Request, Vec<u8>)>,
     /// Whether the game may check this service's certificate against the ROOT store it
     /// reads itself (UnityTls), before its first lookup comes here: then PeerParty's
     /// certificate is listed there from crypt32's load on.
     pub reads_root_early: fn() -> bool,
+}
+
+/// A service whose TLS connections may use Windows SChannel (bypassing crypt32's
+/// `CertGetCertificateChain` check and requiring the `sspicli` SChannel hook).
+pub struct SchannelService {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "verified against hub::HTTPS and catalog::LAYERS in tests"
+        )
+    )]
+    pub name: &'static str,
+    pub active_or_wanted: fn() -> bool,
+    pub is_active_host: fn(&str) -> bool,
 }
 
 /// The services, in the order requests are matched; the last answers any request whose

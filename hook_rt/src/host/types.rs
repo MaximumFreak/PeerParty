@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use peerparty_protocol::catalog;
 
-pub use crate::util::http::Request;
+pub use crate::util::http::{HttpResponse, Request};
 
 /// Timeouts for an outbound HTTPS pass-through request.
 #[derive(Clone, Copy, Debug)]

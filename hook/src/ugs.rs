@@ -15,8 +15,9 @@ pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
         ]
     },
     is_host: peerparty_hook_ugs::is_host,
-    handle,
+    handle: |req| handle(req).into(),
     upgrade: Some(serve),
+    plain_upgrade: None,
     // UnityTls reads the ROOT store itself, maybe long before the first lookup.
     reads_root_early: peerparty_hook_ugs::wanted,
 };
