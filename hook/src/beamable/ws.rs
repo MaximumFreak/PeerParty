@@ -238,22 +238,34 @@ fn drain_outgoing(tls: &mut TlsStream, rx: &Receiver<String>) -> bool {
     }
 }
 
+fn handshake_response(req: &Request) -> Option<String> {
+    let ws_key = req.header("sec-websocket-key")?;
+    let accept = accept_key(ws_key);
+    let proto_hdr = req
+        .header("sec-websocket-protocol")
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
+        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
+        .unwrap_or_default();
+    Some(format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\
+         {proto_hdr}\r\n"
+    ))
+}
+
 /// Upgrades a TLS HTTP request to a Beamable notification WebSocket connection.
 pub fn serve_tls(mut tls: TlsStream, req: &Request, initial: Vec<u8>) {
     ensure_pump();
 
-    let Some(ws_key) = req.header("sec-websocket-key") else {
+    let Some(handshake) = handshake_response(req) else {
         let _ = tls.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         let _ = tls.flush();
         return;
     };
-    let accept = accept_key(ws_key);
-    let handshake = format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\r\n"
-    );
     if tls.write_all(handshake.as_bytes()).is_err() || tls.flush().is_err() {
         return;
     }
@@ -369,5 +381,30 @@ mod tests {
             j.get_str("messageFull"),
             Some(r#"{"Event":"LobbyCreated","Id":"123"}"#)
         );
+    }
+
+    #[test]
+    fn handshake_response_echoes_sec_websocket_protocol() {
+        let mut req = Request {
+            method: "GET".into(),
+            path: "/connect".into(),
+            headers: vec![
+                (
+                    "sec-websocket-key".into(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
+                ),
+                ("sec-websocket-protocol".into(), "beamable.v1, json".into()),
+            ],
+            body: Vec::new(),
+        };
+        let resp = handshake_response(&req).expect("handshake");
+        assert!(resp.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+        assert!(resp.contains("Sec-WebSocket-Protocol: beamable.v1\r\n"));
+        assert!(resp.ends_with("\r\n\r\n"));
+
+        req.headers.pop();
+        let resp_no_proto = handshake_response(&req).expect("handshake");
+        assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
+        assert!(resp_no_proto.ends_with("\r\n\r\n"));
     }
 }
