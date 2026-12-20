@@ -677,15 +677,23 @@ crate::sys::ffi::ffi_fn! {
         if !result_text.is_null() && cch_result > 0 {
             if !default_text.is_null() {
                 let mut i = 0usize;
+                let mut truncated = true;
                 while i + 1 < cch_result as usize {
                     let c = unsafe { default_text.add(i).read_unaligned() };
-                    unsafe { result_text.add(i).write_unaligned(c) };
                     if c == 0 {
+                        truncated = false;
                         break;
                     }
+                    unsafe { result_text.add(i).write_unaligned(c) };
                     i += 1;
                 }
-                unsafe { result_text.add((cch_result as usize - 1).min(i)).write_unaligned(0) };
+                if truncated && i > 0 {
+                    let last = unsafe { result_text.add(i - 1).read_unaligned() };
+                    if (0xD800..=0xDBFF).contains(&last) {
+                        i -= 1;
+                    }
+                }
+                unsafe { result_text.add(i).write_unaligned(0) };
             } else {
                 unsafe { result_text.write_unaligned(0) };
             }
@@ -969,17 +977,14 @@ crate::sys::ffi::ffi_fn! {
 }
 
 unsafe fn write_empty_wstr(out_buf: *mut u16, out_len: *mut u32, rc: u32) -> u32 {
-    let cap = if out_len.is_null() {
-        1
-    } else {
-        unsafe { out_len.read_unaligned() }
-    };
+    if out_len.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let cap = unsafe { out_len.read_unaligned() };
     if !out_buf.is_null() && cap > 0 {
         unsafe { out_buf.write_unaligned(0) };
     }
-    if !out_len.is_null() {
-        unsafe { out_len.write_unaligned(1) };
-    }
+    unsafe { out_len.write_unaligned(1) };
     rc
 }
 
