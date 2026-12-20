@@ -284,7 +284,8 @@ pub(super) fn verdict(
     }
     let child_in_tree = root.is_some_and(|r| path.starts_with(r))
         || packages.iter().any(|r| path.starts_with(r.as_str()));
-    // An external starter or bridge launcher (outside the game's install tree/package)
+    // An external starter or bridge launcher (outside the game's install tree/package,
+    // and not a running game hosted by a shared Java runtime or temp SFX folder)
     // spawning an executable inside the game tree is launching the real game, not a
     // co-located SDK helper — always hand over the split-screen/IPC/input session even
     // if the launcher itself loaded a store SDK DLL.
@@ -292,6 +293,8 @@ pub(super) fn verdict(
         && self_path.is_some_and(|me| {
             !root.is_some_and(|r| me.starts_with(r))
                 && !packages.iter().any(|r| me.starts_with(r.as_str()))
+                && !temps.iter().any(|t| me.starts_with(t.as_str()))
+                && !is_java_runtime(me)
         });
     let mode = if sdk_seen && is_companion_server(path, cmdline, self_path) {
         Follow::CompanionServer

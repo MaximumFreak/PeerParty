@@ -253,23 +253,43 @@ fn game_window() -> bool {
 
 /// In a pure starter/bridge helper (`is_helper()`) that never calls `claim_later()`
 /// itself: when it launches the real game (`Follow::HandOver`), signal its own parent's
-/// follow event (if any) so a parent that stayed alive releases the host IPC pipe,
-/// split-screen capture, and LAN slot for the grandchild.
+/// follow event (if any) and wait for its grant event (or exit) before resuming the
+/// grandchild, so the parent finishes releasing the host IPC pipe, split-screen capture,
+/// and LAN slot before the grandchild connects.
 pub(super) fn signal_parent_handover() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
-    let event = unsafe {
-        OpenEventW(
-            EVENT_MODIFY_STATE,
-            0,
-            follow_event(std::process::id()).as_ptr(),
-        )
+    use windows_sys::Win32::System::Threading::{
+        EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForMultipleObjects,
     };
-    if !event.is_null() {
-        unsafe {
-            SetEvent(event);
-            CloseHandle(event);
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    static SIGNALED: AtomicBool = AtomicBool::new(false);
+    if SIGNALED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let pid = std::process::id();
+    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, follow_event(pid).as_ptr()) };
+    if event.is_null() {
+        return;
+    }
+    let grant = unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(pid).as_ptr()) };
+    let parent = parent_process();
+    unsafe {
+        SetEvent(event);
+        CloseHandle(event);
+    }
+    if !grant.is_null() {
+        let mut handles = vec![grant];
+        if let Some(p) = parent {
+            handles.push(p as _);
         }
+        unsafe {
+            WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 5_000);
+            CloseHandle(grant);
+        }
+    }
+    if let Some(p) = parent {
+        unsafe { CloseHandle(p as _) };
     }
 }
 
