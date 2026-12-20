@@ -236,11 +236,12 @@ fn trace_body(request: usize, data: *const u8, len: u32, what: &str) {
         return;
     };
     let len = (len as usize).min(BODY_MAX);
-    let body = if data.is_null() || len == 0 {
+    let body = if data.is_null() || len == 0 || !crate::sys::read::readable(data as usize, len) {
         String::new()
     } else {
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(data, len) })
-            .replace(['\r', '\n'], " ")
+        unsafe { crate::sys::ffi::bounded_bytes(data, len, BODY_MAX) }
+            .map(|b| String::from_utf8_lossy(b).replace(['\r', '\n'], " "))
+            .unwrap_or_default()
     };
     log!("xbl-trace {call} {what} {body}");
 }

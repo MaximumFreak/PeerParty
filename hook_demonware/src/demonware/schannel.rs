@@ -254,9 +254,7 @@ unsafe fn c_text(p: *const i8) -> String {
     if p.is_null() {
         return String::new();
     }
-    unsafe { std::ffi::CStr::from_ptr(p) }
-        .to_string_lossy()
-        .into_owned()
+    crate::sys::read::utf8(p as usize, 4096).unwrap_or_default()
 }
 
 unsafe fn w_text(p: *const u16) -> String {
