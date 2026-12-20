@@ -42,24 +42,26 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
             return Err("unknown optional header");
         }
         // The data directories start at 96 in PE32 (x86) and 112 in PE32+ (x64).
-        let (dirs, num_dirs_off) = match u16_at(base, opt)? {
-            0x20b => (opt + 112, opt + 108),
-            0x10b => (opt + 96, opt + 92),
+        let (dirs_off, num_dirs_off) = match u16_at(base, opt)? {
+            0x20b => (112, opt + 108),
+            0x10b => (96, opt + 92),
             _ => return Err("unknown optional header"),
         };
+        let dirs = opt + dirs_off;
         let image_size = u32_at(base, opt + 56)? as usize;
         let inside =
             |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
-        let num_dirs = if inside(num_dirs_off, 4) {
+        let num_dirs = if opt_size >= dirs_off && inside(num_dirs_off, 4) {
             u32_at(base, num_dirs_off)?
         } else {
             0
         };
-        let (export_rva, export_size) = if num_dirs == 0 || !inside(dirs, 8) {
-            (0, 0)
-        } else {
-            (u32_at(base, dirs)?, u32_at(base, dirs + 4)?)
-        };
+        let (export_rva, export_size) =
+            if num_dirs == 0 || opt_size < dirs_off + 8 || !inside(dirs, 8) {
+                (0, 0)
+            } else {
+                (u32_at(base, dirs)?, u32_at(base, dirs + 4)?)
+            };
         if sections_n > 96 {
             return Err("too many sections");
         }
@@ -230,16 +232,17 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
         if opt_size < 60 {
             return None;
         }
-        let (dirs, num_dirs_off) = match u16_at(base, opt).ok()? {
-            0x20b => (opt + 112, opt + 108),
-            0x10b => (opt + 96, opt + 92),
+        let (dirs_off, num_dirs_off) = match u16_at(base, opt).ok()? {
+            0x20b => (112, opt + 108),
+            0x10b => (96, opt + 92),
             _ => return None,
         };
+        let dirs = opt + dirs_off;
         let image_size = u32_at(base, opt + 56).ok()? as usize;
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= image_size)
         };
-        if !inside(num_dirs_off, 4) {
+        if opt_size < dirs_off + 24 || !inside(num_dirs_off, 4) {
             return None;
         }
         let num_dirs = u32_at(base, num_dirs_off).ok()?;
@@ -352,11 +355,12 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
         if opt_size < 60 {
             return out;
         }
-        let (dirs, num_dirs_off, wide) = match u16_at(base, opt) {
-            Ok(0x20b) => (opt + 112, opt + 108, true),
-            Ok(0x10b) => (opt + 96, opt + 92, false),
+        let (dirs_off, num_dirs_off, wide) = match u16_at(base, opt) {
+            Ok(0x20b) => (112, opt + 108, true),
+            Ok(0x10b) => (96, opt + 92, false),
             _ => return out,
         };
+        let dirs = opt + dirs_off;
         if wide != cfg!(target_pointer_width = "64") {
             return out;
         }
@@ -366,13 +370,14 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size)
         };
-        if !inside(num_dirs_off, 4) {
+        if opt_size < dirs_off || !inside(num_dirs_off, 4) {
             return out;
         }
         let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
             return out;
         };
-        if num_dirs <= 1 || !inside(dirs, (num_dirs as usize).min(16) * 8) {
+        let dirs_len = (num_dirs as usize).min(16) * 8;
+        if num_dirs <= 1 || opt_size < dirs_off + dirs_len || !inside(dirs, dirs_len) {
             return out;
         }
         if num_dirs > 14 && u32_at(base, dirs + 14 * 8).is_ok_and(|r| r != 0) {
@@ -482,11 +487,12 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
         if opt_size < 60 {
             return out;
         }
-        let (dirs, num_dirs_off, wide) = match u16_at(base, opt) {
-            Ok(0x20b) => (opt + 112, opt + 108, true),
-            Ok(0x10b) => (opt + 96, opt + 92, false),
+        let (dirs_off, num_dirs_off, wide) = match u16_at(base, opt) {
+            Ok(0x20b) => (112, opt + 108, true),
+            Ok(0x10b) => (96, opt + 92, false),
             _ => return out,
         };
+        let dirs = opt + dirs_off;
         // The process's own kind of image only (an AnyCPU assembly's PE32 headers in a
         // 64-bit process, or the reverse, aren't native code here).
         if wide != cfg!(target_pointer_width = "64") {
@@ -498,13 +504,14 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size)
         };
-        if !inside(num_dirs_off, 4) {
+        if opt_size < dirs_off || !inside(num_dirs_off, 4) {
             return out;
         }
         let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
             return out;
         };
-        if num_dirs <= 1 || !inside(dirs, (num_dirs as usize).min(16) * 8) {
+        let dirs_len = (num_dirs as usize).min(16) * 8;
+        if num_dirs <= 1 || opt_size < dirs_off + dirs_len || !inside(dirs, dirs_len) {
             return out;
         }
         // IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR (14): a .NET image.
@@ -774,6 +781,24 @@ mod tests {
         img[coff + 16..coff + 18].copy_from_slice(&32u16.to_le_bytes());
         assert!(unsafe { exports(img.as_ptr()) }.is_err());
         assert!(unsafe { code_ranges(img.as_ptr()) }.is_err());
+        assert_eq!(unsafe { file_version(img.as_ptr()) }, None);
+        assert!(unsafe { ordinal_imports(img.as_ptr(), "test.dll") }.is_empty());
+        assert!(unsafe { imports(img.as_ptr()) }.is_empty());
+
+        // Optional header long enough for SizeOfImage (60) but shorter than data directories
+        // must not read bytes past opt + opt_size as NumberOfRvaAndSizes or directory entries.
+        let num_dirs_off = if cfg!(target_pointer_width = "64") {
+            opt + 108
+        } else {
+            opt + 92
+        };
+        let dirs = num_dirs_off + 4;
+        img[coff + 2..coff + 4].copy_from_slice(&0u16.to_le_bytes());
+        img[coff + 16..coff + 18].copy_from_slice(&60u16.to_le_bytes());
+        img[num_dirs_off..num_dirs_off + 4].copy_from_slice(&2u32.to_le_bytes());
+        img[dirs..dirs + 4].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        let exp = unsafe { exports(img.as_ptr()) }.expect("short opt_size without data dirs");
+        assert!(exp.code.is_empty());
         assert_eq!(unsafe { file_version(img.as_ptr()) }, None);
         assert!(unsafe { ordinal_imports(img.as_ptr(), "test.dll") }.is_empty());
         assert!(unsafe { imports(img.as_ptr()) }.is_empty());
