@@ -38,8 +38,11 @@ use peerparty_core::{Attr, Event, Lobby, PeerId, Query, Value};
 use crate::https::server::Request;
 use crate::log;
 use crate::net::{self, Front};
+
+mod account;
 use crate::util::json::Json;
 use crate::util::time::{iso, millis};
+use account::{account_info, info_result_payload, login_result, player_profile, title_id_of};
 
 const NS: &str = "playfab.ticket";
 const ENTITY_TYPE: &str = "title_player_account";
@@ -306,32 +309,9 @@ pub fn handle(req: &Request) -> (u16, String) {
     }
     crate::log::throttled_key(("playfab", &path), 3, |n| log!("playfab {path} n={n}"));
     let now = iso(SystemTime::now());
+    let title_id = title_id_of(req, &body);
     match path.as_str() {
-        p if p.starts_with("/Client/LoginWith") => ok(Json::obj(vec![
-            ("PlayFabId", Json::str(playfab_id())),
-            (
-                "SessionTicket",
-                Json::str(format!("{}-peerparty", playfab_id())),
-            ),
-            ("NewlyCreated", Json::Bool(false)),
-            ("LastLoginTime", Json::str(now)),
-            ("EntityToken", entity_token()),
-            (
-                "SettingsForUser",
-                Json::obj(vec![
-                    ("NeedsAttribution", Json::Bool(false)),
-                    ("GatherDeviceInfo", Json::Bool(false)),
-                    ("GatherFocusInfo", Json::Bool(false)),
-                ]),
-            ),
-            (
-                "TreatmentAssignment",
-                Json::obj(vec![
-                    ("Variants", Json::Arr(vec![])),
-                    ("Variables", Json::Arr(vec![])),
-                ]),
-            ),
-        ])),
+        p if p.starts_with("/Client/LoginWith") => ok(login_result(&body, &title_id, &now)),
         "/Authentication/GetEntityToken" => ok(entity_token()),
         "/Authentication/ValidateEntityToken" => {
             ok(Json::obj(vec![("Entity", entity_key(&entity_id()))]))
@@ -349,21 +329,11 @@ pub fn handle(req: &Request) -> (u16, String) {
             ("DataVersion", Json::Num(0.0)),
             ("News", Json::Arr(vec![])),
         ])),
-        "/Client/GetPlayerProfile" => ok(Json::obj(vec![("PlayerProfile", player_profile())])),
-        "/Client/GetAccountInfo" => ok(Json::obj(vec![(
-            "AccountInfo",
-            Json::obj(vec![
-                ("PlayFabId", Json::str(playfab_id())),
-                ("Created", Json::str("2020-01-01T00:00:00.000Z")),
-                (
-                    "TitleInfo",
-                    Json::obj(vec![
-                        ("DisplayName", Json::str(display_name())),
-                        ("TitlePlayerAccount", entity_key(&entity_id())),
-                    ]),
-                ),
-            ]),
+        "/Client/GetPlayerProfile" => ok(Json::obj(vec![(
+            "PlayerProfile",
+            player_profile(&title_id),
         )])),
+        "/Client/GetAccountInfo" => ok(Json::obj(vec![("AccountInfo", account_info())])),
         "/Client/UpdateAvatarUrl" => {
             if let Some(url) = body.get("ImageUrl").as_str() {
                 super::lock_sdk(&STATE, "playfab.api.state").avatar_url = url.to_string();
@@ -398,9 +368,11 @@ pub fn handle(req: &Request) -> (u16, String) {
             ),
             ("ExecutionTimeMilliseconds", Json::Num(0.0)),
         ])),
-        "/Client/GetLeaderboard" | "/Client/GetFriendLeaderboard" => leaderboard(&body, true),
+        "/Client/GetLeaderboard" | "/Client/GetFriendLeaderboard" => {
+            leaderboard(&body, &title_id, true)
+        }
         "/Client/GetLeaderboardAroundPlayer" | "/Client/GetFriendLeaderboardAroundPlayer" => {
-            leaderboard(&body, false)
+            leaderboard(&body, &title_id, false)
         }
         "/Client/UpdatePlayerStatistics" => {
             with_saved(|s| {
@@ -439,40 +411,10 @@ pub fn handle(req: &Request) -> (u16, String) {
             ok(Json::obj(vec![("Statistics", Json::Arr(stats))]))
         }
         "/Client/GetFriendsList" => ok(Json::obj(vec![("Friends", friends())])),
-        "/Client/GetPlayerCombinedInfo" => {
-            let (stats, data, version) = with_saved(|s| {
-                let stats: Vec<Json> = s
-                    .stats
-                    .iter()
-                    .map(|(k, v)| {
-                        Json::obj(vec![
-                            ("StatisticName", Json::str(k.clone())),
-                            ("Value", Json::Num(*v)),
-                            ("Version", Json::Num(0.0)),
-                        ])
-                    })
-                    .collect();
-                (stats, data_json(&s.user, &now), s.version)
-            });
-            ok(Json::obj(vec![
-                ("PlayFabId", Json::str(playfab_id())),
-                (
-                    "InfoResultPayload",
-                    Json::obj(vec![
-                        ("PlayerProfile", player_profile()),
-                        ("PlayerStatistics", Json::Arr(stats)),
-                        ("UserData", data),
-                        ("UserDataVersion", Json::Num(version)),
-                        ("UserReadOnlyData", Json::Obj(vec![])),
-                        ("TitleData", Json::Obj(vec![])),
-                        ("UserInventory", Json::Arr(vec![])),
-                        ("UserVirtualCurrency", Json::Obj(vec![])),
-                        ("UserVirtualCurrencyRechargeTimes", Json::Obj(vec![])),
-                        ("CharacterList", Json::Arr(vec![])),
-                    ]),
-                ),
-            ]))
-        }
+        "/Client/GetPlayerCombinedInfo" => ok(Json::obj(vec![
+            ("PlayFabId", Json::str(playfab_id())),
+            ("InfoResultPayload", info_result_payload(&title_id, &now)),
+        ])),
         // No catalog, store, inventory or groups on the LAN: a title with none set up.
         "/Client/GetUserInventory" => ok(Json::obj(vec![
             ("Inventory", Json::Arr(vec![])),
@@ -790,27 +732,6 @@ fn empty_result(path: &str, body: &Json, now: &str) -> Json {
     Json::obj(fields)
 }
 
-fn player_profile() -> Json {
-    let avatar = super::lock_sdk(&STATE, "playfab.api.state")
-        .avatar_url
-        .clone();
-    Json::obj(vec![
-        ("PlayerId", Json::str(playfab_id())),
-        ("TitleId", Json::str("")),
-        ("DisplayName", Json::str(display_name())),
-        (
-            "AvatarUrl",
-            if avatar.is_empty() {
-                Json::Null
-            } else {
-                Json::str(avatar)
-            },
-        ),
-        ("Origination", Json::str("Steam")),
-        ("Created", Json::str("2020-01-01T00:00:00.000Z")),
-    ])
-}
-
 // ---- matchmaking ----
 
 fn new_ticket_id() -> String {
@@ -1062,7 +983,7 @@ fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
 }
 
 /// A leaderboard of this player's own score (other players' scores live on PlayFab).
-fn leaderboard(body: &Json, from_top: bool) -> (u16, String) {
+fn leaderboard(body: &Json, title_id: &str, from_top: bool) -> (u16, String) {
     let name = body
         .get("StatisticName")
         .as_str()
@@ -1076,7 +997,7 @@ fn leaderboard(body: &Json, from_top: bool) -> (u16, String) {
             ("DisplayName", Json::str(display_name())),
             ("StatValue", Json::Num(v)),
             ("Position", Json::Num(0.0)),
-            ("Profile", player_profile()),
+            ("Profile", player_profile(title_id)),
         ])],
         _ => Vec::new(),
     };
