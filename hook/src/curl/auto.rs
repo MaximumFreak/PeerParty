@@ -119,10 +119,8 @@ thread_local! {
 
 struct ConnectGuard {
     prev: (bool, usize),
-    /// `(slot_ptr, saved_cb)` temporarily cleared in `SSL_CTX` during `SSL_connect`
-    /// for a PeerParty-answered host so OpenSSL runs standard `X509_verify_cert`
-    /// against PeerParty's session Root CA instead of the game's CA-pinning callback.
-    cleared_app_verify: Option<(usize, usize)>,
+    /// `slot_addr` whose `app_verify_callback` was refcount-cleared for a PeerParty host.
+    cleared_app_verify: Option<usize>,
 }
 
 impl ConnectGuard {
@@ -130,15 +128,24 @@ impl ConnectGuard {
         let prev = CONNECT_CTX.replace((is_peerparty, game_cb));
         let cleared_app_verify = if is_peerparty
             && let Some((slot_addr, expected_cb)) = app_verify_slot
+            && expected_cb != 0
+            && slot_addr.is_multiple_of(std::mem::align_of::<usize>())
             && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
         {
-            let ptr = slot_addr as *mut usize;
-            let cur = unsafe { ptr.read() };
-            if cur == expected_cb && cur != 0 {
-                unsafe { ptr.write(0) };
-                Some((slot_addr, cur))
+            let mut t = crate::sys::lock(&OSSL.tracked);
+            if let Some((_, count)) = t.app_verify_active.get_mut(&slot_addr) {
+                *count += 1;
+                Some(slot_addr)
             } else {
-                None
+                let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
+                let cur = slot.load(Ordering::Acquire);
+                if cur == expected_cb {
+                    slot.store(0, Ordering::Release);
+                    t.app_verify_active.insert(slot_addr, (cur, 1));
+                    Some(slot_addr)
+                } else {
+                    None
+                }
             }
         } else {
             None
@@ -152,9 +159,27 @@ impl ConnectGuard {
 
 impl Drop for ConnectGuard {
     fn drop(&mut self) {
-        if let Some((slot_addr, saved_cb)) = self.cleared_app_verify {
-            let ptr = slot_addr as *mut usize;
-            unsafe { ptr.write(saved_cb) };
+        if let Some(slot_addr) = self.cleared_app_verify {
+            let mut t = crate::sys::lock(&OSSL.tracked);
+            let restore = if let Some((saved_cb, count)) = t.app_verify_active.get_mut(&slot_addr) {
+                *count -= 1;
+                if *count == 0 {
+                    let saved = *saved_cb;
+                    t.app_verify_active.remove(&slot_addr);
+                    Some(saved)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            drop(t);
+            if let Some(saved_cb) = restore
+                && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
+            {
+                let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
+                slot.store(saved_cb, Ordering::Release);
+            }
         }
         CONNECT_CTX.set(self.prev);
     }
@@ -170,6 +195,8 @@ struct Tracked {
     /// `(slot_addr, callback_addr)` for an `app_verify_callback` installed inside
     /// `CURLOPT_SSL_CTX_FUNCTION` (via `SSL_CTX_set_cert_verify_callback`).
     ssl_app_verify: HashMap<usize, (usize, usize)>,
+    /// Refcounted temporarily-cleared `app_verify_callback` slots: `slot_addr -> (saved_cb, active)`.
+    app_verify_active: HashMap<usize, (usize, usize)>,
     ssl_verify_cb: HashMap<usize, usize>,
     peerparty_ssls: HashSet<usize>,
 }
@@ -328,11 +355,13 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
         let mut t = crate::sys::lock(&OSSL.tracked);
         let our_cb = detour_verify_cb as *const () as usize;
         if cb != 0 && cb != our_cb {
-            if t.ctx_verify_cb.len() >= MAX_TRACKED && !t.ctx_verify_cb.contains_key(&ctx) {
-                t.ctx_verify_cb.clear();
+            // Never clear existing ctx_verify_cb entries: their SSL_CTX still holds
+            // detour_verify_cb, and dropping their callback would silently bypass pinning
+            // on external hosts. When full, leave new contexts unwrapped instead.
+            if t.ctx_verify_cb.len() < MAX_TRACKED || t.ctx_verify_cb.contains_key(&ctx) {
+                t.ctx_verify_cb.insert(ctx, cb);
+                effective_cb = our_cb;
             }
-            t.ctx_verify_cb.insert(ctx, cb);
-            effective_cb = our_cb;
         } else if cb == 0 {
             t.ctx_verify_cb.remove(&ctx);
             if let Some(mask) = zero_word_mask(ctx) {
@@ -358,9 +387,8 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
         }
         t.ssl_to_ctx.insert(ssl, ctx);
         if let Some(cb) = t.ctx_verify_cb.get(&ctx).copied() {
-            if t.ssl_verify_cb.len() >= MAX_TRACKED && !t.ssl_verify_cb.contains_key(&ssl) {
-                t.ssl_verify_cb.clear();
-            }
+            // Never wipe ssl_verify_cb: live SSL handles on wrapped contexts rely on it
+            // to invoke the game's callback for external hosts.
             t.ssl_verify_cb.insert(ssl, cb);
         } else {
             t.ssl_verify_cb.remove(&ssl);
@@ -412,7 +440,6 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
     if rc == 1 {
         let mut t = crate::sys::lock(&OSSL.tracked);
         t.peerparty_ssls.remove(&ssl);
-        t.ssl_verify_cb.remove(&ssl);
         t.ssl_app_verify.remove(&ssl);
     }
     rc
