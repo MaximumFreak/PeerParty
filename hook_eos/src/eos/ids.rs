@@ -99,13 +99,16 @@ pub fn intern(s: &str) -> *const c_char {
     p as *const c_char
 }
 
-/// A C string argument, if present and valid UTF-8 (lossy beyond that).
+/// Maximum bytes read from a caller-provided EOS C string argument.
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+/// A C string argument, if present, readable, and terminated within [`MAX_TEXT_BYTES`].
+/// Decoded as UTF-8 (lossy beyond that).
 pub unsafe fn text(p: *const c_char) -> Option<String> {
     if p.is_null() {
         return None;
     }
-    let s = unsafe { std::ffi::CStr::from_ptr(p) };
-    Some(s.to_string_lossy().into_owned())
+    crate::sys::read::utf8(p as usize, MAX_TEXT_BYTES)
 }
 
 /// `EOS_*_ToString`: writes the id's hex into the caller's buffer.
@@ -118,7 +121,13 @@ pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) 
         return INVALID_PARAMETERS;
     }
     let text = id_text(peer);
-    let need = text.len() as i32 + 1;
+    let Some(need) = text
+        .len()
+        .checked_add(1)
+        .and_then(|n| i32::try_from(n).ok())
+    else {
+        return LIMIT_EXCEEDED;
+    };
     unsafe {
         if buf.is_null() || *len < need {
             *len = need;

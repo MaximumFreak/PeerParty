@@ -431,7 +431,9 @@ unsafe fn copy_connect_buffer(s: &str, out: *mut c_char, len: *mut u32) -> i32 {
     if len.is_null() {
         return INVALID_PARAMETERS;
     }
-    let need = s.len() as u32 + 1;
+    let Some(need) = s.len().checked_add(1).and_then(|n| u32::try_from(n).ok()) else {
+        return LIMIT_EXCEEDED;
+    };
     unsafe {
         if out.is_null() || *len < need {
             *len = need;

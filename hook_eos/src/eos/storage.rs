@@ -706,10 +706,16 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn request_filename(h: usize, size: u32, out: *mut c_char, out_len: *mut i32) -> i32 {
         let Some(r) = request(h) else { return INVALID_PARAMETERS };
         let bytes = r.filename.as_bytes();
+        let Some(need_usize) = bytes.len().checked_add(1) else {
+            return LIMIT_EXCEEDED;
+        };
+        let Ok(need_i32) = i32::try_from(need_usize) else {
+            return LIMIT_EXCEEDED;
+        };
         if !out_len.is_null() {
-            unsafe { *out_len = bytes.len() as i32 + 1 };
+            unsafe { *out_len = need_i32 };
         }
-        if out.is_null() || (size as usize) < bytes.len() + 1 {
+        if out.is_null() || (size as usize) < need_usize {
             return LIMIT_EXCEEDED;
         }
         unsafe {
