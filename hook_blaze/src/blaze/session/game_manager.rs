@@ -1,0 +1,524 @@
+//! Blaze GameManager (`0x0004`) RPC handlers.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+
+use peerparty_core::{Attr, JoinResult, Lobby, PeerId, Permission, Query, Value};
+
+use super::super::frame::FireFrame;
+use super::super::tdf::{TdfTag, TdfType, TdfValue, TdfWriter, find_field};
+use super::builders::{
+    build_game_data_group, build_gid_payload, build_notify_game_setup,
+    build_notify_player_join_completed, build_notify_player_state_change,
+};
+use super::*;
+
+// ---- Component 0x0004: GameManager ----
+
+pub(super) fn handle_game_manager(
+    req: &FireFrame,
+    fields: &[(TdfTag, TdfValue)],
+) -> (FireFrame, Vec<FireFrame>) {
+    let (me, local_uid, local_name) = local_identity();
+    let mut w = TdfWriter::new();
+    let mut notifs = Vec::new();
+
+    match req.command {
+        CMD_GM_CREATE_GAME => {
+            let game = create_local_game(me, local_uid, fields);
+            let gid = game.gid;
+            w.int("GID", gid);
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_GAME_SETUP,
+                build_notify_game_setup(&game, local_uid, &local_name),
+            ));
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_PLATFORM_HOST_INITIALIZED,
+                build_gid_payload(gid),
+            ));
+        }
+        CMD_GM_DESTROY_GAME => {
+            let gid = find_field(fields, "GID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            if let Some(game) = hub().games.lock().remove(&gid)
+                && let Some(lan) = crate::net::lan_if_started()
+            {
+                let _ = lan.destroy(&game.lobby_id);
+            }
+            w.int("GID", gid);
+            let mut nw = TdfWriter::new();
+            nw.int("GID", gid);
+            nw.int("REAS", 0);
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_GAME_REMOVED,
+                nw.into_bytes(),
+            ));
+        }
+        CMD_GM_ADVANCE_GAME_STATE => {
+            let gid = find_field(fields, "GID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            let state = find_field(fields, "GSTA")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(GAME_STATE_PRE_GAME);
+            let updated = {
+                let mut games = hub().games.lock();
+                games.get_mut(&gid).map(|game| {
+                    game.state = state;
+                    game.clone()
+                })
+            };
+            if let Some(game) = updated {
+                sync_game_to_lan(&game);
+            }
+            let mut nw = TdfWriter::new();
+            nw.int("GID", gid);
+            nw.int("GSTA", state);
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_GAME_STATE_CHANGE,
+                nw.into_bytes(),
+            ));
+        }
+        CMD_GM_SET_GAME_SETTINGS => {
+            let gid = find_field(fields, "GID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            let settings = find_field(fields, "GSET")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            let updated = {
+                let mut games = hub().games.lock();
+                games.get_mut(&gid).map(|game| {
+                    game.settings = settings;
+                    game.clone()
+                })
+            };
+            if let Some(game) = updated {
+                sync_game_to_lan(&game);
+            }
+            let mut nw = TdfWriter::new();
+            nw.int("ATTR", settings);
+            nw.int("GID", gid);
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_GAME_SETTINGS_CHANGE,
+                nw.into_bytes(),
+            ));
+        }
+        CMD_GM_SET_PLAYER_CAPACITY => {
+            let gid = find_field(fields, "GID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            let cap = find_field(fields, "PCAP")
+                .and_then(|v| match v {
+                    TdfValue::List { items, .. } => {
+                        items.first().and_then(TdfValue::as_u64).map(|n| n as u32)
+                    }
+                    TdfValue::VarIntList(items) => items.first().map(|&n| n.max(1) as u32),
+                    _ => None,
+                })
+                .unwrap_or(8);
+            let updated = {
+                let mut games = hub().games.lock();
+                games.get_mut(&gid).map(|game| {
+                    game.max_players = cap.clamp(1, 64);
+                    game.clone()
+                })
+            };
+            if let Some(game) = updated {
+                sync_game_to_lan(&game);
+            }
+        }
+        CMD_GM_SET_GAME_ATTRIBUTES => {
+            let gid = find_field(fields, "GID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            if let Some(attrs) = find_field(fields, "ATTR").map(TdfValue::as_string_map) {
+                let updated = {
+                    let mut games = hub().games.lock();
+                    games.get_mut(&gid).map(|game| {
+                        for (k, v) in attrs {
+                            game.attrs.insert(k, v);
+                        }
+                        game.clone()
+                    })
+                };
+                if let Some(game) = updated {
+                    sync_game_to_lan(&game);
+                }
+            }
+        }
+        CMD_GM_SET_PLAYER_ATTRIBUTES => {
+            let gid = find_field(fields, "GID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            if let Some(attrs) = find_field(fields, "ATTR").map(TdfValue::as_string_map)
+                && let Some(lan) = crate::net::lan_if_started()
+            {
+                let lobby_id = lobby_id_from_game_id(gid);
+                let member_attrs: Vec<Attr> = attrs
+                    .into_iter()
+                    .map(|(k, v)| Attr {
+                        key: k,
+                        value: Value::Str(v),
+                        public: true,
+                    })
+                    .collect();
+                let _ = lan.update(&lobby_id, None, &member_attrs, &[]);
+            }
+        }
+        CMD_GM_JOIN_GAME | CMD_GM_CREATE_OR_JOIN_GAME => {
+            let req_gid = find_field(fields, "GID").and_then(TdfValue::as_i64);
+            let joined = join_existing_lan_game(req_gid);
+            let game = match joined {
+                Some(g) => g,
+                None if req.command == CMD_GM_CREATE_OR_JOIN_GAME => {
+                    create_local_game(me, local_uid, fields)
+                }
+                None => {
+                    return (FireFrame::error_reply(req, 0x0002, Vec::new()), Vec::new());
+                }
+            };
+            let gid = game.gid;
+            w.int("GID", gid);
+            w.int("JGS", 0);
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_GAME_SETUP,
+                build_notify_game_setup(&game, local_uid, &local_name),
+            ));
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_PLAYER_STATE_CHANGE,
+                build_notify_player_state_change(gid, local_uid, PLAYER_STATE_ACTIVE_CONNECTED),
+            ));
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_PLAYER_JOIN_COMPLETED,
+                build_notify_player_join_completed(gid, local_uid),
+            ));
+        }
+        CMD_GM_REMOVE_PLAYER | CMD_GM_LEAVE_GAME_BY_GROUP => {
+            let gid = find_field(fields, "GID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            let pid = find_field(fields, "PID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(local_uid);
+            let removing_self = req.command == CMD_GM_LEAVE_GAME_BY_GROUP || pid == local_uid;
+            if removing_self {
+                if let Some(lan) = crate::net::lan_if_started() {
+                    let _ = lan.leave(&lobby_id_from_game_id(gid));
+                }
+                hub().games.lock().remove(&gid);
+            }
+            let mut nw = TdfWriter::new();
+            nw.int("GID", gid);
+            nw.int("PID", pid);
+            nw.int("REAS", 6);
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_PLAYER_REMOVED,
+                nw.into_bytes(),
+            ));
+        }
+        CMD_GM_START_MATCHMAKING => {
+            let msid = NEXT_MM_ID.fetch_add(1, Ordering::Relaxed) as i64;
+            w.int("MSID", msid);
+            let (game, mm_result) = match join_existing_lan_game(None) {
+                Some(g) => (g, MM_SUCCESS_JOINED),
+                None => (create_local_game(me, local_uid, fields), MM_SUCCESS_CREATED),
+            };
+            let gid = game.gid;
+            let mut mm = TdfWriter::new();
+            mm.int("FIT", 100);
+            mm.int("GID", gid);
+            mm.int("MAXF", 100);
+            mm.int("MSID", msid);
+            mm.int("RSLT", mm_result);
+            mm.int("USID", local_uid);
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_MATCHMAKING_FINISHED,
+                mm.into_bytes(),
+            ));
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_GAME_SETUP,
+                build_notify_game_setup(&game, local_uid, &local_name),
+            ));
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_PLAYER_STATE_CHANGE,
+                build_notify_player_state_change(gid, local_uid, PLAYER_STATE_ACTIVE_CONNECTED),
+            ));
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_PLAYER_JOIN_COMPLETED,
+                build_notify_player_join_completed(gid, local_uid),
+            ));
+        }
+        CMD_GM_UPDATE_MESH_CONNECTION => {
+            let gid = find_field(fields, "GID")
+                .and_then(TdfValue::as_i64)
+                .unwrap_or(0);
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_PLAYER_STATE_CHANGE,
+                build_notify_player_state_change(gid, local_uid, PLAYER_STATE_ACTIVE_CONNECTED),
+            ));
+            notifs.push(FireFrame::notify(
+                COMP_GAMEMANAGER,
+                NOTIFY_GM_PLAYER_JOIN_COMPLETED,
+                build_notify_player_join_completed(gid, local_uid),
+            ));
+        }
+        CMD_GM_GET_GAME_LIST_SNAPSHOT | CMD_GM_GET_GAME_DATA_FROM_ID => {
+            let games = collect_visible_games();
+            let items: Vec<TdfValue> = games.iter().map(build_game_data_group).collect();
+            w.field(
+                "GDAT",
+                &TdfValue::List {
+                    elem_type: TdfType::Group,
+                    items,
+                },
+            );
+        }
+        CMD_GM_CANCEL_MATCHMAKING
+        | CMD_GM_FINALIZE_GAME_CREATION
+        | CMD_GM_UPDATE_HOST_MIGRATION
+        | CMD_GM_RESET_DEDICATED_SERVER => {}
+        _ => {}
+    }
+
+    (FireFrame::response(req, w.into_bytes()), notifs)
+}
+
+fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) -> LocalGame {
+    let name = find_field(fields, "GNAM")
+        .and_then(TdfValue::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("PeerParty LAN")
+        .to_string();
+    let settings = find_field(fields, "GSET")
+        .and_then(TdfValue::as_i64)
+        .unwrap_or(0x0107);
+    let max_players = find_field(fields, "PCAP")
+        .and_then(|v| match v {
+            TdfValue::List { items, .. } => {
+                items.first().and_then(TdfValue::as_u64).map(|n| n as u32)
+            }
+            TdfValue::VarIntList(items) => items.first().map(|&n| n.max(1) as u32),
+            _ => None,
+        })
+        .unwrap_or(8)
+        .clamp(1, 64);
+    let attrs = find_field(fields, "ATTR")
+        .map(TdfValue::as_string_map)
+        .unwrap_or_default();
+    let host_net = hub().net_info.lock().clone();
+
+    let seq = NEXT_GAME_ID.fetch_add(1, Ordering::Relaxed);
+    let peer_mix = (local_uid as u64).wrapping_mul(0x9E37_79B9) & 0x7FFF_0000;
+    let raw_gid = (peer_mix ^ ((now_unix_secs() as u64 & 0xFFFF) << 8) ^ seq) & 0x7FFF_FFFF;
+    let gid = if raw_gid == 0 { 1 } else { raw_gid as i64 };
+    let lobby_id = lobby_id_from_game_id(gid);
+
+    let game = LocalGame {
+        gid,
+        lobby_id: lobby_id.clone(),
+        name,
+        state: GAME_STATE_PRE_GAME,
+        settings,
+        max_players,
+        attrs,
+        host_uid: local_uid,
+        host_net,
+    };
+
+    if let Some(lan) = crate::net::lan() {
+        let lobby = lobby_from_game(&game, me);
+        let _ = lan.create_lobby(lobby);
+    }
+
+    hub().games.lock().insert(gid, game.clone());
+    game
+}
+
+fn lobby_from_game(game: &LocalGame, owner: PeerId) -> Lobby {
+    let mut attrs = vec![
+        Attr {
+            key: "_name".into(),
+            value: Value::Str(game.name.clone()),
+            public: true,
+        },
+        Attr {
+            key: "_state".into(),
+            value: Value::Int(game.state),
+            public: true,
+        },
+        Attr {
+            key: "_settings".into(),
+            value: Value::Int(game.settings),
+            public: true,
+        },
+        Attr {
+            key: "_port".into(),
+            value: Value::Int(i64::from(game.host_net.ext_port)),
+            public: true,
+        },
+    ];
+    for (k, v) in &game.attrs {
+        attrs.push(Attr {
+            key: format!("a:{k}"),
+            value: Value::Str(v.clone()),
+            public: true,
+        });
+    }
+    Lobby {
+        id: game.lobby_id.clone(),
+        namespace: NS.into(),
+        owner,
+        bucket: String::new(),
+        max_members: game.max_players,
+        permission: Permission::Public,
+        allow_invites: true,
+        host_migration: true,
+        join_by_id: true,
+        attrs,
+        members: vec![Member {
+            id: owner,
+            attrs: Vec::new(),
+        }],
+        claim: Default::default(),
+    }
+}
+
+fn game_from_lobby(lan: &Lan, lobby: &Lobby) -> LocalGame {
+    let gid = game_id_from_lobby(&lobby.id);
+    let mut name = "PeerParty LAN".to_string();
+    let mut state = GAME_STATE_PRE_GAME;
+    let mut settings = 0x0107i64;
+    let mut attr_port: Option<u16> = None;
+    let mut attrs = BTreeMap::new();
+    for attr in &lobby.attrs {
+        match (attr.key.as_str(), &attr.value) {
+            ("_name", Value::Str(s)) => name = s.clone(),
+            ("_state", Value::Int(v)) => state = *v,
+            ("_settings", Value::Int(v)) => settings = *v,
+            ("_port", Value::Int(v)) => {
+                if let Ok(p) = u16::try_from(*v)
+                    && p > 0
+                {
+                    attr_port = Some(p);
+                }
+            }
+            (k, Value::Str(v)) if k.starts_with("a:") => {
+                attrs.insert(k[2..].to_string(), v.clone());
+            }
+            _ => {}
+        }
+    }
+    let mut host_net = peer_net_info(lan, lobby.owner);
+    if let Some(p) = attr_port
+        && host_net.ext_port == 3659
+    {
+        host_net.ext_port = p;
+        host_net.int_port = p;
+    }
+    LocalGame {
+        gid,
+        lobby_id: lobby.id.clone(),
+        name,
+        state,
+        settings,
+        max_players: lobby.max_members.max(1),
+        attrs,
+        host_uid: blaze_id(lobby.owner),
+        host_net,
+    }
+}
+
+fn sync_game_to_lan(game: &LocalGame) {
+    if let Some(lan) = crate::net::lan_if_started() {
+        let edited = lobby_from_game(game, lan.me());
+        let _ = lan.update(&game.lobby_id, Some(&edited), &[], &[]);
+    }
+}
+
+fn search_lan_lobbies(lan: &Lan) -> Vec<Lobby> {
+    let search_id = lan.search(Query::new(NS));
+    let deadline = Instant::now() + SEARCH_WAIT;
+    while Instant::now() < deadline {
+        if let Some((_, found)) = hub().search_results.lock().remove(&search_id) {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    lan.my_lobbies(NS)
+}
+
+fn join_existing_lan_game(want_gid: Option<i64>) -> Option<LocalGame> {
+    if let Some(gid) = want_gid
+        && let Some(local) = hub().games.lock().get(&gid).cloned()
+    {
+        return Some(local);
+    }
+    let lan = crate::net::lan()?;
+    let lobbies = search_lan_lobbies(lan);
+    let target = lobbies.into_iter().find(|l| {
+        if let Some(gid) = want_gid {
+            game_id_from_lobby(&l.id) == gid
+        } else {
+            l.owner != lan.me()
+        }
+    })?;
+
+    if target.owner != lan.me() {
+        hub().join_results.lock().remove(&target.id);
+        let _ = lan.join(&target);
+        let deadline = Instant::now() + JOIN_WAIT;
+        let mut joined = false;
+        while Instant::now() < deadline {
+            if let Some((_, res)) = hub().join_results.lock().remove(&target.id) {
+                if !matches!(res, JoinResult::Ok) {
+                    return None;
+                }
+                joined = true;
+                break;
+            }
+            if lan.lobby(&target.id).is_some() {
+                joined = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        if !joined {
+            return None;
+        }
+    }
+    let game = game_from_lobby(lan, &target);
+    hub().games.lock().insert(game.gid, game.clone());
+    Some(game)
+}
+
+fn collect_visible_games() -> Vec<LocalGame> {
+    let mut by_id: BTreeMap<i64, LocalGame> = hub()
+        .games
+        .lock()
+        .iter()
+        .map(|(&gid, g)| (gid, g.clone()))
+        .collect();
+    if let Some(lan) = crate::net::lan_if_started() {
+        for lobby in search_lan_lobbies(lan) {
+            let g = game_from_lobby(lan, &lobby);
+            by_id.entry(g.gid).or_insert(g);
+        }
+    }
+    by_id.into_values().collect()
+}
