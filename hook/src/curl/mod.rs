@@ -23,7 +23,6 @@
 //! PeerParty runs (`PEERPARTY_SKIP=curl` turns that off), its bodies only wrapped for
 //! the trace. A path to an Xbox Live host may name the player making it
 //! (xboxlive/mod.rs `own_xuid_in`).
-//!
 //! With the RallyHere layer in official mode (rallyhere/harvest.rs), the bodies are also
 //! wrapped without the trace, and the answer of a call to one of the title's routes that
 //! hold title data is kept (up to `harvest::MAX_BODY`, other calls' bodies not at all) and
@@ -31,6 +30,7 @@
 //! `curl_easy_reset`, or when the handle, used again, is given its next URL or method.
 //! curl's status code isn't read; the harvest goes by the body's shape.
 
+pub mod auto;
 pub mod tls;
 
 use peerparty_core::sync::traced;

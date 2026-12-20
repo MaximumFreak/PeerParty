@@ -57,6 +57,7 @@ mod tests;
 mod trust;
 
 use ca_bundle::export_ca_bundle;
+pub use ca_bundle::{preseed_ca_bundle_env, session_ca_pem_path};
 use root_store::OpenStoreFn;
 pub use root_store::{arm_root_store, note_open_store};
 pub use stream::TlsStream;
@@ -589,17 +590,30 @@ fn make_root_ca() -> Result<RootCa, String> {
         }
         bc_der.truncate(bc_len as usize);
     }
-    let mut ext = CERT_EXTENSION {
-        pszObjId: c"2.5.29.19".as_ptr() as *mut u8,
-        fCritical: 1,
-        Value: CRYPT_INTEGER_BLOB {
-            cbData: bc_der.len() as u32,
-            pbData: bc_der.as_mut_ptr(),
+    // DER BIT STRING for KeyUsage: keyCertSign (bit 5) | cRLSign (bit 6), 1 unused bit.
+    // OpenSSL 1.0.2 with X509_V_FLAG_X509_STRICT rejects v3 CAs without KeyUsage (INVALID_CA).
+    let mut ku_der: [u8; 4] = [0x03, 0x02, 0x01, 0x06];
+    let mut ext_list = [
+        CERT_EXTENSION {
+            pszObjId: c"2.5.29.19".as_ptr() as *mut u8,
+            fCritical: 1,
+            Value: CRYPT_INTEGER_BLOB {
+                cbData: bc_der.len() as u32,
+                pbData: bc_der.as_mut_ptr(),
+            },
         },
-    };
+        CERT_EXTENSION {
+            pszObjId: c"2.5.29.15".as_ptr() as *mut u8,
+            fCritical: 1,
+            Value: CRYPT_INTEGER_BLOB {
+                cbData: ku_der.len() as u32,
+                pbData: ku_der.as_mut_ptr(),
+            },
+        },
+    ];
     let exts = CERT_EXTENSIONS {
-        cExtension: 1,
-        rgExtension: &mut ext,
+        cExtension: ext_list.len() as u32,
+        rgExtension: ext_list.as_mut_ptr(),
     };
 
     let mut container_w = wide(CONTAINER);

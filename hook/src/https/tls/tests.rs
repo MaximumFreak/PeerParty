@@ -493,4 +493,25 @@ fn root_ca_exports_pem_bundle_and_sets_env_vars() {
         contents.matches("-----BEGIN CERTIFICATE-----").count() >= 1,
         "exported CA bundle must contain at least the session Root CA"
     );
+    let session_path = session_ca_pem_path().expect("session_ca_pem_path set");
+    let session_str = session_path.to_str().expect("UTF-8 session CA path");
+    let session_contents = std::fs::read_to_string(session_str).expect("session CA PEM readable");
+    assert_eq!(session_contents.trim(), expected_pem.trim());
+}
+
+#[test]
+fn root_ca_includes_critical_key_usage_extension() {
+    let ca = root_ca().expect("session Root CA");
+    let info = unsafe { &*(*ca.context).pCertInfo };
+    let exts = unsafe { std::slice::from_raw_parts(info.rgExtension, info.cExtension as usize) };
+    let ku = exts
+        .iter()
+        .find(|e| {
+            let oid = unsafe { std::ffi::CStr::from_ptr(e.pszObjId as *const std::ffi::c_char) };
+            oid.to_str().ok() == Some("2.5.29.15")
+        })
+        .expect("Root CA must include KeyUsage (2.5.29.15) extension");
+    assert_ne!(ku.fCritical, 0, "KeyUsage must be marked critical");
+    let val = unsafe { std::slice::from_raw_parts(ku.Value.pbData, ku.Value.cbData as usize) };
+    assert_eq!(val, &[0x03, 0x02, 0x01, 0x06]);
 }
