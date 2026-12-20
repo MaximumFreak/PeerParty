@@ -32,6 +32,7 @@ use crate::vk;
 struct InstanceData {
     next_gipa: vk::PfnVkGetInstanceProcAddr,
     destroy_instance: Option<vk::PfnVkDestroyInstance>,
+    destroy_surface: Option<vk::PfnVkDestroySurfaceKHR>,
     enumerate_device_ext: Option<vk::PfnVkEnumerateDeviceExtensionProperties>,
     get_phys_mem_props: Option<vk::PfnVkGetPhysicalDeviceMemoryProperties>,
     get_phys_mem_props2: Option<vk::PfnVkGetPhysicalDeviceMemoryProperties2>,
@@ -62,6 +63,21 @@ struct DeviceInner {
     client_attempted: bool,
     next_generation: u32,
     next_virtual_handle: vk::VkSwapchainKHR,
+}
+
+const MAX_SURFACE_FORCE_LINEAR_ENTRIES: usize = 256;
+
+pub(super) fn record_surface_force_linear(
+    map: &mut HashMap<vk::VkSurfaceKHR, bool>,
+    surface: vk::VkSurfaceKHR,
+) {
+    if surface == 0 {
+        return;
+    }
+    if map.len() >= MAX_SURFACE_FORCE_LINEAR_ENTRIES && !map.contains_key(&surface) {
+        map.clear();
+    }
+    map.insert(surface, true);
 }
 
 static FAST_QUEUE_TABLE: FastQueueSubmitTable<FAST_QUEUE_SLOTS> = FastQueueSubmitTable::new();

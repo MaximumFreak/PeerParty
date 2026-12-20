@@ -65,6 +65,8 @@ pub(super) unsafe fn create_egl_capture(
     height: u32,
     client: &mut DmabufClient,
 ) -> Option<GlSurfaceCapture> {
+    let gl_width = i32::try_from(width).ok()?;
+    let gl_height = i32::try_from(height).ok()?;
     let (Some(create_image), Some(destroy_image), Some(export_query), Some(export_image)) = (
         egl.create_image,
         egl.destroy_image,
@@ -129,8 +131,8 @@ pub(super) unsafe fn create_egl_capture(
                 GL_TEXTURE_2D,
                 0,
                 GL_RGBA8,
-                width as i32,
-                height as i32,
+                gl_width,
+                gl_height,
                 0,
                 GL_RGBA,
                 GL_UNSIGNED_BYTE,
@@ -353,6 +355,8 @@ unsafe fn build_vk_mem_slots(
     want_sync_relay: bool,
     negotiated_modifiers: &[(u64, u32)],
 ) -> Option<VkMemSlotBuild> {
+    let gl_width = i32::try_from(width).ok()?;
+    let gl_height = i32::try_from(height).ok()?;
     let mut slots = Vec::with_capacity(SLOTS);
     let mut export_fds = Vec::with_capacity(SLOTS);
     let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
@@ -416,8 +420,8 @@ unsafe fn build_vk_mem_slots(
                 GL_TEXTURE_2D,
                 1,
                 GL_RGBA8 as u32,
-                width as i32,
-                height as i32,
+                gl_width,
+                gl_height,
                 mem_obj,
                 0,
             );

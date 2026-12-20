@@ -32,7 +32,7 @@ use crate::vk;
 
 use super::{
     DeviceInner, DeviceState, QueueLock, RealSwapchainEntry, SwapchainEntry, devices, dispatch_key,
-    fast_queue_slot,
+    fast_queue_slot, record_surface_force_linear,
 };
 
 pub(super) fn refresh_has_virtual_swapchain(state: &DeviceState, inner: &DeviceInner) {
@@ -90,7 +90,7 @@ pub(super) fn drain_all_device_messages(inner: &mut DeviceInner) -> bool {
                 SwapchainEntry::Virtual(vsc) if vsc.generation() == rej.generation => {
                     vsc.on_surface_reject(rej.force_linear);
                     if rej.force_linear {
-                        surface_force_linear.insert(vsc.surface(), true);
+                        record_surface_force_linear(surface_force_linear, vsc.surface());
                     }
                 }
                 SwapchainEntry::Real(real) => {
@@ -527,7 +527,7 @@ impl AcquireDriver for LinuxAcquireDriver<'_> {
                         inner.swapchains.get(&self.swapchain)
                 {
                     let surf = vsc.surface();
-                    inner.surface_force_linear.insert(surf, true);
+                    record_surface_force_linear(&mut inner.surface_force_linear, surf);
                 }
                 return AcquireAttempt::OutOfDate;
             }

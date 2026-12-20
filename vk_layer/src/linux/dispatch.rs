@@ -6,8 +6,8 @@ use crate::ffi::{MAX_CSTR_NAME_BYTES, bounded_cstr, ffi_fn};
 use crate::{is_layer_enabled, vk};
 
 use super::lifecycle::{
-    create_device, create_instance, destroy_device, destroy_instance, get_device_queue,
-    get_device_queue2, get_physical_device_memory_properties2,
+    create_device, create_instance, destroy_device, destroy_instance, destroy_surface_khr,
+    get_device_queue, get_device_queue2, get_physical_device_memory_properties2,
     get_physical_device_memory_properties2_khr,
 };
 use super::swapchain::{
@@ -174,6 +174,14 @@ ffi_fn! {
             }
             if name == c"vkDestroyInstance" {
                 return as_void_fn(destroy_instance as *const ());
+            }
+            if name == c"vkDestroySurfaceKHR"
+                && instances()
+                    .lock()
+                    .get(&dispatch_key(instance))
+                    .is_some_and(|d| d.destroy_surface.is_some())
+            {
+                return as_void_fn(destroy_surface_khr as *const ());
             }
             if name == c"vkCreateDevice" {
                 return as_void_fn(create_device as *const ());
