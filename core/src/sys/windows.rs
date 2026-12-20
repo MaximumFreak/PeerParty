@@ -130,8 +130,8 @@ const MAX_TABLE_BYTES: u32 = 64 << 20;
 
 /// One of the system's tables, as `fill` (given the buffer and its size in bytes, which
 /// it sets to the size needed when the buffer is too small) reads it: the buffer and how
-/// many of its bytes hold the table. Empty when it can't be read.
-fn read_table(fill: impl Fn(*mut core::ffi::c_void, &mut u32) -> u32) -> (Vec<u64>, usize) {
+/// many of its bytes hold the table. `None` when it can't be read.
+fn read_table(fill: impl Fn(*mut core::ffi::c_void, &mut u32) -> u32) -> Option<(Vec<u64>, usize)> {
     let mut size = 0u32;
     for _ in 0..4 {
         let mut buf = vec![0u64; size as usize / 8 + 1];
@@ -139,14 +139,14 @@ fn read_table(fill: impl Fn(*mut core::ffi::c_void, &mut u32) -> u32) -> (Vec<u6
         let rc = fill(buf.as_mut_ptr().cast(), &mut len);
         if rc == 0 {
             let len = (len as usize).min(buf.len() * 8);
-            return (buf, len);
+            return Some((buf, len));
         }
         if rc != ERROR_INSUFFICIENT_BUFFER || len > MAX_TABLE_BYTES {
             break;
         }
         size = len;
     }
-    (Vec::new(), 0)
+    None
 }
 
 /// The (address, mask) of each IPv4 address this PC has, as the bytes are on the wire.
@@ -154,7 +154,8 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetIpAddrTable, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
     };
-    let (buf, len) = read_table(|buf, len| unsafe { GetIpAddrTable(buf.cast(), len, 0) });
+    let (buf, len) =
+        read_table(|buf, len| unsafe { GetIpAddrTable(buf.cast(), len, 0) }).unwrap_or_default();
     // SAFETY: the table's own row type, all integers.
     let rows: Vec<MIB_IPADDRROW_XP> =
         unsafe { table_rows(&buf, len, offset_of!(MIB_IPADDRTABLE, table)) };
@@ -189,7 +190,8 @@ fn v6(addr: [u8; 16], port: u32) -> SocketAddr {
 
 /// The local addresses of `pid`'s TCP listeners (`tcp`) or UDP sockets, from
 /// `GetExtendedTcpTable` (`TCP_TABLE_OWNER_PID_LISTENER`) and `GetExtendedUdpTable`
-/// (`UDP_TABLE_OWNER_PID`). IPv4 ones first; a table that can't be read has none.
+/// (`UDP_TABLE_OWNER_PID`). IPv4 ones first. `None` when the IPv4 table can't be read;
+/// an unreadable IPv6 table is treated as empty.
 pub fn sockets_of(pid: u32, tcp: bool) -> Option<Vec<SocketAddr>> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_OWNER_PID_LISTENER, UDP_TABLE_OWNER_PID,
@@ -204,7 +206,9 @@ pub fn sockets_of(pid: u32, tcp: bool) -> Option<Vec<SocketAddr>> {
             }
         })
     };
-    let (v4t, v6t) = (table(AF_INET), table(AF_INET6));
+    let v4t = table(AF_INET)?;
+    // No IPv6 table without IPv6.
+    let v6t = table(AF_INET6).unwrap_or_default();
     Some(if tcp {
         tcp_rows(&v4t, &v6t, pid)
     } else {
@@ -715,21 +719,21 @@ mod tests {
     fn read_table_stops_on_permanent_error_or_oversized_hint() {
         use std::cell::Cell;
         let calls = Cell::new(0u32);
-        let (buf, len) = read_table(|_, size| {
+        let res = read_table(|_, size| {
             calls.set(calls.get() + 1);
             *size = 1024;
             5 // ERROR_ACCESS_DENIED
         });
-        assert!(buf.is_empty() && len == 0);
+        assert!(res.is_none());
         assert_eq!(calls.get(), 1);
 
         let calls = Cell::new(0u32);
-        let (buf, len) = read_table(|_, size| {
+        let res = read_table(|_, size| {
             calls.set(calls.get() + 1);
             *size = MAX_TABLE_BYTES + 8;
             ERROR_INSUFFICIENT_BUFFER
         });
-        assert!(buf.is_empty() && len == 0);
+        assert!(res.is_none());
         assert_eq!(calls.get(), 1);
     }
 
