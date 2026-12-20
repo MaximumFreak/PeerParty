@@ -1,8 +1,8 @@
 //! A local stand-in for PlayFab's web API, for games whose PlayFab servers are offline
-//! or gone. On for games that use PlayFab Party or PlayFab Multiplayer, and
-//! for any other game whenever PlayFab can't be reached (no internet, or the title's
-//! servers are gone); a game that only uses PlayFab's web API keeps the real one while
-//! it answers.
+//! or gone, or that authenticate through PeerParty's LAN layers. On for games that ship
+//! or load PlayFab's native or managed SDKs (PlayFab Party, PlayFab Multiplayer, PlayFab
+//! Core/Services/GameSave, or managed PlayFab C# assemblies), and for any other game
+//! whenever PlayFab can't be reached (no internet, or the title's servers are gone).
 //!
 //! The game's own PlayFab SDK keeps running. Lookups of `<title>.playfabapi.com` resolve
 //! to a loopback address of this process (127.80.x.y, from the process id), where
@@ -175,9 +175,11 @@ pub fn game_wants() -> Option<bool> {
     }
 }
 
-/// Whether the game's folder holds PlayFab Party, Lobby & Matchmaking or the C SDK
-/// (checked once). Games sign in before loading them: a sign-in at the real PlayFab
-/// leaves the game searching the real lobbies for LAN ones.
+/// Whether the game's folder holds a PlayFab native or managed SDK (checked once).
+/// Games sign in before loading native modules, and UnityTls reads the ROOT store early,
+/// so detecting managed PlayFab assemblies (Mono `Managed/`, IL2CPP
+/// `ScriptingAssemblies.json`, or `global-metadata.dat`) ensures sign-in and TLS trust
+/// are routed to PeerParty before the first request.
 fn ships_sdk() -> bool {
     static FOUND: OnceLock<bool> = OnceLock::new();
     *FOUND.get_or_init(|| {
@@ -187,38 +189,96 @@ fn ships_sdk() -> bool {
         let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else {
             return false;
         };
-        let plugins = dir
-            .join(format!("{}_Data", stem.to_string_lossy()))
-            .join("Plugins");
-        for d in [
-            dir.to_path_buf(),
-            plugins.join("x86_64"),
-            plugins.join("x86"),
-            plugins,
-        ] {
-            let Ok(entries) = std::fs::read_dir(&d) else {
-                continue;
-            };
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-                let sdk = name.ends_with(".dll")
-                    && (name.starts_with("party")
-                        || name.starts_with("playfabparty")
-                        || name.starts_with("playfabmultiplayer")
-                        || name.starts_with("playfabcore")
-                        || name.starts_with("playfabservices")
-                        || name.starts_with("playfabgamesave"));
-                if sdk {
-                    log!(
-                        "playfab: the game ships {}: PlayFab's web API comes to peerparty",
-                        e.file_name().to_string_lossy()
-                    );
-                    return true;
-                }
-            }
+        let stem = stem.to_string_lossy();
+        if let Some(found) = detect_sdk_in(dir, &stem) {
+            log!("playfab: the game ships {found}: PlayFab's web API comes to peerparty");
+            return true;
         }
         false
     })
+}
+
+/// IL2CPP metadata markers used only as a fallback when PlayFab's C# SDK source was
+/// compiled directly into `Assembly-CSharp` without a separate `PlayFab*.dll` assembly.
+const IL2CPP_MARKERS: &[&[u8]] = &[
+    b"PlayFabClientAPI",
+    b"PlayFabMultiplayerAPI",
+    b"PlayFabAuthenticationAPI",
+];
+
+fn detect_sdk_in(dir: &std::path::Path, stem: &str) -> Option<String> {
+    let data = dir.join(format!("{stem}_Data"));
+    let plugins = data.join("Plugins");
+
+    // 1. Native PlayFab DLLs (Party, Multiplayer, Core/Services/GameSave) or side-by-side
+    //    managed `PlayFab*.dll` assemblies in the exe or Unity Plugins directories.
+    for d in [
+        dir.to_path_buf(),
+        plugins.join("x86_64"),
+        plugins.join("x86"),
+        plugins,
+    ] {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let orig = e.file_name().to_string_lossy().into_owned();
+            let name = orig.to_ascii_lowercase();
+            let sdk = name.ends_with(".dll")
+                && (name.starts_with("party") || name.starts_with("playfab"));
+            if sdk {
+                return Some(orig);
+            }
+        }
+    }
+
+    // 2. Unity Mono managed assemblies (`<stem>_Data/Managed/PlayFab*.dll`).
+    //    Do not match `party*.dll` here to avoid false positives on unrelated managed DLLs.
+    let managed = data.join("Managed");
+    if let Ok(entries) = std::fs::read_dir(&managed) {
+        for e in entries.flatten() {
+            let orig = e.file_name().to_string_lossy().into_owned();
+            let name = orig.to_ascii_lowercase();
+            if name.ends_with(".dll") && name.starts_with("playfab") {
+                return Some(orig);
+            }
+        }
+    }
+
+    // 3. Unity IL2CPP `ScriptingAssemblies.json` (tiny JSON manifest of compiled assemblies).
+    if let Ok(text) = std::fs::read_to_string(data.join("ScriptingAssemblies.json"))
+        && let Some(json) = crate::util::json::Json::parse(&text)
+    {
+        for entry in json.get("names").as_arr() {
+            if let Some(orig) = entry.as_str() {
+                let name = orig.to_ascii_lowercase();
+                if name.ends_with(".dll") && name.starts_with("playfab") {
+                    return Some(orig.to_string());
+                }
+            }
+        }
+    }
+
+    // 4. Unity IL2CPP `global-metadata.dat` fallback when PlayFab C# SDK source files were
+    //    compiled directly into `Assembly-CSharp` without an assembly definition.
+    let meta = data
+        .join("il2cpp_data")
+        .join("Metadata")
+        .join("global-metadata.dat");
+    if let Ok(bytes) = std::fs::read(&meta)
+        && let Some(marker) = IL2CPP_MARKERS.iter().find(|m| contains_bytes(&bytes, m))
+    {
+        return Some(format!(
+            "IL2CPP metadata ({})",
+            String::from_utf8_lossy(marker)
+        ));
+    }
+
+    None
+}
+
+fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
 static CORE: AtomicBool = AtomicBool::new(false);
@@ -414,4 +474,75 @@ pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
     name: &'static str,
 ) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
     crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_sdk_in_covers_native_mono_and_il2cpp_layouts() {
+        let base = std::env::temp_dir().join(format!("pp-playfab-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Native PlayFab DLL in Plugins/x86_64.
+        let native = base.join("native");
+        std::fs::create_dir_all(native.join("game_Data/Plugins/x86_64")).unwrap();
+        std::fs::write(native.join("game_Data/Plugins/x86_64/PartyWin.dll"), b"").unwrap();
+        assert_eq!(
+            detect_sdk_in(&native, "game").as_deref(),
+            Some("PartyWin.dll")
+        );
+
+        // Managed-only Unity Mono assembly in Managed/.
+        let mono = base.join("mono");
+        std::fs::create_dir_all(mono.join("game_Data/Managed")).unwrap();
+        std::fs::write(mono.join("game_Data/Managed/PlayFab.dll"), b"").unwrap();
+        assert_eq!(detect_sdk_in(&mono, "game").as_deref(), Some("PlayFab.dll"));
+
+        // Unrelated managed Party.dll in Managed/ must not trigger.
+        let non_pf_party = base.join("non_pf_party");
+        std::fs::create_dir_all(non_pf_party.join("game_Data/Managed")).unwrap();
+        std::fs::write(non_pf_party.join("game_Data/Managed/Party.dll"), b"").unwrap();
+        assert_eq!(detect_sdk_in(&non_pf_party, "game"), None);
+
+        // Unity IL2CPP ScriptingAssemblies.json.
+        let il2cpp_json = base.join("il2cpp_json");
+        std::fs::create_dir_all(il2cpp_json.join("game_Data")).unwrap();
+        std::fs::write(
+            il2cpp_json.join("game_Data/ScriptingAssemblies.json"),
+            r#"{"names":["Assembly-CSharp.dll","PlayFab.dll"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_sdk_in(&il2cpp_json, "game").as_deref(),
+            Some("PlayFab.dll")
+        );
+
+        // Unity IL2CPP global-metadata.dat fallback (SDK compiled into Assembly-CSharp).
+        let il2cpp_meta = base.join("il2cpp_meta");
+        std::fs::create_dir_all(il2cpp_meta.join("game_Data/il2cpp_data/Metadata")).unwrap();
+        std::fs::write(
+            il2cpp_meta.join("game_Data/ScriptingAssemblies.json"),
+            r#"{"names":["Assembly-CSharp.dll"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            il2cpp_meta.join("game_Data/il2cpp_data/Metadata/global-metadata.dat"),
+            b"\0PlayFabClientAPI\0",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_sdk_in(&il2cpp_meta, "game").as_deref(),
+            Some("IL2CPP metadata (PlayFabClientAPI)")
+        );
+
+        // Unrelated game directory returns None.
+        let empty = base.join("empty");
+        std::fs::create_dir_all(empty.join("game_Data/Managed")).unwrap();
+        std::fs::write(empty.join("game_Data/Managed/Assembly-CSharp.dll"), b"").unwrap();
+        assert_eq!(detect_sdk_in(&empty, "game"), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
