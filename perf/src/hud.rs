@@ -510,6 +510,9 @@ impl Default for HudRenderer {
 impl HudRenderer {
     fn ensure_fonts(&mut self) {
         if !self.fonts_ready {
+            // egui's own fonts are not built in: without the system's, every character
+            // draws as a box.
+            theme::install_fonts(&self.ctx);
             theme::apply(&self.ctx);
             self.fonts_ready = true;
         }
@@ -669,6 +672,27 @@ mod tests {
             assert!(
                 r.canvas().px.iter().any(|&px| (px >> 24) > 0),
                 "mode {mode:?} produced visible pixels"
+            );
+        }
+    }
+
+    /// The HUD's own context gets the system's interface fonts: egui's built-in ones are
+    /// not in the exe, so without them every character of the HUD drew as a box.
+    #[test]
+    fn hud_text_has_glyphs() {
+        if peerparty_ui_kit::sys_fonts::ui_fonts().regular.is_none() {
+            eprintln!("no system interface font: skipped");
+            return;
+        }
+        let mut r = HudRenderer::default();
+        let c = sample_copy();
+        r.rasterize_pane(960, 1080, 1.0, 1.0, &c, 60.0, PerfHudMode::Full, true, true)
+            .expect("HUD rasterized");
+        let text = "FPS 0123456789 CPU GPU VRAM RAM ms %";
+        for font in [mono(10.5), FontId::proportional(12.0)] {
+            assert!(
+                r.ctx.fonts_mut(|f| f.has_glyphs(&font, text)),
+                "{font:?} has no glyphs for the HUD's text"
             );
         }
     }
