@@ -2129,10 +2129,36 @@ unsafe fn data_sections(base: usize) -> Vec<&'static [u8]> {
     const EXECUTE: u32 = 0x2000_0000; // IMAGE_SCN_MEM_EXECUTE
     const READ: u32 = 0x4000_0000; // IMAGE_SCN_MEM_READ
     unsafe {
-        let nt = base + *((base + 0x3c) as *const u32) as usize;
-        let count = *((nt + 6) as *const u16) as usize;
-        let optional = *((nt + 20) as *const u16) as usize;
-        let first = nt + 24 + optional;
+        if base == 0 || *(base as *const u16) != 0x5a4d {
+            return Vec::new();
+        }
+        let lfanew = *((base + 0x3c) as *const u32) as usize;
+        if lfanew > 0x1000 || *((base + lfanew) as *const u32) != 0x4550 {
+            return Vec::new();
+        }
+        let coff = lfanew + 4;
+        let count = *((base + coff + 2) as *const u16) as usize;
+        let opt_size = *((base + coff + 16) as *const u16) as usize;
+        let opt = coff + 20;
+        if opt_size < 60 {
+            return Vec::new();
+        }
+        let image_size = *((base + opt + 56) as *const u32) as usize;
+        let inside =
+            |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
+        if count > 96 {
+            return Vec::new();
+        }
+        let Some(table_len) = count.checked_mul(40) else {
+            return Vec::new();
+        };
+        let Some(first_off) = opt.checked_add(opt_size) else {
+            return Vec::new();
+        };
+        if !inside(first_off, table_len) {
+            return Vec::new();
+        }
+        let first = base + first_off;
         (0..count)
             .filter_map(|i| {
                 let h = first + i * 40;
@@ -2144,8 +2170,12 @@ unsafe fn data_sections(base: usize) -> Vec<&'static [u8]> {
                     flags & INITIALIZED != 0 && flags & READ != 0 && flags & (CODE | EXECUTE) == 0;
                 // Past SizeOfRawData a section is zeros: nothing to find there.
                 let len = size.min(raw);
-                (data && len > 0)
-                    .then(|| std::slice::from_raw_parts((base + rva) as *const u8, len))
+                if !data || len == 0 || !inside(rva, len) {
+                    return None;
+                }
+                let start = base.checked_add(rva)?;
+                start.checked_add(len)?;
+                Some(std::slice::from_raw_parts(start as *const u8, len))
             })
             .collect()
     }
