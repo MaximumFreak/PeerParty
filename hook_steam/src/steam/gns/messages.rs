@@ -1,0 +1,362 @@
+use super::sockets::*;
+use super::*;
+
+// ---- messages handed to the game ----
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn release_message(m: *mut Message) {
+        if !m.is_null() {
+            drop(unsafe { Box::from_raw(m as *mut Owned) });
+        }
+    }
+}
+
+#[repr(C)]
+pub(super) struct Owned {
+    msg: Message,
+    data: Vec<u8>,
+}
+
+pub(super) fn hand_out(
+    data: Vec<u8>,
+    conn: u32,
+    peer: u64,
+    channel: i32,
+    number: i64,
+    user: i64,
+    lane: u16,
+    flags: i32,
+) -> *mut Message {
+    let mut o = Box::new(Owned {
+        msg: Message {
+            data: std::ptr::null_mut(),
+            size: data.len() as i32,
+            conn,
+            identity: steam_identity(peer),
+            conn_user_data: user,
+            time: now_us(),
+            number,
+            free_data: None,
+            release: Some(release_message),
+            channel,
+            flags: flags & SEND_RELIABLE,
+            user_data: 0,
+            lane,
+            pad: 0,
+        },
+        data,
+    });
+    o.msg.data = o.data.as_mut_ptr();
+    Box::into_raw(o) as *mut Message
+}
+
+/// Single-connection fast path for `ReceiveMessagesOnConnection`: avoids `Vec`, `HashMap`,
+/// and scanning `s.conns`, and drains LAN packets in one lock via `receive_batch_where_channel`.
+pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
+    let mut n = 0;
+    let socket = {
+        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        let Some(c) = s.conns.get_mut(&h) else {
+            return -1;
+        };
+        if out.is_null() || max <= 0 {
+            return 0;
+        }
+        while n < max {
+            let Some((data, lane, flags)) = c.local.pop_front() else {
+                break;
+            };
+            c.received += 1;
+            let (num, user, from) = (c.received, c.user_data, remote_of(c));
+            unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane, flags) };
+            n += 1;
+        }
+        if n >= max || c.peer.is_none() {
+            return n;
+        }
+        c.socket.clone()
+    };
+    let Some(lan) = lan() else { return n };
+    let limit = (max - n) as usize;
+    let mut pkts = Vec::new();
+    lan.receive_batch_where_channel(limit, |ch, sock| ch != CONTROL && sock == socket, &mut pkts);
+    if pkts.is_empty() {
+        return n;
+    }
+    for p in &mut pkts {
+        crate::steam::lan::ids_in(p.peer, &mut p.data);
+    }
+    let (mut num, user, remote) = {
+        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        let Some(c) = s.conns.get_mut(&h) else {
+            return n;
+        };
+        let base = c.received;
+        c.received += pkts.len() as i64;
+        (base, c.user_data, c.remote_id)
+    };
+    for p in pkts {
+        num += 1;
+        let from = if remote != 0 {
+            remote
+        } else {
+            steam_id(p.peer)
+        };
+        let lane = u16::from(p.channel);
+        let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane, flags) };
+        n += 1;
+    }
+    n
+}
+
+/// Takes up to `max` data messages for the connections `pick` selects.
+pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool) -> i32 {
+    if out.is_null() || max <= 0 {
+        return 0;
+    }
+    let mut n = 0;
+    // Socket pairs and in-process loopback first: their messages never touch the LAN.
+    {
+        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        if s.conns
+            .iter()
+            .any(|(h, c)| !c.local.is_empty() && pick(&s, *h))
+        {
+            let handles: Vec<u32> = s
+                .conns
+                .iter()
+                .filter(|(h, c)| !c.local.is_empty() && pick(&s, **h))
+                .map(|(h, _)| *h)
+                .collect();
+            for h in handles {
+                while n < max {
+                    let Some(c) = s.conns.get_mut(&h) else { break };
+                    let Some((data, lane, flags)) = c.local.pop_front() else {
+                        break;
+                    };
+                    c.received += 1;
+                    let (num, user, from) = (c.received, c.user_data, remote_of(c));
+                    unsafe {
+                        *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane, flags);
+                    }
+                    n += 1;
+                }
+            }
+        }
+    }
+    if n >= max {
+        return n;
+    }
+    let Some(lan) = lan() else { return n };
+    // The connections' sockets, once a call (not once a message): one closed meanwhile
+    // is passed over below, one opened meanwhile is read by the next call.
+    let sockets: HashMap<String, u32> = {
+        let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        s.conns
+            .iter()
+            .filter(|(h, c)| c.peer.is_some() && pick(&s, **h))
+            .map(|(h, c)| (c.socket.clone(), *h))
+            .collect()
+    };
+    if sockets.is_empty() {
+        return n;
+    }
+    let limit = (max - n) as usize;
+    let mut pkts = Vec::new();
+    lan.receive_batch_where_channel(
+        limit,
+        |ch, sock| ch != CONTROL && sockets.contains_key(sock),
+        &mut pkts,
+    );
+    if pkts.is_empty() {
+        return n;
+    }
+    for p in &mut pkts {
+        crate::steam::lan::ids_in(p.peer, &mut p.data);
+    }
+    let mut meta: Vec<Option<(u32, i64, i64, u64)>> = Vec::with_capacity(pkts.len());
+    {
+        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        for p in &pkts {
+            let Some(&h) = sockets.get(p.socket.as_ref()) else {
+                meta.push(None);
+                continue;
+            };
+            let Some(c) = s.conns.get_mut(&h) else {
+                meta.push(None);
+                continue;
+            };
+            c.received += 1;
+            meta.push(Some((h, c.received, c.user_data, c.remote_id)));
+        }
+    }
+    for (p, m) in pkts.into_iter().zip(meta) {
+        let Some((h, num, user, remote)) = m else {
+            continue;
+        };
+        let from = if remote != 0 {
+            remote
+        } else {
+            steam_id(p.peer)
+        };
+        let lane = u16::from(p.channel);
+        let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane, flags) };
+        n += 1;
+    }
+    n
+}
+
+/// Caps per-connection loopback messages queued by `CreateSocketPair` so an unread pair
+/// cannot grow without bound.
+pub(super) const MAX_LOCAL_QUEUE: usize = 4096;
+
+/// Sends one message on a connection: (result, message number).
+pub(super) fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
+    if data.len() as u32 > MAX_MESSAGE || lane >= MAX_LANES {
+        return (INVALID_PARAM, 0);
+    }
+    let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+    let Some(c) = s.conns.get(&h) else {
+        return (INVALID_PARAM, 0);
+    };
+    if lane >= c.lanes {
+        return (INVALID_PARAM, 0);
+    }
+    if c.state != CONNECTED && c.state != CONNECTING {
+        return (NO_CONNECTION, 0);
+    }
+    let pair = c.pair;
+    if let Some(other) = pair {
+        if let Some(o) = s.conns.get(&other)
+            && o.local.len() >= MAX_LOCAL_QUEUE
+        {
+            return (LIMIT_EXCEEDED, 0);
+        }
+        let number = if let Some(c) = s.conns.get_mut(&h) {
+            c.sent += 1;
+            c.sent
+        } else {
+            return (INVALID_PARAM, 0);
+        };
+        if let Some(o) = s.conns.get_mut(&other) {
+            o.local
+                .push_back((data.to_vec(), lane, flags & SEND_RELIABLE));
+        }
+        return (OK, number);
+    }
+    let Some(c) = s.conns.get_mut(&h) else {
+        return (INVALID_PARAM, 0);
+    };
+    c.sent += 1;
+    let number = c.sent;
+    let (peer, socket) = (c.peer, c.socket.clone());
+    drop(s);
+    match (peer, lan()) {
+        (Some(p), Some(lan)) => {
+            let data = crate::steam::lan::ids_out(p, data);
+            lan.send(
+                p,
+                &socket,
+                lane as u8,
+                &data,
+                flags & SEND_RELIABLE != 0,
+                true,
+                false,
+            );
+            (OK, number)
+        }
+        _ => (NO_CONNECTION, 0),
+    }
+}
+
+// ---- ISteamNetworkingMessages ----
+
+pub(super) fn session_conn_info(p: PeerId, state: i32) -> ConnInfo {
+    let mut c = new_conn(
+        Some(p),
+        MSG_SOCKET.into(),
+        0,
+        0,
+        ip_addr(lan().and_then(|l| l.peer_ip(p)), 0),
+    );
+    c.state = state;
+    info_of(&c)
+}
+
+vtable_group! {
+    pub fn messages() {
+        "SendMessageToUser" fn send_to_user(_this: usize, who: *const Identity, data: *const u8, len: u32, flags: i32, channel: i32) -> i32 {
+            crate::steam::gs::note_join_activity();
+            let (Some(peer), Some(lan)) = (unsafe { peer_of_identity(who) }, lan()) else { return NO_CONNECTION };
+            if len > MAX_MESSAGE {
+                return LIMIT_EXCEEDED;
+            }
+            let Some(body) = (unsafe {
+                crate::sys::ffi::bounded_bytes(data, len as usize, MAX_MESSAGE as usize)
+            }) else {
+                return INVALID_PARAM;
+            };
+            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.insert(peer);
+            let body = crate::steam::lan::ids_out(peer, body);
+            lan.send(peer, MSG_SOCKET, channel as u8, &body, flags & SEND_RELIABLE != 0, true, true);
+            OK
+        }
+        "ReceiveMessagesOnChannel" fn receive_on_channel(_this: usize, channel: i32, out: *mut *mut Message, max: i32) -> i32 {
+            let Some(lan) = lan() else { return 0 };
+            if out.is_null() || max <= 0 {
+                return 0;
+            }
+            let mut n = 0;
+            while n < max {
+                let Some(mut p) = lan.receive_where(Some(channel as u8), |s| s == MSG_SOCKET) else { break };
+                crate::steam::lan::ids_in(p.peer, &mut p.data);
+                let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+                unsafe {
+                    *out.add(n as usize) =
+                        hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0, 0, flags);
+                }
+                n += 1;
+            }
+            n
+        }
+        "AcceptSessionWithUser" fn accept_session(_this: usize, who: *const Identity) -> bool {
+            match (unsafe { peer_of_identity(who) }, lan()) {
+                (Some(p), Some(lan)) => {
+                    crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.insert(p);
+                    lan.accept(p, MSG_SOCKET);
+                    true
+                }
+                _ => false,
+            }
+        }
+        "CloseSessionWithUser" fn close_session(_this: usize, who: *const Identity) -> bool {
+            match (unsafe { peer_of_identity(who) }, lan()) {
+                (Some(p), Some(lan)) => {
+                    let had = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.remove(&p);
+                    if had {
+                        log!("steam-lan CloseSessionWithUser {}: the game ends its messages session; the link as it did: {}", steam_id(p), lan.describe_link(p));
+                    }
+                    lan.close(p, Some(MSG_SOCKET));
+                    true
+                }
+                _ => false,
+            }
+        }
+        "CloseChannelWithUser" fn close_channel(_this: usize, who: *const Identity, _channel: i32) -> bool { unsafe { peer_of_identity(who) }.is_some() }
+        "GetSessionConnectionInfo" fn session_info(_this: usize, who: *const Identity, info: *mut ConnInfo, status: *mut RealTimeStatus) -> i32 {
+            let Some(p) = (unsafe { peer_of_identity(who) }) else { return NONE };
+            let state = if crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.contains(&p) { CONNECTED } else { NONE };
+            unsafe {
+                if !info.is_null() {
+                    info.write(session_conn_info(p, state));
+                }
+                if !status.is_null() {
+                    status.write(status_of(state));
+                }
+            }
+            state
+        }
+    }
+}
