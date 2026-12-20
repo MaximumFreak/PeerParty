@@ -54,7 +54,7 @@ game.exe
 ## Starting a game
 
 - `peerparty.exe <game.exe> [args]`, a Steam launch option (`"…\peerparty.exe"
-  %command%`) or the launcher window. peerparty.exe carries the x64 and x86 hook DLLs and
+  %command%`) or the PeerParty window. peerparty.exe carries the x64 and x86 hook DLLs and
   writes the one a game needs under `%LOCALAPPDATA%\peerparty\hooks\` on first use.
 - The game is created suspended. A 64-bit game gets the hook through an early APC; a
   32-bit (WOW64) game is held at its entry point (a .NET one where its first thread
@@ -68,8 +68,8 @@ game.exe
   PeerParty the suspended process, which it injects and resumes. Children a packaged game
   starts from its own package are followed the same way (`hook/src/child/mod.rs`), never
   crash reporters.
-- **Programs a game starts** (`hook/src/child/mod.rs`, `launcher_sys/src/gameroot.rs`,
-  `launcher/src/backend/windows/tree.rs`): the launcher works out the game's install folder (Steam
+- **Programs a game starts** (`hook/src/child/mod.rs`, `sys/src/gameroot.rs`,
+  `app/src/backend/windows/tree.rs`): PeerParty works out the game's install folder (Steam
   library, Epic's manifests, the window's game folders, Unreal's layout, or the
   program's folder climbing out of build-named folders; never a drive's root, Windows,
   Program Files, the user's folder or a library's root) and passes it as
@@ -86,7 +86,7 @@ game.exe
   this PC's first player (its name, its saves). The launcher puts the game in a job object (breakaway
   allowed, nothing killed on close) and waits for the last of its programs inside the
   folder, reporting that one's exit code.
-- **.bat / .cmd wrappers** (`launcher/src/backend/windows/wrapper.rs`): read, not run; the one program
+- **.bat / .cmd wrappers** (`app/src/backend/windows/wrapper.rs`): read, not run; the one program
   line they start is the game, with the script's folder, variables and arguments.
 - **Epic's restart check**: `EOS_Platform_CheckForLauncherAndRestart` answers
   `EOS_NoChange` in a game PeerParty started, in every mode, so the game doesn't quit
@@ -94,7 +94,7 @@ game.exe
 - peerparty.exe stays running beside the game: it hands back the game's exit code and
   hosts the overlay.
 - A game whose program is an anti-cheat starter, or has an anti-cheat module beside
-  it, isn't started (the launcher looks first: launcher_sys/src/anticheat.rs). A game in
+  it, isn't started (PeerParty looks first: sys/src/anticheat.rs). A game in
   which EasyAntiCheat or BattlEye loads anyway is stopped as soon as that module
   loads, and, with the EOS layer on, one that starts an EOS Anti-Cheat session is stopped
   then.
@@ -162,10 +162,10 @@ has no game or SDK code in it.
   PeerParty id kept in `slot-N.previous`, else the newest neighbouring PeerParty save,
   else steam_api's; `hook_saves/src/saves/mod.rs`); a later copy gets a LAN one. Its saves are
   its own (**Players' saves**, below).
-- **Players' saves** (`protocol/src/saves.rs`, `hook/src/saves/`, `launcher_scan/src/saves.rs`).
+- **Players' saves** (`protocol/src/saves.rs`, `hook/src/saves/`, `scan/src/saves.rs`).
   Player 1 keeps the real folders, registry and Steam Cloud. Players 2–16 each have a
   folder of their own, `%LOCALAPPDATA%\peerparty\saves\<game>-<hash>\player-N`, and the
-  hook sends their game there from its first file call (the launcher says which player a
+  hook sends their game there from its first file call (PeerParty says which player a
   copy is: `PEERPARTY_PLAYER_SLOT`). A path falls in a zone (`classify`): Windows' data
   folders (`AppData\LocalLow`, `Local`, `Roaming`, Documents, Saved Games) below the
   folders every program shares (drivers' shader caches, Windows', stores', PeerParty's:
@@ -182,7 +182,7 @@ has no game or SDK code in it.
   `HKCU\Software\PeerParty\Saves\<game>\pN`, except a key only read that player 1's game
   never writes (an installer's), which reads through. `ISteamRemoteStorage` is answered
   from the player's `steam-remote` folder (`hook_steam/src/steam/remote.rs`). Player 1's copy
-  notes where its game writes (`discovered.txt`); the launcher's save manager uses that
+  notes where its game writes (`discovered.txt`); PeerParty's save manager uses that
   to copy, swap, reset and restore any player's saves (ids in names renamed to the other
   player's, the replaced saves backed up first, five backups kept), and copies player
   1's to a new player before the game starts when asked ("Start new players from Player
@@ -293,7 +293,7 @@ has no game or SDK code in it.
   identity with the top bit set, so never a real account's) through every way it can
   ask (`GetSteamID` on the C++ interface, the flat API and the old accessors, lobby
   members, P2P identities): every PC's game sees a different SteamID and
-  account id. `PEERPARTY_MODE_STEAMID` (the launcher's "Steam player ID", global or per
+  account id. `PEERPARTY_MODE_STEAMID` (PeerParty's "Steam player ID", global or per
   game): `auto` (default) does this unless Valve's steamclient (one with a steam.exe
   beside it) is in the game, `lan` always, `official` never.
   - **One SteamID for the game** (`steamown.rs`). steam_api still knows the player by
@@ -321,7 +321,7 @@ has no game or SDK code in it.
     can only lose the copy. The file hooks (kernelbase's `CreateFileW/A`, `CreateFile2`,
     `GetFileAttributes(Ex)W/A`, `FindFirstFileExW/A`, `CreateDirectoryW/A`) only look at
     the path, and are armed only once a game is shown a SteamID of its own.
-    `PEERPARTY_STEAM_SAVES=0` (the launcher's "Start from the game's existing saves" off)
+    `PEERPARTY_STEAM_SAVES=0` (PeerParty's "Start from the game's existing saves" off)
     leaves the new saves empty. An id fused into a longer token (`save12345.dat`) or one
     in the registry isn't matched: that game starts afresh. Device paths (`\\.\...`, a
     named pipe), the temp folder and Steam's own folder for an account are never copied;
@@ -690,7 +690,7 @@ process is affected.
 Steam and Galaxy. Official leaves that layer out entirely, so the game reaches the real service.
 Auto checks once per run whether the service answers (or, for Steam and Galaxy, whether
 the client runs) and picks official if so, else LAN. Every service is LAN until the player
-changes it (the launcher's defaults, `launcher_rt/src/store.rs` `SDK_MODES`): with auto,
+changes it (PeerParty's defaults, `rt/src/store.rs` `SDK_MODES`): with auto,
 the same game could end up on either side from one run to the next, and its rooms on
 official servers are out of the overlay's invites. RallyHere's `auto` is LAN (it doesn't
 probe the service, which has a host per title).
@@ -709,7 +709,7 @@ When a peer is reachable more than one way, the best path wins (LAN, then room, 
 public). A peer that appears on the LAN mid-game moves to it without leaving: the old
 connection is drained before the new one delivers, so nothing is lost or reordered.
 
-## The overlay (`launcher/src/host/`, `hook/src/present/`, `hook/src/padblock/`)
+## The overlay (`app/src/host/`, `hook/src/present/`, `hook/src/padblock/`)
 
 - peerparty.exe draws the overlay: egui rendered by a small software rasterizer into a
   canvas, shown in a layered topmost window that never takes focus, or handed to the
@@ -726,24 +726,24 @@ connection is drained before the new one delivers, so nothing is lost or reorder
 - The game's own overlay calls (Steam's `ActivateGameOverlay*`, `EOS_UI_*`, Galaxy's
   invite dialog, the Xbox invite screens) open the matching overlay page, and games hear
   it open and close as their store's overlay.
-- Its pages (`host/ui.rs`) are for what can be done in the game now: Players (each
+- Its pages (`overlay/src/lib.rs`) are for what can be done in the game now: Players (each
   player once, invites on the sender's row, the same A / X / Y buttons on every row),
   Network, and in a split-screen session Split screen first. How it looks and what
-  opens it are the launcher's settings: the session host looks at ui.json about once a
+  opens it are PeerParty's settings: the session host looks at ui.json about once a
   second and takes the overlay's settings and auto-accept that changed there
   (`reload_prefs`), so a `--set` for the run stays until that setting is changed.
 
-## Split screen (`launcher/src/host/`, `hook/src/video/`, `hook/src/input/`, `hook/src/saves/`)
+## Split screen (`app/src/host/`, `hook/src/video/`, `hook/src/input/`, `hook/src/saves/`)
 
-A split-screen session is one peerparty.exe (the session host, `host/mod.rs`) running two
+A split-screen session is one peerparty.exe (the session host, `host/src/lib.rs`) running two
 to sixteen copies of the game, each a normal PeerParty copy with its own identity, that
 meet over the LAN core as copies on separate PCs would. The host owns the session's
 output windows (one per active monitor), the controllers, the keyboard and mouse, and the
 layout. Both Windows (Direct3D 11 GPU compositor) and Linux / SteamOS (X11 + Vulkan
 compositor with automatic Proton/SLR launch) share the same session host and protocol.
 
-- **Unified GPU shell & per-monitor compositor** (`ui/shell_win.rs`, `host/shell_ui.rs`,
-  `host/perf.rs`, `compositor.rs`, `gpu.rs`, `gpu_egui.rs`, `x11.rs`, `vkblit.rs`). On
+- **Unified GPU shell & per-monitor compositor** (`ui/shell_win.rs`, `shell_ui/src/lib.rs`,
+  `perf/src/lib.rs`, `compositor.rs`, `gpu.rs`, `gpu_egui.rs`, `x11.rs`, `vkblit.rs`). On
   Windows, PeerParty's own window runs natively on Win32 + Direct3D 11 (`gpu_egui.rs`)
   with a single top-tab shell out-of-game and in-game; launching split screen evicts
   decoded library cover art (`forget_all_images`) and runs `SessionHost` in-process. Each
@@ -766,7 +766,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   Vulkan (`vkblit.rs`) with UV cropping, rotation, stage zoom, Z-order sorting, and
   alpha-composited Unified Shell overlays.
 - **Frames** (`protocol/src/frame_ring.rs`, `vk_proto/src/dmabuf.rs`, `hook_video/src/video/capture/mod.rs`,
-  `vk_layer/`, `launcher_gfx/src/dmabuf.rs`, `launcher_sys/src/linux_vk_layer.rs`). At each
+  `vk_layer/`, `gfx/src/dmabuf.rs`, `sys/src/linux_vk_layer.rs`). At each
   present, after the overlay is drawn, the hook copies the back buffer on the GPU into
   one of three shared textures and publishes the slot in a small shared-memory ring.
   Two shared fences do the waiting, both on the GPU: the window waits on the hook's
@@ -801,7 +801,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
     If the layer `.so` is absent, staging fails, the game does not use Vulkan, or DMA-BUF
     import fails, every stage fails open to the CPU SHM `PixelFrames` path; setting
     `PEERPARTY_COMPOSITOR=pixels` forces the CPU SHM path explicitly on either OS.
-- **Frame pacing** (`protocol/src/frame_ring.rs`, `host/gpu.rs`, `hook_video/src/video/capture/mod.rs`).
+- **Frame pacing** (`protocol/src/frame_ring.rs`, `gfx/src/gpu/mod.rs`, `hook_video/src/video/capture/mod.rs`).
   With **Sync games to screen** on (the default; `--no-sync` or Layout Studio turns it off),
   each copy's ring header carries `FLAG_SYNC_WANTED` and `FLAG_COMPOSITOR_LIVE` alongside a
   per-copy auto-reset pace event. On DXGI, the hook passes sync interval 0 to the hidden
@@ -818,7 +818,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   the GPU for the zoomed player. The compositor clears `FLAG_COMPOSITOR_LIVE` and wakes
   waiting copies whenever a pane is hidden, minimized, occluded or stopping, so a copy never stalls.
 - **Performance & resource sharing** (`hook_video/src/video/vram.rs`, `hook/src/cpu.rs`,
-  `launcher_sys/src/win_cpu.rs`, `launcher_gfx/src/gpu/mod.rs`).
+  `sys/src/win_cpu.rs`, `gfx/src/gpu/mod.rs`).
   - **VRAM budget fair-share** (`PEERPARTY_VRAM_SHARE`, on by default; `--no-vram-budget`
     turns it off): clamps `IDXGIAdapter3::QueryVideoMemoryInfo` (D3D11/12) and Vulkan's
     `VK_EXT_memory_budget` device-local heaps to `min(real_budget, 85% * physical / N)`
@@ -885,7 +885,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   changes the display mode, pane or not. The copy keeps
   reading as the window in front (`GetForegroundWindow`,
   `GetFocus` and focus-loss messages) while another pane has the keyboard and mouse.
-- **Input** (`protocol/src/input_shm/mod.rs`, `host/input_hub.rs`, `hook/src/input/`). The
+- **Input** (`protocol/src/input_shm/mod.rs`, `input/src/input_hub/mod.rs`, `hook/src/input/`). The
   host reads every controller, the keyboard and the mouse, and writes each copy's share
   into that copy's 256-byte shared-memory block. The hook answers XInput, DirectInput,
   HID, Raw Input, Windows.Gaming.Input and GameInput from it, so a pane sees its own
@@ -905,7 +905,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   `WH_MOUSE`), which Windows runs only for the devices' own input and never for the
   messages the session posts, has them called with each key and mouse message its pane is
   forwarded (`hook_window/src/msghook.rs`).
-- **Players' saves** (`hook/src/saves/`, `launcher_scan/src/saves.rs`). Player 1's copy uses
+- **Players' saves** (`hook/src/saves/`, `scan/src/saves.rs`). Player 1's copy uses
   the game's own saves, untouched and the same ones it has when played alone. In players
   2–16's copies, the file calls for a save folder (Windows' data folders, Documents,
   Saved Games, Steam's userdata, or Proton/Wine `drive_c/users/` folders on Linux) go to
@@ -914,7 +914,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   so the game's files are never written. Keys under `HKCU\Software\<vendor>` go to
   `HKCU\Software\PeerParty\Saves\<game>\p<N>`, and Steam Cloud files to the player's
   folder.
-- **Sound** (`host/audio.rs`). Muting a pane mutes every WASAPI audio session of that
+- **Sound** (`sys/src/audio.rs`). Muting a pane mutes every WASAPI audio session of that
   copy's process (`IAudioSessionManager2`) on Windows, or every PipeWire/PulseAudio sink
   input belonging to that copy's process tree via `pactl` on Linux, again when a game
   opens its audio late, and everything muted is unmuted when the host exits.
@@ -933,17 +933,17 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   use a lazy companion socket. With PeerParty networking on, remote LAN, room and public
   peers appear on the same `10.240.0.0/12` subnet through `core/src/fwd/mod.rs` (with genuine
   loopback binds staying private to this PC and unsolicited public UDP rate-limited).
-- **Starting** (`host/mod.rs`). Copy 1 starts first; with the smart stagger (the
+- **Starting** (`host/src/lib.rs`). Copy 1 starts first; with the smart stagger (the
   default) each next copy starts once the one before has a window or a viewport (plus
   half a second) or its first frame, 8 s at most, so copies don't compile shaders and
   load from disk at the same moment. `--stagger N` waits N seconds instead.
-- **Layout Studio** (`host/layout_studio.rs`) edits the panes as slots in ten-thousandths
+- **Layout Studio** (`layout/src/lib.rs`) edits the panes as slots in ten-thousandths
   of the window (`protocol/src/session.rs` `PaneSlot`: rectangle, fit, aspect, Z), drawn
   in egui over the live frames. A drag previews without telling the copies; letting go
   commits, and each copy is told its new pane. **Done** keeps the slots in ui.json as the
   game's layout (`slots:...`, the same text `--layout` takes).
 
-## The launcher (`launcher/src/ui/`)
+## The launcher (`app/src/ui/`)
 
 An egui window shown when peerparty.exe starts with no arguments. It lists Steam, Epic,
 GOG and Xbox app installs and the player's own game folders, and starts games through
@@ -977,17 +977,17 @@ and apply however a game is started.
   the window minimizes when a game starts, and with a game running and the window
   behind it the process is in background mode (`PROCESS_MODE_BACKGROUND_BEGIN`; games
   start at normal priority regardless).
-- Words come from `launcher/locales/*.txt` (`i18n.rs`, the `t!` macro): the system's
+- Words come from `app/locales/*.txt` (`i18n.rs`, the `t!` macro): the system's
   display language unless one is chosen, English for any missing line, CLDR plural
   forms. A test checks every key the code uses is in English and every translation's
   `{values}` match.
 - What the window asks of the operating system (the registry, icons, Explorer, the
   foreground window, languages, fonts, the animation setting, process priority) goes
-  through `launcher/src/platform/`: `windows.rs`, and `other.rs`, a stand-in that
+  through `app/src/platform/`: `windows.rs`, and `other.rs`, a stand-in that
   compiles anywhere, as the place a port starts. The game side (injection, the hook,
   the firewall, the overlay's windows) is Windows-only.
 
-## Updates (`launcher/src/update.rs`, `launcher_sys/src/release.rs`)
+## Updates (`app/src/update.rs`, `sys/src/release.rs`)
 
 Needs no signing key and never opens a web browser (essential on SteamOS Game Mode and
 cleaner on Windows). On startup (and once a day while open) the window asks GitHub's API
@@ -998,7 +998,7 @@ in ui.json. What a download must be comes from that HTTPS answer: the `digest`
 `PeerParty-Linux-SteamOS.AppImage` on Linux). A release without a digest falls back to a plain
 checksum file among its assets (`peerparty.exe.sha256`, `PeerParty-Linux-SteamOS.AppImage.sha256`,
 `peerparty-release.txt` or `SHA256SUMS`; sha256sum's form or `sha256 <hex>` lines, read by
-`launcher_sys/src/release.rs`), fetched from github.com over HTTPS. With neither, the new version
+`sys/src/release.rs`), fetched from github.com over HTTPS. With neither, the new version
 is announced, the window says it can't check a download, and only the release page is
 offered. Asset addresses must be on github.com. Nothing is signed: the check is that the
 file is the one published in the project's GitHub release, as GitHub reports it.
@@ -1027,7 +1027,7 @@ building: a copy updates when the tag is higher than the version built into it. 
 adds its own SHA-256 to each asset; the `.sha256` file is the fallback. Published by
 hand, attaching `peerparty.exe` (that exact name) is enough.
 
-## Windows Firewall (`launcher_sys/src/firewall.rs`)
+## Windows Firewall (`sys/src/firewall.rs`)
 
 - The check reads the rules from the registry (the firewall service's store, then Group
   Policy's) and the network profile in use from `INetFwPolicy2`; it takes about 10 ms.
@@ -1067,7 +1067,7 @@ hand, attaching `peerparty.exe` (that exact name) is enough.
   back empty or offline; sign-in is answered locally (LEGAL.md).
 - Game files are never changed; PeerParty's own files live under
   `%LOCALAPPDATA%\peerparty`, or a `peerparty-data` folder beside peerparty.exe when it is
-  portable (launcher_rt/src/portable.rs; logs under `%TEMP%\peerparty\logs`). Players 2–16's
+  portable (rt/src/portable.rs; logs under `%TEMP%\peerparty\logs`). Players 2–16's
   saves are in its `saves` folder and their registry under `HKCU\Software\PeerParty\Saves`.
   Elsewhere it writes only save copies under a PeerParty identity (originals only read),
   player 1's saves when the player copies, swaps, resets or restores them (backed up

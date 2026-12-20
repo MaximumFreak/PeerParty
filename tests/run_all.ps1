@@ -1,8 +1,8 @@
 # Every automated peerparty test in one go:
-#   1. cargo test (unit and loopback tests: hook, core, launcher), through cargo-nextest when
+#   1. cargo test (unit and loopback tests: hook, core, app), through cargo-nextest when
 #      it's installed (every test in a process of its own, a hung one stopped after 5 min:
 #      .config/nextest.toml), else plain cargo test. PEERPARTY_HOOKS=none:
-#      the launcher's unit tests never inject, so its build script embeds no hook DLLs
+#      the app's unit tests never inject, so its build script embeds no hook DLLs
 #      and doesn't build them. The hook's and the core's unit tests then run again as
 #      32-bit code (--target i686-pc-windows-msvc): 32-bit games run that build, with its
 #      own layouts and pointer sizes.
@@ -472,7 +472,7 @@ function Invoke-CargoTests([string]$name, [string[]]$cargoArgs) {
 Push-Location $root
 try {
     if (Want 'cargo') {
-        # Launcher unit tests never inject: no hook DLLs to build or embed.
+        # App unit tests never inject: no hook DLLs to build or embed.
         $env:PEERPARTY_HOOKS = 'none'
         $runner = if ($nextest) { 'cargo nextest' } else { 'cargo test' }
         Invoke-CargoTests $runner @('--workspace', '--no-fail-fast')

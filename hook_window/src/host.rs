@@ -7,7 +7,7 @@ use peerparty_hook_rt::sys::pe::Export;
 
 /// Callbacks supplied by the host `hook` crate during `watch::init`.
 pub struct WindowHost {
-    pub saves_own_slot_from_launcher: fn(u32, &str),
+    pub saves_own_slot_from_host: fn(u32, &str),
     pub screen_prefs_attach_kernelbase: fn(&[Export]) -> usize,
 }
 
@@ -26,9 +26,9 @@ fn host() -> Option<&'static WindowHost> {
 pub(crate) mod saves {
     use super::host;
 
-    pub(crate) fn own_slot_from_launcher(slot: u32, why: &str) {
+    pub(crate) fn own_slot_from_host(slot: u32, why: &str) {
         if let Some(h) = host() {
-            (h.saves_own_slot_from_launcher)(slot, why);
+            (h.saves_own_slot_from_host)(slot, why);
         }
     }
 }

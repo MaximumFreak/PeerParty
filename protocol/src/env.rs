@@ -302,8 +302,8 @@ pub const BACKEND: &str = "PEERPARTY_BACKEND";
 pub const SCREEN: &str = "PEERPARTY_SCREEN";
 /// Absolute directory override for shared Linux/Wine `FileMmap` runtime files.
 pub const RUNTIME_DIR: &str = "PEERPARTY_RUNTIME_DIR";
-/// PID of the parent launcher process, passed to child Linux session hosts for Gamescope
-/// focus handback.
+/// PID of the parent PeerParty host process, passed to child Linux session hosts for Gamescope
+/// focus handback (env name preserved for cross-version Proton handoff compatibility).
 pub const LAUNCHER_PID: &str = "PEERPARTY_LAUNCHER_PID";
 /// Path to Windows `peerparty.exe` when it isn't beside the Linux launcher.
 pub const WINDOWS_EXE: &str = "PEERPARTY_WINDOWS_EXE";

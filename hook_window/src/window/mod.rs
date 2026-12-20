@@ -454,7 +454,7 @@ pub fn init_from_env() {
                 .player_slot
                 .is_none()
         {
-            crate::saves::own_slot_from_launcher(spec.slot, "a split-screen session's");
+            crate::saves::own_slot_from_host(spec.slot, "a split-screen session's");
         }
         apply_spec(spec);
     }
@@ -462,7 +462,7 @@ pub fn init_from_env() {
     // `--multi-instance` copy.
     if let Some(slot) = crate::config::HookConfig::global().split.player_slot {
         peerparty_core::want_slot(slot);
-        crate::saves::own_slot_from_launcher(slot, "the launcher's");
+        crate::saves::own_slot_from_host(slot, "the launcher's");
     }
 }
 

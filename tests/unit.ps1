@@ -1,6 +1,6 @@
 # Fast workspace unit and loopback tests without building/embedding hook DLLs into the
-# launcher. Launcher unit tests never inject, so `PEERPARTY_HOOKS=none` avoids spawning
-# nested x64 + x86 `peerparty_hook` builds from `launcher/build.rs`.
+# launcher. App unit tests never inject, so `PEERPARTY_HOOKS=none` avoids spawning
+# nested x64 + x86 `peerparty_hook` builds from `app/build.rs`.
 #
 # Usage:
 #   tests\unit.ps1

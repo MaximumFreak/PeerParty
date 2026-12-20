@@ -15,7 +15,7 @@ peerparty_base = { path = "../base" }
 peerparty_protocol = { path = "../protocol" }
 # Internet play (src/inet): pure-Rust crypto, built for x64 and the 32-bit hook alike.
 chacha20poly1305 = "0.10"
-# No precomputed base-point tables (dalek's default): about 50 KB in each of the launcher
+# No precomputed base-point tables (dalek's default): about 50 KB in each of the app
 # and the two hooks, for key exchanges and signatures made once a connection or advert,
 # never per packet.
 x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }

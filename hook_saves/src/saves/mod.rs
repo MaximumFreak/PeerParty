@@ -1430,7 +1430,7 @@ pub fn save_slot() -> u32 {
 /// or a split-screen session's spec), so its saves are its own before the game first
 /// reads them. A game that reads its save before its LAN comes up would otherwise read,
 /// and keep writing, player 1's. The hooks go in at kernelbase (watch.rs).
-pub fn own_slot_from_launcher(slot: u32, why: &str) {
+pub fn own_slot_from_host(slot: u32, why: &str) {
     let c = crate::config::HookConfig::global();
     if slot == u32::MAX {
         return;

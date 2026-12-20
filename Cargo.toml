@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["launcher", "launcher_rt", "launcher_input", "launcher_gfx", "launcher_sys", "launcher_ui_kit", "launcher_display", "launcher_layout", "launcher_scan", "launcher_perf", "launcher_overlay", "launcher_steamos", "launcher_shell_ui", "launcher_host", "hook", "hook_rt", "hook_demonware", "hook_discord", "hook_eos", "hook_galaxy", "hook_gfwl", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_saves", "hook_shift", "hook_steam", "hook_ugs", "hook_video", "hook_voice", "hook_window", "hook_xboxlive", "base", "core", "protocol", "vk_layer", "vk_proto"]
+members = ["app", "rt", "input", "gfx", "sys", "ui_kit", "display", "layout", "scan", "perf", "overlay", "steamos", "shell_ui", "host", "hook", "hook_rt", "hook_demonware", "hook_discord", "hook_eos", "hook_galaxy", "hook_gfwl", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_saves", "hook_shift", "hook_steam", "hook_ugs", "hook_video", "hook_voice", "hook_window", "hook_xboxlive", "base", "core", "protocol", "vk_layer", "vk_proto"]
 
 [workspace.package]
 # Tagged `v<version>` in git; peerparty.exe adds the commits since that tag (launcher/build.rs).
@@ -99,7 +99,7 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 
-# Optimize cold SDK hooks and launcher UI for size (`"s"`) to shrink binaries and
+# Optimize cold SDK hooks and app UI for size (`"s"`) to shrink binaries and
 # improve icache locality in injected games, while keeping hot runtime, video/input/voice,
 # and crypto/codec crates at `opt-level = 3`.
 [profile.release]
@@ -113,7 +113,7 @@ strip = true
 opt-level = 3
 [profile.release.package.peerparty_base]
 opt-level = 3
-[profile.release.package.peerparty_launcher_gfx]
+[profile.release.package.peerparty_gfx]
 opt-level = 3
 [profile.release.package.peerparty_hook_video]
 opt-level = 3

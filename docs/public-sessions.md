@@ -13,7 +13,7 @@ list and the game's search finds them, the same way LAN lobbies do. Nothing else
 for the game.
 
 Turn it on with any of:
-- the launcher's Play together > Anyone online > **Public sessions** (also sets the name
+- PeerParty's Play together > Anyone online > **Public sessions** (also sets the name
   other players see);
 - `peerparty --public game.exe` for one run (`--set public=off` turns the saved
   setting off for one run);

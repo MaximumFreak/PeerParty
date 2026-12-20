@@ -11,7 +11,7 @@ Code: `core/src/inet/` (`code.rs`, `crypto.rs`, `stun.rs`, `dht.rs`, `stream.rs`
 `mod.rs`), wired into `core/src/lan/mod.rs`; launcher flags and a Settings section. Off
 unless a room code is set.
 
-**How players use it.** One player makes a code (the launcher's Play together > Friends
+**How players use it.** One player makes a code (PeerParty's Play together > Friends
 online > Make a room, or `peerparty --new-room`): `PP1-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-CC`. They send it to
 their friends privately. Everyone joins with the same code in Play together (or starts the game with
 `peerparty --room CODE ...`, or sets `PEERPARTY_ROOM`). Games started that way find

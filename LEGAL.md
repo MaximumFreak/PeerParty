@@ -135,7 +135,7 @@ folder beside `peerparty.exe` when portable mode is on), and its logs under
 registry settings under `HKCU\Software\PeerParty\Saves`; nothing of theirs is written
 beside player 1's saves. Outside those it writes only: copies of a game's saves under a
 PeerParty player's identity, next to the originals, which are only read; player 1's
-saves when you copy, swap, reset or restore them in the launcher's Saves card or with
+saves when you copy, swap, reset or restore them in PeerParty's Saves card or with
 `--copy-save` and the like (what was there is backed up first, in `saves\`); the
 settings file of an Unreal game played in split screen, with what the game saved there
 but your own window mode and resolution kept; Windows

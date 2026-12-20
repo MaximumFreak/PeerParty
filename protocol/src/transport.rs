@@ -59,7 +59,7 @@ pub fn pipe_name(pid: u32, random: &[u8]) -> String {
 }
 
 /// The launcher's pid from a pipe name (`\\.\pipe\peerparty-<pid>-<digits>`).
-pub fn launcher_pid(pipe: &str) -> Option<u32> {
+pub fn host_pid(pipe: &str) -> Option<u32> {
     let rest = pipe.rsplit('\\').next()?.strip_prefix("peerparty-")?;
     rest.split('-').next()?.parse().ok()
 }
@@ -405,8 +405,8 @@ mod tests {
     fn endpoints_parse_and_print() {
         let pipe = pipe_name(4242, &[0, 0x11, 0xaa, 0xff]);
         assert_eq!(pipe, r"\\.\pipe\peerparty-4242-0011aaff");
-        assert_eq!(launcher_pid(&pipe), Some(4242));
-        assert_eq!(launcher_pid(r"\\.\pipe\something-else"), None);
+        assert_eq!(host_pid(&pipe), Some(4242));
+        assert_eq!(host_pid(r"\\.\pipe\something-else"), None);
         let e = IpcEndpoint::parse(&pipe).unwrap();
         assert_eq!(e, IpcEndpoint::WinPipe { name: pipe.clone() });
         assert_eq!(e.to_env_string(), pipe);

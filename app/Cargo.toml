@@ -1,0 +1,58 @@
+[package]
+name = "peerparty"
+description = "Starts a game with peerparty_hook.dll injected"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Room codes and the internet check (--new-room, --net-test, the Settings page).
+peerparty_core = { path = "../core" }
+peerparty_display = { path = "../display" }
+peerparty_gfx = { path = "../gfx" }
+peerparty_host = { path = "../host" }
+peerparty_input = { path = "../input" }
+peerparty_layout = { path = "../layout" }
+peerparty_overlay = { path = "../overlay" }
+peerparty_perf = { path = "../perf" }
+peerparty_rt = { path = "../rt" }
+peerparty_scan = { path = "../scan" }
+peerparty_shell_ui = { path = "../shell_ui" }
+peerparty_steamos = { path = "../steamos" }
+peerparty_sys = { path = "../sys" }
+peerparty_ui_kit = { path = "../ui_kit" }
+# What the app and the hook agree on: messages, the frame block, the catalog.
+peerparty_protocol = { path = "../protocol" }
+# The PeerParty window (src/ui), shown when peerparty.exe starts with no arguments.
+# No built-in fonts (the system's are used, ui/theme.rs), no link opening (platform::
+# open_url) and no image loaders (ui/covers.rs): together they were 1.4 MB of the exe.
+eframe = { workspace = true, features = ["glow", "clipboard"] }
+image = { workspace = true, features = ["jpeg", "png"] }
+rfd = "0.17"
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Checking a downloaded update against its release checksum (src/release.rs).
+sha2 = { workspace = true }
+
+# The Win32 side (backend/windows, platform/windows.rs, host's windows and hooks).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+# Linux and other Unix systems: mmap for the overlay's frame file, evdev controllers,
+# process checks (backend/linux, platform/linux.rs); the window through X11 or Wayland.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+eframe = { workspace = true, features = ["x11", "wayland"] }
+
+[build-dependencies]
+peerparty_protocol = { path = "../protocol" }
+# The exe icon's larger images (build.rs); already in the build through image.
+png = "0.18"
+
+# The version number in peerparty.exe's file properties (build.rs), when built on
+# Windows (build.rs runs on the building system, so this is the host's, not the target's).
+[target.'cfg(windows)'.build-dependencies]
+winresource = { workspace = true }
+
+[lints]
+workspace = true

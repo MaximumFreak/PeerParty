@@ -30,14 +30,14 @@ jobs:
     outputs:
       test_core: ${{ steps.plan.outputs.test_core }}
       test_hook: ${{ steps.plan.outputs.test_hook }}
-      test_launcher: ${{ steps.plan.outputs.test_launcher }}
+      test_app: ${{ steps.plan.outputs.test_app }}
       linux_ci: ${{ steps.plan.outputs.linux_ci }}
       win_full_build: ${{ steps.plan.outputs.win_full_build }}
       linux_full_build: ${{ steps.plan.outputs.linux_full_build }}
       core_pkgs: ${{ steps.plan.outputs.core_pkgs }}
       hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
       hook_x86_pkgs: ${{ steps.plan.outputs.hook_x86_pkgs }}
-      launcher_pkgs: ${{ steps.plan.outputs.launcher_pkgs }}
+      app_pkgs: ${{ steps.plan.outputs.app_pkgs }}
       linux_pkgs: ${{ steps.plan.outputs.linux_pkgs }}
       hook_hash: ${{ steps.plan.outputs.hook_hash }}
       hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
@@ -259,10 +259,10 @@ jobs:
         shell: pwsh
         run: sccache --show-stats
 
-  win-launcher:
-    name: Windows Checks & Tests (launcher)
+  win-app:
+    name: Windows Checks & Tests (app)
     needs: changes
-    if: needs.changes.outputs.test_launcher == 'true' && needs.changes.outputs.launcher_pkgs != ''
+    if: needs.changes.outputs.test_app == 'true' && needs.changes.outputs.app_pkgs != ''
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -278,7 +278,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-win-dev-launcher
+          shared-key: ci-win-dev-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
@@ -287,24 +287,24 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
-      - name: Run launcher Clippy, non-test warning check, and tests
+      - name: Run app Clippy, non-test warning check, and tests
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_NO_BUILD_SHA: "1"
-          LAUNCHER_PKGS: ${{ needs.changes.outputs.launcher_pkgs }}
+          APP_PKGS: ${{ needs.changes.outputs.app_pkgs }}
           RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
-          $launcherArgs = @()
-          foreach ($pkg in ($env:LAUNCHER_PKGS -split '\s+' | Where-Object { $_ })) {
-            $launcherArgs += @("-p", $pkg)
+          $appArgs = @()
+          foreach ($pkg in ($env:APP_PKGS -split '\s+' | Where-Object { $_ })) {
+            $appArgs += @("-p", $pkg)
           }
-          if ($launcherArgs.Count -eq 0) { throw "No launcher workspace crates discovered" }
-          cargo clippy --locked --no-deps --all-targets @launcherArgs -- -D warnings -D dead_code -D unused_imports
-          if ($LASTEXITCODE -ne 0) { throw "launcher clippy failed" }
-          cargo nextest run --profile ci --locked @launcherArgs
-          if ($LASTEXITCODE -ne 0) { throw "launcher nextest failed" }
+          if ($appArgs.Count -eq 0) { throw "No app workspace crates discovered" }
+          cargo clippy --locked --no-deps --all-targets @appArgs -- -D warnings -D dead_code -D unused_imports
+          if ($LASTEXITCODE -ne 0) { throw "app clippy failed" }
+          cargo nextest run --profile ci --locked @appArgs
+          if ($LASTEXITCODE -ne 0) { throw "app nextest failed" }
 
       - name: Show sccache stats
         if: always()
@@ -399,7 +399,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  win-build-launcher:
+  win-build-app:
     name: Windows Build (peerparty.exe)
     needs: [changes, win-build-hook-x64, win-build-hook-x86]
     if: >-
@@ -470,13 +470,13 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-win-testexe-launcher-v2
+          shared-key: ci-win-testexe-app-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
-      - name: Build launcher (with non-test warning check)
+      - name: Build app (with non-test warning check)
         shell: pwsh
         env:
           PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
@@ -557,7 +557,7 @@ jobs:
 
       - name: Install headless Vulkan ICD (Lavapipe)
         if: >-
-          contains(needs.changes.outputs.linux_pkgs, 'peerparty_launcher_gfx') ||
+          contains(needs.changes.outputs.linux_pkgs, 'peerparty_gfx') ||
           contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer')
         shell: bash
         env:
@@ -641,13 +641,13 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-linux-testexe-launcher-v3
+          shared-key: ci-linux-testexe-app-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
-      - name: Build Linux / SteamOS launcher and Vulkan capture layer (with non-test warning check)
+      - name: Build Linux / SteamOS app and Vulkan capture layer (with non-test warning check)
         shell: bash
         env:
           PEERPARTY_HOOKS: none
@@ -694,7 +694,7 @@ jobs:
             --peerparty target/testexe/peerparty \
             --vk-layer target/release/libpeerparty_vk_layer.so
 
-      - name: Upload Linux launcher build artifact
+      - name: Upload Linux app build artifact
         uses: actions/upload-artifact@v6
         with:
           name: peerparty-linux-x86_64
@@ -727,10 +727,10 @@ jobs:
       - win-core
       - win-hook
       - win-clippy
-      - win-launcher
+      - win-app
       - win-build-hook-x64
       - win-build-hook-x86
-      - win-build-launcher
+      - win-build-app
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

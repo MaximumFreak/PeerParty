@@ -1767,9 +1767,9 @@ def probe_headless_two_copy_concurrent(
         fail(f"inconsistent DMA-BUF support across 2 concurrent copies ({dmabuf_copies}/{len(copy_configs)})")
 
 
-def probe_launcher_cli(peerparty_bin: pathlib.Path) -> None:
+def probe_app_cli(peerparty_bin: pathlib.Path) -> None:
     if not peerparty_bin.is_file():
-        fail(f"launcher binary not found: {peerparty_bin}")
+        fail(f"peerparty binary not found: {peerparty_bin}")
 
     res_help = run_cmd([str(peerparty_bin), "--help"])
     if res_help.returncode != 0:
@@ -1778,7 +1778,7 @@ def probe_launcher_cli(peerparty_bin: pathlib.Path) -> None:
     for flag in ("--split-screen", "--new-room"):
         if flag not in help_text:
             fail(f"--help output missing expected flag {flag!r}")
-    passed("launcher --help exits 0 and prints usage")
+    passed("peerparty --help exits 0 and prints usage")
 
     res_room = run_cmd([str(peerparty_bin), "--new-room"])
     if res_room.returncode != 0:
@@ -2017,7 +2017,7 @@ def main() -> int:
 
     t0 = time.monotonic()
     if args.peerparty:
-        probe_launcher_cli(args.peerparty)
+        probe_app_cli(args.peerparty)
     if args.vk_layer:
         probe_vk_layer(args.vk_layer)
     elapsed = time.monotonic() - t0
