@@ -1783,7 +1783,7 @@ crate::sys::ffi::ffi_fn! {
             return ERR_INVALID_ARGUMENT;
         };
         if out_buffer_len > MAX_RING_SAMPLES
-            || !crate::sys::read::readable(out_buffer as usize, out_bytes)
+            || !crate::sys::win::writable(out_buffer as usize, out_bytes)
         {
             return ERR_INVALID_ARGUMENT;
         }
@@ -1869,7 +1869,7 @@ crate::sys::ffi::ffi_fn! {
             return ERR_INVALID_ARGUMENT;
         };
         if out_buffer_len > MAX_RING_SAMPLES
-            || !crate::sys::read::readable(out_buffer as usize, out_bytes)
+            || !crate::sys::win::writable(out_buffer as usize, out_bytes)
         {
             return ERR_INVALID_ARGUMENT;
         }
