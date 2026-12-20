@@ -133,8 +133,9 @@ impl ChildState {
         self.temp_roots.get_or_init(detect_temp_roots)
     }
 
-    /// Whether this process only launches the game (GameLaunchHelper): nothing but child
-    /// following runs in it.
+    /// Whether this process only launches the game (e.g. `GameLaunchHelper.exe` or a
+    /// hybrid-store bridge launcher): it never claims the overlay, split-screen pane,
+    /// virtual input, or LAN slot, and passes `Follow::HandOver` on to the real game.
     pub(super) fn is_helper(&'static self) -> bool {
         *self.is_helper.get_or_init(|| {
             std::env::current_exe()
@@ -143,7 +144,7 @@ impl ChildState {
                     p.file_name()
                         .map(|n| n.to_string_lossy().to_ascii_lowercase())
                 })
-                .is_some_and(|n| n == "gamelaunchhelper.exe")
+                .is_some_and(|n| is_helper_exe_name(&n))
         })
     }
 
@@ -196,9 +197,21 @@ pub fn starter_pending() -> bool {
     !sdk_seen() && STATE.has_pending_grants()
 }
 
+/// Whether a lowercase executable filename is a pure starter/bridge helper that never
+/// hosts the game itself.
+pub(super) fn is_helper_exe_name(file_name: &str) -> bool {
+    file_name.eq_ignore_ascii_case("gamelaunchhelper.exe")
+        || super::filter::is_bridge_launcher(file_name)
+}
+
 /// A game SDK loaded here (watch.rs).
 pub fn sdk_loaded(name: &str) {
-    if !STATE.mark_sdk_seen() && enabled() && !follow_all() && !is_helper() {
+    // Pure starter/bridge helpers may load a store SDK DLL to validate ownership before
+    // launching the real game; never mark them as the game itself.
+    if is_helper() {
+        return;
+    }
+    if !STATE.mark_sdk_seen() && enabled() && !follow_all() {
         log!(
             "child: {name} is a game SDK, so this process is the game; programs it starts from now on aren't followed"
         );

@@ -110,7 +110,7 @@ fn is_java_runtime(path: &str) -> bool {
 /// Thin starter/bridge launcher spawned by hybrid-store games (after loading the store
 /// SDK) that relaunches the real game process outside `PEERPARTY_GAME_ROOT`.
 /// Store clients and embedded browsers remain blocked in `HELPERS`.
-fn is_bridge_launcher(path: &str) -> bool {
+pub(super) fn is_bridge_launcher(path: &str) -> bool {
     let file = path.rsplit('\\').next().unwrap_or(path);
     file.eq_ignore_ascii_case("ubisoftgamelauncher.exe")
 }
@@ -282,8 +282,21 @@ pub(super) fn verdict(
     if is_bridge_launcher(path) {
         return Ok(Follow::HandOver);
     }
+    let child_in_tree = root.is_some_and(|r| path.starts_with(r))
+        || packages.iter().any(|r| path.starts_with(r.as_str()));
+    // An external starter or bridge launcher (outside the game's install tree/package)
+    // spawning an executable inside the game tree is launching the real game, not a
+    // co-located SDK helper — always hand over the split-screen/IPC/input session even
+    // if the launcher itself loaded a store SDK DLL.
+    let external_parent_to_game = child_in_tree
+        && self_path.is_some_and(|me| {
+            !root.is_some_and(|r| me.starts_with(r))
+                && !packages.iter().any(|r| me.starts_with(r.as_str()))
+        });
     let mode = if sdk_seen && is_companion_server(path, cmdline, self_path) {
         Follow::CompanionServer
+    } else if external_parent_to_game {
+        Follow::HandOver
     } else if sdk_seen && colocated_sdk {
         Follow::SdkHelper
     } else {
@@ -299,9 +312,10 @@ pub(super) fn verdict(
     let java_runtime = is_java_runtime(path);
     match root {
         Some(root) if path.starts_with(root) => {
-            if !sdk_seen {
-                Ok(Follow::HandOver)
-            } else if matches!(mode, Follow::CompanionServer | Follow::SdkHelper) {
+            if !sdk_seen
+                || external_parent_to_game
+                || matches!(mode, Follow::CompanionServer | Follow::SdkHelper)
+            {
                 Ok(mode)
             } else {
                 Err("this process is the game (a game SDK loaded), so what it starts isn't")

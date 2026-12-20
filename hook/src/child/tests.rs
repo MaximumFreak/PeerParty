@@ -964,3 +964,26 @@ fn dir_has_sdk_dll_detects_known_sdks() {
     }
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn external_launcher_hands_over_to_in_tree_game_even_after_sdk() {
+    let root = norm_dir(r"D:\Games\Some Game");
+    let r = root.as_deref();
+    let game = norm_path(r"D:\Games\Some Game\bin\game.exe");
+    let ext = norm_path(r"C:\Program Files (x86)\StoreBridge\launcher.exe");
+    let in_tree = norm_path(r"D:\Games\Some Game\game.exe");
+    let helper = norm_path(r"D:\Games\Some Game\resources\social\social-helper.exe");
+    let server = norm_path(r"D:\Games\Some Game\GameServer.exe");
+    let pkgs = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
+    let pkg_game = norm_path(r"C:\XboxGames\Some Game\Content\game.exe");
+    let v = |p, me, pk: &[String], rt, col| verdict(p, "", Some(me), false, pk, rt, &[], true, col);
+
+    assert_eq!(v(&game, &ext, &[], r, true), Ok(Follow::HandOver));
+    assert_eq!(v(&game, &ext, &[], r, false), Ok(Follow::HandOver));
+    assert_eq!(v(&pkg_game, &ext, &pkgs, None, true), Ok(Follow::HandOver));
+    assert_eq!(v(&server, &ext, &[], r, true), Ok(Follow::CompanionServer));
+    assert_eq!(v(&helper, &in_tree, &[], r, true), Ok(Follow::SdkHelper));
+    assert!(super::state::is_helper_exe_name("GameLaunchHelper.exe"));
+    assert!(super::state::is_helper_exe_name("UbisoftGameLauncher.exe"));
+    assert!(!super::state::is_helper_exe_name("game.exe"));
+}
