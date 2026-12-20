@@ -701,7 +701,11 @@ pub(super) unsafe fn filter_batch(
 ) -> u32 {
     let base = data as usize;
     // The next block's offset: the end of this one, aligned as an address.
-    let next = |o: usize| ((base + o + align - 1) & !(align - 1)) - base;
+    let next = |o: usize| {
+        let pad = align.checked_sub(1)?;
+        let addr = base.checked_add(o)?.checked_add(pad)?;
+        (addr & !pad).checked_sub(base)
+    };
     let (mut read, mut write, mut kept) = (0usize, 0usize, 0u32);
     for _ in 0..n {
         if read.checked_add(header).is_none_or(|end| end > room) {
@@ -723,10 +727,16 @@ pub(super) unsafe fn filter_batch(
             if write != read {
                 unsafe { std::ptr::copy(data.add(read), data.add(write), len) };
             }
-            write = next(write + len);
             kept += 1;
+            let Some(next_write) = write.checked_add(len).and_then(next) else {
+                break;
+            };
+            write = next_write;
         }
-        read = next(read_end);
+        let Some(next_read) = next(read_end) else {
+            break;
+        };
+        read = next_read;
     }
     kept
 }

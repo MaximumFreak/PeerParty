@@ -34,10 +34,21 @@ pub(super) fn build_dev_broadcast_w(path: Option<&[u16]>) -> (Box<[u32]>, bool) 
             (synth.as_slice(), false)
         }
     };
-    let name_bytes = (units.len() + 1) * 2;
-    let total_bytes = (28 + name_bytes + 3) & !3;
+    let Some(name_bytes) = units.len().checked_add(1).and_then(|n| n.checked_mul(2)) else {
+        return (Box::new([]), false);
+    };
+    let Some(total_bytes) = 28usize
+        .checked_add(name_bytes)
+        .and_then(|n| n.checked_add(3))
+        .map(|n| n & !3)
+    else {
+        return (Box::new([]), false);
+    };
+    let Ok(total_len) = u32::try_from(total_bytes) else {
+        return (Box::new([]), false);
+    };
     let mut bytes = vec![0u8; total_bytes];
-    bytes[0..4].copy_from_slice(&(total_bytes as u32).to_le_bytes());
+    bytes[0..4].copy_from_slice(&total_len.to_le_bytes());
     bytes[4..8].copy_from_slice(&DBT_DEVTYP_DEVICEINTERFACE.to_le_bytes());
     bytes[12..28].copy_from_slice(&GUID_DEVINTERFACE_HID);
     for (i, &ch) in units.iter().enumerate() {
