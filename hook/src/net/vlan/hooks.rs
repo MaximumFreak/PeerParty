@@ -623,7 +623,7 @@ pub(super) unsafe fn rewrite_ip_addr_table(
     if count == 0 {
         return;
     }
-    let row_size = size_of::<windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPADDRROW>();
+    let row_size = size_of::<windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPADDRROW_XP>();
     let max_entries = (buf_bytes - header_size) / row_size;
     if max_entries == 0 {
         unsafe { (*table).dwNumEntries = 0 };
