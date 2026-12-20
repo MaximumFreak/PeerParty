@@ -220,12 +220,20 @@ fn copies_are_told_their_panes() {
             .as_u64(),
         Some(540)
     );
-    // A copy alone has no one to hide its focus from.
+    // A copy alone without compositor capture has no one to hide its focus from.
     let mut one = vec![InstanceConn::detached(InstanceSpec::solo(InstanceId(0), 0))];
     let mut c = CompositorWindow::new(LayoutPreset::Single, HD, 1);
     c.sync_instances(&mut one);
     assert!(!one[0].spec.focus_spoof);
     assert_eq!(one[0].spec.pane, Some(r(0, 0, 1920, 1080)));
+    // A copy alone drawn through the compositor sits behind it and needs focus_spoof.
+    let mut captured_spec = InstanceSpec::solo(InstanceId(0), 0);
+    captured_spec.compositor_capture = true;
+    let mut captured = vec![InstanceConn::detached(captured_spec)];
+    let mut cc = CompositorWindow::new(LayoutPreset::Single, HD, 1);
+    cc.sync_instances(&mut captured);
+    assert!(captured[0].spec.focus_spoof);
+    assert_eq!(captured[0].spec.pane, Some(r(0, 0, 1920, 1080)));
     // Instances added: a pane each.
     one.push(InstanceConn::detached(InstanceSpec::solo(InstanceId(1), 1)));
     c.set_layout(LayoutPreset::Horizontal);
