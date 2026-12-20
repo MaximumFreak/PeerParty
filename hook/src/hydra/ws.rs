@@ -265,6 +265,7 @@ fn run_ws_loop<S: Read + Write>(
                         OP_PONG => {}
                         OP_BINARY if !id_sent => {
                             let _tok = codec::decode_ws_handshake_token(&payload);
+                            crate::log!("hydra ws: handshake frame ({}B)", payload.len());
                             if stream
                                 .write_all(&frame(OP_BINARY, SERVER_ID_FRAME))
                                 .is_err()
@@ -275,6 +276,15 @@ fn run_ws_loop<S: Read + Write>(
                             }
                             id_sent = true;
                             last_ping = Instant::now();
+                        }
+                        OP_BINARY => {
+                            let tag = payload.first().copied().unwrap_or(0);
+                            if tag != 0x0A {
+                                crate::log!(
+                                    "hydra ws: post-handshake binary frame tag=0x{tag:02x} ({}B)",
+                                    payload.len()
+                                );
+                            }
                         }
                         _ => {}
                     }

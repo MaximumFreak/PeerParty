@@ -36,7 +36,12 @@ const CONTENT_TYPE_HYDRA_BIN: &str = "application/x-ag-binary";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn cert_names() -> Vec<&'static str> {
-    let mut names = vec!["wbgames.com", "*.wbgames.com"];
+    let mut names = vec![
+        "wbgames.com",
+        "*.wbgames.com",
+        "wbagora.com",
+        "*.wbagora.com",
+    ];
     for host in config::custom_hosts() {
         if !names.contains(&host.as_str()) {
             names.push(host.as_str());
@@ -187,6 +192,7 @@ fn dispatch(method: &str, path: &str, host: &str, body: &Json, allow_batch: bool
         return lobby::handle_matches(method, path, body);
     }
 
+    crate::log!("hydra: unmatched route {method} {clean} (host={host})");
     (200, Json::obj(vec![]))
 }
 
@@ -195,8 +201,14 @@ pub fn handle(req: &Request) -> (u16, String) {
     ws::ensure_pump_started();
     let method = effective_method(req);
     let host = req.header("host").unwrap_or("wb-hydra.wbgames.com");
+    let ct = req.header("content-type").unwrap_or("-");
     let body = decode_request_body(req);
     let (status, resp) = dispatch(&method, &req.path, host, &body, true);
+    crate::log!(
+        "hydra: {method} {} (host={host}, ct={ct}, body={}B) -> {status}",
+        req.path,
+        req.body.len()
+    );
 
     if wants_binary_response(req) {
         let encoded = codec::encode_value(&resp);
