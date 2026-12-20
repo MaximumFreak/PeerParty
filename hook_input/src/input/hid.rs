@@ -1172,34 +1172,45 @@ fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
     );
 }
 
+/// Upper bound on a single cached HID input report.
+const MAX_HID_REPORT: usize = 64 * 1024;
+
 fn hold(h: usize, buf: *mut u8, n: u32) {
-    if buf.is_null() || n == 0 {
+    let len = n as usize;
+    if buf.is_null()
+        || len == 0
+        || len > MAX_HID_REPORT
+        || !crate::sys::read::readable(buf as usize, len)
+    {
         return;
     }
     let fresh = crate::overlay::hid_reports_fresh();
     let mut held = lock_state(&STATE.held, "input.hid.held");
     match held.iter_mut().find(|(k, _)| *k == h) {
         Some((_, r)) if fresh => {
-            r.clear();
-            r.extend_from_slice(unsafe { std::slice::from_raw_parts(buf, n as usize) });
+            if let Some(src) = unsafe { crate::sys::ffi::bounded_bytes(buf, len, MAX_HID_REPORT) } {
+                r.clear();
+                r.extend_from_slice(src);
+            }
         }
         Some((_, r)) => {
-            let copy_len = r.len().min(n as usize);
+            let copy_len = r.len().min(len);
             unsafe {
                 std::ptr::copy_nonoverlapping(r.as_ptr(), buf, copy_len);
-                if copy_len < n as usize {
-                    std::ptr::write_bytes(buf.add(copy_len), 0, n as usize - copy_len);
+                if copy_len < len {
+                    std::ptr::write_bytes(buf.add(copy_len), 0, len - copy_len);
                 }
             }
         }
         None => {
+            let Some(src) = (unsafe { crate::sys::ffi::bounded_bytes(buf, len, MAX_HID_REPORT) })
+            else {
+                return;
+            };
             if held.len() >= 64 {
                 held.remove(0);
             }
-            held.push((
-                h,
-                unsafe { std::slice::from_raw_parts(buf, n as usize) }.to_vec(),
-            ));
+            held.push((h, src.to_vec()));
         }
     }
 }

@@ -108,11 +108,15 @@ fn owned(text: &str) -> CString {
 }
 
 fn bytes<'a>(p: *const u8, n: u32) -> &'a [u8] {
-    if p.is_null() || n == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(p, n as usize) }
+    let len = n as usize;
+    if p.is_null()
+        || len == 0
+        || len > MAX_CLOUD_FILE
+        || !crate::sys::read::readable(p as usize, len)
+    {
+        return &[];
     }
+    unsafe { crate::sys::ffi::bounded_bytes(p, len, MAX_CLOUD_FILE) }.unwrap_or(&[])
 }
 
 fn now() -> u32 {

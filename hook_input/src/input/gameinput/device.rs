@@ -136,9 +136,9 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
         let key = if hr >= 0 && !info.is_null() {
             let p = unsafe { (*info).pnp_path };
             if !p.is_null() {
-                let path = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy();
-                let k = kbm_device_key(&path);
-                (k != 0).then_some(k)
+                crate::sys::read::utf8(p as usize, 4096)
+                    .map(|path| kbm_device_key(&path))
+                    .filter(|&k| k != 0)
             } else {
                 None
             }

@@ -743,7 +743,18 @@ vmethod! {
         if l.member(lan.me()).is_none() || size as usize > MESSAGE_MAX {
             return false;
         }
-        let body = if data.is_null() || size == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(data, size as usize) }.to_vec() };
+        let body = if data.is_null() || size == 0 {
+            Vec::new()
+        } else {
+            let len = size as usize;
+            if !crate::sys::read::readable(data as usize, len) {
+                return false;
+            }
+            match unsafe { crate::sys::ffi::bounded_bytes(data, len, MESSAGE_MAX) } {
+                Some(slice) => slice.to_vec(),
+                None => return false,
+            }
+        };
         let mut packet = id.to_le_bytes().to_vec();
         packet.extend_from_slice(&body);
         for m in l.members.iter().filter(|m| m.id != lan.me()) {
