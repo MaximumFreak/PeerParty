@@ -224,7 +224,12 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
         if lfanew > 0x1000 || u32_at(base, lfanew).ok()? != 0x4550 {
             return None;
         }
-        let opt = lfanew + 24;
+        let coff = lfanew + 4;
+        let opt_size = u16_at(base, coff + 16).ok()? as usize;
+        let opt = coff + 20;
+        if opt_size < 60 {
+            return None;
+        }
         let (dirs, num_dirs_off) = match u16_at(base, opt).ok()? {
             0x20b => (opt + 112, opt + 108),
             0x10b => (opt + 96, opt + 92),
@@ -339,7 +344,14 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
         {
             return out;
         }
-        let opt = lfanew + 24;
+        let coff = lfanew + 4;
+        let Ok(opt_size) = u16_at(base, coff + 16).map(|s| s as usize) else {
+            return out;
+        };
+        let opt = coff + 20;
+        if opt_size < 60 {
+            return out;
+        }
         let (dirs, num_dirs_off, wide) = match u16_at(base, opt) {
             Ok(0x20b) => (opt + 112, opt + 108, true),
             Ok(0x10b) => (opt + 96, opt + 92, false),
@@ -354,6 +366,9 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size)
         };
+        if !inside(num_dirs_off, 4) {
+            return out;
+        }
         let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
             return out;
         };
@@ -459,7 +474,14 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
         {
             return out;
         }
-        let opt = lfanew + 24;
+        let coff = lfanew + 4;
+        let Ok(opt_size) = u16_at(base, coff + 16).map(|s| s as usize) else {
+            return out;
+        };
+        let opt = coff + 20;
+        if opt_size < 60 {
+            return out;
+        }
         let (dirs, num_dirs_off, wide) = match u16_at(base, opt) {
             Ok(0x20b) => (opt + 112, opt + 108, true),
             Ok(0x10b) => (opt + 96, opt + 92, false),
@@ -476,6 +498,9 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size)
         };
+        if !inside(num_dirs_off, 4) {
+            return out;
+        }
         let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
             return out;
         };
@@ -745,10 +770,13 @@ mod tests {
         assert!(unsafe { exports(img.as_ptr()) }.is_err());
         assert!(unsafe { code_ranges(img.as_ptr()) }.is_err());
 
-        // Truncated optional header (opt_size < 60) is rejected by exports and code_ranges.
+        // Truncated optional header (opt_size < 60) is rejected by all PE parsers.
         img[coff + 16..coff + 18].copy_from_slice(&32u16.to_le_bytes());
         assert!(unsafe { exports(img.as_ptr()) }.is_err());
         assert!(unsafe { code_ranges(img.as_ptr()) }.is_err());
+        assert_eq!(unsafe { file_version(img.as_ptr()) }, None);
+        assert!(unsafe { ordinal_imports(img.as_ptr(), "test.dll") }.is_empty());
+        assert!(unsafe { imports(img.as_ptr()) }.is_empty());
     }
 
     #[test]
