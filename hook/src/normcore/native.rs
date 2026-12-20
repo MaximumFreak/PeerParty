@@ -9,7 +9,9 @@
 //!    `ClientReceiveIncomingRPCMessage*`, etc.) directly with PeerParty's LAN transport
 //!    (`normcore::client`), eliminating the dependency on Normcore's cloud WebRTC room servers.
 
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
+
+const MAX_CLIENT_MSG_LEN: usize = 16 * 1024 * 1024;
 
 use windows_sys::Win32::System::Com::CoTaskMemAlloc;
 
@@ -151,10 +153,8 @@ pub(crate) fn rewrite_matcher_url(url: &str) -> Option<String> {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_matcher_create(url: *const c_char) -> *mut c_void {
         let c_new = if !url.is_null() {
-            unsafe { CStr::from_ptr(url) }
-                .to_str()
-                .ok()
-                .and_then(|s| rewrite_matcher_url(s).map(|r| (s, r)))
+            crate::sys::read::utf8(url as usize, 4096)
+                .and_then(|s| rewrite_matcher_url(&s).map(|r| (s, r)))
                 .and_then(|(orig_url, new_url)| {
                     CString::new(new_url.as_str()).ok().inspect(|_| {
                         crate::log!("normcore: MatcherCreate {orig_url} -> {new_url}");
@@ -212,10 +212,8 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_client_connect(handle: *mut c_void, server_answer: *const c_char) {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if !server_answer.is_null()
-                && let Ok(ans) = unsafe { CStr::from_ptr(server_answer) }.to_str()
-            {
-                client::connect(h, ans);
+            if let Some(ans) = crate::sys::read::utf8(server_answer as usize, 65_536) {
+                client::connect(h, &ans);
             }
         } else {
             CLIENT_CONNECT.call_or((), |orig| unsafe { orig.call(handle, server_answer) });
@@ -352,13 +350,18 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if data_len < 0 || (data_len > 0 && data.is_null()) {
+            let Ok(len) = usize::try_from(data_len) else {
+                return 0;
+            };
+            if len > MAX_CLIENT_MSG_LEN
+                || (len > 0 && !crate::sys::win::readable(data as usize, len))
+            {
                 return 0;
             }
-            let slice = if data_len == 0 {
-                &[][..]
-            } else {
-                unsafe { std::slice::from_raw_parts(data, data_len as usize) }
+            let Some(slice) =
+                (unsafe { crate::sys::ffi::bounded_bytes(data, len, MAX_CLIENT_MSG_LEN) })
+            else {
+                return 0;
             };
             u8::from(client::send_persistence(h, slice, reliable != 0))
         } else {
@@ -438,13 +441,18 @@ crate::sys::ffi::ffi_fn! {
     ) -> u8 {
         let h = handle as usize;
         if client::is_managed_handle(h) {
-            if data_len < 0 || (data_len > 0 && data.is_null()) {
+            let Ok(len) = usize::try_from(data_len) else {
+                return 0;
+            };
+            if len > MAX_CLIENT_MSG_LEN
+                || (len > 0 && !crate::sys::win::readable(data as usize, len))
+            {
                 return 0;
             }
-            let slice = if data_len == 0 {
-                &[][..]
-            } else {
-                unsafe { std::slice::from_raw_parts(data, data_len as usize) }
+            let Some(slice) =
+                (unsafe { crate::sys::ffi::bounded_bytes(data, len, MAX_CLIENT_MSG_LEN) })
+            else {
+                return 0;
             };
             u8::from(client::send_rpc(h, slice, reliable != 0))
         } else {

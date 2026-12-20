@@ -530,14 +530,16 @@ pub fn swap_lookup(name: *const u8, addr: usize) -> usize {
 /// `swap_lookup`'s answer once a pane is known: the wrapper for a registration call
 /// found at `addr` (noted as the real one), else `addr`.
 fn wrap_lookup(name: *const u8, addr: usize) -> usize {
-    let bytes = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes();
-    let (slot, wrapper, label): (&AtomicUsize, AddInternalCall, &str) = match bytes {
-        b"il2cpp_add_internal_call" => (
+    let Some(name_str) = crate::sys::read::cstr(name as usize) else {
+        return addr;
+    };
+    let (slot, wrapper, label): (&AtomicUsize, AddInternalCall, &str) = match name_str.as_str() {
+        "il2cpp_add_internal_call" => (
             &STATE.real_add_il2cpp,
             add_il2cpp,
             "il2cpp_add_internal_call",
         ),
-        b"mono_add_internal_call" => (&STATE.real_add_mono, add_mono, "mono_add_internal_call"),
+        "mono_add_internal_call" => (&STATE.real_add_mono, add_mono, "mono_add_internal_call"),
         _ => return addr,
     };
     let (answer, first) = note_real(
@@ -575,8 +577,8 @@ unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
     }
     if !name.is_null()
         && f != 0
-        && let Ok(n) = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_str()
-        && is_set_resolution(n)
+        && let Some(n) = crate::sys::read::cstr(name as usize)
+        && is_set_resolution(&n)
     {
         let ours = set_resolution as SetResolution as usize;
         let (wrapped, first) = note_real(&STATE.real_set_resolution, f, &[ours]);

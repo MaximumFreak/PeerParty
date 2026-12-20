@@ -610,13 +610,31 @@ pub(super) unsafe fn rewrite_adapters_info(
     }
 }
 
-pub(super) unsafe fn rewrite_ip_addr_table(table: *mut MIB_IPADDRTABLE, virtual_ip: Ipv4Addr) {
+pub(super) unsafe fn rewrite_ip_addr_table(
+    table: *mut MIB_IPADDRTABLE,
+    buf_bytes: usize,
+    virtual_ip: Ipv4Addr,
+) {
+    let header_size = core::mem::offset_of!(MIB_IPADDRTABLE, table);
+    if table.is_null() || buf_bytes < header_size {
+        return;
+    }
     let count = unsafe { (*table).dwNumEntries } as usize;
     if count == 0 {
         return;
     }
+    let row_size = size_of::<windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPADDRROW_XP>();
+    let max_entries = (buf_bytes - header_size) / row_size;
+    if max_entries == 0 {
+        unsafe { (*table).dwNumEntries = 0 };
+        return;
+    }
+    let count = count.min(max_entries);
     let rows_ptr = array_elem_mut_ptr(unsafe { std::ptr::addr_of_mut!((*table).table) });
-    let rows = unsafe { std::slice::from_raw_parts_mut(rows_ptr, count) };
+    let Some(rows) = (unsafe { crate::sys::ffi::bounded_slice_mut(rows_ptr, count, max_entries) })
+    else {
+        return;
+    };
     let mut write_idx = 0usize;
     let mut done = false;
     for read_idx in 0..rows.len() {
@@ -677,12 +695,13 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_ip_addr_table(table: *mut MIB_IPADDRTABLE, size: *mut u32, order: i32) -> u32 {
         let Some(real) = HOOKS.get_ip_addr_table.get() else { return 1; };
         let rc = unsafe { real.call(table, size, order) };
-        if rc != 0 || table.is_null() || caller_is_peerparty() {
+        if rc != 0 || table.is_null() || size.is_null() || caller_is_peerparty() {
             return rc;
         }
+        let buf_bytes = unsafe { *size } as usize;
         let Some(st) = state() else { return rc };
         let _err = LastErrorGuard::new();
-        unsafe { rewrite_ip_addr_table(table, st.virtual_ip) };
+        unsafe { rewrite_ip_addr_table(table, buf_bytes, st.virtual_ip) };
         rc
     }
 }
