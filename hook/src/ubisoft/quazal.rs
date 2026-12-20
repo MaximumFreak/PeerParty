@@ -220,13 +220,19 @@ impl SessionStore {
                     if let Some(old_rec) = self.sessions.remove(&old)
                         && let Some(u) = old_rec.session_uuid
                     {
-                        self.uuid_index.remove(&u);
+                        self.uuid_index.remove(&u.to_ascii_lowercase());
                     }
                 } else {
                     break;
                 }
             }
             self.order.push_back(id);
+        } else if let Some(prev_uuid) = self
+            .sessions
+            .get(&id)
+            .and_then(|old| old.session_uuid.as_deref())
+        {
+            self.uuid_index.remove(&prev_uuid.to_ascii_lowercase());
         }
         if let Some(ref u) = rec.session_uuid {
             self.uuid_index.insert(u.to_ascii_lowercase(), id);
@@ -630,6 +636,7 @@ struct PeerState {
     checksum_key_set: bool,
     v0_csum4: bool,
     frag_buf: Vec<u8>,
+    frag_dropping: bool,
     recent_seqs: VecDeque<u16>,
     recent_replies: HashMap<u16, Vec<Vec<u8>>>,
 }
@@ -647,6 +654,7 @@ impl PeerState {
             checksum_key_set: false,
             v0_csum4: false,
             frag_buf: Vec::new(),
+            frag_dropping: false,
             recent_seqs: VecDeque::new(),
             recent_replies: HashMap::new(),
         }
@@ -868,12 +876,21 @@ impl QuazalEndpoint {
                 let full_payload = {
                     let st = self.peer_state(peer);
                     if pkt.fragment_id != 0 {
-                        if st.frag_buf.len().saturating_add(pkt.payload.len()) <= rmc::MAX_RMC_SIZE
-                        {
-                            st.frag_buf.extend_from_slice(&pkt.payload);
-                        } else {
-                            st.frag_buf.clear();
+                        if !st.frag_dropping {
+                            if st.frag_buf.len().saturating_add(pkt.payload.len())
+                                <= rmc::MAX_RMC_SIZE
+                            {
+                                st.frag_buf.extend_from_slice(&pkt.payload);
+                            } else {
+                                st.frag_buf.clear();
+                                st.frag_dropping = true;
+                            }
                         }
+                        st.record_seq(pkt.seq_id, replies.clone());
+                        return replies;
+                    } else if st.frag_dropping {
+                        st.frag_dropping = false;
+                        st.frag_buf.clear();
                         st.record_seq(pkt.seq_id, replies.clone());
                         return replies;
                     } else if !st.frag_buf.is_empty() {
@@ -883,6 +900,7 @@ impl QuazalEndpoint {
                             std::mem::take(&mut st.frag_buf)
                         } else {
                             st.frag_buf.clear();
+                            st.record_seq(pkt.seq_id, replies.clone());
                             return replies;
                         }
                     } else {
@@ -908,6 +926,13 @@ impl QuazalEndpoint {
                     }
                 };
 
+                // Snapshot the active outbound cipher so a mid-batch RC4 key rotation (e.g.
+                // `SecureConnection::Register` with a ticket) still encrypts this response with
+                // the key the client used for the request; subsequent datagrams use the new key.
+                let (pre_key, mut resp_rc4) = {
+                    let st = self.peer_state(peer);
+                    (st.session_rc4_key, st.rc4_out.clone())
+                };
                 // Process all concatenated RMC requests in order.
                 let mut combined_resp = Vec::new();
                 for req in &reqs {
@@ -915,7 +940,11 @@ impl QuazalEndpoint {
                     combined_resp.extend_from_slice(&resp_bytes);
                 }
                 if encrypted {
-                    self.peer_state(peer).rc4_out.apply(&mut combined_resp);
+                    resp_rc4.apply(&mut combined_resp);
+                    let st = self.peer_state(peer);
+                    if st.session_rc4_key == pre_key {
+                        st.rc4_out = resp_rc4;
+                    }
                 }
 
                 // Fragment oversized outbound payloads across multiple PRUDP DATA packets.
@@ -1025,54 +1054,6 @@ pub fn ensure_pump() {
     });
 }
 
-fn apply_member_status(
-    s: &mut SessionStore,
-    lobby: &str,
-    pid: u32,
-    local: u32,
-    status: MemberStatus,
-) {
-    if matches!(status, MemberStatus::Closed) {
-        let closed_ids: Vec<u32> = s
-            .sessions
-            .iter()
-            .filter_map(|(&sid, rec)| (rec.lobby_id.as_deref() == Some(lobby)).then_some(sid))
-            .collect();
-        for sid in closed_ids {
-            let _ = s.remove_session(sid);
-        }
-        return;
-    }
-    let mut remove_ids = Vec::new();
-    for (&sid, rec) in s.sessions.iter_mut() {
-        if rec.lobby_id.as_deref() != Some(lobby) {
-            continue;
-        }
-        match status {
-            MemberStatus::Joined => {
-                if !rec.participants.contains(&pid)
-                    && (rec.participants.len() as u32) < rec.max_players
-                {
-                    rec.participants.push(pid);
-                }
-            }
-            MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
-                rec.participants.retain(|&p| p != pid);
-                if rec.participants.is_empty() || pid == local {
-                    remove_ids.push(sid);
-                }
-            }
-            MemberStatus::Promoted => {
-                rec.host_pid = pid;
-            }
-            MemberStatus::Closed => {}
-        }
-    }
-    for sid in remove_ids {
-        let _ = s.remove_session(sid);
-    }
-}
-
 #[cfg(test)]
 pub(super) fn upsert_session_for_test(rec: SessionRecord) {
     store().lock().upsert_session(rec);
@@ -1086,7 +1067,7 @@ pub(super) fn apply_member_status_for_test(
     status: MemberStatus,
 ) {
     let mut s = store().lock();
-    apply_member_status(&mut s, lobby, pid, local, status);
+    rmc_dispatch::apply_member_status(&mut s, lobby, pid, local, status);
 }
 
 fn pump_loop() {
@@ -1110,7 +1091,7 @@ fn pump_loop() {
                 } => {
                     let pid = pid_from_peer(member);
                     let mut s = store().lock();
-                    apply_member_status(&mut s, &lobby, pid, local_pid(), status);
+                    rmc_dispatch::apply_member_status(&mut s, &lobby, pid, local_pid(), status);
                 }
                 _ => {}
             }
