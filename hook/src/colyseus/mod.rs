@@ -107,8 +107,8 @@ pub fn handle(req: &Request) -> (u16, String) {
     let body = std::str::from_utf8(&req.body).unwrap_or("");
 
     if clean == "/matchmake" || clean.starts_with("/matchmake/") {
+        crate::https::server::add_header("Access-Control-Allow-Origin", "*");
         if method == "OPTIONS" {
-            crate::https::server::add_header("Access-Control-Allow-Origin", "*");
             crate::https::server::add_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
             crate::https::server::add_header(
                 "Access-Control-Allow-Headers",
@@ -144,6 +144,7 @@ mod tests {
 
     #[test]
     fn matchmake_lifecycle_and_reconnect_work() {
+        let _ = crate::https::server::take_headers();
         let (oc, ob) = handle(&make_req(
             "OPTIONS",
             "/matchmake/joinOrCreate/battle_room",
@@ -151,6 +152,12 @@ mod tests {
         ));
         assert_eq!(oc, 204);
         assert!(ob.is_empty());
+        let opts_hdrs = crate::https::server::take_headers();
+        assert!(
+            opts_hdrs
+                .iter()
+                .any(|(k, v)| k == "Access-Control-Allow-Origin" && v == "*")
+        );
 
         let (c1, b1) = handle(&make_req(
             "POST",
@@ -158,6 +165,12 @@ mod tests {
             r#"{"maxClients":4,"metadata":{"mode":"coop"}}"#,
         ));
         assert_eq!(c1, 200);
+        let post_hdrs = crate::https::server::take_headers();
+        assert!(
+            post_hdrs
+                .iter()
+                .any(|(k, v)| k == "Access-Control-Allow-Origin" && v == "*")
+        );
         let j1 = Json::parse(&b1).expect("seat json");
         let rid = j1.get_str("roomId").map(String::from).expect("roomId");
         let tok = j1
