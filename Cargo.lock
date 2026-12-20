@@ -1984,12 +1984,19 @@ name = "peerparty_hook"
 version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
+ "peerparty_hook_accelbyte",
+ "peerparty_hook_beamable",
+ "peerparty_hook_braincloud",
+ "peerparty_hook_coherence",
+ "peerparty_hook_colyseus",
  "peerparty_hook_demonware",
  "peerparty_hook_discord",
  "peerparty_hook_eos",
  "peerparty_hook_galaxy",
  "peerparty_hook_gfwl",
  "peerparty_hook_input",
+ "peerparty_hook_lootlocker",
+ "peerparty_hook_nakama",
  "peerparty_hook_photon",
  "peerparty_hook_playfab",
  "peerparty_hook_rallyhere",
@@ -2007,6 +2014,51 @@ dependencies = [
  "sha2",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "peerparty_hook_accelbyte"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_beamable"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_braincloud"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_coherence"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_colyseus"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
 ]
 
 [[package]]
@@ -2071,6 +2123,24 @@ dependencies = [
  "peerparty_protocol",
  "retour",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_hook_lootlocker"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_nakama"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
 ]
 
 [[package]]

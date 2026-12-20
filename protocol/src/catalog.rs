@@ -139,7 +139,7 @@ pub const SDKS: &[SdkEntry] = &[
             },
         )
     },
-    // Each title has its own API host, known only from its config (hook/src/rallyhere/): nothing to probe.
+    // Each title has its own API host, known only from its config (hook_rallyhere/): nothing to probe.
     SdkEntry {
         layer: Some("rallyhere"),
         uses_https: true,
@@ -150,13 +150,13 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::None,
         )
     },
-    // Nakama servers can be Heroic Cloud (*.heroiclabs.com) or self-hosted per title (hook/src/nakama/).
+    // Nakama servers can be Heroic Cloud (*.heroiclabs.com) or self-hosted per title (hook_nakama/).
     SdkEntry {
         layer: Some("nakama"),
         uses_https: true,
         ..sdk("nakama", "Nakama", env::MODE_NAKAMA, AutoProbe::None)
     },
-    // AccelByte Gaming Services (*.accelbyte.io) or private-cloud hosts per title (hook/src/accelbyte/).
+    // AccelByte Gaming Services (*.accelbyte.io) or private-cloud hosts per title (hook_accelbyte/).
     SdkEntry {
         layer: Some("accelbyte"),
         uses_https: true,
@@ -173,7 +173,7 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("pros", "PROS", env::MODE_PROS, AutoProbe::None)
     },
-    // coherence 2.0 Cloud (*.coherence.io) or custom hosts and local Replication Server (hook/src/coherence/).
+    // coherence 2.0 Cloud (*.coherence.io) or custom hosts and local Replication Server (hook_coherence/).
     SdkEntry {
         layer: Some("coherence"),
         uses_https: true,
@@ -184,7 +184,7 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::None,
         )
     },
-    // LootLocker Game API (*.lootlocker.io) or custom hosts (hook/src/lootlocker/).
+    // LootLocker Game API (*.lootlocker.io) or custom hosts (hook_lootlocker/).
     SdkEntry {
         layer: Some("lootlocker"),
         uses_https: true,
@@ -195,7 +195,7 @@ pub const SDKS: &[SdkEntry] = &[
             AutoProbe::None,
         )
     },
-    // Beamable Cloud (*.beamable.com) or custom hosts REST + WebSocket stand-in (hook/src/beamable/).
+    // Beamable Cloud (*.beamable.com) or custom hosts REST + WebSocket stand-in (hook_beamable/).
     SdkEntry {
         layer: Some("beamable"),
         uses_https: true,
@@ -207,7 +207,7 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("normcore", "Normcore", env::MODE_NORMCORE, AutoProbe::None)
     },
-    // Colyseus (*.colyseus.cloud, *.colyseus.dev) or custom hosts HTTP matchmaker + WebSocket relay (hook/src/colyseus/).
+    // Colyseus (*.colyseus.cloud, *.colyseus.dev) or custom hosts HTTP matchmaker + WebSocket relay (hook_colyseus/).
     SdkEntry {
         layer: Some("colyseus"),
         uses_https: true,
@@ -219,7 +219,7 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("pragma", "Pragma Engine", env::MODE_PRAGMA, AutoProbe::None)
     },
-    // brainCloud (*.braincloudservers.com) or custom hosts stand-in (hook/src/braincloud/).
+    // brainCloud (*.braincloudservers.com) or custom hosts stand-in (hook_braincloud/).
     SdkEntry {
         layer: Some("braincloud"),
         uses_https: true,
