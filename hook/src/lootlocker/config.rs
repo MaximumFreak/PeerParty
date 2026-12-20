@@ -1,8 +1,9 @@
 //! Host configuration and SDK detection for the LootLocker local LAN stand-in.
 //!
 //! LootLocker Game API traffic targets `api.lootlocker.io`,
-//! `<domain_key>.api.lootlocker.io`, and `*.lootlocker.io`. Custom or proxy
-//! hosts can be added via `PEERPARTY_LOOTLOCKER_HOSTS` or
+//! `<domain_key>.api.lootlocker.io`, `api.lootlocker.com`,
+//! `<domain_key>.api.lootlocker.com`, `*.lootlocker.io`, and `*.lootlocker.com`.
+//! Custom or proxy hosts can be added via `PEERPARTY_LOOTLOCKER_HOSTS` or
 //! `%LOCALAPPDATA%\peerparty\lootlocker\<game>\config.json` (`{"hosts": [...]}`).
 
 use std::path::{Path, PathBuf};
@@ -19,9 +20,9 @@ pub const MAX_HOSTS: usize = 64;
 /// Maximum length of a single host pattern (RFC 1035 hostname cap + wildcard prefix).
 const MAX_HOST_LEN: usize = 255;
 
-/// Built-in cloud suffix and apex host covering LootLocker Game API endpoints.
-const BUILTIN_APEX: &str = "lootlocker.io";
-const BUILTIN_SUFFIX: &str = ".lootlocker.io";
+/// Built-in cloud suffixes and apex hosts covering LootLocker Game API endpoints.
+const BUILTIN_APEXES: &[&str] = &["lootlocker.io", "lootlocker.com"];
+const BUILTIN_SUFFIXES: &[&str] = &[".lootlocker.io", ".lootlocker.com"];
 
 /// Known LootLocker Unity/Unreal/Godot SDK assembly prefixes beside the game
 /// executable or in `*_Data/Managed`.
@@ -154,7 +155,11 @@ pub fn is_host_with(host: &str, custom: &[String]) -> bool {
     if h.is_empty() {
         return false;
     }
-    if h == BUILTIN_APEX || (h.len() > BUILTIN_SUFFIX.len() && h.ends_with(BUILTIN_SUFFIX)) {
+    if BUILTIN_APEXES.contains(&h.as_str())
+        || BUILTIN_SUFFIXES
+            .iter()
+            .any(|s| h.len() > s.len() && h.ends_with(s))
+    {
         return true;
     }
     custom.iter().any(|p| matches_pattern(&h, p))
@@ -220,10 +225,14 @@ mod tests {
         assert!(is_host_with("api.lootlocker.io:443", &custom));
         assert!(is_host_with("11aaa11.api.lootlocker.io", &custom));
         assert!(is_host_with("lootlocker.io", &custom));
+        assert!(is_host_with("api.lootlocker.com:443", &custom));
+        assert!(is_host_with("11aaa11.api.lootlocker.com", &custom));
+        assert!(is_host_with("lootlocker.com", &custom));
         assert!(is_host_with("LL.EXAMPLE.TEST:443", &custom));
         assert!(is_host_with("eu.private-ll.test.", &custom));
         assert!(!is_host_with("private-ll.test", &custom));
         assert!(!is_host_with("notlootlocker.io", &custom));
+        assert!(!is_host_with("notlootlocker.com", &custom));
         assert!(!is_host_with("www.example.com", &custom));
     }
 

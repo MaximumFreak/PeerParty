@@ -1,7 +1,9 @@
 //! LootLocker Game API local LAN stand-in.
 //!
 //! Answers LootLocker Game API HTTPS endpoints (`api.lootlocker.io`,
-//! `<domain_key>.api.lootlocker.io`, `*.lootlocker.io`, or configured custom hosts)
+//! `<domain_key>.api.lootlocker.io`, `api.lootlocker.com`,
+//! `<domain_key>.api.lootlocker.com`, `*.lootlocker.io`, `*.lootlocker.com`,
+//! or configured custom hosts)
 //! for Guest/Platform/White-Label/Remote sessions, connected accounts, player name,
 //! profile & lookup, friends/blocks backed by PeerParty LAN peers, persistent player
 //! KV storage, player files, leaderboards, progressions, metadata, and benign triggers.
@@ -27,6 +29,10 @@ fn cert_names() -> Vec<&'static str> {
         "*.lootlocker.io",
         "api.lootlocker.io",
         "*.api.lootlocker.io",
+        "lootlocker.com",
+        "*.lootlocker.com",
+        "api.lootlocker.com",
+        "*.api.lootlocker.com",
     ];
     for host in config::custom_hosts() {
         if !names.contains(&host.as_str()) {
