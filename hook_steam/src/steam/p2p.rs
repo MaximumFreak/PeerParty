@@ -156,7 +156,7 @@ pub(crate) fn verify_game_conn_blob(blob: &[u8]) -> GameConnBlob {
     if blob.len() < GAME_CONN_LEN {
         return GameConnBlob::Invalid;
     }
-    let claimed_id = u64::from_le_bytes(blob[4..12].try_into().unwrap());
+    let claimed_id = u64::from_le_bytes(std::array::from_fn(|i| blob[4 + i]));
     if claimed_id == 0 {
         return GameConnBlob::Invalid;
     }
@@ -377,7 +377,7 @@ fn decode_ext_packet(mut p: peerparty_core::Packet) -> Option<(i32, peerparty_co
     if p.data.len() < 4 {
         return None;
     }
-    let chan = i32::from_le_bytes(p.data[..4].try_into().unwrap());
+    let chan = i32::from_le_bytes([p.data[0], p.data[1], p.data[2], p.data[3]]);
     // Direct channels ride their own wire channel and are never read from EXT_INBOX.
     if is_direct_channel(chan) {
         return None;
@@ -879,7 +879,7 @@ vtable_group! {
         }
         /// PeerParty's own ticket for a game whose Demonware it answers (steamlan.rs).
         "RequestEncryptedAppTicket" fn request_encrypted_app_ticket(this: usize, data: *const u8, len: i32) -> u64 {
-            match crate::steam::lan::encrypted_ticket_requested(data, len) {
+            match unsafe { crate::steam::lan::encrypted_ticket_requested(data, len) } {
                 Some(call) => call,
                 None => call_real!(this, "RequestEncryptedAppTicket", fn(*const u8, i32) -> u64, 0, data, len),
             }

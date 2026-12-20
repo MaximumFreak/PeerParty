@@ -38,8 +38,8 @@ pub(super) fn raw_mouse_input(report: &[u8], header: usize) -> bool {
     }
     let m = header;
     u16::from_le_bytes([report[m + 4], report[m + 5]]) & !MOUSE_UPS != 0
-        || i32::from_le_bytes(report[m + 12..m + 16].try_into().unwrap()) != 0
-        || i32::from_le_bytes(report[m + 16..m + 20].try_into().unwrap()) != 0
+        || i32::from_le_bytes(std::array::from_fn(|i| report[m + 12 + i])) != 0
+        || i32::from_le_bytes(std::array::from_fn(|i| report[m + 16 + i])) != 0
 }
 
 pub(super) fn hook_raw_input() -> usize {
@@ -455,7 +455,7 @@ pub(super) fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> b
     }
     // RAWINPUTHEADER: type, size, then the device's handle (its low bytes first in a
     // 64-bit header too).
-    let dev = || isize::from_le_bytes(report[8..8 + size_of::<isize>()].try_into().unwrap());
+    let dev = || isize::from_le_bytes(std::array::from_fn(|i| report[8 + i]));
     let mut overlay_held = false;
     let mut other_kbm_dev = false;
     let block = match pol {
@@ -711,11 +711,8 @@ pub(super) unsafe fn filter_batch(
         if read.checked_add(header).is_none_or(|end| end > room) {
             break;
         }
-        let len = u32::from_le_bytes(
-            unsafe { std::slice::from_raw_parts(data.add(read + 4), 4) }
-                .try_into()
-                .unwrap(),
-        ) as usize;
+        let raw = unsafe { std::slice::from_raw_parts(data.add(read + 4), 4) };
+        let len = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
         let Some(read_end) = read.checked_add(len) else {
             break;
         };

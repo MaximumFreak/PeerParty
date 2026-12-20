@@ -4,6 +4,7 @@ description = "EA Blaze and DirtySDK local LAN stand-in extracted from peerparty
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

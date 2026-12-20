@@ -4,6 +4,7 @@ description = "Discord Game SDK interception, lobbies, rich presence, invites, P
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

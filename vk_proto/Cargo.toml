@@ -4,6 +4,7 @@ description = "Shared Vulkan FFI types, virtual swapchain helpers, and Linux DMA
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 # No third-party dependencies, on purpose: std + peerparty_protocol only, so it builds
 # in a moment for the x64 and x86 hooks and for Linux alike.

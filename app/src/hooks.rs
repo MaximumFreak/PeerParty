@@ -19,7 +19,7 @@ const HEADER: usize = 24;
 
 /// A blob's DLL length and hash, from its header.
 fn header(blob: &[u8]) -> (u64, u64) {
-    let word = |at: usize| u64::from_le_bytes(blob[at..at + 8].try_into().unwrap());
+    let word = |at: usize| u64::from_le_bytes(std::array::from_fn(|i| blob[at + i]));
     (word(8), word(16))
 }
 

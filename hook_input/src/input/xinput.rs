@@ -787,7 +787,7 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     // 20 bytes so calling through an `XInputGetStateEx` slot never overruns the stack.
     let mut s = [0u8; 20];
     let _g = XInputCall::enter();
-    let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| s[..16].try_into().unwrap());
+    let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| std::array::from_fn(|i| s[i]));
     if idx < 4 {
         let mut c = super::lock_state(&STATE.real_cache[idx], "xinput::real_cache");
         c.at_us = now_us;

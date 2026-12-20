@@ -4,6 +4,7 @@ description = "Photon Realtime, PUN, Chat, Voice, Bolt, and Fusion LAN server la
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [features]
 # Exposes internal protocol codecs for cross-crate untrusted-input fuzz tests in `hook`.

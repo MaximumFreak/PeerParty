@@ -4,6 +4,7 @@ description = "Xbox Live friends, profile, presence, privacy, GDK UI, and WinHTT
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

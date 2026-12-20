@@ -4,6 +4,7 @@ description = "Shared runtime, configuration, localization, display, and logging
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_base = { path = "../base" }

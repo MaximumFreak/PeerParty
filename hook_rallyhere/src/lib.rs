@@ -1,5 +1,7 @@
 //! RallyHere HTTP, session, matchmaking, and config-harvest layer for PeerParty.
 
+#![forbid(unsafe_code)]
+
 pub(crate) use peerparty_hook_rt::{config, log, sys, util};
 
 mod host;

@@ -346,7 +346,9 @@ crate::sys::ffi::ffi_fn! {
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
-            crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+            unsafe {
+                crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+            }
         }
         missing(name_w(name), kind, data, len, rc)
     }
@@ -358,7 +360,9 @@ crate::sys::ffi::ffi_fn! {
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_a(name), kind, data, len);
-            crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
+            unsafe {
+                crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
+            }
         }
         missing(name_a(name), kind, data, len, rc)
     }
@@ -375,7 +379,16 @@ crate::sys::ffi::ffi_fn! {
         if rc == ERROR_SUCCESS && !data.is_null() {
             let sub_ptr = eff_sub.as_ref().map_or(sub, Vec::as_ptr);
             patch(name_w(name), kind, data, len);
-            crate::saves::screen_learn::reg_read(eff_key, name_w(sub_ptr), name_w(name), kind, data, len);
+            unsafe {
+                crate::saves::screen_learn::reg_read(
+                    eff_key,
+                    name_w(sub_ptr),
+                    name_w(name),
+                    kind,
+                    data,
+                    len,
+                );
+            }
         }
         missing(name_w(name), kind, data, len, rc)
     }
@@ -392,7 +405,9 @@ crate::sys::ffi::ffi_fn! {
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
-            crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+            unsafe {
+                crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+            }
         }
         rc
     }

@@ -1268,7 +1268,7 @@ pub fn pump() {
             continue;
         }
         let from = galaxy_id(p.peer);
-        let room = u64::from_le_bytes(p.data[..8].try_into().unwrap());
+        let room = u64::from_le_bytes(std::array::from_fn(|i| p.data[i]));
         if room != room_of(my_id(), from) {
             log!("galaxy chat message from {from} for a room that isn't ours; dropped");
             continue;

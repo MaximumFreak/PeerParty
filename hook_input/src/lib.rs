@@ -19,14 +19,15 @@ pub use input::{
 };
 
 pub mod hid {
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
-    pub fn on_overlapped_result(
+    /// # Safety
+    /// If non-null, `ol` and `n` must be valid pointers for the overlapped result.
+    pub unsafe fn on_overlapped_result(
         h: usize,
         ol: *mut peerparty_hook_rt::sys::win::Overlapped,
         n: *mut u32,
         ok: bool,
     ) {
-        crate::input::hid::on_overlapped_result(h, ol, n, ok);
+        unsafe { crate::input::hid::on_overlapped_result(h, ol, n, ok) };
     }
 }
 

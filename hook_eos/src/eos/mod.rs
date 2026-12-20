@@ -318,7 +318,7 @@ pub(crate) fn clamp(s: &str, max: usize) -> &str {
 
 /// A C string for a struct we hand out, kept in `keep` until the struct is released.
 pub(crate) fn owned_str(keep: &mut Vec<std::ffi::CString>, s: &str) -> *const std::ffi::c_char {
-    let c = std::ffi::CString::new(s.replace('\0', "")).unwrap();
+    let c = std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default();
     let p = c.as_ptr();
     keep.push(c);
     p

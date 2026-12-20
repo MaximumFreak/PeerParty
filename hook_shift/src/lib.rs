@@ -1,5 +1,7 @@
 //! Gearbox SHiFT / Spark stand-in extracted from `peerparty_hook`.
 
+#![forbid(unsafe_code)]
+
 mod shift;
 
 pub use peerparty_hook_rt::{config, host, log, util};

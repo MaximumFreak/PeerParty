@@ -488,7 +488,7 @@ fn parse_position(b: &[u8]) -> Option<[f64; 3]> {
     if b.len() != 24 {
         return None;
     }
-    let v = |i: usize| f64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
+    let v = |i: usize| f64::from_le_bytes(std::array::from_fn(|j| b[i * 8 + j]));
     let p = [v(0), v(1), v(2)];
     p.iter().all(|x| x.is_finite()).then_some(p)
 }

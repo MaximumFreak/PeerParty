@@ -338,8 +338,8 @@ vmethod! {
 pub(super) fn unauthenticated_bot_id() -> u64 {
     // An anonymous game-server bot: account type 4 (k_EAccountTypeAnonGameServer),
     // positive signed i32 account id.
-    let account =
-        (u32::from_le_bytes(PeerId::random().0[..4].try_into().unwrap()) & 0x7FFF_FFFF) | 1;
+    let r = PeerId::random().0;
+    let account = (u32::from_le_bytes([r[0], r[1], r[2], r[3]]) & 0x7FFF_FFFF) | 1;
     (1u64 << 56) | (4u64 << 52) | account as u64
 }
 

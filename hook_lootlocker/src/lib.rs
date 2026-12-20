@@ -1,5 +1,7 @@
 //! LootLocker Game API local LAN stand-in extracted from `peerparty_hook`.
 
+#![forbid(unsafe_code)]
+
 pub(crate) use peerparty_hook_rt::host::net;
 pub(crate) use peerparty_hook_rt::{sys, util};
 

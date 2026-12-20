@@ -4,6 +4,7 @@ description = "Game library discovery, shortcut/LNK parsing, main executable det
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

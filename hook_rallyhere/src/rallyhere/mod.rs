@@ -860,7 +860,7 @@ pub mod tests_support {
             .unwrap_or(0);
         let dir =
             std::env::temp_dir().join(format!("peerparty-rh-{tag}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
     }
 }

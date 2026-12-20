@@ -144,10 +144,12 @@ mod tests {
         crate::demonware::set_active();
         let mut included = vec![0x31u8; 24];
         included.extend_from_slice(b"Player\0");
-        let call = peerparty_hook_steam::test_util::encrypted_ticket_requested(
-            included.as_ptr(),
-            included.len() as i32,
-        )
+        let call = unsafe {
+            peerparty_hook_steam::test_util::encrypted_ticket_requested(
+                included.as_ptr(),
+                included.len() as i32,
+            )
+        }
         .unwrap();
         assert_ne!(call, 0);
         assert!(

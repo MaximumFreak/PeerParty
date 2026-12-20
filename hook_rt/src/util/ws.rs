@@ -62,7 +62,7 @@ pub fn parse_frame(buf: &[u8]) -> Option<(bool, u8, Vec<u8>, usize)> {
         if buf.len() < 10 {
             return None;
         }
-        len = u64::from_be_bytes(buf[2..10].try_into().unwrap());
+        len = u64::from_be_bytes(std::array::from_fn(|i| buf[2 + i]));
         at = 10;
     }
     let mask = if masked {

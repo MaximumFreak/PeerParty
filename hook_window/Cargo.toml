@@ -4,6 +4,7 @@ description = "Per-instance window containment, virtual viewport/display spoofin
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

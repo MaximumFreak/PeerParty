@@ -288,8 +288,8 @@ pub(super) fn luid(phys: usize) -> Option<(u32, i32)> {
     unsafe { props2(phys, &mut p2) };
     (id.luid_valid != 0).then(|| {
         (
-            u32::from_le_bytes(id.luid[0..4].try_into().unwrap()),
-            i32::from_le_bytes(id.luid[4..8].try_into().unwrap()),
+            u32::from_le_bytes([id.luid[0], id.luid[1], id.luid[2], id.luid[3]]),
+            i32::from_le_bytes([id.luid[4], id.luid[5], id.luid[6], id.luid[7]]),
         )
     })
 }

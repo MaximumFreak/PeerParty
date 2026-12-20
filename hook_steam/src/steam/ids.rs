@@ -56,15 +56,15 @@ const LAN_ACCOUNT_MASK: u32 = 0x07FF_FFFF;
 /// Stays above real accounts while keeping bit 31 clear (positive signed `i32`), because
 /// some games treat `AccountID_t` as a signed 32-bit integer and crash on negative IDs.
 pub fn lan_steam_id(peer: PeerId) -> u64 {
-    let account = (u32::from_le_bytes(peer.0[0..4].try_into().unwrap()) & LAN_ACCOUNT_MASK)
-        | LAN_ACCOUNT_BASE;
+    let raw = u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]);
+    let account = (raw & LAN_ACCOUNT_MASK) | LAN_ACCOUNT_BASE;
     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | account as u64
 }
 
 /// Previous `lan_steam_id` range (`0x8000_0000..=0xFFFF_FFFF`), kept only so existing
 /// saves under earlier PeerParty builds migrate cleanly to the positive-`i32` ID.
 pub fn legacy_lan_steam_id(peer: PeerId) -> u64 {
-    let account = u32::from_le_bytes(peer.0[0..4].try_into().unwrap()) | 0x8000_0000;
+    let account = u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]) | 0x8000_0000;
     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | account as u64
 }
 
@@ -102,7 +102,7 @@ pub struct Seen {
 pub fn ordered_steam_id(mine: u64, me: PeerId, peer: PeerId) -> u64 {
     let acc = mine as u32;
     let max_acc = i32::MAX as u32;
-    let key = u32::from_be_bytes(peer.0[0..4].try_into().unwrap()) as u64;
+    let key = u32::from_be_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]) as u64;
     let account = if peer.0 < me.0 {
         // Not below MIN_ACCOUNT where there's room, so account swaps still apply.
         let high = acc.min(max_acc);

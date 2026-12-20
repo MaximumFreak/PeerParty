@@ -739,7 +739,10 @@ impl Gpu {
     /// at `size` (when non-zero), pumping inter-thread sent messages so DXGI calls on the
     /// render thread never stall the window thread, and returning early if minimized or
     /// resized again mid-wait.
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "HWND is an opaque Win32 handle, not a dereferenced pointer"
+    )]
     pub fn wait_for_present_size(
         &self,
         hwnd: HWND,

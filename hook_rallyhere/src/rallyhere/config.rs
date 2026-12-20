@@ -67,9 +67,12 @@ pub fn refused() -> bool {
 
 /// `dir`'s config.json; `what` names it in the log. Missing gives an empty config; a file
 /// that is there but unreadable or refused is `Err`, after one log line saying why.
-#[expect(
-    clippy::result_unit_err,
-    reason = "failure detail is already logged once inside load_from"
+#[cfg_attr(
+    feature = "test-util",
+    expect(
+        clippy::result_unit_err,
+        reason = "failure detail is already logged once inside load_from"
+    )
 )]
 pub fn load_from(dir: &Path, what: &str) -> Result<Config, ()> {
     match read(&dir.join("config.json")) {

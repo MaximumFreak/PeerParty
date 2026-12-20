@@ -4,6 +4,7 @@ description = "Injected into the game: watches SDK modules and hooks their expor
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [lib]
 crate-type = ["cdylib"]

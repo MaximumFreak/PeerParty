@@ -4,6 +4,7 @@ description = "Save-file isolation, VFS, registry, and screen-preference redirec
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

@@ -347,7 +347,7 @@ unsafe fn identity_steam_id(p: *const Identity) -> Option<u64> {
         return None;
     }
     let i = unsafe { std::ptr::read_unaligned(p) };
-    (i.kind == IDENTITY_STEAMID).then(|| u64::from_le_bytes(i.data[..8].try_into().unwrap()))
+    (i.kind == IDENTITY_STEAMID).then(|| u64::from_le_bytes(std::array::from_fn(|k| i.data[k])))
 }
 
 unsafe fn peer_of_identity(p: *const Identity) -> Option<PeerId> {
@@ -2002,7 +2002,7 @@ pub fn tick() {
                 && p.data.len() >= 4
                 && let Some(c) = s.conns.get_mut(&h)
             {
-                c.end_reason = i32::from_le_bytes(p.data[..4].try_into().unwrap());
+                c.end_reason = i32::from_le_bytes([p.data[0], p.data[1], p.data[2], p.data[3]]);
                 c.end_debug = String::from_utf8_lossy(&p.data[4..]).into_owned();
             }
         }

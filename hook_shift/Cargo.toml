@@ -4,6 +4,7 @@ description = "Gearbox SHiFT / Spark HTTPS, DNS, session, and whisper LAN stand-
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

@@ -1448,9 +1448,9 @@ fn wide_path(name: *const u16) -> Vec<u16> {
     path
 }
 
-/// The game's CreateFileW (or CreateFile2) of `name` returned `h`.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn opened_w(name: *const u16, h: isize) {
+/// # Safety
+/// CreateFileW (or CreateFile2) of `name` returned `h`; non-null `name` must be NUL-terminated UTF-16.
+pub unsafe fn opened_w(name: *const u16, h: isize) {
     if !name.is_null()
         && super::shm::attached()
         && h != -1
@@ -1461,9 +1461,9 @@ pub fn opened_w(name: *const u16, h: isize) {
     }
 }
 
-/// The game's CreateFileA of `name` returned `h`.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn opened_a(name: *const u8, h: isize) {
+/// # Safety
+/// CreateFileA of `name` returned `h`; non-null `name` must be NUL-terminated ANSI.
+pub unsafe fn opened_a(name: *const u8, h: isize) {
     if name.is_null() || !super::shm::attached() || h == -1 || h == 0 || !hid_prefix(name, false) {
         return;
     }
@@ -1478,9 +1478,9 @@ pub fn opened_a(name: *const u8, h: isize) {
     opened(&path, h);
 }
 
-/// `refuse_open` for a wide path pointer (CreateFileW, CreateFile2).
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn refuse_open_w(name: *const u16) -> bool {
+/// # Safety
+/// `refuse_open` for a UTF-16 path; non-null `name` must be NUL-terminated UTF-16.
+pub unsafe fn refuse_open_w(name: *const u16) -> bool {
     if name.is_null() || !super::shm::attached() || !hid_prefix(name.cast(), true) {
         return false;
     }
@@ -1495,9 +1495,9 @@ pub fn refuse_open_w(name: *const u16) -> bool {
     refuse_open(&path)
 }
 
-/// `refuse_open` for an ANSI path pointer (CreateFileA).
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn refuse_open_a(name: *const u8) -> bool {
+/// # Safety
+/// `refuse_open` for an ANSI path; non-null `name` must be NUL-terminated ANSI.
+pub unsafe fn refuse_open_a(name: *const u8) -> bool {
     if name.is_null() || !super::shm::attached() || !hid_prefix(name, false) {
         return false;
     }

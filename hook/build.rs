@@ -5,7 +5,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let n = |k: &str| std::env::var(k).unwrap();
+        let n = |k: &str| std::env::var(k).expect("Cargo env var present");
         let (major, minor, patch) = (
             n("CARGO_PKG_VERSION_MAJOR"),
             n("CARGO_PKG_VERSION_MINOR"),
@@ -19,7 +19,7 @@ fn main() {
         } else {
             "peerparty_hook.dll"
         };
-        let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+        let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR set"));
         let rc = format!(
             r#"1 VERSIONINFO
 FILEVERSION {nums}
@@ -51,7 +51,7 @@ END
         let path = out.join("version.rc");
         std::fs::write(&path, rc).expect("writing hook version.rc");
         winresource::WindowsResource::new()
-            .set_resource_file(path.to_str().unwrap())
+            .set_resource_file(path.to_str().expect("UTF-8 resource path"))
             .compile()
             .expect("compiling hook version resource");
     }

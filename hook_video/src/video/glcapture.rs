@@ -318,8 +318,8 @@ impl GlCapture {
             let mut b = [0u8; 8];
             unsafe { f(DEVICE_LUID_EXT, b.as_mut_ptr()) };
             (
-                u32::from_le_bytes(b[0..4].try_into().unwrap()),
-                i32::from_le_bytes(b[4..8].try_into().unwrap()),
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                i32::from_le_bytes([b[4], b[5], b[6], b[7]]),
             )
         });
         let (device_raw, ctx_raw) = private_device(luid.filter(|l| *l != (0, 0)))?;

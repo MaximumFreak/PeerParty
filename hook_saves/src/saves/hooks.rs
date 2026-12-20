@@ -147,11 +147,11 @@ impl PathChar for u16 {
     }
 
     fn refuse_open(name: *const Self) -> bool {
-        crate::input::refuse_open_w(name)
+        unsafe { crate::input::refuse_open_w(name) }
     }
 
     fn opened(name: *const Self, handle: isize) {
-        crate::input::opened_w(name, handle);
+        unsafe { crate::input::opened_w(name, handle) };
     }
 
     fn check_listing(name: *const Self) {
@@ -209,11 +209,11 @@ impl PathChar for u8 {
     }
 
     fn refuse_open(name: *const Self) -> bool {
-        crate::input::refuse_open_a(name)
+        unsafe { crate::input::refuse_open_a(name) }
     }
 
     fn opened(name: *const Self, handle: isize) {
-        crate::input::opened_a(name, handle);
+        unsafe { crate::input::opened_a(name, handle) };
     }
 }
 

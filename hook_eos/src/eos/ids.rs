@@ -48,7 +48,7 @@ pub fn handle(kind: Kind, peer: PeerId) -> usize {
         magic: MAGIC,
         kind: kind as u32,
         peer,
-        text: CString::new(id_text(peer)).unwrap(),
+        text: CString::new(id_text(peer)).unwrap_or_default(),
     }));
     let p = obj as *const IdObj as usize;
     r.by_peer.insert((kind, peer), p);
@@ -93,7 +93,7 @@ pub fn intern(s: &str) -> *const c_char {
     if let Some(p) = r.strings.get(s) {
         return *p as *const c_char;
     }
-    let c = CString::new(s.replace('\0', "")).unwrap();
+    let c = CString::new(s.replace('\0', "")).unwrap_or_default();
     let p = c.into_raw() as usize;
     r.strings.insert(s.to_string(), p);
     p as *const c_char

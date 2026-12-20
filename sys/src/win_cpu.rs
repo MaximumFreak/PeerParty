@@ -69,14 +69,15 @@ fn parse_cpu_sets(buf: &[u8]) -> Vec<CpuSetEntry> {
     let mut out = Vec::new();
     let mut off = 0usize;
     while off + 20 <= buf.len() {
-        let size = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+        let size =
+            u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
         if size < 20 || off.checked_add(size).is_none_or(|end| end > buf.len()) {
             break;
         }
-        let kind = u32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap());
+        let kind = u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
         if kind == 0 {
-            let id = u32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
-            let group = u16::from_le_bytes(buf[off + 12..off + 14].try_into().unwrap());
+            let id = u32::from_le_bytes([buf[off + 8], buf[off + 9], buf[off + 10], buf[off + 11]]);
+            let group = u16::from_le_bytes([buf[off + 12], buf[off + 13]]);
             let logical_index = buf[off + 14];
             let core_index = buf[off + 15];
             let llc_index = buf[off + 16];
@@ -171,7 +172,10 @@ pub fn partition_cpu_sets(sets: &[CpuSetEntry], instances: usize) -> Vec<Vec<u32
 }
 
 /// Applies `ids` as soft preferred CPU Sets on `process` (`SetProcessDefaultCpuSets`).
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[expect(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "HANDLE is an opaque Win32 handle, not a dereferenced pointer"
+)]
 pub fn apply_cpu_sets(process: HANDLE, ids: &[u32]) -> bool {
     if process.is_null() || ids.is_empty() {
         return false;
@@ -185,7 +189,10 @@ pub fn apply_cpu_sets(process: HANDLE, ids: &[u32]) -> bool {
 }
 
 /// Clears any preferred CPU Sets on `process` so Windows schedules threads across all cores.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
+#[expect(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "HANDLE is an opaque Win32 handle, not a dereferenced pointer"
+)]
 pub fn clear_cpu_sets(process: HANDLE) -> bool {
     if process.is_null() {
         return false;

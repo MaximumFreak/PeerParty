@@ -244,7 +244,10 @@ mod win {
 
     /// A standard dialog box (a message box, a game's start-up prompt): Windows' dialog
     /// class. It's answered as it is, never taken for the game's main window.
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "HWND is an opaque Win32 handle, not a dereferenced pointer"
+    )]
     pub fn is_dialog(h: HWND) -> bool {
         let mut class = [0u16; 16];
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;

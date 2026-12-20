@@ -76,7 +76,8 @@ pub fn guid(id: &[u8; 16]) -> String {
 
 /// A random GUID-shaped id.
 pub fn uuid() -> String {
-    guid(&random_bytes(16).try_into().unwrap())
+    let bytes = random_bytes(16);
+    guid(&std::array::from_fn(|i| bytes[i]))
 }
 
 /// Random text from `alphabet`.

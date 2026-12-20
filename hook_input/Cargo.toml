@@ -4,6 +4,7 @@ description = "Virtual and blocked input layer (XInput, DirectInput, Raw Input, 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_base = { path = "../base" }

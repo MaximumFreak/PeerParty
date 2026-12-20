@@ -451,7 +451,7 @@ unsafe fn entity_in(p: *const EntityKey) -> Option<(String, String)> {
 // ---- helpers ----
 
 fn cstring(s: &str) -> CString {
-    CString::new(s.replace('\0', "")).unwrap()
+    CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
 unsafe fn text(p: *const c_char) -> String {

@@ -287,8 +287,8 @@ fn steam_lobby(core: &str) -> Option<u64> {
 }
 
 fn new_lobby_id() -> u64 {
-    let account =
-        u32::from_le_bytes(peerparty_core::PeerId::random().0[..4].try_into().unwrap()) | 1;
+    let r = peerparty_core::PeerId::random().0;
+    let account = u32::from_le_bytes([r[0], r[1], r[2], r[3]]) | 1;
     // Public universe, chat account, k_EChatInstanceFlagLobby | k_EChatInstanceFlagMMSLobby.
     (1u64 << 56) | (8u64 << 52) | (0x60000u64 << 32) | account as u64
 }

@@ -4,6 +4,7 @@ description = "Shared voice chat engine (WASAPI, AEC, Opus) and Vivox intercepti
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [features]
 # Exposes internal voice framing and Opus decoder types for cross-crate untrusted-input tests.

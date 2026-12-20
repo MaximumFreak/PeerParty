@@ -108,6 +108,21 @@ jobs:
           fi
           RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --all -- --check
 
+  deny:
+    name: Supply Chain (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources advisories
+          arguments: --locked
+
   win-core:
     name: Windows Tests (core)
     needs: changes
@@ -724,6 +739,7 @@ jobs:
     needs:
       - changes
       - fmt
+      - deny
       - win-core
       - win-hook
       - win-clippy
@@ -748,7 +764,7 @@ jobs:
           for name, info in needs.items():
               res = info.get("result", "unknown")
               print(f"  {name}: {res}")
-              if name in ("changes", "fmt") and res != "success":
+              if name in ("changes", "fmt", "deny") and res != "success":
                   bad.append((name, res))
               elif res not in ("success", "skipped"):
                   bad.append((name, res))
