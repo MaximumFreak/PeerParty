@@ -30,7 +30,6 @@ use crate::util::json::Json;
 
 /// A function a hooks file can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
 pub enum Function {
     CurlEasySetopt,
     CurlEasyCleanup,

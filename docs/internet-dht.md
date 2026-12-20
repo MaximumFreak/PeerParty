@@ -8,7 +8,7 @@ an encrypted tunnel. Public sessions (docs/public-sessions.md) use the same path
 ## Room codes
 
 Code: `core/src/inet/` (`code.rs`, `crypto.rs`, `stun.rs`, `dht.rs`, `stream.rs`,
-`mod.rs`), wired into `core/src/lan.rs`; launcher flags and a Settings section. Off
+`mod.rs`), wired into `core/src/lan/mod.rs`; launcher flags and a Settings section. Off
 unless a room code is set.
 
 **How players use it.** One player makes a code (the launcher's Play together > Friends

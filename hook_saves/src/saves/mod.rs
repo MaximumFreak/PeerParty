@@ -931,7 +931,10 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
     }
 }
 
-#[allow(clippy::permissions_set_readonly_false)]
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "Windows-only staged file removal clears read-only attribute before retry"
+)]
 fn remove_staged_file(p: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(p) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {

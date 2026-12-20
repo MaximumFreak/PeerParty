@@ -96,7 +96,6 @@ impl ClosePhase {
 
 /// Consumes compositor pane clicks and polls `Ctrl+Alt+<key>` split-screen session
 /// hotkeys (layout cycle, zoom toggle, Layout Studio, player focus, and HUD cycle).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn poll_session_focus_and_hotkeys(
     compositor: &mut CompositorWindow,
     focus: usize,
@@ -224,7 +223,6 @@ pub(super) fn maintain_compositor_and_notes(
 /// The keyboard and mouse messages the session's window got, to the focused copy's
 /// window (a click on another pane focuses it). Returns the clicked pane index if focus
 /// should move to it.
-#[allow(clippy::too_many_arguments)]
 pub(in super::super) fn forward_queued_input(
     focus: usize,
     overlay_open: bool,

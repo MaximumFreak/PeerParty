@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/verify.py planning logic."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import unittest
+
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import verify  # noqa: E402
+import workspace_graph as wg  # noqa: E402
+
+
+class VerifyPlanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.graph = wg.load_workspace()
+
+    def test_windows_docs_only_skips_cargo_checks_and_tests(self) -> None:
+        _, steps, warnings = verify.build_plan(
+            self.graph,
+            platform_name="win32",
+            changed_files=["README.md"],
+            run_all=False,
+            include_x86=True,
+            skip_tests=False,
+            has_nextest=True,
+            has_i686_target=True,
+            python_exe="python",
+        )
+        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "rustfmt"])
+        self.assertEqual(warnings, [])
+
+    def test_windows_hook_change_plans_x64_x86_and_nextest(self) -> None:
+        _, steps, warnings = verify.build_plan(
+            self.graph,
+            platform_name="win32",
+            changed_files=["hook_shift/src/lib.rs"],
+            run_all=False,
+            include_x86=True,
+            skip_tests=False,
+            has_nextest=True,
+            has_i686_target=True,
+            python_exe="python",
+        )
+        names = [s.name for s in steps]
+        self.assertEqual(
+            names,
+            ["hygiene", "tools-tests", "rustfmt", "clippy-x64", "clippy-x86", "tests"],
+        )
+        self.assertEqual(warnings, [])
+        by_name = {s.name: s for s in steps}
+        self.assertIn("i686-pc-windows-msvc", by_name["clippy-x86"].cmd)
+        self.assertEqual(by_name["tests"].cmd[:3], ("cargo", "nextest", "run"))
+        self.assertEqual(by_name["tests"].env["PEERPARTY_HOOKS"], "none")
+
+    def test_windows_missing_i686_warns_cleanly(self) -> None:
+        _, steps, warnings = verify.build_plan(
+            self.graph,
+            platform_name="win32",
+            changed_files=["hook_shift/src/lib.rs"],
+            run_all=False,
+            include_x86=True,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            python_exe="python",
+        )
+        self.assertNotIn("clippy-x86", [s.name for s in steps])
+        self.assertNotIn("tests", [s.name for s in steps])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("i686-pc-windows-msvc", warnings[0])
+
+    def test_windows_all_includes_launcher_clippy_and_bin_check(self) -> None:
+        _, steps, _ = verify.build_plan(
+            self.graph,
+            platform_name="win32",
+            changed_files=None,
+            run_all=True,
+            include_x86=False,
+            skip_tests=False,
+            has_nextest=False,
+            has_i686_target=True,
+            python_exe="python",
+        )
+        names = [s.name for s in steps]
+        self.assertEqual(
+            names,
+            ["hygiene", "tools-tests", "rustfmt", "clippy-x64", "clippy-launcher", "bin-check", "tests"],
+        )
+        by_name = {s.name: s for s in steps}
+        self.assertIn("-D", by_name["clippy-launcher"].cmd)
+        self.assertIn("dead_code", by_name["clippy-launcher"].cmd)
+        self.assertEqual(by_name["tests"].cmd[:2], ("cargo", "test"))
+
+    def test_linux_all_plans_linux_clippy_bin_check_and_tests(self) -> None:
+        _, steps, warnings = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=True,
+            skip_tests=False,
+            has_nextest=True,
+            has_i686_target=False,
+            python_exe="python3",
+        )
+        self.assertEqual(
+            [s.name for s in steps],
+            ["hygiene", "tools-tests", "rustfmt", "clippy-linux", "bin-check", "tests"],
+        )
+        self.assertEqual(warnings, [])
+        by_name = {s.name: s for s in steps}
+        self.assertNotIn("peerparty_hook", by_name["tests"].cmd)
+        self.assertIn("peerparty_vk_layer", by_name["tests"].cmd)
+
+
+if __name__ == "__main__":
+    unittest.main()

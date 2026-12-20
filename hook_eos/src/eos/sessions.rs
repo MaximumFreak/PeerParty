@@ -222,7 +222,10 @@ struct Handles {
     search: SearchStore<bool>,
     details: HashMap<usize, Box<Lobby>>,
     // Box keeps the String's heap address stable for the FFI handle key.
-    #[allow(clippy::box_collection)]
+    #[expect(
+        clippy::box_collection,
+        reason = "Box keeps the String heap address stable for the FFI handle key"
+    )]
     actives: HashMap<usize, Box<String>>,
     /// core id -> waiters for a join in flight.
     joins: HashMap<String, Vec<PendingJoin>>,

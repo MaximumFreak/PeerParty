@@ -69,7 +69,10 @@ pub struct IdleTopBarOutput {
 }
 
 /// Snapshot of launcher state needed to render the unified Idle-mode bottom hint bar.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "flat view snapshot of independent bottom-bar hint flags"
+)]
 pub struct IdleBottomBarState {
     pub pad_mode: bool,
     pub pad_style: Style,

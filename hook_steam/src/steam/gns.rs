@@ -608,7 +608,6 @@ fn is_local_ip(ip: std::net::Ipv4Addr) -> bool {
 /// Connects a client and a listen socket in the same process (listen-server host joining
 /// itself) using paired local queues, following the normal Connecting -> AcceptConnection
 /// -> Connected -> CloseConnection lifecycle.
-#[allow(clippy::too_many_arguments)]
 fn connect_loopback(
     s: &mut State,
     socket: String,
@@ -893,7 +892,6 @@ struct Owned {
     data: Vec<u8>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn hand_out(
     data: Vec<u8>,
     conn: u32,

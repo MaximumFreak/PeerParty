@@ -217,7 +217,10 @@ impl PadThread {
     }
 
     /// Digital LT/RT trigger bits (`pad::TRIG_LT | pad::TRIG_RT`) seen since the last poll.
-    #[allow(clippy::misnamed_getters)]
+    #[expect(
+        clippy::misnamed_getters,
+        reason = "returns latched triggers_seen bitmask accumulated since last poll"
+    )]
     pub fn triggers(&self) -> u8 {
         self.triggers_seen
     }

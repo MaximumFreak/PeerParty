@@ -18,6 +18,9 @@ missing_transmute_annotations = "allow"
 # FFI function-pointer tables, COM/Win32 callbacks, and UI/layout tuples.
 type_complexity = "allow"
 struct_excessive_bools = "warn"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 [workspace.dependencies]
 eframe = { version = "0.37", default-features = false }

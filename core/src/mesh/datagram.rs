@@ -300,7 +300,6 @@ pub(super) fn handle_datagram(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_datagram_into<'a>(
     kind: u8,
     peer: PeerId,

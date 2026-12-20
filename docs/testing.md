@@ -26,10 +26,10 @@
   (`steam_legacy`): `SteamMatchmaking()`'s object wrapped whatever the DLL names (its
   class's RTTI says the version), a lobby created through it, and LobbyCreated_t and
   LobbyEnter_t reaching the game through classic `SteamAPI_RunCallbacks` dispatch.
-- RallyHere (`hook/src/rallyhere/`, no DLL, no game): its unit tests
-  (`cargo test -p peerparty_hook rallyhere`), the hostile-answer test of its harvest in
+- RallyHere (`hook_rallyhere/src/rallyhere/`, no DLL, no game): its unit tests
+  (`cargo test -p peerparty_hook_rallyhere rallyhere`), the hostile-answer test of its harvest in
   `hook/src/untrusted_tests.rs`, and `two_copies_sign_in_create_join_and_notify` in
-  `hook/src/rallyhere/session.rs`: two `Lan`s on loopback in one process, each signing in,
+  `hook_rallyhere/src/rallyhere/session/mod.rs`: two `Lan`s on loopback in one process, each signing in,
   creating a session from a test template, posting an instance, joining, and each copy's
   long-poll answering the other's changes. `tests\run_all.ps1` runs these with the rest of
   the workspace.

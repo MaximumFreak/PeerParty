@@ -341,7 +341,6 @@ type VkMemSlotBuild = (
     [DmabufPlane; MAX_PLANES],
 );
 
-#[allow(clippy::too_many_arguments)]
 unsafe fn build_vk_mem_slots(
     gl: &GlFuncs,
     alloc: &GlxVkAllocator,

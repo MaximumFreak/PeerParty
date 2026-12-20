@@ -78,6 +78,84 @@ class HygieneCheckTests(unittest.TestCase):
         self.assertIsNotNone(hc.ENV_LIT_RE.search('std::env::var("PEERPARTY_FOO")'))
         self.assertIsNone(hc.ENV_LIT_RE.search('option_env!("PEERPARTY_FOO")'))
 
+    def test_iter_prod_lines_ignores_braces_in_literals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "lib.rs"
+            p.write_text(
+                "fn before() {}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                '    fn t() { let _ = "}}}"; let _ = \'}\'; let _ = r#"}}"#; }\n'
+                "}\n"
+                "fn after() {}\n",
+                encoding="utf-8",
+            )
+            lines = [code.strip() for _, _, code in hc.iter_prod_lines(p)]
+            self.assertEqual(lines, ["fn before() {}", "fn after() {}"])
+
+    def test_bare_ffi_catches_extern_after_inline_cfg_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "hook" / "src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn helper() {}\n"
+                "}\n"
+                'pub extern "C" fn sneaky() {}\n',
+                encoding="utf-8",
+            )
+            hits = hc.check_bare_ffi(root, ["hook/src"], [], ffi_allowlist=frozenset())
+            self.assertEqual(hits, ["hook/src/lib.rs:5 sneaky"])
+
+    def test_check_doc_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "base" / "src").mkdir(parents=True)
+            (root / "base" / "src" / "own.rs").write_text("// ok\n", encoding="utf-8")
+            (root / "docs").mkdir()
+            (root / "AGENTS.md").write_text("See `base/src/own.rs`.\n", encoding="utf-8")
+            (root / "docs" / "arch.md").write_text("Old `base/src/missing.rs`.\n", encoding="utf-8")
+            errs = hc.check_doc_paths(root, ["base"])
+            self.assertEqual(errs, ["docs/arch.md:1: broken path `base/src/missing.rs`"])
+
+    def test_check_empty_src_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "core" / "src" / "ghost").mkdir(parents=True)
+            (root / "core" / "src" / "real").mkdir(parents=True)
+            (root / "core" / "src" / "real" / "mod.rs").write_text("// ok\n", encoding="utf-8")
+            self.assertEqual(hc.check_empty_src_dirs(root, ["core"]), ["core/src/ghost"])
+
+    def test_check_file_sizes_ratchet(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "big.rs").write_text("fn a() {}\n" * 12, encoding="utf-8")
+            (src / "shrunk.rs").write_text("fn b() {}\n" * 8, encoding="utf-8")
+            (src / "new_big.rs").write_text("fn c() {}\n" * 11, encoding="utf-8")
+            bp = root / "tools" / "file_size_baseline.json"
+            bp.parent.mkdir(parents=True)
+            bp.write_text(
+                json.dumps(
+                    {
+                        "core/src/big.rs": 11,
+                        "core/src/deleted.rs": 15,
+                        "core/src/shrunk.rs": 12,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errs = hc.check_file_sizes(root, ["core"], max_lines=10, baseline_path=bp)
+            self.assertTrue(any("big.rs" in e and "grew past" in e for e in errs), errs)
+            self.assertTrue(any("new_big.rs" in e and "not in" in e for e in errs), errs)
+            self.assertTrue(any("deleted.rs" in e and "file missing" in e for e in errs), errs)
+            self.assertTrue(any("shrunk.rs" in e and "remove it" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

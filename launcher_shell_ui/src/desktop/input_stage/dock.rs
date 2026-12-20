@@ -305,7 +305,6 @@ pub(super) fn draw_drag_ghost_pill(ctx: &egui::Context) {
 /// drag-and-drop payload, and 1-click quick-assign `P1..PN` pills.
 /// Returns `Some(Some(target))` if a quick-assign player pill was clicked, `Some(None)` if
 /// the device itself was clicked (toggle select), or `None` otherwise.
-#[allow(clippy::too_many_arguments)]
 fn draw_dock_device(
     ui: &mut egui::Ui,
     icon: Icon,

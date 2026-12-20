@@ -254,7 +254,10 @@ pub struct ShellInviteRow {
 
 /// Actions emitted by the unified shell back to `SessionHost` / the unified app loop.
 #[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "emitted sparsely per UI interaction across the shell loop"
+)]
 pub enum ShellAction {
     Studio(StudioAction),
     Resume,
