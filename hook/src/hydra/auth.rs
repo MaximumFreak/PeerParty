@@ -517,13 +517,22 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
     )
 }
 
-/// Handles `GET /configuration/sdk` and `GET /file_storage`.
+/// Handles `GET /configuration/sdk`, `GET /file_storage`, and `GET /file_storage/{slug}`.
 pub fn handle_config_or_files(path: &str, host: &str) -> (u16, Json) {
     let clean = path.split('?').next().unwrap_or(path);
-    if clean.starts_with("/file_storage") {
+    if clean == "/file_storage" || clean == "/file_storage/" {
         return (
             200,
             Json::obj(vec![("files", Json::Arr(vec![])), ("total", Json::U64(0))]),
+        );
+    }
+    if clean.starts_with("/file_storage/") {
+        return (
+            404,
+            Json::obj(vec![
+                ("msg", Json::str("File not found.")),
+                ("code", Json::U64(404)),
+            ]),
         );
     }
     let rt_url = realtime_url_for(host);
@@ -561,5 +570,22 @@ mod tests {
             body.get("configuration").get_str("realtime"),
             Some("wss://wb-hydra.wbgames.com/realtime")
         );
+    }
+
+    #[test]
+    fn file_storage_lists_empty_and_returns_404_for_missing_slug() {
+        let (list_code, list_body) =
+            handle_config_or_files("/file_storage", "wb-hydra.wbgames.com");
+        assert_eq!(list_code, 200);
+        assert_eq!(list_body.get_u64("total"), Some(0));
+        assert!(list_body.get("files").as_arr().is_empty());
+
+        let (slash_code, _) = handle_config_or_files("/file_storage/", "wb-hydra.wbgames.com");
+        assert_eq!(slash_code, 200);
+
+        let (miss_code, miss_body) =
+            handle_config_or_files("/file_storage/sample-doc?v=1", "wb-hydra.wbgames.com");
+        assert_eq!(miss_code, 404);
+        assert_eq!(miss_body.get_u64("code"), Some(404));
     }
 }
