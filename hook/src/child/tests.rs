@@ -232,6 +232,70 @@ fn follows_the_games_own_programs_only() {
 }
 
 #[test]
+fn follows_bridge_launcher_even_after_sdk_and_outside_root() {
+    let root = norm_dir(r"D:\Games\Some Game");
+    for bridge in [
+        r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\UbisoftGameLauncher.exe",
+        r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\ubisoftgamelauncher.exe",
+    ] {
+        // Hybrid store games load store SDK DLLs before spawning the bridge launcher.
+        assert_eq!(
+            verdict(
+                &norm_path(bridge),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &[],
+                true,
+                false,
+            ),
+            Ok(Follow::HandOver),
+            "{bridge}"
+        );
+        assert_eq!(
+            verdict(
+                &norm_path(bridge),
+                "",
+                None,
+                false,
+                &[],
+                None,
+                &[],
+                true,
+                false,
+            ),
+            Ok(Follow::HandOver),
+            "{bridge} without root"
+        );
+    }
+
+    // Store clients and embedded browsers remain strictly blocked.
+    for blocked in [
+        r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\upc.exe",
+        r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe",
+        r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\UplayWebCore.exe",
+    ] {
+        assert!(
+            verdict(
+                &norm_path(blocked),
+                "",
+                None,
+                false,
+                &[],
+                root.as_deref(),
+                &[],
+                true,
+                false,
+            )
+            .is_err(),
+            "{blocked}"
+        );
+    }
+}
+
+#[test]
 fn follows_self_extracting_children_in_temp_before_sdk() {
     let root = norm_dir(r"D:\Games\Some Game");
     let temps = vec![norm_dir(r"C:\Users\player\AppData\Local\Temp").unwrap()];

@@ -107,6 +107,14 @@ fn is_java_runtime(path: &str) -> bool {
     file == "javaw.exe" || file == "java.exe"
 }
 
+/// Thin starter/bridge launcher spawned by hybrid-store games (after loading the store
+/// SDK) that relaunches the real game process outside `PEERPARTY_GAME_ROOT`.
+/// Store clients and embedded browsers remain blocked in `HELPERS`.
+fn is_bridge_launcher(path: &str) -> bool {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    file.eq_ignore_ascii_case("ubisoftgamelauncher.exe")
+}
+
 /// Why a program is never followed, whatever folder it is in. `path` is `norm_path`'s.
 fn never_followed(path: &str) -> Option<&'static str> {
     let file = path.rsplit('\\').next().unwrap_or(path);
@@ -270,6 +278,9 @@ pub(super) fn verdict(
 ) -> Result<Follow, &'static str> {
     if let Some(why) = never_followed(path) {
         return Err(why);
+    }
+    if is_bridge_launcher(path) {
+        return Ok(Follow::HandOver);
     }
     let mode = if sdk_seen && is_companion_server(path, cmdline, self_path) {
         Follow::CompanionServer

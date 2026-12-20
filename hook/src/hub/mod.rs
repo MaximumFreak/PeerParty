@@ -76,6 +76,7 @@ pub static SCHANNEL: &[&SchannelService] = &[
     &crate::shift::SCHANNEL,
     &crate::pros::SCHANNEL,
     &crate::pragma::SCHANNEL,
+    &crate::ubisoft::SCHANNEL,
 ];
 
 pub static INVITES: &[&InviteCarrier] = &[

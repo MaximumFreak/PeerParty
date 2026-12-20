@@ -446,16 +446,25 @@ fn is_java_runtime_file(file: &str) -> bool {
     file == "javaw.exe" || file == "java.exe"
 }
 
+/// Thin starter/bridge launcher that relaunches the real game process outside `root`;
+/// keep waiting on it so the job watcher doesn't exit during the handover.
+fn is_bridge_launcher_file(file: &str) -> bool {
+    file == "ubisoftgamelauncher.exe"
+}
+
 /// Whether a surviving process image in the job should keep the session open:
 /// never crash reporters or console hosts, and either inside `root`, a Java runtime,
-/// or anywhere when `follow_all` (`PEERPARTY_FOLLOW=1`) is enabled.
+/// a bridge launcher, or anywhere when `follow_all` (`PEERPARTY_FOLLOW=1`) is enabled.
 fn is_waitable_exe(exe: &Path, root: Option<&str>, follow_all: bool) -> bool {
     let l = lower(&exe.to_string_lossy());
     let file = l.rsplit('\\').next().unwrap_or(&l);
     if NOT_WAITED.iter().any(|n| file.starts_with(n)) {
         return false;
     }
-    follow_all || is_java_runtime_file(file) || root.is_some_and(|r| l.starts_with(r))
+    follow_all
+        || is_java_runtime_file(file)
+        || is_bridge_launcher_file(file)
+        || root.is_some_and(|r| l.starts_with(r))
 }
 
 impl Tree {
@@ -538,6 +547,13 @@ mod tests {
         // Java runtimes spawned outside `root` keep the session alive automatically.
         assert!(is_waitable_exe(javaw, root, false));
         assert!(is_waitable_exe(javaw, None, false));
+
+        // Bridge launchers spawned outside `root` keep the session alive during handover.
+        let bridge = Path::new(
+            r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\UbisoftGameLauncher.exe",
+        );
+        assert!(is_waitable_exe(bridge, root, false));
+        assert!(is_waitable_exe(bridge, None, false));
 
         // With PEERPARTY_FOLLOW=1, any surviving child outside `root` (or with no root)
         // keeps the session alive, while crash reporters and conhost are still skipped.
