@@ -48,8 +48,8 @@ pub enum RmcResponse {
     },
 }
 
-/// Parses a Quazal RMC request from `data`. Never panics on malformed bytes.
-pub fn parse_rmc_request(data: &[u8]) -> Option<RmcRequest> {
+/// Parses a single Quazal RMC request and returns the number of bytes consumed.
+fn parse_rmc_request_one(data: &[u8]) -> Option<(RmcRequest, usize)> {
     if data.len() < 13 || data.len() > MAX_RMC_SIZE + 4 {
         return None;
     }
@@ -82,12 +82,36 @@ pub fn parse_rmc_request(data: &[u8]) -> Option<RmcRequest> {
     pos += 4;
     let method_id = u32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]);
     pos += 4;
-    Some(RmcRequest {
-        protocol_id,
-        call_id,
-        method_id,
-        params: body[pos..].to_vec(),
-    })
+    Some((
+        RmcRequest {
+            protocol_id,
+            call_id,
+            method_id,
+            params: body[pos..].to_vec(),
+        },
+        body_end,
+    ))
+}
+
+/// Parses a Quazal RMC request from `data`. Never panics on malformed bytes.
+#[cfg(test)]
+pub fn parse_rmc_request(data: &[u8]) -> Option<RmcRequest> {
+    parse_rmc_request_one(data).map(|(req, _)| req)
+}
+
+/// Parses all concatenated Quazal RMC requests from `data` (bounded to avoid amplification).
+pub fn parse_rmc_requests(data: &[u8]) -> Vec<RmcRequest> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    const MAX_BATCH: usize = 32;
+    while pos < data.len() && out.len() < MAX_BATCH {
+        let Some((req, consumed)) = parse_rmc_request_one(&data[pos..]) else {
+            break;
+        };
+        out.push(req);
+        pos += consumed;
+    }
+    out
 }
 
 /// Encodes a Quazal RMC request (used in tests and loopback harnesses).
@@ -273,7 +297,6 @@ impl<'a> DdlReader<'a> {
         Some(String::from_utf8_lossy(trimmed).into_owned())
     }
 
-    #[cfg(test)]
     pub fn read_buffer(&mut self) -> Option<Vec<u8>> {
         let len = self.read_u32()? as usize;
         if len > MAX_DDL_BUFFER {
@@ -321,13 +344,17 @@ impl DdlWriter {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    /// Writes a DDL NUL-terminated string prefixed by its `u16 LE` length (including `\0`).
+    /// Writes a DDL NUL-terminated string prefixed by its `u16 LE` length (including `\0`),
+    /// truncating safely on a UTF-8 char boundary.
     pub fn write_string(&mut self, s: &str) {
-        let bytes = s.as_bytes();
-        let take = bytes.len().min(MAX_DDL_STRING.saturating_sub(1));
+        let max_bytes = MAX_DDL_STRING.saturating_sub(1);
+        let mut take = s.len().min(max_bytes);
+        while take > 0 && !s.is_char_boundary(take) {
+            take -= 1;
+        }
         let wire_len = (take + 1) as u16;
         self.write_u16(wire_len);
-        self.buf.extend_from_slice(&bytes[..take]);
+        self.buf.extend_from_slice(&s.as_bytes()[..take]);
         self.buf.push(0u8);
     }
 

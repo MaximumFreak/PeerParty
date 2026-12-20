@@ -1,28 +1,82 @@
-//! Ubisoft Services REST, OnlineConfigService, and Storm NAT/Echo + session stand-in.
+//! Ubisoft Services REST, OnlineConfigService, WebSocket notifications, and Storm
+//! NAT/Echo + P2P relay + session stand-in.
 //!
 //! Strictly enforces `LEGAL.md`:
-//! - Store, purchase, checkout, payment, wallet, and subscription routes return `403 Forbidden`.
-//! - Entitlement, inventory, ownership, reward, and unlock routes return `200 OK` with empty lists.
+//! - Store, commerce, purchase, checkout, payment, wallet, catalog, pricing, credits,
+//!   units, and subscription routes return `403 Forbidden`.
+//! - Entitlement, inventory, ownership, reward, and unlock routes return `200 OK` with
+//!   empty lists.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::{Duration, Instant};
 
+use peerparty_core::sync::traced::Mutex;
 use peerparty_protocol::json::Json;
 
 use crate::https::Request;
+use crate::https::tls::TlsStream;
+use crate::util::ws::{OP_CLOSE, OP_PING, OP_PONG, accept_key, frame, parse_frame};
 
 use super::quazal;
 
 /// Default Storm UDP NAT/Echo port (falls back to ephemeral if occupied).
 pub const STORM_PORT_DEFAULT: u16 = 21037;
 
+const MAX_RELAY_PEERS: usize = 64;
+const RELAY_PEER_TTL: Duration = Duration::from_secs(60);
+
 static STORM_UDP_PORT: AtomicU16 = AtomicU16::new(STORM_PORT_DEFAULT);
 
 /// Returns the bound Storm UDP NAT/Echo port (or default before start).
 pub fn storm_udp_port() -> u16 {
     STORM_UDP_PORT.load(Ordering::Relaxed)
+}
+
+struct RelayPeers {
+    peers: HashMap<SocketAddr, Instant>,
+    order: VecDeque<SocketAddr>,
+}
+
+impl RelayPeers {
+    fn new() -> Self {
+        Self {
+            peers: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn record_and_targets(&mut self, sender: SocketAddr) -> Vec<SocketAddr> {
+        let now = Instant::now();
+        self.peers
+            .retain(|_, ts| now.saturating_duration_since(*ts) < RELAY_PEER_TTL);
+        self.order.retain(|addr| self.peers.contains_key(addr));
+
+        if !self.peers.contains_key(&sender) {
+            while self.peers.len() >= MAX_RELAY_PEERS {
+                if let Some(old) = self.order.pop_front() {
+                    self.peers.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(sender);
+        }
+        self.peers.insert(sender, now);
+        self.peers
+            .keys()
+            .copied()
+            .filter(|&addr| addr != sender)
+            .collect()
+    }
+}
+
+fn relay_peers() -> &'static Mutex<RelayPeers> {
+    static RELAY: OnceLock<Mutex<RelayPeers>> = OnceLock::new();
+    RELAY.get_or_init(|| Mutex::new("ubisoft.storm_relay", RelayPeers::new()))
 }
 
 /// Ensures the Storm UDP NAT/Echo responder is bound once on `ip` and registered
@@ -61,10 +115,38 @@ fn serve_storm_udp(sock: UdpSocket) {
         let Ok((n, peer)) = sock.recv_from(&mut buf) else {
             continue;
         };
-        if let Some(reply) = handle_storm_udp(&buf[..n], peer) {
-            let _ = sock.send_to(&reply, peer);
+        for (target, payload) in handle_storm_udp_relay(&buf[..n], peer) {
+            let _ = sock.send_to(&payload, target);
         }
     }
+}
+
+/// Handles a single Storm UDP datagram, returning `(target, payload)` sends.
+///
+/// - NAT/Echo probes (`udp:/...`, `NAT...`, or short probes `<= 16` bytes) reply directly
+///   to the sender with `udp:/address=<ip>;port=<port>\0`.
+/// - Larger P2P packets are relayed to other active Storm peers (if any are registered)
+///   in addition to echoing to the sender with observed `ip:port` appended when no peers
+///   are registered yet.
+pub fn handle_storm_udp_relay(packet: &[u8], peer: SocketAddr) -> Vec<(SocketAddr, Vec<u8>)> {
+    if packet.is_empty() || packet.len() > 2048 {
+        return Vec::new();
+    }
+    if packet.starts_with(b"udp:/") || packet.starts_with(b"NAT") || packet.len() <= 16 {
+        let _ = relay_peers().lock().record_and_targets(peer);
+        return handle_storm_udp(packet, peer)
+            .into_iter()
+            .map(|p| (peer, p))
+            .collect();
+    }
+    let targets = relay_peers().lock().record_and_targets(peer);
+    if !targets.is_empty() {
+        return targets.into_iter().map(|t| (t, packet.to_vec())).collect();
+    }
+    handle_storm_udp(packet, peer)
+        .into_iter()
+        .map(|p| (peer, p))
+        .collect()
 }
 
 /// Handles a single Storm / Quazal NAT-Echo UDP datagram.
@@ -94,6 +176,76 @@ pub fn handle_storm_udp(packet: &[u8], peer: SocketAddr) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Lightweight TLS WebSocket upgrade handler for Ubisoft Services notification streams.
+pub fn serve_ws(mut stream: TlsStream, req: &Request, leftover: Vec<u8>) {
+    let Some(key) = req.header("Sec-WebSocket-Key") else {
+        return;
+    };
+    let accept = accept_key(key.trim());
+    let mut resp = format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n"
+    );
+    if let Some(proto) = req.header("Sec-WebSocket-Protocol")
+        && let Some(first) = proto.split(',').next().map(str::trim)
+        && !first.is_empty()
+    {
+        resp.push_str(&format!("Sec-WebSocket-Protocol: {first}\r\n"));
+    }
+    resp.push_str("\r\n");
+    if stream.write_all(resp.as_bytes()).is_err() {
+        return;
+    }
+
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let mut buf = leftover;
+    let mut tmp = [0u8; 4096];
+    let mut last_activity = Instant::now();
+    const MAX_BUF: usize = 64 * 1024;
+    const IDLE_LIMIT: Duration = Duration::from_secs(120);
+
+    loop {
+        while let Some((_fin, opcode, payload, consumed)) = parse_frame(&buf) {
+            buf.drain(..consumed);
+            last_activity = Instant::now();
+            match opcode {
+                OP_PING => {
+                    let pong = frame(OP_PONG, &payload);
+                    if stream.write_all(&pong).is_err() {
+                        return;
+                    }
+                }
+                OP_CLOSE => {
+                    let close = frame(OP_CLOSE, &[]);
+                    let _ = stream.write_all(&close);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if buf.len() > MAX_BUF || last_activity.elapsed() > IDLE_LIMIT {
+            return;
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) => return,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                last_activity = Instant::now();
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return,
+        }
+    }
+}
+
 /// Dispatches Ubisoft Services REST, OnlineConfigService, and Storm HTTP/HTTPS requests.
 pub fn handle_http(
     req: &Request,
@@ -104,6 +256,7 @@ pub fn handle_http(
     let path_only = req.path.split('?').next().unwrap_or(req.path.as_str());
     let lower = path_only.to_ascii_lowercase();
     let method = req.method.to_ascii_uppercase();
+    let lan_ip = super::reachable_lan_ip(server_ip);
 
     if crate::config::HookConfig::global().log.ubisoft_trace {
         crate::log!("ubisoft http {method} {path_only}");
@@ -128,7 +281,7 @@ pub fn handle_http(
 
     // 3. OnlineConfigService (Quazal bootstrap config).
     if lower.contains("onlineconfigservice") || lower.contains("getonlineconfig") {
-        let sandbox_url = format!("prudp:/address={server_ip};port={auth_port}");
+        let sandbox_url = format!("prudp:/address={lan_ip};port={auth_port}");
         let ws_url = format!("https://{server_ip}/");
         let body = format!(
             r#"[{{"Name":"SandboxUrl","Values":[{}]}},{{"Name":"SandboxUrlWS","Values":[{}]}},{{"Name":"uplay_DownloadIndexUrl","Values":[]}},{{"Name":"ConnectionTimeout","Values":["30000"]}}]"#,
@@ -143,7 +296,7 @@ pub fn handle_http(
         if method == "DELETE" {
             return (200, "{}".to_string());
         }
-        return (200, build_session_json(req, server_ip));
+        return (200, build_session_json(req, lan_ip));
     }
 
     // 5. Friends list (returns PeerParty LAN peers).
@@ -164,15 +317,15 @@ pub fn handle_http(
 
     // 7. Storm / Ubisoft matchmaking sessions CRUD.
     if lower.contains("/sessions") {
-        return handle_storm_sessions(&method, path_only, req, server_ip, storm_port);
+        return handle_storm_sessions(&method, path_only, req, lan_ip, storm_port);
     }
 
     // 8. Storm NAT / Relay discovery endpoints.
     if lower.contains("/nat") || lower.contains("/relay") || lower.contains("/storm") {
-        let nat_url = format!("udp:/address={server_ip};port={storm_port}");
+        let nat_url = format!("udp:/address={lan_ip};port={storm_port}");
         let body = format!(
             r#"{{"natType":"Open","address":{},"port":{},"relayUrl":{},"echoUrl":{}}}"#,
-            json_str(&server_ip.to_string()),
+            json_str(&lan_ip.to_string()),
             storm_port,
             json_str(&nat_url),
             json_str(&nat_url)
@@ -180,12 +333,32 @@ pub fn handle_http(
         return (200, body);
     }
 
-    // 9. Application / space parameters & configuration.
-    if lower.contains("/parameters") {
-        return (200, r#"{"parameters":{}}"#.to_string());
+    // 9. Application / space parameters & richer configuration.
+    if lower.starts_with("/v1/applications/") && lower.ends_with("/parameters")
+        || lower.starts_with("/v1/spaces/") && lower.ends_with("/parameters")
+        || lower.contains("/parameters")
+    {
+        let sandbox_url = format!("prudp:/address={lan_ip};port={auth_port}");
+        let ws_url = format!("wss://{server_ip}/v1/notifications");
+        let body = format!(
+            r#"{{"parameters":{{"SandboxUrl":{},"WebSocketUrl":{},"StormPort":{},"ConnectionTimeout":30000,"Features":["matchmaking","sessions","presence"]}}}}"#,
+            json_str(&sandbox_url),
+            json_str(&ws_url),
+            storm_port
+        );
+        return (200, body);
     }
     if lower.contains("/configuration") {
-        return (200, r#"{"configuration":{}}"#.to_string());
+        let sandbox_url = format!("prudp:/address={lan_ip};port={auth_port}");
+        let ws_url = format!("wss://{server_ip}/v1/notifications");
+        let nat_url = format!("udp:/address={lan_ip};port={storm_port}");
+        let body = format!(
+            r#"{{"configuration":{{"sandboxUrl":{},"websocketUrl":{},"natRelayUrl":{},"features":{{"multiplayer":true,"matchmaking":true,"presence":true,"store":false}},"events":{{"enabled":false}},"gatewayResources":{{}}}}}}"#,
+            json_str(&sandbox_url),
+            json_str(&ws_url),
+            json_str(&nat_url),
+        );
+        return (200, body);
     }
 
     // Generic OK for ancillary health / entity / sandbox checks on Ubisoft multiplayer hosts.
@@ -195,6 +368,12 @@ pub fn handle_http(
 fn is_store_path(lower: &str) -> bool {
     [
         "/store",
+        "/commerce",
+        "/offers",
+        "/catalog",
+        "/pricing",
+        "/credits",
+        "/units",
         "/purchase",
         "/checkout",
         "/payment",
@@ -209,20 +388,24 @@ fn is_store_path(lower: &str) -> bool {
 }
 
 fn is_entitlement_path(lower: &str) -> bool {
-    [
-        "/entitlement",
-        "/inventory",
-        "/ownership",
-        "/reward",
-        "/unlock",
-        "/dlc",
-        "/license",
-        "/actions",
-        "/club/",
-    ]
-    .iter()
-    .any(|seg| lower.contains(seg))
-        || lower.ends_with("/club")
+    lower.split('/').filter(|s| !s.is_empty()).any(|seg| {
+        matches!(
+            seg,
+            "entitlement"
+                | "entitlements"
+                | "inventory"
+                | "ownership"
+                | "reward"
+                | "rewards"
+                | "unlock"
+                | "unlocks"
+                | "dlc"
+                | "license"
+                | "licenses"
+                | "actions"
+                | "club"
+        )
+    })
 }
 
 fn build_session_json(req: &Request, server_ip: Ipv4Addr) -> String {
@@ -288,27 +471,63 @@ fn build_friends_json() -> String {
     format!(r#"{{"friends":[{}]}}"#, entries.join(","))
 }
 
-fn extract_session_id(path: &str) -> Option<u32> {
-    let mut segs = path.trim_end_matches('/').split('/');
-    while let Some(seg) = segs.next() {
-        if seg.eq_ignore_ascii_case("sessions") {
-            return segs.next().and_then(|id| id.parse::<u32>().ok());
-        }
+enum SessionRef {
+    Numeric(u32),
+    Uuid(String),
+}
+
+fn is_uuid_like(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+fn extract_session_ref(path: &str) -> Option<(SessionRef, Option<u32>)> {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let idx = segs
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case("sessions"))?;
+    let id_seg = *segs.get(idx + 1)?;
+    let session_ref = if let Ok(n) = id_seg.parse::<u32>() {
+        SessionRef::Numeric(n)
+    } else if is_uuid_like(id_seg) {
+        SessionRef::Uuid(id_seg.to_ascii_lowercase())
+    } else {
+        return None;
+    };
+    let target_player = if segs
+        .get(idx + 2)
+        .is_some_and(|s| s.eq_ignore_ascii_case("players"))
+    {
+        segs.get(idx + 3).and_then(|p| p.parse::<u32>().ok())
+    } else {
+        None
+    };
+    Some((session_ref, target_player))
+}
+
+fn resolve_session_ref(sref: &SessionRef) -> Option<u32> {
+    match sref {
+        SessionRef::Numeric(n) => Some(*n),
+        SessionRef::Uuid(u) => quazal::resolve_session_uuid(u),
     }
-    None
 }
 
 fn handle_storm_sessions(
     method: &str,
     path: &str,
     req: &Request,
-    server_ip: Ipv4Addr,
+    lan_ip: Ipv4Addr,
     storm_port: u16,
 ) -> (u16, String) {
-    let default_url = format!("udp:/address={server_ip};port={storm_port}");
-
-    // Extract session ID from `/sessions/<id>`, `/sessions/<id>/`, or `/sessions/<id>/<subroute>`.
-    let trailing_id = extract_session_id(path);
+    let default_url = format!("udp:/address={lan_ip};port={storm_port}");
+    let parsed_ref = extract_session_ref(path);
+    let trailing_id = parsed_ref
+        .as_ref()
+        .and_then(|(r, _)| resolve_session_ref(r));
+    let target_player = parsed_ref.as_ref().and_then(|(_, p)| *p);
 
     match method {
         "POST" => {
@@ -343,7 +562,13 @@ fn handle_storm_sessions(
                 .as_ref()
                 .and_then(|j| j.get("hostPeerUrl").as_str().map(str::to_string))
                 .filter(|s| !s.is_empty())
+                .map(|u| super::sanitize_host_url(&u, lan_ip))
                 .unwrap_or(default_url);
+            let session_uuid = parsed
+                .as_ref()
+                .and_then(|j| j.get("sessionUuid").as_str().map(str::to_string))
+                .filter(|s| is_uuid_like(s))
+                .map(|s| s.to_ascii_lowercase());
             let mut attrs = HashMap::new();
             if let Some(obj) = parsed.as_ref().map(|j| j.get("attributes").as_obj()) {
                 for (k, v) in obj.iter().take(16) {
@@ -352,7 +577,15 @@ fn handle_storm_sessions(
                     }
                 }
             }
-            let rec = quazal::create_session(type_id, name, max_players, host_url, attrs);
+            let rec = quazal::create_session_with_host(
+                type_id,
+                name,
+                max_players,
+                quazal::local_pid(),
+                host_url,
+                attrs,
+                session_uuid,
+            );
             (201, render_session_json(&rec))
         }
         "PUT" | "PATCH" => {
@@ -390,12 +623,16 @@ fn handle_storm_sessions(
                     r#"{"errorCode":400,"message":"Missing session ID"}"#.to_string(),
                 );
             };
-            let _ = quazal::leave_session(sid, quazal::local_pid(), true);
+            if let Some(pid) = target_player {
+                let _ = quazal::remove_player_from_session(sid, pid);
+            } else {
+                let _ = quazal::leave_session(sid, quazal::local_pid(), true);
+            }
             (200, "{}".to_string())
         }
         _ => {
-            if let Some(sid) = trailing_id {
-                return match quazal::find_session(sid) {
+            if let Some((ref sref, _)) = parsed_ref {
+                return match resolve_session_ref(sref).and_then(quazal::find_session) {
                     Some(rec) => (200, render_session_json(&rec)),
                     None => (
                         404,
@@ -420,8 +657,12 @@ fn render_session_json(rec: &quazal::SessionRecord) -> String {
         .map(|(k, v)| format!("{}:{}", json_str(k), json_str(v)))
         .collect();
     attr_pairs.sort();
+    let uuid_field = match rec.session_uuid {
+        Some(ref u) => format!(r#","sessionUuid":{}"#, json_str(u)),
+        None => String::new(),
+    };
     format!(
-        r#"{{"sessionId":{},"typeId":{},"name":{},"hostPid":{},"hostPeerUrl":{},"maxPlayers":{},"players":[{}],"attributes":{{{}}}}}"#,
+        r#"{{"sessionId":{},"typeId":{},"name":{},"hostPid":{},"hostPeerUrl":{},"maxPlayers":{},"players":[{}],"attributes":{{{}}}{}}}"#,
         rec.session_id,
         rec.type_id,
         json_str(&rec.name),
@@ -430,6 +671,7 @@ fn render_session_json(rec: &quazal::SessionRecord) -> String {
         rec.max_players,
         players.join(","),
         attr_pairs.join(","),
+        uuid_field,
     )
 }
 
