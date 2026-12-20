@@ -63,6 +63,20 @@ fn pe32_has_data_dir(opt_size: u16, num_dirs: u32, dir_index: u32) -> bool {
     dir_index < num_dirs && usize::from(opt_size) >= end
 }
 
+/// Returns the RVA of `table_rva + index * elem_size` if the math does not overflow
+/// and the entire element fits within `image_size`.
+fn pe32_table_entry_rva(
+    table_rva: u32,
+    index: u32,
+    elem_size: u32,
+    image_size: u32,
+) -> Option<u32> {
+    let offset = index.checked_mul(elem_size)?;
+    let rva = table_rva.checked_add(offset)?;
+    let end = rva.checked_add(elem_size)?;
+    (end <= image_size).then_some(rva)
+}
+
 pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> Result<(), String> {
     unsafe {
         let h = pi.hProcess;
@@ -79,10 +93,16 @@ pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> 
             .and_then(|a| a.checked_add(4))
             .ok_or("PE header overflow")?;
         let opt_size = read_u16(h, coff + 16)?;
+        if opt_size < 20 {
+            return Err("PE optional header too short".into());
+        }
         let opt = coff.checked_add(20).ok_or("PE header overflow")?;
         // AddressOfEntryPoint: signature (4) + file header (20) + 16.
         let entry = base
-            .checked_add(read_u32(h, opt + 16)?)
+            .checked_add(read_u32(
+                h,
+                opt.checked_add(16).ok_or("PE header overflow")?,
+            )?)
             .ok_or("PE entry point overflow")?;
         // PE32 data directories start 96 bytes into the optional header (24 bytes in);
         // the CLR header is the 15th (index 14). Check SizeOfOptionalHeader and
@@ -375,10 +395,17 @@ unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Stri
         if !pe32_has_data_dir(opt_size, num_dirs, 0) {
             return Ok(None);
         }
+        let image_size = read_u32(h, opt + 56)?;
         // PE32 data directories start at +96; the export directory is the first.
         let export_rva = read_u32(h, opt + 96)?;
         let export_size = read_u32(h, opt + 100)?;
-        if export_rva == 0 {
+        if export_rva == 0 || export_size < 40 {
+            return Ok(None);
+        }
+        let dir_end = export_rva
+            .checked_add(export_size)
+            .ok_or("export directory overflow")?;
+        if dir_end > image_size {
             return Ok(None);
         }
         let dir = base
@@ -386,20 +413,22 @@ unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Stri
             .ok_or("export directory overflow")?;
         let n_funcs = read_u32(h, dir + 20)?;
         let n_names = read_u32(h, dir + 24)?;
-        let funcs = base
-            .checked_add(read_u32(h, dir + 28)?)
-            .ok_or("export table overflow")?;
-        let names = base
-            .checked_add(read_u32(h, dir + 32)?)
-            .ok_or("export table overflow")?;
-        let ords = base
-            .checked_add(read_u32(h, dir + 36)?)
-            .ok_or("export table overflow")?;
+        let funcs_rva = read_u32(h, dir + 28)?;
+        let names_rva = read_u32(h, dir + 32)?;
+        let ords_rva = read_u32(h, dir + 36)?;
         // Export names are sorted, so binary search.
         let (mut lo, mut hi) = (0u32, n_names);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let name_rva = read_u32(h, names + mid * 4)?;
+            let name_ptr_rva = pe32_table_entry_rva(names_rva, mid, 4, image_size)
+                .ok_or("export name table out of bounds")?;
+            let name_ptr_addr = base
+                .checked_add(name_ptr_rva)
+                .ok_or("export name table overflow")?;
+            let name_rva = read_u32(h, name_ptr_addr)?;
+            if name_rva >= image_size {
+                return Ok(None);
+            }
             let name_addr = base
                 .checked_add(name_rva)
                 .ok_or("export name RVA overflow")?;
@@ -408,13 +437,25 @@ unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Stri
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => {
-                    let ord = read_u16(h, ords + mid * 2)? as u32;
+                    let ord_rva = pe32_table_entry_rva(ords_rva, mid, 2, image_size)
+                        .ok_or("export ordinal table out of bounds")?;
+                    let ord_addr = base
+                        .checked_add(ord_rva)
+                        .ok_or("export ordinal table overflow")?;
+                    let ord = read_u16(h, ord_addr)? as u32;
                     if ord >= n_funcs {
                         return Ok(None);
                     }
-                    let rva = read_u32(h, funcs + ord * 4)?;
-                    let forwarder =
-                        rva >= export_rva && rva < export_rva.saturating_add(export_size);
+                    let func_ptr_rva = pe32_table_entry_rva(funcs_rva, ord, 4, image_size)
+                        .ok_or("export function table out of bounds")?;
+                    let func_ptr_addr = base
+                        .checked_add(func_ptr_rva)
+                        .ok_or("export function table overflow")?;
+                    let rva = read_u32(h, func_ptr_addr)?;
+                    if rva >= image_size {
+                        return Ok(None);
+                    }
+                    let forwarder = rva >= export_rva && rva < dir_end;
                     return Ok((!forwarder).then(|| base.checked_add(rva)).flatten());
                 }
             }
@@ -660,7 +701,7 @@ unsafe fn write_code(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::pe32_has_data_dir;
+    use super::{pe32_has_data_dir, pe32_table_entry_rva};
 
     #[test]
     fn pe32_data_dir_bounds_reject_short_or_truncated_headers() {
@@ -686,5 +727,18 @@ mod tests {
 
         // Overflow safety on extreme directory indices.
         assert!(!pe32_has_data_dir(u16::MAX, u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn pe32_table_entry_bounds_reject_overflow_and_oob() {
+        assert_eq!(pe32_table_entry_rva(0x1000, 0, 4, 0x1004), Some(0x1000));
+        assert_eq!(pe32_table_entry_rva(0x1000, 1, 4, 0x1004), None);
+        assert_eq!(pe32_table_entry_rva(0x1000, 3, 2, 0x1008), Some(0x1006));
+        assert_eq!(pe32_table_entry_rva(0x1000, 3, 2, 0x1007), None);
+        assert_eq!(
+            pe32_table_entry_rva(0x1000, u32::MAX / 2, 4, u32::MAX),
+            None
+        );
+        assert_eq!(pe32_table_entry_rva(u32::MAX - 2, 0, 4, u32::MAX), None);
     }
 }
