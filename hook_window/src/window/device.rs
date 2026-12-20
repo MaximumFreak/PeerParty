@@ -159,13 +159,17 @@ pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32
         };
         let mut iface_ok = false;
         let mut iface_err = None;
-        if let Some((buf, _)) = &job.removal {
+        if let Some((buf, _)) = &job.removal
+            && !buf.is_empty()
+        {
             match send_iface(DBT_DEVICEREMOVECOMPLETE, buf) {
                 Ok(()) => iface_ok = true,
                 Err(e) => iface_err = Some(e),
             }
         }
-        if let Some((buf, _)) = &job.arrival {
+        if let Some((buf, _)) = &job.arrival
+            && !buf.is_empty()
+        {
             match send_iface(DBT_DEVICEARRIVAL, buf) {
                 Ok(()) => iface_ok = true,
                 Err(e) => iface_err = Some(e),
