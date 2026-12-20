@@ -59,6 +59,29 @@ unsafe fn core_of_mgr<'a, T>(
     }
 }
 
+/// Maximum payload accepted from a game calling `SendLobbyMessage` (64 KiB).
+const MAX_LOBBY_MESSAGE_LEN: usize = 64 * 1024;
+/// Maximum payload accepted from a game calling lobby/P2P network send (1 MiB).
+const MAX_NETWORK_MESSAGE_LEN: usize = 1024 * 1024;
+/// Maximum file size accepted from a game calling `StorageManager::Write` (16 MiB).
+const MAX_STORAGE_WRITE_LEN: usize = 16 * 1024 * 1024;
+
+/// Validates a game-supplied `(ptr, len)` byte buffer against `max_len`, `isize::MAX`,
+/// address wraparound, and memory readability before creating a slice.
+unsafe fn bounded_payload<'a>(ptr: *const u8, len: u32, max_len: usize) -> Option<&'a [u8]> {
+    let len = usize::try_from(len).ok()?;
+    if len == 0 {
+        return Some(&[]);
+    }
+    if ptr.is_null() || len > max_len {
+        return None;
+    }
+    if !crate::sys::read::readable(ptr as usize, len) {
+        return None;
+    }
+    unsafe { crate::sys::ffi::bounded_bytes(ptr, len, max_len) }
+}
+
 fn invoke_result(cb: ResultCallback, data: usize, result: i32) {
     if let Some(f) = cb {
         unsafe { f(data as *mut c_void, result) };
@@ -1793,17 +1816,15 @@ ffi_fn! {
             return;
         };
         let cb_data = callback_data as usize;
-        if data_ptr.is_null() && data_length > 0 {
+        let Some(payload) =
+            (unsafe { bounded_payload(data_ptr, data_length, MAX_LOBBY_MESSAGE_LEN) })
+        else {
             lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                 invoke_result(callback, cb_data, DISCORD_RESULT_INVALID_PAYLOAD);
             });
             return;
-        }
-        let payload = if data_ptr.is_null() || data_length == 0 {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(data_ptr, data_length as usize) }.to_vec()
         };
+        let payload = payload.to_vec();
         let mut st = lock_sdk(&core.state, "discord.lobby");
         let Some(local) = st.lobbies.get(&lobby_id) else {
             st.push_cb(move || invoke_result(callback, cb_data, DISCORD_RESULT_NOT_FOUND));
@@ -2064,13 +2085,9 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
-        if data.is_null() && data_length > 0 {
+        let Some(payload) = (unsafe { bounded_payload(data, data_length, MAX_NETWORK_MESSAGE_LEN) })
+        else {
             return DISCORD_RESULT_INVALID_PAYLOAD;
-        }
-        let payload = if data.is_null() || data_length == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(data, data_length as usize) }
         };
         let mut st = lock_sdk(&core.state, "discord.lobby");
         let reliable = st
@@ -2218,13 +2235,9 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
-        if data.is_null() && data_length > 0 {
+        let Some(payload) = (unsafe { bounded_payload(data, data_length, MAX_NETWORK_MESSAGE_LEN) })
+        else {
             return DISCORD_RESULT_INVALID_PAYLOAD;
-        }
-        let payload = if data.is_null() || data_length == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(data, data_length as usize) }
         };
         let mut st = lock_sdk(&core.state, "discord.net");
         let reliable = st
@@ -2642,9 +2655,10 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
-        if data.is_null() && data_length > 0 {
+        let Some(bytes) = (unsafe { bounded_payload(data, data_length, MAX_STORAGE_WRITE_LEN) })
+        else {
             return DISCORD_RESULT_INVALID_PAYLOAD;
-        }
+        };
         let path = match storage_file_path(core, name) {
             Ok(p) => p,
             Err(e) => return e,
@@ -2655,11 +2669,6 @@ ffi_fn! {
             }
             ipc::local_store("Discord", parent);
         }
-        let bytes = if data.is_null() || data_length == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(data, data_length as usize) }
-        };
         if std::fs::write(&path, bytes).is_err() {
             return DISCORD_RESULT_INTERNAL_ERROR;
         }
