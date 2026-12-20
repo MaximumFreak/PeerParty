@@ -498,65 +498,67 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
         let canceled = || req.canceled.load(Ordering::Relaxed);
         let result = match &data {
             None => NOT_FOUND,
-            Some(d) => {
-                let total = d.len() as u32;
-                let mut at = 0usize;
-                let mut result = SUCCESS;
-                loop {
-                    if canceled() {
-                        result = CANCELED;
-                        break;
-                    }
-                    let end = at.saturating_add(chunk).min(d.len());
-                    let info = ReadData {
-                        client_data: cd,
-                        local,
-                        filename: c_name.as_ptr(),
-                        total,
-                        last: (end == d.len()) as i32,
-                        length: (end - at) as u32,
-                        data: if end == at {
-                            std::ptr::null()
-                        } else {
-                            d[at..].as_ptr()
-                        },
-                    };
-                    let answer = if data_cb == 0 {
-                        READ_CONTINUE
-                    } else {
-                        let f: unsafe extern "system" fn(*const ReadData) -> i32 =
-                            unsafe { std::mem::transmute(data_cb) };
-                        unsafe { f(&info) }
-                    };
-                    if progress_cb != 0 {
-                        let p = Progress {
+            Some(d) => match u32::try_from(d.len()) {
+                Err(_) => LIMIT_EXCEEDED,
+                Ok(total) => {
+                    let mut at = 0usize;
+                    let mut result = SUCCESS;
+                    loop {
+                        if canceled() {
+                            result = CANCELED;
+                            break;
+                        }
+                        let end = at.saturating_add(chunk).min(d.len());
+                        let info = ReadData {
                             client_data: cd,
                             local,
                             filename: c_name.as_ptr(),
-                            transferred: end as u32,
                             total,
+                            last: (end == d.len()) as i32,
+                            length: (end - at) as u32,
+                            data: if end == at {
+                                std::ptr::null()
+                            } else {
+                                d[at..].as_ptr()
+                            },
                         };
-                        unsafe { call(progress_cb, &p) };
-                    }
-                    if answer != READ_CONTINUE {
-                        result = if answer == READ_CANCEL {
-                            CANCELED
+                        let answer = if data_cb == 0 {
+                            READ_CONTINUE
                         } else {
-                            FAILED
+                            let f: unsafe extern "system" fn(*const ReadData) -> i32 =
+                                unsafe { std::mem::transmute(data_cb) };
+                            unsafe { f(&info) }
                         };
-                        break;
+                        if progress_cb != 0 {
+                            let p = Progress {
+                                client_data: cd,
+                                local,
+                                filename: c_name.as_ptr(),
+                                transferred: end as u32,
+                                total,
+                            };
+                            unsafe { call(progress_cb, &p) };
+                        }
+                        if answer != READ_CONTINUE {
+                            result = if answer == READ_CANCEL {
+                                CANCELED
+                            } else {
+                                FAILED
+                            };
+                            break;
+                        }
+                        if canceled() {
+                            result = CANCELED;
+                            break;
+                        }
+                        at = end;
+                        if at >= d.len() {
+                            break;
+                        }
                     }
-                    if canceled() {
-                        result = CANCELED;
-                        break;
-                    }
-                    at = end;
-                    if at >= d.len() {
-                        break;
-                    }
+                    result
                 }
-                result
-            }
+            },
         };
         req.done.store(true, Ordering::Relaxed);
         let info = FileDone {

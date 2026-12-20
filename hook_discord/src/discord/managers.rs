@@ -2565,9 +2565,12 @@ ffi_fn! {
         let Ok(bytes) = std::fs::read(&path) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
-        if bytes.len() > data_length as usize {
+        let Ok(byte_len) = u32::try_from(bytes.len()) else {
+            return DISCORD_RESULT_INTERNAL_ERROR;
+        };
+        if byte_len > data_length {
             if !read.is_null() {
-                unsafe { *read = bytes.len() as u32 };
+                unsafe { *read = byte_len };
             }
             return DISCORD_RESULT_INSUFFICIENT_BUFFER;
         }
@@ -2575,7 +2578,7 @@ ffi_fn! {
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
         }
         if !read.is_null() {
-            unsafe { *read = bytes.len() as u32 };
+            unsafe { *read = byte_len };
         }
         DISCORD_RESULT_OK
     }
