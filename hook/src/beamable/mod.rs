@@ -132,7 +132,7 @@ pub fn dispatch(
     if clean.starts_with("/api/auth/") || clean.starts_with("/basic/auth/") {
         return auth::handle_auth(method, path, body, scope_header);
     }
-    if clean.starts_with("/basic/accounts/") {
+    if clean.starts_with("/basic/accounts/") || clean.starts_with("/object/accounts/") {
         return auth::handle_accounts(method, path, body);
     }
     if clean.starts_with("/basic/session") {
@@ -205,6 +205,11 @@ pub fn dispatch(
     )
 }
 
+fn scope_header(req: &Request) -> Option<&str> {
+    req.header("x-beam-scope")
+        .or_else(|| req.header("x-de-scope"))
+}
+
 /// Top-level HTTPS handler registered on PeerParty's local TLS server.
 fn handle(req: &Request) -> (u16, String) {
     ws::ensure_pump();
@@ -235,8 +240,7 @@ fn handle(req: &Request) -> (u16, String) {
 
     let body = std::str::from_utf8(&req.body).unwrap_or("");
     let host = req.header("host").unwrap_or("api.beamable.com");
-    let scope = req.header("x-beam-scope");
-    dispatch(&req.method, &req.path, body, host, scope)
+    dispatch(&req.method, &req.path, body, host, scope_header(req))
 }
 
 #[cfg(test)]
@@ -284,5 +288,37 @@ mod tests {
                 .get_str("provider"),
             Some("beamable")
         );
+
+        let (c4, b4) = dispatch(
+            "GET",
+            "/object/accounts/12345",
+            "",
+            "api.beamable.com",
+            None,
+        );
+        assert_eq!(c4, 200);
+        assert!(Json::parse(&b4).expect("json").get("id").as_i64().is_some());
+    }
+
+    #[test]
+    fn scope_header_prefers_x_beam_scope_and_falls_back_to_x_de_scope() {
+        let legacy = Request {
+            method: "POST".into(),
+            path: "/basic/auth/token".into(),
+            headers: vec![("X-DE-SCOPE".into(), "42.DE_LEGACY".into())],
+            body: Vec::new(),
+        };
+        assert_eq!(scope_header(&legacy), Some("42.DE_LEGACY"));
+
+        let both = Request {
+            method: "POST".into(),
+            path: "/basic/auth/token".into(),
+            headers: vec![
+                ("X-DE-SCOPE".into(), "42.DE_LEGACY".into()),
+                ("X-BEAM-SCOPE".into(), "99.DE_NEW".into()),
+            ],
+            body: Vec::new(),
+        };
+        assert_eq!(scope_header(&both), Some("99.DE_NEW"));
     }
 }

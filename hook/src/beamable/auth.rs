@@ -400,15 +400,72 @@ pub fn handle_auth(
     }
 }
 
-/// Handles `/basic/accounts/*` endpoints.
+/// Handles `/basic/accounts/*` and `/object/accounts/{objectId}/*` endpoints.
 pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
     let (tag, default_name) = local_identity();
-    let clean = path.split('?').next().unwrap_or(path);
+    let clean = path.split('?').next().unwrap_or(path).trim_end_matches('/');
+    let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
     let parsed = Json::parse(body);
 
     let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.auth");
     if st.alias.is_empty() {
         st.alias = clamp_str(&default_name);
+    }
+
+    if let ["object", "accounts", _, rest @ ..] = segs.as_slice() {
+        return match (method, rest) {
+            ("GET", [] | ["me"]) => (200, account_view_json(&st, tag, &default_name).to_string()),
+            ("PUT", [] | ["me"]) => {
+                if let Some(obj) = parsed.as_ref() {
+                    if let Some(lang) = obj.get_str("language")
+                        && !lang.trim().is_empty()
+                    {
+                        st.language = clamp_str(lang);
+                    }
+                    if let Some(country) = obj.get_str("country")
+                        && !country.trim().is_empty()
+                    {
+                        st.country = clamp_str(country);
+                    }
+                    if let Some(u) = obj.get_str("userName")
+                        && !u.trim().is_empty()
+                    {
+                        st.alias = clamp_str(u);
+                    }
+                }
+                (200, account_view_json(&st, tag, &default_name).to_string())
+            }
+            ("GET", ["available", ..]) => (
+                200,
+                Json::obj(vec![("available", Json::Bool(true))]).to_string(),
+            ),
+            ("GET", ["search" | "find"]) => {
+                let mut accounts = vec![account_view_json(&st, tag, &default_name)];
+                drop(st);
+                if let Some(lan) = crate::net::lan_if_started() {
+                    for (peer_id, peer_name) in lan.peers() {
+                        let pt = gamer_tag_of(peer_id);
+                        if pt != tag {
+                            accounts.push(Json::obj(vec![
+                                ("id", Json::int(pt)),
+                                ("alias", Json::str(&peer_name)),
+                                ("deviceIds", Json::Arr(Vec::new())),
+                                ("scopes", Json::Arr(vec![Json::str("player")])),
+                                ("thirdPartyAppAssociations", Json::Arr(Vec::new())),
+                            ]));
+                        }
+                    }
+                }
+                (
+                    200,
+                    Json::obj(vec![("accounts", Json::Arr(accounts))]).to_string(),
+                )
+            }
+            _ => (
+                404,
+                error_json(404, "ERR_NOT_FOUND", "account endpoint not found"),
+            ),
+        };
     }
 
     match (method, clean) {
@@ -766,5 +823,30 @@ mod tests {
     fn iso_utc_formats_epoch_and_known_date() {
         assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso_utc(1_700_000_000), "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn object_accounts_endpoints_return_account_and_availability() {
+        let (c1, b1) = handle_accounts("GET", "/object/accounts/12345/", "");
+        assert_eq!(c1, 200);
+        assert!(Json::parse(&b1).expect("json").get("id").as_i64().is_some());
+
+        let (c2, b2) = handle_accounts(
+            "PUT",
+            "/object/accounts/12345/me",
+            r#"{"userName":"AuditPlayer","language":"en"}"#,
+        );
+        assert_eq!(c2, 200);
+        assert_eq!(
+            Json::parse(&b2).expect("json").get_str("alias"),
+            Some("AuditPlayer")
+        );
+
+        let (c3, b3) = handle_accounts("GET", "/object/accounts/12345/available/device-id", "");
+        assert_eq!(c3, 200);
+        assert_eq!(
+            Json::parse(&b3).expect("json").get_bool("available"),
+            Some(true)
+        );
     }
 }
