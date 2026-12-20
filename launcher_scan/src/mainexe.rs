@@ -317,16 +317,22 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
         return None;
     }
     let opt = nt.checked_add(24)?;
+    let opt_size = usize::from(rd16(nt.checked_add(20)?)?);
+    let opt_end = opt.checked_add(opt_size)?;
     let dirs = match rd16(opt)? {
         0x20b => opt.checked_add(112)?,
         0x10b => opt.checked_add(96)?,
         _ => return None,
     };
     // The fifth data directory names the certificate table by its file offset.
-    let certificate = rd32(dirs.checked_sub(4)?)? > 4 && {
-        let (at, size) = (rd32(dirs.checked_add(32)?)?, rd32(dirs.checked_add(36)?)?);
-        size > 0 && u64::from(at) + u64::from(size) <= len
-    };
+    // Ensure SizeOfOptionalHeader covers both NumberOfRvaAndSizes (dirs - 4..dirs)
+    // and DataDirectory[4] (dirs + 32..dirs + 40).
+    let certificate = dirs.checked_add(40).is_some_and(|end| end <= opt_end)
+        && rd32(dirs.checked_sub(4)?)? > 4
+        && {
+            let (at, size) = (rd32(dirs.checked_add(32)?)?, rd32(dirs.checked_add(36)?)?);
+            size > 0 && u64::from(at) + u64::from(size) <= len
+        };
     Some(Build {
         machine: rd16(nt.checked_add(4)?)?,
         stamp: rd32(nt.checked_add(8)?)?,
@@ -669,6 +675,7 @@ mod tests {
         b[0x40..0x44].copy_from_slice(b"PE\0\0");
         b[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
         b[0x48..0x4c].copy_from_slice(&stamp.to_le_bytes());
+        b[0x54..0x56].copy_from_slice(&240u16.to_le_bytes());
         let opt = 0x58;
         b[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
         b[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
@@ -852,6 +859,7 @@ mod tests {
         b[0x40..0x44].copy_from_slice(b"PE\0\0");
         b[0x44..0x46].copy_from_slice(&0x014cu16.to_le_bytes());
         b[0x48..0x4c].copy_from_slice(&stamp.to_le_bytes());
+        b[0x54..0x56].copy_from_slice(&224u16.to_le_bytes());
         let opt = 0x58;
         b[opt..opt + 2].copy_from_slice(&0x10bu16.to_le_bytes());
         b[opt + 92..opt + 96].copy_from_slice(&16u32.to_le_bytes());
@@ -1047,6 +1055,35 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, ["Play.exe"]);
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn short_optional_header_does_not_spoof_certificate() {
+        let mut short_rva_only = pe(1_509_000_000, (9000, 1000), 10_000);
+        short_rva_only[0x54..0x56].copy_from_slice(&112u16.to_le_bytes());
+
+        let mut one_byte_short = pe(1_509_000_000, (9000, 1000), 10_000);
+        one_byte_short[0x54..0x56].copy_from_slice(&151u16.to_le_bytes());
+
+        let mut exact_fit = pe(1_509_000_000, (9000, 1000), 10_000);
+        exact_fit[0x54..0x56].copy_from_slice(&152u16.to_le_bytes());
+
+        let root = write_bytes_tree(
+            "opt-size",
+            "Bounds",
+            &[
+                ("short_rva.exe", short_rva_only),
+                ("one_short.exe", one_byte_short),
+                ("exact_fit.exe", exact_fit),
+            ],
+        );
+
+        let check = |name: &str| build(&root.join(name), 10_000).unwrap().certificate;
+        assert!(!check("short_rva.exe"));
+        assert!(!check("one_short.exe"));
+        assert!(check("exact_fit.exe"));
+
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 }
