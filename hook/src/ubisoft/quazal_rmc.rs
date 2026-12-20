@@ -444,3 +444,51 @@ impl QuazalEndpoint {
         }
     }
 }
+
+pub(super) fn apply_member_status(
+    s: &mut SessionStore,
+    lobby: &str,
+    pid: u32,
+    local: u32,
+    status: MemberStatus,
+) {
+    if matches!(status, MemberStatus::Closed) {
+        let closed_ids: Vec<u32> = s
+            .sessions
+            .iter()
+            .filter_map(|(&sid, rec)| (rec.lobby_id.as_deref() == Some(lobby)).then_some(sid))
+            .collect();
+        for sid in closed_ids {
+            let _ = s.remove_session(sid);
+        }
+        return;
+    }
+    let mut remove_ids = Vec::new();
+    for (&sid, rec) in s.sessions.iter_mut() {
+        if rec.lobby_id.as_deref() != Some(lobby) {
+            continue;
+        }
+        match status {
+            MemberStatus::Joined => {
+                if !rec.participants.contains(&pid)
+                    && (rec.participants.len() as u32) < rec.max_players
+                {
+                    rec.participants.push(pid);
+                }
+            }
+            MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
+                rec.participants.retain(|&p| p != pid);
+                if rec.participants.is_empty() || pid == local {
+                    remove_ids.push(sid);
+                }
+            }
+            MemberStatus::Promoted => {
+                rec.host_pid = pid;
+            }
+            MemberStatus::Closed => {}
+        }
+    }
+    for sid in remove_ids {
+        let _ = s.remove_session(sid);
+    }
+}

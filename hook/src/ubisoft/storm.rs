@@ -191,6 +191,7 @@ pub fn serve_ws(mut stream: TlsStream, req: &Request, leftover: Vec<u8>) {
     if let Some(proto) = req.header("Sec-WebSocket-Protocol")
         && let Some(first) = proto.split(',').next().map(str::trim)
         && !first.is_empty()
+        && !first.contains(['\r', '\n'])
     {
         resp.push_str(&format!("Sec-WebSocket-Protocol: {first}\r\n"));
     }
@@ -212,6 +213,11 @@ pub fn serve_ws(mut stream: TlsStream, req: &Request, leftover: Vec<u8>) {
             last_activity = Instant::now();
             match opcode {
                 OP_PING => {
+                    if payload.len() > 125 {
+                        let close = frame(OP_CLOSE, &[]);
+                        let _ = stream.write_all(&close);
+                        return;
+                    }
                     let pong = frame(OP_PONG, &payload);
                     if stream.write_all(&pong).is_err() {
                         return;
@@ -531,7 +537,13 @@ fn handle_storm_sessions(
 
     match method {
         "POST" => {
-            if let Some(sid) = trailing_id {
+            if parsed_ref.is_some() {
+                let Some(sid) = trailing_id else {
+                    return (
+                        404,
+                        r#"{"errorCode":404,"message":"Session not found"}"#.to_string(),
+                    );
+                };
                 let pid = quazal::local_pid();
                 return match quazal::join_session(sid, pid) {
                     Some(rec) => (200, render_session_json(&rec)),
@@ -589,10 +601,16 @@ fn handle_storm_sessions(
             (201, render_session_json(&rec))
         }
         "PUT" | "PATCH" => {
-            let Some(sid) = trailing_id else {
+            if parsed_ref.is_none() {
                 return (
                     400,
                     r#"{"errorCode":400,"message":"Missing session ID"}"#.to_string(),
+                );
+            }
+            let Some(sid) = trailing_id else {
+                return (
+                    404,
+                    r#"{"errorCode":404,"message":"Session not found"}"#.to_string(),
                 );
             };
             let body_text = String::from_utf8_lossy(&req.body);
@@ -617,10 +635,16 @@ fn handle_storm_sessions(
             }
         }
         "DELETE" => {
-            let Some(sid) = trailing_id else {
+            if parsed_ref.is_none() {
                 return (
                     400,
                     r#"{"errorCode":400,"message":"Missing session ID"}"#.to_string(),
+                );
+            }
+            let Some(sid) = trailing_id else {
+                return (
+                    404,
+                    r#"{"errorCode":404,"message":"Session not found"}"#.to_string(),
                 );
             };
             if let Some(pid) = target_player {

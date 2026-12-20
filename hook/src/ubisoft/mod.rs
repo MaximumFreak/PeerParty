@@ -20,6 +20,8 @@ pub(crate) mod rmc;
 pub(crate) mod storm;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_review;
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
