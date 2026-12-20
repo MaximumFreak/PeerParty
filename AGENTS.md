@@ -5,7 +5,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 
 ## Layout
 
-The workspace has 37 crates (see `Cargo.toml`):
+The workspace has 38 crates (see `Cargo.toml`):
 
 - `base`: low-level primitives shared across hooks, launcher, and LAN core (`sync` including
   non-poisoning locks and `traced::Mutex`, `seqlock`, `com` RAII `ComPtr<T>`/`ComRef<'a, T>`,
@@ -41,14 +41,17 @@ The workspace has 37 crates (see `Cargo.toml`):
 - `hook_ugs`: Unity Gaming Services (UGS) auth, lobby, relay, Wire, and cloud-save layer extracted from `hook`.
 - `hook_gfwl`: In-memory Games for Windows Live (`xlive.dll`) stand-in and ordinal dispatch layer extracted from `hook`.
 - `hook_demonware`: Demonware auth, lobby, matchmaking, STUN, storage, and SChannel layer extracted from `hook`.
+- `hook_discord`: Discord Game SDK (v2/v3) and Social SDK interception layer extracted from `hook`.
 - `hook_xboxlive`: Xbox Live friends, profile, presence, privacy, GDK UI, and WinHTTP trace layer extracted from `hook`.
 - `hook`: the DLL injected into the game. Wires the extracted `hook_*` crates together via
   `host.rs` (implementing `hook_rt::host::Host`), `watch/` (detecting SDK module loads),
-  and thin per-layer adapters; also owns `curl/` (the game's own libcurl hooks, exported or
-  pattern-matched via `hook_rt::config::hooks`), `https/` (local HTTPS server), `net/`
-  (shared LAN, DNS, and the typed-IP forwarder), `ipc.rs`, `hub/`, `invite/`, `overlay.rs`,
-  `child/`, `instance.rs`, `cpu.rs`, `screen_prefs.rs`, `vr.rs`, and `sys/` (import-swap
-  and exit logging).
+  and thin per-layer adapters; also hosts 14 newer protocol/BaaS SDK modules (`accelbyte`,
+  `beamable`, `blaze`, `braincloud`, `coherence`, `colyseus`, `gamespy`, `hydra`,
+  `lootlocker`, `nakama`, `normcore`, `pragma`, `pros`, `ubisoft`) alongside `curl/` (the
+  game's own libcurl hooks, exported or pattern-matched via `hook_rt::config::hooks`),
+  `https/` (local HTTPS server), `net/` (shared LAN, DNS, and the typed-IP forwarder),
+  `ipc.rs`, `hub/`, `invite/`, `overlay.rs`, `child/`, `instance.rs`, `cpu.rs`,
+  `screen_prefs.rs`, `vr.rs`, and `sys/` (import-swap and exit logging).
 - `launcher_rt`: shared launcher runtime (`os`, `portable`, `i18n`, `launch_types`, `logging`, `store`, `display`, `linux_display`, `mmap`, `pin`, `shell_state`, `steamos`, `icon_art`) extracted from `launcher` so launcher subsystems can compile as separate workspace crates.
 - `launcher_input`: controller, HID, WGI, Linux evdev, Steam Deck hidraw, Raw Input, and per-copy virtual input hub (`pad`, `input_hub`, `input`, `wgi_pads`, `linux_pads`, `steamdeck_hid`, `wake`) extracted from `launcher`.
 - `launcher_gfx`: D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HDR tone mapping, pane geometry, and GPU/software egui rendering (`gpu`, `gpu_egui`, `vkblit`, `vkblit_shaders`, `dmabuf`, `tonemap`, `ring`, `frame`, `raster`, `geometry`) extracted from `launcher`.
@@ -78,6 +81,9 @@ The workspace has 37 crates (see `Cargo.toml`):
 
 ## Build and check
 
+- Fast local CI-parity check: `python tools/verify.py` checks only affected crates (hygiene,
+  `tools` unit tests, `rustfmt`, `clippy`, non-test `peerparty` binary check, and tests);
+  pass `--all` for the full workspace (`--dry-run` prints the plan without executing).
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
   pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `launcher/build.rs`
@@ -159,14 +165,14 @@ The workspace has 37 crates (see `Cargo.toml`):
   them running through PeerParty; the text and alt text around them still don't name
   the game, and players' names are made up.
 - **Addresses stay hidden.** Internet peers' addresses never reach the game, the overlay,
-  names or logs (`core/src/inet/redact.rs`; short tags unless `PEERPARTY_INET_DEBUG=1`).
+  names or logs (`base/src/redact.rs`; short tags unless `PEERPARTY_INET_DEBUG=1`).
   New code that logs or shows an address goes through `redact`.
 - **Strangers are hostile.** Anything from a public-session player is untrusted until
   checked: bound its size, rate and count, and add it to the fuzz tests
   (`core/src/fuzz_tests.rs`, `core/tests/integration/public.rs`). A parser that calls itself needs a
   depth limit (a stack overflow ends the game), and a test on a small stack. What isn't
   open to everyone (a lobby that isn't public, a voice room) asks `Lan::knows` first.
-- **PeerParty's own sockets register with `core/src/own.rs`.** The typed-IP forwarder
+- **PeerParty's own sockets register with `base/src/own.rs`.** The typed-IP forwarder
   delivers to ports the game process has open, and ours are open in it too: a new
   listener or UDP socket of ours holds an `own::tcp` / `own::udp` for as long as it lives.
 - **peerparty.exe takes no DLL from its own folder** (`only_system_dlls` in
@@ -191,6 +197,16 @@ contribute:
 
 LEGAL.md says the same to users; keep the two in step. THIRD-PARTY-NOTICES.md, SECURITY.md
 and LEGAL.md are part of what a release must carry.
+
+## Where to edit (Quick Routing Table)
+
+| Task | Touchpoints |
+| --- | --- |
+| Add/update an SDK mode or layer | `protocol/src/catalog.rs`, `protocol/src/env.rs`, `hook/src/watch/`, `hook/src/hub/`, `launcher_scan/src/compat.rs`, `docs/design.md` |
+| Add a user preference | `launcher_rt/src/store.rs` (including `take_resettable`), `launcher_shell_ui/src/desktop/settings.rs`, `launcher_host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `launcher/locales/*.txt` (all 15 locales) |
+| Add an IPC message | `protocol/src/ipc.rs`, `hook/src/ipc.rs`, `launcher_host/src/session_ipc.rs` |
+| Edit a Vulkan GLSL shader | `hook_video/src/video/glsl/` or `launcher_host/src/glsl/`, then run `python tools/vk_shaders.py` |
+| Add a Win32/SDK detour | Wrap FFI entry in `ffi_fn!`, arm via `DetourSlot`, preserve `LastErrorGuard`, use `traced::Mutex` in ascending `LockLevel` order |
 
 ## Pull requests
 

@@ -272,7 +272,10 @@ struct List {
     filters: Vec<(String, String)>,
     response: usize,
     search: Option<u64>,
-    #[allow(clippy::vec_box)]
+    #[expect(
+        clippy::vec_box,
+        reason = "Box keeps ServerItem pointers stable for Steamworks query callers"
+    )]
     items: Vec<Box<ServerItem>>,
     refreshing: bool,
     generation: u64,

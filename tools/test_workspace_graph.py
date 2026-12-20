@@ -223,6 +223,56 @@ class LiveWorkspaceTests(unittest.TestCase):
                     f"Missing generated constant {const_name} in {target}",
                 )
 
+    def test_architecture_layer_boundaries(self) -> None:
+        g = wg.load_workspace()
+        hooks = set(g.hook_members)
+        launchers = set(g.launcher_members)
+
+        # Low-level foundation crates stay strictly minimal.
+        self.assertEqual(g.deps["protocol"], frozenset())
+        self.assertTrue(g.deps["base"].issubset({"protocol"}), g.deps["base"])
+        self.assertTrue(g.deps["core"].issubset({"base", "protocol"}), g.deps["core"])
+        self.assertTrue(g.deps["vk_proto"].issubset({"protocol"}), g.deps["vk_proto"])
+
+        # Vulkan layer stays isolated from hooks and launcher crates.
+        self.assertEqual(g.deps["vk_layer"] & (hooks | launchers), frozenset())
+
+        # Hook runtime and extracted hook_* crates never depend on `hook`, launcher*, or vk_layer.
+        for m in g.hook_members:
+            if m == "hook":
+                self.assertEqual(g.deps[m] & (launchers | {"vk_layer"}), frozenset())
+            else:
+                self.assertEqual(
+                    g.deps[m] & ({"hook", "vk_layer"} | launchers),
+                    frozenset(),
+                    f"{m} violates hook leaf boundary: {sorted(g.deps[m])}",
+                )
+
+        # Launcher crates never depend on hook* or vk_layer.
+        for m in g.launcher_members:
+            self.assertEqual(
+                g.deps[m] & (hooks | {"vk_layer"}),
+                frozenset(),
+                f"{m} violates launcher boundary: {sorted(g.deps[m])}",
+            )
+
+        # Dependency DAG must be acyclic across non-dev edges.
+        indeg = {m: len(g.deps[m]) for m in g.members}
+        ready = [m for m in g.members if indeg[m] == 0]
+        seen = 0
+        rev_non_dev: dict[str, set[str]] = {m: set() for m in g.members}
+        for m, deps in g.deps.items():
+            for d in deps:
+                rev_non_dev[d].add(m)
+        while ready:
+            cur = ready.pop()
+            seen += 1
+            for nxt in rev_non_dev[cur]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0:
+                    ready.append(nxt)
+        self.assertEqual(seen, len(g.members), "Workspace non-dev dependency graph contains a cycle")
+
 
 class SyntheticWorkspaceTests(unittest.TestCase):
     def _make_workspace(self, tmp: pathlib.Path) -> pathlib.Path:

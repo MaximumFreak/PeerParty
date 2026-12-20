@@ -39,7 +39,6 @@ impl InputController {
             .seats(me, focus, instances, has_compositor, &mut self.hub)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn sync_direct_routing(
         &mut self,
         front: bool,
@@ -138,7 +137,6 @@ impl InputRoutingState {
     /// Layout Studio owns the cursor (`WH_MOUSE_LL` anchors the system cursor while the
     /// overlay draws its own), while the game hid its cursor (`ShowCursor`), or while the
     /// mouse sits idle with controllers active (or KBM off).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn update_pointer(
         &mut self,
         front: bool,
@@ -520,7 +518,6 @@ impl InputRoutingState {
     /// Pushes updated pinned KB/M targets and the active shared-mouse target to the
     /// dedicated high-priority Raw Input thread whenever assignments, focus, target HWNDs,
     /// client sizes, or pause state change.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn sync_direct_routing(
         &mut self,
         front: bool,
@@ -985,7 +982,6 @@ impl InputRoutingState {
 
     /// Reads the controllers once for the tick, returning view-invalidation and newly
     /// seated controller toast payloads for the host to dispatch.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn poll_pads(
         &mut self,
         focus: usize,
@@ -1091,7 +1087,6 @@ impl InputRoutingState {
     /// mouse, so a controller used next goes to another player first (`seat_open`).
     /// Clicks or keypresses aimed at a Win32 startup dialog (e.g. safe-mode / optimal
     /// settings prompts) are ignored so dismissing a prompt never claims keyboard play.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn watch_keyboard(
         &mut self,
         front: bool,

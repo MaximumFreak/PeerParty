@@ -792,7 +792,10 @@ enum JoinKind {
     Connect,
 }
 
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "single active phase per lobby entry"
+)]
 enum Phase {
     Joining {
         kind: JoinKind,
@@ -911,7 +914,10 @@ struct State {
     lobby_changes: Batches,
     ticket_changes: Batches,
     /// Snapshots replaced since the last batch began.
-    #[allow(clippy::vec_box)]
+    #[expect(
+        clippy::vec_box,
+        reason = "Box pins retired View snapshot addresses until the batch ends"
+    )]
     retired: Vec<Box<View>>,
 }
 

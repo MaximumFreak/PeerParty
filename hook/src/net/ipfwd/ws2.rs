@@ -102,7 +102,6 @@ pub(super) fn resolve_udp_own_in_detour(s: usize, to: *const u8) -> bool {
 }
 
 /// Shared UDP VLAN/forwarder/broadcast dispatch for `WSASendMsg`, `sendto`, and `WSASendTo`.
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn dispatch_udp_send(
     s: usize,
     to: *const u8,

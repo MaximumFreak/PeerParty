@@ -242,7 +242,6 @@ pub(super) fn pack_mouse_state(
 /// `pad` (or the rest state when `pad` is `None`) against `prev`, up to `room` events of
 /// `sz` bytes (`sz >= EVENT_MIN`). Returns `(events_written, next_last)` so the caller
 /// can update `Dev::last` when not peeking.
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn emit_joystick_events(
     data: *mut u8,
     sz: usize,
@@ -346,7 +345,6 @@ pub(super) unsafe fn emit_pinned_keyboard_events(
 /// (`0`) events for any buttons previously reported down in `prev` and sets the next delta
 /// baseline to `inactive_deltas` (`Some(...)` when unfocused with live SHM counters, or
 /// `None` during `Policy::BlockAll` so re-activation never produces a spurious delta jump).
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn emit_pinned_mouse_events(
     data: *mut u8,
     sz: usize,

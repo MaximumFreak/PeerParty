@@ -66,7 +66,13 @@ pub enum CloseReason {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::large_enum_variant)]
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::large_enum_variant,
+        reason = "inline Lobby/Session variants avoid extra heap allocation on hot event queue"
+    )
+)]
 pub enum Event {
     PeerJoined(PeerId),
     PeerLeft(PeerId),

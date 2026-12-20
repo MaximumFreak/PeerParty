@@ -1206,7 +1206,6 @@ impl State {
     /// Borrowed fast path for `Msg::ChanData`, avoiding `String`/`Vec<u8>` allocations
     /// when the channel isn't open or a public player's inbox share is full.
     /// Returns `true` when a packet was pushed to `self.inbox`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_chan_data_at(
         &mut self,
         from: PeerId,

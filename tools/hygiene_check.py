@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import subprocess
@@ -11,6 +12,10 @@ import tomllib
 from typing import Iterator
 
 ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent
+FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
+DEFAULT_MAX_FILE_LINES = 1000
+ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md")
+DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag)"
 
 REQUIRED_FILES = (
     "LICENSE",
@@ -32,7 +37,12 @@ BANNED_EXTENSIONS = frozenset({
 FFI_ALLOWLIST = frozenset({
     ("hook/src/lib.rs", "DllMain"),
     ("hook/src/curl/mod.rs", "setopt"),
+    ("hook/src/curl/mod.rs", "read_wrap"),
+    ("hook/src/curl/mod.rs", "write_wrap"),
+    ("hook/src/curl/mod.rs", "reset"),
+    ("hook/src/curl/mod.rs", "cleanup"),
     ("hook/src/sys/swap.rs", "chained_get_proc"),
+    ("hook_rt/src/sys/hook.rs", "on_enter"),
 })
 
 ENV_ALLOWLIST = frozenset({"protocol/src/env.rs", "core/src/env.rs"})
@@ -54,6 +64,63 @@ ENV_LIT_RE = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+
 CI_IMAGE_TAG_RE = re.compile(r'ghcr\.io/maximumfreak/peerparty-ci-linux:([^\s"\']+)')
 
 
+def _scan_code_line(line: str) -> tuple[str, int, int]:
+    """Strip line comments outside literals and count `{`/`}` outside string/char literals."""
+    n = len(line)
+    i = 0
+    opens = 0
+    closes = 0
+    code_end = n
+    while i < n:
+        ch = line[i]
+        # Line comment outside literals.
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            code_end = i
+            break
+        # Raw string literal: r"..." or r#"..."# (single-line handling).
+        if ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
+            j = i + 1
+            while j < n and line[j] == "#":
+                j += 1
+            if j < n and line[j] == '"':
+                hashes = j - (i + 1)
+                end_tok = '"' + ("#" * hashes)
+                k = line.find(end_tok, j + 1)
+                if k != -1:
+                    i = k + len(end_tok)
+                    continue
+                # Unclosed raw string runs to end of line.
+                break
+        # Byte/normal string literal.
+        if ch == '"':
+            i += 1
+            while i < n:
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        # Char literal (avoid swallowing Rust lifetimes like `'a` or `'static`).
+        if ch == "'":
+            if i + 2 < n and line[i + 1] == "\\":
+                end_q = line.find("'", i + 3)
+                if end_q != -1 and end_q - i <= 10:
+                    i = end_q + 1
+                    continue
+            elif i + 2 < n and line[i + 2] == "'":
+                i += 3
+                continue
+        if ch == "{":
+            opens += 1
+        elif ch == "}":
+            closes += 1
+        i += 1
+    return line[:code_end], opens, closes
+
+
 def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
     """Yield (line_no, raw_line, code_without_line_comment) outside #[cfg(test)] items."""
     lines = path.read_text(encoding="utf-8").splitlines()
@@ -63,7 +130,7 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
     test_brace_depth = 0
     seen_test_brace = False
     for i, line in enumerate(lines, 1):
-        code = line.split("//", 1)[0]
+        code, line_opens, line_closes = _scan_code_line(line)
         if not in_test_item:
             m = CFG_TEST_RE.match(code)
             if m:
@@ -71,8 +138,7 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
                 test_brace_depth = 0
                 seen_test_brace = False
                 after = code[m.end():]
-                opens = after.count("{")
-                closes = after.count("}")
+                _, opens, closes = _scan_code_line(after)
                 if opens > 0:
                     seen_test_brace = True
                     test_brace_depth += opens - closes
@@ -82,15 +148,140 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
                     in_test_item = False
                 continue
         else:
-            opens = code.count("{")
-            closes = code.count("}")
-            if opens > 0:
+            if line_opens > 0:
                 seen_test_brace = True
-            test_brace_depth += opens - closes
+            test_brace_depth += line_opens - line_closes
             if (seen_test_brace and test_brace_depth <= 0) or (not seen_test_brace and ";" in code):
                 in_test_item = False
             continue
         yield i, line, code
+
+
+def check_bare_ffi(
+    root: pathlib.Path,
+    hook_src_dirs: list[str],
+    vk_src_dirs: list[str],
+    *,
+    ffi_allowlist: frozenset[tuple[str, str]] = FFI_ALLOWLIST,
+) -> list[str]:
+    """Find production extern FFI entry points outside ffi_fn! (including below #[cfg(test)])."""
+    bare_ffi: list[str] = []
+    for src_rel in [*hook_src_dirs, *vk_src_dirs]:
+        is_vk = src_rel == "vk_layer/src"
+        pat = (
+            r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
+            if is_vk
+            else r'(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
+        )
+        src_dir = root / src_rel
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            if "test" in f.name:
+                continue
+            raw_lines = f.read_text(encoding="utf-8").splitlines()
+            prod_lines = [""] * len(raw_lines)
+            for line_no, raw_line, _ in iter_prod_lines(f):
+                prod_lines[line_no - 1] = raw_line
+            prod = "\n".join(prod_lines)
+            rel = f.relative_to(root).as_posix()
+            for m in re.finditer(pat, prod):
+                if (rel, m.group(1)) in ffi_allowlist:
+                    continue
+                if is_vk and FFI_FN_PREFIX_RE.search(prod[:m.start()]):
+                    continue
+                snip = prod[m.end():m.end() + 300]
+                semi, brace = snip.find(";"), snip.find("{")
+                if brace != -1 and (semi == -1 or brace < semi):
+                    ln = prod[:m.start()].count("\n") + 1
+                    bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
+    return bare_ffi
+
+
+def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Verify repo-relative source/script paths referenced in Markdown docs exist on disk."""
+    prefixes = sorted(set(members) | {"tools", "tests", "vendor"}, key=len, reverse=True)
+    alt = "|".join(re.escape(p) for p in prefixes)
+    path_re = re.compile(rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}")
+
+    doc_files: list[pathlib.Path] = []
+    for name in ROOT_DOC_FILES:
+        p = root / name
+        if p.is_file():
+            doc_files.append(p)
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        doc_files.extend(sorted(docs_dir.rglob("*.md")))
+
+    errors: list[str] = []
+    for doc in doc_files:
+        rel_doc = doc.relative_to(root).as_posix()
+        for ln, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            for m in path_re.finditer(line):
+                target = m.group(0).replace("\\", "/")
+                if not (root / target).exists():
+                    errors.append(f"{rel_doc}:{ln}: broken path `{target}`")
+    return errors
+
+
+def check_empty_src_dirs(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Report empty subdirectories left inside any workspace member's src/ tree."""
+    empties: list[str] = []
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for d in sorted(p for p in src.rglob("*") if p.is_dir()):
+            if not any(d.iterdir()):
+                empties.append(d.relative_to(root).as_posix())
+    return empties
+
+
+def check_file_sizes(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    max_lines: int = DEFAULT_MAX_FILE_LINES,
+    baseline_path: pathlib.Path | None = None,
+) -> list[str]:
+    """Ratchet oversized `.rs` files under `<member>/src` against `file_size_baseline.json`."""
+    bp = baseline_path if baseline_path is not None else (root / FILE_SIZE_BASELINE_REL)
+    if not bp.is_file():
+        return []
+    baseline = json.loads(bp.read_text(encoding="utf-8"))
+    if not isinstance(baseline, dict):
+        return [f"{bp.as_posix()}: expected JSON object mapping path -> max_lines"]
+
+    errors: list[str] = []
+    actual: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            count = len(f.read_text(encoding="utf-8").splitlines())
+            actual[rel] = count
+            if count > max_lines:
+                if rel not in baseline:
+                    errors.append(
+                        f"{rel}: {count} lines exceeds {max_lines} (not in {FILE_SIZE_BASELINE_REL})"
+                    )
+                elif count > int(baseline[rel]):
+                    errors.append(
+                        f"{rel}: {count} lines grew past baseline ceiling {baseline[rel]}"
+                    )
+
+    for rel, limit in sorted(baseline.items()):
+        if rel not in actual:
+            errors.append(f"{FILE_SIZE_BASELINE_REL}: stale entry `{rel}` (file missing)")
+        elif actual[rel] <= max_lines:
+            errors.append(
+                f"{FILE_SIZE_BASELINE_REL}: stale entry `{rel}` ({actual[rel]} <= {max_lines}; remove it)"
+            )
+        elif not isinstance(limit, int) or limit <= max_lines:
+            errors.append(f"{FILE_SIZE_BASELINE_REL}: invalid ceiling for `{rel}`: {limit!r}")
+    return errors
 
 
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
@@ -189,31 +380,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
         if not re.search(rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")):
             raise SystemExit(f"Stale ffi_allowlist symbol `{fn_name}` not found in {rel}")
 
-    bare_ffi = []
-    for src_rel in [*hook_src_dirs, *vk_src_dirs]:
-        is_vk = src_rel == "vk_layer/src"
-        pat = (
-            r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
-            if is_vk
-            else r'(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
-        )
-        for f in sorted((root / src_rel).rglob("*.rs")):
-            if "test" in f.name:
-                continue
-            text = f.read_text(encoding="utf-8")
-            tm = TEST_MOD_RE.search(text) if is_vk else re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
-            prod = text[:tm.start()] if tm else text
-            rel = f.relative_to(root).as_posix()
-            for m in re.finditer(pat, prod):
-                if (rel, m.group(1)) in FFI_ALLOWLIST:
-                    continue
-                if is_vk and FFI_FN_PREFIX_RE.search(prod[:m.start()]):
-                    continue
-                snip = prod[m.end():m.end() + 300]
-                semi, brace = snip.find(";"), snip.find("{")
-                if brace != -1 and (semi == -1 or brace < semi):
-                    ln = prod[:m.start()].count("\n") + 1
-                    bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
+    bare_ffi = check_bare_ffi(root, hook_src_dirs, vk_src_dirs)
     if bare_ffi:
         raise SystemExit(
             "Bare extern FFI entry points in hook/src or vk_layer/src (wrap in ffi_fn!):\n"
@@ -318,6 +485,18 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     image_errors = check_ci_image_tags(root)
     if image_errors:
         raise SystemExit("CI Linux image tag drift:\n" + "\n".join(image_errors))
+
+    doc_errors = check_doc_paths(root, members)
+    if doc_errors:
+        raise SystemExit("Broken file paths in Markdown docs:\n" + "\n".join(doc_errors))
+
+    empty_dirs = check_empty_src_dirs(root, members)
+    if empty_dirs:
+        raise SystemExit("Empty directories under workspace src/ trees:\n" + "\n".join(empty_dirs))
+
+    size_errors = check_file_sizes(root, members)
+    if size_errors:
+        raise SystemExit("File size ratchet violations:\n" + "\n".join(size_errors))
 
     print("Hygiene checks passed.")
 

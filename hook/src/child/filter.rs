@@ -257,7 +257,6 @@ pub(super) fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'sta
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn verdict(
     path: &str,
     cmdline: &str,

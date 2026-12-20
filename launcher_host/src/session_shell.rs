@@ -229,7 +229,6 @@ impl ShellState {
     /// without mutating a `Tracked<T>` field (pane GPU live/fallback transitions, compositor
     /// zoom/scale/render-scale overrides, controller topology/button highlights, active
     /// monitor/tab, and Inputs-tab live input).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn fast_sig(
         &self,
         shell_mon: usize,
@@ -317,7 +316,6 @@ pub(super) fn studio_pad(prefs: &Prefs, pads: &PadFrame, input: &mut InputHub) -
 /// Monitor-scoped snapshot of controller buttons, triggers, right stick and style for
 /// `ShellUi` on `target_mon`, isolating gamepads on other monitors while preserving
 /// navigation if the invoking pane (or all panes) moved off `target_mon`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn shell_pad(
     target_mon: usize,
     focus: usize,

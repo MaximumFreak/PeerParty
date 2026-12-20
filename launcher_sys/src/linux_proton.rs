@@ -395,7 +395,6 @@ fn join_library_paths(libraries: &[PathBuf]) -> Option<String> {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_steam_proton_runner(
     exe: &Path,
     home: &Path,

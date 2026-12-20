@@ -495,7 +495,6 @@ pub trait LauncherBackend: Send + Sync + 'static {
     fn cancel_log_upload(&self) {}
     fn sign_out_log_upload(&self) {}
 
-    #[allow(clippy::too_many_arguments)]
     fn analyze_run_logs(
         &self,
         _exe: &Path,
@@ -599,12 +598,18 @@ pub trait LauncherBackend: Send + Sync + 'static {
         0
     }
 
-    #[allow(clippy::result_unit_err)]
+    #[expect(
+        clippy::result_unit_err,
+        reason = "trait signature reports failure without structured error payload"
+    )]
     fn blocklist_clear(&self) -> Result<Vec<(String, String)>, ()> {
         Ok(Vec::new())
     }
 
-    #[allow(clippy::result_unit_err)]
+    #[expect(
+        clippy::result_unit_err,
+        reason = "trait signature reports failure without structured error payload"
+    )]
     fn blocklist_add_many(
         &self,
         _entries: &[(String, String)],

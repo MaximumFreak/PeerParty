@@ -293,7 +293,6 @@ pub(crate) fn gpu_wake_raw(_compositor: Option<&CompositorWindow>, _i: usize) ->
     0
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn make_direct_mouse_target(
     _compositor: Option<&CompositorWindow>,
     _i: usize,
@@ -842,7 +841,6 @@ fn collect_unix_monitor_toast_panes(
     (active_panes, hud_panes)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_unix_monitor_toasts_gpu(
     host: &mut SessionHost,
     mon: usize,
@@ -900,7 +898,6 @@ fn render_unix_monitor_toasts_gpu(
 }
 
 /// CPU OverlayPixels fallback strictly when the Vulkan swap chain lacks native GPU egui.
-#[allow(clippy::too_many_arguments)]
 fn render_unix_monitor_toasts_cpu(
     host: &mut SessionHost,
     mon: usize,

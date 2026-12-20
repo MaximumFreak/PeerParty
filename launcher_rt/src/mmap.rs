@@ -50,7 +50,10 @@ impl Mmap {
     }
 
     #[cfg(test)]
-    #[allow(clippy::len_without_is_empty)]
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "non-empty memory mapping helper used in tests"
+    )]
     pub fn len(&self) -> usize {
         self.len
     }

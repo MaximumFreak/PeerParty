@@ -472,7 +472,6 @@ impl DesktopState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_library_embedded(
         &mut self,
         ui: &mut egui::Ui,

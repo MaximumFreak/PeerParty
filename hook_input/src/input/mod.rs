@@ -116,7 +116,10 @@ use xinput::{hook_xinput, primary_own_hid_read, reset_xinput_shm_fallback};
 
 /// What the input hooks do on the current call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Copy value returned on every input hook call without heap allocation"
+)]
 pub enum Policy {
     PassThrough,
     BlockAll,

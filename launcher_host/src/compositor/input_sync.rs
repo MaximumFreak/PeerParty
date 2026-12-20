@@ -70,7 +70,6 @@ impl CompositorWindow {
 
     /// Resolves whether a mouse button-down at `(cx, cy)` on `monitor` should switch focus
     /// from `cur_focus` to a different live, click-focusable pane.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_click_focus(
         &self,
         monitor: usize,
@@ -179,7 +178,6 @@ impl CompositorWindow {
     /// updates hardware/native pointer state across all active outputs, scoping overlay
     /// pointer ownership per monitor via `overlay_owns_mask` (bit `m` = monitor `m` hides
     /// the native OS cursor because an overlay or shell renders its own cursor there).
-    #[allow(clippy::too_many_arguments)]
     pub fn update_pointer(
         &mut self,
         focus: usize,
@@ -740,7 +738,6 @@ impl CompositorWindow {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn forward_unix_mouse_button(
         &mut self,
         monitor: usize,

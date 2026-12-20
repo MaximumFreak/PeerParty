@@ -25,7 +25,7 @@ connected. It finds what's installed on any PC:
 - **GOG**: GOG Galaxy's registry entries.
 - **Game folders**: every subfolder of the folders in the list, `C:\Games` to begin
   with. Add others, or remove `C:\Games`, in Settings > Library. Folders starting with
-  `.` are skipped. A folder's program is picked by `launcher/src/ui/mainexe.rs`:
+  `.` are skipped. A folder's program is picked by `launcher_scan/src/mainexe.rs`:
   a Unity game's exe, else one named after the folder, else the largest, skipping
   redistributables and old-renderer builds beside a newer one and ranking tools (an
   editor, a packer, a server) last. If it picks the wrong one, Change… under the game's
@@ -445,7 +445,7 @@ What the hook does:
   `DnsQuery_A/W` and `DnsQueryEx`, and logs the hostname.
 - EOS exports are logged the same way.
 - Doesn't start a game at all when its program is an anti-cheat starter or has an
-  anti-cheat module (.dll) beside it (launcher/src/anticheat.rs); an installer in a
+  anti-cheat module (.dll) beside it (launcher_sys/src/anticheat.rs); an installer in a
   subfolder alone isn't enough.
 - Stops the game if an EasyAntiCheat or BattlEye module loads, or, with the EOS layer
   on, when the game starts an EOS Anti-Cheat session (`EOS_AntiCheatClient_BeginSession`
@@ -479,7 +479,7 @@ version that keeps Epic's append-only struct rule:
   (at once with auto-accept on), `CustomInviteAccepted` (what Epic's overlay sends).
   Request to join (send, accept, reject, the response) works the same way.
 - Voice (`EOS_RTC_*`, `EOS_RTCAudio_*`, `EOS_RTCData_*`, the lobby's RTC room):
-  rooms are LAN rooms (hook/src/voice.rs, hook/src/eos/rtc.rs). Every LAN lobby has a
+  rooms are LAN rooms (hook/src/voice.rs, hook_eos/src/eos/rtc.rs). Every LAN lobby has a
   room once the game uses lobby voice; participants, speaking, audio frames
   (`SendAudio` / `AudioBeforeRender`) and room data travel between the copies in it.
   Unless the game feeds and renders audio itself ("manual audio"), PeerParty records
@@ -492,7 +492,7 @@ version that keeps Epic's append-only struct rule:
   PeerParty's microphone and speakers (AudioDevicesChanged fires when Windows' list
   changes).
 
-In a game started through PeerParty, the Steam layer (hook/src/steamobj.rs, steammm.rs, steamp2p.rs,
+In a game started through PeerParty, the Steam layer (hook_steam/src/steam/obj.rs, steammm.rs, steamp2p.rs,
 steamlan.rs) works for native C++ games and for wrappers (Steamworks.NET, Facepunch):
 
 - steam_api hands out Steam's interfaces as objects with a vtable. PeerParty hands out
@@ -503,7 +503,7 @@ steamlan.rs) works for native C++ games and for wrappers (Steamworks.NET, Facepu
 - Steam lobbies are LAN lobbies: create, search with Steam's filters, join, data,
   member data, chat, game server, owner changes, invites. P2P packets ride LAN
   channels, with `P2PSessionRequest_t` until the game accepts.
-- The newer networking too (hook/src/steamgns.rs): ISteamNetworkingSockets
+- The newer networking too (hook_steam/src/steam/gns.rs): ISteamNetworkingSockets
   connections to a player's virtual port or to an IP:port (found among LAN players
   listening on that port), listen sockets, poll groups and socket pairs;
   ISteamNetworkingMessages; and ISteamNetworkingUtils reporting the relay network and
@@ -524,7 +524,7 @@ steamlan.rs) works for native C++ games and for wrappers (Steamworks.NET, Facepu
 - Unreliable P2P (Steam and EOS) goes over UDP once a peer has answered a UDP ping;
   until then, or behind a firewall that blocks UDP, it stays on the TCP connection.
 
-In a game started through PeerParty, PlayFab (hook/src/party.rs, hook/src/pfmp.rs, hook/src/playfab/):
+In a game started through PeerParty, PlayFab (hook_playfab/src/playfab/party/mod.rs, hook_playfab/src/playfab/mp/mod.rs, hook/src/playfab/):
 
 - PlayFab Party: every `Party*` export of the game's Party DLL is PeerParty's; the real
   library never starts. A Party network is a LAN lobby, its descriptor serializes to
@@ -537,7 +537,7 @@ In a game started through PeerParty, PlayFab (hook/src/party.rs, hook/src/pfmp.r
   Party.h as mirrored by PlayFab's open-source Unity plugin
   (github.com/PlayFab/PlayFabPartyUnity) and Party_c.h from the C++ SDK
   (nuget.org/packages/Microsoft.PlayFab.PlayFabParty.Cpp.Windows).
-- PlayFab Party chat (hook/src/party/chat.rs): chat controls, text chat and voice chat.
+- PlayFab Party chat (hook_playfab/src/playfab/party/chat.rs): chat controls, text chat and voice chat.
   A chat control the game connects to a network is announced as a member attribute,
   so the other copies see it created and joined, the way endpoints appear. Text
   (`PartyChatControlSendText`, with its attached data) and voice ride the network's
@@ -587,7 +587,7 @@ In a game started through PeerParty, PlayFab (hook/src/party.rs, hook/src/pfmp.r
   on its servers, per title, so this is an approximation.
 - No open-source PlayFab server implementation exists to follow (PlayFab's open-source
   LocalMultiplayerAgent only hosts game servers), so this part is PeerParty's own.
-- PlayFab Lobby & Matchmaking (hook/src/pfmp.rs): every `PF*` export of the game's
+- PlayFab Lobby & Matchmaking (hook_playfab/src/playfab/mp/mod.rs): every `PF*` export of the game's
   `PlayFabMultiplayerWin.dll` is PeerParty's. A lobby is a LAN lobby whose connection
   string is `LBL-<id>`; search properties, lobby properties and each member's
   properties are its attributes. `PFMultiplayerFindLobbies` searches the LAN and
@@ -617,7 +617,7 @@ In a game started through PeerParty, Photon (hook/src/photon/):
   they get a row in their overlay and **Type it** closes the overlay and types the code
   into the game (it also goes on the clipboard). **Type a copied room code** does the
   same for a code copied from elsewhere. Typing is key presses by scan code
-  (hook/src/typing.rs), so the game's code box must be focused first.
+  (hook/src/invite/typing.rs), so the game's code box must be focused first.
 - Ported to Rust from Luxon Server (github.com/niansa/LuxonServer and
   gitlab.com/luxon_project/Luxon, BSD-3-Clause; hook/src/photon/LICENSE-Luxon): ENet,
   GpBinary 1.6 and 1.8, encryption (DH, and AuthOnce's secret), any app id signs in,
@@ -625,11 +625,11 @@ In a game started through PeerParty, Photon (hook/src/photon/):
   properties, events (interest groups, the event cache), master client switch, leave.
   Photon Voice uses the same rooms. Bolt's Photon transport (udpkit.platform.photon:
   event 150 to one actor, punch info in events 80-82) needs nothing more. Fusion rooms
-  that ask for "FusionPlugin" get PeerParty's (hook/src/photon/fusion.rs): Join / Start
+  that ask for "FusionPlugin" get PeerParty's (hook_photon/src/photon/fusion.rs): Join / Start
   / ReflexiveInfo for Host, Server and Client mode, host-migration snapshots confirmed
   (Fusion 2.1's protocol 12 too: each peer's player in its Join, the host told which
   player each client is, and a Shared peer's master client request applied to the room);
-  Shared mode is served by PeerParty's own Shared server (hook/src/photon/shared.rs;
+  Shared mode is served by PeerParty's own Shared server (hook_photon/src/photon/shared.rs;
   Fusion 2.1's V2 transport and simulation layout in shared/v21.rs):
   every player connects to actor 0 through the room
   (event 101), and the server keeps every networked object, takes updates only from an
@@ -642,7 +642,7 @@ In a game started through PeerParty, Photon (hook/src/photon/):
   rooms with a PlayerTTL keep a dropped player inactive until it rejoins. Secure
   WebSockets (`wss://`, where Realtime v5 / PhotonClient 5.x signs in by default) end
   their TLS on PeerParty's local HTTPS server and go on to the plain WebSocket server
-  (hook/src/photon/wss.rs); the name server then sends the client on over the protocol
+  (hook_photon/src/photon/wss.rs); the name server then sends the client on over the protocol
   it asked for (UDP for Fusion 2.1). Datagram encryption isn't carried.
 - Checked with Photon's own .NET client library (tests/photon/run.ps1). In a game's
   log look for
@@ -1237,7 +1237,7 @@ PeerParty's SDK answers and, while the overlay shows, its controllers held still
   white as the Direct3D hooks do (hook/src/video/glsl, compiled ahead of time by
   tools/vk_shaders.py).
 
-Friends and invites (hook/src/steamlan.rs, eos/, invite.rs):
+Friends and invites (hook_steam/src/steam/lan/mod.rs, eos/, invite.rs):
 
 - Every other copy of the game connected through PeerParty is a friend: in Steam's friend list (after
   your real friends, online and playing this game, with its rich presence and the

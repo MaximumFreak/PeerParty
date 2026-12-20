@@ -952,7 +952,10 @@ fn take_pending(id: u64) -> Option<Pending> {
 /// Looks up pending invite `id` for acceptance: a room code stays in `PENDING` (so the
 /// player can type it again if it missed the input box), while any other invite is
 /// removed.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "short-lived return value from accept_pending"
+)]
 enum Accepted {
     Code { from: PeerId, code: String },
     Invite(Pending),
