@@ -7,12 +7,12 @@ body:
       value: |
         Thanks for reporting. Every game started through PeerParty writes a log of what PeerParty did in it, and a report can't be looked into without it.
 
-        **Getting the log:** in the launcher, open **Settings** and press **Open logs**, or paste `%TEMP%\peerparty\logs` into File Explorer's address bar. There is one file per run, named after the game's exe and the time it started (for example `game-20261109-183005-4242.log`). Attach the newest one for the game **from each PC that played**. In split screen or with two copies on one PC, each copy writes its own log: attach one per copy.
+        **Getting the log:** in PeerParty, open **Settings** and press **Open logs**, or paste `%TEMP%\peerparty\logs` into File Explorer's address bar. There is one file per run, named after the game's exe and the time it started (for example `game-20261109-183005-4242.log`). Attach the newest one for the game **from each PC that played**. In split screen or with two copies on one PC, each copy writes its own log: attach one per copy.
   - type: input
     id: version
     attributes:
       label: PeerParty version
-      description: Shown in the launcher's Settings.
+      description: Shown in PeerParty's Settings.
       placeholder: "0.5.2"
     validations:
       required: true
@@ -65,7 +65,7 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: In the launcher, **Settings → Open logs** (or `%TEMP%\peerparty\logs`). Drag the newest log for the game from each PC (in split screen, one per copy) into this box. Please attach the files rather than pasting them.
+      description: In PeerParty, **Settings → Open logs** (or `%TEMP%\peerparty\logs`). Drag the newest log for the game from each PC (in split screen, one per copy) into this box. Please attach the files rather than pasting them.
       placeholder: Drop the .log files here
     validations:
       required: true

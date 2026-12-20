@@ -1899,20 +1899,20 @@ dependencies = [
  "image",
  "libc",
  "peerparty_core",
- "peerparty_launcher_display",
- "peerparty_launcher_gfx",
- "peerparty_launcher_host",
- "peerparty_launcher_input",
- "peerparty_launcher_layout",
- "peerparty_launcher_overlay",
- "peerparty_launcher_perf",
- "peerparty_launcher_rt",
- "peerparty_launcher_scan",
- "peerparty_launcher_shell_ui",
- "peerparty_launcher_steamos",
- "peerparty_launcher_sys",
- "peerparty_launcher_ui_kit",
+ "peerparty_display",
+ "peerparty_gfx",
+ "peerparty_host",
+ "peerparty_input",
+ "peerparty_layout",
+ "peerparty_overlay",
+ "peerparty_perf",
  "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_scan",
+ "peerparty_shell_ui",
+ "peerparty_steamos",
+ "peerparty_sys",
+ "peerparty_ui_kit",
  "png",
  "rfd",
  "serde",
@@ -1948,6 +1948,35 @@ dependencies = [
  "windows-sys 0.61.2",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "peerparty_display"
+version = "2.0.0-beta.1"
+dependencies = [
+ "libc",
+ "peerparty_base",
+ "peerparty_gfx",
+ "peerparty_input",
+ "peerparty_protocol",
+ "peerparty_rt",
+ "wayland-client",
+ "wayland-protocols",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_gfx"
+version = "2.0.0-beta.1"
+dependencies = [
+ "eframe",
+ "libc",
+ "peerparty_base",
+ "peerparty_input",
+ "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_vk_proto",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2170,115 +2199,90 @@ dependencies = [
 ]
 
 [[package]]
-name = "peerparty_launcher_display"
-version = "2.0.0-beta.1"
-dependencies = [
- "libc",
- "peerparty_base",
- "peerparty_launcher_gfx",
- "peerparty_launcher_input",
- "peerparty_launcher_rt",
- "peerparty_protocol",
- "wayland-client",
- "wayland-protocols",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "peerparty_launcher_gfx"
-version = "2.0.0-beta.1"
-dependencies = [
- "eframe",
- "libc",
- "peerparty_base",
- "peerparty_launcher_input",
- "peerparty_launcher_rt",
- "peerparty_protocol",
- "peerparty_vk_proto",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "peerparty_launcher_host"
+name = "peerparty_host"
 version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "image",
  "libc",
  "peerparty_core",
- "peerparty_launcher_display",
- "peerparty_launcher_gfx",
- "peerparty_launcher_input",
- "peerparty_launcher_layout",
- "peerparty_launcher_overlay",
- "peerparty_launcher_perf",
- "peerparty_launcher_rt",
- "peerparty_launcher_shell_ui",
- "peerparty_launcher_steamos",
- "peerparty_launcher_sys",
- "peerparty_launcher_ui_kit",
+ "peerparty_display",
+ "peerparty_gfx",
+ "peerparty_input",
+ "peerparty_layout",
+ "peerparty_overlay",
+ "peerparty_perf",
  "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_shell_ui",
+ "peerparty_steamos",
+ "peerparty_sys",
+ "peerparty_ui_kit",
  "serde_json",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "peerparty_launcher_input"
+name = "peerparty_input"
 version = "2.0.0-beta.1"
 dependencies = [
  "libc",
  "peerparty_base",
- "peerparty_launcher_rt",
  "peerparty_protocol",
+ "peerparty_rt",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "peerparty_launcher_layout"
+name = "peerparty_layout"
 version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
- "peerparty_launcher_display",
- "peerparty_launcher_gfx",
- "peerparty_launcher_input",
- "peerparty_launcher_rt",
- "peerparty_launcher_ui_kit",
+ "peerparty_display",
+ "peerparty_gfx",
+ "peerparty_input",
  "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_ui_kit",
 ]
 
 [[package]]
-name = "peerparty_launcher_overlay"
+name = "peerparty_overlay"
 version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "image",
  "peerparty_base",
- "peerparty_launcher_gfx",
- "peerparty_launcher_input",
- "peerparty_launcher_layout",
- "peerparty_launcher_rt",
- "peerparty_launcher_ui_kit",
+ "peerparty_gfx",
+ "peerparty_input",
+ "peerparty_layout",
  "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_ui_kit",
  "serde_json",
 ]
 
 [[package]]
-name = "peerparty_launcher_perf"
+name = "peerparty_perf"
 version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "libc",
- "peerparty_launcher_gfx",
- "peerparty_launcher_layout",
- "peerparty_launcher_rt",
- "peerparty_launcher_sys",
- "peerparty_launcher_ui_kit",
+ "peerparty_gfx",
+ "peerparty_layout",
  "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_sys",
+ "peerparty_ui_kit",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "peerparty_launcher_rt"
+name = "peerparty_protocol"
+version = "2.0.0-beta.1"
+
+[[package]]
+name = "peerparty_rt"
 version = "2.0.0-beta.1"
 dependencies = [
  "libc",
@@ -2293,15 +2297,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "peerparty_launcher_scan"
+name = "peerparty_scan"
 version = "2.0.0-beta.1"
 dependencies = [
  "libc",
  "peerparty_core",
- "peerparty_launcher_rt",
- "peerparty_launcher_sys",
- "peerparty_launcher_ui_kit",
  "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_sys",
+ "peerparty_ui_kit",
  "regex",
  "serde",
  "serde_json",
@@ -2309,47 +2313,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "peerparty_launcher_shell_ui"
+name = "peerparty_shell_ui"
 version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
- "peerparty_launcher_display",
- "peerparty_launcher_gfx",
- "peerparty_launcher_input",
- "peerparty_launcher_layout",
- "peerparty_launcher_perf",
- "peerparty_launcher_rt",
- "peerparty_launcher_sys",
- "peerparty_launcher_ui_kit",
+ "peerparty_display",
+ "peerparty_gfx",
+ "peerparty_input",
+ "peerparty_layout",
+ "peerparty_perf",
  "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_sys",
+ "peerparty_ui_kit",
  "serde_json",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "peerparty_launcher_steamos"
+name = "peerparty_steamos"
 version = "2.0.0-beta.1"
 dependencies = [
  "image",
  "libc",
  "peerparty_base",
- "peerparty_launcher_display",
- "peerparty_launcher_rt",
- "peerparty_launcher_sys",
+ "peerparty_display",
  "peerparty_protocol",
+ "peerparty_rt",
+ "peerparty_sys",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "peerparty_launcher_sys"
+name = "peerparty_sys"
 version = "2.0.0-beta.1"
 dependencies = [
  "image",
  "libc",
  "peerparty_base",
- "peerparty_launcher_rt",
  "peerparty_protocol",
+ "peerparty_rt",
  "serde",
  "serde_json",
  "sha2",
@@ -2357,21 +2361,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "peerparty_launcher_ui_kit"
+name = "peerparty_ui_kit"
 version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "peerparty_base",
- "peerparty_launcher_input",
- "peerparty_launcher_rt",
- "peerparty_launcher_sys",
+ "peerparty_input",
+ "peerparty_rt",
+ "peerparty_sys",
  "regex",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "peerparty_protocol"
-version = "2.0.0-beta.1"
 
 [[package]]
 name = "peerparty_vk_layer"

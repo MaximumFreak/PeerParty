@@ -1,6 +1,6 @@
 # Using PeerParty
 
-The launcher window, the command line and its settings, what each SDK layer does, the
+The PeerParty window, the command line and its settings, what each SDK layer does, the
 overlay, and internet play. README.md has the overview.
 
 A note on words: "LAN" below in the SDK sections ("a LAN lobby", "LAN players") means
@@ -13,7 +13,7 @@ network" always means only the PCs on your own network.
 `peerparty.exe` is the only file. It carries the x64 and x86 hook DLLs and writes the
 one a game needs to `%LOCALAPPDATA%\peerparty\hooks\<hash>\` on first use.
 
-### The launcher window
+### The PeerParty window
 
 Double-click `peerparty.exe` (no arguments) for a window to pick a game and start it
 through PeerParty. It opens where it was last left, at the size it had (maximized if it
@@ -21,11 +21,11 @@ was), or centred the first time and when that place is on a monitor no longer
 connected. It finds what's installed on any PC:
 
 - **Steam**: every library in `libraryfolders.vdf`, with Steam's cached box art.
-- **Epic**: the launcher's install manifests (`Data\Manifests\*.item`).
+- **Epic**: PeerParty's install manifests (`Data\Manifests\*.item`).
 - **GOG**: GOG Galaxy's registry entries.
 - **Game folders**: every subfolder of the folders in the list, `C:\Games` to begin
   with. Add others, or remove `C:\Games`, in Settings > Library. Folders starting with
-  `.` are skipped. A folder's program is picked by `launcher_scan/src/mainexe.rs`:
+  `.` are skipped. A folder's program is picked by `scan/src/mainexe.rs`:
   a Unity game's exe, else one named after the folder, else the largest, skipping
   redistributables and old-renderer builds beside a newer one and ranking tools (an
   editor, a packer, a server) last. If it picks the wrong one, Change… under the game's
@@ -105,7 +105,7 @@ Italian, Dutch, Polish, Brazilian Portuguese, Russian, Ukrainian, Turkish, Japan
 Korean, and Simplified and Traditional Chinese; English for anything else), or the one
 picked in Settings > General (`language` in `ui.json`, `--set language=de`,
 `PEERPARTY_LANG`). The overlay follows it from the next game start. Logs and the
-command line stay in English. The translations are in `launcher/locales/`, one file
+command line stay in English. The translations are in `app/locales/`, one file
 per language; a missing line shows in English.
 
 The window stays out of a running game's way: it draws only when something changes
@@ -117,8 +117,8 @@ they're off when Windows' animation effects are.
 
 Settings live in `%LOCALAPPDATA%\peerparty\ui.json` (one that can't be read as
 settings is kept as `ui.json.bad` before defaults replace it). The window is egui (Rust,
-`launcher/src/ui/`); what it asks of the operating system goes through
-`launcher/src/platform/`, and nothing in it is specific to one PC.
+`app/src/ui/`); what it asks of the operating system goes through
+`app/src/platform/`, and nothing in it is specific to one PC.
 
 **Portable.** A `peerparty-data` folder beside peerparty.exe holds everything that
 would go in `%LOCALAPPDATA%\peerparty` (`~/.local/share/peerparty` on Linux): settings,
@@ -170,7 +170,7 @@ peerparty --reset-save N <game.exe>
 peerparty --restore-save N BACKUP <game.exe>
 ```
 
-The launcher window's settings (`%LOCALAPPDATA%\peerparty\ui.json`: global ones and
+The PeerParty window's settings (`%LOCALAPPDATA%\peerparty\ui.json`: global ones and
 each game's own) apply however the game is started: from the window, a shortcut or
 Steam. `--set` changes one for a single run: `name=Alex`, `other_name=Sam`, `auto_accept=on`, `overlay=off`,
 `toasts=off`, `voice=off`, `draw=window|ingame`,
@@ -209,7 +209,7 @@ both.
   work. With it on, the game's Advanced services and networking parts don't apply; they
   do again with PeerParty Network (the default).
 - `PEERPARTY_NAME`: the name other players see, in every service (Steam's persona name,
-  EOS and GOG display names, PlayFab, Unity). Set from the launcher's Settings ("Your
+  EOS and GOG display names, PlayFab, Unity). Set from PeerParty's Settings ("Your
   name"); empty means the Windows user name, and a second copy on one PC adds " (2)".
 - `PEERPARTY_OTHER_NAME`: the name a second copy of a game on this PC goes by instead
   of "name (2)" (the third and fourth stay "name (3)", "name (4)": other players again).
@@ -229,7 +229,7 @@ both.
 - `PEERPARTY_FOLLOW=1`: PeerParty goes into every program the game starts (on by itself
   in packaged games, for the programs of their own package) and keeps waiting until
   surviving followed child processes exit, even if they live outside the starter's folder.
-- A `.bat` or `.cmd` in place of the exe (including via **Add game** in the launcher):
+- A `.bat` or `.cmd` in place of the exe (including via **Add game** in PeerParty):
   PeerParty reads it and starts the program it runs, with its arguments, folder and
   variables (`@echo off`, comments, `cd`, `pushd`, `set`, `start ""`, `%~dp0`, `%*` and
   `%1`..`%9`; one program line). Per-player placeholders (`%PEERPARTY_NAME%`,
@@ -387,7 +387,7 @@ both.
   audio still work; Party reports the input and output as "not found").
 - `PEERPARTY_STEAM_SAVES=0`: a game shown a SteamID of its own for this PC starts its
   saves keyed by SteamID afresh, instead of from a copy of the ones under its old
-  SteamID (the launcher's "Start from the game's existing saves", on by default). The
+  SteamID (PeerParty's "Start from the game's existing saves", on by default). The
   copy is made once, the first time the game looks; the originals are only read.
 - `PEERPARTY_STEAM_ACCOUNTS=1`: when players keep one shared SteamID (`STEAMID` mode
   `official`), also swap 32-bit account ids in game packets, not only whole SteamIDs.
@@ -445,7 +445,7 @@ What the hook does:
   `DnsQuery_A/W` and `DnsQueryEx`, and logs the hostname.
 - EOS exports are logged the same way.
 - Doesn't start a game at all when its program is an anti-cheat starter or has an
-  anti-cheat module (.dll) beside it (launcher_sys/src/anticheat.rs); an installer in a
+  anti-cheat module (.dll) beside it (sys/src/anticheat.rs); an installer in a
   subfolder alone isn't enough.
 - Stops the game if an EasyAntiCheat or BattlEye module loads, or, with the EOS layer
   on, when the game starts an EOS Anti-Cheat session (`EOS_AntiCheatClient_BeginSession`
@@ -1037,12 +1037,12 @@ that share a **room code** find each other through the public BitTorrent DHT, pu
 through both routers with UDP, and carry PeerParty's LAN connection through an encrypted
 tunnel. Off unless a code is set. How it works and its limits: docs/internet-dht.md.
 
-1. One player makes a code: the launcher's Play together > Friends online > **Make a room**, or
+1. One player makes a code: PeerParty's Play together > Friends online > **Make a room**, or
    `peerparty --new-room`. It looks like `PP1-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-CC`.
 2. Send it to your friends privately (anyone with it can join), and everyone pastes it
    into Play together > Friends online > **Join with a code**. Check that the room's name
    ("Room 1a2b3c4d") matches.
-3. Start the game through PeerParty as usual (the launcher window does). Within about a minute
+3. Start the game through PeerParty as usual (the PeerParty window does). Within about a minute
    the other players show up like LAN players: lobbies, invites, P2P and voice. The log
    says `inet connected to NAME (...) at peer-xxxxxx` and `... now runs through the
    tunnel` (addresses are logged as short tags; `PEERPARTY_INET_DEBUG=1` shows them).
@@ -1051,7 +1051,7 @@ tunnel. Off unless a code is set. How it works and its limits: docs/internet-dht
   type, the DHT) and says whether hole punching should work. No friend needed.
 - `--room CODE` (or `PEERPARTY_ROOM=CODE`): the code for one run; `--room off` turns it
   off.
-- The **Internet play** switch (the overlay's Network page, the launcher's Play together,
+- The **Internet play** switch (the overlay's Network page, PeerParty's Play together,
   `--set internet=on|off`, or `PEERPARTY_INTERNET=0` for one run; the environment wins)
   turns internet play off and on without clearing the code. It takes effect at once in a
   running game: off ends the room and public sessions and disconnects their players,
@@ -1065,7 +1065,7 @@ tunnel. Off unless a code is set. How it works and its limits: docs/internet-dht
   `PEERPARTY_INET_PORTMAP=0`), and uses IPv6 directly when both PCs have it (off with
   `PEERPARTY_IPV6=0`).
 - **Firewall warnings.** Cancelling Windows' firewall prompt leaves rules that block the
-  game. For games played through PeerParty, the launcher's game panel (Who can join you) and
+  game. For games played through PeerParty, PeerParty's game panel (Who can join you) and
   sidebar, and the overlay (Players, Network, and a notification), say when Windows Firewall
   blocks the game on the network in use, or hasn't been told to let it in yet. **Fix**
   (or the overlay row's button) asks Windows for permission, turns off the Block rules
@@ -1147,7 +1147,7 @@ PeerParty's SDK answers and, while the overlay shows, its controllers held still
 - Opens with **Shift+Tab** (Steam's and GOG's key) or **Shift+F3** (Epic's), optionally
   Shift+F1 (EA) and Shift+F2 (Ubisoft), any controller's **Home / Xbox Guide** button
   (it only opens the overlay; B or Start closes it), or a **controller chord** you record
-  in the launcher (Settings > Overlay > Controller chord > Record: hold two or more
+  in PeerParty (Settings > Overlay > Controller chord > Record: hold two or more
   buttons for a second; then holding them a second opens it; none by default, since
   Windows takes View + Menu for its on-screen keyboard). Every key that's on works in every game: a game
   started through PeerParty isn't started through its store, so the store's own overlay
@@ -1253,7 +1253,7 @@ Friends and invites (hook_steam/src/steam/lan/mod.rs, eos/, invite.rs):
 - Arriving invites wait for the player: the game hears it arrived
   where its SDK can (EOS's and Steam's "invite received", GOG's invitation), a
   notification shows, and accepting in the overlay sends the SDK's "accepted" event.
-  "Accept invites automatically" (the launcher's Play together, or a game's own settings,
+  "Accept invites automatically" (PeerParty's Play together, or a game's own settings,
   `PEERPARTY_INVITES=auto`) accepts them at once.
 - For games without an invite button, these invite every other player on your network
   to where you are, in the game whose window is in front: the overlay's "Invite everyone

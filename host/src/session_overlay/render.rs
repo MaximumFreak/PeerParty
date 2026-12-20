@@ -1,0 +1,502 @@
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use peerparty_protocol::ipc::HostMsg;
+
+use super::super::*;
+
+/// Per-frame input gathered for an open compact pane overlay.
+pub(super) struct OpenFrameInput {
+    pub nav: Nav,
+    pub events: Vec<egui::Event>,
+    pub moved: bool,
+}
+
+/// Target monitor and pane geometry for rendering a compact pane overlay on GPU Layer 2.
+pub(super) struct GpuOverlayTarget {
+    pub mon: usize,
+    pub pane_local: PaneRect,
+    pub mon_size: [u32; 2],
+}
+
+/// Outcome of the CPU software rasterization pass for an open compact pane overlay.
+enum SoftwarePassOutcome {
+    Skipped,
+    Empty,
+    Ready(Vec<[i32; 4]>),
+}
+
+impl OverlayController {
+    /// Synchronizes canvas dimensions, expired notices, controller seats, audio mute/output,
+    /// live FPS telemetry, and monitor badge state into pane `i`'s overlay before drawing.
+    pub(super) fn sync_open_pane_state(
+        &mut self,
+        i: usize,
+        r: Rect,
+        (w, h): (usize, usize),
+        scale: f32,
+        seats: Option<ui::Seats>,
+        audio_muted: bool,
+        audio_output: Option<String>,
+        (fps, frame_ms): (Option<f32>, Option<f32>),
+        inst: &InstanceConn,
+        compositor: Option<&CompositorWindow>,
+    ) {
+        let canvas = &self.panes[i].render.render.canvas;
+        let pane = (
+            usize::try_from(r.right - r.left).unwrap_or(0),
+            usize::try_from(r.bottom - r.top).unwrap_or(0),
+        );
+        if (canvas.w, canvas.h) != (w, h) && (w, h) != pane {
+            inst.send(&HostMsg::Note {
+                text: format!(
+                    "overlay: drawn inside the game's {w}x{h} frames (its pane on screen is {}x{})",
+                    pane.0, pane.1
+                ),
+            });
+        }
+        self.panes[i].render.fit(w, h, scale);
+        self.expire_notice(i, Instant::now());
+        if self.panes[i].overlay.seats != seats {
+            self.panes[i].overlay.seats = seats;
+            self.panes[i].render.dirty = true;
+        }
+        let (can_open_full_menu, monitor_label) = match compositor.filter(|c| c.hwnd() != 0) {
+            Some(c) => {
+                let mon = c.pane_monitor(i);
+                let label = if c.monitors().len() > 1 {
+                    Some(format!("Monitor {}", mon + 1))
+                } else {
+                    None
+                };
+                (true, label)
+            }
+            None => (false, None),
+        };
+        let ov = &mut self.panes[i].overlay;
+        if ov.audio_muted != audio_muted
+            || ov.audio_output != audio_output
+            || ov.fps != fps
+            || ov.frame_ms != frame_ms
+            || ov.can_open_full_menu != can_open_full_menu
+            || ov.monitor_label != monitor_label
+        {
+            ov.audio_muted = audio_muted;
+            ov.audio_output = audio_output;
+            ov.fps = fps;
+            ov.frame_ms = frame_ms;
+            ov.can_open_full_menu = can_open_full_menu;
+            ov.monitor_label = monitor_label;
+            self.panes[i].render.dirty = true;
+        }
+    }
+
+    /// Returns GPU Layer 2 overlay target geometry when pane `i`'s monitor supports GPU
+    /// overlays and is not currently owned by `ShellUi`.
+    pub(super) fn gpu_overlay_target(
+        i: usize,
+        compositor: Option<&CompositorWindow>,
+        shell_monitor: Option<usize>,
+    ) -> Option<GpuOverlayTarget> {
+        let c = compositor.filter(|c| c.hwnd() != 0)?;
+        let mon = c.pane_monitor(i);
+        if c.supports_gpu_overlay(mon) && shell_monitor != Some(mon) {
+            let pane_local = c.display_panes().get(i).copied()?;
+            let mon_b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
+            Some(GpuOverlayTarget {
+                mon,
+                pane_local,
+                mon_size: [mon_b.width, mon_b.height],
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Draws pane `i`'s compact overlay onto the compositor's GPU Layer 2 pipeline and
+    /// synchronizes the monitor's GPU texture cache on owner transitions.
+    pub(super) fn render_open_pane_gpu(
+        &mut self,
+        i: usize,
+        target: GpuOverlayTarget,
+        frame: OpenFrameInput,
+        started: Instant,
+        prefs: &mut Prefs,
+        cmds: &mut Vec<Cmd>,
+        compositor: Option<&CompositorWindow>,
+        shell: &mut ShellState,
+    ) {
+        let gpu_frame = {
+            let p = &mut self.panes[i];
+            if frame.nav.any() || !frame.events.is_empty() || frame.moved {
+                p.render.dirty = true;
+            }
+            if !p.render.dirty {
+                None
+            } else {
+                let PaneOverlay {
+                    overlay,
+                    render: draw,
+                    nav: pnav,
+                    ..
+                } = p;
+                let ppp = draw.ppp.clamp(0.5, 4.0);
+                let off = egui::vec2(
+                    target.pane_local.x as f32 / ppp,
+                    target.pane_local.y as f32 / ppp,
+                );
+                let mon_events: Vec<egui::Event> = frame
+                    .events
+                    .into_iter()
+                    .map(|ev| match ev {
+                        egui::Event::PointerMoved(pos) => egui::Event::PointerMoved(pos + off),
+                        egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers,
+                        } => egui::Event::PointerButton {
+                            pos: pos + off,
+                            button,
+                            pressed,
+                            modifiers,
+                        },
+                        other => other,
+                    })
+                    .collect();
+                let cursor = pnav.pointer.then_some(pnav.cursor + off);
+                let pane_rect = [
+                    target.pane_local.x as f32,
+                    target.pane_local.y as f32,
+                    target.pane_local.width as f32,
+                    target.pane_local.height as f32,
+                ];
+                draw.draw_gpu(
+                    overlay,
+                    pane_rect,
+                    target.mon_size,
+                    ppp,
+                    started.elapsed().as_secs_f64(),
+                    frame.nav,
+                    mon_events,
+                    cursor,
+                    prefs,
+                    cmds,
+                )
+            }
+        };
+        if let Some((layer, delta)) = gpu_frame {
+            let owner = OverlayOwner::Pane(i);
+            let need_snapshot = shell
+                .monitor_overlay_owner
+                .get(target.mon)
+                .copied()
+                .flatten()
+                != Some(owner);
+            let mut out_delta = if need_snapshot {
+                self.panes[i].render.gpu_tex_cache.snapshot_delta()
+            } else {
+                eframe::egui::TexturesDelta::default()
+            };
+            self.panes[i]
+                .render
+                .gpu_tex_cache
+                .apply_delta(delta.clone());
+            out_delta.append(delta);
+            if let Some(c) = compositor {
+                c.set_overlay_ui(target.mon, Some(layer), out_delta);
+                shell.set_monitor_overlay_owner(target.mon, Some(owner));
+            } else {
+                out_delta.clear();
+            }
+        }
+    }
+
+    /// Rasterizes pane `i`'s compact overlay onto its CPU canvas, returning dirty rects
+    /// ready for presentation (or `Skipped` when nothing changed).
+    fn render_open_pane_software_pass(
+        &mut self,
+        i: usize,
+        frame: OpenFrameInput,
+        started: Instant,
+        needs_recomposite: bool,
+        prefs: &mut Prefs,
+        cmds: &mut Vec<Cmd>,
+    ) -> SoftwarePassOutcome {
+        let p = &mut self.panes[i];
+        if frame.nav.any() || !frame.events.is_empty() {
+            p.render.dirty = true;
+        }
+        let want_pointer = p.nav.pointer && !matches!(p.render.cursor_icon, egui::CursorIcon::None);
+        let pointer_changed = frame.moved || want_pointer != p.render.render.pointer_shown();
+        if !p.render.dirty && !pointer_changed && !needs_recomposite {
+            return SoftwarePassOutcome::Skipped;
+        }
+        p.render.last_frame = Instant::now();
+        let mut rects: Vec<[i32; 4]> = Vec::new();
+        // The pointer comes off first: what's under it is the frame without it.
+        p.render.render.pointer_off(&mut rects);
+        let PaneOverlay {
+            overlay,
+            render: draw,
+            nav: pnav,
+            ..
+        } = p;
+        if draw.dirty {
+            draw.dirty = false;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    draw.screen_points(),
+                )),
+                time: Some(started.elapsed().as_secs_f64()),
+                events: frame.events,
+                ..Default::default()
+            };
+            draw.ctx.set_pixels_per_point(draw.ppp);
+            overlay.paints_background = false;
+            let out = draw
+                .ctx
+                .run_ui(input, |ui| overlay.frame(ui, frame.nav, prefs, cmds));
+            draw.cursor_icon = out.platform_output.cursor_icon;
+            if out
+                .viewport_output
+                .values()
+                .any(|v| v.repaint_delay < Duration::from_millis(100))
+            {
+                draw.dirty = true;
+            }
+            draw.render.draw(
+                &draw.ctx,
+                out,
+                |screen| ui::background(ui::panel_rect(screen)),
+                &mut rects,
+            );
+        }
+        if pnav.pointer {
+            draw.render.pointer_on(
+                &draw.ctx,
+                pnav.cursor,
+                draw.ppp,
+                draw.cursor_icon,
+                &mut rects,
+            );
+        }
+        if !rects.is_empty() || needs_recomposite {
+            SoftwarePassOutcome::Ready(rects)
+        } else {
+            SoftwarePassOutcome::Empty
+        }
+    }
+}
+
+/// Copy `i`'s open overlay: its input, and a frame when something changed.
+pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
+    host.overlay.panes[i].render.fonts();
+    let Some(r) = host.pane_rect(i) else { return };
+    let pending = i == *host.focus && !host.shell_active() && input::pending();
+    if pending && host.overlay.panes[i].render.last_frame.elapsed() < FRAME_GAP {
+        // Soon: the loop wakes again when the gap is over.
+        return;
+    }
+    let size = host.canvas_size(i, &r);
+    let scale = scale_for(size.1 as f32, host.prefs.overlay_scale);
+    let seats = host.seats(i);
+    let audio_muted = host.audio.is_slot_muted(i, host.instances[i].pid);
+    let audio_output = platform::pane_audio_output_label(&host.audio, host.compositor.as_ref(), i);
+    let perf_readout = host
+        .perf
+        .sample_open_pane(i, &host.instances, host.compositor.as_ref());
+    host.overlay.sync_open_pane_state(
+        i,
+        r,
+        size,
+        scale,
+        seats,
+        audio_muted,
+        audio_output,
+        perf_readout,
+        &host.instances[i],
+        host.compositor.as_ref(),
+    );
+    let (nav, events, moved) = host.gather(i, r);
+    let frame = OpenFrameInput { nav, events, moved };
+    let mut cmds = Vec::new();
+    let mut prefs = (*host.prefs).clone();
+    if let Some(target) =
+        OverlayController::gpu_overlay_target(i, host.compositor.as_ref(), host.shell.monitor)
+    {
+        host.overlay.render_open_pane_gpu(
+            i,
+            target,
+            frame,
+            host.lifecycle.started,
+            &mut prefs,
+            &mut cmds,
+            host.compositor.as_ref(),
+            &mut host.shell,
+        );
+    } else {
+        let needs_recomposite = platform::needs_software_recomposite(host, i);
+        match host.overlay.render_open_pane_software_pass(
+            i,
+            frame,
+            host.lifecycle.started,
+            needs_recomposite,
+            &mut prefs,
+            &mut cmds,
+        ) {
+            SoftwarePassOutcome::Skipped => return,
+            SoftwarePassOutcome::Empty => {}
+            SoftwarePassOutcome::Ready(rects) => {
+                if let Some(mon) = platform::present_composited_panes(host, i) {
+                    host.shell
+                        .set_monitor_overlay_owner(mon, Some(OverlayOwner::Pane(i)));
+                    host.instances[i].unseen.reset();
+                    if let Some(f) = host.instances[i].frame.as_mut() {
+                        f.hide();
+                    }
+                } else {
+                    let ingame = session_overlay::use_ingame_for(&host.instances[i], &host.prefs);
+                    let p = &mut host.overlay.panes[i];
+                    p.render.present(
+                        &mut host.instances[i],
+                        &p.overlay,
+                        ingame,
+                        r.left,
+                        r.top,
+                        &rects,
+                    );
+                }
+            }
+        }
+    }
+    if host.prefs.set(prefs) {
+        host.save_prefs();
+        for inst in &host.instances {
+            host.prefs.send_settings(inst);
+        }
+        // The footers name the hotkeys.
+        host.refresh_hints();
+        host.overlay.redraw_all();
+    }
+    apply_open_pane_commands(host, i, cmds);
+}
+
+/// Dispatches UI commands emitted by pane `i`'s compact overlay during `frame_open`.
+fn apply_open_pane_commands(host: &mut SessionHost, i: usize, cmds: Vec<Cmd>) {
+    for c in cmds {
+        match c {
+            // Internet play is the session's, not one player's: every copy switches.
+            Cmd::Hook(m @ HostMsg::Set { .. }) if matches!(&m, HostMsg::Set { key, .. } if key == "internet") => {
+                for inst in host.instances.iter().filter(|c| !c.is_gone()) {
+                    inst.send(&m);
+                }
+            }
+            Cmd::Hook(m) => host.instances[i].send(&m),
+            Cmd::Close => host.hide(i),
+            Cmd::Prefs => {}
+            Cmd::FixFirewall(_) if host.firewall.watcher.fixing() => {}
+            Cmd::FixFirewall(public) => {
+                if desktop::exclusive_fullscreen() {
+                    // Windows' permission prompt would hide behind the game.
+                    let p = &mut host.overlay.panes[i];
+                    p.overlay.notice = Some((
+                        peerparty_rt::t!("toast.fullscreen_fix").into(),
+                        Instant::now() + Duration::from_secs(10),
+                    ));
+                    p.render.dirty = true;
+                } else {
+                    host.hide(i);
+                    host.firewall.watcher.fix(public);
+                }
+            }
+            Cmd::SwapSeat(k) => {
+                if let Some(pair) = host.input.routing.swap_seat(
+                    k,
+                    i,
+                    &host.instances,
+                    &mut host.input.hub,
+                    &mut host.input.pads,
+                ) {
+                    for j in pair {
+                        if j < host.overlay.panes.len() {
+                            let pad = host.pane_pad(j);
+                            if host.overlay.panes[j].visible {
+                                host.overlay.panes[j].nav.pad_prev = pad;
+                                host.overlay.panes[j].nav.repeat.reset();
+                            } else if pad & PAD_BUTTONS != 0 {
+                                host.overlay.panes[j].nav.pads_held = Some(Instant::now());
+                            }
+                        }
+                    }
+                }
+            }
+            Cmd::FreeSeat(k) => {
+                host.input
+                    .routing
+                    .free_seat(k, i, &host.instances, &mut host.input.hub);
+            }
+            Cmd::AddPadSlot(k) => {
+                if let Some(mut prof) = host.input.routing.profiles.get(k).cloned()
+                    && prof.pads.len() < peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE
+                {
+                    prof.pads.push(PadPortBinding::AnyPad);
+                    host.apply_live_profile(k, prof);
+                }
+            }
+            Cmd::KeyboardStep(d) => host.keyboard_step(d),
+            Cmd::OpenLayoutStudio => {
+                if !open_shell_from_compact_overlay(host, i, shell_ui::ShellTab::Layout) {
+                    host.open_layout_studio();
+                }
+            }
+            Cmd::ToggleGameAudioMute => {
+                if let Some(inst) = host.instances.get(i) {
+                    let muted = host.audio.get_mut().toggle_slot(i, inst.pid);
+                    host.overlay.panes[i].overlay.audio_muted = muted;
+                    host.overlay.panes[i].render.dirty = true;
+                    let msg = if muted {
+                        format!("session: muted player {}'s game audio", i + 1)
+                    } else {
+                        format!("session: unmuted player {}'s game audio", i + 1)
+                    };
+                    inst.send(&HostMsg::Note { text: msg });
+                }
+            }
+            Cmd::OpenFullMenu => {
+                open_shell_from_compact_overlay(host, i, shell_ui::ShellTab::Players);
+            }
+        }
+    }
+}
+
+/// Transitions from pane `i`'s compact overlay into `ShellUi` on the pane's monitor,
+/// or shows a notice when `ShellUi` is already open on a different monitor.
+/// Returns `false` if no compositor window is active.
+fn open_shell_from_compact_overlay(
+    host: &mut SessionHost,
+    i: usize,
+    tab: shell_ui::ShellTab,
+) -> bool {
+    let Some(target_mon) = host
+        .compositor
+        .as_ref()
+        .filter(|c| c.hwnd() != 0)
+        .map(|c| c.pane_monitor(i))
+    else {
+        return false;
+    };
+    if host.shell_active() && host.shell.monitor.is_some_and(|m| m != target_mon) {
+        let other = host.shell.monitor.unwrap_or(0);
+        let msg = format!("Full Menu is open on Monitor {}", other + 1);
+        host.overlay.panes[i].overlay.notice =
+            Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
+        host.overlay.panes[i].overlay.toast(msg, String::new());
+        host.overlay.panes[i].render.dirty = true;
+    } else {
+        host.hide(i);
+        host.open_shell_on(target_mon, Some(i), tab, "compact-overlay", false, false);
+    }
+    true
+}

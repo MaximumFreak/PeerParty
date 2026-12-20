@@ -1,0 +1,23 @@
+[package]
+name = "peerparty_overlay"
+description = "In-game overlay state machine, navigation rows, and egui rendering for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { workspace = true }
+peerparty_base = { path = "../base" }
+peerparty_input = { path = "../input" }
+peerparty_layout = { path = "../layout" }
+peerparty_rt = { path = "../rt" }
+peerparty_ui_kit = { path = "../ui_kit" }
+peerparty_protocol = { path = "../protocol" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true, features = ["png"] }
+peerparty_gfx = { path = "../gfx" }
+
+[lints]
+workspace = true

@@ -226,7 +226,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-win-testexe-launcher-v2
+          shared-key: ci-win-testexe-app-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Windows peerparty.exe (testexe profile)
@@ -290,7 +290,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-linux-testexe-launcher-v3
+          shared-key: ci-linux-testexe-app-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux / SteamOS binary and Vulkan capture layer

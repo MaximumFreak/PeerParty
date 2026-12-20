@@ -7,7 +7,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 
 The workspace has 38 crates (see `Cargo.toml`):
 
-- `base`: low-level primitives shared across hooks, launcher, and LAN core (`sync` including
+- `base`: low-level primitives shared across hooks, app, and LAN core (`sync` including
   non-poisoning locks and `traced::Mutex`, `seqlock`, `com` RAII `ComPtr<T>`/`ComRef<'a, T>`,
   `hash`, `hex`, `own`, `redact`, CSPRNG/HMAC helpers).
 - `core`: the LAN engine, with no game or SDK code. `mesh.rs` finds peers (UDP beacons,
@@ -17,10 +17,10 @@ The workspace has 38 crates (see `Cargo.toml`):
   play (room codes, STUN, the BitTorrent DHT, hole punching, the encrypted tunnel, public
   sessions, port mapping).
 - `protocol`: the IPC messages, centralized `PEERPARTY_*` environment constants (`env.rs`),
-  shared-memory input and frame rings, and SDK catalog shared between `launcher` and `hook`.
+  shared-memory input and frame rings, and SDK catalog shared between `app` and `hook`.
 - `vk_proto`: dependency-free Vulkan and Linux DMA-BUF wire types, frame pacing (`pace`),
   lock-free dispatch tables (`vk_dispatch`), virtual swapchain lifecycle/helpers, and VRAM
-  budgeting shared by `vk_layer`, `hook_video`, and `launcher_gfx`.
+  budgeting shared by `vk_layer`, `hook_video`, and `gfx`.
 - `vk_layer`: native Linux Vulkan implicit capture layer (`libpeerparty_vk_layer.so`) for
   zero-copy DMA-BUF (`SCM_RIGHTS`) split-screen frame handoff to the host compositor.
 - `hook_rt`: shared hook runtime infrastructure (`config`, `host` capability bridge, `log`,
@@ -52,29 +52,29 @@ The workspace has 38 crates (see `Cargo.toml`):
   `https/` (local HTTPS server), `net/` (shared LAN, DNS, and the typed-IP forwarder),
   `ipc.rs`, `hub/`, `invite/`, `overlay.rs`, `child/`, `instance.rs`, `cpu.rs`,
   `screen_prefs.rs`, `vr.rs`, and `sys/` (import-swap and exit logging).
-- `launcher_rt`: shared launcher runtime (`os`, `portable`, `i18n`, `launch_types`, `logging`, `store`, `display`, `linux_display`, `mmap`, `pin`, `shell_state`, `steamos`, `icon_art`) extracted from `launcher` so launcher subsystems can compile as separate workspace crates.
-- `launcher_input`: controller, HID, WGI, Linux evdev, Steam Deck hidraw, Raw Input, and per-copy virtual input hub (`pad`, `input_hub`, `input`, `wgi_pads`, `linux_pads`, `steamdeck_hid`, `wake`) extracted from `launcher`.
-- `launcher_gfx`: D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HDR tone mapping, pane geometry, and GPU/software egui rendering (`gpu`, `gpu_egui`, `vkblit`, `vkblit_shaders`, `dmabuf`, `tonemap`, `ring`, `frame`, `raster`, `geometry`) extracted from `launcher`.
-- `launcher_sys`: OS/system services, split-screen audio routing, Windows Firewall policy checks, diagnostics, QR encoding, PE icon extraction, SteamOS artwork, native HTTP clients, Proton/Vulkan layer helpers, and release verification extracted from `launcher`.
-- `launcher_ui_kit`: shared egui theme tokens and system font loading, vector icons, reusable widgets, animation helpers, shared dialogs/headers, gamepad navigation and debounce gating, and lightweight pattern matching extracted from `launcher`.
-- `launcher_display`: X11/Gamescope compositor and focus management, native Wayland surface and curtain windows, Linux Vulkan presentation, Win32 layered overlay window, desktop geometry, and Unix overlay input/window shims extracted from `launcher`.
-- `launcher_layout`: split-screen Layout Studio editor, pane geometry, pad navigation, and live drawing extracted from `launcher`.
-- `launcher_scan`: game library discovery, shortcut/LNK parsing, main executable detection, Steam AppID lookup, compatibility inspection, and per-slot save isolation extracted from `launcher`.
-- `launcher_perf`: live performance telemetry (CPU/GPU/VRAM/RAM/FPS/frametime), bottleneck diagnostics, live CPU affinity/priority controls, and in-game HUD rendering extracted from `launcher`.
-- `launcher_overlay`: in-game overlay state machine, navigation rows, and egui rendering extracted from `launcher`.
-- `launcher_steamos`: SteamOS Gaming Mode shortcut registration, AppImage installation, and Desktop/Gamescope session handoff extracted from `launcher`.
-- `launcher_shell_ui`: unified in-game zoom-out top-tab shell UI (Players, Inputs, Layout, Performance, embedded Library/Settings) extracted from `launcher`.
-- `launcher_host`: session host, split-screen compositor (`compositor/`), overlay renderer, unified shell bridge (`app_bridge.rs`, `shell_bridge.rs`), IPC pipe, and OS platform boundary (`platform/win.rs`, `platform/unix.rs`) extracted from `launcher`.
-- `launcher`: `peerparty.exe`. `main.rs` and `launch/` start a game (or a split-screen
-  session) with the hook; `ui/` is the launcher window and Win32 persistent shell
+- `rt`: shared launcher runtime (`os`, `portable`, `i18n`, `launch_types`, `logging`, `store`, `display`, `linux_display`, `mmap`, `pin`, `shell_state`, `steamos`, `icon_art`) modularized from `app` so launcher subsystems can compile as separate workspace crates.
+- `input`: controller, HID, WGI, Linux evdev, Steam Deck hidraw, Raw Input, and per-copy virtual input hub (`pad`, `input_hub`, `input`, `wgi_pads`, `linux_pads`, `steamdeck_hid`, `wake`) modularized from `app`.
+- `gfx`: D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HDR tone mapping, pane geometry, and GPU/software egui rendering (`gpu`, `gpu_egui`, `vkblit`, `vkblit_shaders`, `dmabuf`, `tonemap`, `ring`, `frame`, `raster`, `geometry`) modularized from `app`.
+- `sys`: OS/system services, split-screen audio routing, Windows Firewall policy checks, diagnostics, QR encoding, PE icon extraction, SteamOS artwork, native HTTP clients, Proton/Vulkan layer helpers, and release verification modularized from `app`.
+- `ui_kit`: shared egui theme tokens and system font loading, vector icons, reusable widgets, animation helpers, shared dialogs/headers, gamepad navigation and debounce gating, and lightweight pattern matching modularized from `app`.
+- `display`: X11/Gamescope compositor and focus management, native Wayland surface and curtain windows, Linux Vulkan presentation, Win32 layered overlay window, desktop geometry, and Unix overlay input/window shims modularized from `app`.
+- `layout`: split-screen Layout Studio editor, pane geometry, pad navigation, and live drawing modularized from `app`.
+- `scan`: game library discovery, shortcut/LNK parsing, main executable detection, Steam AppID lookup, compatibility inspection, and per-slot save isolation modularized from `app`.
+- `perf`: live performance telemetry (CPU/GPU/VRAM/RAM/FPS/frametime), bottleneck diagnostics, live CPU affinity/priority controls, and in-game HUD rendering modularized from `app`.
+- `overlay`: in-game overlay state machine, navigation rows, and egui rendering modularized from `app`.
+- `steamos`: SteamOS Gaming Mode shortcut registration, AppImage installation, and Desktop/Gamescope session handoff modularized from `app`.
+- `shell_ui`: unified in-game zoom-out top-tab shell UI (Players, Inputs, Layout, Performance, embedded Library/Settings) modularized from `app`.
+- `host`: session host, split-screen compositor (`compositor/`), overlay renderer, unified shell bridge (`app_bridge.rs`, `shell_bridge.rs`), IPC pipe, and OS platform boundary (`platform/win.rs`, `platform/unix.rs`) modularized from `app`.
+- `app`: `peerparty.exe`. `main.rs` and `launch/` start a game (or a split-screen
+  session) with the hook; `ui/` is the PeerParty window and Win32 persistent shell
   (`ui/shell_win/`); `backend/` handles OS-specific process spawning and injection.
   `build.rs` builds the hook for x64 and x86 and embeds both.
 - `tools`: workspace dependency graph and CI planner (`workspace_graph.py`, tested by
   `test_workspace_graph.py`), generators for the vtable and EOS tables (`*_vtables.py`,
   `eos_table.py`), the Vulkan shader compiler (`vk_shaders.py`: GLSL in
   `tools/vk_shaders.py`: GLSL in
-  `hook_video/src/video/glsl` and `launcher_gfx/src/glsl` to SPIR-V in
-  `hook_video/src/video/vkshaders.rs` and `launcher_gfx/src/vkblit_shaders.rs`, with `naga`;
+  `hook_video/src/video/glsl` and `gfx/src/glsl` to SPIR-V in
+  `hook_video/src/video/vkshaders.rs` and `gfx/src/vkblit_shaders.rs`, with `naga`;
   run it after changing a shader), and `dll-search-check.ps1`. The table generators read an
   SDK's headers from a folder you point them at; never commit those.
 - `docs`: how it works (`design.md`), how to use it (`usage.md`), internet play
@@ -87,7 +87,7 @@ The workspace has 38 crates (see `Cargo.toml`):
   pass `--all` for the full workspace (`--dry-run` prints the plan without executing).
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
-  pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `launcher/build.rs`
+  pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `app/build.rs`
   rebuilding the x64 and x86 hook DLLs during unit tests (launcher tests never inject).
   `tests\run_all.ps1` also runs the two-copy SDK tests; those need SDK DLLs copied from
   games you have installed, named by `PPTEST_*` variables (docs/testing.md), and skip themselves
@@ -134,7 +134,7 @@ The workspace has 38 crates (see `Cargo.toml`):
   guards instead of mutating shared global static state or counters across tests.
 - **Workspace & build wiring.** Adding or moving workspace crates, shaders, or
   build-support files requires keeping `tools/workspace_graph.py` (tested by
-  `tools/test_workspace_graph.py` and mirrored by `launcher/build.rs`),
+  `tools/test_workspace_graph.py` and mirrored by `app/build.rs`),
   `tools/vk_shaders.py`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml`
   in sync.
 
@@ -177,7 +177,7 @@ The workspace has 38 crates (see `Cargo.toml`):
   delivers to ports the game process has open, and ours are open in it too: a new
   listener or UDP socket of ours holds an `own::tcp` / `own::udp` for as long as it lives.
 - **peerparty.exe takes no DLL from its own folder** (`only_system_dlls` in
-  launcher/src/main.rs, the delay-load list in launcher/build.rs). After adding a
+  app/src/main.rs, the delay-load list in app/build.rs). After adding a
   dependency, `tools\dll-search-check.ps1` says whether that still holds.
 - **Game files are never changed.** Hooks live in memory; PeerParty's settings and data
   go under `%LOCALAPPDATA%\peerparty`. Anything written elsewhere (save copies, firewall
@@ -203,10 +203,10 @@ and LEGAL.md are part of what a release must carry.
 
 | Task | Touchpoints |
 | --- | --- |
-| Add/update an SDK mode or layer | `protocol/src/catalog.rs`, `protocol/src/env.rs`, `hook/src/watch/`, `hook/src/hub/`, `launcher_scan/src/compat.rs`, `docs/design.md` |
-| Add a user preference | `launcher_rt/src/store.rs` (including `take_resettable`), `launcher_shell_ui/src/desktop/settings.rs`, `launcher_host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `launcher_rt/locales/*.txt` (all 15 locales) |
-| Add an IPC message | `protocol/src/ipc.rs`, `hook/src/ipc.rs`, `launcher_host/src/session_ipc.rs` |
-| Edit a Vulkan GLSL shader | `hook_video/src/video/glsl/` or `launcher_gfx/src/glsl/`, then run `python tools/vk_shaders.py` |
+| Add/update an SDK mode or layer | `protocol/src/catalog.rs`, `protocol/src/env.rs`, `hook/src/watch/`, `hook/src/hub/`, `scan/src/compat.rs`, `docs/design.md` |
+| Add a user preference | `rt/src/store.rs` (including `take_resettable`), `shell_ui/src/desktop/settings.rs`, `host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `rt/locales/*.txt` (all 15 locales) |
+| Add an IPC message | `protocol/src/ipc.rs`, `hook/src/ipc.rs`, `host/src/session_ipc.rs` |
+| Edit a Vulkan GLSL shader | `hook_video/src/video/glsl/` or `gfx/src/glsl/`, then run `python tools/vk_shaders.py` |
 | Add a Win32/SDK detour | Wrap FFI entry in `ffi_fn!`, arm via `DetourSlot`, preserve `LastErrorGuard`, use `traced::Mutex` in ascending `LockLevel` order |
 
 ## Pull requests

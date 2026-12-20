@@ -1,0 +1,609 @@
+//! Advanced per-game settings: SDK modes, hook layers, split-screen tuning, program
+//! override/arguments, and the generated launch command.
+
+use eframe::egui;
+
+use crate::backend::{GameEntry as Game, GameSource as Source};
+use crate::desktop::settings::{layer_off_effect, layers, mode_labels, mode_values, sdk_name};
+use crate::desktop::{Action, App};
+use peerparty_rt::store::{GameOptions, sdk_modes};
+use peerparty_rt::t;
+use peerparty_ui_kit::icons::Icon;
+use peerparty_ui_kit::theme::{self, TEXT2, TEXT3};
+use peerparty_ui_kit::widgets::{self, Kind};
+
+impl App {
+    pub(super) fn advanced(
+        &mut self,
+        ui: &mut egui::Ui,
+        g: &Game,
+        key: &str,
+        o: &mut GameOptions,
+        actions: &mut Vec<Action>,
+    ) {
+        // The network switch above is the one control over PeerParty's networking: with
+        // Official Servers every service is on its own servers and every networking part
+        // off (launch.rs `official_env`), so those settings show what they'd be, greyed.
+        let net = !o.official_servers;
+        self.advanced_services(ui, net, o);
+        advanced_layers(ui, net, o);
+        if o.uses_split_screen() && g.source != Source::Xbox {
+            advanced_split(ui, o);
+        }
+        self.advanced_program(ui, g, key, o, actions);
+        self.advanced_command(ui, g, key, o, actions);
+    }
+
+    fn advanced_services(&self, ui: &mut egui::Ui, net: bool, o: &mut GameOptions) {
+        widgets::section(ui, t!("settings.services"));
+        if !net {
+            widgets::note(ui, Icon::Info, TEXT3, t!("game.adv_official"));
+        }
+        for (sdk, label, default) in sdk_modes() {
+            let global = self
+                .settings
+                .prefs
+                .modes
+                .get(sdk)
+                .cloned()
+                .unwrap_or_else(|| default.to_string());
+            let mut labels = vec![t!(
+                "common.default_value",
+                value =
+                    mode_labels(sdk)[mode_values().iter().position(|m| *m == global).unwrap_or(0)]
+            )];
+            labels.extend(mode_labels(sdk).iter().map(|s| s.to_string()));
+            let cur = o.modes.get(sdk).cloned().unwrap_or_default();
+            let mut i = if cur.is_empty() {
+                0
+            } else {
+                1 + mode_values().iter().position(|m| *m == cur).unwrap_or(0)
+            };
+            // A service whose part is turned off below is left alone whatever its mode
+            // (`PEERPARTY_SKIP` wins in the hook): its mode is greyed and says why.
+            let part_off = service_part_off(sdk, &o.skip);
+            ui.label(egui::RichText::new(sdk_name(sdk, label)).size(13.0).color(
+                if net && part_off.is_none() {
+                    TEXT2
+                } else {
+                    TEXT3
+                },
+            ));
+            let resp = ui
+                .add_enabled_ui(net && part_off.is_none(), |ui| {
+                    widgets::stepper(ui, ("mode", sdk), &labels, &mut i, ui.available_width())
+                })
+                .inner;
+            let resp = match part_off {
+                Some(why) if net => resp.on_disabled_hover_text(why),
+                _ => resp,
+            };
+            if resp.changed() {
+                if i == 0 {
+                    o.modes.remove(sdk);
+                } else {
+                    o.modes
+                        .insert(sdk.to_string(), mode_values()[i - 1].to_string());
+                }
+            }
+        }
+    }
+
+    fn advanced_program(
+        &mut self,
+        ui: &mut egui::Ui,
+        g: &Game,
+        key: &str,
+        o: &mut GameOptions,
+        actions: &mut Vec<Action>,
+    ) {
+        widgets::section(ui, t!("game.adv_program"));
+        let exe = o.exe.clone().unwrap_or_else(|| g.exe.clone());
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(exe.display().to_string())
+                    .monospace()
+                    .size(12.0)
+                    .color(TEXT2),
+            )
+            .wrap(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            self.program_picker(ui, g, key, o);
+            if o.exe.is_some()
+                && widgets::button(ui, None, t!("game.adv_use_found"), Kind::Ghost).clicked()
+            {
+                o.exe = None;
+            }
+            if widgets::button(
+                ui,
+                Some(Icon::Folder),
+                t!("game.adv_open_folder"),
+                Kind::Ghost,
+            )
+            .clicked()
+            {
+                actions.push(Action::Reveal(g.dir.clone()));
+            }
+        });
+        ui.label(
+            egui::RichText::new(t!("game.adv_args"))
+                .size(13.0)
+                .color(TEXT2),
+        );
+        widgets::text_field(
+            ui,
+            &mut o.args,
+            t!("game.adv_args_hint"),
+            ui.available_width(),
+            1000,
+        );
+        ui.label(
+            egui::RichText::new(t!("game.adv_game_key"))
+                .size(13.0)
+                .color(TEXT2),
+        );
+        widgets::text_field(
+            ui,
+            &mut o.game_key,
+            t!("game.adv_game_key_hint"),
+            ui.available_width(),
+            120,
+        )
+        .on_hover_text(t!("game.adv_game_key_tip"));
+    }
+
+    fn advanced_command(
+        &mut self,
+        ui: &mut egui::Ui,
+        g: &Game,
+        key: &str,
+        o: &GameOptions,
+        actions: &mut Vec<Action>,
+    ) {
+        widgets::section(ui, t!("game.adv_command"));
+        // The whole command, as a prompt runs it: peerparty.exe's own path, and each
+        // argument quoted the way peerparty reads it back. Shown read-only (it can be
+        // selected and copied, not typed into: the options above change it).
+        let quote = |a: &str| {
+            if a.is_empty() || a.contains([' ', '\t', '"']) {
+                self.backend.crt_quote(a)
+            } else {
+                a.to_string()
+            }
+        };
+        let mut cmd = vec![quote(&self.sessions.peerparty.to_string_lossy())];
+        cmd.extend(self.command(g, o).iter().map(|a| quote(a)));
+        let text = cmd.join(" ");
+        let cmd_r = ui.add(
+            egui::TextEdit::multiline(&mut text.as_str())
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .background_color(theme::FIELD),
+        );
+        if cmd_r.has_focus() && widgets::pad_mode(ui.ctx()) {
+            ui.memory_mut(|m| m.set_focus_lock_filter(cmd_r.id, egui::EventFilter::default()));
+        }
+        widgets::scroll_focused_into_view(ui, &cmd_r);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::button(ui, Some(Icon::Copy), t!("common.copy"), Kind::Secondary).clicked() {
+                ui.ctx().copy_text(text.clone());
+                self.say(t!("snack.copied"), true);
+            }
+            if widgets::button(ui, None, t!("game.save_bat"), Kind::Secondary).clicked() {
+                actions.push(Action::MakeBat(key.to_string()));
+            }
+        });
+    }
+}
+
+fn advanced_layers(ui: &mut egui::Ui, net: bool, o: &mut GameOptions) {
+    widgets::section(ui, t!("game.adv_layers"));
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_layers_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    // Each switch is on while its layer is (the default): off puts it on the game's
+    // skip list (`PEERPARTY_SKIP`). With Official Servers the networking ones are off
+    // anyway (shown greyed); the local ones still count.
+    for (layer, what) in layers() {
+        let enabled = net || !peerparty_protocol::catalog::is_network_layer(layer);
+        let mut on = !o.skip.iter().any(|s| s.eq_ignore_ascii_case(layer));
+        let changed = ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.horizontal(|ui| {
+                    let c = widgets::switch(ui, &mut on).changed();
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(what).size(13.0).color(if enabled {
+                            TEXT2
+                        } else {
+                            TEXT3
+                        }))
+                        .wrap(),
+                    );
+                    c
+                })
+                .inner
+            })
+            .inner;
+        if changed {
+            o.skip.retain(|s| !s.eq_ignore_ascii_case(layer));
+            if !on {
+                o.skip.push(layer.to_string());
+            }
+        }
+    }
+}
+
+/// Split screen's rarely needed parts: frame pacing, start stagger and how the window
+/// shows the copies (`PEERPARTY_COMPOSITOR`).
+fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
+    widgets::section(ui, t!("game.adv_split"));
+    let mut sync = !o.split_no_sync;
+    let sync_changed = ui
+        .horizontal(|ui| {
+            let c = widgets::switch(ui, &mut sync).changed();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t!("game.adv_sync"))
+                        .size(13.0)
+                        .color(TEXT2),
+                )
+                .wrap(),
+            );
+            c
+        })
+        .inner;
+    if sync_changed {
+        o.split_no_sync = !sync;
+        if o.split_no_sync && o.split_fps.sync_divisor() > 1 {
+            o.split_fps = peerparty_rt::launch_types::FpsCap::Display;
+        }
+    }
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_sync_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(t!("game.adv_fps"))
+            .size(13.0)
+            .color(TEXT2),
+    );
+    use peerparty_rt::launch_types::FpsCap;
+    let fps_vals: [FpsCap; 8] = [
+        FpsCap::Display,
+        FpsCap::Divisor(2),
+        FpsCap::Divisor(3),
+        FpsCap::Fixed(30),
+        FpsCap::Fixed(40),
+        FpsCap::Fixed(60),
+        FpsCap::Fixed(90),
+        FpsCap::Fixed(120),
+    ];
+    let fps_labels: Vec<String> = vec![
+        t!("game.adv_fps_display").to_string(),
+        t!("game.adv_fps_div", d = 2),
+        t!("game.adv_fps_div", d = 3),
+        t!("game.adv_fps_n", n = 30),
+        t!("game.adv_fps_n", n = 40),
+        t!("game.adv_fps_n", n = 60),
+        t!("game.adv_fps_n", n = 90),
+        t!("game.adv_fps_n", n = 120),
+    ];
+    let mut fi = fps_vals.iter().position(|&v| v == o.split_fps).unwrap_or(0);
+    if widgets::stepper(ui, "split-fps", &fps_labels, &mut fi, ui.available_width()).changed() {
+        o.split_fps = fps_vals[fi];
+        if o.split_fps.sync_divisor() > 1 {
+            o.split_no_sync = false;
+        }
+    }
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_fps_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(t!("game.adv_render_scale"))
+            .size(13.0)
+            .color(TEXT2),
+    );
+    let scale_vals: [u8; 8] = [
+        peerparty_protocol::session::RENDER_SCALE_AUTO,
+        100,
+        85,
+        75,
+        67,
+        50,
+        40,
+        33,
+    ];
+    let scale_labels: Vec<String> = vec![
+        t!("shell.fps_auto").to_string(),
+        t!("game.adv_render_scale_native").to_string(),
+        "85%".into(),
+        "75%".into(),
+        "67%".into(),
+        "50%".into(),
+        "40%".into(),
+        "33%".into(),
+    ];
+    let cur_scale = o.effective_split_render_scale();
+    let mut rsci = scale_vals.iter().position(|&v| v == cur_scale).unwrap_or(1);
+    if widgets::stepper(
+        ui,
+        "split-render-scale",
+        &scale_labels,
+        &mut rsci,
+        ui.available_width(),
+    )
+    .changed()
+    {
+        o.split_render_scale = scale_vals[rsci];
+    }
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_render_scale_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    let mut upscale = !o.split_no_upscale;
+    let upscale_changed = ui
+        .horizontal(|ui| {
+            let c = widgets::switch(ui, &mut upscale).changed();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t!("game.adv_upscale"))
+                        .size(13.0)
+                        .color(TEXT2),
+                )
+                .wrap(),
+            );
+            c
+        })
+        .inner;
+    if upscale_changed {
+        o.split_no_upscale = !upscale;
+    }
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_upscale_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    let mut vram = !o.split_no_vram_budget;
+    let vram_changed = ui
+        .horizontal(|ui| {
+            let c = widgets::switch(ui, &mut vram).changed();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t!("game.adv_vram_budget"))
+                        .size(13.0)
+                        .color(TEXT2),
+                )
+                .wrap(),
+            );
+            c
+        })
+        .inner;
+    if vram_changed {
+        o.split_no_vram_budget = !vram;
+    }
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_vram_budget_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    let mut cpu_bal = !o.split_no_cpu_balance;
+    let cpu_changed = ui
+        .horizontal(|ui| {
+            let c = widgets::switch(ui, &mut cpu_bal).changed();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t!("game.adv_cpu_balance"))
+                        .size(13.0)
+                        .color(TEXT2),
+                )
+                .wrap(),
+            );
+            c
+        })
+        .inner;
+    if cpu_changed {
+        o.split_no_cpu_balance = !cpu_bal;
+    }
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_cpu_balance_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(t!("game.adv_stagger"))
+            .size(13.0)
+            .color(TEXT2),
+    );
+    let stagger_vals = ["", "0", "5", "10", "15", "20", "30"];
+    let stagger_labels: Vec<String> = vec![
+        t!("game.adv_stagger_smart").to_string(),
+        t!("game.adv_stagger_none").to_string(),
+        t!("common.seconds", n = 5),
+        t!("common.seconds", n = 10),
+        t!("common.seconds", n = 15),
+        t!("common.seconds", n = 20),
+        t!("common.seconds", n = 30),
+    ];
+    let mut si = stagger_vals
+        .iter()
+        .position(|v| *v == o.split_stagger)
+        .unwrap_or(0);
+    if widgets::stepper(
+        ui,
+        "split-stagger",
+        &stagger_labels,
+        &mut si,
+        ui.available_width(),
+    )
+    .changed()
+    {
+        o.split_stagger = stagger_vals[si].to_string();
+    }
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_stagger_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(t!("game.adv_compositor"))
+            .size(13.0)
+            .color(TEXT2),
+    );
+    let mut how = match o.compositor.as_str() {
+        "dwm" => "dwm",
+        "pixels" => "pixels",
+        _ => "",
+    };
+    let opts = [
+        ("", t!("game.adv_compositor_frames")),
+        ("dwm", t!("game.adv_compositor_windows")),
+        ("pixels", t!("game.adv_compositor_pixels")),
+    ];
+    ui.push_id("compositor", |ui| {
+        if widgets::segmented(ui, &mut how, &opts) {
+            o.compositor = how.to_string();
+        }
+    });
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.adv_compositor_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    screen_methods(ui, o);
+}
+
+/// A split-screen fitting method's name on the game page (`catalog::SCREEN_METHODS`).
+fn screen_method_label(id: &str) -> &'static str {
+    match id {
+        "guess" => t!("game.screen_guess"),
+        "learned" => t!("game.screen_learned"),
+        "unity" => t!("game.screen_unity"),
+        "unity_setres" => t!("game.screen_unity_setres"),
+        "unreal" => t!("game.screen_unreal"),
+        "options_txt" => t!("game.screen_options_txt"),
+        "modes" => t!("game.screen_modes"),
+        "screen_size" => t!("game.screen_screen_size"),
+        "windowed" => t!("game.screen_windowed"),
+        "swapchain_fit" => t!("game.screen_swapchain_fit"),
+        "exclusive_fit" => t!("game.screen_exclusive_fit"),
+        "frame_fit" => t!("game.screen_frame_fit"),
+        "display_change" => t!("game.screen_display_change"),
+        "dpi" => t!("game.screen_dpi"),
+        _ => "",
+    }
+}
+
+/// Split screen's ways of fitting the game's resolution, window and mouse to its pane,
+/// each with a switch (all on by default; off puts it in `screen_off`), to find which a
+/// game needs by trying them one at a time.
+fn screen_methods(ui: &mut egui::Ui, o: &mut GameOptions) {
+    widgets::section(ui, t!("game.screen_title"));
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(t!("game.screen_sub"))
+                .size(12.0)
+                .color(TEXT3),
+        )
+        .wrap(),
+    );
+    ui.add_space(4.0);
+    for &id in peerparty_protocol::catalog::SCREEN_METHODS {
+        let mut on = !o.screen_off.iter().any(|s| s.eq_ignore_ascii_case(id));
+        let changed = ui
+            .horizontal(|ui| {
+                let c = widgets::switch(ui, &mut on).changed();
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(screen_method_label(id))
+                            .size(13.0)
+                            .color(if on { TEXT2 } else { TEXT3 }),
+                    )
+                    .wrap(),
+                );
+                c
+            })
+            .inner;
+        if changed {
+            o.screen_off.retain(|s| !s.eq_ignore_ascii_case(id));
+            if !on {
+                o.screen_off.push(id.to_string());
+            }
+        }
+    }
+    if !o.screen_off.is_empty() {
+        ui.add_space(4.0);
+        if widgets::button(ui, None, t!("game.screen_all_on"), Kind::Ghost).clicked() {
+            o.screen_off.clear();
+        }
+    }
+}
+
+/// Why a service's mode doesn't count: its part of PeerParty is turned off for the game
+/// (what that costs, as the overlay says it), else None.
+fn service_part_off(sdk: &str, skip: &[String]) -> Option<&'static str> {
+    let layer = peerparty_protocol::catalog::sdk_entry(sdk)?.layer?;
+    if !skip.iter().any(|s| s.eq_ignore_ascii_case(layer)) {
+        return None;
+    }
+    layer_off_effect(layer).or(Some(t!("game.adv_part_off")))
+}
+
+/// Anything under a game's Advanced that differs from the recommended.
+pub(super) fn advanced_changed(o: &GameOptions) -> bool {
+    !o.modes.is_empty()
+        || !o.skip.is_empty()
+        || !o.screen_off.is_empty()
+        || !o.game_key.is_empty()
+        || o.exe.is_some()
+        || !o.args.trim().is_empty()
+        || !o.compositor.is_empty()
+        || !o.split_stagger.is_empty()
+        || o.split_no_sync
+        || o.effective_split_render_scale() != GameOptions::default().effective_split_render_scale()
+        || o.split_no_upscale
+        || o.split_fps != peerparty_rt::launch_types::FpsCap::Display
+        || o.split_no_vram_budget
+        || o.split_no_cpu_balance
+}

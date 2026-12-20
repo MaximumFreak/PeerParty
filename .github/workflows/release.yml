@@ -216,7 +216,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-win-lto-launcher
+          shared-key: release-win-lto-app
 
       - name: Build shipping peerparty.exe
         shell: pwsh
@@ -284,7 +284,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-linux-lto-launcher-v2
+          shared-key: release-linux-lto-app-v2
 
       - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
         shell: bash

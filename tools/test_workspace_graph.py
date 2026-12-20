@@ -36,7 +36,7 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertIn("base", g.hook_closure)
         self.assertIn("core", g.hook_closure)
         self.assertIn("protocol", g.hook_closure)
-        self.assertNotIn("launcher", g.hook_closure)
+        self.assertNotIn("app", g.hook_closure)
         self.assertNotIn("vk_layer", g.hook_closure)
 
         self.assertEqual(g.vk_layer_closure, ("protocol", "vk_layer", "vk_proto"))
@@ -56,7 +56,7 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertEqual(files1, files2)
         self.assertEqual(len(digest1), 64)
         self.assertTrue(any(f.startswith("vk_proto/src/") for f in files1))
-        self.assertFalse(any(f.startswith("launcher/") for f in files1))
+        self.assertFalse(any(f.startswith("app/") for f in files1))
         self.assertFalse(any(f.startswith("vk_layer/") for f in files1))
 
     def test_workspace_members_disk_and_classification_coverage(self) -> None:
@@ -88,7 +88,11 @@ class LiveWorkspaceTests(unittest.TestCase):
             "Top-level crate directories missing from Cargo.toml [workspace].members",
         )
 
-        # LINUX_ONLY_MEMBERS must not contain stale entries.
+        # APP_MEMBERS and LINUX_ONLY_MEMBERS must not contain stale entries.
+        self.assertTrue(
+            wg.APP_MEMBERS.issubset(g.member_set),
+            f"Stale APP_MEMBERS entries: {sorted(wg.APP_MEMBERS - g.member_set)}",
+        )
         self.assertTrue(
             wg.LINUX_ONLY_MEMBERS.issubset(g.member_set),
             f"Stale LINUX_ONLY_MEMBERS entries: {sorted(wg.LINUX_ONLY_MEMBERS - g.member_set)}",
@@ -97,7 +101,7 @@ class LiveWorkspaceTests(unittest.TestCase):
         # Every workspace member must belong to exactly one classification bucket.
         buckets = {
             "hook_members": set(g.hook_members),
-            "launcher_members": set(g.launcher_members),
+            "app_members": set(g.app_members),
             "shared_members": set(g.shared_members),
             "linux_only_members": set(g.linux_only_members),
         }
@@ -122,7 +126,7 @@ class LiveWorkspaceTests(unittest.TestCase):
         scheduled_full = (
             set(full_plan["core_pkgs"])
             | set(full_plan["hook_pkgs"])
-            | set(full_plan["launcher_pkgs"])
+            | set(full_plan["app_pkgs"])
             | set(full_plan["linux_pkgs"])
         )
         self.assertEqual(scheduled_full, set(g.pkgs_for(g.members)))
@@ -139,7 +143,7 @@ class LiveWorkspaceTests(unittest.TestCase):
             scheduled = (
                 set(plan["core_pkgs"])
                 | set(plan["hook_pkgs"])
-                | set(plan["launcher_pkgs"])
+                | set(plan["app_pkgs"])
                 | set(plan["linux_pkgs"])
             )
             self.assertIn(
@@ -181,8 +185,8 @@ class LiveWorkspaceTests(unittest.TestCase):
         # Verify each cross-crate watched path routes to its dependent workspace crate(s).
         cross_cases = [
             ("core/tests/sample.rs", "core_pkgs", g.pkg_name["core"]),
-            ("launcher_rt/locales/en.txt", "launcher_pkgs", g.pkg_name["launcher_rt"]),
-            ("launcher_rt/locales/en.txt", "launcher_pkgs", g.pkg_name["launcher"]),
+            ("rt/locales/en.txt", "app_pkgs", g.pkg_name["rt"]),
+            ("rt/locales/en.txt", "app_pkgs", g.pkg_name["app"]),
             ("docs/examples/patterns/sample.json", "hook_pkgs", g.pkg_name["hook_rt"]),
             ("docs/examples/rallyhere/sample.json", "hook_pkgs", g.pkg_name["hook_rallyhere"]),
         ]
@@ -224,7 +228,7 @@ class LiveWorkspaceTests(unittest.TestCase):
     def test_architecture_layer_boundaries(self) -> None:
         g = wg.load_workspace()
         hooks = set(g.hook_members)
-        launchers = set(g.launcher_members)
+        launchers = set(g.app_members)
 
         # Low-level foundation crates stay strictly minimal.
         self.assertEqual(g.deps["protocol"], frozenset())
@@ -235,7 +239,7 @@ class LiveWorkspaceTests(unittest.TestCase):
         # Vulkan layer stays isolated from hooks and launcher crates.
         self.assertEqual(g.deps["vk_layer"] & (hooks | launchers), frozenset())
 
-        # Hook runtime and extracted hook_* crates never depend on `hook`, launcher*, or vk_layer.
+        # Hook runtime and extracted hook_* crates never depend on `hook`, app crates, or vk_layer.
         for m in g.hook_members:
             if m == "hook":
                 self.assertEqual(g.deps[m] & (launchers | {"vk_layer"}), frozenset())
@@ -246,17 +250,17 @@ class LiveWorkspaceTests(unittest.TestCase):
                     f"{m} violates hook leaf boundary: {sorted(g.deps[m])}",
                 )
 
-        # Launcher crates never depend on hook* or vk_layer.
-        for m in g.launcher_members:
+        # App crates never depend on hook* or vk_layer.
+        for m in g.app_members:
             self.assertEqual(
                 g.deps[m] & (hooks | {"vk_layer"}),
                 frozenset(),
-                f"{m} violates launcher boundary: {sorted(g.deps[m])}",
+                f"{m} violates app boundary: {sorted(g.deps[m])}",
             )
 
         # Unified Shell UI and compact software overlay are sibling renderers; neither depends on the other.
-        self.assertNotIn("launcher_overlay", g.deps["launcher_shell_ui"])
-        self.assertNotIn("launcher_shell_ui", g.deps["launcher_overlay"])
+        self.assertNotIn("overlay", g.deps["shell_ui"])
+        self.assertNotIn("shell_ui", g.deps["overlay"])
 
         # Dependency DAG must be acyclic across non-dev edges.
         indeg = {m: len(g.deps[m]) for m in g.members}
@@ -283,8 +287,8 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 """\
                 [workspace]
                 members = [
-                  "launcher",
-                  "launcher_rt",
+                  "app",
+                  "rt",
                   "hook",
                   "hook_video",
                   "base",
@@ -307,15 +311,15 @@ class SyntheticWorkspaceTests(unittest.TestCase):
         (tmp / "vendor/dep/lib.rs").write_text("// vendor\n", encoding="utf-8")
 
         manifests = {
-            "launcher": """\
+            "app": """\
                 [package]
                 name = "peerparty"
                 [dependencies]
-                peerparty_launcher_rt = { path = "../launcher_rt" }
+                peerparty_rt = { path = "../rt" }
                 """,
-            "launcher_rt": """\
+            "rt": """\
                 [package]
-                name = "peerparty_launcher_rt"
+                name = "peerparty_rt"
                 [dependencies]
                 peerparty_base = { workspace = true }
                 """,
@@ -368,18 +372,18 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             root = self._make_workspace(pathlib.Path(td))
             for fb in (False, True):
                 g = wg.load_workspace(root, force_fallback=fb)
-                # new_proto and base are transitively pulled in; dev_only_helper, launcher*, vk_layer are not.
+                # new_proto and base are transitively pulled in; dev_only_helper, app crates, vk_layer are not.
                 self.assertEqual(g.hook_closure, ("base", "hook", "hook_video", "new_proto"))
                 self.assertEqual(g.vk_layer_closure, ("base", "new_proto", "vk_layer"))
                 self.assertIn("peerparty_new_proto", g.pkgs_for(g.linux_test_members))
-                self.assertIn("peerparty_launcher_rt", g.pkgs_for(g.linux_test_members))
+                self.assertIn("peerparty_rt", g.pkgs_for(g.linux_test_members))
                 self.assertNotIn("peerparty_hook", g.pkgs_for(g.linux_test_members))
 
             g = wg.load_workspace(root)
             h_before, _ = wg.compute_hook_hash(g)
 
-            # Editing launcher or vk_layer must NOT change hook_hash.
-            (root / "launcher/src/lib.rs").write_text("// changed launcher\n", encoding="utf-8")
+            # Editing app or vk_layer must NOT change hook_hash.
+            (root / "app/src/lib.rs").write_text("// changed app\n", encoding="utf-8")
             (root / "vk_layer/src/lib.rs").write_text("// changed vk_layer\n", encoding="utf-8")
             h_after_unrelated, _ = wg.compute_hook_hash(g)
             self.assertEqual(h_before, h_after_unrelated)
@@ -471,7 +475,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             h_crlf, _ = wg.compute_hook_hash(g_std)
             self.assertEqual(h_lf, h_crlf)
 
-            # CI plan edge cases: vendor/ and launcher/build_support/ trigger run_all; nightly.yml is non-code.
+            # CI plan edge cases: vendor/ and app/build_support/ trigger run_all; nightly.yml is non-code.
             p_vendor = wg.compute_ci_plan(
                 g_std,
                 event_name="pull_request",
@@ -482,7 +486,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             p_build_support = wg.compute_ci_plan(
                 g_std,
                 event_name="pull_request",
-                changed_files=["launcher/build_support/hooks.rs"],
+                changed_files=["app/build_support/hooks.rs"],
                 pr_labels=set(),
             )
             self.assertTrue(p_build_support["run_all"])

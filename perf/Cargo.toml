@@ -1,0 +1,24 @@
+[package]
+name = "peerparty_perf"
+description = "Live performance monitoring, bottleneck diagnostics, CPU/priority controls, and HUD rendering for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { workspace = true }
+peerparty_gfx = { path = "../gfx" }
+peerparty_layout = { path = "../layout" }
+peerparty_rt = { path = "../rt" }
+peerparty_ui_kit = { path = "../ui_kit" }
+peerparty_protocol = { path = "../protocol" }
+
+[target.'cfg(windows)'.dependencies]
+peerparty_sys = { path = "../sys" }
+windows-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[lints]
+workspace = true

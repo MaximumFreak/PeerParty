@@ -58,7 +58,7 @@
 
 ### Faster builds and test runs (optional)
 
-- **Skip embedded hook builds during unit tests**: `launcher/build.rs` spawns a nested
+- **Skip embedded hook builds during unit tests**: `app/build.rs` spawns a nested
   build of both x64 and x86 `peerparty_hook` DLLs whenever `core/`, `protocol/`, or
   `hook/` changes. Launcher unit tests never inject, so run `tests\unit.ps1` (which sets
   `PEERPARTY_HOOKS=none` and uses `cargo-nextest` if installed, forwarding any extra

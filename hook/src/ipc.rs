@@ -1,18 +1,18 @@
 //! The connection to the peerparty.exe that started the game, which stays running beside
-//! it and draws the overlay (launcher/src/host). Each message is one line of JSON, typed
-//! in protocol/src/ipc.rs (`HookMsg` up, `HostMsg` down). The launcher names where it is
+//! it and draws the overlay (host/src). Each message is one line of JSON, typed
+//! in protocol/src/ipc.rs (`HookMsg` up, `HostMsg` down). The host names where it is
 //! in `PEERPARTY_IPC` or `PEERPARTY_PIPE` (an `IpcEndpoint`):
 //!
 //! - Two one-way named pipes, so a read waiting on one never holds up a write on the
-//!   other: `<name>-up` carries our messages to the launcher, `<name>-down` its commands
-//!   to us. The pipes' server must be the launcher whose pid is in the name.
-//! - Or a TCP connection on loopback, opened with the launcher's token: where a named
-//!   pipe can't reach (a launcher outside Wine, the game inside it).
+//!   other: `<name>-up` carries our messages to the host, `<name>-down` its commands
+//!   to us. The pipes' server must be the host whose pid is in the name.
+//! - Or a TCP connection on loopback, opened with the host's token: where a named
+//!   pipe can't reach (PeerParty outside Wine, the game inside it).
 //!
 //! Up: `state` (who we are, LAN players, the lobby we're in, invites waiting for the
 //! player, settings), sent whenever it changes and every few seconds; `open` (the game
 //! asked for an overlay page: its invite dialog, its friends list); `note` (a `Notice`
-//! with its code, which the launcher says in the player's language); `local_saves`.
+//! with its code, which the host says in the player's language); `local_saves`.
 //!
 //! Down: `invite` (one player or everyone), `accept` / `decline` (a waiting invite),
 //! `join` (ask a player to invite us), `set` (a setting changed), `overlay` (shown or
@@ -34,14 +34,12 @@ use peerparty_protocol::env;
 use peerparty_protocol::ipc::{
     HookMsg, HostMsg, MAX_HOST_LINE, Notice, msg_type, read_line_capped,
 };
-use peerparty_protocol::transport::{
-    IpcEndpoint, IpcStream, IpcStreams, TcpIpcClient, launcher_pid,
-};
+use peerparty_protocol::transport::{IpcEndpoint, IpcStream, IpcStreams, TcpIpcClient, host_pid};
 
 use crate::log;
 use crate::util::json::Json;
 
-/// Lifecycle phase of the hook-to-launcher IPC link.
+/// Lifecycle phase of the hook-to-host IPC link.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IpcPhase {
@@ -60,7 +58,7 @@ impl IpcPhase {
     }
 }
 
-/// Consolidated runtime state for the launcher IPC pipe and overlay state caches.
+/// Consolidated runtime state for the host IPC pipe and overlay state caches.
 ///
 /// Lock discipline: `out` (`ipc.out`), `blocked` (`ipc.blocked`), `said` (`ipc.said`),
 /// `lan_ip_cache`, and `seen_on_pc` are independent leaf mutexes; never hold more than
@@ -98,30 +96,30 @@ fn phase(order: Ordering) -> IpcPhase {
 
 /// How often the state is checked for changes.
 const STATE_EVERY: Duration = Duration::from_millis(250);
-/// The state goes out at least this often, so a launcher that missed one catches up.
+/// The state goes out at least this often, so a host that missed one catches up.
 const HEARTBEAT: Duration = Duration::from_secs(5);
-/// How long the launcher gets to be there when the game starts.
+/// How long the host gets to be there when the game starts.
 const FIND_FOR: Duration = Duration::from_secs(10);
 /// One TCP connection attempt's wait.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Where the launcher is: `PEERPARTY_IPC`, else `PEERPARTY_PIPE` (either may hold any
+/// Where the host is: `PEERPARTY_IPC`, else `PEERPARTY_PIPE` (either may hold any
 /// `IpcEndpoint`).
 fn endpoint_var() -> Option<String> {
     crate::config::HookConfig::global().process.ipc.clone()
 }
 
-/// Whether the launcher that started the game has the overlay on (it named where it is).
+/// Whether the host that started the game has the overlay on (it named where it is).
 pub fn enabled() -> bool {
     endpoint_var().is_some()
 }
 
-/// Whether a launcher is listening (the overlay can be shown).
+/// Whether a host is listening (the overlay can be shown).
 pub fn connected() -> bool {
     phase(Ordering::Relaxed) == IpcPhase::Connected
 }
 
-/// Starts the connection's threads if the launcher named where it is.
+/// Starts the connection's threads if the host named where it is.
 pub fn start() {
     let Some(spec) = endpoint_var() else { return };
     STATE.start.call_once(|| {
@@ -134,9 +132,9 @@ pub fn start() {
     });
 }
 
-/// This process started the game it was launching (child.rs): let the launcher go, so
+/// This process started the game it was launching (child.rs): let the host go, so
 /// the game's own copy of the hook takes the overlay. Our writer ends when its sender
-/// goes, closing our end; the launcher talks to the newest connection.
+/// goes, closing our end; the host talks to the newest connection.
 pub fn hand_over() {
     let mut out = crate::sys::lock(&STATE.out);
     let prev = IpcPhase::from_u8(
@@ -145,17 +143,17 @@ pub fn hand_over() {
             .swap(IpcPhase::HandedOver as u8, Ordering::AcqRel),
     );
     if prev == IpcPhase::Connected {
-        log!("ipc: handing the launcher over to the game this process started");
+        log!("ipc: handing the host over to the game this process started");
     }
     *out = None;
 }
 
-/// Whether this process has let the launcher go to a program it started.
+/// Whether this process has let the host go to a program it started.
 pub fn handed_over() -> bool {
     phase(Ordering::Relaxed) == IpcPhase::HandedOver
 }
 
-/// Sends one message to the launcher (dropped when there's none).
+/// Sends one message to the host (dropped when there's none).
 pub fn send(msg: HookMsg) {
     if let Some(tx) = crate::sys::lock(&STATE.out).as_ref() {
         let _ = tx.send(msg.to_line());
@@ -194,7 +192,7 @@ pub fn local_store(service: &'static str, path: &std::path::Path) {
     }
 }
 
-/// Asks the launcher to show an overlay page. False when there's no launcher to ask.
+/// Asks the host to show an overlay page. False when there's no host to ask.
 pub fn open(page: &str, peer: Option<PeerId>) -> bool {
     if !connected() {
         return false;
@@ -257,7 +255,7 @@ fn run(spec: &str) {
     match IpcEndpoint::parse(spec) {
         Some(IpcEndpoint::WinPipe { name }) => run_pipes(&name),
         Some(IpcEndpoint::TcpToken { addr, token }) => run_tcp(addr, &token),
-        None => log!("ipc: the launcher's endpoint isn't one PeerParty makes; the overlay is off"),
+        None => log!("ipc: the host's endpoint isn't one PeerParty makes; the overlay is off"),
     }
 }
 
@@ -273,15 +271,15 @@ fn run_pipes(base: &str) {
             break (u, d);
         }
         if Instant::now() > deadline {
-            log!("ipc: no launcher at {base}; the overlay is off");
+            log!("ipc: no host at {base}; the overlay is off");
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    // The pipe's server must be the launcher the name was made by (its pid is in it):
+    // The pipe's server must be the host the name was made by (its pid is in it):
     // nothing else can stand in for it, even with an instance of the same name.
-    let Some(want) = launcher_pid(base) else {
-        log!("ipc: the pipe name {base} carries no launcher pid; the overlay is off");
+    let Some(want) = host_pid(base) else {
+        log!("ipc: the pipe name {base} carries no host pid; the overlay is off");
         return;
     };
     {
@@ -296,13 +294,13 @@ fn run_pipes(base: &str) {
             } != 0;
             if !ok || got != want {
                 log!(
-                    "ipc: the {side} pipe {base} is served by process {got}, not the launcher ({want}); the overlay is off"
+                    "ipc: the {side} pipe {base} is served by process {got}, not the host ({want}); the overlay is off"
                 );
                 return;
             }
         }
     }
-    log!("ipc: connected to the launcher at {base}");
+    log!("ipc: connected to the host at {base}");
     serve(Up::Pipe(up), down);
 }
 
@@ -314,17 +312,17 @@ fn run_tcp(addr: std::net::SocketAddr, token: &str) {
         }
         match TcpIpcClient::connect(addr, token, CONNECT_TIMEOUT) {
             Ok(s) => break s,
-            // The launcher refused the token: trying again won't change that.
+            // The host refused the token: trying again won't change that.
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 log!(
-                    "ipc: the launcher on port {} refused us ({e}); the overlay is off",
+                    "ipc: the host on port {} refused us ({e}); the overlay is off",
                     addr.port()
                 );
                 return;
             }
             Err(e) if Instant::now() > deadline => {
                 log!(
-                    "ipc: no launcher on port {} ({e}); the overlay is off",
+                    "ipc: no host on port {} ({e}); the overlay is off",
                     addr.port()
                 );
                 return;
@@ -335,7 +333,7 @@ fn run_tcp(addr: std::net::SocketAddr, token: &str) {
     let Ok(local) = read.local_addr() else { return };
     // Our socket is ours, not the game's: the forwarder never hands a peer to its port.
     let held = Arc::new(peerparty_core::own::tcp(local.port()));
-    log!("ipc: connected to the launcher on port {}", addr.port());
+    log!("ipc: connected to the host on port {}", addr.port());
     serve(
         Up::Tcp {
             stream: write,
@@ -346,7 +344,7 @@ fn run_tcp(addr: std::net::SocketAddr, token: &str) {
     drop(held);
 }
 
-/// Talks to a connected launcher until it goes away (or this process hands it over).
+/// Talks to a connected host until it goes away (or this process hands it over).
 fn serve(up: Up, down: impl Read) {
     let (tx, rx) = mpsc::channel::<String>();
     {
@@ -392,7 +390,7 @@ fn serve(up: Up, down: impl Read) {
     if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
         return;
     }
-    log!("ipc: the launcher went away");
+    log!("ipc: the host went away");
     let _ = STATE.phase.compare_exchange(
         IpcPhase::Connected as u8,
         IpcPhase::Disconnected as u8,
@@ -730,7 +728,7 @@ fn state() -> String {
     fields.push(("codes", Json::Bool(crate::photon::in_use())));
     fields.push(("can_invite", Json::Bool(crate::invite::can_invite())));
     // Why there's nothing to invite to: its English, and its code and arguments for the
-    // launcher to say in the player's language.
+    // host to say in the player's language.
     let why_not = crate::invite::why_not();
     fields.push((
         "invite_note",
@@ -1064,12 +1062,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_launcher_pid_comes_from_the_pipe_name() {
+    fn the_host_pid_comes_from_the_pipe_name() {
         assert_eq!(
-            launcher_pid(r"\\.\pipe\peerparty-4242-0011aabbccddeeff"),
+            host_pid(r"\\.\pipe\peerparty-4242-0011aabbccddeeff"),
             Some(4242)
         );
-        assert_eq!(launcher_pid(r"\\.\pipe\something-else"), None);
+        assert_eq!(host_pid(r"\\.\pipe\something-else"), None);
         let mut r = std::io::Cursor::new(b"{\"t\":\"note\"}\nxxxxxxxxxx\n".to_vec());
         let mut line = Vec::new();
         assert!(read_line_capped(&mut r, &mut line, 16));
@@ -1079,7 +1077,7 @@ mod tests {
 
     /// Over TCP: the hook proves the token, its socket's port is ours (the forwarder
     /// won't deliver to it) until both of its ends are gone, and the writer's end says
-    /// so to the launcher.
+    /// so to the host.
     #[test]
     fn a_tcp_connection_is_held_as_ours_while_it_lives() {
         use peerparty_protocol::transport::TcpIpcServer;
@@ -1099,7 +1097,7 @@ mod tests {
             let mut line = String::new();
             r.read_line(&mut line).unwrap();
             assert_eq!(HookMsg::from_line(line.trim_end()), Some(HookMsg::Close));
-            // The hook's writer ended: the launcher reads the end.
+            // The hook's writer ended: the host reads the end.
             line.clear();
             assert_eq!(r.read_line(&mut line).unwrap(), 0);
         });
@@ -1126,7 +1124,7 @@ mod tests {
         drop(read);
     }
 
-    /// What the launcher sends comes in typed, ids exact.
+    /// What the host sends comes in typed, ids exact.
     #[test]
     fn commands_are_typed() {
         assert_eq!(

@@ -74,7 +74,7 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("i686-pc-windows-msvc", warnings[0])
 
-    def test_windows_all_includes_launcher_clippy_and_bin_check(self) -> None:
+    def test_windows_all_includes_app_clippy_and_bin_check(self) -> None:
         _, steps, _ = verify.build_plan(
             self.graph,
             platform_name="win32",
@@ -89,11 +89,11 @@ class VerifyPlanTests(unittest.TestCase):
         names = [s.name for s in steps]
         self.assertEqual(
             names,
-            ["hygiene", "tools-tests", "rustfmt", "clippy-x64", "clippy-launcher", "bin-check", "tests"],
+            ["hygiene", "tools-tests", "rustfmt", "clippy-x64", "clippy-app", "bin-check", "tests"],
         )
         by_name = {s.name: s for s in steps}
-        self.assertIn("-D", by_name["clippy-launcher"].cmd)
-        self.assertIn("dead_code", by_name["clippy-launcher"].cmd)
+        self.assertIn("-D", by_name["clippy-app"].cmd)
+        self.assertIn("dead_code", by_name["clippy-app"].cmd)
         self.assertEqual(by_name["tests"].cmd[:2], ("cargo", "test"))
 
     def test_linux_all_plans_linux_clippy_bin_check_and_tests(self) -> None:

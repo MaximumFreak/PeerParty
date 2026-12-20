@@ -1,7 +1,7 @@
 """Shared workspace dependency graph, hook cache hashing, and CI package planning.
 
 Single source of truth for `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`,
-and `.github/workflows/release.yml` (mirrored by `launcher/build.rs` for cargo
+and `.github/workflows/release.yml` (mirrored by `app/build.rs` for cargo
 `rerun-if-changed` tracking).
 
 Works on Python 3.10+ using stdlib only (`tomllib` on 3.11+, minimal fallback on 3.10).
@@ -36,6 +36,24 @@ HOOK_ROOT_FILES = (
     "rust-toolchain.toml",
 )
 
+# App/UI/host crates (not hooks, not shared core/protocol crates, not Linux-only).
+APP_MEMBERS = frozenset({
+    "app",
+    "rt",
+    "sys",
+    "input",
+    "gfx",
+    "display",
+    "ui_kit",
+    "layout",
+    "scan",
+    "perf",
+    "overlay",
+    "steamos",
+    "shell_ui",
+    "host",
+})
+
 # Crates that only target Linux (not Windows-only hooks, and not part of Windows
 # core/hook CI jobs, though still tested in Linux CI and `cargo test --workspace`).
 LINUX_ONLY_MEMBERS = frozenset({"vk_layer"})
@@ -61,13 +79,13 @@ FULL_TRIGGER_FILES = (
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
-    "launcher/build.rs",
+    "app/build.rs",
     "hook/build.rs",
     ".github/workflows/ci.yml",
 )
 FULL_TRIGGER_DIRS = (
     ".cargo",
-    "launcher/build_support",
+    "app/build_support",
     ".github/actions",
     "tools",
     "vendor",
@@ -86,7 +104,7 @@ NON_CODE_RE = re.compile(
 )
 FULL_TRIGGER_RE = re.compile(
     r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|"
-    r"(?:launcher|hook)/build\.rs$|launcher/build_support/|"
+    r"(?:app|hook)/build\.rs$|app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
 )
 
@@ -279,8 +297,8 @@ class WorkspaceGraph:
         return tuple(m for m in self.members if m == "hook" or m.startswith("hook_"))
 
     @property
-    def launcher_members(self) -> tuple[str, ...]:
-        return tuple(m for m in self.members if m == "launcher" or m.startswith("launcher_"))
+    def app_members(self) -> tuple[str, ...]:
+        return tuple(m for m in self.members if m in APP_MEMBERS)
 
     @property
     def linux_only_members(self) -> tuple[str, ...]:
@@ -288,7 +306,7 @@ class WorkspaceGraph:
 
     @property
     def shared_members(self) -> tuple[str, ...]:
-        special = set(self.hook_members) | set(self.launcher_members) | set(self.linux_only_members)
+        special = set(self.hook_members) | set(self.app_members) | set(self.linux_only_members)
         return tuple(m for m in self.members if m not in special)
 
     @property
@@ -511,8 +529,8 @@ def compute_ci_plan(
         core_members_sel = list(graph.shared_members)
         hook_members_sel = list(graph.hook_members)
         hook_x86_members_sel = [m for m in graph.members if m in hook_closure_set]
-        launcher_members_sel = list(graph.launcher_members)
-        linux_other_members_sel = list(graph.launcher_members) + list(graph.linux_only_members)
+        app_members_sel = list(graph.app_members)
+        linux_other_members_sel = list(graph.app_members) + list(graph.linux_only_members)
         win_full_build = True
         linux_full_build = True
     else:
@@ -524,12 +542,12 @@ def compute_ci_plan(
         hook_members_sel = [m for m in graph.hook_members if m in affected]
         hook_x86_members_sel = [m for m in graph.members if m in affected and m in hook_closure_set]
 
-        launcher_affected = {m for m in graph.launcher_members if m in affected}
-        # launcher_rt's i18n test scans all launcher*/src files for t!("...") keys.
-        if launcher_affected and "launcher_rt" in member_set:
-            launcher_affected.add("launcher_rt")
-        launcher_members_sel = [m for m in graph.launcher_members if m in launcher_affected]
-        linux_other_members_sel = launcher_members_sel + [
+        app_affected = {m for m in graph.app_members if m in affected}
+        # rt's i18n test scans all app crate src/ dirs for t!("...") keys.
+        if app_affected and "rt" in member_set:
+            app_affected.add("rt")
+        app_members_sel = [m for m in graph.app_members if m in app_affected]
+        linux_other_members_sel = app_members_sel + [
             m for m in graph.linux_only_members if m in affected
         ]
         win_full_build = "build-exe" in pr_labels
@@ -538,12 +556,12 @@ def compute_ci_plan(
     core_pkgs = graph.pkgs_for(core_members_sel)
     hook_pkgs = graph.pkgs_for(hook_members_sel)
     hook_x86_pkgs = graph.pkgs_for(hook_x86_members_sel)
-    launcher_pkgs = graph.pkgs_for(launcher_members_sel)
+    app_pkgs = graph.pkgs_for(app_members_sel)
     linux_pkgs = graph.pkgs_for(linux_other_members_sel)
 
     test_core = bool(core_pkgs)
     test_hook = bool(hook_pkgs)
-    test_launcher = bool(launcher_pkgs)
+    test_app = bool(app_pkgs)
     linux_ci = bool(core_pkgs or linux_pkgs)
 
     return {
@@ -554,11 +572,11 @@ def compute_ci_plan(
         "core_pkgs": core_pkgs,
         "hook_pkgs": hook_pkgs,
         "hook_x86_pkgs": hook_x86_pkgs,
-        "launcher_pkgs": launcher_pkgs,
+        "app_pkgs": app_pkgs,
         "linux_pkgs": linux_pkgs,
         "test_core": test_core,
         "test_hook": test_hook,
-        "test_launcher": test_launcher,
+        "test_app": test_app,
         "linux_ci": linux_ci,
         "win_full_build": win_full_build,
         "linux_full_build": linux_full_build,
@@ -656,7 +674,7 @@ def main(argv: list[str] | None = None) -> int:
             "hook_closure": list(graph.hook_closure),
             "vk_layer_closure": list(graph.vk_layer_closure),
             "hook_members": list(graph.hook_members),
-            "launcher_members": list(graph.launcher_members),
+            "app_members": list(graph.app_members),
             "shared_members": list(graph.shared_members),
             "linux_only_members": list(graph.linux_only_members),
             "linux_test_pkgs": graph.pkgs_for(graph.linux_test_members),
@@ -712,12 +730,12 @@ def main(argv: list[str] | None = None) -> int:
                     "core_pkgs": " ".join(plan["core_pkgs"]),
                     "hook_pkgs": " ".join(plan["hook_pkgs"]),
                     "hook_x86_pkgs": " ".join(plan["hook_x86_pkgs"]),
-                    "launcher_pkgs": " ".join(plan["launcher_pkgs"]),
+                    "app_pkgs": " ".join(plan["app_pkgs"]),
                     "linux_pkgs": " ".join(plan["linux_pkgs"]),
                     "hook_hash": str(plan["hook_hash"]),
                     "test_core": "true" if plan["test_core"] else "false",
                     "test_hook": "true" if plan["test_hook"] else "false",
-                    "test_launcher": "true" if plan["test_launcher"] else "false",
+                    "test_app": "true" if plan["test_app"] else "false",
                     "linux_ci": "true" if plan["linux_ci"] else "false",
                     "win_full_build": "true" if plan["win_full_build"] else "false",
                     "linux_full_build": "true" if plan["linux_full_build"] else "false",
@@ -729,11 +747,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"core_pkgs ({len(plan['core_pkgs'])}): {plan['core_pkgs']}")
         print(f"hook_pkgs ({len(plan['hook_pkgs'])}): {plan['hook_pkgs']}")
         print(f"hook_x86_pkgs ({len(plan['hook_x86_pkgs'])}): {plan['hook_x86_pkgs']}")
-        print(f"launcher_pkgs ({len(plan['launcher_pkgs'])}): {plan['launcher_pkgs']}")
+        print(f"app_pkgs ({len(plan['app_pkgs'])}): {plan['app_pkgs']}")
         print(f"linux_pkgs ({len(plan['linux_pkgs'])}): {plan['linux_pkgs']}")
         print(
             f"Flags: test_core={plan['test_core']} test_hook={plan['test_hook']} "
-            f"test_launcher={plan['test_launcher']} linux_ci={plan['linux_ci']} "
+            f"test_app={plan['test_app']} linux_ci={plan['linux_ci']} "
             f"win_full_build={plan['win_full_build']} linux_full_build={plan['linux_full_build']} "
             f"labels={sorted(labels)} hook_hash={str(plan['hook_hash'])[:12]} "
             f"({plan['hook_file_count']} files)"

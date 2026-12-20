@@ -35,7 +35,7 @@ of their own, and the copies meet in the game's own lobby as if they were on a L
   independently to any player in the visual **Input Stage** (or hand them around while
   you play), with per-pane virtual cursors.
 - **Everyone's own saves.** Player 1 keeps the game's usual saves; the others get their
-  own, kept apart. Copy, swap or restore saves between players from the launcher.
+  own, kept apart. Copy, swap or restore saves between players from PeerParty.
 - **Joining takes one click.** Host in one pane, press **Invite** in the overlay, and the
   other players are pulled into your lobby.
 
@@ -74,9 +74,9 @@ PC, or online, in the same lobby.
 
 ## 📚 Your whole library
 
-<img src="docs/images/launcher.jpg" alt="The PeerParty launcher: a library of Steam games, one selected, set to four players in a split-screen grid">
+<img src="docs/images/launcher.jpg" alt="PeerParty: a library of Steam games, one selected, set to four players in a split-screen grid">
 
-The launcher finds your Steam (including Proton on Linux / SteamOS), Epic, GOG and
+PeerParty finds your Steam (including Proton on Linux / SteamOS), Epic, GOG and
 Xbox app games, and any game folder you add. It scans each game's folder before launch
 to show which multiplayer SDKs it uses (and warn if anti-cheat is present), remembers
 which games worked before, and lets you choose the players on this PC, the layout and
@@ -176,7 +176,7 @@ the session logs automatically and surface a plain-English summary in the game p
 also available via `peerparty --upload-logs`).
 
 Every game you start through PeerParty writes a log of what PeerParty did in it. To find
-the files directly, open the launcher's **Settings** and press **Open logs**, or paste
+the files directly, open PeerParty's **Settings** and press **Open logs**, or paste
 `%TEMP%\peerparty\logs` into File Explorer's address bar on Windows (`$TMPDIR/peerparty/logs`
 or `/tmp/peerparty/logs` on Linux). There is one file per run, named after the game's exe
 and the time it started (for example `game-20261109-183005-4242.log`); the newest one
@@ -212,7 +212,7 @@ PowerShell, `Get-FileHash .\peerparty.exe` must print the same. Only then, if Wi
 SmartScreen says "Windows protected your PC" the first time, choose **More info**, then
 **Run anyway**. A file from anywhere else, or one whose hash differs, isn't PeerParty's.
 
-Double-click it for the launcher window. It lists your Steam, Epic, GOG and Xbox app
+Double-click it for the PeerParty window. It lists your Steam, Epic, GOG and Xbox app
 games and any game folders you add; pick one and press **Play** (or A on a controller).
 The first run asks how you play (split screen on this PC, people on your network,
 friends with a room code, anyone in public sessions); **Play together** changes it later. The window and the
@@ -332,7 +332,7 @@ peerparty "C:\Games\Some Game\game.exe"
 "C:\Tools\peerparty.exe" --public %command%
 ```
 
-Settings made in the launcher window apply however the game is started, a launch option
+Settings made in the PeerParty window apply however the game is started, a launch option
 included. Options for one run go in front of the game's path (or of `%command%`):
 
 | Option | What it does |

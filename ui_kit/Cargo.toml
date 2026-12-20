@@ -1,0 +1,22 @@
+[package]
+name = "peerparty_ui_kit"
+description = "Shared egui theme, icons, widgets, animation helpers, gamepad navigation, and pattern matching for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { workspace = true }
+peerparty_base = { path = "../base" }
+peerparty_input = { path = "../input" }
+peerparty_rt = { path = "../rt" }
+peerparty_sys = { path = "../sys" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+regex = { workspace = true }
+
+[lints]
+workspace = true

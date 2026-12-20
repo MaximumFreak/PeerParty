@@ -120,7 +120,7 @@ def build_plan(
     core_pkgs: list[str] = list(plan["core_pkgs"])  # type: ignore[arg-type]
     hook_pkgs: list[str] = list(plan["hook_pkgs"])  # type: ignore[arg-type]
     hook_x86_pkgs: list[str] = list(plan["hook_x86_pkgs"])  # type: ignore[arg-type]
-    launcher_pkgs: list[str] = list(plan["launcher_pkgs"])  # type: ignore[arg-type]
+    app_pkgs: list[str] = list(plan["app_pkgs"])  # type: ignore[arg-type]
     linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[arg-type]
 
     cargo_env = _cargo_env()
@@ -188,17 +188,17 @@ def build_plan(
                     "Skipping clippy-x86: rustup target `i686-pc-windows-msvc` is not installed "
                     "(run `rustup target add i686-pc-windows-msvc`)."
                 )
-        if launcher_pkgs:
+        if app_pkgs:
             steps.append(
                 Step(
-                    "clippy-launcher",
+                    "clippy-app",
                     (
                         "cargo",
                         "clippy",
                         "--locked",
                         "--no-deps",
                         "--all-targets",
-                        *_pkg_args(launcher_pkgs),
+                        *_pkg_args(app_pkgs),
                         "--",
                         "-D",
                         "warnings",
@@ -231,7 +231,7 @@ def build_plan(
                 )
             )
         if not skip_tests:
-            test_pkgs = [*core_pkgs, *hook_pkgs, *launcher_pkgs]
+            test_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
             if test_pkgs:
                 steps.append(
                     Step(
