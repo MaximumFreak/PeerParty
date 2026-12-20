@@ -383,12 +383,21 @@ crate::sys::ffi::ffi_fn! {
         if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
             return rc;
         }
-        let _err = crate::sys::win::LastErrorGuard::new();
+        let err = crate::sys::win::LastErrorGuard::new();
         // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
         // is: `GetRawInputData` converts it).
         let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
         let kept = keep_raw(report, RAW_HEADER);
-        finalize_raw_input_data(report, RAW_HEADER, rc, kept)
+        let res = finalize_raw_input_data(report, RAW_HEADER, rc, kept);
+        if res == u32::MAX {
+            err.disarm();
+            unsafe {
+                windows_sys::Win32::Foundation::SetLastError(
+                    windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE,
+                )
+            };
+        }
+        res
     }
 }
 
