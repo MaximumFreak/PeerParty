@@ -950,8 +950,18 @@ crate::sys::ffi::ffi_fn! {
             return E_INVALIDARG;
         };
         let key = unsafe { *name };
+        const MAX_PRIVATE_DATA_BYTES: usize = 1024 * 1024;
         let bytes = if size > 0 {
-            Some(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) }.to_vec())
+            let len = size as usize;
+            if len > MAX_PRIVATE_DATA_BYTES || !crate::sys::win::readable(data as usize, len) {
+                return E_INVALIDARG;
+            }
+            let Some(slice) = (unsafe {
+                crate::sys::ffi::bounded_bytes(data.cast::<u8>(), len, MAX_PRIVATE_DATA_BYTES)
+            }) else {
+                return E_INVALIDARG;
+            };
+            Some(slice.to_vec())
         } else {
             None
         };

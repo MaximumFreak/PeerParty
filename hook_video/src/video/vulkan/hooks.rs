@@ -585,11 +585,17 @@ pub(super) fn ours(name: &str, real: Pfn, dev: Option<usize>) -> Option<Pfn> {
 }
 
 pub(super) fn name_of<'a>(name: *const c_char) -> &'a str {
+    const MAX_PROC_NAME_BYTES: usize = 256;
     if name.is_null() {
-        ""
-    } else {
-        unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("")
+        return "";
     }
+    let Some(end) = crate::sys::win::readable_end(name as usize) else {
+        return "";
+    };
+    let max_bytes = end.saturating_sub(name as usize).min(MAX_PROC_NAME_BYTES);
+    unsafe { crate::sys::ffi::bounded_cstr(name, max_bytes) }
+        .and_then(|c| c.to_str().ok())
+        .unwrap_or("")
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -1534,11 +1540,28 @@ fn release_swapchain_images_impl(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     let rel = unsafe { *info };
+    const MAX_RELEASE_SWAPCHAIN_IMAGES: usize = 256;
     if rel.swapchain != 0 {
-        let indices: &[u32] = if rel.image_index_count > 0 && !rel.p_image_indices.is_null() {
-            unsafe {
-                std::slice::from_raw_parts(rel.p_image_indices, rel.image_index_count as usize)
+        let count = rel.image_index_count as usize;
+        let indices: &[u32] = if count > 0 {
+            let Some(byte_len) = count.checked_mul(size_of::<u32>()) else {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            };
+            if count > MAX_RELEASE_SWAPCHAIN_IMAGES
+                || !crate::sys::win::readable(rel.p_image_indices as usize, byte_len)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
             }
+            let Some(slice) = (unsafe {
+                crate::sys::ffi::bounded_slice(
+                    rel.p_image_indices,
+                    count,
+                    MAX_RELEASE_SWAPCHAIN_IMAGES,
+                )
+            }) else {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            };
+            slice
         } else {
             &[]
         };
