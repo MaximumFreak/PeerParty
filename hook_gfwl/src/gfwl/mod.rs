@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
+use windows_sys::Win32::Foundation::{ERROR_PROC_NOT_FOUND, SetLastError};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
@@ -244,9 +245,11 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_gpa(module: usize, name: *const u8) -> usize {
         let synth = SYNTHETIC_HANDLE.load(Ordering::Acquire);
         if synth != 0 && module == synth {
-            let _err = LastErrorGuard::new();
+            let err = LastErrorGuard::new();
             let addr = name as usize;
             if addr == 0 {
+                err.disarm();
+                unsafe { SetLastError(ERROR_PROC_NOT_FOUND) };
                 return 0;
             }
             if addr <= 0xFFFF {
@@ -255,14 +258,20 @@ crate::sys::ffi::ffi_fn! {
                     return f;
                 }
                 ordinals::log_missing_ordinal(ord);
+                err.disarm();
+                unsafe { SetLastError(ERROR_PROC_NOT_FOUND) };
                 return 0;
             }
-            if let Ok(s) = unsafe { CStr::from_ptr(name.cast()) }.to_str() {
+            if let Some(cstr) = unsafe { crate::sys::ffi::bounded_cstr(name.cast(), 4096) }
+                && let Ok(s) = cstr.to_str()
+            {
                 if let Some(f) = ordinals::resolve_name(s) {
                     return f;
                 }
                 ordinals::log_missing_name(s);
             }
+            err.disarm();
+            unsafe { SetLastError(ERROR_PROC_NOT_FOUND) };
             return 0;
         }
         DETOUR_GPA.call_or(0, |orig| unsafe { orig.call(module, name) })
