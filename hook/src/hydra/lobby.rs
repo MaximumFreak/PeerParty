@@ -171,6 +171,19 @@ fn insert_lobby_bounded(st: &mut LobbyState, rec: HydraLobby) {
     st.lobbies.insert(rec.lobby_id.clone(), rec);
 }
 
+fn mark_match_notified(st: &mut LobbyState, match_id: &str) -> bool {
+    if st.notified_matches.contains_key(match_id) {
+        return false;
+    }
+    if st.notified_matches.len() >= MAX_LOBBIES
+        && let Some(evict) = st.notified_matches.keys().next().cloned()
+    {
+        st.notified_matches.remove(&evict);
+    }
+    st.notified_matches.insert(match_id.to_string(), true);
+    true
+}
+
 fn ssc_ok(body: Json) -> (u16, Json) {
     (
         200,
@@ -354,17 +367,7 @@ pub fn on_lan_lobby_updated(l: &Lobby) {
 
     let should_notify = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-        if st.notified_matches.contains_key(&match_id) {
-            false
-        } else {
-            if st.notified_matches.len() >= MAX_LOBBIES
-                && let Some(evict) = st.notified_matches.keys().next().cloned()
-            {
-                st.notified_matches.remove(&evict);
-            }
-            st.notified_matches.insert(match_id.clone(), true);
-            true
-        }
+        mark_match_notified(&mut st, &match_id)
     };
     if should_notify {
         broadcast_match_launch(&match_id, &match_key, &host, port, &template_id, &owner_id);
@@ -445,15 +448,18 @@ fn launch_lobby_match(lobby: &mut HydraLobby, template_id: &str) {
     lobby.server_host = Some(host_ip.clone());
     lobby.server_port = Some(udp_port);
 
+    // Record the match as notified before publishing so the LAN event pump cannot
+    // race ahead and emit a duplicate launch notification sequence.
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
+        mark_match_notified(&mut st, &match_id);
+    }
+
     let ns = if lobby.is_custom { MATCH_NS } else { PARTY_NS };
     if let Some(lan_id) = publish_lan_lobby(lobby, ns) {
         lobby.lan_lobby_id = Some(lan_id);
     }
 
-    {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-        st.notified_matches.insert(match_id.clone(), true);
-    }
     broadcast_match_launch(
         &match_id,
         &match_key,
@@ -673,8 +679,7 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
             launch_lobby_match(&mut fresh, "1v1-retail");
             let doc = fresh.to_document();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-            st.active_lobby_id = Some(fresh.lobby_id.clone());
-            st.lobbies.insert(fresh.lobby_id.clone(), fresh);
+            insert_lobby_bounded(&mut st, fresh);
             ssc_ok(Json::obj(vec![("lobby", doc)]))
         }
         "get_country_code" => ssc_ok(Json::obj(vec![("country_code", Json::str("US"))])),
@@ -887,8 +892,7 @@ pub fn handle_matches(method: &str, path: &str, _body: &Json) -> (u16, Json) {
         launch_lobby_match(&mut rec, criteria);
         let mid = rec.match_id.clone().unwrap_or_else(|| rec.lobby_id.clone());
         let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-        st.active_lobby_id = Some(rec.lobby_id.clone());
-        st.lobbies.insert(rec.lobby_id.clone(), rec);
+        insert_lobby_bounded(&mut st, rec);
         return (
             200,
             Json::obj(vec![
@@ -967,5 +971,16 @@ mod tests {
         }
         assert_eq!(st.lobbies.len(), MAX_LOBBIES);
         assert!(st.active_lobby_id.is_some());
+    }
+
+    #[test]
+    fn mark_match_notified_deduplicates_and_caps_capacity() {
+        let mut st = LobbyState::default();
+        assert!(mark_match_notified(&mut st, "match-0"));
+        assert!(!mark_match_notified(&mut st, "match-0"));
+        for i in 1..=MAX_LOBBIES + 4 {
+            assert!(mark_match_notified(&mut st, &format!("match-{i}")));
+        }
+        assert_eq!(st.notified_matches.len(), MAX_LOBBIES);
     }
 }
