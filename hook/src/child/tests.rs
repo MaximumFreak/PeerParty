@@ -983,6 +983,14 @@ fn external_launcher_hands_over_to_in_tree_game_even_after_sdk() {
     assert_eq!(v(&pkg_game, &ext, &pkgs, None, true), Ok(Follow::HandOver));
     assert_eq!(v(&server, &ext, &[], r, true), Ok(Follow::CompanionServer));
     assert_eq!(v(&helper, &in_tree, &[], r, true), Ok(Follow::SdkHelper));
+    let temps = vec![norm_dir(r"C:\TempRoot").unwrap()];
+    let jre = norm_path(r"C:\Program Files\Java\jre\bin\javaw.exe");
+    let sfx = norm_path(r"C:\TempRoot\sfx123\game.exe");
+    let vt = |p, me, col| verdict(p, "", Some(me), false, &[], r, &temps, true, col);
+    assert_eq!(vt(&helper, &jre, true), Ok(Follow::SdkHelper));
+    assert!(vt(&game, &jre, false).is_err());
+    assert_eq!(vt(&helper, &sfx, true), Ok(Follow::SdkHelper));
+    assert!(vt(&game, &sfx, false).is_err());
     assert!(super::state::is_helper_exe_name("GameLaunchHelper.exe"));
     assert!(super::state::is_helper_exe_name("UbisoftGameLauncher.exe"));
     assert!(!super::state::is_helper_exe_name("game.exe"));
