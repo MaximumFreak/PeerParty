@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -1025,10 +1025,7 @@ unsafe fn read_cstr(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    unsafe { CStr::from_ptr(ptr) }
-        .to_str()
-        .ok()
-        .map(String::from)
+    crate::sys::read::utf8(ptr as usize, MAX_USER_DATA)
 }
 
 fn write_u32_c_string(text: &str, out: *mut c_char, out_len: *mut u32) -> OdinError {
@@ -1952,16 +1949,27 @@ crate::sys::ffi::ffi_fn! {
         if decoder.is_null() || (out_samples_count > 0 && out_samples.is_null()) {
             return err(OdinError::ArgumentNull, "decoder or out_samples is null");
         }
+        let count = out_samples_count as usize;
+        if count > MAX_RING_SAMPLES {
+            return err(OdinError::ArgumentTooLarge, "out_samples_count too large");
+        }
+        if count > 0 {
+            let Some(out_bytes) = count.checked_mul(size_of::<f32>()) else {
+                return err(OdinError::ArgumentTooLarge, "out_samples_count overflow");
+            };
+            if !crate::sys::read::readable(out_samples as usize, out_bytes) {
+                return err(OdinError::ArgumentOutOfBounds, "out_samples unreadable");
+            }
+        }
         let id = unsafe { (*decoder).id };
         let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
         let Some(dec) = s.decoders.get_mut(&id) else {
             return err(OdinError::ArgumentInvalidHandle, "invalid decoder handle");
         };
-        let count = out_samples_count as usize;
-        let out = if count == 0 {
-            &mut []
-        } else {
-            unsafe { std::slice::from_raw_parts_mut(out_samples, count) }
+        let Some(out) =
+            (unsafe { crate::sys::ffi::bounded_slice_mut(out_samples, count, MAX_RING_SAMPLES) })
+        else {
+            return err(OdinError::ArgumentOutOfBounds, "invalid out_samples slice");
         };
         let avail = dec.pcm_out.len().min(count);
         for slot in &mut out[..avail] {
