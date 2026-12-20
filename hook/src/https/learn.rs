@@ -424,6 +424,7 @@ pub fn match_signature(target: &str, is_active: impl Fn(Service) -> bool) -> Opt
     if is_active(Service::Colyseus)
         && (path.starts_with("/matchmake/joinOrCreate/")
             || path.starts_with("/matchmake/create/")
+            || path.starts_with("/matchmake/join/")
             || path.starts_with("/matchmake/joinById/")
             || path.starts_with("/matchmake/reconnect/"))
     {
@@ -1309,6 +1310,10 @@ mod tests {
         );
         assert_eq!(
             match_signature("/matchmake/joinOrCreate/room", all_on),
+            Some(Service::Colyseus)
+        );
+        assert_eq!(
+            match_signature("/matchmake/join/room", all_on),
             Some(Service::Colyseus)
         );
         assert_eq!(
