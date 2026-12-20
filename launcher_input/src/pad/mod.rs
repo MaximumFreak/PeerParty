@@ -539,13 +539,13 @@ impl Threads {
     /// Runs `f` on a thread of its own, kept to be joined; false (nothing started) once
     /// stopping, or when the thread can't start.
     pub(crate) fn spawn(&self, name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+        let mut handles = self.handles.lock();
         if self.stopping() {
             return false;
         }
         let Ok(t) = std::thread::Builder::new().name(name.into()).spawn(f) else {
             return false;
         };
-        let mut handles = self.handles.lock();
         // The ones that ended (their device went) are joined as new ones start.
         let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut *handles)
             .into_iter()
