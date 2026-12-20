@@ -97,7 +97,17 @@ vmethod! {
             crate::log::throttled_key(("galaxy p2p unknown", &id), 2, |_| log!("galaxy SendP2PPacket to {id}, who isn't on the LAN"));
             return false;
         };
-        let body = if data.is_null() || size == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, size as usize) } };
+        let len = size as usize;
+        if len > 0
+            && (data.is_null()
+                || len > MESSAGE_MAX
+                || !crate::sys::win::readable(data as usize, len))
+        {
+            return false;
+        }
+        let Some(body) = (unsafe { crate::sys::ffi::bounded_bytes(data, len, MESSAGE_MAX) }) else {
+            return false;
+        };
         // P2P_SEND_UNRELIABLE 0, RELIABLE 1, UNRELIABLE_IMMEDIATE 2, RELIABLE_IMMEDIATE 3.
         let reliable = kind == 1 || kind == 3;
         let r = lan.send(peer, P2P, channel, body, reliable, true, true);
