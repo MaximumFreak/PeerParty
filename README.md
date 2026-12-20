@@ -279,7 +279,7 @@ Shift+Tab, Shift+F3 or a controller's Home / Guide button opens an overlay over 
 the game's players on this PC, your LAN, in your room and in public sessions, each listed
 once, your lobby, invites waiting for you, and the internet play switch; in split screen,
 a tab for this PC's players and their controllers. How it looks and opens is set in the
-launcher, and applies to a running game at once. The game's own "invite friends"
+PeerParty window, and applies to a running game at once. The game's own "invite friends"
 buttons open it too. While it shows, the game gets no keyboard, mouse or controller
 input. When Xbox Game Bar opens over the game,
 the overlay stays open underneath and leaves the input to Game Bar until it closes.
@@ -385,7 +385,7 @@ use SDK DLLs copied from games you have installed ([docs/testing.md](docs/testin
 
 ## Docs
 
-- [docs/usage.md](docs/usage.md): the launcher, the command line, settings and
+- [docs/usage.md](docs/usage.md): the app, the command line, settings and
   environment variables, each SDK layer in detail, the overlay.
 - [docs/design.md](docs/design.md): the architecture, the per-SDK front ends, the shared
   LAN core, coverage, gaps and sources.

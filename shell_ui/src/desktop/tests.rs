@@ -1283,7 +1283,7 @@ fn window_renders() {
 /// Multi-frame full-window render pass used to verify README screenshot layout.
 #[test]
 #[ignore = "makes the README's screenshots; run by hand"]
-fn readme_launcher_screenshot() {
+fn readme_app_screenshot() {
     i18n::set("en");
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);

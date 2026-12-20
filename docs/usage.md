@@ -47,7 +47,7 @@ The sidebar has three places:
   1's saves to Player N** (or to the other players in split screen; shown at 2–16 players, or at 1 once an instance runs and Play
   has become **Start another instance**, and not while an instance counts down; for
   the next instance only: it turns itself
-  off once used, when no instance is left at 1 player, and every time the launcher
+  off once used, when no instance is left at 1 player, and every time PeerParty
   starts, and warns that a save the new instance already has is replaced, with a
   backup kept), and **Player 2's name** (shown at 2 players, or once an instance runs;
   the name the second instance on this PC goes by, `PEERPARTY_OTHER_NAME`; players 3
@@ -133,10 +133,10 @@ peerparty.exe is a Windows (GUI) program, so double-clicking it opens no console
 a prompt it prints to that console; .bat files and Steam wait for it and get the
 game's exit code (all 32 bits of it, so a crash reads as `-1073741819`, 0xC0000005).
 When the game exits, PeerParty adds a line with the exit code, how long the game ran
-and what a crash code means to the end of that run's log (`[launcher 17:32:07] game
+and what a crash code means to the end of that run's log (`[peerparty 17:32:07] game
 exited after 0.3 s with exit code 3221225477 (0xC0000005), crash: access violation`),
 starting a log for it if the game died before the hook could open one. A game that
-didn't start at all gets a log of its own saying why (`<exe>-<date>-<time>-launcher.log`,
+didn't start at all gets a log of its own saying why (`<exe>-<date>-<time>-peerparty.log`,
 for example when PeerParty couldn't attach to it). PowerShell doesn't wait for GUI programs: use
 `Start-Process -Wait` there if a script needs to.
 
@@ -145,7 +145,7 @@ for example when PeerParty couldn't attach to it). PowerShell doesn't wait for G
 On startup (and once a day while open) the window asks GitHub whether a newer PeerParty is
 out (Settings > About > Updates, where "Check for updates" turns it off and "Check now"
 asks at once). When a newer version is available, an update prompt appears in the
-launcher. Nothing downloads or installs by itself. **Update and restart** downloads the
+PeerParty. Nothing downloads or installs by itself. **Update and restart** downloads the
 release's platform asset (`peerparty.exe` on Windows, `PeerParty-Linux-SteamOS.AppImage` on
 Linux) directly inside PeerParty over HTTPS (without opening a web browser) and checks
 that it matches the magic header, size, and SHA-256 GitHub publishes for it. For a
@@ -195,7 +195,7 @@ both.
   `RALLYHERE`, `STEAM`, `GALAXY`; and `STEAMID`, default `auto`: `lan` shows the game a SteamID of its own for
   this PC so players never share one, `official` keeps the one its steam_api gives, `auto` is
   `lan` unless the Steam client runs the game): PeerParty's own stand-in (your local network, room and public players), the service's official servers (the
-  game meets real online players), or official when they answer and PeerParty's otherwise. Set by the launcher from its settings,
+  game meets real online players), or official when they answer and PeerParty's otherwise. Set by PeerParty from its settings,
   where every service is PeerParty's (`lan`) until changed; without the variable a service
   is PeerParty's too. `auto` and `official` leave the game's rooms on the service's servers,
   where PeerParty's overlay can't invite to them.
@@ -286,7 +286,7 @@ both.
   beside player 1's (`<save>.peerparty-2`) are taken over the first time the game uses
   that folder.
 - `--copy-saves`: later players start from a copy of player 1's saves, for games that
-  don't offer multiplayer from a fresh save: the launcher copies them before the game
+  don't offer multiplayer from a fresh save: PeerParty copies them before the game
   starts (what the player had is backed up), and the game copies a folder it doesn't
   know yet the first time it uses it; saves under player 1's id (SteamID, EOS id,
   PlayFab id) become the player's own ids'. A save over 1 GB isn't copied. Without the
@@ -322,7 +322,7 @@ both.
   gets its own copy of them); `PEERPARTY_SHARED_SAVE_PATHS=dir;dir`: folders every
   player shares even where they'd be a player's own (a large mods folder in Documents).
 - `PEERPARTY_PLAYER_SLOT=N` (0 is player 1), `PEERPARTY_SAVE_GAME`, `PEERPARTY_SAVE_SEED`,
-  `PEERPARTY_SAVE_WATCH`: set by the launcher for each copy (which player it is, the
+  `PEERPARTY_SAVE_WATCH`: set by PeerParty for each copy (which player it is, the
   game's saves folder, "Start new players from Player 1's saves", player 1's copy noting
   where its saves are).
 - `PEERPARTY_DEMONWARE=0`: PeerParty doesn't answer Demonware (Activision's online
@@ -359,8 +359,8 @@ both.
   PC's firewall must allow), `vivox` (voice chat), `xboxlive` (the Xbox Live friends
   list), `xgameui` (Xbox invite screens in Microsoft Store games), `curl` (the hooks on
   the game's own libcurl, below), and
-  `calls` (the call logging in SDK modules). The launcher
-  window's game panel lists all but `calls` and `curl` under Advanced, Parts of PeerParty, each
+  `calls` (the call logging in SDK modules). PeerParty's
+  game panel lists all but `calls` and `curl` under Advanced, Parts of PeerParty, each
   switched on unless turned off for that game. When a turned-off layer is one the game
   needs (it loaded that service's SDK or looked up its servers; the general layers
   always), the overlay's Network page says so (and Players, at its top), with what it
@@ -1072,7 +1072,7 @@ tunnel. Off unless a code is set. How it works and its limits: docs/internet-dht
   for the game and adds an Allow rule (private and domain networks; public ones only when
   you choose so). If the prompt is declined or the change fails, the firewall's
   "Allowed apps" settings open instead. Over an exclusive-fullscreen game the overlay
-  asks you to Alt+Tab to the launcher, since the prompt would hide behind it. When
+  asks you to Alt+Tab to PeerParty, since the prompt would hide behind it. When
   players on your network are heard but can't be reached, the overlay says so: their
   PC's firewall is the likely cause, and they fix it on their PC.
   `peerparty --firewall game.exe` prints the same check; `peerparty --fix-firewall
@@ -1173,7 +1173,7 @@ PeerParty's SDK answers and, while the overlay shows, its controllers held still
   open and close as their store's overlay (`GameOverlayActivated_t`, EOS's display
   settings), so they pause or free the cursor as they do for Steam's.
 - Pages, for what can be done in the game now (how it looks and opens is set in the
-  launcher): **Players** (a line under the tabs with the lobby you're in; at the top
+  PeerParty): **Players** (a line under the tabs with the lobby you're in; at the top
   what keeps players out, with Fix; a Photon room's code; Invite everyone on your
   network, when someone there can be invited; then every player once: invites waiting,
   on the sender's row, then this PC's other copies, your network, the internet and

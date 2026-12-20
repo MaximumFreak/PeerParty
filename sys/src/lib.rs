@@ -1,6 +1,6 @@
 //! OS/system services, split-screen audio routing, Windows Firewall policy checks,
 //! diagnostics, QR encoding, PE icon extraction, SteamOS artwork, native HTTP clients,
-//! Proton/Vulkan layer helpers, and release verification extracted from `launcher`.
+//! Proton/Vulkan layer helpers, and release verification modularized from `app`.
 
 pub mod anticheat;
 pub mod audio;

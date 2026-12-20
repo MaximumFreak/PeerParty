@@ -1,5 +1,5 @@
 //! Controller polling, HID/WGI/evdev/Steam Deck hidraw drivers, Windows low-level
-//! keyboard/mouse hooks, and multi-instance Raw Input / SHM routing extracted from `launcher`.
+//! keyboard/mouse hooks, and multi-instance Raw Input / SHM routing modularized from `app`.
 
 #[cfg(windows)]
 pub mod input;

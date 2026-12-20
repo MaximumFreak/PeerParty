@@ -65,7 +65,7 @@ The workspace has 52 crates (see `Cargo.toml`):
   and the typed-IP forwarder), `ipc.rs`, `hub/`, `invite/`, `overlay.rs`, `child/`,
   `instance.rs`, `cpu.rs`, `screen_prefs.rs`, `vr.rs`, and `sys/` (import-swap and exit
   logging).
-- `rt`: shared launcher runtime (`os`, `portable`, `i18n`, `launch_types`, `logging`, `store`, `display`, `linux_display`, `mmap`, `pin`, `shell_state`, `steamos`, `icon_art`) modularized from `app` so launcher subsystems can compile as separate workspace crates.
+- `rt`: shared app runtime (`os`, `portable`, `i18n`, `launch_types`, `logging`, `store`, `display`, `linux_display`, `mmap`, `pin`, `shell_state`, `steamos`, `icon_art`) modularized from `app` so app subsystems can compile as separate workspace crates.
 - `input`: controller, HID, WGI, Linux evdev, Steam Deck hidraw, Raw Input, and per-copy virtual input hub (`pad`, `input_hub`, `input`, `wgi_pads`, `linux_pads`, `steamdeck_hid`, `wake`) modularized from `app`.
 - `gfx`: D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HDR tone mapping, pane geometry, and GPU/software egui rendering (`gpu`, `gpu_egui`, `vkblit`, `vkblit_shaders`, `dmabuf`, `tonemap`, `ring`, `frame`, `raster`, `geometry`) modularized from `app`.
 - `sys`: OS/system services, split-screen audio routing, Windows Firewall policy checks, diagnostics, QR encoding, PE icon extraction, SteamOS artwork, native HTTP clients, Proton/Vulkan layer helpers, and release verification modularized from `app`.
@@ -101,7 +101,7 @@ The workspace has 52 crates (see `Cargo.toml`):
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
   pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `app/build.rs`
-  rebuilding the x64 and x86 hook DLLs during unit tests (launcher tests never inject).
+  rebuilding the x64 and x86 hook DLLs during unit tests (app tests never inject).
   `tests\run_all.ps1` also runs the two-copy SDK tests; those need SDK DLLs copied from
   games you have installed, named by `PPTEST_*` variables (docs/testing.md), and skip themselves
   without them. Never commit a game's or SDK's files, or paths to them.

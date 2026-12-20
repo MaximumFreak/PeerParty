@@ -1,4 +1,4 @@
-//! Display, windowing, and Linux presentation backends extracted from `launcher`:
+//! Display, windowing, and Linux presentation backends modularized from `app`:
 //! X11/Gamescope compositor and focus management, native Wayland surface & curtain
 //! windows, Linux Vulkan presentation, Win32 layered overlay window, desktop geometry,
 //! and Unix overlay input/window shims.

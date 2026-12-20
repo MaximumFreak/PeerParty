@@ -1,4 +1,4 @@
-//! Low-level primitives shared across PeerParty's crates (hooks, launcher, and LAN core):
+//! Low-level primitives shared across PeerParty's crates (hooks, app, and LAN core):
 //!
 //! - [`sync`]: non-poisoning `Mutex`, `RwLock`, `Condvar`, and [`sync::traced::Mutex`]
 //! - [`seqlock`]: lightweight lock-free-reader [`seqlock::SeqLock`] over `AtomicU32` or `AtomicU64`

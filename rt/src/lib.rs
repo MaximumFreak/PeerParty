@@ -1,5 +1,5 @@
-//! Shared launcher runtime, configuration, localization, OS primitives, display
-//! discovery, and logging extracted from `launcher` so heavy subsystems (`input`,
+//! Shared PeerParty runtime, configuration, localization, OS primitives, display
+//! discovery, and logging modularized from `app` so heavy subsystems (`input`,
 //! `gfx`, `backend`) can compile as separate workspace crates without circular
 //! dependencies.
 

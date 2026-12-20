@@ -1,6 +1,6 @@
 //! Game library discovery, shortcut/LNK parsing, main executable detection,
 //! Steam AppID lookup, compatibility inspection, and per-slot save isolation
-//! extracted from `launcher`.
+//! modularized from `app`.
 
 pub mod compat;
 pub mod heroic;
