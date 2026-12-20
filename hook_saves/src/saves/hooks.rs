@@ -570,6 +570,18 @@ fn done() -> i32 {
     TRUE
 }
 
+/// A call answered with failure without making it: sets `LastError` so callers never see a
+/// stale error code from a previous API call.
+fn fail<R>(err: u32, ret: R) -> R {
+    unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
+    ret
+}
+
+/// Missing trampoline fallback for handle-returning detours (`INVALID_HANDLE_VALUE`).
+fn missing_trampoline_handle() -> isize {
+    fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, -1)
+}
+
 fn create_file_impl<C: PathChar>(
     name: *const C,
     intent: Intent,
@@ -623,14 +635,14 @@ fn two_path_impl<C: PathChar, R>(
     touch_path: Option<*const C>,
     first_intent: Intent,
     second_intent: Intent,
-    done_val: R,
+    on_done: impl FnOnce() -> R,
     call: impl FnOnce(*const C, *const C) -> R,
 ) -> R {
     if let Some(p) = touch_path {
         C::touch(p);
     }
-    own!(C::own, first, first_intent, keep_1, done_val);
-    own!(C::own, second, second_intent, keep_2, done_val);
+    own!(C::own, first, first_intent, keep_1, on_done());
+    own!(C::own, second, second_intent, keep_2, on_done());
     call(first, second)
 }
 
@@ -645,6 +657,7 @@ fn move_impl<C: PathChar>(
     own!(C::own, to, Intent::Create, keep_t, done());
     let ok = call(from, to, moved(&keep_f, &keep_t));
     if ok != 0 {
+        let _err = LastErrorGuard::new();
         gone_path(asked);
         harvest_path(to_asked, true);
     }
@@ -659,11 +672,13 @@ fn replace_impl<C: PathChar>(
 ) -> i32 {
     let asked = replacement;
     let to_asked = replaced;
-    own!(C::own, replaced, Intent::WriteExisting, keep_r, 0);
-    own!(C::own, replacement, Intent::MoveFrom, keep_n, 0);
-    own!(C::own, backup, Intent::Create, keep_b, 0);
+    let denied = || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0);
+    own!(C::own, replaced, Intent::WriteExisting, keep_r, denied());
+    own!(C::own, replacement, Intent::MoveFrom, keep_n, denied());
+    own!(C::own, backup, Intent::Create, keep_b, denied());
     let ok = call(replaced, replacement, backup);
     if ok != 0 {
+        let _err = LastErrorGuard::new();
         gone_path(asked);
         harvest_path(to_asked, true);
     }
@@ -671,9 +686,9 @@ fn replace_impl<C: PathChar>(
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_create_file(name: *const u16, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize {
+    unsafe extern "system" fn detour_create_file(name: *const u16, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize = -1; {
         let Some(real) = CREATE_FILE.get() else {
-            return -1;
+            return missing_trampoline_handle();
         };
         create_file_impl(name, open_intent(access, disposition, flags), |n| unsafe {
             real.call(n, access, share, sa, disposition, flags, template)
@@ -682,9 +697,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_create_file_a(name: *const u8, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize {
+    unsafe extern "system" fn detour_create_file_a(name: *const u8, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize = -1; {
         let Some(real) = CREATE_FILE_A.get() else {
-            return -1;
+            return missing_trampoline_handle();
         };
         create_file_impl(name, open_intent(access, disposition, flags), |n| unsafe {
             real.call(n, access, share, sa, disposition, flags, template)
@@ -693,9 +708,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_create_file2(name: *const u16, access: u32, share: u32, disposition: u32, params: usize) -> isize {
+    unsafe extern "system" fn detour_create_file2(name: *const u16, access: u32, share: u32, disposition: u32, params: usize) -> isize = -1; {
         let Some(real) = CREATE_FILE2.get() else {
-            return -1;
+            return missing_trampoline_handle();
         };
         // CREATEFILE2_EXTENDED_PARAMETERS: dwSize, dwFileAttributes, dwFileFlags.
         let flags = if params != 0 && crate::sys::win::readable(params, 12) { unsafe { *((params + 8) as *const u32) } } else { 0 };
@@ -708,70 +723,70 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_attrs(name: *const u16) -> u32 {
         let Some(real) = ATTRS.get() else {
-            return u32::MAX;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, u32::MAX);
         };
-        one_path_impl(name, true, Intent::Read, || u32::MAX, |n| unsafe { real.call(n) })
+        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, u32::MAX), |n| unsafe { real.call(n) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_attrs_a(name: *const u8) -> u32 {
         let Some(real) = ATTRS_A.get() else {
-            return u32::MAX;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, u32::MAX);
         };
-        one_path_impl(name, true, Intent::Read, || u32::MAX, |n| unsafe { real.call(n) })
+        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, u32::MAX), |n| unsafe { real.call(n) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_attrs_ex(name: *const u16, level: i32, info: usize) -> i32 {
         let Some(real) = ATTRS_EX.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        one_path_impl(name, true, Intent::Read, || 0, |n| unsafe { real.call(n, level, info) })
+        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, 0), |n| unsafe { real.call(n, level, info) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_attrs_ex_a(name: *const u8, level: i32, info: usize) -> i32 {
         let Some(real) = ATTRS_EX_A.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        one_path_impl(name, true, Intent::Read, || 0, |n| unsafe { real.call(n, level, info) })
+        one_path_impl(name, true, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND, 0), |n| unsafe { real.call(n, level, info) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_find(name: *const u16, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize {
+    unsafe extern "system" fn detour_find(name: *const u16, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize = -1; {
         let Some(real) = FIND.get() else {
-            return -1;
+            return missing_trampoline_handle();
         };
         find_impl(name, |n| unsafe { real.call(n, level, data, op, filter, flags) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_find_a(name: *const u8, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize {
+    unsafe extern "system" fn detour_find_a(name: *const u8, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize = -1; {
         let Some(real) = FIND_A.get() else {
-            return -1;
+            return missing_trampoline_handle();
         };
         find_impl(name, |n| unsafe { real.call(n, level, data, op, filter, flags) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_find_plain(name: *const u16, data: usize) -> isize {
+    unsafe extern "system" fn detour_find_plain(name: *const u16, data: usize) -> isize = -1; {
         let Some(real) = FIND_PLAIN.get() else {
-            return -1;
+            return missing_trampoline_handle();
         };
         find_impl(name, |n| unsafe { real.call(n, data) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_find_plain_a(name: *const u8, data: usize) -> isize {
+    unsafe extern "system" fn detour_find_plain_a(name: *const u8, data: usize) -> isize = -1; {
         let Some(real) = FIND_PLAIN_A.get() else {
-            return -1;
+            return missing_trampoline_handle();
         };
         find_impl(name, |n| unsafe { real.call(n, data) })
     }
@@ -800,27 +815,27 @@ fn in_game_dir_listing(pattern: &str) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mkdir(name: *const u16, sa: usize) -> i32 {
         let Some(real) = MKDIR.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        one_path_impl(name, true, Intent::Mkdir, || 0, |n| unsafe { real.call(n, sa) })
+        one_path_impl(name, true, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |n| unsafe { real.call(n, sa) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mkdir_a(name: *const u8, sa: usize) -> i32 {
         let Some(real) = MKDIR_A.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        one_path_impl(name, true, Intent::Mkdir, || 0, |n| unsafe { real.call(n, sa) })
+        one_path_impl(name, true, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |n| unsafe { real.call(n, sa) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mkdir_ex(template: *const u16, name: *const u16, sa: usize) -> i32 {
         let Some(real) = MKDIR_EX.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(template, name, Some(name), Intent::Read, Intent::Mkdir, 0, |t, n| unsafe {
+        two_path_impl(template, name, Some(name), Intent::Read, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |t, n| unsafe {
             real.call(t, n, sa)
         })
     }
@@ -829,9 +844,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mkdir_ex_a(template: *const u8, name: *const u8, sa: usize) -> i32 {
         let Some(real) = MKDIR_EX_A.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(template, name, Some(name), Intent::Read, Intent::Mkdir, 0, |t, n| unsafe {
+        two_path_impl(template, name, Some(name), Intent::Read, Intent::Mkdir, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |t, n| unsafe {
             real.call(t, n, sa)
         })
     }
@@ -999,9 +1014,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy(from: *const u16, to: *const u16, fail_if_exists: i32) -> i32 {
         let Some(real) = COPY.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, 0, |f, t| unsafe {
+        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |f, t| unsafe {
             real.call(f, t, fail_if_exists)
         })
     }
@@ -1010,9 +1025,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy_a(from: *const u8, to: *const u8, fail_if_exists: i32) -> i32 {
         let Some(real) = COPY_A.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, 0, |f, t| unsafe {
+        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |f, t| unsafe {
             real.call(f, t, fail_if_exists)
         })
     }
@@ -1021,9 +1036,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy_ex(from: *const u16, to: *const u16, progress: usize, data: usize, cancel: usize, flags: u32) -> i32 {
         let Some(real) = COPY_EX.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, 0, |f, t| unsafe {
+        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |f, t| unsafe {
             real.call(f, t, progress, data, cancel, flags)
         })
     }
@@ -1032,9 +1047,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy_ex_a(from: *const u8, to: *const u8, progress: usize, data: usize, cancel: usize, flags: u32) -> i32 {
         let Some(real) = COPY_EX_A.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, 0, |f, t| unsafe {
+        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |f, t| unsafe {
             real.call(f, t, progress, data, cancel, flags)
         })
     }
@@ -1045,9 +1060,9 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_copy2(from: *const u16, to: *const u16, params: usize) -> i32 {
         const E_FAIL: i32 = 0x8000_4005_u32 as i32;
         let Some(real) = COPY2.get() else {
-            return E_FAIL;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, E_FAIL);
         };
-        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, E_FAIL, |f, t| unsafe {
+        two_path_impl(from, to, Some(from), Intent::Read, Intent::Create, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, E_FAIL), |f, t| unsafe {
             real.call(f, t, params)
         })
     }
@@ -1056,9 +1071,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_hard_link(new: *const u16, existing: *const u16, sa: usize) -> i32 {
         let Some(real) = HARD_LINK.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(new, existing, None, Intent::Create, Intent::Read, 0, |n, e| unsafe {
+        two_path_impl(new, existing, None, Intent::Create, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |n, e| unsafe {
             real.call(n, e, sa)
         })
     }
@@ -1067,9 +1082,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_hard_link_a(new: *const u8, existing: *const u8, sa: usize) -> i32 {
         let Some(real) = HARD_LINK_A.get() else {
-            return 0;
+            return fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, 0);
         };
-        two_path_impl(new, existing, None, Intent::Create, Intent::Read, 0, |n, e| unsafe {
+        two_path_impl(new, existing, None, Intent::Create, Intent::Read, || fail(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE, 0), |n, e| unsafe {
             real.call(n, e, sa)
         })
     }
@@ -1161,6 +1176,7 @@ crate::sys::ffi::ffi_fn! {
             _ => real(),
         };
         if ok != 0 && harvest {
+            let _err = LastErrorGuard::new();
             BUSY.with(|b| b.set(true));
             let _ = std::panic::catch_unwind(|| crate::demonware::storage::note_lpc_write(&target, true));
             BUSY.with(|b| b.set(false));
