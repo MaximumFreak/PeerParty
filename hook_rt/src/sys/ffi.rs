@@ -82,15 +82,32 @@ pub fn catch_ffi<T>(fallback: T, f: impl FnOnce() -> T) -> T {
 }
 
 /// Defines an FFI entry point wrapped in [`catch_ffi`], returning [`FfiDefault::ffi_default()`]
-/// if the body panics so an unwind never crosses an `extern` boundary.
+/// (or an explicit `= fallback;` value) if the body panics so an unwind never crosses an
+/// `extern` boundary.
 #[macro_export]
 macro_rules! ffi_fn {
+    ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
+        $(#[$m])*
+        $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
+            #[inline(always)]
+            unsafe fn inner($($a: $t),*) $(-> $r)? $body
+            $crate::sys::ffi::catch_ffi($fallback, || unsafe { inner($($a),*) })
+        }
+    };
     ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
         $(#[$m])*
         $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
             $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+        }
+    };
+    ($(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
+        $(#[$m])*
+        $vis extern $abi fn $name($($a: $t),*) $(-> $r)? {
+            #[inline(always)]
+            fn inner($($a: $t),*) $(-> $r)? $body
+            $crate::sys::ffi::catch_ffi($fallback, || inner($($a),*))
         }
     };
     ($(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
