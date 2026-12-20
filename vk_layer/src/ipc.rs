@@ -33,7 +33,10 @@ fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usiz
 
     if !fds.is_empty() {
         let fds_bytes = std::mem::size_of_val(fds);
-        let space = unsafe { libc::CMSG_SPACE(fds_bytes as u32) } as usize;
+        let fds_bytes_u32 = u32::try_from(fds_bytes).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "cmsg fd buffer size overflow")
+        })?;
+        let space = unsafe { libc::CMSG_SPACE(fds_bytes_u32) } as usize;
         if space > std::mem::size_of_val(&cmsg_buf) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -53,7 +56,7 @@ fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usiz
         unsafe {
             (*cmsg).cmsg_level = libc::SOL_SOCKET;
             (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-            (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes as u32) as _;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes_u32) as _;
             std::ptr::copy_nonoverlapping(
                 fds.as_ptr() as *const u8,
                 libc::CMSG_DATA(cmsg),

@@ -269,6 +269,7 @@ ffi_fn! {
                 let data = InstanceData {
                     next_gipa,
                     destroy_instance: load_instance_proc(next_gipa, inst, c"vkDestroyInstance"),
+                    destroy_surface: load_instance_proc(next_gipa, inst, c"vkDestroySurfaceKHR"),
                     enumerate_device_ext: load_instance_proc(
                         next_gipa,
                         inst,
@@ -344,6 +345,32 @@ ffi_fn! {
                 && let Some(destroy) = d.destroy_instance
             {
                 destroy(instance, p_allocator);
+            }
+        }
+    }
+}
+
+ffi_fn! {
+    pub(super) unsafe extern "C" fn destroy_surface_khr(
+        instance: vk::VkInstance,
+        surface: vk::VkSurfaceKHR,
+        p_allocator: *const c_void,
+    ) {
+        unsafe {
+            if instance.is_null() {
+                return;
+            }
+            let key = dispatch_key(instance);
+            let next = instances().lock().get(&key).and_then(|d| d.destroy_surface);
+            if surface != 0 {
+                let active_devices: Vec<Arc<DeviceState>> =
+                    devices().read().values().cloned().collect();
+                for state in active_devices {
+                    state.inner.lock().surface_force_linear.remove(&surface);
+                }
+            }
+            if let Some(destroy) = next {
+                destroy(instance, surface, p_allocator);
             }
         }
     }

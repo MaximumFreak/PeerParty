@@ -22,6 +22,7 @@ pub const VK_LAYER_LINK_INFO: u32 = 0;
 
 pub type PfnGetPhysicalDeviceProcAddr =
     unsafe extern "C" fn(VkInstance, *const c_char) -> PfnVkVoidFunction;
+pub type PfnVkDestroySurfaceKHR = unsafe extern "C" fn(VkInstance, VkSurfaceKHR, *const c_void);
 
 // --- Loader layer interface structs ------------------------------------------------------
 
