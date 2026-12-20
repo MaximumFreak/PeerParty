@@ -12,9 +12,12 @@ mod state_machine;
 mod tests;
 
 pub(super) use packet::{
-    ADVERT_EVERY, Act, ActBuf, CONFIRM_AD, COOKIE_LEN, Ctx, F_ACK, F_ADDRS6, F_DGRAM, F_PING,
-    F_PONG, F_SEG, HEAD, MAGIC, Mode, PROTO, PeerInfo, T_CONFIRM, T_COOKIE, T_DATA, T_INIT,
-    TxBatch, head, usable_v6,
+    ADVERT_EVERY, Act, ActBuf, Ctx, HEAD, MAGIC, Mode, PROTO, PeerInfo, T_CONFIRM, T_COOKIE,
+    T_DATA, T_INIT, TxBatch, usable_v6,
+};
+#[cfg(any(test, feature = "test-util"))]
+pub(super) use packet::{
+    CONFIRM_AD, COOKIE_LEN, F_ACK, F_ADDRS6, F_DGRAM, F_PING, F_PONG, F_SEG, head,
 };
 #[cfg(test)]
 pub(super) use packet::{MAX_ALT, addrs6_frame};

@@ -72,7 +72,8 @@ The workspace has 38 crates (see `Cargo.toml`):
 - `tools`: workspace dependency graph and CI planner (`workspace_graph.py`, tested by
   `test_workspace_graph.py`), generators for the vtable and EOS tables (`*_vtables.py`,
   `eos_table.py`), the Vulkan shader compiler (`vk_shaders.py`: GLSL in
-  `hook_video/src/video/glsl` and `launcher_host/src/glsl` to SPIR-V in
+  `tools/vk_shaders.py`: GLSL in
+  `hook_video/src/video/glsl` and `launcher_gfx/src/glsl` to SPIR-V in
   `hook_video/src/video/vkshaders.rs` and `launcher_gfx/src/vkblit_shaders.rs`, with `naga`;
   run it after changing a shader), and `dll-search-check.ps1`. The table generators read an
   SDK's headers from a folder you point them at; never commit those.
@@ -126,7 +127,7 @@ The workspace has 38 crates (see `Cargo.toml`):
   (`base::com`) instead of manual `AddRef`/`Release` calls.
 - **Centralized env constants.** Reference `peerparty_protocol::env::*` constants instead
   of raw `"PEERPARTY_..."` string literals in production code outside `protocol/src/env.rs`
-  and `core/src/env.rs` (enforced in CI).
+  (enforced in CI).
 - **Test isolation.** Keep unit tests safe under parallel `cargo nextest` / `cargo test`.
   Use thread-local scoped host overrides (`hook_rt::host::with_test_host` /
   `without_test_host` returning `TestHostGuard`, plus `NoopHost`), local mocks, or serial
@@ -203,9 +204,9 @@ and LEGAL.md are part of what a release must carry.
 | Task | Touchpoints |
 | --- | --- |
 | Add/update an SDK mode or layer | `protocol/src/catalog.rs`, `protocol/src/env.rs`, `hook/src/watch/`, `hook/src/hub/`, `launcher_scan/src/compat.rs`, `docs/design.md` |
-| Add a user preference | `launcher_rt/src/store.rs` (including `take_resettable`), `launcher_shell_ui/src/desktop/settings.rs`, `launcher_host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `launcher/locales/*.txt` (all 15 locales) |
+| Add a user preference | `launcher_rt/src/store.rs` (including `take_resettable`), `launcher_shell_ui/src/desktop/settings.rs`, `launcher_host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `launcher_rt/locales/*.txt` (all 15 locales) |
 | Add an IPC message | `protocol/src/ipc.rs`, `hook/src/ipc.rs`, `launcher_host/src/session_ipc.rs` |
-| Edit a Vulkan GLSL shader | `hook_video/src/video/glsl/` or `launcher_host/src/glsl/`, then run `python tools/vk_shaders.py` |
+| Edit a Vulkan GLSL shader | `hook_video/src/video/glsl/` or `launcher_gfx/src/glsl/`, then run `python tools/vk_shaders.py` |
 | Add a Win32/SDK detour | Wrap FFI entry in `ffi_fn!`, arm via `DetourSlot`, preserve `LastErrorGuard`, use `traced::Mutex` in ascending `LockLevel` order |
 
 ## Pull requests

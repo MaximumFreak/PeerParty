@@ -1498,32 +1498,3 @@ pub(crate) fn telemetry_text(fps: Option<f32>, frame_ms: Option<f32>) -> Option<
 pub(super) fn brand(p: &egui::Painter, r: Rect) {
     peerparty_launcher_ui_kit::shared::brand_mark(p, r);
 }
-
-pub fn sdk_label(s: &str) -> &str {
-    match s {
-        "Eos" => "Epic Online Services",
-        "Steam" => "Steam",
-        "Party" => "PlayFab Party",
-        "PlayFab" => "PlayFab",
-        "PfLobby" => "PlayFab Lobby",
-        "Galaxy" => "GOG Galaxy",
-        "Discord" => "Discord",
-        "Ugs" => "Unity Gaming Services",
-        "RallyHere" => "RallyHere",
-        other => other,
-    }
-}
-
-/// The service a lobby belongs to, from its namespace ("steam.lobby").
-pub fn lobby_kind(ns: &str) -> Option<&'static str> {
-    Some(match ns.split('.').next().unwrap_or_default() {
-        "steam" => "Steam",
-        "eos" => "Epic Online Services",
-        "playfab" | "party" => "PlayFab",
-        "galaxy" => "GOG Galaxy",
-        "discord" => "Discord",
-        "ugs" => "Unity",
-        "rallyhere" => "RallyHere",
-        _ => return None,
-    })
-}

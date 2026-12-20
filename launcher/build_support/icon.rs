@@ -10,7 +10,6 @@ pub fn emit_icon_png() {
     if path.is_empty() {
         return;
     }
-    println!("cargo:rerun-if-changed=../launcher_rt/src/icon_art.rs");
     let p = PathBuf::from(path);
     if let Some(parent) = p.parent()
         && !parent.as_os_str().is_empty()
@@ -26,7 +25,6 @@ pub fn emit_linux_icon(out: &Path) {
     if env::var_os("CARGO_CFG_UNIX").is_none() {
         return;
     }
-    println!("cargo:rerun-if-changed=../launcher_rt/src/icon_art.rs");
     std::fs::write(out.join("peerparty.png"), png_image(256)).expect("writing peerparty.png");
 }
 
@@ -68,7 +66,7 @@ pub fn png_image(size: usize) -> Vec<u8> {
     enc.set_depth(png::BitDepth::Eight);
     enc.set_compression(png::Compression::High);
     let mut w = enc.write_header().expect("writing the icon's PNG header");
-    w.write_image_data(&crate::icon_art::icon_rgba(size))
+    w.write_image_data(&peerparty_protocol::icon_art::icon_rgba(size))
         .expect("writing the icon's PNG");
     w.finish().expect("finishing the icon's PNG");
     out
@@ -77,7 +75,7 @@ pub fn png_image(size: usize) -> Vec<u8> {
 /// BITMAPINFOHEADER, bottom-up BGRA pixels, then an empty AND mask (the alpha channel
 /// does the masking).
 fn bmp_image(size: usize) -> Vec<u8> {
-    let rgba = crate::icon_art::icon_rgba(size);
+    let rgba = peerparty_protocol::icon_art::icon_rgba(size);
     let mask_row = size.div_ceil(32) * 4;
     let mut b = Vec::with_capacity(40 + size * size * 4 + mask_row * size);
     b.extend_from_slice(&40u32.to_le_bytes());

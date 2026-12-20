@@ -1,5 +1,5 @@
 //! `peerparty --invite` and the window's Invite button: named events the hook's invite
-//! thread waits on (hook/src/invite.rs), and the window's Close all.
+//! thread waits on (hook/src/invite/mod.rs), and the window's Close all.
 
 use std::ptr;
 
@@ -7,11 +7,7 @@ use windows_sys::Win32::Foundation::CloseHandle;
 
 use super::{os_error, wide};
 
-/// The event the hook's invite thread watches (hook/src/invite.rs).
-pub const INVITE_EVENT: &str = "Local\\peerparty.invite";
-/// The hook's `EVENT_LAST` and `EVENT_ACK` (hook/src/invite.rs).
-pub const INVITE_LAST_EVENT: &str = "Local\\peerparty.invite.last";
-pub const INVITE_ACK_EVENT: &str = "Local\\peerparty.invite.ack";
+pub use peerparty_protocol::ipc::{INVITE_ACK_EVENT, INVITE_EVENT, INVITE_LAST_EVENT};
 
 /// Asks a running game to invite every player on the network: the game in front, or
 /// with `last` the one that was last in front (for the launcher's own button, pressed
@@ -86,24 +82,16 @@ pub fn close_game(pid: u32) -> bool {
 mod tests {
     use super::*;
 
-    /// The launcher's names for the invite events are the hook's.
+    /// The shared invite event constants are distinct non-empty Local\\ named events.
     #[test]
-    fn invite_event_names_match_the_hook() {
-        let hook = include_str!("../../../../hook/src/invite/mod.rs");
-        for (name, value) in [
-            ("EVENT_NAME", INVITE_EVENT),
-            ("EVENT_LAST", INVITE_LAST_EVENT),
-            ("EVENT_ACK", INVITE_ACK_EVENT),
-        ] {
-            let line = format!(
-                "pub const {name}: &str = \"{}\";",
-                value.replace('\\', "\\\\")
-            );
-            assert!(
-                hook.contains(&line),
-                "hook/src/invite/mod.rs has no `{line}`"
-            );
+    fn invite_event_names_are_distinct_local_events() {
+        let names = [INVITE_EVENT, INVITE_LAST_EVENT, INVITE_ACK_EVENT];
+        for n in names {
+            assert!(n.starts_with("Local\\peerparty.invite"), "unexpected {n}");
         }
+        assert_ne!(INVITE_EVENT, INVITE_LAST_EVENT);
+        assert_ne!(INVITE_EVENT, INVITE_ACK_EVENT);
+        assert_ne!(INVITE_LAST_EVENT, INVITE_ACK_EVENT);
     }
 
     /// An invite reports whether a game took it: no game is a "no" (after the wait), an

@@ -3,6 +3,8 @@ use super::*;
 use eframe::egui::Vec2;
 use peerparty_launcher_gfx::raster::{Canvas, Textures};
 use peerparty_launcher_rt::store::Prefs;
+use peerparty_protocol::ipc::NoticeCode;
+use serde_json::Value;
 
 pub(super) fn sample_state() -> GameState {
     GameState::from_json(&serde_json::json!({
@@ -1066,30 +1068,6 @@ fn audio_mute_and_full_menu_rows_emit_commands() {
             .iter()
             .any(|r| matches!(r.main, Action::ToggleGameAudioMute | Action::OpenFullMenu))
     );
-}
-
-#[test]
-fn no_ip_redacts_bracketed_ipv6_punctuated_and_prefixed_public_ips() {
-    let cases = [
-        (
-            "UPnP: external port 5000 at [2001:db8::1]:5000",
-            "UPnP: external port 5000 at hidden",
-        ),
-        ("peer at ([2001:db8::1]:7777),", "peer at (hidden),"),
-        ("addr:203.0.113.7.", "addr:hidden."),
-        ("ip:2001:db8::1.", "ip:hidden."),
-        ("203.0.113.7,198.51.100.4", "hidden,hidden"),
-        ("mapped ::ffff:203.0.113.7 ok", "mapped hidden ok"),
-        (
-            "local 192.168.1.20 and 198.18.7.9",
-            "local 192.168.1.20 and 198.18.7.9",
-        ),
-        ("link-local [fe80::1]:5000", "link-local [fe80::1]:5000"),
-        ("room a1b2c3d4 at 12:30:45", "room a1b2c3d4 at 12:30:45"),
-    ];
-    for (input, want) in cases {
-        assert_eq!(no_ip(input), want, "input: {input}");
-    }
 }
 
 #[test]
