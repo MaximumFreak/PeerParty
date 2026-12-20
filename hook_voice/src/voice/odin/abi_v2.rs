@@ -1957,8 +1957,8 @@ crate::sys::ffi::ffi_fn! {
             let Some(out_bytes) = count.checked_mul(size_of::<f32>()) else {
                 return err(OdinError::ArgumentTooLarge, "out_samples_count overflow");
             };
-            if !crate::sys::read::readable(out_samples as usize, out_bytes) {
-                return err(OdinError::ArgumentOutOfBounds, "out_samples unreadable");
+            if !crate::sys::win::writable(out_samples as usize, out_bytes) {
+                return err(OdinError::ArgumentOutOfBounds, "out_samples unwritable");
             }
         }
         let id = unsafe { (*decoder).id };
