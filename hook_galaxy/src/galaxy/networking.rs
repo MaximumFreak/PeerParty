@@ -499,7 +499,7 @@ pub(super) fn pump() {
         let mut fresh = Vec::new();
         while let Some(p) = lan.receive_where(None, |s| s == CHAT) {
             if p.data.len() >= 8 {
-                let lobby = u64::from_le_bytes(p.data[..8].try_into().unwrap());
+                let lobby = u64::from_le_bytes(std::array::from_fn(|i| p.data[i]));
                 fresh.push((lobby, p.peer, p.data[8..].to_vec()));
             }
         }

@@ -4,6 +4,7 @@ description = "D3D11/Vulkan split-screen compositing, DMA-BUF/SHM frame rings, t
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 eframe = { workspace = true }

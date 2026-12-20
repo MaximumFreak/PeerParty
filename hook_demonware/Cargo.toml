@@ -4,6 +4,7 @@ description = "Demonware auth, lobby, matchmaking, STUN, storage, and SChannel l
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [features]
 # Exposes internal test helpers for cross-crate integration tests in `hook`.

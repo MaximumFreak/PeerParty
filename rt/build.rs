@@ -5,7 +5,8 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 fn locales(out: &Path) {
-    let src = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("locales");
+    let src = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR set"))
+        .join("locales");
     println!("cargo:rerun-if-changed={}", src.display());
     let dir = out.join("locales");
     std::fs::create_dir_all(&dir).expect("creating the locales folder");
@@ -29,13 +30,13 @@ fn locales(out: &Path) {
             kept.push_str(line);
             kept.push('\n');
         }
-        let name = p.file_stem().unwrap().to_string_lossy();
+        let name = p.file_stem().expect("locale file stem").to_string_lossy();
         std::fs::write(dir.join(format!("{name}.txt")), kept.as_bytes())
             .expect("writing a language file");
     }
 }
 
 fn main() {
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR set"));
     locales(&out);
 }

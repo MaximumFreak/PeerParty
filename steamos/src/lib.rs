@@ -207,21 +207,21 @@ pub fn parse_vdf_map(data: &[u8], pos: &mut usize, depth: usize) -> Result<Vec<V
                     .get(*pos..*pos + 4)
                     .ok_or_else(|| format!("truncated u32 for key {key:?}"))?;
                 *pos += 4;
-                VdfValue::U32(u32::from_le_bytes(bytes.try_into().unwrap()))
+                VdfValue::U32(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
             }
             0x03 | 0x04 | 0x06 => {
                 let bytes = data
                     .get(*pos..*pos + 4)
                     .ok_or_else(|| format!("truncated 4-byte value for key {key:?}"))?;
                 *pos += 4;
-                VdfValue::Raw4(kind, bytes.try_into().unwrap())
+                VdfValue::Raw4(kind, [bytes[0], bytes[1], bytes[2], bytes[3]])
             }
             0x07 => {
                 let bytes = data
                     .get(*pos..*pos + 8)
                     .ok_or_else(|| format!("truncated 8-byte value for key {key:?}"))?;
                 *pos += 8;
-                VdfValue::Raw8(kind, bytes.try_into().unwrap())
+                VdfValue::Raw8(kind, std::array::from_fn(|i| bytes[i]))
             }
             _ => {
                 return Err(format!(

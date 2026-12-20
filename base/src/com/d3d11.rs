@@ -458,7 +458,7 @@ impl ID3D11DeviceExt for ComPtr<ID3D11Device> {
 impl ComPtr<ID3D11Device1> {
     /// `ID3D11Device1::OpenSharedResource1` (slot 48) for `ID3D11Texture2D`.
     #[inline]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(clippy::not_unsafe_ptr_arg_deref, reason = "opaque Win32 HANDLE")]
     pub fn open_shared_resource1(&self, handle: HANDLE) -> Result<ComPtr<ID3D11Texture2D>, i32> {
         let mut out = 0usize;
         let hr = unsafe {
@@ -507,7 +507,7 @@ pub trait ID3D11Device5Ext {
 
 impl ID3D11Device5Ext for ComPtr<ID3D11Device5> {
     #[inline]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(clippy::not_unsafe_ptr_arg_deref, reason = "opaque Win32 HANDLE")]
     fn open_shared_fence(&self, handle: HANDLE) -> Result<ComPtr<ID3D11Fence>, i32> {
         let mut out = 0usize;
         let hr = unsafe {
@@ -560,7 +560,7 @@ pub trait ID3D11FenceExt {
 
 impl ID3D11FenceExt for ComPtr<ID3D11Fence> {
     #[inline]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(clippy::not_unsafe_ptr_arg_deref, reason = "opaque Win32 HANDLE")]
     fn set_event_on_completion(&self, value: u64, event: HANDLE) -> i32 {
         unsafe {
             let f: unsafe extern "system" fn(usize, u64, HANDLE) -> i32 =

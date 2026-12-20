@@ -4,6 +4,7 @@ description = "RallyHere HTTP, session, matchmaking, and config-harvest layer fo
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [features]
 # Exposes internal test helpers and parsers for cross-crate tests in `hook`.

@@ -242,7 +242,10 @@ impl IDXGIFactory1Ext for ComPtr<IDXGIFactory1> {
 impl ComPtr<IDXGIFactory2> {
     /// `IDXGIFactory::MakeWindowAssociation` (slot 8).
     #[inline]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "HWND is an opaque Win32 handle, not a dereferenced pointer"
+    )]
     pub fn make_window_association(&self, hwnd: HWND, flags: u32) -> i32 {
         unsafe {
             let f: unsafe extern "system" fn(usize, HWND, u32) -> i32 =
@@ -253,7 +256,10 @@ impl ComPtr<IDXGIFactory2> {
 
     /// `IDXGIFactory2::CreateSwapChainForHwnd` (slot 15).
     #[inline]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "HWND is an opaque Win32 handle, not a dereferenced pointer"
+    )]
     pub fn create_swap_chain_for_hwnd(
         &self,
         device: &ComPtr<ID3D11Device>,
@@ -289,7 +295,10 @@ impl ComPtr<IDXGIFactory2> {
 
     /// `IDXGIFactory2::GetSharedResourceAdapterLuid` (slot 17).
     #[inline]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "HANDLE is an opaque Win32 handle, not a dereferenced pointer"
+    )]
     pub fn get_shared_resource_adapter_luid(&self, handle: HANDLE) -> Option<Luid> {
         let mut l = Luid { low: 0, high: 0 };
         let hr = unsafe {

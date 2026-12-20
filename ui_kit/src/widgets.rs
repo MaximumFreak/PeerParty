@@ -1257,22 +1257,21 @@ pub fn action_row<R>(
     left: impl FnOnce(&mut Ui),
 ) -> R {
     ui.horizontal(|ui| {
-        let mut out = None;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            out = Some(right(ui));
+            let out = right(ui);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_max_width(ui.available_width().max(0.0));
                 left(ui);
             });
-        });
-        out.unwrap()
+            out
+        })
+        .inner
     })
     .inner
 }
 
 /// A setting: its name and what it does on the left, its control on the right.
 pub fn setting<R>(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
-    let mut out = None;
     ui.horizontal(|ui| {
         let ctl_w = 260.0f32.min(ui.available_width() * 0.45);
         let text_w = (ui.available_width() - ctl_w - 16.0).max(120.0);
@@ -1294,10 +1293,11 @@ pub fn setting<R>(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            out = Some(ui.push_id(("setting", title), |ui| control(ui)).inner);
-        });
-    });
-    out.unwrap()
+            ui.push_id(("setting", title), |ui| control(ui)).inner
+        })
+        .inner
+    })
+    .inner
 }
 
 /// A child ui reaching `pad` past the content column on the left and right (into the

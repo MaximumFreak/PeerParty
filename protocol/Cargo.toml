@@ -4,6 +4,7 @@ description = "What the app, the hook and the LAN core agree on: environment, se
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 # No dependencies, on purpose: std only, so it builds in a moment for the x64 and x86
 # hooks and for Linux alike.

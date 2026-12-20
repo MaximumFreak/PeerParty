@@ -4,6 +4,7 @@ description = "In-game overlay state machine, navigation rows, and egui renderin
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 eframe = { workspace = true }

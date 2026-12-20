@@ -4,6 +4,7 @@ description = "Shared LAN core: identity, discovery, lobbies and channels betwee
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [features]
 # Test-only hooks into the engine (shortened intervals, severed links, forged packets,

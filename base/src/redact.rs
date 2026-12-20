@@ -246,18 +246,17 @@ fn names_a_version(key: &str) -> bool {
 /// An attribute name's words, lower case: split at anything not a letter or digit, and
 /// where a capital follows a small letter ("ServerAddress": "server", "address").
 fn key_words(key: &str) -> Vec<String> {
-    let mut words: Vec<String> = vec![String::new()];
-    let mut was_lower = false;
-    for c in key.chars() {
-        if !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && was_lower) {
-            words.push(String::new());
+    let (mut words, mut cur, mut was_lower) = (Vec::new(), String::new(), false);
+    for c in key.chars().chain(std::iter::once('\0')) {
+        let alnum = c.is_ascii_alphanumeric();
+        if (!alnum || (c.is_ascii_uppercase() && was_lower)) && !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
         }
-        if c.is_ascii_alphanumeric() {
-            words.last_mut().unwrap().push(c.to_ascii_lowercase());
+        if alnum {
+            cur.push(c.to_ascii_lowercase());
         }
         was_lower = c.is_ascii_lowercase();
     }
-    words.retain(|w| !w.is_empty());
     words
 }
 

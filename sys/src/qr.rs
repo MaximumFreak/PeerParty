@@ -334,10 +334,15 @@ fn rs_generator(degree: usize) -> Vec<u8> {
 
 fn rs_remainder(data: &[u8], poly: &[u8]) -> Vec<u8> {
     let mut rem = vec![0u8; poly.len()];
+    if rem.is_empty() {
+        return rem;
+    }
     for &b in data {
         let factor = b ^ rem[0];
         rem.rotate_left(1);
-        *rem.last_mut().unwrap() = 0;
+        if let Some(last) = rem.last_mut() {
+            *last = 0;
+        }
         for (r, &g) in rem.iter_mut().zip(poly.iter()) {
             *r ^= gf_mul(g, factor);
         }

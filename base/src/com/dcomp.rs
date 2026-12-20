@@ -45,7 +45,10 @@ impl ComPtr<IDCompositionDevice> {
 
     /// `IDCompositionDevice::CreateTargetForHwnd` (slot 6).
     #[inline]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "HWND is an opaque Win32 handle, not a dereferenced pointer"
+    )]
     pub fn create_target_for_hwnd(
         &self,
         hwnd: HWND,

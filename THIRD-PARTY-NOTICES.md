@@ -384,22 +384,22 @@ AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### adler2 2.0.1, curve25519-dalek-derive 0.1.1, glow 0.17.0, itoa 1.0.18, once_cell 1.21.4, pin-project-lite 0.2.17 and 15 more
+### adler2 2.0.1, curve25519-dalek-derive 0.1.1, glow 0.17.0, itoa 1.0.18, once_cell 1.21.4, pin-project-lite 0.2.19 and 15 more
 
 - adler2 2.0.1 (0BSD OR MIT OR Apache-2.0), https://github.com/oyvindln/adler2
 - curve25519-dalek-derive 0.1.1 (MIT/Apache-2.0), https://github.com/dalek-cryptography/curve25519-dalek
 - glow 0.17.0 (MIT OR Apache-2.0 OR Zlib), https://github.com/grovesNL/glow
 - itoa 1.0.18 (MIT OR Apache-2.0), https://github.com/dtolnay/itoa
 - once_cell 1.21.4 (MIT OR Apache-2.0), https://github.com/matklad/once_cell
-- pin-project-lite 0.2.17 (Apache-2.0 OR MIT), https://github.com/taiki-e/pin-project-lite
+- pin-project-lite 0.2.19 (Apache-2.0 OR MIT), https://github.com/taiki-e/pin-project-lite
 - proc-macro2 1.0.107 (MIT OR Apache-2.0), https://github.com/dtolnay/proc-macro2
 - quote 1.0.47 (MIT OR Apache-2.0), https://github.com/dtolnay/quote
 - rustc-hash 1.1.0 (Apache-2.0/MIT), https://github.com/rust-lang-nursery/rustc-hash
 - rustc-hash 2.1.3 (Apache-2.0 OR MIT), https://github.com/rust-lang/rustc-hash
-- serde 1.0.229 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
-- serde_core 1.0.229 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
-- serde_derive 1.0.229 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
-- serde_json 1.0.154 (MIT OR Apache-2.0), https://github.com/serde-rs/json
+- serde 1.0.230 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
+- serde_core 1.0.230 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
+- serde_derive 1.0.230 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
+- serde_json 1.0.157 (MIT OR Apache-2.0), https://github.com/serde-rs/json
 - smol_str 0.2.2 (MIT OR Apache-2.0), https://github.com/rust-analyzer/smol_str
 - syn 2.0.119 (MIT OR Apache-2.0), https://github.com/dtolnay/syn
 - syn 3.0.9 (MIT OR Apache-2.0), https://github.com/dtolnay/syn
@@ -1006,7 +1006,7 @@ SOFTWARE.
 - miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 - naga 30.0.2 (MIT OR Apache-2.0), https://github.com/gfx-rs/wgpu
 - naga-types 30.0.2 (MIT OR Apache-2.0), https://github.com/gfx-rs/wgpu
-- pin-project-lite 0.2.17 (Apache-2.0 OR MIT), https://github.com/taiki-e/pin-project-lite
+- pin-project-lite 0.2.19 (Apache-2.0 OR MIT), https://github.com/taiki-e/pin-project-lite
 - raw-window-handle 0.6.2 (MIT OR Apache-2.0 OR Zlib), https://github.com/rust-windowing/raw-window-handle
 - vello_common 0.2.0 (Apache-2.0 OR MIT), https://github.com/linebender/vello
 - vello_cpu 0.2.0 (Apache-2.0 OR MIT), https://github.com/linebender/vello
@@ -4287,10 +4287,10 @@ DEALINGS IN THE SOFTWARE.
 - proc-macro2 1.0.107 (MIT OR Apache-2.0), https://github.com/dtolnay/proc-macro2
 - quote 1.0.47 (MIT OR Apache-2.0), https://github.com/dtolnay/quote
 - rustc-hash 2.1.3 (Apache-2.0 OR MIT), https://github.com/rust-lang/rustc-hash
-- serde 1.0.229 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
-- serde_core 1.0.229 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
-- serde_derive 1.0.229 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
-- serde_json 1.0.154 (MIT OR Apache-2.0), https://github.com/serde-rs/json
+- serde 1.0.230 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
+- serde_core 1.0.230 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
+- serde_derive 1.0.230 (MIT OR Apache-2.0), https://github.com/serde-rs/serde
+- serde_json 1.0.157 (MIT OR Apache-2.0), https://github.com/serde-rs/json
 - syn 2.0.119 (MIT OR Apache-2.0), https://github.com/dtolnay/syn
 - syn 3.0.9 (MIT OR Apache-2.0), https://github.com/dtolnay/syn
 - thiserror 2.0.21 (MIT OR Apache-2.0), https://github.com/dtolnay/thiserror

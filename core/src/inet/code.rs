@@ -162,7 +162,7 @@ impl RoomCode {
     /// A short public id in every handshake packet, so a socket can tell rooms apart.
     pub fn room_id(&self) -> [u8; 8] {
         let k = self.key(b"room-id");
-        k[..8].try_into().unwrap()
+        std::array::from_fn(|i| k[i])
     }
 
     /// For logs: identifies a room without giving away its code.
@@ -183,7 +183,7 @@ impl RoomCode {
     pub fn public() -> RoomCode {
         let h = Sha256::digest(b"peerparty public sessions v1");
         RoomCode {
-            secret: h[..SECRET_LEN].try_into().unwrap(),
+            secret: std::array::from_fn(|i| h[i]),
         }
     }
 
@@ -192,7 +192,7 @@ impl RoomCode {
         static PUBLIC: std::sync::OnceLock<[u8; SECRET_LEN]> = std::sync::OnceLock::new();
         let public = PUBLIC.get_or_init(|| {
             let h = Sha256::digest(b"peerparty public sessions v1");
-            h[..SECRET_LEN].try_into().unwrap()
+            std::array::from_fn(|i| h[i])
         });
         self.secret == *public
     }

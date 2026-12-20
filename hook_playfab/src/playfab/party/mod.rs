@@ -724,7 +724,7 @@ fn published_uids(lan: &peerparty_core::Lan, guid: &str) -> HashMap<PeerId, u16>
 }
 
 fn cstring(s: &str) -> CString {
-    CString::new(s.replace('\0', "")).unwrap()
+    CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
 unsafe fn text(p: *const c_char) -> String {

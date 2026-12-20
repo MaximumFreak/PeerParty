@@ -4,6 +4,7 @@ description = "Low-level primitives shared across PeerParty crates: non-poisonin
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [features]
 # Test-only hooks (forcing loopback_only without mutating the process environment).

@@ -4,6 +4,7 @@ description = "Epic Online Services (EOS) SDK interception layer for PeerParty"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

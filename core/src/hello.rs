@@ -35,11 +35,10 @@ impl HelloRewriter {
             return Ok(None);
         }
         self.buf.extend_from_slice(data);
-        let Some(len) = self
-            .buf
-            .get(..4)
-            .map(|l| u32::from_le_bytes(l.try_into().unwrap()) as usize)
-        else {
+        let Some(len) = self.buf.get(..4).and_then(|l| {
+            l.first_chunk::<4>()
+                .map(|a| u32::from_le_bytes(*a) as usize)
+        }) else {
             return Ok(Some(Vec::new()));
         };
         if len > HELLO_MAX {

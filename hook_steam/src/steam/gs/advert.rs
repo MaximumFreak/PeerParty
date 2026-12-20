@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn new_server_id(host: PeerId, anonymous: bool) -> u64 {
-    let account = u32::from_le_bytes(host.0[4..8].try_into().unwrap()) | 1;
+    let account = u32::from_le_bytes([host.0[4], host.0[5], host.0[6], host.0[7]]) | 1;
     let kind = if anonymous { 4u64 } else { 3 };
     (1u64 << 56) | (kind << 52) | (1u64 << 32) | account as u64
 }

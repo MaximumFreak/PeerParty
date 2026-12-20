@@ -1,5 +1,7 @@
 //! Photon Realtime, PUN, Chat, Voice, Bolt, and Fusion LAN server layer for PeerParty.
 
+#![forbid(unsafe_code)]
+
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
 mod host;

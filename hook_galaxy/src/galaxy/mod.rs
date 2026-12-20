@@ -350,10 +350,10 @@ fn rtti_slots(base: usize, class: &str) -> Option<usize> {
         .filter(|s| s.2 & 0x2000_0000 != 0)
         .map(|s| (s.0, s.1))
         .collect();
-    let rd32 = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().unwrap()) as usize;
+    let rd32 = |o: usize| u32::from_le_bytes(std::array::from_fn(|i| img[o + i])) as usize;
     let rdp = |o: usize| {
         if ptr == 8 {
-            u64::from_le_bytes(img[o..o + 8].try_into().unwrap()) as usize
+            u64::from_le_bytes(std::array::from_fn(|i| img[o + i])) as usize
         } else {
             rd32(o)
         }
@@ -745,7 +745,7 @@ fn targets(kind: &str, specific: usize) -> Vec<usize> {
 // ---- ids ----
 
 fn lan_id(peer: PeerId) -> u64 {
-    let v = u64::from_le_bytes(peer.0[..8].try_into().unwrap()) & 0x007F_FFFF_FFFF_FFFF;
+    let v = u64::from_le_bytes(std::array::from_fn(|i| peer.0[i])) & 0x007F_FFFF_FFFF_FFFF;
     (2u64 << 56) | (1u64 << 55) | v
 }
 

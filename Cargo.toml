@@ -8,8 +8,11 @@ version = "2.0.0-beta.1"
 edition = "2024"
 license = "MIT"
 
-# Shared Clippy configuration so local `cargo clippy` matches CI without passing a
-# long list of `-A` flags on the command line.
+# Shared lint configuration so local `cargo check` / `cargo clippy` match CI
+# without passing a long list of `-A`/`-D` flags on the command line.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
 [workspace.lints.clippy]
 # FFI hook detours and egui rendering helpers routinely exceed 7 parameters.
 too_many_arguments = "allow"
@@ -21,6 +24,7 @@ struct_excessive_bools = "warn"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+unwrap_used = "deny"
 
 [workspace.dependencies]
 eframe = { version = "0.37", default-features = false }

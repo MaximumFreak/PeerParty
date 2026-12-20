@@ -72,7 +72,7 @@ pub fn install() -> usize {
 fn dispatch(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
     let _err = LastErrorGuard::new();
     crate::net::ipfwd::overlapped_result(ol as usize, ok);
-    crate::input::hid::on_overlapped_result(h, ol, n, ok);
+    unsafe { crate::input::hid::on_overlapped_result(h, ol, n, ok) };
 }
 
 crate::sys::ffi::ffi_fn! {

@@ -988,11 +988,11 @@ fn learned_reg(id: &str, n: &str) -> Option<bool> {
         })
 }
 
-/// A read of registry value `name` under `key` (and subkey `sub`) succeeded with `data`
-/// (`len` bytes of type `kind`) in a copy with a pane: a learned one reads as the pane's,
-/// another that may be a screen size is noted while learning.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn reg_read(
+/// Records a succeeded read of registry value `name` under `key`/`sub` with `data`/`len`/`kind`
+/// in a paned copy (serving learned values and noting screen-size candidates while learning).
+/// # Safety
+/// Non-null `kind`/`data`/`len` must point to readable/writable registry output memory.
+pub unsafe fn reg_read(
     key: isize,
     sub: Option<String>,
     name: Option<String>,

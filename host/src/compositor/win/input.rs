@@ -123,7 +123,9 @@ pub(in super::super) fn drain_input() -> Vec<ForwardedInput> {
             && *prev_msg == WM_MOUSEMOVE
             && *prev_w == w
         {
-            *coalesced.last_mut().unwrap() = ev;
+            if let Some(last) = coalesced.last_mut() {
+                *last = ev;
+            }
             continue;
         }
         coalesced.push(ev);

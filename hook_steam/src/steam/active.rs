@@ -493,7 +493,7 @@ fn key_is_active_process(key: isize) -> bool {
     if st != 0 || ret_len < 4 {
         return false;
     }
-    let name_bytes = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;
+    let name_bytes = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
     let end = 4usize.saturating_add(name_bytes).min(buf.len());
     if end <= 4 {
         return false;

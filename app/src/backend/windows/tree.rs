@@ -432,7 +432,7 @@ fn members(job: HANDLE) -> Vec<u32> {
         return Vec::new();
     }
     let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len() * w) };
-    let listed = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let listed = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     buf[8 / w..8 / w + listed.min(MAX)]
         .iter()
         .map(|&p| p as u32)

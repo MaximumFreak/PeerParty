@@ -4,6 +4,7 @@ description = "Controller, HID, Raw Input, evdev, WGI, and per-instance input ro
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_base = { path = "../base" }

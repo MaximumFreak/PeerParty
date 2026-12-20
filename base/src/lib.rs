@@ -40,7 +40,8 @@ pub fn mac16(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 16] {
     for p in parts {
         m.update(p);
     }
-    m.finalize().into_bytes()[..16].try_into().unwrap()
+    let bytes = m.finalize().into_bytes();
+    std::array::from_fn(|i| bytes[i])
 }
 
 /// Checks a `mac16` in constant time.

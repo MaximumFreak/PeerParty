@@ -466,8 +466,8 @@ impl DmabufClient {
 
             let mut consumed = 0usize;
             while self.recv_buf.len() - consumed >= 4 {
-                let header: [u8; 4] = self.recv_buf[consumed..consumed + 4].try_into().unwrap();
-                let len = u32::from_le_bytes(header) as usize;
+                let b = &self.recv_buf[consumed..consumed + 4];
+                let len = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
                 if len == 0 || len > MAX_MSG_BYTES {
                     self.recv_buf.clear();
                     self.mark_dead();

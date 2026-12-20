@@ -13,6 +13,8 @@
 //! split-screen session has a third, Split screen, first. A player's page and the
 //! connection details open from them, and B goes back.
 
+#![forbid(unsafe_code)]
+
 mod render;
 mod rows;
 #[cfg(test)]

@@ -4,6 +4,7 @@ description = "Shared runtime infrastructure for PeerParty's injected hook crate
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [features]
 test-util = []

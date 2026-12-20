@@ -1486,9 +1486,9 @@ fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
     }
 }
 
-/// Called by `crate::overlapped` whenever `GetOverlappedResult` or `GetOverlappedResultEx`
-/// returns. Preserves the calling thread's `GetLastError()`.
-pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
+/// # Safety
+/// Called on `GetOverlappedResult(Ex)`; non-null `ol`/`n` must be valid. Preserves `GetLastError()`.
+pub(crate) unsafe fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
     if !STATE.pending_any.load(Ordering::Acquire) {
         return;
     }

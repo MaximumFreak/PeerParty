@@ -4,6 +4,7 @@ description = "X11/Gamescope, Wayland, Win32 overlay window, desktop geometry, a
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_base = { path = "../base" }

@@ -565,7 +565,7 @@ impl Blitter {
         unsafe { mem_props(phys, props.as_mut_ptr()) };
         let count = u32::from_le_bytes(props[0..4].try_into().ok()?).min(32);
         let mem_types = (0..count as usize)
-            .map(|i| u32::from_le_bytes(props[4 + i * 8..8 + i * 8].try_into().unwrap()))
+            .map(|i| u32::from_le_bytes(std::array::from_fn(|j| props[4 + i * 8 + j])))
             .collect();
         let mut pool = 0u64;
         let mut fences = [0u64; FRAMES];

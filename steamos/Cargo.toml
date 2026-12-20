@@ -4,6 +4,7 @@ description = "SteamOS Gaming Mode shortcut registration, AppImage installation,
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 image = { workspace = true, features = ["png"] }

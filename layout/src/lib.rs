@@ -9,6 +9,8 @@
 //! in real time. Full controller support with live button prompts is built in alongside
 //! mouse and keyboard editing.
 
+#![forbid(unsafe_code)]
+
 mod controls;
 mod draw;
 mod geometry;

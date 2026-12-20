@@ -322,7 +322,7 @@ fn parse_pcp(d: &[u8], nonce: &[u8; 12], internal: u16) -> Option<Result<PcpOk, 
     if d[3] != 0 {
         return Some(Err(Fail::No(format!("refused (result {})", d[3]))));
     }
-    let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&d[44..60]).unwrap())
+    let ip = Ipv6Addr::from(std::array::from_fn::<u8, 16, _>(|i| d[44 + i]))
         .to_ipv4_mapped()
         .filter(|ip| !ip.is_unspecified());
     Some(Ok((be16(&d[42..]), ip, be32(&d[4..]))))

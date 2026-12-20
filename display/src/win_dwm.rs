@@ -1,12 +1,15 @@
 //! Unified System32-only `dwmapi.dll` loader, DWM window-attribute and thumbnail
 //! API table, and shared Win32 DPI / client-rect / window-placement helpers for
-//! `launcher/src/ui/shell_win` and `launcher_host/src/compositor/win`.
+//! `app/src/ui/shell_win` and `host/src/compositor/win`.
 //!
 //! All `dwmapi.dll` lookups load strictly from System32 via
 //! `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` to preserve the
 //! `only_system_dlls` / `dll-search-check.ps1` security invariant.
 
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
+#![expect(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "HWND/HMODULE are opaque Win32 handles, not dereferenced pointers"
+)]
 
 use std::ffi::CStr;
 use std::sync::OnceLock;

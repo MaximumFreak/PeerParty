@@ -4,6 +4,7 @@ description = "In-memory Games for Windows Live (xlive.dll) stand-in and ordinal
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 peerparty_core = { path = "../core" }

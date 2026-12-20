@@ -91,7 +91,8 @@ pub(super) fn lobby_of(core: &str) -> Option<u64> {
 }
 
 pub(super) fn new_lobby_id() -> u64 {
-    let v = u64::from_le_bytes(PeerId::random().0[..8].try_into().unwrap()) & 0x007F_FFFF_FFFF_FFFF;
+    let raw = PeerId::random().0;
+    let v = u64::from_le_bytes(std::array::from_fn(|i| raw[i])) & 0x007F_FFFF_FFFF_FFFF;
     (1u64 << 56) | (1u64 << 55) | v
 }
 

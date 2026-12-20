@@ -4,6 +4,7 @@ description = "Starts a game with peerparty_hook.dll injected"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 # Room codes and the internet check (--new-room, --net-test, the Settings page).
