@@ -56,6 +56,34 @@ FFI_ALLOWLIST = frozenset({
 
 ENV_ALLOWLIST = frozenset({"protocol/src/env.rs"})
 
+OWN_SOCKET_ALLOWLIST = frozenset({
+    # Photon's game-facing server sockets intentionally accept peer traffic via the forwarder.
+    ("hook_photon/src/photon/host.rs", "tcp"),
+    ("hook_photon/src/photon/host.rs", "udp"),
+    # Ephemeral port-free check and route/source-IP probe (sockets dropped immediately).
+    ("hook_photon/src/photon/mod.rs", "udp"),
+    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+    ("hook_steam/src/steam/gs/mod.rs", "udp"),
+    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+    ("hook_ubisoft/src/ubisoft/mod.rs", "udp"),
+    # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
+    ("hook_ugs/src/ugs/relay.rs", "udp"),
+})
+
+REDACT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
+
+RAW_BIND_RE = re.compile(r"\b(TcpListener|UdpSocket)::bind\s*\(")
+OWN_REG_TCP_RE = re.compile(r"\bown::tcp\s*\(")
+OWN_REG_UDP_RE = re.compile(r"\bown::udp\s*\(")
+LOG_OR_NOTE_RE = re.compile(r"(?:\blog!|\bnote\s*\()")
+SENSITIVE_ADDR_VAR_NAMES = (
+    r"(?:peer_addr|remote_addr|src_addr|dst_addr|from_addr|client_addr|socket_addr|"
+    r"peer_ip|remote_ip|src_ip|dst_ip|from_ip|client_ip|public_ip|public_addr|"
+    r"external_addr|external_ip|wan_ip|wan_addr)"
+)
+INLINE_RAW_ADDR_FMT_RE = re.compile(rf"\{{\s*({SENSITIVE_ADDR_VAR_NAMES})(?::[^}}]*)?\}}")
+ARG_RAW_ADDR_RE = re.compile(rf"(?<![A-Za-z0-9_.:])({SENSITIVE_ADDR_VAR_NAMES})(?![A-Za-z0-9_])")
+
 TEST_MOD_RE = re.compile(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+")
 FFI_FN_PREFIX_RE = re.compile(
     r"ffi_fn!\s*\{\s*(?:on_panic\s*=\s*[^;]+;\s*)?(?://[^\n]*\n\s*|#\[[^\]]*\]\s*)*\Z"
@@ -719,6 +747,328 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_own_socket_registration(
+    root: pathlib.Path,
+    hook_src_dirs: list[str],
+    *,
+    allowlist: frozenset[tuple[str, str]] = OWN_SOCKET_ALLOWLIST,
+) -> list[str]:
+    """Flag raw TcpListener::bind / UdpSocket::bind in prod hook*/src/ without own::tcp/udp."""
+    errors: list[str] = []
+    for rel, proto in sorted(allowlist):
+        if proto not in ("tcp", "udp"):
+            errors.append(f"Invalid own_socket_allowlist proto `{proto}` for {rel}")
+            continue
+        p = root / rel
+        if not p.is_file():
+            errors.append(f"Stale own_socket_allowlist path (file missing): {rel}")
+            continue
+        expected_bind = "TcpListener::bind" if proto == "tcp" else "UdpSocket::bind"
+        if not any(expected_bind in code for _, _, code in iter_prod_lines(p)):
+            errors.append(f"Stale own_socket_allowlist entry ({expected_bind} not found): {rel}")
+
+    for src_rel in hook_src_dirs:
+        src_dir = root / src_rel
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
+                continue
+            tcp_bind_line: int | None = None
+            udp_bind_line: int | None = None
+            has_own_tcp = False
+            has_own_udp = False
+            for line_no, _, code in iter_prod_lines(f):
+                for m in RAW_BIND_RE.finditer(code):
+                    if m.group(1) == "TcpListener" and tcp_bind_line is None:
+                        tcp_bind_line = line_no
+                    elif m.group(1) == "UdpSocket" and udp_bind_line is None:
+                        udp_bind_line = line_no
+                if OWN_REG_TCP_RE.search(code):
+                    has_own_tcp = True
+                if OWN_REG_UDP_RE.search(code):
+                    has_own_udp = True
+            if tcp_bind_line is not None and not has_own_tcp and (rel, "tcp") not in allowlist:
+                errors.append(
+                    f"{rel}:{tcp_bind_line}: TcpListener::bind without own::tcp() registration"
+                )
+            if udp_bind_line is not None and not has_own_udp and (rel, "udp") not in allowlist:
+                errors.append(
+                    f"{rel}:{udp_bind_line}: UdpSocket::bind without own::udp() registration"
+                )
+    return errors
+
+
+def _strip_redact_and_safe_addr_calls(text: str) -> str:
+    """Remove redact::*(...) calls and safe .port()/.is_*() accesses on address variables."""
+    out = text
+    # Strip balanced redact::fn(...) invocations.
+    while True:
+        m = re.search(r"\bredact::[A-Za-z_][A-Za-z0-9_]*\s*\(", out)
+        if not m:
+            break
+        start = m.start()
+        depth = 0
+        end = len(out)
+        for idx in range(m.end() - 1, len(out)):
+            if out[idx] == "(":
+                depth += 1
+            elif out[idx] == ")":
+                depth -= 1
+                if depth == 0:
+                    end = idx + 1
+                    break
+        out = out[:start] + out[end:]
+    # Strip safe non-address accessors like peer_addr.port(), peer_addr.is_ipv4().
+    out = re.sub(
+        rf"\b{SENSITIVE_ADDR_VAR_NAMES}\.(?:port|is_ipv4|is_ipv6|is_loopback|is_unspecified)\s*\(\)",
+        "",
+        out,
+    )
+    return out
+
+
+def _extract_balanced_call(text: str, open_paren_idx: int) -> tuple[str, int]:
+    """Extract call arguments from `(` at `open_paren_idx` to matching `)`."""
+    depth = 0
+    in_str = False
+    i = open_paren_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return text[open_paren_idx + 1:i], i + 1
+        i += 1
+    return text[open_paren_idx + 1:], n
+
+
+def check_ip_redaction(
+    root: pathlib.Path,
+    src_dirs: list[str],
+    *,
+    allowlist: frozenset[tuple[str, str]] = REDACT_ALLOWLIST,
+) -> list[str]:
+    """Flag log!/note() calls in prod core/src and hook*/src formatting raw peer addr/ip vars."""
+    errors: list[str] = []
+    for src_rel in src_dirs:
+        src_dir = root / src_rel
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
+                continue
+            raw_lines = f.read_text(encoding="utf-8").splitlines()
+            prod_lines = [""] * len(raw_lines)
+            for line_no, _, code in iter_prod_lines(f):
+                prod_lines[line_no - 1] = code
+            prod = "\n".join(prod_lines)
+            pos = 0
+            while True:
+                m = LOG_OR_NOTE_RE.search(prod, pos)
+                if not m:
+                    break
+                ln = prod[:m.start()].count("\n") + 1
+                open_paren = prod.find("(", m.start())
+                if open_paren == -1 or (open_paren - m.end()) > 4:
+                    pos = m.end()
+                    continue
+                args_str, end_pos = _extract_balanced_call(prod, open_paren)
+                pos = end_pos
+                # 1. Direct inline format interpolation `{peer_addr}` etc. inside string literals.
+                flagged_var: str | None = None
+                no_strs = re.sub(r'"(?:\\.|[^"\\])*"', '""', args_str)
+                for sm in re.finditer(r'"((?:\\.|[^"\\])*)"', args_str):
+                    for fm in INLINE_RAW_ADDR_FMT_RE.finditer(sm.group(1)):
+                        var = fm.group(1)
+                        # Skip `{var}` when explicitly bound to a redacted expression (`var = redact::...`).
+                        if re.search(rf"\b{re.escape(var)}\s*=\s*redact::", no_strs):
+                            continue
+                        flagged_var = var
+                        break
+                    if flagged_var is not None:
+                        break
+                # 2. Bare variable arguments outside string literals and outside redact::*(...).
+                if flagged_var is None:
+                    sanitized = _strip_redact_and_safe_addr_calls(no_strs)
+                    # Skip the first argument if it's a single string literal without `{}`.
+                    comma_idx = sanitized.find(",")
+                    if comma_idx != -1:
+                        rest = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\s*=", "", sanitized[comma_idx + 1:])
+                        am = ARG_RAW_ADDR_RE.search(rest)
+                        if am:
+                            flagged_var = am.group(1)
+                if flagged_var is not None and (rel, flagged_var) not in allowlist:
+                    errors.append(
+                        f"{rel}:{ln}: unredacted `{flagged_var}` in log!/note() (use redact::*)"
+                    )
+    return errors
+
+
+def _extract_rust_block(text: str, marker: str) -> str | None:
+    """Return contents inside the first `[...]` or `{...}` block after `marker`."""
+    idx = text.find(marker)
+    if idx == -1:
+        return None
+    open_ch = "[" if marker.rstrip().endswith("[") else "{"
+    close_ch = "]" if open_ch == "[" else "}"
+    start = text.find(open_ch, idx + len(marker) - 1)
+    if start == -1:
+        return None
+    depth = 0
+    for i in range(start, len(text)):
+        ch = text[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:i]
+    return None
+
+
+def _parse_hub_modules(hub_text: str, table_name: str) -> list[str]:
+    """Extract top-level module names from `pub static <table_name>: ... = &[ &crate::<mod>::... ];`."""
+    m = re.search(rf"pub\s+static\s+{re.escape(table_name)}\s*:[^=]+=\s*&\[", hub_text)
+    if not m:
+        return []
+    body = _extract_rust_block(hub_text[m.end() - 1:], "[")
+    if body is None:
+        return []
+    code = re.sub(r"//[^\n]*", "", body)
+    return re.findall(r"&crate::([a-z_][a-z0-9_]*)::", code)
+
+
+def check_catalog_sync(root: pathlib.Path) -> list[str]:
+    """Verify protocol/src/catalog.rs stays in sync with hub, watch, and detect/compat."""
+    errors: list[str] = []
+    catalog_path = root / "protocol" / "src" / "catalog.rs"
+    hub_path = root / "hook" / "src" / "hub" / "mod.rs"
+    detect_path = root / "protocol" / "src" / "detect.rs"
+    watch_sdk_path = root / "hook" / "src" / "watch" / "sdk.rs"
+
+    for p in (catalog_path, hub_path, detect_path, watch_sdk_path):
+        if not p.is_file():
+            errors.append(f"catalog sync: missing required file {p.relative_to(root).as_posix()}")
+    if errors:
+        return errors
+
+    cat_text = catalog_path.read_text(encoding="utf-8")
+    layers_body = _extract_rust_block(cat_text, "pub const LAYERS: &[LayerEntry] = &[")
+    sdks_body = _extract_rust_block(cat_text, "pub const SDKS: &[SdkEntry] = &[")
+    if layers_body is None:
+        return ["catalog sync: could not parse LAYERS in protocol/src/catalog.rs"]
+    if sdks_body is None:
+        return ["catalog sync: could not parse SDKS in protocol/src/catalog.rs"]
+
+    layer_ids: list[str] = []
+    for m in re.finditer(r'(?:service|general)\s*\(\s*"([^"]+)"|\bid:\s*"([^"]+)"', layers_body):
+        layer_ids.append(m.group(1) or m.group(2))
+    layer_set = set(layer_ids)
+    if len(layer_ids) != len(layer_set):
+        dups = sorted({x for x in layer_ids if layer_ids.count(x) > 1})
+        errors.append(f"protocol/src/catalog.rs: duplicate LAYERS ids: {', '.join(dups)}")
+
+    # Parse SDKS entries.
+    https_expected: set[str] = set()
+    invites_expected: set[str] = set()
+    sdk_ids: list[str] = []
+    for entry in sdks_body.split("SdkEntry {")[1:]:
+        id_m = re.search(r'\bsdk\(\s*"([^"]+)"', entry)
+        if not id_m:
+            continue
+        sid = id_m.group(1)
+        sdk_ids.append(sid)
+        layer_m = re.search(r'\blayer:\s*Some\("([^"]+)"\)', entry)
+        slayer = layer_m.group(1) if layer_m else None
+        if slayer is not None and slayer not in layer_set:
+            errors.append(f"protocol/src/catalog.rs: SDK `{sid}` references unknown layer `{slayer}`")
+        if re.search(r"\buses_https:\s*true\b", entry) and slayer is not None:
+            https_expected.add(slayer)
+        if re.search(r"\bis_lobby_carrier:\s*true\b", entry) and slayer is not None:
+            invites_expected.add(slayer)
+
+    if len(sdk_ids) != len(set(sdk_ids)):
+        dups = sorted({x for x in sdk_ids if sdk_ids.count(x) > 1})
+        errors.append(f"protocol/src/catalog.rs: duplicate SDKS ids: {', '.join(dups)}")
+
+    # Verify hook/src/hub/mod.rs tables against catalog.rs.
+    hub_text = hub_path.read_text(encoding="utf-8")
+    hub_https = set(_parse_hub_modules(hub_text, "HTTPS"))
+    hub_dns = set(_parse_hub_modules(hub_text, "DNS"))
+    hub_schannel = set(_parse_hub_modules(hub_text, "SCHANNEL"))
+    hub_invites = set(_parse_hub_modules(hub_text, "INVITES"))
+
+    for missing in sorted(https_expected - hub_https):
+        errors.append(f"hook/src/hub/mod.rs: HTTPS missing catalog uses_https layer `{missing}`")
+    for extra in sorted(hub_https - https_expected):
+        errors.append(f"hook/src/hub/mod.rs: HTTPS has layer `{extra}` not marked uses_https in catalog.rs")
+    for missing in sorted(hub_https - hub_dns):
+        errors.append(f"hook/src/hub/mod.rs: DNS missing HTTPS service `{missing}`")
+    for extra in sorted(hub_dns - layer_set):
+        errors.append(f"hook/src/hub/mod.rs: DNS has unknown catalog layer `{extra}`")
+    for extra in sorted(hub_schannel - hub_https):
+        errors.append(f"hook/src/hub/mod.rs: SCHANNEL has `{extra}` missing from HTTPS")
+    for missing in sorted(invites_expected - hub_invites):
+        errors.append(f"hook/src/hub/mod.rs: INVITES missing catalog is_lobby_carrier layer `{missing}`")
+    for extra in sorted(hub_invites - layer_set):
+        errors.append(f"hook/src/hub/mod.rs: INVITES has unknown catalog layer `{extra}`")
+
+    # Verify protocol/src/detect.rs (re-exported by scan/src/compat.rs).
+    detect_text = detect_path.read_text(encoding="utf-8")
+    enum_body = _extract_rust_block(detect_text, "pub enum DetectedSdk {")
+    all_body = _extract_rust_block(detect_text, "pub const ALL: &[DetectedSdk] = &[")
+    layer_fn_m = re.search(r"pub\s+fn\s+layer\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", detect_text)
+    if enum_body is None or all_body is None or not layer_fn_m:
+        errors.append("protocol/src/detect.rs: could not parse DetectedSdk enum/ALL/layer()")
+    else:
+        variants = re.findall(r"(?m)^\s*([A-Z][A-Za-z0-9_]*)\s*,", enum_body)
+        all_variants = re.findall(r"DetectedSdk::([A-Z][A-Za-z0-9_]*)", all_body)
+        if set(variants) != set(all_variants):
+            missing = sorted(set(variants) - set(all_variants))
+            extra = sorted(set(all_variants) - set(variants))
+            if missing:
+                errors.append(f"protocol/src/detect.rs: DetectedSdk::ALL missing {', '.join(missing)}")
+            if extra:
+                errors.append(f"protocol/src/detect.rs: DetectedSdk::ALL has unknown {', '.join(extra)}")
+        layer_block = _extract_rust_block(detect_text[layer_fn_m.start():], "{") or ""
+        for var, lid in re.findall(r'DetectedSdk::([A-Z][A-Za-z0-9_]*)\s*=>\s*"([^"]+)"', layer_block):
+            if lid not in layer_set:
+                errors.append(f"protocol/src/detect.rs: DetectedSdk::{var} maps to unknown layer `{lid}`")
+
+    # Verify hook/src/watch/sdk.rs shares catalog anti-cheat list and labels every Sdk variant.
+    watch_text = watch_sdk_path.read_text(encoding="utf-8")
+    if "catalog::is_anticheat_name" not in watch_text:
+        errors.append("hook/src/watch/sdk.rs: must delegate is_anticheat() to catalog::is_anticheat_name")
+    wsdk_body = _extract_rust_block(watch_text, "pub enum Sdk {")
+    wlabel_m = re.search(r"pub\s+fn\s+label\s*\(\s*sdk:\s*Sdk\s*\)\s*->\s*&'static\s+str\s*\{", watch_text)
+    if wsdk_body is None or not wlabel_m:
+        errors.append("hook/src/watch/sdk.rs: could not parse Sdk enum or label()")
+    else:
+        wvariants = re.findall(r"(?m)^\s*([A-Z][A-Za-z0-9_]*)\s*,", wsdk_body)
+        wlabel_block = _extract_rust_block(watch_text[wlabel_m.start():], "{") or ""
+        wlabeled = re.findall(r"Sdk::([A-Z][A-Za-z0-9_]*)\s*=>", wlabel_block)
+        missing_labels = sorted(set(wvariants) - set(wlabeled))
+        if missing_labels:
+            errors.append(f"hook/src/watch/sdk.rs: label() missing {', '.join(missing_labels)}")
+
+    return errors
+
+
 def check_architecture_map(root: pathlib.Path) -> list[str]:
     """Verify docs/architecture-map.md matches workspace_graph.render_architecture_map()."""
     tools_dir = str(pathlib.Path(__file__).resolve().parent)
@@ -936,6 +1286,24 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     fn_errors = check_fn_sizes(root, members)
     if fn_errors:
         raise SystemExit("Function size ratchet violations:\n" + "\n".join(fn_errors))
+
+    own_errors = check_own_socket_registration(root, hook_src_dirs)
+    if own_errors:
+        raise SystemExit(
+            "Unregistered sockets in hook*/src/ (register with own::tcp/udp):\n"
+            + "\n".join(own_errors)
+        )
+
+    redact_errors = check_ip_redaction(root, ["core/src", *hook_src_dirs])
+    if redact_errors:
+        raise SystemExit(
+            "Unredacted peer address/IP in log!/note() (use redact::*):\n"
+            + "\n".join(redact_errors)
+        )
+
+    catalog_errors = check_catalog_sync(root)
+    if catalog_errors:
+        raise SystemExit("Catalog sync violations:\n" + "\n".join(catalog_errors))
 
     map_errors = check_architecture_map(root)
     if map_errors:

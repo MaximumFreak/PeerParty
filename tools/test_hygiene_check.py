@@ -415,6 +415,171 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertIn("fn after() {}", lines)
             self.assertFalse(any("field:" in l for l in lines))
 
+    def test_check_own_socket_registration_flags_unregistered_and_checks_staleness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "hook_demo" / "src"
+            src.mkdir(parents=True)
+            (src / "good.rs").write_text(
+                "fn start() {\n"
+                "    let _ = TcpListener::bind(\"127.0.0.1:0\");\n"
+                "    peerparty_core::own::tcp(1234).forever();\n"
+                "    let _ = UdpSocket::bind(\"127.0.0.1:0\");\n"
+                "    peerparty_base::own::udp(1234).forever();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (src / "bad.rs").write_text(
+                "fn start() {\n"
+                "    let _ = TcpListener::bind(\"127.0.0.1:0\");\n"
+                "    let _ = UdpSocket::bind(\"127.0.0.1:0\");\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn t() { let _ = TcpListener::bind(\"127.0.0.1:0\"); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (src / "exempt.rs").write_text(
+                "fn probe() { let _ = UdpSocket::bind(\"0.0.0.0:0\"); }\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_own_socket_registration(
+                root,
+                ["hook_demo/src"],
+                allowlist=frozenset({
+                    ("hook_demo/src/exempt.rs", "udp"),
+                    ("hook_demo/src/missing.rs", "tcp"),
+                }),
+            )
+            self.assertTrue(any("bad.rs:2" in e and "TcpListener::bind" in e for e in errs), errs)
+            self.assertTrue(any("bad.rs:3" in e and "UdpSocket::bind" in e for e in errs), errs)
+            self.assertTrue(any("missing.rs" in e and "Stale" in e for e in errs), errs)
+            self.assertFalse(any("good.rs" in e for e in errs), errs)
+            self.assertFalse(any("exempt.rs" in e for e in errs), errs)
+
+    def test_check_ip_redaction_flags_raw_and_allows_redacted_or_port(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "bad.rs").write_text(
+                "fn f(peer_addr: SocketAddr, remote_ip: IpAddr) {\n"
+                '    log!("got {peer_addr}");\n'
+                '    self.note(format!("from {}", remote_ip));\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (src / "good.rs").write_text(
+                "fn f(peer_addr: SocketAddr, remote_ip: IpAddr) {\n"
+                '    log!("got {}", redact::addr(peer_addr));\n'
+                '    log!("port {}", peer_addr.port());\n'
+                '    log!("ok {remote_ip}", remote_ip = redact::addr(remote_ip));\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ip_redaction(root, ["core/src"], allowlist=frozenset())
+            self.assertTrue(any("bad.rs:2" in e and "peer_addr" in e for e in errs), errs)
+            self.assertTrue(any("bad.rs:3" in e and "remote_ip" in e for e in errs), errs)
+            self.assertFalse(any("good.rs:2" in e for e in errs), errs)
+            self.assertFalse(any("good.rs:3" in e for e in errs), errs)
+
+    def test_check_ip_redaction_skips_cfg_test_and_respects_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "a.rs").write_text(
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                '    fn t(peer_addr: SocketAddr) { log!("t {peer_addr}"); }\n'
+                "}\n"
+                'fn p(src_addr: SocketAddr) { log!("p {src_addr}"); }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                hc.check_ip_redaction(
+                    root, ["core/src"], allowlist=frozenset({("core/src/a.rs", "src_addr")})
+                ),
+                [],
+            )
+            errs = hc.check_ip_redaction(root, ["core/src"], allowlist=frozenset())
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("a.rs:5", errs[0])
+
+    def test_check_catalog_sync_clean_and_detects_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "protocol" / "src").mkdir(parents=True)
+            (root / "hook" / "src" / "hub").mkdir(parents=True)
+            (root / "hook" / "src" / "watch").mkdir(parents=True)
+
+            (root / "protocol" / "src" / "catalog.rs").write_text(
+                "pub const SDKS: &[SdkEntry] = &[\n"
+                "    SdkEntry {\n"
+                '        layer: Some("alpha"),\n'
+                "        uses_https: true,\n"
+                '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
+                "    },\n"
+                "    SdkEntry {\n"
+                '        layer: Some("beta"),\n'
+                "        is_lobby_carrier: true,\n"
+                '        ..sdk("beta", "Beta", env::MODE_BETA, AutoProbe::None)\n'
+                "    },\n"
+                "];\n"
+                "pub const LAYERS: &[LayerEntry] = &[\n"
+                '    service("alpha", true),\n'
+                '    service("beta", true),\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            (root / "hook" / "src" / "hub" / "mod.rs").write_text(
+                "pub static DNS: &[&DnsService] = &[\n    &crate::alpha::DNS,\n];\n"
+                "pub static HTTPS: &[&HttpsService] = &[\n    &crate::alpha::HTTPS,\n];\n"
+                "pub static SCHANNEL: &[&SchannelService] = &[\n    &crate::alpha::SCHANNEL,\n];\n"
+                "pub static INVITES: &[&InviteCarrier] = &[\n    &crate::beta::INVITES,\n];\n",
+                encoding="utf-8",
+            )
+            (root / "protocol" / "src" / "detect.rs").write_text(
+                "pub enum DetectedSdk {\n    Alpha,\n    Beta,\n}\n"
+                "impl DetectedSdk {\n"
+                "    pub const ALL: &[DetectedSdk] = &[\n"
+                "        DetectedSdk::Alpha,\n        DetectedSdk::Beta,\n    ];\n"
+                "    pub fn layer(self) -> &'static str {\n"
+                "        match self {\n"
+                '            DetectedSdk::Alpha => "alpha",\n'
+                '            DetectedSdk::Beta => "beta",\n'
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "hook" / "src" / "watch" / "sdk.rs").write_text(
+                "pub enum Sdk {\n    Alpha,\n}\n"
+                "pub fn label(sdk: Sdk) -> &'static str {\n"
+                '    match sdk { Sdk::Alpha => "alpha" }\n'
+                "}\n"
+                "pub fn is_anticheat(path: &str) -> bool {\n"
+                "    peerparty_protocol::catalog::is_anticheat_name(path)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_catalog_sync(root), [])
+
+            # Introduce drift in hub and detect.
+            (root / "hook" / "src" / "hub" / "mod.rs").write_text(
+                "pub static DNS: &[&DnsService] = &[\n    &crate::ghost::DNS,\n];\n"
+                "pub static HTTPS: &[&HttpsService] = &[];\n"
+                "pub static SCHANNEL: &[&SchannelService] = &[\n    &crate::alpha::SCHANNEL,\n];\n"
+                "pub static INVITES: &[&InviteCarrier] = &[];\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_catalog_sync(root)
+            self.assertTrue(any("HTTPS missing" in e and "alpha" in e for e in errs), errs)
+            self.assertTrue(any("DNS has unknown" in e and "ghost" in e for e in errs), errs)
+            self.assertTrue(any("SCHANNEL has `alpha`" in e for e in errs), errs)
+            self.assertTrue(any("INVITES missing" in e and "beta" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()
