@@ -224,13 +224,13 @@ type ReadySlot = (u64, u32, usize, u64);
 
 impl RingHeader {
     /// The header of the block at `ptr`, `len` bytes long (None if too short or misaligned).
-    ///
     /// # Safety
     /// `ptr` must stay valid for `len` bytes for as long as the returned reference.
     pub unsafe fn from_raw<'a>(ptr: *const u8, len: usize) -> Option<&'a RingHeader> {
         if ptr.is_null() || len < BLOCK_SIZE || !(ptr as usize).is_multiple_of(8) {
             return None;
         }
+        // SAFETY: `ptr` is non-null, 8-byte aligned, `len >= BLOCK_SIZE`, and valid for `'a`.
         Some(unsafe { &*(ptr as *const RingHeader) })
     }
 
@@ -639,8 +639,8 @@ impl RingHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn block() -> Box<RingHeader> {
+        // SAFETY: `RingHeader` contains only atomic integer fields; all-zero bytes are valid.
         let b: Box<RingHeader> = Box::new(unsafe { std::mem::zeroed() });
         b.init();
         b

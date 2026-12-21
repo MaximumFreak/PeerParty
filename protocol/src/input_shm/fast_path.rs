@@ -51,6 +51,7 @@ impl FastMouseBlock {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a FastMouseBlock> {
+        // SAFETY: Caller upholds `map_at`'s validity, lifetime, and atomic-only access invariants.
         unsafe { map_at(base, len, FAST_MOUSE_OFFSET) }
     }
 
@@ -219,6 +220,7 @@ impl FastKeyboardBlock {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a FastKeyboardBlock> {
+        // SAFETY: Caller upholds `map_at`'s validity, lifetime, and atomic-only access invariants.
         unsafe { map_at(base, len, FAST_KB_OFFSET) }
     }
 
@@ -321,6 +323,7 @@ impl MultiPadsBlock {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a MultiPadsBlock> {
+        // SAFETY: Caller upholds `map_at`'s validity, lifetime, and atomic-only access invariants.
         unsafe { map_at(base, len, MULTI_PADS_OFFSET) }
     }
 

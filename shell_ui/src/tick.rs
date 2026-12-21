@@ -1104,9 +1104,7 @@ impl ShellUi {
                 }
                 0x56 => {
                     #[cfg(windows)]
-                    if let Some(txt) = crate::platform::read_clipboard_text(
-                        env.hwnd as windows_sys::Win32::Foundation::HWND,
-                    ) {
+                    if let Some(txt) = peerparty_sys::desktop_os::read_clipboard_text(env.hwnd) {
                         out.events.push(egui::Event::Paste(txt));
                     }
                     #[cfg(not(windows))]
@@ -1333,14 +1331,11 @@ impl ShellUi {
             match cmd {
                 OutputCommand::CopyText(s) if !s.is_empty() => {
                     #[cfg(windows)]
-                    crate::platform::write_clipboard_text(
-                        hwnd as windows_sys::Win32::Foundation::HWND,
-                        s,
-                    );
+                    peerparty_sys::desktop_os::write_clipboard_text(hwnd, s);
                     actions.push(ShellAction::CopyRoomCode(s.clone()));
                 }
                 OutputCommand::OpenUrl(u) => {
-                    crate::platform::open_url(&u.url);
+                    peerparty_sys::desktop_os::open_url(&u.url);
                 }
                 _ => {}
             }

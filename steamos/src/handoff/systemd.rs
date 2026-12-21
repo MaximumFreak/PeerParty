@@ -437,7 +437,7 @@ pub(super) fn kde_logout_fallback() {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| {
-                let uid = unsafe { libc::geteuid() }.to_string();
+                let uid = peerparty_rt::os::linux::effective_user_id().to_string();
                 let out = std::process::Command::new(&loginctl)
                     .args(["show-user", &uid, "-p", "Display", "--value"])
                     .stdin(std::process::Stdio::null())

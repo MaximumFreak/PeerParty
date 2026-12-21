@@ -119,7 +119,7 @@ impl Identity {
     }
 
     /// Takes the first free server slot in `dir` (a dedicated server's), named
-    /// "<player>'s server", or "<player>'s server (N)" after the first.
+    /// `<player>'s server`, or `<player>'s server (N)` after the first.
     pub fn claim_server(dir: &Path) -> Identity {
         Self::claim_as(dir, true, None, None)
     }

@@ -2468,7 +2468,6 @@ dependencies = [
  "peerparty_sys",
  "peerparty_ui_kit",
  "serde_json",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2511,7 +2510,6 @@ dependencies = [
  "peerparty_rt",
  "peerparty_sys",
  "regex",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

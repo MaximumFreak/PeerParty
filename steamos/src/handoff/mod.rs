@@ -331,7 +331,14 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
 
     // Remove any stale Gamescope env var inherited from systemd --user before running
     // display probes, kscreen-doctor, or the child session (single-threaded here).
-    unsafe { std::env::remove_var("GAMESCOPE_WAYLAND_DISPLAY") };
+    #[expect(
+        unsafe_code,
+        reason = "single-threaded startup env update before spawning threads"
+    )]
+    // SAFETY: `run_resume_handoff` runs single-threaded at process startup before spawning threads.
+    unsafe {
+        std::env::remove_var("GAMESCOPE_WAYLAND_DISPLAY")
+    };
 
     // If launched right after KWin before WAYLAND_DISPLAY / DISPLAY was exported into our
     // unit environment, probe live Wayland and X11 sockets independently and export both so
@@ -358,7 +365,14 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                         "handoff: discovered live Wayland socket {wl:?} in {}ms",
                         wait_start.elapsed().as_millis()
                     ));
-                    unsafe { std::env::set_var("WAYLAND_DISPLAY", &wl) };
+                    #[expect(
+                        unsafe_code,
+                        reason = "single-threaded startup env update before spawning threads"
+                    )]
+                    // SAFETY: `run_resume_handoff` runs single-threaded at startup before spawning threads.
+                    unsafe {
+                        std::env::set_var("WAYLAND_DISPLAY", &wl)
+                    };
                     have_wl = true;
                     wl_found_at = Some(Instant::now());
                 }
@@ -379,7 +393,14 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                         "handoff: discovered live X11 display {x11:?} in {}ms",
                         wait_start.elapsed().as_millis()
                     ));
-                    unsafe { std::env::set_var("DISPLAY", &x11) };
+                    #[expect(
+                        unsafe_code,
+                        reason = "single-threaded startup env update before spawning threads"
+                    )]
+                    // SAFETY: `run_resume_handoff` runs single-threaded at startup before spawning threads.
+                    unsafe {
+                        std::env::set_var("DISPLAY", &x11)
+                    };
                     have_x11 = true;
                 }
             }
