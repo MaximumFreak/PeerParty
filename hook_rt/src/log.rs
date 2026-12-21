@@ -111,20 +111,17 @@ pub fn open(dll_dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
 
 pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
     let _ = std::fs::create_dir_all(&dir);
+    // SAFETY: `SYSTEMTIME` is plain-old-data and `GetLocalTime` initializes `t`.
     let t = unsafe {
         let mut t = std::mem::zeroed();
         GetLocalTime(&mut t);
         t
     };
+    // SAFETY: `GetCurrentProcessId` has no preconditions and cannot fail.
+    let pid = unsafe { GetCurrentProcessId() };
     let name = format!(
-        "{exe_name}-{:04}{:02}{:02}-{:02}{:02}{:02}-{}.log",
-        t.wYear,
-        t.wMonth,
-        t.wDay,
-        t.wHour,
-        t.wMinute,
-        t.wSecond,
-        unsafe { GetCurrentProcessId() }
+        "{exe_name}-{:04}{:02}{:02}-{:02}{:02}{:02}-{pid}.log",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
     );
     let path = dir.join(name);
     // Appending: the session writes its own lines into this log while the game runs
@@ -245,9 +242,11 @@ pub fn line(args: fmt::Arguments) {
     if log.written.load(Ordering::Relaxed) >= MAX_BYTES {
         return;
     }
+    // SAFETY: `GetCurrentThreadId` has no preconditions and cannot fail.
+    let tid = unsafe { GetCurrentThreadId() };
     let entry = RawEntry {
         ms: log.start.elapsed().as_millis(),
-        tid: unsafe { GetCurrentThreadId() },
+        tid,
         body: format!("{args}"),
     };
     if let Some(tx) = log.tx.get() {
@@ -312,6 +311,7 @@ fn format_panic_line(tname: &str, tid: u32, loc: Option<(&str, u32, u32)>, msg: 
 fn format_panic(info: &std::panic::PanicHookInfo<'_>) -> String {
     let thread = std::thread::current();
     let tname = thread.name().unwrap_or("<unnamed>");
+    // SAFETY: `GetCurrentThreadId` has no preconditions and cannot fail.
     let tid = unsafe { GetCurrentThreadId() };
     let loc = info.location().map(|l| (l.file(), l.line(), l.column()));
     format_panic_line(tname, tid, loc, panic_payload(info.payload()))
@@ -333,11 +333,13 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     log_panic_with(|| {
         let Some(log) = STATE.log.get() else { return };
         // Always write panics synchronously so they reach disk even if the process aborts immediately.
+        // SAFETY: `GetCurrentThreadId` has no preconditions and cannot fail.
+        let tid = unsafe { GetCurrentThreadId() };
         line_sync(
             log,
             RawEntry {
                 ms: log.start.elapsed().as_millis(),
-                tid: unsafe { GetCurrentThreadId() },
+                tid,
                 body: format_panic(info),
             },
         );

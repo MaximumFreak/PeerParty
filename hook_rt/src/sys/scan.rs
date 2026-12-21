@@ -93,6 +93,7 @@ struct Pinned(windows_sys::Win32::Foundation::HMODULE);
 impl Drop for Pinned {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: `self.0` was pinned via `GetModuleHandleExW` and is released once on drop.
             unsafe { windows_sys::Win32::Foundation::FreeLibrary(self.0) };
         }
     }
@@ -103,14 +104,15 @@ fn pin_module(base: usize) -> Option<Pinned> {
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
     };
     let mut h = std::ptr::null_mut();
-    if unsafe {
+    // SAFETY: `GetModuleHandleExW` with `FROM_ADDRESS` pins the module owning `base` if valid.
+    let ok = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
             base as *const u16,
             &mut h,
         )
-    } == 0
-    {
+    };
+    if ok == 0 {
         return None;
     }
     let guard = Pinned(h);
@@ -136,6 +138,7 @@ pub fn find(base: usize, pattern: &Pattern) -> Found {
         };
         Some(p)
     };
+    // SAFETY: `base` is either pinned by `_pinned` or protected by the OS loader lock.
     let Ok(ranges) = (unsafe { pe::code_ranges(base as *const u8) }) else {
         return Found::Nowhere;
     };
@@ -217,9 +220,12 @@ mod tests {
     #[test]
     fn finds_a_function_in_a_loaded_module() {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        // SAFETY: Passing null returns the current process's mapped image base.
         let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        // SAFETY: `base` is this test process's mapped executable image.
         let ranges = unsafe { pe::code_ranges(base as *const u8).unwrap() };
         let (at, len) = ranges[0];
+        // SAFETY: `(at, len)` is an executable section range within the mapped process image.
         let code = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
         // Some 32-byte run in the code that occurs once: its pattern finds it.
         let unique = (0..len.saturating_sub(32)).step_by(997).find_map(|o| {

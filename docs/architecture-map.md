@@ -23,7 +23,7 @@ Engine, app runtime, hook runtime, and Linux capture layer.
 | --- | --- | --- | --- | ---: | --- |
 | `core` | `peerparty_core` | `documented` | `base`, `protocol` | 33 | `core/AGENTS.md` |
 | `rt` | `peerparty_rt` | `documented` | `base`, `protocol` | 13 | — |
-| `hook_rt` | `peerparty_hook_rt` | `confined` | `core`, `protocol` | 32 | — |
+| `hook_rt` | `peerparty_hook_rt` | `documented` | `core`, `protocol` | 32 | — |
 | `vk_layer` | `peerparty_vk_layer` | `confined` | `protocol`, `vk_proto` | 0 | `vk_layer/AGENTS.md` |
 
 ## Tier 2a — App Subsystems

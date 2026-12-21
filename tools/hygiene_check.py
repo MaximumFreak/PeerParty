@@ -51,7 +51,7 @@ FFI_ALLOWLIST = frozenset({
     ("hook/src/curl/mod.rs", "reset"),
     ("hook/src/curl/mod.rs", "cleanup"),
     ("hook/src/sys/swap.rs", "chained_get_proc"),
-    ("hook_rt/src/sys/hook.rs", "on_enter"),
+    ("hook_rt/src/sys/hook/mod.rs", "on_enter"),
 })
 
 ENV_ALLOWLIST = frozenset({"protocol/src/env.rs"})

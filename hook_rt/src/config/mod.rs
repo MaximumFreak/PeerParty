@@ -451,10 +451,14 @@ impl HookConfig {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
+            // SAFETY: CAS succeeded, so `fresh` is now published in `CURRENT` and never freed.
             Ok(_) => unsafe { &*fresh },
             Err(first) => {
                 // Another thread read them first: its copy is the one.
-                drop(unsafe { Box::from_raw(fresh) });
+                // SAFETY: CAS failed, so `fresh` is still uniquely owned by this thread.
+                let leaked = unsafe { Box::from_raw(fresh) };
+                drop(leaked);
+                // SAFETY: `first` was published by a winning thread and is never freed.
                 unsafe { &*first }
             }
         }

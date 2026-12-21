@@ -26,7 +26,9 @@ pub fn module_of(addr: usize) -> usize {
     let mut m = std::ptr::null_mut();
     let flags =
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    if unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } == 0 {
+    // SAFETY: `GetModuleHandleExW` with `FROM_ADDRESS | UNCHANGED_REFCOUNT` writes `m` without altering refcounts.
+    let ok = unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) };
+    if ok == 0 {
         return 0;
     }
     m as usize
@@ -42,6 +44,7 @@ pub fn proc_addr(m: HMODULE, name: &CStr) -> Option<usize> {
     if m.is_null() {
         return None;
     }
+    // SAFETY: `m` is non-null and `name` is a NUL-terminated ASCII export name.
     unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize)
 }
 
@@ -51,7 +54,9 @@ pub fn query(p: usize) -> Option<MEMORY_BASIC_INFORMATION> {
     if p < 0x1_0000 {
         return None;
     }
+    // SAFETY: `MEMORY_BASIC_INFORMATION` is plain-old-data initialized by `VirtualQuery`.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is valid writable storage matching the passed struct size.
     let n = unsafe {
         VirtualQuery(
             p as *const _,
@@ -178,6 +183,7 @@ impl LastErrorGuard {
         #[cfg(windows)]
         {
             Self {
+                // SAFETY: `GetLastError` has no preconditions and cannot fail.
                 saved: unsafe { windows_sys::Win32::Foundation::GetLastError() },
                 active: true,
                 _not_send: PhantomData,
@@ -239,6 +245,7 @@ impl Drop for LastErrorGuard {
     fn drop(&mut self) {
         #[cfg(windows)]
         if self.active {
+            // SAFETY: Restores this thread's previously captured `GetLastError` value.
             unsafe { windows_sys::Win32::Foundation::SetLastError(self.saved) };
         }
     }
@@ -273,6 +280,7 @@ mod tests {
         let code = wide as fn(&str) -> Vec<u16> as usize;
         assert_ne!(module_of(code), 0);
         assert_eq!(module_of(0x1000), 0);
+        // SAFETY: `wide("kernel32.dll")` is a NUL-terminated UTF-16 module name.
         let k32 = unsafe {
             windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
                 wide("kernel32.dll").as_ptr(),
@@ -293,39 +301,42 @@ mod tests {
         const CLOBBERED: u32 = 0x5678_0002;
         const OVERRIDE: u32 = 0x9abc_0003;
 
-        unsafe { SetLastError(ORIG) };
-        {
-            let guard = LastErrorGuard::new();
-            assert_eq!(guard.saved(), ORIG);
-            unsafe { SetLastError(CLOBBERED) };
-            assert_eq!(unsafe { GetLastError() }, CLOBBERED);
-        }
-        assert_eq!(unsafe { GetLastError() }, ORIG);
+        // SAFETY: Test-local `SetLastError` / `GetLastError` calls only mutate this thread's slot.
+        unsafe {
+            SetLastError(ORIG);
+            {
+                let guard = LastErrorGuard::new();
+                assert_eq!(guard.saved(), ORIG);
+                SetLastError(CLOBBERED);
+                assert_eq!(GetLastError(), CLOBBERED);
+            }
+            assert_eq!(GetLastError(), ORIG);
 
-        // Restores even if inner code unwinds.
-        let res = std::panic::catch_unwind(|| {
-            let _guard = LastErrorGuard::new();
-            unsafe { SetLastError(CLOBBERED) };
-            panic!("simulated inner panic");
-        });
-        assert!(res.is_err());
-        assert_eq!(unsafe { GetLastError() }, ORIG);
+            // Restores even if inner code unwinds.
+            let res = std::panic::catch_unwind(|| {
+                let _guard = LastErrorGuard::new();
+                SetLastError(CLOBBERED);
+                panic!("simulated inner panic");
+            });
+            assert!(res.is_err());
+            assert_eq!(GetLastError(), ORIG);
 
-        // `set` changes the restored code.
-        {
-            let mut guard = LastErrorGuard::new();
-            guard.set(OVERRIDE);
-            unsafe { SetLastError(CLOBBERED) };
-        }
-        assert_eq!(unsafe { GetLastError() }, OVERRIDE);
+            // `set` changes the restored code.
+            {
+                let mut guard = LastErrorGuard::new();
+                guard.set(OVERRIDE);
+                SetLastError(CLOBBERED);
+            }
+            assert_eq!(GetLastError(), OVERRIDE);
 
-        // `disarm` leaves the new error code intact.
-        {
-            let guard = LastErrorGuard::new();
-            unsafe { SetLastError(CLOBBERED) };
-            guard.disarm();
+            // `disarm` leaves the new error code intact.
+            {
+                let guard = LastErrorGuard::new();
+                SetLastError(CLOBBERED);
+                guard.disarm();
+            }
+            assert_eq!(GetLastError(), CLOBBERED);
         }
-        assert_eq!(unsafe { GetLastError() }, CLOBBERED);
     }
 
     #[test]

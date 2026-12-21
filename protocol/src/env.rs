@@ -239,7 +239,7 @@ pub const SCREEN_OFF: &str = "PEERPARTY_SCREEN_OFF";
 /// copies waiting on a physical controller. Unset: on.
 pub const PAD_STANDBY: &str = "PEERPARTY_PAD_STANDBY";
 /// Comma-separated export name prefixes (`*` for every export) left without call-logging
-/// stubs (`hook_rt/src/sys/hook.rs`), for isolating which hooked export a game objects to.
+/// stubs (`hook_rt/src/sys/hook/mod.rs`), for isolating which hooked export a game objects to.
 pub const CALLS_SKIP: &str = "PEERPARTY_CALLS_SKIP";
 
 // --- Read by the LAN core ----------------------------------------------------------------

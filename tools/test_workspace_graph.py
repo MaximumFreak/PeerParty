@@ -224,7 +224,7 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertEqual(wg.detect_unsafe_policy(g.root, "ui_kit"), "forbid")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "shell_ui"), "forbid (prod)")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "steamos"), "deny")
-        for m in ("base", "protocol", "vk_proto", "core", "rt"):
+        for m in ("base", "protocol", "vk_proto", "core", "rt", "hook_rt"):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "documented")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "hook"), "confined")
 

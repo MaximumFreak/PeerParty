@@ -11,6 +11,7 @@ pub fn cstr(p: usize) -> Option<String> {
     let mut out = String::new();
     let mut cur = p;
     while cur < end && out.len() < 512 {
+        // SAFETY: `cur` lies strictly below `region_end(p)` in a committed readable region.
         let b = unsafe { (cur as *const u8).read() };
         if b == 0 {
             return Some(out);
@@ -35,6 +36,7 @@ pub fn utf8(p: usize, max: usize) -> Option<String> {
         if cur >= end {
             end = region_end(cur)?;
         }
+        // SAFETY: `cur` lies strictly below `region_end(cur)` in a committed readable region.
         let b = unsafe { (cur as *const u8).read() };
         if b == 0 {
             return Some(String::from_utf8_lossy(&out).into_owned());
@@ -50,6 +52,7 @@ pub fn wstr(p: usize) -> Option<String> {
     let mut units = Vec::new();
     let mut cur = p;
     while end.saturating_sub(cur) >= 2 && units.len() < 512 {
+        // SAFETY: At least 2 bytes remain below `region_end(p)` in a committed readable region.
         let u = unsafe { (cur as *const u16).read_unaligned() };
         if u == 0 {
             return Some(String::from_utf16_lossy(&units));
@@ -75,7 +78,12 @@ pub fn steam_version_blob(p: usize) -> Option<String> {
         cur = cur.checked_add(s.len() + 1)?;
         parts.push(s);
         let end = region_end(cur)?;
-        if cur >= end || unsafe { (cur as *const u8).read() } == 0 {
+        if cur >= end {
+            break;
+        }
+        // SAFETY: `cur` lies strictly below `region_end(cur)` in a committed readable region.
+        let next = unsafe { (cur as *const u8).read() };
+        if next == 0 {
             break;
         }
     }
@@ -120,7 +128,9 @@ pub fn addrinfos(head: *const u8, next_offset: usize) -> String {
         if end.saturating_sub(cur as usize) < req {
             break;
         }
+        // SAFETY: `req` bytes from `cur` stay within `region_end(cur)` in a readable region.
         let addr = unsafe { cur.add(AI_ADDR).cast::<*const u8>().read_unaligned() };
+        // SAFETY: `req` bytes from `cur` stay within `region_end(cur)` in a readable region.
         let next = unsafe { cur.add(next_offset).cast::<*const u8>().read_unaligned() };
         if let Some(s) = sockaddr(addr) {
             out.push(s);
@@ -141,8 +151,11 @@ fn sockaddr(p: *const u8) -> Option<String> {
     if end.saturating_sub(p as usize) < 8 {
         return None;
     }
-    match unsafe { p.cast::<u16>().read_unaligned() } {
+    // SAFETY: At least 8 bytes remain below `region_end(p)` in a readable region.
+    let family = unsafe { p.cast::<u16>().read_unaligned() };
+    match family {
         2 => {
+            // SAFETY: At least 8 bytes remain below `region_end(p)`, covering `p[4..8]`.
             let b = unsafe { std::slice::from_raw_parts(p.add(4), 4) };
             Some(ipv4(b))
         }
@@ -150,6 +163,7 @@ fn sockaddr(p: *const u8) -> Option<String> {
             if end.saturating_sub(p as usize) < 24 {
                 return None;
             }
+            // SAFETY: At least 24 bytes remain below `region_end(p)`, covering `p[8..24]`.
             let b = unsafe { std::slice::from_raw_parts(p.add(8), 16) };
             Some(ipv6(b))
         }
@@ -221,15 +235,15 @@ mod tests {
         for (i, ch) in "test\0".encode_utf16().enumerate() {
             buf[1 + i * 2..1 + i * 2 + 2].copy_from_slice(&ch.to_le_bytes());
         }
+        // SAFETY: Offset 1 into the 11-byte stack array leaves 10 valid bytes for `"test\0"`.
         let unaligned_ptr = unsafe { buf.as_ptr().add(1) } as usize;
         assert_eq!(wstr(unaligned_ptr).as_deref(), Some("test"));
 
         let mut sa_buf = [0u8; 1 + 8];
         sa_buf[1..3].copy_from_slice(&2u16.to_ne_bytes());
         sa_buf[5..9].copy_from_slice(&[10, 0, 0, 5]);
-        assert_eq!(
-            sockaddr(unsafe { sa_buf.as_ptr().add(1) }).as_deref(),
-            Some("10.0.0.5")
-        );
+        // SAFETY: Offset 1 into the 9-byte stack array leaves an 8-byte IPv4 sockaddr.
+        let sa_ptr = unsafe { sa_buf.as_ptr().add(1) };
+        assert_eq!(sockaddr(sa_ptr).as_deref(), Some("10.0.0.5"));
     }
 }

@@ -135,6 +135,7 @@ fn for_module_in(dir: &Path, name: &str, base: usize, path: &str) -> Option<Modu
     for p in &problems {
         log!("hooks: {}: {p}", file.display());
     }
+    // SAFETY: `base` is the mapped module base supplied by the load callback.
     let version = unsafe { crate::sys::pe::file_version(base as *const u8) };
     let mut hash = None;
     let mut sha = || {
@@ -423,11 +424,13 @@ mod tests {
     fn a_loaded_modules_file_is_found_and_its_build_told() {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         let wide: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 module name for `kernel32.dll`.
         let base = unsafe { GetModuleHandleW(wide.as_ptr()) } as usize;
         let path = Path::new(&std::env::var("SystemRoot").unwrap())
             .join("System32")
             .join("kernel32.dll");
         let path = path.to_str().unwrap();
+        // SAFETY: `base` is the mapped `kernel32.dll` handle returned by `GetModuleHandleW`.
         let version = unsafe { crate::sys::pe::file_version(base as *const u8) }.unwrap();
         let hash = sha256_of(Path::new(path)).unwrap();
         let dir = std::env::temp_dir().join(format!("peerparty-hooks-dir-{}", std::process::id()));

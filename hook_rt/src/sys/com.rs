@@ -24,7 +24,10 @@ macro_rules! vcall {
     ($obj:expr, $slot:expr, fn($($t:ty),* $(,)?) -> $r:ty $(, $a:expr)* $(,)?) => {{
         let obj = $obj;
         let slot: usize = $slot;
+        // SAFETY: Caller guarantees `obj` is a valid COM object whose vtable slot `slot`
+        // matches the supplied `extern "system"` signature.
         let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*(*(obj as *const *const usize)).add(slot)) };
+        // SAFETY: Invokes the COM vtable slot validated above with caller-supplied arguments.
         unsafe { f(obj $(, $a)*) }
     }};
 }

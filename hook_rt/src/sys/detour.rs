@@ -87,6 +87,7 @@ where
         if addr == 0 {
             return Armed::Untouched;
         }
+        // SAFETY: Caller guarantees non-zero `addr` points to a function matching `T`'s ABI.
         let target: T = unsafe { T::from_ptr(addr as *const ()) };
         try_arm(&self.0, target, detour, tag, label, freeze)
     }
@@ -168,6 +169,8 @@ where
     if slot.get().is_some() {
         return untouched(tag, label, None);
     }
+    // SAFETY: Caller guarantees `target` and `detour` are valid compatible functions;
+    // `hook_lock()` serializes prologue inspection and detour creation.
     let hook = match unsafe { GenericDetour::new(target, detour) } {
         Ok(h) => h,
         Err(e) => return untouched(tag, label, Some(&e)),
@@ -189,18 +192,17 @@ where
     {
         return Armed::Hooked;
     }
-    enable(
-        &|| unsafe { hook.enable() },
-        target.to_ptr() as usize,
-        freeze,
-        tag,
-        label,
-    )
+    let enable_cb = || {
+        // SAFETY: `hook` is stored permanently in `slot` and `hook_lock()` is held here.
+        unsafe { hook.enable() }
+    };
+    enable(&enable_cb, target.to_ptr() as usize, freeze, tag, label)
 }
 
 /// Enables the detour at `hook` (a `GenericDetour<T>` in a slot, which lives as long
 /// as the process).
 unsafe fn enable_one<T: retour::Function>(hook: *const ()) -> retour::Result<()> {
+    // SAFETY: Caller guarantees `hook` points to a live leaked `GenericDetour<T>` and holds `hook_lock()`.
     unsafe { (*hook.cast::<GenericDetour<T>>()).enable() }
 }
 
@@ -297,7 +299,10 @@ fn finish() {
         let guard = crate::sys::hook::freeze(&at);
         let paused = guard.is_some();
         for d in &list {
-            failed.push(unsafe { (d.enable)(d.hook) }.err());
+            // SAFETY: Each `d.hook` is a permanent `GenericDetour<T>` paired with its `enable_one::<T>`,
+            // and `hook_lock()` is held while threads are paused.
+            let res = unsafe { (d.enable)(d.hook) };
+            failed.push(res.err());
         }
         paused
     };
@@ -378,6 +383,7 @@ where
     if addr == 0 {
         return false;
     }
+    // SAFETY: Caller guarantees non-zero `addr` points to a function matching `T`'s ABI.
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
     arm(slot, target, detour, tag, label)
 }
@@ -418,6 +424,7 @@ where
     let Some(a) = src.addr(tag, name) else {
         return 0;
     };
+    // SAFETY: `src.addr` returned an exported/loaded function address matching `T`'s ABI.
     let target: T = unsafe { T::from_ptr(a as *const ()) };
     usize::from(
         try_arm(
@@ -589,6 +596,7 @@ mod tests {
     fn defer_enable_queues_inside_batch_and_returns_false_outside() {
         let f = deferred_target as F;
         let want = deferred_target(4, 5, 6);
+        // SAFETY: `f` and `quintupled` are valid test functions with matching ABI.
         let Ok(detour) = (unsafe { GenericDetour::new(f, quintupled as F) }) else {
             return;
         };
