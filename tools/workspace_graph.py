@@ -641,6 +641,8 @@ def detect_unsafe_policy(root: pathlib.Path, member: str) -> str:
             return "forbid (prod)"
         if re.search(r"(?m)^#!\[deny\(unsafe_code\b", text):
             return "deny"
+        if re.search(r"(?m)^#!\[deny\([^)]*clippy::undocumented_unsafe_blocks\b", text):
+            return "documented"
         return "confined"
     return "confined"
 

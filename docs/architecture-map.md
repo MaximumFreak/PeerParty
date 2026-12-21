@@ -11,9 +11,9 @@ Zero-layer wire types, primitives, and shared constants.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `base` | `peerparty_base` | `confined` | `protocol` | 12 | — |
-| `protocol` | `peerparty_protocol` | `confined` | — | 40 | — |
-| `vk_proto` | `peerparty_vk_proto` | `confined` | `protocol` | 3 | — |
+| `base` | `peerparty_base` | `documented` | `protocol` | 12 | — |
+| `protocol` | `peerparty_protocol` | `documented` | — | 40 | — |
+| `vk_proto` | `peerparty_vk_proto` | `documented` | `protocol` | 3 | — |
 
 ## Tier 1 — Shared Core & Runtime
 
@@ -21,7 +21,7 @@ Engine, app runtime, hook runtime, and Linux capture layer.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `core` | `peerparty_core` | `confined` | `base`, `protocol` | 33 | `core/AGENTS.md` |
+| `core` | `peerparty_core` | `documented` | `base`, `protocol` | 33 | `core/AGENTS.md` |
 | `rt` | `peerparty_rt` | `confined` | `base`, `protocol` | 13 | — |
 | `hook_rt` | `peerparty_hook_rt` | `confined` | `core`, `protocol` | 32 | — |
 | `vk_layer` | `peerparty_vk_layer` | `confined` | `protocol`, `vk_proto` | 0 | `vk_layer/AGENTS.md` |

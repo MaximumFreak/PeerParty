@@ -72,20 +72,34 @@ pub struct IDXGISwapChain2;
 pub struct IDXGISwapChain3;
 pub struct IDXGIDevice;
 
+// SAFETY: `IDXGIResource1` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIResource1 {}
+// SAFETY: `IDXGIFactory1` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIFactory1 {}
+// SAFETY: `IDXGIFactory2` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIFactory2 {}
+// SAFETY: `IDXGIFactory4` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIFactory4 {}
+// SAFETY: `IDXGIFactory5` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIFactory5 {}
+// SAFETY: `IDXGIAdapter` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIAdapter {}
+// SAFETY: `IDXGIAdapter1` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIAdapter1 {}
+// SAFETY: `IDXGIOutput` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIOutput {}
+// SAFETY: `IDXGIOutput6` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIOutput6 {}
+// SAFETY: `IDXGISwapChain1` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGISwapChain1 {}
+// SAFETY: `IDXGISwapChain2` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGISwapChain2 {}
+// SAFETY: `IDXGISwapChain3` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGISwapChain3 {}
+// SAFETY: `IDXGIDevice` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IDXGIDevice {}
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGIResource1`.
 unsafe impl ComIid for IDXGIResource1 {
     const IID: Guid = Guid(
         0x30961379,
@@ -95,6 +109,7 @@ unsafe impl ComIid for IDXGIResource1 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGIFactory1`.
 unsafe impl ComIid for IDXGIFactory1 {
     const IID: Guid = Guid(
         0x770aae78,
@@ -104,6 +119,7 @@ unsafe impl ComIid for IDXGIFactory1 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGIFactory2`.
 unsafe impl ComIid for IDXGIFactory2 {
     const IID: Guid = Guid(
         0x50c83a1c,
@@ -113,6 +129,7 @@ unsafe impl ComIid for IDXGIFactory2 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGIFactory4`.
 unsafe impl ComIid for IDXGIFactory4 {
     const IID: Guid = Guid(
         0x1bc6ea02,
@@ -122,6 +139,7 @@ unsafe impl ComIid for IDXGIFactory4 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGIFactory5`.
 unsafe impl ComIid for IDXGIFactory5 {
     const IID: Guid = Guid(
         0x7632e1f5,
@@ -131,6 +149,7 @@ unsafe impl ComIid for IDXGIFactory5 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGIAdapter`.
 unsafe impl ComIid for IDXGIAdapter {
     const IID: Guid = Guid(
         0x2411e7e1,
@@ -140,6 +159,7 @@ unsafe impl ComIid for IDXGIAdapter {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGIOutput6`.
 unsafe impl ComIid for IDXGIOutput6 {
     const IID: Guid = Guid(
         0x068346e8,
@@ -149,6 +169,7 @@ unsafe impl ComIid for IDXGIOutput6 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGISwapChain2`.
 unsafe impl ComIid for IDXGISwapChain2 {
     const IID: Guid = Guid(
         0xa8be2ac4,
@@ -158,6 +179,7 @@ unsafe impl ComIid for IDXGISwapChain2 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGISwapChain3`.
 unsafe impl ComIid for IDXGISwapChain3 {
     const IID: Guid = Guid(
         0x94d99bdb,
@@ -167,6 +189,7 @@ unsafe impl ComIid for IDXGISwapChain3 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `IDXGIDevice`.
 unsafe impl ComIid for IDXGIDevice {
     const IID: Guid = Guid(
         0x54ec77fa,
@@ -183,6 +206,7 @@ impl ComPtr<IDXGIResource1> {
     #[inline]
     pub fn create_shared_handle(&self, access: u32) -> Result<*mut c_void, i32> {
         let mut handle: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `self.ptr` is a valid `IDXGIResource1` whose vtable slot 13 is `CreateSharedHandle`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, usize, u32, usize, *mut *mut c_void) -> i32 =
                 std::mem::transmute(self.vtable_slot(13));
@@ -202,6 +226,7 @@ impl ComPtr<IDXGIFactory1> {
     #[inline]
     pub fn enum_adapters(&self, index: u32) -> Option<ComPtr<IDXGIAdapter>> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `IDXGIFactory` whose vtable slot 7 is `EnumAdapters`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(7));
@@ -210,6 +235,7 @@ impl ComPtr<IDXGIFactory1> {
         if hr < 0 {
             return None;
         }
+        // SAFETY: On success, `IDXGIFactory::EnumAdapters` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }
     }
 }
@@ -225,6 +251,7 @@ impl IDXGIFactory1Ext for ComPtr<IDXGIFactory1> {
     #[inline]
     fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `IDXGIFactory1` whose vtable slot 12 is `EnumAdapters1`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(12));
@@ -233,6 +260,7 @@ impl IDXGIFactory1Ext for ComPtr<IDXGIFactory1> {
         if hr < 0 {
             return None;
         }
+        // SAFETY: On success, `IDXGIFactory1::EnumAdapters1` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }
     }
 }
@@ -247,6 +275,7 @@ impl ComPtr<IDXGIFactory2> {
         reason = "HWND is an opaque Win32 handle, not a dereferenced pointer"
     )]
     pub fn make_window_association(&self, hwnd: HWND, flags: u32) -> i32 {
+        // SAFETY: `self.ptr` is a valid `IDXGIFactory` whose vtable slot 8 is `MakeWindowAssociation`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, HWND, u32) -> i32 =
                 std::mem::transmute(self.vtable_slot(8));
@@ -267,6 +296,7 @@ impl ComPtr<IDXGIFactory2> {
         desc: &[u32; 12],
     ) -> Result<ComPtr<IDXGISwapChain1>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `IDXGIFactory2` whose vtable slot 15 is `CreateSwapChainForHwnd`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(
                 usize,
@@ -290,6 +320,7 @@ impl ComPtr<IDXGIFactory2> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `IDXGIFactory2::CreateSwapChainForHwnd` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -301,6 +332,7 @@ impl ComPtr<IDXGIFactory2> {
     )]
     pub fn get_shared_resource_adapter_luid(&self, handle: HANDLE) -> Option<Luid> {
         let mut l = Luid { low: 0, high: 0 };
+        // SAFETY: `self.ptr` is a valid `IDXGIFactory2` whose vtable slot 17 is `GetSharedResourceAdapterLuid`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, HANDLE, *mut Luid) -> i32 =
                 std::mem::transmute(self.vtable_slot(17));
@@ -317,6 +349,7 @@ impl ComPtr<IDXGIFactory2> {
         desc: &[u32; 12],
     ) -> Result<ComPtr<IDXGISwapChain1>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `IDXGIFactory2` whose vtable slot 24 is `CreateSwapChainForComposition`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, usize, *const u32, usize, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(24));
@@ -325,6 +358,7 @@ impl ComPtr<IDXGIFactory2> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `IDXGIFactory2::CreateSwapChainForComposition` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 }
@@ -334,6 +368,7 @@ impl ComPtr<IDXGIFactory4> {
     #[inline]
     pub fn enum_adapter_by_luid(&self, luid: Luid) -> Option<ComPtr<IDXGIAdapter>> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `IDXGIFactory4` whose vtable slot 26 is `EnumAdapterByLuid`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, Luid, *const Guid, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(26));
@@ -342,6 +377,7 @@ impl ComPtr<IDXGIFactory4> {
         if hr < 0 {
             return None;
         }
+        // SAFETY: On success, `IDXGIFactory4::EnumAdapterByLuid` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }
     }
 }
@@ -351,6 +387,7 @@ impl ComPtr<IDXGIFactory5> {
     #[inline]
     pub fn check_feature_support_u32(&self, feature: u32) -> Option<u32> {
         let mut val = 0u32;
+        // SAFETY: `self.ptr` is a valid `IDXGIFactory5` whose vtable slot 28 is `CheckFeatureSupport`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, u32, *mut u32, u32) -> i32 =
                 std::mem::transmute(self.vtable_slot(28));
@@ -366,7 +403,9 @@ impl ComPtr<IDXGIAdapter> {
     /// `IDXGIAdapter::GetDesc` (slot 8).
     #[inline]
     pub fn desc(&self) -> Result<AdapterDesc, i32> {
+        // SAFETY: This `#[repr(C)]` Win32 descriptor struct is plain-old-data where zero bits are valid.
         let mut d: AdapterDesc = unsafe { std::mem::zeroed() };
+        // SAFETY: `self.ptr` is a valid `IDXGIAdapter` whose vtable slot 8 is `GetDesc`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *mut AdapterDesc) -> i32 =
                 std::mem::transmute(self.vtable_slot(8));
@@ -384,6 +423,7 @@ impl ComPtr<IDXGIAdapter1> {
     #[inline]
     pub fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `IDXGIAdapter` whose vtable slot 7 is `EnumOutputs`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(7));
@@ -392,13 +432,16 @@ impl ComPtr<IDXGIAdapter1> {
         if hr < 0 {
             return None;
         }
+        // SAFETY: On success, `IDXGIAdapter::EnumOutputs` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }
     }
 
     /// `IDXGIAdapter1::GetDesc1` (slot 10).
     #[inline]
     pub fn desc1(&self) -> Result<AdapterDesc1, i32> {
+        // SAFETY: This `#[repr(C)]` Win32 descriptor struct is plain-old-data where zero bits are valid.
         let mut d: AdapterDesc1 = unsafe { std::mem::zeroed() };
+        // SAFETY: `self.ptr` is a valid `IDXGIAdapter1` whose vtable slot 10 is `GetDesc1`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *mut AdapterDesc1) -> i32 =
                 std::mem::transmute(self.vtable_slot(10));
@@ -427,7 +470,9 @@ impl ComPtr<IDXGIOutput6> {
     /// `IDXGIOutput6::GetDesc1` (slot 27).
     #[inline]
     pub fn desc1(&self) -> Result<OutputDesc1, i32> {
+        // SAFETY: This `#[repr(C)]` Win32 descriptor struct is plain-old-data where zero bits are valid.
         let mut d: OutputDesc1 = unsafe { std::mem::zeroed() };
+        // SAFETY: `self.ptr` is a valid `IDXGIOutput6` whose vtable slot 27 is `GetDesc1`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *mut OutputDesc1) -> i32 =
                 std::mem::transmute(self.vtable_slot(27));
@@ -446,6 +491,7 @@ impl ComPtr<IDXGISwapChain1> {
     /// `IDXGISwapChain::Present` (slot 8).
     #[inline]
     pub fn present(&self, sync_interval: u32, flags: u32) -> i32 {
+        // SAFETY: `self.ptr` is a valid `IDXGISwapChain` whose vtable slot 8 is `Present`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, u32, u32) -> i32 =
                 std::mem::transmute(self.vtable_slot(8));
@@ -457,6 +503,7 @@ impl ComPtr<IDXGISwapChain1> {
     #[inline]
     pub fn get_buffer(&self, buffer: u32) -> Result<ComPtr<ID3D11Texture2D>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `IDXGISwapChain` whose vtable slot 9 is `GetBuffer`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, u32, *const Guid, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(9));
@@ -465,6 +512,7 @@ impl ComPtr<IDXGISwapChain1> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `IDXGISwapChain::GetBuffer` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -478,6 +526,7 @@ impl ComPtr<IDXGISwapChain1> {
         new_format: u32,
         swap_chain_flags: u32,
     ) -> i32 {
+        // SAFETY: `self.ptr` is a valid `IDXGISwapChain` whose vtable slot 13 is `ResizeBuffers`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, u32, u32, u32, u32, u32) -> i32 =
                 std::mem::transmute(self.vtable_slot(13));
@@ -497,6 +546,7 @@ impl ComPtr<IDXGISwapChain2> {
     /// `IDXGISwapChain2::SetMaximumFrameLatency` (slot 31).
     #[inline]
     pub fn set_maximum_frame_latency(&self, max_latency: u32) -> i32 {
+        // SAFETY: `self.ptr` is a valid `IDXGISwapChain2` whose vtable slot 31 is `SetMaximumFrameLatency`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, u32) -> i32 =
                 std::mem::transmute(self.vtable_slot(31));
@@ -507,6 +557,7 @@ impl ComPtr<IDXGISwapChain2> {
     /// `IDXGISwapChain2::GetFrameLatencyWaitableObject` (slot 33).
     #[inline]
     pub fn frame_latency_waitable_object(&self) -> HANDLE {
+        // SAFETY: `self.ptr` is a valid `IDXGISwapChain2` whose vtable slot 33 is `GetFrameLatencyWaitableObject`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize) -> HANDLE =
                 std::mem::transmute(self.vtable_slot(33));
@@ -519,6 +570,7 @@ impl ComPtr<IDXGISwapChain3> {
     /// `IDXGISwapChain3::SetColorSpace1` (slot 38).
     #[inline]
     pub fn set_color_space1(&self, space: u32) -> i32 {
+        // SAFETY: `self.ptr` is a valid `IDXGISwapChain3` whose vtable slot 38 is `SetColorSpace1`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, u32) -> i32 =
                 std::mem::transmute(self.vtable_slot(38));
