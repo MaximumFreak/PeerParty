@@ -237,6 +237,28 @@ class HygieneCheckTests(unittest.TestCase):
                 [],
             )
 
+    def test_check_architecture_map_detects_missing_and_drift(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with mock.patch("workspace_graph.load_workspace"), mock.patch(
+                "workspace_graph.render_architecture_map", return_value="# Map\nexpected\n"
+            ):
+                missing = hc.check_architecture_map(root)
+                self.assertEqual(len(missing), 1)
+                self.assertIn("Missing", missing[0])
+
+                map_file = root / "docs" / "architecture-map.md"
+                map_file.parent.mkdir(parents=True)
+                map_file.write_text("# Map\nstale\n", encoding="utf-8")
+                stale = hc.check_architecture_map(root)
+                self.assertEqual(len(stale), 1)
+                self.assertIn("Stale", stale[0])
+
+                map_file.write_text("# Map\nexpected\n", encoding="utf-8")
+                self.assertEqual(hc.check_architecture_map(root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

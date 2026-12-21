@@ -412,6 +412,27 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_architecture_map(root: pathlib.Path) -> list[str]:
+    """Verify docs/architecture-map.md matches workspace_graph.render_architecture_map()."""
+    tools_dir = str(pathlib.Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import workspace_graph as wg
+
+    map_path = root / wg.ARCHITECTURE_MAP_REL
+    if not map_path.is_file():
+        return [
+            f"Missing {wg.ARCHITECTURE_MAP_REL}; run `python tools/workspace_graph.py map --write`"
+        ]
+    expected = wg.render_architecture_map(wg.load_workspace(root))
+    actual = map_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    if actual != expected:
+        return [
+            f"Stale {wg.ARCHITECTURE_MAP_REL}; run `python tools/workspace_graph.py map --write`"
+        ]
+    return []
+
+
 def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = True) -> None:
     missing = [f for f in REQUIRED_FILES if not (root / f).is_file()]
     if missing:
@@ -600,6 +621,10 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     size_errors = check_file_sizes(root, members)
     if size_errors:
         raise SystemExit("File size ratchet violations:\n" + "\n".join(size_errors))
+
+    map_errors = check_architecture_map(root)
+    if map_errors:
+        raise SystemExit("Architecture map drift:\n" + "\n".join(map_errors))
 
     print("Hygiene checks passed.")
 

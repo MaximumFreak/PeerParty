@@ -5,7 +5,10 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 
 ## Layout
 
-The workspace has 52 crates (see `Cargo.toml`):
+The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
+`docs/architecture-map.md`; scoped subsystem guides live in `core/AGENTS.md`,
+`hook/AGENTS.md`, `hook_video/AGENTS.md`, `host/AGENTS.md`, `shell_ui/AGENTS.md`, and
+`vk_layer/AGENTS.md`):
 
 - `base`: low-level primitives shared across hooks, app, and LAN core (`sync` including
   non-poisoning locks and `traced::Mutex`, `seqlock`, `com` RAII `ComPtr<T>`/`ComRef<'a, T>`,
@@ -96,7 +99,9 @@ The workspace has 52 crates (see `Cargo.toml`):
 
 - Fast local CI-parity check: `python tools/verify.py` checks only affected crates (hygiene,
   `tools` unit tests, `rustfmt`, `clippy`, non-test `peerparty` binary check, and tests);
-  pass `--all` for the full workspace (`--dry-run` prints the plan without executing).
+  pass `--all` for the full workspace, `--dry-run` to preview the plan, `--fix` to format,
+  regenerate `docs/architecture-map.md`, and tighten baselines first, or `--json` for
+  structured step results.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
   pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `app/build.rs`

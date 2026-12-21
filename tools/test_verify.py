@@ -129,6 +129,52 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertNotIn("peerparty_hook", by_name["tests"].cmd)
         self.assertIn("peerparty_vk_layer", by_name["tests"].cmd)
 
+    def test_build_fix_steps_order(self) -> None:
+        steps = verify.build_fix_steps("python")
+        self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-map", "fix-baseline"])
+
+    def test_run_steps_json_pass_and_fail(self) -> None:
+        import contextlib
+        import io
+        import json
+
+        ok_steps = [verify.Step("ok-step", (sys.executable, "-c", "print('hello')"))]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                ok_steps,
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                warnings=["w1"],
+                platform_name="win32",
+                as_json=True,
+            )
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["warnings"], ["w1"])
+        self.assertEqual(data["steps"][0]["name"], "ok-step")
+        self.assertEqual(data["steps"][0]["tail"], "")
+
+        fail_steps = [
+            verify.Step("fail-step", (sys.executable, "-c", "import sys; print('boom'); sys.exit(3)")),
+            verify.Step("skipped-step", (sys.executable, "-c", "print('never')")),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                fail_steps,
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                warnings=[],
+                platform_name="win32",
+                as_json=True,
+            )
+        self.assertEqual(rc, 3)
+        data = json.loads(buf.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertEqual(len(data["steps"]), 1)
+        self.assertEqual(data["steps"][0]["rc"], 3)
+        self.assertIn("boom", data["steps"][0]["tail"])
+
 
 if __name__ == "__main__":
     unittest.main()

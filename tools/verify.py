@@ -352,6 +352,15 @@ def build_plan(
     return plan, steps, warnings
 
 
+def build_fix_steps(python_exe: str = sys.executable) -> list[Step]:
+    """Return auto-fix steps executed before verification when `--fix` is supplied."""
+    return [
+        Step("fix-fmt", ("cargo", "fmt", "--all")),
+        Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")),
+        Step("fix-baseline", (python_exe, "tools/hygiene_check.py", "--tighten-baseline")),
+    ]
+
+
 def _format_cmd(cmd: tuple[str, ...]) -> str:
     parts = []
     for tok in cmd:
@@ -360,6 +369,86 @@ def _format_cmd(cmd: tuple[str, ...]) -> str:
         else:
             parts.append(tok)
     return " ".join(parts)
+
+
+def run_steps(
+    steps: list[Step],
+    *,
+    root: pathlib.Path,
+    warnings: list[str],
+    platform_name: str,
+    as_json: bool,
+) -> int:
+    """Execute verification steps, emitting structured JSON when `as_json` is True."""
+    if not as_json:
+        for w in warnings:
+            print(f"WARN: {w}", file=sys.stderr)
+
+    step_results: list[dict[str, object]] = []
+    t_all = time.monotonic()
+    exit_code = 0
+    for s in steps:
+        env = os.environ.copy()
+        env.update(s.env)
+        if not as_json:
+            print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
+        t0 = time.monotonic()
+        if as_json:
+            res = subprocess.run(
+                s.cmd,
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            tail = "" if res.returncode == 0 else "\n".join((res.stdout or "").splitlines()[-40:])
+        else:
+            res = subprocess.run(s.cmd, cwd=root, env=env)
+            tail = ""
+        dt = time.monotonic() - t0
+        ok = res.returncode == 0
+        step_results.append(
+            {
+                "name": s.name,
+                "ok": ok,
+                "rc": res.returncode,
+                "duration_s": round(dt, 2),
+                "tail": tail,
+            }
+        )
+        if not as_json:
+            status = "PASS" if ok else f"FAIL (rc={res.returncode})"
+            print(f"<== [{s.name}] {status} in {dt:.1f}s", flush=True)
+        if not ok:
+            exit_code = res.returncode or 1
+            break
+
+    total = time.monotonic() - t_all
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": exit_code == 0,
+                    "platform": platform_name,
+                    "total_s": round(total, 2),
+                    "warnings": warnings,
+                    "steps": step_results,
+                },
+                indent=2,
+            )
+        )
+        return exit_code
+
+    if exit_code != 0:
+        failed_name = step_results[-1]["name"]
+        print(f"\nverify FAILED at `{failed_name}` after {total:.1f}s")
+        return exit_code
+
+    summary = ", ".join(f"{r['name']}={r['duration_s']:.1f}s" for r in step_results)
+    print(f"\nverify PASS ({len(step_results)} steps in {total:.1f}s): {summary}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -371,8 +460,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", default="origin/main", help="Git base ref for --changed (default: origin/main)")
     parser.add_argument("--no-x86", action="store_true", help="Skip i686-pc-windows-msvc clippy")
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
+    parser.add_argument("--fix", action="store_true", help="Auto-format, regenerate architecture map, and tighten baselines before checks")
     parser.add_argument("--dry-run", action="store_true", help="Print planned steps without running them")
-    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit dry-run plan as JSON")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (for both --dry-run and real runs)")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -393,6 +483,8 @@ def main(argv: list[str] | None = None) -> int:
         has_nextest=has_nextest,
         has_i686_target=has_i686,
     )
+    if args.fix:
+        steps = [*build_fix_steps(), *steps]
 
     if args.dry_run:
         if args.as_json:
@@ -418,31 +510,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {i}. [{s.name}] {_format_cmd(s.cmd)}")
         return 0
 
-    for w in warnings:
-        print(f"WARN: {w}", file=sys.stderr)
-
-    results: list[tuple[str, bool, float]] = []
-    t_all = time.monotonic()
-    for s in steps:
-        print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
-        env = os.environ.copy()
-        env.update(s.env)
-        t0 = time.monotonic()
-        res = subprocess.run(s.cmd, cwd=root, env=env)
-        dt = time.monotonic() - t0
-        ok = res.returncode == 0
-        results.append((s.name, ok, dt))
-        status = "PASS" if ok else f"FAIL (rc={res.returncode})"
-        print(f"<== [{s.name}] {status} in {dt:.1f}s", flush=True)
-        if not ok:
-            total = time.monotonic() - t_all
-            print(f"\nverify FAILED at `{s.name}` after {total:.1f}s")
-            return res.returncode or 1
-
-    total = time.monotonic() - t_all
-    summary = ", ".join(f"{name}={dt:.1f}s" for name, _, dt in results)
-    print(f"\nverify PASS ({len(results)} steps in {total:.1f}s): {summary}")
-    return 0
+    return run_steps(
+        steps,
+        root=root,
+        warnings=warnings,
+        platform_name=platform_name,
+        as_json=args.as_json,
+    )
 
 
 if __name__ == "__main__":

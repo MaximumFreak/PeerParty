@@ -701,3 +701,12 @@ fn persistent_callback_lifetime_and_reentrant_free() {
         Discord_Client_Drop(&mut client);
     }
 }
+
+#[test]
+fn resolve_maps_client_handles_and_rejects_unknown() {
+    assert!(super::resolve("Discord_Client_Init").is_some_and(|addr| addr != 0));
+    assert!(super::resolve("Discord_RunCallbacks").is_some_and(|addr| addr != 0));
+    assert!(super::resolve("Discord_UserHandle_DisplayName").is_some_and(|addr| addr != 0));
+    assert!(super::resolve("Discord_VoiceStateHandle_SelfMute").is_some_and(|addr| addr != 0));
+    assert_eq!(super::resolve("Discord_NonExistent_Export"), None);
+}
