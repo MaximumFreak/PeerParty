@@ -216,6 +216,24 @@ class LiveWorkspaceTests(unittest.TestCase):
                     queue.append(dep)
         self.assertEqual(tuple(sorted(seen)), g.hook_closure)
 
+    def test_architecture_map_and_scoped_agents_classification(self) -> None:
+        g = wg.load_workspace()
+        rendered = wg.render_architecture_map(g)
+        for m in g.members:
+            self.assertIn(f"| `{m}` |", rendered)
+        self.assertEqual(wg.detect_unsafe_policy(g.root, "ui_kit"), "forbid")
+        self.assertEqual(wg.detect_unsafe_policy(g.root, "shell_ui"), "forbid (prod)")
+        self.assertEqual(wg.detect_unsafe_policy(g.root, "steamos"), "deny")
+        self.assertEqual(wg.detect_unsafe_policy(g.root, "hook"), "confined")
+
+        map_path = g.root / wg.ARCHITECTURE_MAP_REL
+        self.assertTrue(map_path.is_file(), f"Missing {wg.ARCHITECTURE_MAP_REL}")
+        self.assertEqual(map_path.read_text(encoding="utf-8").replace("\r\n", "\n"), rendered)
+
+        self.assertRegex("core/AGENTS.md", wg.NON_CODE_RE)
+        self.assertRegex("hook_video/AGENTS.md", wg.NON_CODE_RE)
+        self.assertNotRegex("core/src/lib.rs", wg.NON_CODE_RE)
+
     def test_workspace_graph_watched_paths_exist(self) -> None:
         g = wg.load_workspace()
         root = g.root
