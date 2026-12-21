@@ -483,6 +483,61 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("bad.rs:3" in e and "remote_ip" in e for e in errs), errs)
             self.assertFalse(any("good.rs:2" in e for e in errs), errs)
             self.assertFalse(any("good.rs:3" in e for e in errs), errs)
+            self.assertFalse(any("good.rs:4" in e for e in errs), errs)
+
+    def test_check_ip_redaction_char_literals_raw_strings_single_arg_and_nested_redact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "cases.rs").write_text(
+                "fn f(peer_addr: SocketAddr, remote_ip: IpAddr, s: &str) {\n"
+                "    log!(\"delim {}\", s.contains(')'), peer_addr);\n"
+                "    log!(r#\"raw {peer_addr}\"#);\n"
+                '    let _ = "log!(peer_addr)";\n'
+                "    self.note(peer_addr.to_string());\n"
+                '    self.note("plain message");\n'
+                '    log!("{remote_ip}", helper(remote_ip = redact::addr(remote_ip)));\n'
+                '    log!["bracket {peer_addr}"];\n'
+                '    log!{"brace {peer_addr}"};\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ip_redaction(root, ["core/src"], allowlist=frozenset())
+            self.assertTrue(any("cases.rs:2" in e and "peer_addr" in e for e in errs), errs)
+            self.assertFalse(any("cases.rs:4" in e for e in errs), errs)
+            self.assertTrue(any("cases.rs:5" in e and "peer_addr" in e for e in errs), errs)
+            self.assertFalse(any("cases.rs:6" in e for e in errs), errs)
+            self.assertTrue(any("cases.rs:7" in e and "remote_ip" in e for e in errs), errs)
+            self.assertTrue(any("cases.rs:8" in e and "peer_addr" in e for e in errs), errs)
+            self.assertTrue(any("cases.rs:9" in e and "peer_addr" in e for e in errs), errs)
+
+    def test_check_own_socket_registration_flags_stale_allowlist_and_ignores_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "hook_demo" / "src"
+            src.mkdir(parents=True)
+            (src / "now_own.rs").write_text(
+                "fn start() {\n"
+                '    let _ = TcpListener::bind("127.0.0.1:0");\n'
+                "    peerparty_core::own::tcp(1234).forever();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (src / "str_only.rs").write_text(
+                'fn doc() { let _ = "TcpListener::bind(0)"; }\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_own_socket_registration(
+                root,
+                ["hook_demo/src"],
+                allowlist=frozenset({
+                    ("hook_demo/src/now_own.rs", "tcp"),
+                    ("hook_demo/src/str_only.rs", "tcp"),
+                }),
+            )
+            self.assertTrue(any("now_own.rs" in e and "own::tcp()" in e for e in errs), errs)
+            self.assertTrue(any("str_only.rs" in e and "TcpListener::bind not found" in e for e in errs), errs)
 
     def test_check_ip_redaction_skips_cfg_test_and_respects_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -579,6 +634,62 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("DNS has unknown" in e and "ghost" in e for e in errs), errs)
             self.assertTrue(any("SCHANNEL has `alpha`" in e for e in errs), errs)
             self.assertTrue(any("INVITES missing" in e and "beta" in e for e in errs), errs)
+
+    def test_check_catalog_sync_ignores_commented_out_fields_and_braces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "protocol" / "src").mkdir(parents=True)
+            (root / "hook" / "src" / "hub").mkdir(parents=True)
+            (root / "hook" / "src" / "watch").mkdir(parents=True)
+
+            (root / "protocol" / "src" / "catalog.rs").write_text(
+                "pub const SDKS: &[SdkEntry] = &[\n"
+                "    SdkEntry {\n"
+                '        layer: Some("alpha"),\n'
+                "        // uses_https: true,\n"
+                "        // is_lobby_carrier: true,\n"
+                '        // stray closing bracket ]\n'
+                '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
+                "    },\n"
+                "];\n"
+                "pub const LAYERS: &[LayerEntry] = &[\n"
+                '    service("alpha", true),\n'
+                '    // service("ghost", true),\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            (root / "hook" / "src" / "hub" / "mod.rs").write_text(
+                "pub static DNS: &[&DnsService] = &[];\n"
+                "pub static HTTPS: &[&HttpsService] = &[];\n"
+                "pub static SCHANNEL: &[&SchannelService] = &[];\n"
+                "pub static INVITES: &[&InviteCarrier] = &[];\n",
+                encoding="utf-8",
+            )
+            (root / "protocol" / "src" / "detect.rs").write_text(
+                "pub enum DetectedSdk {\n    Alpha,\n    // Ghost,\n}\n"
+                "impl DetectedSdk {\n"
+                "    pub const ALL: &[DetectedSdk] = &[\n"
+                "        DetectedSdk::Alpha,\n"
+                "    ];\n"
+                "    pub fn layer(self) -> &'static str {\n"
+                "        match self {\n"
+                '            DetectedSdk::Alpha => "alpha",\n'
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "hook" / "src" / "watch" / "sdk.rs").write_text(
+                "pub enum Sdk {\n    Alpha,\n}\n"
+                "pub fn label(sdk: Sdk) -> &'static str {\n"
+                '    match sdk { Sdk::Alpha => "alpha" }\n'
+                "}\n"
+                "pub fn is_anticheat(path: &str) -> bool {\n"
+                "    peerparty_protocol::catalog::is_anticheat_name(path)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_catalog_sync(root), [])
 
 
 if __name__ == "__main__":

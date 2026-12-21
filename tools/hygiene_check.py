@@ -75,7 +75,7 @@ REDACT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 RAW_BIND_RE = re.compile(r"\b(TcpListener|UdpSocket)::bind\s*\(")
 OWN_REG_TCP_RE = re.compile(r"\bown::tcp\s*\(")
 OWN_REG_UDP_RE = re.compile(r"\bown::udp\s*\(")
-LOG_OR_NOTE_RE = re.compile(r"(?:\blog!|\bnote\s*\()")
+LOG_OR_NOTE_RE = re.compile(r"(?:\blog!\s*[\(\[\{]|\bnote\s*\()")
 SENSITIVE_ADDR_VAR_NAMES = (
     r"(?:peer_addr|remote_addr|src_addr|dst_addr|from_addr|client_addr|socket_addr|"
     r"peer_ip|remote_ip|src_ip|dst_ip|from_ip|client_ip|public_ip|public_addr|"
@@ -747,6 +747,133 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def _skip_rust_literal(text: str, i: int) -> int | None:
+    """If a Rust raw/normal string or char literal starts at `i`, return index right after it."""
+    n = len(text)
+    ch = text[i]
+    # Raw string literal: r"...", r#"..."#, br"...", br#"..."#.
+    if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+        j = i + 1
+        while j < n and text[j] == "#":
+            j += 1
+        if j < n and text[j] == '"':
+            hashes = j - (i + 1)
+            end_tok = '"' + ("#" * hashes)
+            k = text.find(end_tok, j + 1)
+            return n if k == -1 else k + len(end_tok)
+    if (
+        ch == "b"
+        and i + 1 < n
+        and text[i + 1] == "r"
+        and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+    ):
+        j = i + 2
+        while j < n and text[j] == "#":
+            j += 1
+        if j < n and text[j] == '"':
+            hashes = j - (i + 2)
+            end_tok = '"' + ("#" * hashes)
+            k = text.find(end_tok, j + 1)
+            return n if k == -1 else k + len(end_tok)
+    # Normal/byte string literal.
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            if text[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if text[j] == '"':
+                return j + 1
+            j += 1
+        return n
+    # Char literal (avoid swallowing Rust lifetimes like `'a` or `'static`).
+    if ch == "'":
+        if i + 2 < n and text[i + 1] == "\\":
+            end_q = text.find("'", i + 3)
+            if end_q != -1 and end_q - i <= 10:
+                return end_q + 1
+        elif i + 2 < n and text[i + 2] == "'":
+            return i + 3
+    return None
+
+
+def _mask_rust_literals(text: str) -> str:
+    """Replace Rust string/raw-string/char literals with spaces, preserving newlines and length."""
+    n = len(text)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        end = _skip_rust_literal(text, i)
+        if end is not None:
+            seg = text[i:end]
+            out.append("".join("\n" if c == "\n" else " " for c in seg))
+            i = end
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _strip_rust_line_comments(text: str) -> str:
+    """Strip `//` line comments outside Rust string/raw-string/char literals."""
+    n = len(text)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        end = _skip_rust_literal(text, i)
+        if end is not None:
+            out.append(text[i:end])
+            i = end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_top_level_args(args_str: str) -> list[str]:
+    """Split call arguments on top-level commas (outside nested `()`, `[]`, `{}`, and literals)."""
+    args: list[str] = []
+    start = 0
+    depth = 0
+    i = 0
+    n = len(args_str)
+    while i < n:
+        end = _skip_rust_literal(args_str, i)
+        if end is not None:
+            i = end
+            continue
+        ch = args_str[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            args.append(args_str[start:i])
+            start = i + 1
+        i += 1
+    tail = args_str[start:]
+    if tail.strip() or args:
+        args.append(tail)
+    return args
+
+
+def _is_bare_string_literal(expr: str) -> bool:
+    """Return True if `expr` (stripped) is a single Rust string/raw-string literal."""
+    s = expr.strip()
+    if not s:
+        return False
+    end = _skip_rust_literal(s, 0)
+    return end == len(s) and s[0] in ('"', 'r', 'b')
+
+
 def check_own_socket_registration(
     root: pathlib.Path,
     hook_src_dirs: list[str],
@@ -763,9 +890,21 @@ def check_own_socket_registration(
         if not p.is_file():
             errors.append(f"Stale own_socket_allowlist path (file missing): {rel}")
             continue
-        expected_bind = "TcpListener::bind" if proto == "tcp" else "UdpSocket::bind"
-        if not any(expected_bind in code for _, _, code in iter_prod_lines(p)):
+        expected_cls = "TcpListener" if proto == "tcp" else "UdpSocket"
+        expected_bind = f"{expected_cls}::bind"
+        own_re = OWN_REG_TCP_RE if proto == "tcp" else OWN_REG_UDP_RE
+        has_bind = False
+        has_own = False
+        for _, _, code in iter_prod_lines(p):
+            masked = _mask_rust_literals(code)
+            if any(m.group(1) == expected_cls for m in RAW_BIND_RE.finditer(masked)):
+                has_bind = True
+            if own_re.search(masked):
+                has_own = True
+        if not has_bind:
             errors.append(f"Stale own_socket_allowlist entry ({expected_bind} not found): {rel}")
+        elif has_own:
+            errors.append(f"Stale own_socket_allowlist entry (own::{proto}() now called): {rel}")
 
     for src_rel in hook_src_dirs:
         src_dir = root / src_rel
@@ -780,14 +919,15 @@ def check_own_socket_registration(
             has_own_tcp = False
             has_own_udp = False
             for line_no, _, code in iter_prod_lines(f):
-                for m in RAW_BIND_RE.finditer(code):
+                masked = _mask_rust_literals(code)
+                for m in RAW_BIND_RE.finditer(masked):
                     if m.group(1) == "TcpListener" and tcp_bind_line is None:
                         tcp_bind_line = line_no
                     elif m.group(1) == "UdpSocket" and udp_bind_line is None:
                         udp_bind_line = line_no
-                if OWN_REG_TCP_RE.search(code):
+                if OWN_REG_TCP_RE.search(masked):
                     has_own_tcp = True
-                if OWN_REG_UDP_RE.search(code):
+                if OWN_REG_UDP_RE.search(masked):
                     has_own_udp = True
             if tcp_bind_line is not None and not has_own_tcp and (rel, "tcp") not in allowlist:
                 errors.append(
@@ -829,31 +969,27 @@ def _strip_redact_and_safe_addr_calls(text: str) -> str:
     return out
 
 
-def _extract_balanced_call(text: str, open_paren_idx: int) -> tuple[str, int]:
-    """Extract call arguments from `(` at `open_paren_idx` to matching `)`."""
+def _extract_balanced_call(text: str, open_idx: int) -> tuple[str, int]:
+    """Extract call arguments from `(`, `[`, or `{` at `open_idx` to matching close delimiter."""
+    open_ch = text[open_idx]
+    close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
     depth = 0
-    in_str = False
-    i = open_paren_idx
+    i = open_idx
     n = len(text)
     while i < n:
+        end = _skip_rust_literal(text, i)
+        if end is not None:
+            i = end
+            continue
         ch = text[i]
-        if in_str:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-        else:
-            if ch == '"':
-                in_str = True
-            elif ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    return text[open_paren_idx + 1:i], i + 1
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1:i], i + 1
         i += 1
-    return text[open_paren_idx + 1:], n
+    return text[open_idx + 1:], n
 
 
 def check_ip_redaction(
@@ -877,26 +1013,28 @@ def check_ip_redaction(
             for line_no, _, code in iter_prod_lines(f):
                 prod_lines[line_no - 1] = code
             prod = "\n".join(prod_lines)
+            masked_prod = _mask_rust_literals(prod)
             pos = 0
             while True:
-                m = LOG_OR_NOTE_RE.search(prod, pos)
+                m = LOG_OR_NOTE_RE.search(masked_prod, pos)
                 if not m:
                     break
                 ln = prod[:m.start()].count("\n") + 1
-                open_paren = prod.find("(", m.start())
-                if open_paren == -1 or (open_paren - m.end()) > 4:
-                    pos = m.end()
-                    continue
-                args_str, end_pos = _extract_balanced_call(prod, open_paren)
+                open_idx = m.end() - 1
+                is_note = m.group(0).lstrip().startswith("note")
+                args_str, end_pos = _extract_balanced_call(prod, open_idx)
                 pos = end_pos
+                top_args = _split_top_level_args(args_str)
                 # 1. Direct inline format interpolation `{peer_addr}` etc. inside string literals.
                 flagged_var: str | None = None
-                no_strs = re.sub(r'"(?:\\.|[^"\\])*"', '""', args_str)
                 for sm in re.finditer(r'"((?:\\.|[^"\\])*)"', args_str):
                     for fm in INLINE_RAW_ADDR_FMT_RE.finditer(sm.group(1)):
                         var = fm.group(1)
-                        # Skip `{var}` when explicitly bound to a redacted expression (`var = redact::...`).
-                        if re.search(rf"\b{re.escape(var)}\s*=\s*redact::", no_strs):
+                        # Skip `{var}` only when a top-level argument binds it to `redact::...`.
+                        if any(
+                            re.match(rf"^\s*{re.escape(var)}\s*=\s*redact::", arg)
+                            for arg in top_args[1:]
+                        ):
                             continue
                         flagged_var = var
                         break
@@ -904,12 +1042,19 @@ def check_ip_redaction(
                         break
                 # 2. Bare variable arguments outside string literals and outside redact::*(...).
                 if flagged_var is None:
-                    sanitized = _strip_redact_and_safe_addr_calls(no_strs)
-                    # Skip the first argument if it's a single string literal without `{}`.
-                    comma_idx = sanitized.find(",")
-                    if comma_idx != -1:
-                        rest = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\s*=", "", sanitized[comma_idx + 1:])
-                        am = ARG_RAW_ADDR_RE.search(rest)
+                    if len(top_args) == 1 and is_note and not _is_bare_string_literal(top_args[0]):
+                        sanitized = _strip_redact_and_safe_addr_calls(_mask_rust_literals(top_args[0]))
+                        am = ARG_RAW_ADDR_RE.search(sanitized)
+                        if am:
+                            flagged_var = am.group(1)
+                    elif len(top_args) > 1:
+                        rest_parts = []
+                        for arg in top_args[1:]:
+                            masked_arg = _mask_rust_literals(arg)
+                            sanitized_arg = _strip_redact_and_safe_addr_calls(masked_arg)
+                            sanitized_arg = re.sub(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=", "", sanitized_arg)
+                            rest_parts.append(sanitized_arg)
+                        am = ARG_RAW_ADDR_RE.search(", ".join(rest_parts))
                         if am:
                             flagged_var = am.group(1)
                 if flagged_var is not None and (rel, flagged_var) not in allowlist:
@@ -930,14 +1075,29 @@ def _extract_rust_block(text: str, marker: str) -> str | None:
     if start == -1:
         return None
     depth = 0
-    for i in range(start, len(text)):
+    i = start
+    n = len(text)
+    while i < n:
         ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end_c = text.find("*/", i + 2)
+            i = n if end_c == -1 else end_c + 2
+            continue
+        end = _skip_rust_literal(text, i)
+        if end is not None:
+            i = end
+            continue
         if ch == open_ch:
             depth += 1
         elif ch == close_ch:
             depth -= 1
             if depth == 0:
                 return text[start + 1:i]
+        i += 1
     return None
 
 
@@ -967,7 +1127,7 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
     if errors:
         return errors
 
-    cat_text = catalog_path.read_text(encoding="utf-8")
+    cat_text = _strip_rust_line_comments(catalog_path.read_text(encoding="utf-8"))
     layers_body = _extract_rust_block(cat_text, "pub const LAYERS: &[LayerEntry] = &[")
     sdks_body = _extract_rust_block(cat_text, "pub const SDKS: &[SdkEntry] = &[")
     if layers_body is None:
@@ -1007,7 +1167,7 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         errors.append(f"protocol/src/catalog.rs: duplicate SDKS ids: {', '.join(dups)}")
 
     # Verify hook/src/hub/mod.rs tables against catalog.rs.
-    hub_text = hub_path.read_text(encoding="utf-8")
+    hub_text = _strip_rust_line_comments(hub_path.read_text(encoding="utf-8"))
     hub_https = set(_parse_hub_modules(hub_text, "HTTPS"))
     hub_dns = set(_parse_hub_modules(hub_text, "DNS"))
     hub_schannel = set(_parse_hub_modules(hub_text, "SCHANNEL"))
@@ -1029,7 +1189,7 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         errors.append(f"hook/src/hub/mod.rs: INVITES has unknown catalog layer `{extra}`")
 
     # Verify protocol/src/detect.rs (re-exported by scan/src/compat.rs).
-    detect_text = detect_path.read_text(encoding="utf-8")
+    detect_text = _strip_rust_line_comments(detect_path.read_text(encoding="utf-8"))
     enum_body = _extract_rust_block(detect_text, "pub enum DetectedSdk {")
     all_body = _extract_rust_block(detect_text, "pub const ALL: &[DetectedSdk] = &[")
     layer_fn_m = re.search(r"pub\s+fn\s+layer\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", detect_text)
@@ -1051,7 +1211,7 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
                 errors.append(f"protocol/src/detect.rs: DetectedSdk::{var} maps to unknown layer `{lid}`")
 
     # Verify hook/src/watch/sdk.rs shares catalog anti-cheat list and labels every Sdk variant.
-    watch_text = watch_sdk_path.read_text(encoding="utf-8")
+    watch_text = _strip_rust_line_comments(watch_sdk_path.read_text(encoding="utf-8"))
     if "catalog::is_anticheat_name" not in watch_text:
         errors.append("hook/src/watch/sdk.rs: must delegate is_anticheat() to catalog::is_anticheat_name")
     wsdk_body = _extract_rust_block(watch_text, "pub enum Sdk {")
