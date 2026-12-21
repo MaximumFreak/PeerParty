@@ -32,10 +32,42 @@ allow = [
 ]
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
+skip = [
+    # Legacy bitflags 1.x pulled by region (vendored retour)
+    { crate = "bitflags@1.3.2", reason = "transitive via region (retour)" },
+    # Dual calloop stacks on Linux Wayland: winit (0.13) vs smithay-clipboard (0.14)
+    { crate = "calloop@0.13.0", reason = "transitive via winit / smithay-client-toolkit 0.19" },
+    { crate = "calloop-wayland-source@0.3.0", reason = "transitive via smithay-client-toolkit 0.19" },
+    # Paired with hashbrown 0.15 (petgraph) vs 0.17 (indexmap / wgpu / vello)
+    { crate = "foldhash@0.1.5", reason = "transitive via hashbrown 0.15 (petgraph)" },
+    # Three majors in tree: peerparty_base/rand_core (0.2), ahash (0.3), jobserver (0.4)
+    { crate = "getrandom@0.2.17", reason = "direct/transitive via peerparty_base & rand_core 0.6" },
+    { crate = "getrandom@0.3.4", reason = "transitive via ahash 0.8" },
+    # petgraph uses hashbrown 0.15; indexmap/wgpu/vello use 0.17
+    { crate = "hashbrown@0.15.5", reason = "transitive via petgraph 0.8" },
+    # Paired with rustix 0.38 (winit / calloop 0.13) vs rustix 1.1
+    { crate = "linux-raw-sys@0.4.15", reason = "transitive via rustix 0.38" },
+    # png uses miniz_oxide 0.8; flate2 uses 0.9
+    { crate = "miniz_oxide@0.8.9", reason = "transitive via png 0.18" },
+    # naga/wgpu-core use rustc-hash 1.1; type-map uses 2.1
+    { crate = "rustc-hash@1.1.0", reason = "transitive via naga / wgpu-core" },
+    # winit/calloop 0.13 use rustix 0.38; wayland-*/polling/x11rb use 1.1
+    { crate = "rustix@0.38.44", reason = "transitive via winit / calloop 0.13" },
+    # winit uses smithay-client-toolkit 0.19; smithay-clipboard uses 0.20
+    { crate = "smithay-client-toolkit@0.19.2", reason = "transitive via winit 0.30" },
+    # Proc-macro derives split across syn 2.x and syn 3.x
+    { crate = "syn@2.0.119", reason = "transitive via curve25519-dalek / thiserror 1 / zerocopy / zeroize derives" },
+    # calloop 0.13/sctk 0.19 use thiserror 1.x; wgpu/naga/wl-clipboard-rs use 2.x
+    { crate = "thiserror@1.0.69", reason = "transitive via calloop 0.13 / smithay-client-toolkit 0.19" },
+    { crate = "thiserror-impl@1.0.69", reason = "transitive via thiserror 1.0" },
+    # Windows sys bindings split: glutin/os_pipe/region/winit (0.52), rustix 0.38 (0.59), workspace (0.61)
+    { crate = "windows-sys@0.52.0", reason = "transitive via glutin / os_pipe / region / winit" },
+    { crate = "windows-sys@0.59.0", reason = "transitive via rustix 0.38" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -15,7 +15,7 @@ Injected DLL (`peerparty_hook.dll`, x64 and x86) wiring `hook_rt` and all extrac
 - **Locks:** Use `traced::Mutex` in strictly ascending `LockLevel` order (`DetourRegistry=1`, `HookArena=2`, `SwappedTable=3`, `Video=4`, `Input=5`, `Window=6`, `SdkState=7`, `Net=8`). Never hold internal locks across callbacks, detour arming, or OS/COM callouts.
 - **Anti-cheat stop:** Never weaken detection or termination when anti-cheat modules load.
 - **No brittle unwraps & centralized env:** CI bans `.unwrap()` on fallible lookups and raw `"PEERPARTY_..."` literals outside `protocol/src/env.rs`.
-- **Adding a layer:** Keep `protocol/src/catalog.rs`, `protocol/src/env.rs`, `hook/src/hub/mod.rs`, `hook/src/watch/`, `scan/src/compat.rs`, and `docs/design.md` in sync.
+- **Adding a layer:** Scaffold new BaaS hook crates with `python3 tools/new_sdk.py --name <slug> --display "<Name>"` (supports `--dry-run`) and keep `protocol/src/catalog.rs`, `protocol/src/env.rs`, `hook/src/hub/mod.rs`, `hook/src/watch/`, `scan/src/compat.rs`, and `docs/design.md` in sync.
 
 ## Verification
 - `cargo clippy --locked --no-deps --lib -p peerparty_hook -- -D warnings -D dead_code -D unused_imports`
