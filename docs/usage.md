@@ -25,7 +25,7 @@ connected. It finds what's installed on any PC:
 - **GOG**: GOG Galaxy's registry entries.
 - **Game folders**: every subfolder of the folders in the list, `C:\Games` to begin
   with. Add others, or remove `C:\Games`, in Settings > Library. Folders starting with
-  `.` are skipped. A folder's program is picked by `scan/src/mainexe.rs`:
+  `.` are skipped. A folder's program is picked by `scan/src/mainexe/`:
   a Unity game's exe, else one named after the folder, else the largest, skipping
   redistributables and old-renderer builds beside a newer one and ranking tools (an
   editor, a packer, a server) last. If it picks the wrong one, Change… under the game's

@@ -43,7 +43,6 @@ windows-sys = { workspace = true }
 # process checks (backend/linux, platform/linux.rs); the window through X11 or Wayland.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-eframe = { workspace = true, features = ["x11", "wayland"] }
 
 [build-dependencies]
 peerparty_protocol = { path = "../protocol" }

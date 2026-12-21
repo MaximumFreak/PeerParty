@@ -162,6 +162,23 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("peerparty_rt", linux_by_name["doc-check"].cmd)
         self.assertEqual(linux_by_name["doc-check"].env["RUSTDOCFLAGS"], "-D warnings")
 
+        for plat, py in (("win32", "python"), ("linux", "python3")):
+            _, scan_steps, _ = verify.build_plan(
+                self.graph,
+                platform_name=plat,
+                changed_files=["scan/src/lib.rs"],
+                run_all=False,
+                include_x86=False,
+                skip_tests=True,
+                has_nextest=True,
+                has_i686_target=False,
+                python_exe=py,
+            )
+            by_name = {s.name: s for s in scan_steps}
+            self.assertIn("doc-check", by_name)
+            self.assertIn("peerparty_scan", by_name["doc-check"].cmd)
+            self.assertEqual(by_name["doc-check"].env["RUSTDOCFLAGS"], "-D warnings")
+
     def test_build_fix_steps_order(self) -> None:
         steps = verify.build_fix_steps("python")
         self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-map", "fix-baseline"])

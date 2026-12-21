@@ -32,6 +32,7 @@ pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
         } else {
             0
         };
+    // SAFETY: `k` and `v` are NUL-terminated UTF-16 strings; `buf` holds `len` bytes matching `buf.len() * 2`.
     let rc = unsafe {
         RegGetValueW(
             root(&hive),
@@ -60,13 +61,16 @@ pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
         } else {
             0
         };
-    if unsafe { RegOpenKeyExW(root(&hive), k.as_ptr(), 0, access, &mut h) } != 0 {
+    // SAFETY: `k` is a NUL-terminated UTF-16 key name and `h` is a valid out-parameter.
+    let open_rc = unsafe { RegOpenKeyExW(root(&hive), k.as_ptr(), 0, access, &mut h) };
+    if open_rc != 0 {
         return Vec::new();
     }
     let mut out = Vec::new();
     for i in 0.. {
         let mut name = [0u16; 256];
         let mut len = name.len() as u32;
+        // SAFETY: `h` is an open registry key and `name` holds `len` UTF-16 code units.
         let rc = unsafe {
             RegEnumKeyExW(
                 h,
@@ -84,6 +88,7 @@ pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
         }
         out.push(String::from_utf16_lossy(&name[..len as usize]));
     }
+    // SAFETY: `h` is an owned registry handle opened by `RegOpenKeyExW` above.
     unsafe { RegCloseKey(h) };
     out
 }
