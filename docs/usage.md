@@ -105,7 +105,7 @@ Italian, Dutch, Polish, Brazilian Portuguese, Russian, Ukrainian, Turkish, Japan
 Korean, and Simplified and Traditional Chinese; English for anything else), or the one
 picked in Settings > General (`language` in `ui.json`, `--set language=de`,
 `PEERPARTY_LANG`). The overlay follows it from the next game start. Logs and the
-command line stay in English. The translations are in `app/locales/`, one file
+command line stay in English. The translations are in `rt/locales/`, one file
 per language; a missing line shows in English.
 
 The window stays out of a running game's way: it draws only when something changes

@@ -23,19 +23,52 @@ enum Node {
     End,
 }
 
+use std::fmt;
+
+/// Error returned by [`Pattern::try_new`] when a pattern uses invalid or unsupported syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternError {
+    UnexpectedCloseParen { at: usize },
+    UnclosedGroup,
+    UnclosedNamedGroup,
+    UnclosedCharClass,
+    TrailingEscape,
+    NothingToRepeat { found: char },
+    UnsupportedRepeat { found: char },
+}
+
+impl fmt::Display for PatternError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnexpectedCloseParen { at } => write!(f, "unexpected ')' at byte {at}"),
+            Self::UnclosedGroup => f.write_str("unclosed group"),
+            Self::UnclosedNamedGroup => f.write_str("unclosed named group"),
+            Self::UnclosedCharClass => f.write_str("unclosed character class"),
+            Self::TrailingEscape => f.write_str("trailing escape '\\'"),
+            Self::NothingToRepeat { found } => write!(f, "nothing to repeat before '{found}'"),
+            Self::UnsupportedRepeat { found } => write!(f, "unsupported repeat '{found}'"),
+        }
+    }
+}
+
+impl std::error::Error for PatternError {}
+
 impl Pattern {
+    /// Parses `src` into a [`Pattern`]; a leading `(?i)` is allowed (case is always ignored).
+    pub fn try_new(src: &str) -> Result<Pattern, PatternError> {
+        let src = src.strip_prefix("(?i)").unwrap_or(src).as_bytes();
+        let mut at = 0;
+        let node = alt(src, &mut at)?;
+        if at != src.len() {
+            return Err(PatternError::UnexpectedCloseParen { at });
+        }
+        Ok(Pattern(node))
+    }
+
     /// `src` parsed; a leading `(?i)` is allowed (case is always ignored). Panics on
     /// syntax outside the subset above: the patterns are constants in this program.
     pub fn new(src: &str) -> Pattern {
-        let src = src.strip_prefix("(?i)").unwrap_or(src).as_bytes();
-        let mut at = 0;
-        let node = alt(src, &mut at);
-        assert!(
-            at == src.len(),
-            "pattern {:?}: unexpected ')' at {at}",
-            String::from_utf8_lossy(src)
-        );
-        Pattern(node)
+        Self::try_new(src).expect("invalid static pattern")
     }
 
     /// Where a match starting at `from` ends, if one does (the first the pattern's
@@ -60,20 +93,20 @@ impl Pattern {
     }
 }
 
-fn alt(p: &[u8], at: &mut usize) -> Node {
-    let first = seq(p, at);
+fn alt(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
+    let first = seq(p, at)?;
     if p.get(*at) != Some(&b'|') {
-        return first;
+        return Ok(first);
     }
     let mut options = vec![first];
     while p.get(*at) == Some(&b'|') {
         *at += 1;
-        options.push(seq(p, at));
+        options.push(seq(p, at)?);
     }
-    Node::Alt(options)
+    Ok(Node::Alt(options))
 }
 
-fn seq(p: &[u8], at: &mut usize) -> Node {
+fn seq(p: &[u8], at: &mut usize) -> Result<Node, PatternError> {
     let mut items = Vec::new();
     while let Some(&c) = p.get(*at) {
         let atom = match c {
@@ -81,37 +114,46 @@ fn seq(p: &[u8], at: &mut usize) -> Node {
             b'(' => {
                 *at += 1;
                 // A named group is matched like any other.
-                if p[*at..].starts_with(b"?P<") {
-                    *at += p[*at..]
-                        .iter()
-                        .position(|&b| b == b'>')
-                        .expect("named group")
-                        + 1;
+                if p.get(*at..).is_some_and(|rest| rest.starts_with(b"?P<")) {
+                    let close = p
+                        .get(*at..)
+                        .and_then(|rest| rest.iter().position(|&b| b == b'>'))
+                        .ok_or(PatternError::UnclosedNamedGroup)?;
+                    *at += close + 1;
                 }
-                let inner = alt(p, at);
-                assert_eq!(p.get(*at), Some(&b')'), "unclosed group");
+                let inner = alt(p, at)?;
+                if p.get(*at) != Some(&b')') {
+                    return Err(PatternError::UnclosedGroup);
+                }
                 *at += 1;
                 inner
             }
             b'[' => {
                 *at += 1;
                 let mut ranges = Vec::new();
-                while p[*at] != b']' {
-                    let lo = p[*at];
-                    if p[*at + 1] == b'-' && p[*at + 2] != b']' {
-                        ranges.push((lo, p[*at + 2]));
-                        *at += 3;
-                    } else {
-                        ranges.push((lo, lo));
+                loop {
+                    let &lo = p.get(*at).ok_or(PatternError::UnclosedCharClass)?;
+                    if lo == b']' {
                         *at += 1;
+                        break;
                     }
+                    if p.get(*at + 1) == Some(&b'-') {
+                        let &hi = p.get(*at + 2).ok_or(PatternError::UnclosedCharClass)?;
+                        if hi != b']' {
+                            ranges.push((lo, hi));
+                            *at += 3;
+                            continue;
+                        }
+                    }
+                    ranges.push((lo, lo));
+                    *at += 1;
                 }
-                *at += 1;
                 Node::Set(ranges)
             }
             b'\\' => {
+                let &escaped = p.get(*at + 1).ok_or(PatternError::TrailingEscape)?;
                 *at += 2;
-                match p[*at - 1] {
+                match escaped {
                     b'd' => Node::Digit,
                     b => Node::Byte(b),
                 }
@@ -128,8 +170,10 @@ fn seq(p: &[u8], at: &mut usize) -> Node {
                 *at += 1;
                 Node::End
             }
+            b if matches!(b, b'*' | b'?' | b'+' | b'{') => {
+                return Err(PatternError::NothingToRepeat { found: b as char });
+            }
             b => {
-                assert!(!matches!(b, b'*' | b'?' | b'+' | b'{'), "nothing to repeat");
                 *at += 1;
                 Node::Byte(b)
             }
@@ -143,11 +187,13 @@ fn seq(p: &[u8], at: &mut usize) -> Node {
                 *at += 1;
                 Node::Repeat(Box::new(atom), true)
             }
-            Some(b'+' | b'{') => panic!("unsupported repeat"),
+            Some(&b @ (b'+' | b'{')) => {
+                return Err(PatternError::UnsupportedRepeat { found: b as char });
+            }
             _ => atom,
         });
     }
-    Node::Seq(items)
+    Ok(Node::Seq(items))
 }
 
 /// Matches `n` at `i`, calling `k` with each place it could end (most first) until `k`
@@ -201,6 +247,46 @@ mod tests {
     use super::*;
 
     /// Every pattern shape the rules use, against the regex crate's answers.
+    #[test]
+    fn try_new_rejects_malformed_and_unsupported_syntax() {
+        assert_eq!(
+            Pattern::try_new("abc)").unwrap_err(),
+            PatternError::UnexpectedCloseParen { at: 3 }
+        );
+        assert_eq!(
+            Pattern::try_new("(abc").unwrap_err(),
+            PatternError::UnclosedGroup
+        );
+        assert_eq!(
+            Pattern::try_new("(?P<nameabc)").unwrap_err(),
+            PatternError::UnclosedNamedGroup
+        );
+        assert_eq!(
+            Pattern::try_new("[abc").unwrap_err(),
+            PatternError::UnclosedCharClass
+        );
+        assert_eq!(
+            Pattern::try_new("[a-").unwrap_err(),
+            PatternError::UnclosedCharClass
+        );
+        assert_eq!(
+            Pattern::try_new(r"abc\").unwrap_err(),
+            PatternError::TrailingEscape
+        );
+        assert_eq!(
+            Pattern::try_new("*abc").unwrap_err(),
+            PatternError::NothingToRepeat { found: '*' }
+        );
+        assert_eq!(
+            Pattern::try_new("a+").unwrap_err(),
+            PatternError::UnsupportedRepeat { found: '+' }
+        );
+        assert_eq!(
+            Pattern::try_new("a{2}").unwrap_err(),
+            PatternError::UnsupportedRepeat { found: '{' }
+        );
+    }
+
     #[test]
     fn matches_like_regex() {
         let patterns = [

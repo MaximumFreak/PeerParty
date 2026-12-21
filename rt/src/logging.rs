@@ -172,14 +172,25 @@ pub(super) static SHELL_LOG: std::sync::OnceLock<Option<PathBuf>> = std::sync::O
 
 #[cfg(unix)]
 pub(super) mod crash_log {
+    use std::cell::UnsafeCell;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicU8, Ordering};
 
     const MAX_PATH: usize = 512;
-    static mut LOG_PATH_BUF: [u8; MAX_PATH] = [0; MAX_PATH];
-    static LOG_PATH_READY: AtomicBool = AtomicBool::new(false);
+    const STATE_EMPTY: u8 = 0;
+    const STATE_WRITING: u8 = 1;
+    const STATE_READY: u8 = 2;
+
+    struct LogPathBuf(UnsafeCell<[u8; MAX_PATH]>);
+
+    // SAFETY: `LOG_PATH_STATE` enforces a single-writer `EMPTY -> WRITING -> READY`
+    // transition before any signal handler reads the buffer with Acquire ordering.
+    unsafe impl Sync for LogPathBuf {}
+
+    static LOG_PATH_BUF: LogPathBuf = LogPathBuf(UnsafeCell::new([0; MAX_PATH]));
+    static LOG_PATH_STATE: AtomicU8 = AtomicU8::new(STATE_EMPTY);
 
     /// Records the resolved shell log path in a lock-free NUL-terminated buffer so the
     /// async-signal-safe fatal signal handler can append a crash line without allocating.
@@ -188,13 +199,23 @@ pub(super) mod crash_log {
         if bytes.is_empty() || bytes.len() >= MAX_PATH || bytes.contains(&0) {
             return;
         }
-        if !LOG_PATH_READY.load(Ordering::Acquire) {
+        if LOG_PATH_STATE
+            .compare_exchange(
+                STATE_EMPTY,
+                STATE_WRITING,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+        {
+            // SAFETY: Winning the `EMPTY -> WRITING` CAS guarantees exclusive write access;
+            // `bytes.len() < MAX_PATH` ensures space for `bytes` and the trailing NUL byte.
             unsafe {
-                let dst = std::ptr::addr_of_mut!(LOG_PATH_BUF) as *mut u8;
+                let dst = LOG_PATH_BUF.0.get() as *mut u8;
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
                 *dst.add(bytes.len()) = 0;
             }
-            LOG_PATH_READY.store(true, Ordering::Release);
+            LOG_PATH_STATE.store(STATE_READY, Ordering::Release);
         }
     }
 
@@ -239,9 +260,12 @@ pub(super) mod crash_log {
     }
 
     extern "C" fn handle_fatal_signal(sig: libc::c_int) {
-        if LOG_PATH_READY.load(Ordering::Acquire) {
+        if LOG_PATH_STATE.load(Ordering::Acquire) == STATE_READY {
+            // SAFETY: Observing `STATE_READY` with Acquire ordering synchronizes with
+            // `publish_path`'s Release store; the buffer is immutable and NUL-terminated.
+            // `open`/`getpid`/`write`/`close` are async-signal-safe POSIX calls.
             unsafe {
-                let path = std::ptr::addr_of!(LOG_PATH_BUF) as *const libc::c_char;
+                let path = LOG_PATH_BUF.0.get() as *const libc::c_char;
                 let fd = libc::open(
                     path,
                     libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
@@ -262,8 +286,8 @@ pub(super) mod crash_log {
                 }
             }
         }
-        // SA_RESETHAND restored SIG_DFL before entry, so re-raising delivers the exact OS
-        // signal and exit status without recursing.
+        // SAFETY: SA_RESETHAND restored SIG_DFL before entry, so re-raising delivers the
+        // exact OS signal and exit status without recursing.
         unsafe { libc::raise(sig) };
     }
 
@@ -276,6 +300,8 @@ pub(super) mod crash_log {
             libc::SIGFPE,
             libc::SIGTERM,
         ] {
+            // SAFETY: `sa` is fully initialized (`zeroed` + `sigemptyset` + handler/flags)
+            // and `handle_fatal_signal` uses only async-signal-safe operations.
             unsafe {
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = handle_fatal_signal as *const () as usize;

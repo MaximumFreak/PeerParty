@@ -10,10 +10,10 @@ The workspace has 52 crates (see `Cargo.toml`):
 - `base`: low-level primitives shared across hooks, app, and LAN core (`sync` including
   non-poisoning locks and `traced::Mutex`, `seqlock`, `com` RAII `ComPtr<T>`/`ComRef<'a, T>`,
   `hash`, `hex`, `own`, `redact`, CSPRNG/HMAC helpers).
-- `core`: the LAN engine, with no game or SDK code. `mesh.rs` finds peers (UDP beacons,
+- `core`: the LAN engine, with no game or SDK code. `mesh/` finds peers (UDP beacons,
   the same-PC peer board) and keeps one TCP connection per peer, with UDP for unreliable
   data; `lan/` is the engine games talk to (lobbies, presence, invites, channels);
-  `wire.rs` the messages between copies; `fwd.rs` the typed-IP forwarder; `inet/` internet
+  `wire.rs` the messages between copies; `fwd/` the typed-IP forwarder; `inet/` internet
   play (room codes, STUN, the BitTorrent DHT, hole punching, the encrypted tunnel, public
   sessions, port mapping).
 - `protocol`: the IPC messages, centralized `PEERPARTY_*` environment constants (`env.rs`),
@@ -84,8 +84,7 @@ The workspace has 52 crates (see `Cargo.toml`):
   `build.rs` builds the hook for x64 and x86 and embeds both.
 - `tools`: workspace dependency graph and CI planner (`workspace_graph.py`, tested by
   `test_workspace_graph.py`), generators for the vtable and EOS tables (`*_vtables.py`,
-  `eos_table.py`), the Vulkan shader compiler (`vk_shaders.py`: GLSL in
-  `tools/vk_shaders.py`: GLSL in
+  `eos_table.py`), the Vulkan shader compiler (`tools/vk_shaders.py`: GLSL in
   `hook_video/src/video/glsl` and `gfx/src/glsl` to SPIR-V in
   `hook_video/src/video/vkshaders.rs` and `gfx/src/vkblit_shaders.rs`, with `naga`;
   run it after changing a shader), and `dll-search-check.ps1`. The table generators read an

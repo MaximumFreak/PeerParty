@@ -152,6 +152,70 @@ class LiveWorkspaceTests(unittest.TestCase):
                 f"Editing {sample_rs} did not schedule CI tests for {member} ({g.pkg_name[member]})",
             )
 
+    def test_workspace_rs_matches_workspace_graph(self) -> None:
+        import json
+        import re
+        import shutil
+        import subprocess
+
+        g = wg.load_workspace()
+        ws_rs = (g.root / "app" / "build_support" / "workspace.rs").read_text(encoding="utf-8")
+        m = re.search(r"const ROOT_WATCH_FILES: &\[&str\] = &\[(.*?)\];", ws_rs, re.S)
+        self.assertIsNotNone(m, "ROOT_WATCH_FILES not found in app/build_support/workspace.rs")
+        assert m is not None
+        rs_watch = set(re.findall(r'"([^"]+)"', m.group(1)))
+        self.assertEqual(rs_watch, set(wg.HOOK_ROOT_FILES) | {"vendor"})
+
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo not installed")
+        proc = subprocess.run(
+            [
+                cargo,
+                "metadata",
+                "--format-version",
+                "1",
+                "--no-deps",
+                "--offline",
+                "--manifest-path",
+                str(g.root / "Cargo.toml"),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(proc.stdout)
+        ws_root = pathlib.Path(meta["workspace_root"]).resolve()
+        member_deps: dict[str, set[str]] = {}
+        for pkg in meta["packages"]:
+            rel = pathlib.Path(pkg["manifest_path"]).resolve().parent.relative_to(ws_root).as_posix()
+            deps: set[str] = set()
+            for dep in pkg.get("dependencies", []):
+                if dep.get("kind") == "dev":
+                    continue
+                dep_path = dep.get("path")
+                if not dep_path:
+                    continue
+                try:
+                    dep_rel = pathlib.Path(dep_path).resolve().relative_to(ws_root).as_posix()
+                except ValueError:
+                    continue
+                if dep_rel in g.member_set:
+                    deps.add(dep_rel)
+            member_deps[rel] = deps
+
+        seen: set[str] = set()
+        queue = ["hook"]
+        while queue:
+            cur = queue.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for dep in member_deps.get(cur, ()):
+                if dep not in seen:
+                    queue.append(dep)
+        self.assertEqual(tuple(sorted(seen)), g.hook_closure)
+
     def test_workspace_graph_watched_paths_exist(self) -> None:
         g = wg.load_workspace()
         root = g.root
