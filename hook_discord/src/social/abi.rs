@@ -5,7 +5,11 @@
 //! single-pointer opaque structs (`struct { void* opaque; }`), except
 //! `Discord_Call`, which is `struct { void* opaque[3]; }`.
 
-#![allow(non_camel_case_types, dead_code)]
+#![allow(
+    non_camel_case_types,
+    dead_code,
+    reason = "mirrors vendor C ABI declarations"
+)]
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::{BTreeMap, HashMap};

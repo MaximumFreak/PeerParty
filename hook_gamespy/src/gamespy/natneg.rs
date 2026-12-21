@@ -254,7 +254,7 @@ fn build_address_reply(
 
 /// Returns the bound NatNeg UDP port.
 #[cfg(test)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "test-only port helper")]
 pub(crate) fn natneg_port() -> u16 {
     NATNEG_PORT.load(Ordering::Relaxed)
 }

@@ -38,28 +38,28 @@
 // the plain value writers and the status getters are used by the tests only.
 /// Photon Chat, served by the master server.
 pub mod chat;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod crypto;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod enet;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod fusion;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod gp16;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod gp18;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 mod gp_common;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod host;
 #[cfg(test)]
 mod loopback;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod message;
 /// Photon Quantum deterministic simulation plugin (actor 0 in a Quantum room).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod quantum;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod server;
 /// Fusion's Shared mode server (actor 0 in a Shared room).
 pub mod shared;
@@ -67,7 +67,7 @@ pub mod shared;
 pub mod sql;
 #[cfg(test)]
 mod tests;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub mod value;
 /// Photon's WebSocket transport (host.rs serves it).
 pub mod ws;
@@ -384,7 +384,7 @@ enum HostState {
     #[default]
     Idle,
     /// Our own servers, kept alive for the process's life.
-    Running(#[allow(dead_code)] host::Host),
+    Running(#[allow(dead_code, reason = "keeps local Photon server alive")] host::Host),
     /// Another copy on this PC (or a local Photon server) already holds the ports.
     ExistingLocal,
     /// Starting them failed; don't retry on every lookup.

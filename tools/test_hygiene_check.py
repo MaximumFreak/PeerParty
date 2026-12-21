@@ -259,6 +259,74 @@ class HygieneCheckTests(unittest.TestCase):
                 map_file.write_text("# Map\nexpected\n", encoding="utf-8")
                 self.assertEqual(hc.check_architecture_map(root), [])
 
+    def test_count_undocumented_unsafe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "base" / "src"
+            src.mkdir(parents=True)
+            f = src / "mem.rs"
+            f.write_text(
+                "// SAFETY: four lines above\n"
+                "fn a() {\n"
+                "    let x = 1;\n"
+                "    let y = 2;\n"
+                "    unsafe { let _ = (x, y); }\n"
+                "}\n"
+                "// SAFETY: five lines above is too far\n"
+                "fn b() {\n"
+                "    let x = 1;\n"
+                "    let y = 2;\n"
+                "    let z = 3;\n"
+                "    unsafe { let _ = (x, y, z); }\n"
+                "}\n"
+                "fn c() {\n"
+                "    unsafe { /* SAFETY: inline */ }\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn t() { unsafe {} }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/mem.rs"), 1)
+            self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/tests/mem.rs"), 0)
+
+    def test_check_unsafe_safety_ratchet_and_tighten(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "base" / "src"
+            src.mkdir(parents=True)
+            (src / "bad.rs").write_text("fn a() { unsafe {} }\nfn b() { unsafe {} }\n", encoding="utf-8")
+            (src / "clean.rs").write_text("fn c() { // SAFETY: ok\n unsafe {} }\n", encoding="utf-8")
+            (src / "new_bad.rs").write_text("fn d() { unsafe {} }\n", encoding="utf-8")
+            bp = root / "tools" / "unsafe_safety_baseline.json"
+            bp.parent.mkdir(parents=True)
+            bp.write_text(
+                json.dumps(
+                    {
+                        "base/src/bad.rs": 1,
+                        "base/src/clean.rs": 2,
+                        "base/src/missing.rs": 3,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errs = hc.check_unsafe_safety(root, ["base"], headroom_slack=25, baseline_path=bp)
+            self.assertTrue(any("bad.rs" in e and "grew past" in e for e in errs), errs)
+            self.assertTrue(any("new_bad.rs" in e and "not in" in e for e in errs), errs)
+            self.assertTrue(any("clean.rs" in e and "remove it" in e for e in errs), errs)
+            self.assertTrue(any("missing.rs" in e and "file missing" in e for e in errs), errs)
+
+            written = hc.tighten_unsafe_safety_baseline(root, ["base"], baseline_path=bp)
+            self.assertEqual(written, 2)
+            self.assertEqual(
+                json.loads(bp.read_text(encoding="utf-8")),
+                {"base/src/bad.rs": 2, "base/src/new_bad.rs": 1},
+            )
+            self.assertEqual(hc.check_unsafe_safety(root, ["base"], baseline_path=bp), [])
+
 
 if __name__ == "__main__":
     unittest.main()

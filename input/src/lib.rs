@@ -4,7 +4,7 @@
 #[cfg(windows)]
 pub mod input;
 pub mod input_hub;
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 pub mod linux_pads;
 pub mod pad;
 pub mod stage;

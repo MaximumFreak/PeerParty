@@ -14,10 +14,12 @@ from typing import Iterator
 
 ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent
 FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
+UNSAFE_SAFETY_BASELINE_REL = "tools/unsafe_safety_baseline.json"
 DEFAULT_MAX_FILE_LINES = 1000
 HEADROOM_SLACK = 25
 ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md")
 DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag)"
+UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
 
 REQUIRED_FILES = (
     "LICENSE",
@@ -383,6 +385,101 @@ def tighten_file_size_baseline(
     return len(tightened)
 
 
+def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> int:
+    """Count production `unsafe {` blocks lacking a nearby `SAFETY:` comment."""
+    rel_posix = rel if rel is not None else path.as_posix()
+    if "test" in path.name or "/tests/" in rel_posix or path.name == "loopback.rs":
+        return 0
+    lines = path.read_text(encoding="utf-8").splitlines()
+    count = 0
+    for line_no, _raw, code in iter_prod_lines(path):
+        if UNSAFE_BLOCK_RE.search(code):
+            lo = max(0, line_no - 5)
+            hi = min(len(lines), line_no + 1)
+            if not any("SAFETY:" in lines[idx] for idx in range(lo, hi)):
+                count += 1
+    return count
+
+
+def check_unsafe_safety(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    headroom_slack: int = HEADROOM_SLACK,
+    baseline_path: pathlib.Path | None = None,
+) -> list[str]:
+    """Ratchet undocumented production `unsafe {` blocks against `unsafe_safety_baseline.json`."""
+    bp = baseline_path if baseline_path is not None else (root / UNSAFE_SAFETY_BASELINE_REL)
+    if not bp.is_file():
+        return []
+    baseline = json.loads(bp.read_text(encoding="utf-8"))
+    if not isinstance(baseline, dict):
+        return [f"{bp.as_posix()}: expected JSON object mapping path -> max_undocumented"]
+
+    errors: list[str] = []
+    actual: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            count = count_undocumented_unsafe(f, rel=rel)
+            actual[rel] = count
+            if count > 0:
+                if rel not in baseline:
+                    errors.append(
+                        f"{rel}: {count} undocumented unsafe block(s) "
+                        f"(not in {UNSAFE_SAFETY_BASELINE_REL})"
+                    )
+                elif count > int(baseline[rel]):
+                    errors.append(
+                        f"{rel}: {count} undocumented unsafe block(s) grew past baseline ceiling "
+                        f"{baseline[rel]}"
+                    )
+
+    for rel, limit in sorted(baseline.items()):
+        if rel not in actual:
+            errors.append(f"{UNSAFE_SAFETY_BASELINE_REL}: stale entry `{rel}` (file missing)")
+        elif actual[rel] == 0:
+            errors.append(
+                f"{UNSAFE_SAFETY_BASELINE_REL}: stale entry `{rel}` (0 undocumented; remove it)"
+            )
+        elif not isinstance(limit, int) or limit <= 0:
+            errors.append(
+                f"{UNSAFE_SAFETY_BASELINE_REL}: invalid ceiling for `{rel}`: {limit!r}"
+            )
+        elif limit - actual[rel] > headroom_slack:
+            errors.append(
+                f"{UNSAFE_SAFETY_BASELINE_REL}: stale headroom for `{rel}` "
+                f"(actual={actual[rel]}, ceiling={limit}; run `python tools/hygiene_check.py --tighten-baseline`)"
+            )
+    return errors
+
+
+def tighten_unsafe_safety_baseline(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    baseline_path: pathlib.Path | None = None,
+) -> int:
+    """Rewrite `unsafe_safety_baseline.json` with exact undocumented `unsafe {` counts."""
+    bp = baseline_path if baseline_path is not None else (root / UNSAFE_SAFETY_BASELINE_REL)
+    tightened: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            count = count_undocumented_unsafe(f, rel=rel)
+            if count > 0:
+                tightened[rel] = count
+    bp.parent.mkdir(parents=True, exist_ok=True)
+    bp.write_text(json.dumps(tightened, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return len(tightened)
+
+
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     """Verify hardcoded peerparty-ci-linux:<tag> references match rust-toolchain.toml."""
     toolchain = root / "rust-toolchain.toml"
@@ -622,6 +719,10 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     if size_errors:
         raise SystemExit("File size ratchet violations:\n" + "\n".join(size_errors))
 
+    safety_errors = check_unsafe_safety(root, members)
+    if safety_errors:
+        raise SystemExit("Undocumented unsafe block ratchet violations:\n" + "\n".join(safety_errors))
+
     map_errors = check_architecture_map(root)
     if map_errors:
         raise SystemExit("Architecture map drift:\n" + "\n".join(map_errors))
@@ -644,8 +745,10 @@ def main(argv: list[str] | None = None) -> int:
         members = ws.get("workspace", {}).get("members", [])
         if not members:
             raise SystemExit("Cargo.toml: empty [workspace].members")
-        count = tighten_file_size_baseline(root, members)
-        print(f"Tightened {FILE_SIZE_BASELINE_REL} ({count} entries).")
+        size_count = tighten_file_size_baseline(root, members)
+        safety_count = tighten_unsafe_safety_baseline(root, members)
+        print(f"Tightened {FILE_SIZE_BASELINE_REL} ({size_count} entries).")
+        print(f"Tightened {UNSAFE_SAFETY_BASELINE_REL} ({safety_count} entries).")
         return 0
     check_repo(root)
     return 0

@@ -263,7 +263,7 @@ impl MmState {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "test-only reset helper")]
     fn reset(&self) {
         *crate::steam::lock_sdk(&self.inner, "steam.mm.s") = State::default();
         *crate::steam::lock_sdk(&self.latest, "steam.mm.latest") = None;
@@ -1154,7 +1154,10 @@ pub fn on_event(ev: &Event) {
                 JoinResult::Full => ENTER_FULL,
                 JoinResult::NotFound | JoinResult::TimedOut => ENTER_DOESNT_EXIST,
                 JoinResult::NotAllowed => ENTER_NOT_ALLOWED,
-                #[allow(unreachable_patterns)]
+                #[allow(
+                    unreachable_patterns,
+                    reason = "fallback for future JoinResult variants"
+                )]
                 _ => ENTER_ERROR,
             };
             log!("steam-lan JoinLobby {lobby} done: {result:?}");

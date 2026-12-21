@@ -10,7 +10,7 @@
 //! pointer or keyboard input. Dismisses automatically when the child session touches its
 //! readiness sentinel, on explicit `dismiss()`, or after a safety timeout.
 
-#![cfg_attr(not(unix), allow(dead_code))]
+#![cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 
 /// HD XRGB8888 buffer size scaled via `wp_viewporter` across every fullscreen output.
 pub const CURTAIN_W: u32 = 1280;

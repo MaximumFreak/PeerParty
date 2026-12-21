@@ -110,7 +110,7 @@ impl AudioState {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "test-only reset helper")]
     fn reset(&self) {
         lock_state(&self.filtered, "input.audio.filtered").clear();
         *lock_state(&self.cache, "input.audio.cache") = None;

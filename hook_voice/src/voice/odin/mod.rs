@@ -4,7 +4,10 @@
 //! without `odin_connection_pool_create`, 63 exports), auto-detected from the loaded
 //! module's export table at `attach()` time.
 
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "used only on x86_64 targets")
+)]
 mod state;
 
 #[cfg(target_arch = "x86_64")]

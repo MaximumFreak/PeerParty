@@ -7,6 +7,11 @@
 //! `JoinGameAccepted` as that callback, the way a friend's "Join game" from the Epic
 //! overlay would (see net.rs and invite.rs for which SDK takes an invite).
 
+#![allow(
+    non_snake_case,
+    reason = "EOS C ABI exports follow vendor PascalCase naming"
+)]
+
 use peerparty_core::sync::traced::Mutex;
 use std::collections::BTreeMap;
 use std::ffi::c_char;
@@ -30,7 +35,6 @@ const DATA: &str = "peerparty:eos:data:";
 // EOS_Presence_EStatus
 const ONLINE: i32 = 1;
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct UsersOptions {
     ApiVersion: i32,
@@ -38,7 +42,6 @@ struct UsersOptions {
     TargetUserId: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct QueryInfo {
     ResultCode: i32,
@@ -47,7 +50,6 @@ struct QueryInfo {
     TargetUserId: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct SetPresenceOptions {
     ApiVersion: i32,
@@ -55,7 +57,6 @@ struct SetPresenceOptions {
     Modification: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct SetPresenceInfo {
     ResultCode: i32,
@@ -64,7 +65,6 @@ struct SetPresenceInfo {
     RichPresenceResultCode: i32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct DataRecord {
     ApiVersion: i32,
@@ -72,7 +72,6 @@ struct DataRecord {
     Value: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct RecordsOptions {
     ApiVersion: i32,
@@ -80,7 +79,6 @@ struct RecordsOptions {
     Records: *const DataRecord,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct Info {
     ApiVersion: i32,
@@ -96,7 +94,6 @@ struct Info {
     IntegratedPlatform: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct ChangedInfo {
     ClientData: usize,
@@ -104,7 +101,6 @@ struct ChangedInfo {
     PresenceUserId: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct JoinGameAcceptedInfo {
     ClientData: usize,
@@ -440,7 +436,6 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         let o = unsafe { &*o };
-        #[allow(non_snake_case)]
         #[repr(C)]
         struct RecordId {
             ApiVersion: i32,

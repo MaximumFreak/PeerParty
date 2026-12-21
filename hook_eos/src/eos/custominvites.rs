@@ -16,6 +16,11 @@
 //!
 //! Not tried in a game yet.
 
+#![allow(
+    non_snake_case,
+    reason = "EOS C ABI exports follow vendor PascalCase naming"
+)]
+
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_char;
@@ -154,7 +159,6 @@ fn invite_number(id: &str) -> u64 {
 static S: LazyLock<Mutex<State>> =
     LazyLock::new(|| Mutex::new("eos.custominvites.s", Default::default()));
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct SetCustomInviteOptions {
     ApiVersion: i32,
@@ -162,7 +166,6 @@ struct SetCustomInviteOptions {
     Payload: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct SendCustomInviteOptions {
     ApiVersion: i32,
@@ -171,7 +174,6 @@ struct SendCustomInviteOptions {
     TargetUserIdsCount: u32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct SendCustomInviteInfo {
     ResultCode: i32,
@@ -182,7 +184,6 @@ struct SendCustomInviteInfo {
 }
 
 /// OnCustomInviteReceived / Accepted / Rejected callback info (one layout).
-#[allow(non_snake_case)]
 #[repr(C)]
 struct CustomInviteInfo {
     ClientData: usize,
@@ -194,7 +195,6 @@ struct CustomInviteInfo {
     Payload: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct FinalizeInviteOptions {
     ApiVersion: i32,
@@ -205,7 +205,6 @@ struct FinalizeInviteOptions {
 }
 
 /// SendRequestToJoin / AcceptRequestToJoin / RejectRequestToJoin options.
-#[allow(non_snake_case)]
 #[repr(C)]
 struct LocalTargetOptions {
     ApiVersion: i32,
@@ -216,7 +215,6 @@ struct LocalTargetOptions {
 /// Completion info of those three: ResultCode, ClientData, LocalUserId, TargetUserId.
 type LocalTargetInfo = super::abi::CompletionTwoIds;
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct RequestToJoinReceivedInfo {
     ClientData: usize,
@@ -224,7 +222,6 @@ struct RequestToJoinReceivedInfo {
     ToUserId: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct RequestToJoinResponseInfo {
     ClientData: usize,
@@ -234,7 +231,6 @@ struct RequestToJoinResponseInfo {
 }
 
 /// OnRequestToJoinAccepted / Rejected (the overlay's answer): TargetUserId sent the request.
-#[allow(non_snake_case)]
 #[repr(C)]
 struct RequestToJoinOverlayInfo {
     ClientData: usize,

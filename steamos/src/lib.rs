@@ -12,7 +12,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
-#![cfg_attr(not(unix), allow(dead_code))]
+#![cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 pub mod handoff;
 use peerparty_base::sync::Mutex;
 use peerparty_rt::icon_art;

@@ -728,7 +728,10 @@ fn boot_seat_priority(name: &str) -> u8 {
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "used only on Windows targets")
+)]
 pub(super) fn clear_claim_press_for_slot(
     seats: &[Option<Seat>],
     claim_press: &mut [Option<Instant>],

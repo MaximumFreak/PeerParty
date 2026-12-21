@@ -536,12 +536,15 @@ pub(super) fn monitors(
     };
     if spawn {
         let ctx = ctx.clone();
-        #[cfg_attr(not(unix), allow(unused_variables))]
+        #[cfg_attr(
+            not(unix),
+            allow(unused_variables, reason = "used only on Unix targets")
+        )]
         let backend = Arc::clone(backend);
         if std::thread::Builder::new()
             .name("peerparty-monitors".into())
             .spawn(move || {
-                #[allow(unused_mut)]
+                #[allow(unused_mut, reason = "mutated only on Unix targets")]
                 let mut v = peerparty_rt::display::MonitorBounds::all_info();
                 #[cfg(unix)]
                 if v.len() < 2
@@ -669,7 +672,10 @@ fn gamescope_hidden_displays(ctx: &egui::Context, backend: &Arc<dyn AppBackend>)
     };
     if spawn {
         let ctx = ctx.clone();
-        #[cfg_attr(not(unix), allow(unused_variables))]
+        #[cfg_attr(
+            not(unix),
+            allow(unused_variables, reason = "used only on Unix targets")
+        )]
         let backend = Arc::clone(backend);
         if std::thread::Builder::new()
             .name("peerparty-drm-count".into())

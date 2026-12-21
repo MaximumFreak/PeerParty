@@ -10,6 +10,11 @@
 //! hidden attributes ("PeerParty:..."), never listed to the game. A session whose
 //! host never set an address reads as the host's LAN IP on the other copies.
 
+#![allow(
+    non_snake_case,
+    reason = "EOS C ABI exports follow vendor PascalCase naming"
+)]
+
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
@@ -46,7 +51,6 @@ const STATE_PENDING: i32 = 2;
 const STATE_IN_PROGRESS: i32 = 4;
 const STATE_ENDED: i32 = 6;
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct CreateOptions {
     ApiVersion: i32,
@@ -58,7 +62,6 @@ struct CreateOptions {
     SessionId: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct JoinOptions {
     ApiVersion: i32,
@@ -68,7 +71,6 @@ struct JoinOptions {
     bPresenceEnabled: i32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct PlayersOptions {
     ApiVersion: i32,
@@ -77,7 +79,6 @@ struct PlayersOptions {
     Count: u32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct SendInviteOptions {
     ApiVersion: i32,
@@ -86,7 +87,6 @@ struct SendInviteOptions {
     TargetUserId: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct RejectInviteOptions {
     ApiVersion: i32,
@@ -94,7 +94,6 @@ struct RejectInviteOptions {
     InviteId: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct NameAndUser {
     ApiVersion: i32,
@@ -102,7 +101,6 @@ struct NameAndUser {
     TargetUserId: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct RemoveParameterOptions {
     ApiVersion: i32,
@@ -110,7 +108,6 @@ struct RemoveParameterOptions {
     ComparisonOp: i32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct UpdateInfo {
     ResultCode: i32,
@@ -119,7 +116,6 @@ struct UpdateInfo {
     SessionId: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct RegisterInfo {
     ResultCode: i32,
@@ -130,7 +126,6 @@ struct RegisterInfo {
     SanctionedCount: u32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct Settings {
     ApiVersion: i32,
@@ -144,7 +139,6 @@ struct Settings {
     AllowedPlatformIdsCount: u32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct DetailsInfo {
     ApiVersion: i32,
@@ -156,7 +150,6 @@ struct DetailsInfo {
     OwnerServerClientId: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct ActiveInfo {
     ApiVersion: i32,
@@ -166,7 +159,6 @@ struct ActiveInfo {
     SessionDetails: *const DetailsInfo,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct InviteReceivedInfo {
     ClientData: usize,
@@ -175,7 +167,6 @@ struct InviteReceivedInfo {
     InviteId: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct InviteAcceptedInfo {
     ClientData: usize,
@@ -185,7 +176,6 @@ struct InviteAcceptedInfo {
     InviteId: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct JoinAcceptedInfo {
     ClientData: usize,
@@ -1586,7 +1576,6 @@ mod tests {
         );
 
         // Version 1 struct: smaller layout without bPresenceEnabled or SessionId.
-        #[allow(non_snake_case)]
         #[repr(C)]
         struct CreateOptionsV1 {
             ApiVersion: i32,

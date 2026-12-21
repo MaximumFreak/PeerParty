@@ -1147,7 +1147,7 @@ pub fn known_roots() -> Roots {
 /// Resolves Windows user-profile save folders inside a Proton `compatdata` or Wine prefix
 /// (`drive_c/users/steamuser` or `drive_c/users/<USER>`) so save isolation & backup work
 /// natively on Linux and SteamOS.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(windows, allow(dead_code, reason = "used only on non-Windows targets"))]
 fn wine_prefix_roots(
     compat_data: Option<&Path>,
     wineprefix: Option<&Path>,
@@ -1489,9 +1489,15 @@ mod reg {
     /// Writes keys `paths` (under HKCU) to `file`, each by its path after `strip`. The
     /// keys written.
     pub fn export(paths: &[String], strip: &str, file: &Path) -> Result<usize, SaveError> {
-        #[cfg_attr(not(windows), allow(unused_mut))]
+        #[cfg_attr(
+            not(windows),
+            allow(unused_mut, reason = "used only on Windows targets")
+        )]
         let mut out = serde_json::Map::new();
-        #[cfg_attr(not(windows), allow(unused_mut))]
+        #[cfg_attr(
+            not(windows),
+            allow(unused_mut, reason = "used only on Windows targets")
+        )]
         let mut count = 0;
         #[cfg(windows)]
         for p in paths {
@@ -1628,7 +1634,10 @@ mod reg {
         };
         let all: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| SaveError::Io(format!("{}: {e}", file.display())))?;
-        #[cfg_attr(not(windows), allow(unused_mut))]
+        #[cfg_attr(
+            not(windows),
+            allow(unused_mut, reason = "used only on Windows targets")
+        )]
         let mut n = 0;
         #[cfg(windows)]
         for (path, tree) in entries_under(&all, under) {

@@ -448,7 +448,7 @@ pub(super) fn window_net_wm_pid(
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XFocusChangeEvent {
     pub(super) kind: c_int,
     pub(super) serial: c_ulong,
@@ -460,7 +460,7 @@ pub(super) struct XFocusChangeEvent {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XConfigureEvent {
     pub(super) kind: c_int,
     pub(super) serial: c_ulong,
@@ -478,7 +478,7 @@ pub(super) struct XConfigureEvent {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XButtonEvent {
     pub(super) kind: c_int,
     pub(super) serial: c_ulong,
@@ -498,7 +498,7 @@ pub(super) struct XButtonEvent {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XMotionEvent {
     pub(super) kind: c_int,
     pub(super) serial: c_ulong,
@@ -518,7 +518,7 @@ pub(super) struct XMotionEvent {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XClientMessageEvent {
     pub(super) kind: c_int,
     pub(super) serial: c_ulong,
@@ -531,7 +531,7 @@ pub(super) struct XClientMessageEvent {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XVisibilityEvent {
     pub(super) kind: c_int,
     pub(super) serial: c_ulong,
@@ -542,7 +542,7 @@ pub(super) struct XVisibilityEvent {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XMapEvent {
     pub(super) kind: c_int,
     pub(super) serial: c_ulong,
@@ -554,7 +554,7 @@ pub(super) struct XMapEvent {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XWindowAttributes {
     pub(super) x: c_int,
     pub(super) y: c_int,
@@ -596,7 +596,7 @@ const SUBSTRUCTURE_REDIRECT_MASK: c_long = 1 << 20;
 pub(super) const FOCUS_CHANGE_MASK: c_long = 1 << 21;
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 struct XineramaScreenInfo {
     screen_number: c_int,
     x_org: c_short,
@@ -744,7 +744,7 @@ pub(super) const PROPERTY_NOTIFY: c_int = 28;
 pub(super) const PROPERTY_CHANGE_MASK: c_long = 1 << 22;
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors X11 C ABI declarations")]
 pub(super) struct XPropertyEvent {
     pub(super) type_: c_int,
     pub(super) serial: c_ulong,

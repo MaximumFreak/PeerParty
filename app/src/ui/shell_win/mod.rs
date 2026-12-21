@@ -652,4 +652,4 @@ fn shutdown_shell_window(
     }
 }
 
-struct PointCheck(#[allow(dead_code)] POINT);
+struct PointCheck(#[allow(dead_code, reason = "compile-time field layout check")] POINT);

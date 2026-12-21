@@ -509,8 +509,9 @@ mod tests {
         shared.init(2);
         let pixels = std::sync::Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
         let (w, p) = (shared.clone(), pixels.clone());
+        let writes: u32 = if cfg!(miri) { 64 } else { 20_000 };
         let writer = std::thread::spawn(move || {
-            for i in 1..=20_000u32 {
+            for i in 1..=writes {
                 w.publish(
                     &FrameWrite {
                         visible: true,
@@ -540,7 +541,7 @@ mod tests {
             }
         }
         writer.join().unwrap();
-        assert_eq!(read(), Some((20_000, 20_000, 20_000)));
+        assert_eq!(read(), Some((writes, writes, writes)));
     }
 
     #[test]

@@ -31,7 +31,7 @@ impl SlotAudioTarget {
     /// Parses a persisted/CLI token (`""`/`"auto"` -> `FollowDisplay` when `per_display`
     /// else `SystemDefault`, `"default"` -> `SystemDefault`, `"display"` -> `FollowDisplay`,
     /// anything else -> `Sink(token)`).
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
     pub fn from_token(raw: &str, per_display_default: bool) -> SlotAudioTarget {
         let t = raw.trim();
         if t.is_empty() || t.eq_ignore_ascii_case("auto") {
@@ -79,13 +79,13 @@ impl AudioMixer {
         AudioMixer::default()
     }
 
-    #[cfg_attr(unix, allow(dead_code))]
+    #[cfg_attr(unix, allow(dead_code, reason = "used only on non-Unix targets"))]
     pub fn is_muted(&self, pid: u32) -> bool {
         pid != 0 && self.muted.contains(&pid)
     }
 
     /// Toggles mute for `pid` and returns the new muted state.
-    #[cfg_attr(unix, allow(dead_code))]
+    #[cfg_attr(unix, allow(dead_code, reason = "used only on non-Unix targets"))]
     pub fn toggle(&mut self, pid: u32) -> bool {
         if pid == 0 {
             return false;
@@ -96,7 +96,7 @@ impl AudioMixer {
     }
 
     /// Sets whether process `pid` is muted.
-    #[cfg_attr(unix, allow(dead_code))]
+    #[cfg_attr(unix, allow(dead_code, reason = "used only on non-Unix targets"))]
     pub fn set_muted(&mut self, pid: u32, mute: bool) {
         if pid == 0 {
             return;

@@ -124,7 +124,7 @@ struct XTransform {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors C ABI XRRCrtcTransformAttributes layout")]
 struct XRRCrtcTransformAttributes {
     pending_transform: XTransform,
     pending_filter: *mut c_char,

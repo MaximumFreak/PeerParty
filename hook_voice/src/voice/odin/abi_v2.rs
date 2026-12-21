@@ -31,7 +31,7 @@ const OPUS_FRAME_SAMPLES: usize = 960; // 20 ms @ 48 kHz
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinError {
     Success = 0,
     NoData = 1,
@@ -74,7 +74,7 @@ impl crate::sys::ffi::FfiDefault for OdinError {
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinAudioEvents {
     IsSilentChanged = 1,
     PositionsChanged = 2,
@@ -83,7 +83,7 @@ pub enum OdinAudioEvents {
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinNoiseSuppressionLevel {
     #[default]
     None = 0,
@@ -95,7 +95,7 @@ pub enum OdinNoiseSuppressionLevel {
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinGainControllerVersion {
     #[default]
     Disabled = 0,

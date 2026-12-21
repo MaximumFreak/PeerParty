@@ -4,7 +4,7 @@
 
 pub mod compat;
 pub mod heroic;
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 pub mod linux_scan;
 pub mod lnk;
 pub mod mainexe;

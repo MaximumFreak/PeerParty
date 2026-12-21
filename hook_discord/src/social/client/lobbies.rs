@@ -1,4 +1,4 @@
-#![allow(non_snake_case)]
+#![allow(non_snake_case, reason = "vendor C ABI PascalCase naming")]
 
 use super::*;
 

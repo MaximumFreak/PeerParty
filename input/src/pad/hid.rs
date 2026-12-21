@@ -531,7 +531,10 @@ pub(super) fn scan_hid(
 
 /// Extracts the two-digit `&IG_XX` index from an XInput HID interface path (`0..4`).
 #[cfg(any(windows, test))]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "used only on Windows targets")
+)]
 pub(super) fn ig_index_in_path(path: &str) -> Option<u8> {
     let lower = path.to_ascii_lowercase();
     let at = lower.find("&ig_")? + 4;

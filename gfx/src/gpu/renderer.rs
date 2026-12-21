@@ -102,7 +102,7 @@ impl Drop for Renderer {
 impl Renderer {
     /// A device on the adapter `luid` and a swap chain on `hwnd` (starting in
     /// DirectComposition mode so startup labels and fallback thumbnails show through).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
     pub(super) fn new(hwnd: HWND, luid: Luid) -> Option<Renderer> {
         Renderer::new_with_mode(hwnd, luid, true)
     }

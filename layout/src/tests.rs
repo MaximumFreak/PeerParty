@@ -1025,7 +1025,10 @@ fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {
 #[cfg(unix)]
 #[test]
 fn off_monitor_esc_does_not_dismiss_layout_studio() {
-    struct UnixInputGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    struct UnixInputGuard(
+        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        std::sync::MutexGuard<'static, ()>,
+    );
     impl Drop for UnixInputGuard {
         fn drop(&mut self) {
             input::capture(false);
@@ -1092,7 +1095,10 @@ fn off_monitor_esc_does_not_dismiss_layout_studio() {
 #[cfg(unix)]
 #[test]
 fn off_monitor_alt_does_not_leak_into_layout_studio() {
-    struct UnixInputGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    struct UnixInputGuard(
+        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        std::sync::MutexGuard<'static, ()>,
+    );
     impl Drop for UnixInputGuard {
         fn drop(&mut self) {
             input::capture(false);

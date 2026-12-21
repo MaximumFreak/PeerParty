@@ -18,7 +18,10 @@
 
 // The parsers are built on Windows too, for their tests; the rest of this module is
 // Linux's alone and unused there.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+#![cfg_attr(
+    not(unix),
+    allow(dead_code, unused_imports, reason = "used only on Unix targets")
+)]
 
 pub use peerparty_rt::linux_display as display;
 pub use peerparty_steamos::handoff;
