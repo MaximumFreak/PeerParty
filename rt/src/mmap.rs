@@ -25,6 +25,8 @@ impl Mmap {
                 "an empty mapping",
             ));
         }
+        // SAFETY: `file` is a valid open read-write file descriptor and `len > 0` (checked
+        // above); the returned pointer is validated against `libc::MAP_FAILED` below.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -61,6 +63,8 @@ impl Mmap {
 
 impl Drop for Mmap {
     fn drop(&mut self) {
+        // SAFETY: `self.ptr` and `self.len` come from a successful `libc::mmap` in `shared`
+        // and `Drop` unmaps the region exactly once.
         unsafe { libc::munmap(self.ptr.cast(), self.len) };
     }
 }
@@ -79,6 +83,7 @@ mod tests {
         let map = Mmap::shared(&shm.file, 8192).unwrap();
         assert_eq!(map.len(), 8192);
         assert_eq!(map.as_ptr() as usize % 4096, 0, "page aligned");
+        // SAFETY: `map` is a valid writable 8192-byte mapping, so offset 4100 is in bounds.
         unsafe { map.as_ptr().add(4100).write(0x42) };
         drop(map);
         assert_eq!(std::fs::read(&path).unwrap()[4100], 0x42);

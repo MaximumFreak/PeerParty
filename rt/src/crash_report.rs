@@ -346,6 +346,8 @@ mod win {
 
     impl WevtApi {
         fn load() -> Option<Self> {
+            // SAFETY: `wevtapi.dll` is NUL-terminated UTF-16 and `LOAD_LIBRARY_SEARCH_SYSTEM32`
+            // restricts lookup to System32; `module` is freed on error or in `Drop`.
             let module = unsafe {
                 LoadLibraryExW(
                     wide("wevtapi.dll").as_ptr(),
@@ -356,28 +358,43 @@ mod win {
             if module.is_null() {
                 return None;
             }
-            let proc = |name: &CStr| unsafe { GetProcAddress(module, name.as_ptr().cast()) };
+            let proc = |name: &CStr| {
+                // SAFETY: `module` is a live loaded HMODULE and `name` is NUL-terminated ASCII.
+                unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+            };
             let (Some(q), Some(n), Some(r), Some(c)) = (
                 proc(c"EvtQuery"),
                 proc(c"EvtNext"),
                 proc(c"EvtRender"),
                 proc(c"EvtClose"),
             ) else {
+                // SAFETY: `module` is a live owned HMODULE loaded above; returning `None` skips `Drop`.
                 unsafe { FreeLibrary(module) };
                 return None;
             };
+            // SAFETY: Symbols come from System32's `wevtapi.dll` and match the documented Windows
+            // Event Log C API signatures declared in the `Evt*Fn` aliases above.
+            let (query, next, render, close) = unsafe {
+                (
+                    std::mem::transmute(q),
+                    std::mem::transmute(n),
+                    std::mem::transmute(r),
+                    std::mem::transmute(c),
+                )
+            };
             Some(Self {
                 module,
-                query: unsafe { std::mem::transmute(q) },
-                next: unsafe { std::mem::transmute(n) },
-                render: unsafe { std::mem::transmute(r) },
-                close: unsafe { std::mem::transmute(c) },
+                query,
+                next,
+                render,
+                close,
             })
         }
 
         fn render_xml(&self, event: isize) -> Option<String> {
             let mut used = 0u32;
             let mut props = 0u32;
+            // SAFETY: Passing a null buffer with size 0 asks `EvtRender` for the required byte count.
             unsafe {
                 (self.render)(
                     0,
@@ -395,6 +412,7 @@ mod win {
             }
             let mut buf = vec![0u16; bytes.div_ceil(2)];
             let mut written = 0u32;
+            // SAFETY: `buf` is writable for `buf.len() * 2` bytes and `written`/`props` are valid out-pointers.
             let ok = unsafe {
                 (self.render)(
                     0,
@@ -422,6 +440,7 @@ mod win {
             let xpath = wide(
                 "*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[timediff(@SystemTime) <= 600000]]]",
             );
+            // SAFETY: `channel` and `xpath` are NUL-terminated UTF-16 strings; non-zero handle is closed below.
             let handle = unsafe {
                 (self.query)(
                     0,
@@ -435,6 +454,7 @@ mod win {
             }
             let mut events = [0isize; MAX_EVENTS];
             let mut returned = 0u32;
+            // SAFETY: `handle` is open and `events` holds `events.len()` writable `EVT_HANDLE` slots.
             let _ = unsafe {
                 (self.next)(
                     handle,
@@ -458,8 +478,10 @@ mod win {
                 {
                     found = parsed.format_detail();
                 }
+                // SAFETY: `ev` is a non-zero owned event handle returned by `EvtNext` above.
                 unsafe { (self.close)(ev) };
             }
+            // SAFETY: `handle` is a non-zero owned query handle returned by `EvtQuery` above.
             unsafe { (self.close)(handle) };
             found
         }
@@ -468,6 +490,7 @@ mod win {
     impl Drop for WevtApi {
         fn drop(&mut self) {
             if !self.module.is_null() {
+                // SAFETY: `self.module` is an owned HMODULE from `LoadLibraryExW`, freed once on drop.
                 unsafe { FreeLibrary(self.module) };
             }
         }

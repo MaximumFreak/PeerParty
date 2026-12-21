@@ -129,6 +129,39 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertNotIn("peerparty_hook", by_name["tests"].cmd)
         self.assertIn("peerparty_vk_layer", by_name["tests"].cmd)
 
+    def test_rt_change_schedules_doc_check_on_windows_and_linux(self) -> None:
+        _, win_steps, _ = verify.build_plan(
+            self.graph,
+            platform_name="win32",
+            changed_files=["rt/src/lib.rs"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=True,
+            has_i686_target=False,
+            python_exe="python",
+        )
+        win_by_name = {s.name: s for s in win_steps}
+        self.assertIn("doc-check", win_by_name)
+        self.assertIn("peerparty_rt", win_by_name["doc-check"].cmd)
+        self.assertEqual(win_by_name["doc-check"].env["RUSTDOCFLAGS"], "-D warnings")
+
+        _, linux_steps, _ = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["rt/src/lib.rs"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=True,
+            has_i686_target=False,
+            python_exe="python3",
+        )
+        linux_by_name = {s.name: s for s in linux_steps}
+        self.assertIn("doc-check", linux_by_name)
+        self.assertIn("peerparty_rt", linux_by_name["doc-check"].cmd)
+        self.assertEqual(linux_by_name["doc-check"].env["RUSTDOCFLAGS"], "-D warnings")
+
     def test_build_fix_steps_order(self) -> None:
         steps = verify.build_fix_steps("python")
         self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-map", "fix-baseline"])

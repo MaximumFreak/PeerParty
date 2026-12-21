@@ -134,7 +134,8 @@ pub mod linux {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in FIFO path")
         })?;
         // SAFETY: `c_path` is a valid NUL-terminated string for the duration of the call.
-        if unsafe { libc::mkfifo(c_path.as_ptr(), mode) } == 0 {
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), mode) };
+        if rc == 0 {
             Ok(())
         } else {
             Err(std::io::Error::last_os_error())
@@ -218,9 +219,13 @@ pub mod linux {
 
     #[cfg(unix)]
     pub fn local_time() -> [u16; 6] {
+        // SAFETY: Passing null to `libc::time` simply returns the current epoch time.
         let now = unsafe { libc::time(std::ptr::null_mut()) };
+        // SAFETY: `libc::tm` is a plain-old-data C struct initialized by `localtime_r` below.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+        // SAFETY: `now` and `tm` are valid aligned pointers for the duration of the call.
+        let tm_ptr = unsafe { libc::localtime_r(&now, &mut tm) };
+        if tm_ptr.is_null() {
             return [1970, 1, 1, 0, 0, 0];
         }
         let n = |v: libc::c_int| v.clamp(0, i32::from(u16::MAX)) as u16;
@@ -323,15 +328,19 @@ pub mod windows {
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
         };
+        // SAFETY: `OpenProcess` takes scalar flags/pid and returns a handle or null on failure.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h.is_null() {
             return None;
         }
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
+        // SAFETY: `h` is a valid queryable process handle, `buf` holds `len` UTF-16 code units,
+        // and `len` is initialized to the buffer capacity.
         let ok = unsafe {
             QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
         } != 0;
+        // SAFETY: `h` is a non-null owned handle returned by `OpenProcess` above.
         unsafe { CloseHandle(h) };
         ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
     }
@@ -353,6 +362,8 @@ pub mod windows {
 
     impl Drop for Descriptor {
         fn drop(&mut self) {
+            // SAFETY: `self.0` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`
+            // and `Drop` frees it exactly once with `LocalFree`.
             unsafe { LocalFree(self.0) };
         }
     }
@@ -370,6 +381,8 @@ pub mod windows {
         let more: String = others.iter().map(|o| format!("(A;;GA;;;{o})")).collect();
         let sddl = wide(format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY){more}"));
         let mut sd = ptr::null_mut();
+        // SAFETY: `sddl` is a NUL-terminated UTF-16 string and `sd` is a valid out-pointer;
+        // on success, `Descriptor::drop` frees `sd` via `LocalFree`.
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -383,6 +396,10 @@ pub mod windows {
 
     /// This process's user, as an SID string ("S-1-5-21-...").
     pub fn user_sid() -> Option<String> {
+        // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle; `buf` is 64 `u64`-aligned
+        // words (512 bytes) passed with its exact byte length to `GetTokenInformation`; `token`
+        // is closed before return; `text` is NUL-terminated and allocated by `LocalAlloc`, so we
+        // copy it into a `String` before freeing it with `LocalFree`.
         unsafe {
             let mut token = ptr::null_mut();
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
@@ -419,12 +436,19 @@ pub mod windows {
     pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 
     /// Calls `IUnknown::Release` (vtable slot 2) on a non-null raw COM object pointer.
-    pub fn com_release(obj: usize) {
+    ///
+    /// # Safety
+    /// If non-zero, `obj` must be a valid, owned `IUnknown`-derived COM interface pointer
+    /// whose reference count is released by this call.
+    pub unsafe fn com_release(obj: usize) {
         if obj != 0 {
-            let vt = unsafe { *(obj as *const *const usize) };
-            let f: unsafe extern "system" fn(usize) -> u32 =
-                unsafe { std::mem::transmute(*vt.add(2)) };
-            unsafe { f(obj) };
+            // SAFETY: Caller guarantees non-zero `obj` points to a valid owned COM object
+            // whose vtable slot 2 has the standard `IUnknown::Release` signature.
+            unsafe {
+                let vt = *(obj as *const *const usize);
+                let f: unsafe extern "system" fn(usize) -> u32 = std::mem::transmute(*vt.add(2));
+                f(obj);
+            }
         }
     }
 
@@ -452,6 +476,9 @@ pub mod windows {
         };
         let mut out = Vec::new();
         let (mut n, mut len) = (0u32, 0u32);
+        // SAFETY: First call queries the required UTF-16 buffer length in `len`; second call
+        // writes into `buf` sized to `len`; `GetUserDefaultLocaleName` writes at most 85 UTF-16
+        // units into the stack array.
         unsafe {
             if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, ptr::null_mut(), &mut len)
                 != 0
@@ -510,7 +537,9 @@ pub mod windows {
     }
 
     pub fn local_time() -> [u16; 6] {
+        // SAFETY: `SYSTEMTIME` is a plain-old-data Win32 struct where all zeros are valid.
         let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { mem::zeroed() };
+        // SAFETY: `t` is a valid writable `SYSTEMTIME` out-parameter.
         unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
         [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond]
     }
