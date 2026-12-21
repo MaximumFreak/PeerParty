@@ -264,16 +264,19 @@ mod tests {
     use std::cell::Cell;
 
     #[repr(C, align(64))]
-    struct AlignedRing([u8; BLOCK_SIZE]);
+    struct AlignedRing(std::cell::UnsafeCell<[u8; BLOCK_SIZE]>);
 
     fn test_ring() -> AlignedRing {
-        let block = AlignedRing([0u8; BLOCK_SIZE]);
+        let block = AlignedRing(std::cell::UnsafeCell::new([0u8; BLOCK_SIZE]));
         ring_header(&block).init();
         block
     }
 
     fn ring_header(block: &AlignedRing) -> &RingHeader {
-        unsafe { RingHeader::from_raw(block.0.as_ptr(), BLOCK_SIZE) }.expect("valid ring header")
+        // SAFETY: `AlignedRing` is 64-byte aligned, `BLOCK_SIZE` bytes long, and wraps
+        // `UnsafeCell` so atomic writes through `RingHeader` keep Stacked Borrows permission.
+        unsafe { RingHeader::from_raw(block.0.get().cast::<u8>(), BLOCK_SIZE) }
+            .expect("valid ring header")
     }
 
     #[test]

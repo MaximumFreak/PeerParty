@@ -84,7 +84,7 @@ pub fn has_pending_split_switch() -> bool {
 }
 
 /// Registers the X11/Gamescope Steam overlay activity detector so crates below `x11`
-/// (such as `launcher_input` and `platform`) can query it without a dependency cycle.
+/// (such as `input` and `platform`) can query it without a dependency cycle.
 pub fn register_gamescope_steam_overlay_hook(f: fn() -> bool) {
     let _ = GAMESCOPE_OVERLAY_HOOK.set(f);
 }

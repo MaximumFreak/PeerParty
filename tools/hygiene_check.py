@@ -61,6 +61,7 @@ FFI_FN_PREFIX_RE = re.compile(
     r"ffi_fn!\s*\{\s*(?:on_panic\s*=\s*[^;]+;\s*)?(?://[^\n]*\n\s*|#\[[^\]]*\]\s*)*\Z"
 )
 CFG_TEST_RE = re.compile(r"^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
+BLOCK_KW_RE = re.compile(r"\b(?:mod|fn|struct|enum|trait|impl|if|match|for|while|loop)\b")
 BRITTLE_UNWRAP_RE = re.compile(
     r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
 )
@@ -137,30 +138,65 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
         return
     in_test_item = False
     test_brace_depth = 0
+    test_paren_depth = 0
     seen_test_brace = False
+    has_block_kw = False
     for i, line in enumerate(lines, 1):
         code, line_opens, line_closes = _scan_code_line(line)
+        delims = _scan_fn_delims(line)
         if not in_test_item:
             m = CFG_TEST_RE.match(code)
             if m:
                 in_test_item = True
                 test_brace_depth = 0
+                test_paren_depth = 0
                 seen_test_brace = False
+                has_block_kw = False
                 after = code[m.end():]
+                after_delims = _scan_fn_delims(after)
+                if BLOCK_KW_RE.search(after):
+                    has_block_kw = True
+                for ch in after_delims:
+                    if ch in "([":
+                        test_paren_depth += 1
+                    elif ch in ")]":
+                        test_paren_depth = max(0, test_paren_depth - 1)
                 _, opens, closes = _scan_code_line(after)
                 if opens > 0:
                     seen_test_brace = True
                     test_brace_depth += opens - closes
                     if test_brace_depth <= 0:
                         in_test_item = False
-                elif ";" in after:
+                elif ";" in after_delims and test_paren_depth == 0:
+                    in_test_item = False
+                elif (
+                    not has_block_kw
+                    and test_paren_depth == 0
+                    and after.rstrip().endswith(",")
+                ):
                     in_test_item = False
                 continue
         else:
+            if not seen_test_brace and BLOCK_KW_RE.search(code):
+                has_block_kw = True
+            for ch in delims:
+                if ch in "([":
+                    test_paren_depth += 1
+                elif ch in ")]":
+                    test_paren_depth = max(0, test_paren_depth - 1)
             if line_opens > 0:
                 seen_test_brace = True
             test_brace_depth += line_opens - line_closes
-            if (seen_test_brace and test_brace_depth <= 0) or (not seen_test_brace and ";" in code):
+            if seen_test_brace and test_brace_depth <= 0:
+                in_test_item = False
+            elif not seen_test_brace and test_paren_depth == 0 and ";" in delims:
+                in_test_item = False
+            elif (
+                not seen_test_brace
+                and not has_block_kw
+                and test_paren_depth == 0
+                and code.rstrip().endswith(",")
+            ):
                 in_test_item = False
             continue
         yield i, line, code

@@ -1,5 +1,5 @@
 //! UI-agnostic session game state, IP-redaction sanitizers, and localized formatting
-//! helpers shared by `launcher_shell_ui` and the compact `launcher_overlay` renderer.
+//! helpers shared by `shell_ui` and the compact `overlay` renderer.
 
 use peerparty_protocol::ipc::{InviteBlock, Notice, NoticeCode};
 use serde_json::Value;

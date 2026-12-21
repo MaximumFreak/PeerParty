@@ -1,4 +1,4 @@
-//! Generation-stamped session lifecycle coordinator for `launcher_input::input_hub`.
+//! Generation-stamped session lifecycle coordinator for `input::input_hub`.
 //!
 //! Centralizes the `0 -> 1` (session start) and `1 -> 0` (session stop) boundaries across
 //! process-wide Raw Input / evdev listeners so held keys, held mouse buttons, pending

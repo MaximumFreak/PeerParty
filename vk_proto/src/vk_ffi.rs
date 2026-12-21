@@ -1,5 +1,5 @@
 //! Shared `#[repr(C)]` Vulkan types, constants, PFN aliases, and compact raw structs
-//! used across `vk_layer`, `hook_video`, and `launcher_gfx`.
+//! used across `vk_layer`, `hook_video`, and `gfx`.
 //!
 //! Zero external dependencies and zero OS calls so this builds identically for x64/x86
 //! Windows hooks, the Linux capture layer, and the host compositor.
@@ -1149,7 +1149,7 @@ pub struct VkFenceGetFdInfoKHR {
 }
 
 /// Compact `usize`-handle `#[repr(C)]` Vulkan structs and `extern "system"` PFN aliases
-/// shared by the overlay/compositor graphics pipelines (`hook_video` and `launcher_gfx`).
+/// shared by the overlay/compositor graphics pipelines (`hook_video` and `gfx`).
 pub mod raw {
     use std::ffi::{c_char, c_void};
 

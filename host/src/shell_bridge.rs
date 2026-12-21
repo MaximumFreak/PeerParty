@@ -1,4 +1,4 @@
-//! Win32 persistent-shell window protocol shared between `launcher_host` and `launcher::ui::shell_win`.
+//! Win32 persistent-shell window protocol shared between `host` and `app::ui::shell_win`.
 
 use std::time::Instant;
 

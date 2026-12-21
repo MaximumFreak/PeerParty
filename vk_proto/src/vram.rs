@@ -66,6 +66,8 @@ pub unsafe fn clamp_vulkan_budget_with(
         return None;
     }
     let mut first_clamped = None;
+    // SAFETY: Caller guarantees `props` and every reachable `p_next` node are valid and writable;
+    // the walk is bounded by `MAX_PNEXT_DEPTH` and `heap_count` is clamped to `VK_MAX_MEMORY_HEAPS`.
     unsafe {
         let mem = &(*props).memory_properties;
         let heap_count = (mem.memory_heap_count as usize).min(VK_MAX_MEMORY_HEAPS);
@@ -194,6 +196,7 @@ mod tests {
             flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT | 0x2,
         };
 
+        // SAFETY: `props`, `head`, `budget`, and `tail` are initialized valid Vulkan structs for this test.
         let first = unsafe { clamp_vulkan_budget_with(&mut props, 2) };
         let expected_primary = (8 * GIB * 85 / 100) / 2;
         assert_eq!(
@@ -222,6 +225,7 @@ mod tests {
     #[test]
     fn clamp_vulkan_budget_ignores_null_invalid_share_and_handles_cyclic_pnext() {
         assert_eq!(
+            // SAFETY: `clamp_vulkan_budget_with` returns `None` immediately for null `props`.
             unsafe { clamp_vulkan_budget_with(ptr::null_mut(), 2) },
             None
         );
@@ -249,6 +253,7 @@ mod tests {
         // Disabled or out-of-range share values leave budgets untouched.
         for bad_share in [0, 1, 17, u32::MAX] {
             assert_eq!(
+                // SAFETY: `props` and `budget` are valid initialized structs for this test.
                 unsafe { clamp_vulkan_budget_with(&mut props, bad_share) },
                 None
             );
@@ -260,8 +265,14 @@ mod tests {
             s_type: 42,
             p_next: ptr::null_mut(),
         };
-        cycle.p_next = &mut cycle as *mut VkBaseOutStructure;
-        props.p_next = (&mut cycle as *mut VkBaseOutStructure).cast::<c_void>();
+        let cycle_ptr: *mut VkBaseOutStructure = std::ptr::addr_of_mut!(cycle);
+        // SAFETY: `cycle_ptr` is derived from `cycle` and remains valid for this test;
+        // setting a self-loop through one raw pointer avoids invalidating its Stacked Borrows tag.
+        unsafe {
+            (*cycle_ptr).p_next = cycle_ptr;
+        }
+        props.p_next = cycle_ptr.cast::<c_void>();
+        // SAFETY: `props` is initialized and `cycle_ptr` forms a valid self-referential node.
         assert_eq!(unsafe { clamp_vulkan_budget_with(&mut props, 2) }, None);
     }
 }

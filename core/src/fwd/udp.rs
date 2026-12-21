@@ -270,6 +270,7 @@ fn poll_udp_sockets(
         for pfd in pfds.iter_mut() {
             pfd.revents = 0;
         }
+        // SAFETY: `pfds` is a valid contiguous slice of `libc::pollfd` structs.
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, ms) };
         if rc > 0 {
             let wake_revents = pfds[0].revents;
@@ -360,6 +361,7 @@ fn poll_udp_sockets(
         for pfd in pfds.iter_mut() {
             pfd.revents = 0;
         }
+        // SAFETY: `pfds` is a valid contiguous slice of `WSAPOLLFD` structs.
         let rc = unsafe { WSAPoll(pfds.as_mut_ptr(), pfds.len() as u32, ms) };
         if rc > 0 {
             let wake_revents = pfds[0].revents;
@@ -383,6 +385,7 @@ fn poll_udp_sockets(
                 wake_broken: false,
             };
         }
+        // SAFETY: Called immediately after `WSAPoll` failed on this thread.
         let err = std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
         if err.kind() == std::io::ErrorKind::Interrupted {
             if deadline.is_some_and(|dl| Instant::now() >= dl) {

@@ -22,10 +22,6 @@
   "base/src/com/dcomp.rs": 8,
   "base/src/com/dxgi.rs": 29,
   "base/src/sync/traced.rs": 8,
-  "core/src/crypto.rs": 1,
-  "core/src/fwd/udp.rs": 3,
-  "core/src/sys/unix.rs": 35,
-  "core/src/sys/windows.rs": 18,
   "display/src/desktop.rs": 32,
   "display/src/linux_present.rs": 8,
   "display/src/wayland.rs": 6,
@@ -307,9 +303,5 @@
   "vk_layer/src/linux/swapchain.rs": 55,
   "vk_layer/src/pace.rs": 9,
   "vk_layer/src/virtual_swapchain.rs": 21,
-  "vk_layer/src/vram.rs": 1,
-  "vk_proto/src/swapchain_lifecycle.rs": 6,
-  "vk_proto/src/vk_dispatch.rs": 10,
-  "vk_proto/src/vk_swapchain.rs": 35,
-  "vk_proto/src/vram.rs": 1
+  "vk_layer/src/vram.rs": 1
 }
