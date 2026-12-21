@@ -31,12 +31,14 @@ DOC_CRATES_WIN = frozenset({
     "peerparty_vk_proto",
     "peerparty_core",
     "peerparty_hook_rt",
+    "peerparty_rt",
 })
 DOC_CRATES_LINUX = frozenset({
     "peerparty_base",
     "peerparty_protocol",
     "peerparty_vk_proto",
     "peerparty_core",
+    "peerparty_rt",
 })
 
 
@@ -158,6 +160,7 @@ def build_plan(
 
     if is_windows:
         core_hook = [*core_pkgs, *hook_pkgs]
+        doc_pkgs = [p for p in [*core_pkgs, *hook_pkgs, *app_pkgs] if p in DOC_CRATES_WIN]
         if core_hook:
             steps.append(
                 Step(
@@ -197,7 +200,6 @@ def build_plan(
                     cargo_env,
                 )
             )
-            doc_pkgs = [p for p in core_hook if p in DOC_CRATES_WIN]
             if doc_pkgs:
                 steps.append(
                     Step(
@@ -254,6 +256,14 @@ def build_plan(
                     cargo_env,
                 )
             )
+            if not core_hook and doc_pkgs:
+                steps.append(
+                    Step(
+                        "doc-check",
+                        ("cargo", "doc", "--locked", "--no-deps", *_pkg_args(doc_pkgs)),
+                        {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
+                    )
+                )
             steps.append(
                 Step(
                     "bin-check",
@@ -308,7 +318,7 @@ def build_plan(
                     cargo_env,
                 )
             )
-            doc_pkgs = [p for p in core_pkgs if p in DOC_CRATES_LINUX]
+            doc_pkgs = [p for p in pkgs if p in DOC_CRATES_LINUX]
             if doc_pkgs:
                 steps.append(
                     Step(

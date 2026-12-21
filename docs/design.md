@@ -691,7 +691,7 @@ process is affected.
 Steam and Galaxy. Official leaves that layer out entirely, so the game reaches the real service.
 Auto checks once per run whether the service answers (or, for Steam and Galaxy, whether
 the client runs) and picks official if so, else LAN. Every service is LAN until the player
-changes it (PeerParty's defaults, `rt/src/store.rs` `SDK_MODES`): with auto,
+changes it (PeerParty's defaults, `rt/src/store/options.rs` `sdk_modes`): with auto,
 the same game could end up on either side from one run to the next, and its rooms on
 official servers are out of the overlay's invites. RallyHere's `auto` is LAN (it doesn't
 probe the service, which has a host per title).

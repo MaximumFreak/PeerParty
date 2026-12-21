@@ -40,7 +40,9 @@ impl MonitorBounds {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
         };
+        // SAFETY: `GetSystemMetrics` takes scalar metric constants and has no preconditions.
         let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        // SAFETY: `GetDpiForSystem` takes no arguments and has no preconditions.
         let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() };
         MonitorBounds {
             x: 0,
@@ -81,20 +83,21 @@ impl MonitorBounds {
         };
         use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
         unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+            // SAFETY: `EnumDisplayMonitors` passes `&mut found` cast to `LPARAM`, which lives
+            // for the entire synchronous enumeration call.
             let out = unsafe { &mut *(out as *mut Vec<(bool, MonitorBounds)>) };
+            // SAFETY: `MONITORINFO` is a plain-old-data Win32 struct where all zeros are valid.
             let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
             info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            if unsafe { GetMonitorInfoW(m, &mut info) } == 0 {
+            // SAFETY: `m` is a valid monitor handle from `EnumDisplayMonitors` and `info` has `cbSize` set.
+            let got_info = unsafe { GetMonitorInfoW(m, &mut info) };
+            if got_info == 0 {
                 return 1;
             }
             let (mut dx, mut dy) = (0u32, 0u32);
-            let dpi = if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0
-                && dx != 0
-            {
-                dx
-            } else {
-                96
-            };
+            // SAFETY: `m` is a valid monitor handle and `dx`/`dy` are valid out-parameters.
+            let dpi_hr = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+            let dpi = if dpi_hr == 0 && dx != 0 { dx } else { 96 };
             let r = info.rcMonitor;
             let b = MonitorBounds {
                 x: r.left,
@@ -108,6 +111,8 @@ impl MonitorBounds {
             1
         }
         let mut found: Vec<(bool, MonitorBounds)> = Vec::new();
+        // SAFETY: `found` outlives the synchronous `EnumDisplayMonitors` callback invocations,
+        // and `each` matches the `MONITORENUMPROC` signature.
         unsafe {
             EnumDisplayMonitors(
                 std::ptr::null_mut(),
@@ -145,20 +150,21 @@ impl MonitorBounds {
         };
         use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
         unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+            // SAFETY: `EnumDisplayMonitors` passes `&mut found` cast to `LPARAM`, which lives
+            // for the entire synchronous enumeration call.
             let out = unsafe { &mut *(out as *mut Vec<MonitorInfo>) };
+            // SAFETY: `MONITORINFOEXW` is a plain-old-data Win32 struct where all zeros are valid.
             let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
             info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-            if unsafe { GetMonitorInfoW(m, &mut info.monitorInfo) } == 0 {
+            // SAFETY: `m` is a valid monitor handle from `EnumDisplayMonitors` and `cbSize` is set.
+            let got_info = unsafe { GetMonitorInfoW(m, &mut info.monitorInfo) };
+            if got_info == 0 {
                 return 1;
             }
             let (mut dx, mut dy) = (0u32, 0u32);
-            let dpi = if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0
-                && dx != 0
-            {
-                dx
-            } else {
-                96
-            };
+            // SAFETY: `m` is a valid monitor handle and `dx`/`dy` are valid out-parameters.
+            let dpi_hr = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+            let dpi = if dpi_hr == 0 && dx != 0 { dx } else { 96 };
             let r = info.monitorInfo.rcMonitor;
             let bounds = MonitorBounds {
                 x: r.left,
@@ -168,32 +174,35 @@ impl MonitorBounds {
                 dpi,
             };
             let primary = info.monitorInfo.dwFlags & 1 != 0;
+            // SAFETY: `DEVMODEW` is a plain-old-data Win32 struct where all zeros are valid.
             let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
             dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
-            let refresh_hz = if unsafe {
+            // SAFETY: `info.szDevice` is NUL-terminated by `GetMonitorInfoW` and `dm.dmSize` is set.
+            let got_settings = unsafe {
                 EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm)
-            } != 0
-                && dm.dmDisplayFrequency > 1
-            {
+            };
+            let refresh_hz = if got_settings != 0 && dm.dmDisplayFrequency > 1 {
                 dm.dmDisplayFrequency
             } else {
                 60
             };
+            // SAFETY: `DISPLAY_DEVICEW` is a plain-old-data Win32 struct where all zeros are valid.
             let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
             dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
-            let mut name =
-                if unsafe { EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut dd, 0) } != 0 {
-                    let len = dd
-                        .DeviceString
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(dd.DeviceString.len());
-                    String::from_utf16_lossy(&dd.DeviceString[..len])
-                        .trim()
-                        .to_string()
-                } else {
-                    String::new()
-                };
+            // SAFETY: `info.szDevice` is NUL-terminated by `GetMonitorInfoW` and `dd.cb` is set.
+            let got_device = unsafe { EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut dd, 0) };
+            let mut name = if got_device != 0 {
+                let len = dd
+                    .DeviceString
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(dd.DeviceString.len());
+                String::from_utf16_lossy(&dd.DeviceString[..len])
+                    .trim()
+                    .to_string()
+            } else {
+                String::new()
+            };
             if name.is_empty() || name.eq_ignore_ascii_case("Generic PnP Monitor") {
                 let len = info
                     .szDevice
@@ -213,6 +222,8 @@ impl MonitorBounds {
             1
         }
         let mut found: Vec<MonitorInfo> = Vec::new();
+        // SAFETY: `found` outlives the synchronous `EnumDisplayMonitors` callback invocations,
+        // and `each` matches the `MONITORENUMPROC` signature.
         unsafe {
             EnumDisplayMonitors(
                 std::ptr::null_mut(),

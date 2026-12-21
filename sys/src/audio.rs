@@ -2044,17 +2044,22 @@ mod win {
                                             std::ptr::null()
                                         );
                                     }
-                                    release(vol);
+                                    // SAFETY: `vol` is a non-null owned `ISimpleAudioVolume` returned by `QueryInterface` above.
+                                    unsafe { release(vol) };
                                 }
                             }
-                            release(ctl2);
+                            // SAFETY: `ctl2` is a non-null owned `IAudioSessionControl2` returned by `QueryInterface` above.
+                            unsafe { release(ctl2) };
                         }
-                        release(ctl);
+                        // SAFETY: `ctl` is a non-null owned `IAudioSessionControl` returned by `GetSession` above.
+                        unsafe { release(ctl) };
                     }
                 }
-                release(list);
+                // SAFETY: `list` is a non-null owned `IAudioSessionEnumerator` returned by `GetSessionEnumerator` above.
+                unsafe { release(list) };
             }
-            release(mgr);
+            // SAFETY: `mgr` is a non-null owned `IAudioSessionManager2` returned by `Activate` above.
+            unsafe { release(mgr) };
         }
     }
 
@@ -2107,13 +2112,16 @@ mod win {
                             && device != 0
                         {
                             apply_device_mute(device, pids, mute, expected_gen);
-                            release(device);
+                            // SAFETY: `device` is a non-null owned `IMMDevice` returned by `Item` above.
+                            unsafe { release(device) };
                         }
                     }
                 }
-                release(collection);
+                // SAFETY: `collection` is a non-null owned `IMMDeviceCollection` returned by `EnumAudioEndpoints` above.
+                unsafe { release(collection) };
             }
-            release(enumerator);
+            // SAFETY: `enumerator` is a non-null owned `IMMDeviceEnumerator` returned by `CoCreateInstance` above.
+            unsafe { release(enumerator) };
         }
         if did_init {
             unsafe { (ole.co_uninit)() };

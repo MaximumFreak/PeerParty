@@ -13,7 +13,7 @@ Split-screen session host, per-monitor compositor coordination, IPC pipe handlin
 ## Invariants
 - **No game resizing for zoom:** Zoom-out shell transitions use GPU `StageTransform`; never send spurious `WM_SIZE` to game windows during overlay open/close.
 - **IPC sync:** Every new pipe message requires matching updates in `protocol/src/ipc.rs`, `hook/src/ipc.rs`, and `host/src/session_ipc.rs`.
-- **Preference hot-reload:** Any preference editable while running must wire through `rt/src/store.rs`, `shell_ui/src/desktop/settings.rs`, and `host/src/session_overlay/mod.rs`.
+- **Preference hot-reload:** Any preference editable while running must wire through `rt/src/store/`, `shell_ui/src/desktop/settings.rs`, and `host/src/session_overlay/mod.rs`.
 - **Cross-OS compilation:** Guard Windows/Unix helpers cleanly under `host/src/platform/`; keep `#[cfg(unix)]` paths warning-free for Linux CI (`-D dead_code -D unused_imports`).
 - **Compositor fallback:** Keep DWM / CPU SHM fallbacks working when GPU frame capture or DMA-BUF import fails.
 

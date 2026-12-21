@@ -221,7 +221,7 @@ and LEGAL.md are part of what a release must carry.
 | Task | Touchpoints |
 | --- | --- |
 | Add/update an SDK mode or layer | `protocol/src/catalog.rs`, `protocol/src/env.rs`, `hook/src/watch/`, `hook/src/hub/`, `scan/src/compat.rs`, `docs/design.md` |
-| Add a user preference | `rt/src/store.rs` (including `take_resettable`), `shell_ui/src/desktop/settings.rs`, `host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `rt/locales/*.txt` (all 15 locales) |
+| Add a user preference | `rt/src/store/` (`options.rs` / `mod.rs`, including `take_resettable`), `shell_ui/src/desktop/settings.rs`, `host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `rt/locales/*.txt` (all 15 locales) |
 | Add an IPC message | `protocol/src/ipc.rs`, `hook/src/ipc.rs`, `host/src/session_ipc.rs` |
 | Edit a Vulkan GLSL shader | `hook_video/src/video/glsl/` or `gfx/src/glsl/`, then run `python tools/vk_shaders.py` |
 | Add a Win32/SDK detour | Wrap FFI entry in `ffi_fn!`, arm via `DetourSlot`, preserve `LastErrorGuard`, use `traced::Mutex` in ascending `LockLevel` order |

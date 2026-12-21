@@ -677,9 +677,11 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
                 best = Some((cand, is_sw));
             }
         }
-        release(adapter);
+        // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
+        unsafe { release(adapter) };
     }
-    release(factory);
+    // SAFETY: `factory` is a non-null owned `IDXGIFactory1` returned by `CreateDXGIFactory1` above.
+    unsafe { release(factory) };
     best.map(|(b, _)| b)
 }
 
@@ -714,7 +716,8 @@ fn query_adapter_vram(adapter: usize) -> (u32, u32) {
                 (info.budget / (1024 * 1024)) as u32,
             );
         }
-        release(a3);
+        // SAFETY: `a3` is a non-null owned `IDXGIAdapter3` returned by `QueryInterface` above.
+        unsafe { release(a3) };
     }
     out
 }
@@ -743,7 +746,8 @@ fn query_dxgi_vram_fallback(target_luid: (u32, i32)) -> (u32, u32) {
         }
         if target_luid == (0, 0) {
             out = query_adapter_vram(adapter);
-            release(adapter);
+            // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
+            unsafe { release(adapter) };
             break;
         }
         let vt_a = unsafe { *(adapter as *const *const usize) };
@@ -754,16 +758,19 @@ fn query_dxgi_vram_fallback(target_luid: (u32, i32)) -> (u32, u32) {
             && (desc.luid_low, desc.luid_high) == target_luid
         {
             out = query_adapter_vram(adapter);
-            release(adapter);
+            // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
+            unsafe { release(adapter) };
             fallback = None;
             break;
         }
         if idx == 0 {
             fallback = Some(query_adapter_vram(adapter));
         }
-        release(adapter);
+        // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
+        unsafe { release(adapter) };
     }
-    release(factory);
+    // SAFETY: `factory` is a non-null owned `IDXGIFactory1` returned by `CreateDXGIFactory1` above.
+    unsafe { release(factory) };
     fallback.unwrap_or(out)
 }
 

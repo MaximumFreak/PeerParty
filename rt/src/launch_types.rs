@@ -314,7 +314,7 @@ pub struct SplitScreen {
     pub no_kbm: bool,
     /// Each player's name (`--names`), by player; blank or missing: the PC's naming
     /// (player 1 the PC's, player 2 the second player's name, players 3 and 4 theirs from
-    /// Settings, else "<name> (3)").
+    /// Settings, else "`<name>` (3)").
     pub names: Vec<String>,
     /// The monitor the session's window opens on (`--monitor`, from 1:
     /// `MonitorBounds::all`'s numbers); None is the main one.
