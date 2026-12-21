@@ -43,7 +43,6 @@ def to_pascal_case(slug: str) -> str:
 def render_files(slug: str, display: str) -> dict[str, str]:
     """Return mapping of repo-relative file path -> generated content."""
     crate_dir = f"hook_{slug}"
-    upper = slug.upper()
     pascal = to_pascal_case(slug)
     domain = f"{slug.replace('_', '-')}.example.test"
 
@@ -84,6 +83,23 @@ pub(crate) mod https {{
     pub use peerparty_hook_rt::host::https::*;
 }}
 
+mod {slug};
+pub use {slug}::{{SESSION_NS, cert_names, config as sdk_config, handle, redirect, wanted}};
+
+#[cfg(test)]
+mod conformance_tests {{
+    #[test]
+    fn baas_http_conformance() {{
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }}
+}}
+"""
+
+    mod_rs = f"""//! {display} stand-in module layout matching extracted BaaS hook crates.
+
 pub mod config;
 pub mod http;
 pub(crate) mod state;
@@ -109,7 +125,7 @@ pub fn cert_names() -> Vec<&'static str> {{
 
 /// Whether the {display} stand-in should activate early for this game.
 pub fn wanted() -> bool {{
-    if !net::enabled() || net::skip("{slug}") || config::modes::official("{slug}") {{
+    if !crate::net::enabled() || crate::net::skip("{slug}") || crate::config::modes::official("{slug}") {{
         return false;
     }}
     !config::custom_hosts().is_empty() || config::sdk_detected()
@@ -117,14 +133,14 @@ pub fn wanted() -> bool {{
 
 /// Redirects {display} hosts to PeerParty's local loopback HTTPS server.
 pub fn redirect(host: &str) -> Option<String> {{
-    if !net::enabled()
-        || net::skip("{slug}")
-        || config::modes::official("{slug}")
+    if !crate::net::enabled()
+        || crate::net::skip("{slug}")
+        || crate::config::modes::official("{slug}")
         || !config::is_host(host)
     {{
         return None;
     }}
-    let ip = https::server()?;
+    let ip = crate::https::server()?;
     Some(ip.to_string())
 }}
 """
@@ -186,6 +202,8 @@ use std::sync::LazyLock;
 
 use peerparty_core::sync::traced::Mutex;
 
+use crate::sys::lock_order::{{LockLevel, lock_ordered}};
+
 #[derive(Default)]
 pub(crate) struct {pascal}State {{
     pub(crate) sessions: BTreeMap<String, String>,
@@ -198,17 +216,16 @@ fn init_state() -> Mutex<{pascal}State> {{
 static STATE: LazyLock<Mutex<{pascal}State>> = LazyLock::new(init_state);
 
 pub(crate) fn session_count() -> usize {{
-    STATE
-        .lock()
-        .map(|s| s.sessions.len())
-        .unwrap_or(0)
+    lock_ordered(&*STATE, LockLevel::SdkState, "{slug}.state")
+        .sessions
+        .len()
 }}
 
 #[cfg(test)]
 pub(crate) fn insert_session(id: String, owner: String) {{
-    if let Ok(mut s) = STATE.lock() {{
-        s.sessions.insert(id, owner);
-    }}
+    lock_ordered(&*STATE, LockLevel::SdkState, "{slug}.state")
+        .sessions
+        .insert(id, owner);
 }}
 """
 
@@ -234,7 +251,7 @@ const REFUSED_PREFIXES: [&str; 6] = [
 
 fn error_json(code: u16, message: &str) -> String {{
     Json::obj(vec![
-        ("code", Json::num(i64::from(code))),
+        ("code", Json::u64(u64::from(code))),
         ("error", Json::str(message)),
     ])
     .to_string()
@@ -281,10 +298,10 @@ pub fn handle(req: &Request) -> HttpResponse {{
 }}
 """
 
-    tests_rs = f"""//! Unit and shared BaaS conformance tests for `peerparty_hook_{slug}`.
+    tests_rs = f"""//! Unit tests for `peerparty_hook_{slug}`.
 
 use crate::https::Request;
-use crate::{{config, handle, state}};
+use super::{{config, handle, state}};
 
 fn make_req(method: &str, path: &str, body: &str) -> Request {{
     Request {{
@@ -330,23 +347,16 @@ fn state_tracks_inserted_sessions() {{
     state::insert_session("sess-1".to_string(), "player-1".to_string());
     assert!(state::session_count() > before);
 }}
-
-#[test]
-fn baas_http_conformance() {{
-    peerparty_hook_rt::conformance::assert_baas_http_conformance(
-        "conformance.example.test",
-        handle,
-    );
-}}
 """
 
     return {
         f"{crate_dir}/Cargo.toml": cargo_toml,
         f"{crate_dir}/src/lib.rs": lib_rs,
-        f"{crate_dir}/src/config.rs": config_rs,
-        f"{crate_dir}/src/state.rs": state_rs,
-        f"{crate_dir}/src/http.rs": http_rs,
-        f"{crate_dir}/src/tests.rs": tests_rs,
+        f"{crate_dir}/src/{slug}/mod.rs": mod_rs,
+        f"{crate_dir}/src/{slug}/config.rs": config_rs,
+        f"{crate_dir}/src/{slug}/state.rs": state_rs,
+        f"{crate_dir}/src/{slug}/http.rs": http_rs,
+        f"{crate_dir}/src/{slug}/tests.rs": tests_rs,
     }
 
 
