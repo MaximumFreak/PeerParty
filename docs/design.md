@@ -83,7 +83,7 @@ game.exe
   play set up (a room code, public sessions), a process without a game SDK waits until a
   program it started has said whether it is the game (3 s with none pending, 30 s at
   most) and starts none once the pipe has gone to it, so the game, not the starter, is
-  this PC's first player (its name, its saves). The launcher puts the game in a job object (breakaway
+  this PC's first player (its name, its saves). PeerParty puts the game in a job object (breakaway
   allowed, nothing killed on close) and waits for the last of its programs inside the
   folder, reporting that one's exit code.
 - **.bat / .cmd wrappers** (`app/src/backend/windows/wrapper.rs`): read, not run; the one program
@@ -715,7 +715,7 @@ connection is drained before the new one delivers, so nothing is lost or reorder
   canvas, shown in a layered topmost window that never takes focus, or handed to the
   game through shared memory and drawn inside its frames (Direct3D 9, 10/11, 12 through
   D3D11On12, OpenGL, Vulkan) for exclusive fullscreen. The game process does no UI work.
-- Hook and launcher talk over a pipe, one JSON line per message (state, open / close,
+- The hook and app talk over a pipe, one JSON line per message (state, open / close,
   invite, accept, join, settings).
 - While it shows, keyboard and mouse are taken by low-level hooks in peerparty.exe, and
   controllers are held still inside the game (XInput, DirectInput, raw-input HID,
@@ -893,7 +893,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   slot, its HID device) the game's reads go to it untouched, and the other players'
   devices read as unplugged or at rest. Devices are told apart by which one's buttons
   moved, so two identical controllers stay two seats. Before its block comes (the
-  launcher sends it once the copy connects) a copy has no controllers, rather than the
+  PeerParty sends it once the copy connects) a copy has no controllers, rather than the
   PC's every one: a game that looks once at start-up would keep one that isn't its own.
   When a controller takes a seat, the copy's windows are told devices changed and a HID
   device arrived (some engines look again only on an arrival). The mouse is held inside
@@ -943,7 +943,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   commits, and each copy is told its new pane. **Done** keeps the slots in ui.json as the
   game's layout (`slots:...`, the same text `--layout` takes).
 
-## The launcher (`app/src/ui/`)
+## The app UI (`app/src/ui/`)
 
 An egui window shown when peerparty.exe starts with no arguments. It lists Steam, Epic,
 GOG and Xbox app installs and the player's own game folders, and starts games through
@@ -955,7 +955,7 @@ and apply however a game is started.
   (`settings.rs`, the overlay's look and keys, its controller chord recorded with the
   window's own controller reader); a first-run setup over the library (`welcome.rs`:
   split screen, home, friends online, anyone online) writes its answers only at the end.
-- The README's screenshots are made by two ignored tests (`readme_launcher_screenshot`,
+- The README's screenshots are made by two ignored tests (`readme_app_screenshot`,
   `readme_overlay_screenshot`) from made-up players and games with covers drawn in code.
 - The look (`theme.rs`, `widgets.rs`, `fx.rs`, `icons.rs`) is shared with the overlay.
   Light is plain coloured meshes, so it costs the same on the GPU window and in the

@@ -18,4 +18,4 @@
 - [ ] No game names in code, comments, tests, or docs
 - [ ] No game/SDK binaries, headers, DLLs, or local paths committed
 - [ ] New dependencies (if any) use a permissive licence and `THIRD-PARTY-NOTICES.md` is updated
-- [ ] Internet addresses go through `core/src/inet/redact.rs`, own sockets register with `core/src/own.rs`, and untrusted public-session inputs are bounded
+- [ ] Internet addresses go through `base/src/redact.rs`, own sockets register with `base/src/own.rs`, and untrusted public-session inputs are bounded

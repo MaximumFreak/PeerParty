@@ -155,7 +155,7 @@ limiter, names), `base/src/redact.rs` (address hiding), the public paths in
   digits, LAN addresses stuck to a word, and numbers holding an IPv4 address under a key
   that names one ("ip", "HostAddr"; either byte order). Ports, version numbers and
   stand-ins are kept.
-- **Overlay and launcher:** the overlay's Friends page and profile show "public player"
+- **Overlay and app:** the overlay's Friends page and profile show "public player"
   or "your room" for internet players, never an address. A LAN player's local address is
   still shown. The hook's peer list only fills "ip" for LAN players.
 - **Logs and `--net-test`:** an internet address is written as a short tag

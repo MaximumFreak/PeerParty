@@ -8,7 +8,7 @@ an encrypted tunnel. Public sessions (docs/public-sessions.md) use the same path
 ## Room codes
 
 Code: `core/src/inet/` (`code.rs`, `crypto.rs`, `stun.rs`, `dht.rs`, `stream.rs`,
-`mod.rs`), wired into `core/src/lan/mod.rs`; launcher flags and a Settings section. Off
+`mod.rs`), wired into `core/src/lan/mod.rs`; CLI flags and a Settings section. Off
 unless a room code is set.
 
 **How players use it.** One player makes a code (PeerParty's Play together > Friends
@@ -148,7 +148,7 @@ and a port another PC already holds is left alone (we take a different external 
 Addresses aren't logged or shown: the status says e.g. "UPnP: external port 49294".
 `peerparty --net-test` maps and deletes a test port. Off with `PEERPARTY_INET_PORTMAP=0`.
 
-**Settings** (environment; the launcher sets `PEERPARTY_ROOM` from Settings or `--room`):
+**Settings** (environment; PeerParty sets `PEERPARTY_ROOM` from Settings or `--room`):
 
 | Variable | Meaning |
 |---|---|

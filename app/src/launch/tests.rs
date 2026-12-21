@@ -455,7 +455,7 @@ fn a_failed_start_is_logged() {
     assert_eq!(logs.len(), 1);
     let name = logs[0].file_name().unwrap().to_string_lossy().into_owned();
     assert!(
-        name.starts_with("Made Up-") && name.ends_with("-launcher.log"),
+        name.starts_with("Made Up-") && name.ends_with("-peerparty.log"),
         "{name}"
     );
     let text = fs::read_to_string(&logs[0]).unwrap();
@@ -485,7 +485,7 @@ fn launcher_logs_redact_usernames_in_paths() {
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .find(|p| p.to_string_lossy().ends_with("-launcher.log"))
+        .find(|p| p.to_string_lossy().ends_with("-peerparty.log"))
         .unwrap();
     let text = fs::read_to_string(&failure_log).unwrap();
     assert!(

@@ -1,5 +1,5 @@
 //! Shared Vulkan and Linux DMA-BUF graphics wire types for `vk_layer`, `hook_video`,
-//! and `launcher_gfx`:
+//! and `gfx`:
 //!
 //! - `dmabuf`: binary Unix-socket wire protocol (`SCM_RIGHTS`) for zero-copy Linux
 //!   DMA-BUF frame handoff between the native Vulkan layer and the host compositor.
@@ -8,7 +8,7 @@
 //! - `vk_dispatch`: lock-free inline fast-path handle, dispatch, and per-queue submit
 //!   tables with non-poisoning overflow fallback shared by `vk_layer` and `hook_video`.
 //! - `vk_ffi`: shared `#[repr(C)]` Vulkan types, constants, PFN aliases, and compact raw
-//!   structs used by `vk_layer`, `hook_video`, and `launcher_gfx`.
+//!   structs used by `vk_layer`, `hook_video`, and `gfx`.
 //! - `swapchain_lifecycle`: platform-independent virtual Vulkan swapchain lifecycle
 //!   state machine (slot ring, status transitions, extent/image-count clamping, acquire
 //!   driver, present barrier/batch orchestration, and teardown bookkeeping).

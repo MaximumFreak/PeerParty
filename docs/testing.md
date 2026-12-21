@@ -4,7 +4,7 @@
 
 `tests\run_all.ps1` runs everything that doesn't need a person at the keyboard:
 
-- `cargo test --workspace`: unit and loopback tests (hook, core, launcher), through
+- `cargo test --workspace`: unit and loopback tests (hook, core, app), through
   `cargo nextest run` when cargo-nextest is installed (see below). Some use the PC's own
   devices and skip themselves without them: GameInput, the Vulkan overlay pipeline (GPU),
   Windows' Voice Capture DSP (microphone).
@@ -60,7 +60,7 @@
 
 - **Skip embedded hook builds during unit tests**: `app/build.rs` spawns a nested
   build of both x64 and x86 `peerparty_hook` DLLs whenever `core/`, `protocol/`, or
-  `hook/` changes. Launcher unit tests never inject, so run `tests\unit.ps1` (which sets
+  `hook/` changes. App unit tests never inject, so run `tests\unit.ps1` (which sets
   `PEERPARTY_HOOKS=none` and uses `cargo-nextest` if installed, forwarding any extra
   arguments like `tests\unit.ps1 -p peerparty_hook log::`) or set `PEERPARTY_HOOKS=none`
   before `cargo test --workspace --locked`. `tests\run_all.ps1 -Only cargo` also sets

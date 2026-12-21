@@ -8,7 +8,7 @@
 //! mouse works too: hovering selects a row, clicking acts.
 //!
 //! It's for what can be done in the game now; how it looks and opens is set in the
-//! launcher window. Two pages: Players (what keeps them out, invites, everyone once, in
+//! PeerParty window. Two pages: Players (what keeps them out, invites, everyone once, in
 //! groups) and Network (this PC's firewall, the home network, the internet); a
 //! split-screen session has a third, Split screen, first. A player's page and the
 //! connection details open from them, and B goes back.

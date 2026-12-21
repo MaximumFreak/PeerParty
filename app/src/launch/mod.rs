@@ -238,7 +238,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
 }
 
 /// Writes why the game didn't start to a log of its own in the log folder
-/// (`<exe>-<date>-<time>-launcher.log`), and hands the error back. Started from the
+/// (`<exe>-<date>-<time>-peerparty.log`), and hands the error back. Started from the
 /// launcher window or another program, PeerParty's output is seen by no one, and the
 /// hook, which writes the game's log, never ran.
 fn log_failure(log_dir: &Path, exe: &Path, e: LaunchError) -> LaunchError {
@@ -248,7 +248,7 @@ fn log_failure(log_dir: &Path, exe: &Path, e: LaunchError) -> LaunchError {
         .unwrap_or_default();
     let [year, month, day, hour, minute, second] = platform::local_time();
     let path = log_dir.join(format!(
-        "{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-launcher.log"
+        "{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-peerparty.log"
     ));
     let why = e
         .why()

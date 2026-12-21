@@ -11,7 +11,7 @@ mod https;
 mod hub;
 mod sys;
 
-// The process: module watching, the launcher's pipe, the overlay, the LAN engine.
+// The process: module watching, the host's pipe, the overlay, the LAN engine.
 mod child;
 mod cpu;
 mod instance;
@@ -120,8 +120,8 @@ pub extern "system" fn DllMain(
     1
 }
 
-/// Tells the launcher the hook is in (its event, made before the game ran:
-/// launcher/src/main.rs `watch_hook_load`). Nothing when it didn't make one.
+/// Tells PeerParty the hook is in (its event, made before the game ran:
+/// app/src/main.rs `watch_hook_load`). Nothing when it didn't make one.
 fn loaded() {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{

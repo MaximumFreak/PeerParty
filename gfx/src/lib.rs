@@ -1,5 +1,5 @@
 //! D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings,
-//! HDR tone mapping, pane geometry, and GPU/software egui rendering extracted from `launcher`.
+//! HDR tone mapping, pane geometry, and GPU/software egui rendering modularized from `app`.
 
 pub mod dmabuf;
 pub mod frame;

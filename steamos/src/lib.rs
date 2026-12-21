@@ -46,7 +46,7 @@ pub const VERSION_FILE: &str = ".version";
 
 static BUILD_ID: OnceLock<String> = OnceLock::new();
 
-/// Registers the running binary's build version tag (called at launcher startup).
+/// Registers the running binary's build version tag (called at app startup).
 pub fn set_current_build_id(tag: String) {
     let _ = BUILD_ID.set(tag);
 }
@@ -70,7 +70,7 @@ pub fn is_prompt_dismissed(
     dismissed && dismissed_version.is_some_and(|v| v == current_build)
 }
 
-/// Whether the SteamOS Gaming Mode setup prompt should be shown in the launcher UI.
+/// Whether the SteamOS Gaming Mode setup prompt should be shown in the PeerParty UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptDecision {
     Show,
@@ -755,7 +755,7 @@ fn desktop_entry_content(install_dir: &Path) -> String {
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=PeerParty\n\
-         Comment=Local LAN, split-screen, and internet co-op launcher\n\
+         Comment=Local LAN, split-screen, and internet co-op\n\
          Exec={exec_bin}\n\
          Path={dir}\n\
          Icon={dir}/peerparty.png\n\
