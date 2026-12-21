@@ -91,7 +91,10 @@ macro_rules! ffi_fn {
         $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($fallback, || unsafe { inner($($a),*) })
+            $crate::sys::ffi::catch_ffi($fallback, || {
+                // SAFETY: Outer `unsafe extern` entry point transfers the caller's ABI invariants to `inner`.
+                unsafe { inner($($a),*) }
+            })
         }
     };
     ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
@@ -99,7 +102,10 @@ macro_rules! ffi_fn {
         $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || {
+                // SAFETY: Outer `unsafe extern` entry point transfers the caller's ABI invariants to `inner`.
+                unsafe { inner($($a),*) }
+            })
         }
     };
     ($(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
@@ -151,6 +157,8 @@ pub unsafe fn bounded_slice<'a, T>(ptr: *const T, len: usize, max_len: usize) ->
     if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr as usize, len, max_len) {
         return None;
     }
+    // SAFETY: Caller guarantees `ptr` points to `len` initialized valid `T` values for `'a`;
+    // null, alignment, `max_len`, `isize::MAX`, and wraparound were verified above.
     Some(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
@@ -174,6 +182,8 @@ pub unsafe fn bounded_slice_mut<'a, T>(
     if ptr.is_null() || !ptr.is_aligned() || !check_span::<T>(ptr as usize, len, max_len) {
         return None;
     }
+    // SAFETY: Caller guarantees `ptr` points to `len` exclusively accessible valid `T` values
+    // for `'a`; null, alignment, `max_len`, `isize::MAX`, and wraparound were verified above.
     Some(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
 }
 
@@ -184,6 +194,7 @@ pub unsafe fn bounded_slice_mut<'a, T>(
 /// When `len > 0`, `ptr` must point to `len` initialized, readable bytes for lifetime `'a`.
 #[inline]
 pub unsafe fn bounded_bytes<'a>(ptr: *const u8, len: usize, max_len: usize) -> Option<&'a [u8]> {
+    // SAFETY: Same safety contract as `bounded_slice::<u8>`.
     unsafe { bounded_slice(ptr, len, max_len) }
 }
 
@@ -198,6 +209,7 @@ pub unsafe fn bounded_bytes_mut<'a>(
     len: usize,
     max_len: usize,
 ) -> Option<&'a mut [u8]> {
+    // SAFETY: Same safety contract as `bounded_slice_mut::<u8>`.
     unsafe { bounded_slice_mut(ptr, len, max_len) }
 }
 
@@ -224,7 +236,9 @@ pub unsafe fn read_unaligned_vec<T: Copy>(
     }
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
-        out.push(unsafe { ptr.add(i).read_unaligned() });
+        // SAFETY: Caller guarantees `len` initialized `T` values at `ptr`; span verified above.
+        let val = unsafe { ptr.add(i).read_unaligned() };
+        out.push(val);
     }
     Some(out)
 }
@@ -244,6 +258,7 @@ pub unsafe fn copy_from_unaligned<T: Copy>(src: *const T, dst: &mut [T]) -> bool
         return false;
     }
     for (i, slot) in dst.iter_mut().enumerate() {
+        // SAFETY: Caller guarantees `dst.len()` initialized `T` values at `src`; span verified above.
         *slot = unsafe { src.add(i).read_unaligned() };
     }
     true
@@ -263,7 +278,10 @@ pub unsafe fn bounded_cstr<'a>(ptr: *const c_char, max_bytes: usize) -> Option<&
     let p = ptr.cast::<u8>();
     let limit = (usize::MAX - (p as usize)).min(max_bytes);
     for i in 0..limit {
-        if unsafe { p.add(i).read() } == 0 {
+        // SAFETY: Caller guarantees `ptr` is readable up to the first NUL or `max_bytes`.
+        let b = unsafe { p.add(i).read() };
+        if b == 0 {
+            // SAFETY: Bytes `0..=i` were just read within the same object and end with NUL.
             let bytes = unsafe { std::slice::from_raw_parts(p, i + 1) };
             return CStr::from_bytes_with_nul(bytes).ok();
         }
@@ -287,6 +305,7 @@ pub unsafe fn read_unaligned_utf16(ptr: *const u16, max_units: usize) -> Option<
     for i in 0..=max_span {
         let byte_off = i.checked_mul(size_of::<u16>())?;
         (ptr as usize).checked_add(byte_off + size_of::<u16>())?;
+        // SAFETY: Caller guarantees `ptr` is readable up to the terminating NUL or `max_units + 1`.
         let u = unsafe { ptr.add(i).read_unaligned() };
         if u == 0 {
             return Some(String::from_utf16_lossy(&units));
@@ -319,6 +338,8 @@ pub unsafe fn copy_cstr(dst: *mut u8, cap: usize, src: &str) -> usize {
         return 0;
     }
     let bytes = truncate_utf8(src, cap - 1).as_bytes();
+    // SAFETY: Caller guarantees `dst` is writable for `cap` bytes and does not overlap `src`;
+    // `bytes.len() <= cap - 1`, leaving room for the trailing NUL byte.
     unsafe {
         if !bytes.is_empty() {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
@@ -362,8 +383,11 @@ mod tests {
 
     #[test]
     fn ffi_fn_catches_panics_and_returns_default() {
-        assert_eq!(unsafe { guarded_panic(21) }, 42);
-        assert_eq!(unsafe { guarded_panic(-1) }, 0);
+        // SAFETY: `guarded_panic` is a local test function with no pointer preconditions.
+        unsafe {
+            assert_eq!(guarded_panic(21), 42);
+            assert_eq!(guarded_panic(-1), 0);
+        }
     }
 
     #[test]
@@ -381,65 +405,61 @@ mod tests {
     #[test]
     fn bounded_slice_handles_null_zero_unaligned_oversized_and_valid() {
         let data = [10u32, 20, 30, 40];
-        assert_eq!(
-            unsafe { bounded_slice::<u32>(std::ptr::null(), 0, 16) },
-            Some(&[][..])
-        );
-        assert_eq!(
-            unsafe { bounded_slice::<u32>(std::ptr::null(), 1, 16) },
-            None
-        );
-        assert_eq!(unsafe { bounded_slice(data.as_ptr(), 4, 3) }, None);
-        assert_eq!(
-            unsafe { bounded_slice(data.as_ptr(), (isize::MAX as usize) / 4 + 1, usize::MAX) },
-            None
-        );
-        assert_eq!(
-            unsafe { bounded_slice(data.as_ptr(), 4, 4) },
-            Some(&data[..])
-        );
-
         let raw = [0u8; 16];
-        let unaligned = unsafe { raw.as_ptr().add(1) }.cast::<u32>();
-        assert_eq!(unsafe { bounded_slice(unaligned, 1, 4) }, None);
-        assert_eq!(unsafe { bounded_slice(unaligned, 0, 4) }, Some(&[][..]));
+        // SAFETY: Null, zero-length, oversized, and misaligned inputs are rejected before
+        // dereferencing; valid call points to the 4-element `data` array.
+        unsafe {
+            assert_eq!(bounded_slice::<u32>(std::ptr::null(), 0, 16), Some(&[][..]));
+            assert_eq!(bounded_slice::<u32>(std::ptr::null(), 1, 16), None);
+            assert_eq!(bounded_slice(data.as_ptr(), 4, 3), None);
+            assert_eq!(
+                bounded_slice(data.as_ptr(), (isize::MAX as usize) / 4 + 1, usize::MAX),
+                None
+            );
+            assert_eq!(bounded_slice(data.as_ptr(), 4, 4), Some(&data[..]));
+
+            let unaligned = raw.as_ptr().add(1).cast::<u32>();
+            assert_eq!(bounded_slice(unaligned, 1, 4), None);
+            assert_eq!(bounded_slice(unaligned, 0, 4), Some(&[][..]));
+        }
     }
 
     #[test]
     fn bounded_slice_mut_handles_null_zero_unaligned_oversized_and_valid() {
         let mut data = [1u32, 2, 3];
-        assert_eq!(
-            unsafe { bounded_slice_mut::<u32>(std::ptr::null_mut(), 0, 8) },
-            Some(&mut [][..])
-        );
-        assert_eq!(
-            unsafe { bounded_slice_mut::<u32>(std::ptr::null_mut(), 1, 8) },
-            None
-        );
-        assert_eq!(unsafe { bounded_slice_mut(data.as_mut_ptr(), 4, 3) }, None);
-
         let mut raw = [0u8; 16];
-        let unaligned = unsafe { raw.as_mut_ptr().add(1) }.cast::<u32>();
-        assert_eq!(unsafe { bounded_slice_mut(unaligned, 1, 4) }, None);
+        // SAFETY: Invalid calls return `None` before dereferencing; valid call borrows `data`
+        // exclusively within this test.
+        unsafe {
+            assert_eq!(
+                bounded_slice_mut::<u32>(std::ptr::null_mut(), 0, 8),
+                Some(&mut [][..])
+            );
+            assert_eq!(bounded_slice_mut::<u32>(std::ptr::null_mut(), 1, 8), None);
+            assert_eq!(bounded_slice_mut(data.as_mut_ptr(), 4, 3), None);
 
-        let slice = unsafe { bounded_slice_mut(data.as_mut_ptr(), 3, 3) }.unwrap();
-        slice[1] = 99;
+            let unaligned = raw.as_mut_ptr().add(1).cast::<u32>();
+            assert_eq!(bounded_slice_mut(unaligned, 1, 4), None);
+
+            let slice = bounded_slice_mut(data.as_mut_ptr(), 3, 3).unwrap();
+            slice[1] = 99;
+        }
         assert_eq!(data, [1, 99, 3]);
     }
 
     #[test]
     fn bounded_bytes_and_mut_validate_bounds() {
         let mut buf = [1u8, 2, 3, 4];
-        assert_eq!(
-            unsafe { bounded_bytes(std::ptr::null(), 0, 4) },
-            Some(&[][..])
-        );
-        assert_eq!(unsafe { bounded_bytes(std::ptr::null(), 2, 4) }, None);
-        assert_eq!(unsafe { bounded_bytes(buf.as_ptr(), 5, 4) }, None);
-        assert_eq!(unsafe { bounded_bytes(buf.as_ptr(), 4, 4) }, Some(&buf[..]));
+        // SAFETY: Null/oversized calls return `None`; valid calls borrow `buf` within this test.
+        unsafe {
+            assert_eq!(bounded_bytes(std::ptr::null(), 0, 4), Some(&[][..]));
+            assert_eq!(bounded_bytes(std::ptr::null(), 2, 4), None);
+            assert_eq!(bounded_bytes(buf.as_ptr(), 5, 4), None);
+            assert_eq!(bounded_bytes(buf.as_ptr(), 4, 4), Some(&buf[..]));
 
-        let out = unsafe { bounded_bytes_mut(buf.as_mut_ptr(), 4, 4) }.unwrap();
-        out[0] = 7;
+            let out = bounded_bytes_mut(buf.as_mut_ptr(), 4, 4).unwrap();
+            out[0] = 7;
+        }
         assert_eq!(buf, [7, 2, 3, 4]);
     }
 
@@ -448,71 +468,73 @@ mod tests {
         let mut raw = [0u8; 1 + 2 * size_of::<u64>()];
         raw[1..9].copy_from_slice(&0x1122_3344_5566_7788u64.to_ne_bytes());
         raw[9..17].copy_from_slice(&0x99aa_bbcc_ddee_ff00u64.to_ne_bytes());
-        let unaligned = unsafe { raw.as_ptr().add(1) }.cast::<u64>();
-
-        assert_eq!(
-            unsafe { read_unaligned_vec::<u64>(std::ptr::null(), 0, 8) },
-            Some(Vec::new())
-        );
-        assert_eq!(
-            unsafe { read_unaligned_vec::<u64>(std::ptr::null(), 1, 8) },
-            None
-        );
-        assert_eq!(unsafe { read_unaligned_vec(unaligned, 3, 2) }, None);
-        assert_eq!(
-            unsafe { read_unaligned_vec(unaligned, (isize::MAX as usize) / 8 + 1, usize::MAX) },
-            None
-        );
-        assert_eq!(
-            unsafe { read_unaligned_vec(unaligned, 2, 8) },
-            Some(vec![0x1122_3344_5566_7788u64, 0x99aa_bbcc_ddee_ff00u64])
-        );
-
         let mut dst = [0u64; 2];
-        assert!(unsafe { copy_from_unaligned::<u64>(std::ptr::null(), &mut []) });
-        assert!(!unsafe { copy_from_unaligned::<u64>(std::ptr::null(), &mut dst) });
-        assert!(unsafe { copy_from_unaligned(unaligned, &mut dst) });
+        // SAFETY: `unaligned` points to 16 initialized bytes at offset 1 of `raw`; invalid
+        // lengths/nulls return early before dereferencing.
+        unsafe {
+            let unaligned = raw.as_ptr().add(1).cast::<u64>();
+            assert_eq!(
+                read_unaligned_vec::<u64>(std::ptr::null(), 0, 8),
+                Some(Vec::new())
+            );
+            assert_eq!(read_unaligned_vec::<u64>(std::ptr::null(), 1, 8), None);
+            assert_eq!(read_unaligned_vec(unaligned, 3, 2), None);
+            assert_eq!(
+                read_unaligned_vec(unaligned, (isize::MAX as usize) / 8 + 1, usize::MAX),
+                None
+            );
+            assert_eq!(
+                read_unaligned_vec(unaligned, 2, 8),
+                Some(vec![0x1122_3344_5566_7788u64, 0x99aa_bbcc_ddee_ff00u64])
+            );
+
+            assert!(copy_from_unaligned::<u64>(std::ptr::null(), &mut []));
+            assert!(!copy_from_unaligned::<u64>(std::ptr::null(), &mut dst));
+            assert!(copy_from_unaligned(unaligned, &mut dst));
+        }
         assert_eq!(dst, [0x1122_3344_5566_7788u64, 0x99aa_bbcc_ddee_ff00u64]);
     }
 
     #[test]
     fn bounded_cstr_checks_null_and_bounds() {
-        assert_eq!(unsafe { bounded_cstr(std::ptr::null(), 16) }, None);
         let s = b"hello\0";
-        let p = s.as_ptr().cast::<c_char>();
-        assert_eq!(unsafe { bounded_cstr(p, 0) }, None);
-        assert_eq!(unsafe { bounded_cstr(p, 5) }, None);
-        assert_eq!(
-            unsafe { bounded_cstr(p, 6) }.and_then(|c| c.to_str().ok()),
-            Some("hello")
-        );
         let empty = b"\0";
-        assert_eq!(
-            unsafe { bounded_cstr(empty.as_ptr().cast::<c_char>(), 1) }
-                .and_then(|c| c.to_str().ok()),
-            Some("")
-        );
+        // SAFETY: `s` and `empty` are NUL-terminated local byte arrays; null/short calls return `None`.
+        unsafe {
+            assert_eq!(bounded_cstr(std::ptr::null(), 16), None);
+            let p = s.as_ptr().cast::<c_char>();
+            assert_eq!(bounded_cstr(p, 0), None);
+            assert_eq!(bounded_cstr(p, 5), None);
+            assert_eq!(
+                bounded_cstr(p, 6).and_then(|c| c.to_str().ok()),
+                Some("hello")
+            );
+            assert_eq!(
+                bounded_cstr(empty.as_ptr().cast::<c_char>(), 1).and_then(|c| c.to_str().ok()),
+                Some("")
+            );
+        }
     }
 
     #[test]
     fn read_unaligned_utf16_handles_unaligned_and_bounds() {
-        assert_eq!(unsafe { read_unaligned_utf16(std::ptr::null(), 16) }, None);
         let units: Vec<u16> = "xlive.dll\0".encode_utf16().collect();
         let mut raw = vec![0u8; 1 + units.len() * 2];
         for (i, u) in units.iter().enumerate() {
             raw[1 + i * 2..1 + i * 2 + 2].copy_from_slice(&u.to_ne_bytes());
         }
-        let unaligned = unsafe { raw.as_ptr().add(1) }.cast::<u16>();
-        assert_eq!(unsafe { read_unaligned_utf16(unaligned, 8) }, None);
-        assert_eq!(
-            unsafe { read_unaligned_utf16(unaligned, 9) }.as_deref(),
-            Some("xlive.dll")
-        );
         let empty = [0u16];
-        assert_eq!(
-            unsafe { read_unaligned_utf16(empty.as_ptr(), 0) }.as_deref(),
-            Some("")
-        );
+        // SAFETY: `unaligned` points to a NUL-terminated UTF-16 string in `raw[1..]`; `empty` is NUL.
+        unsafe {
+            assert_eq!(read_unaligned_utf16(std::ptr::null(), 16), None);
+            let unaligned = raw.as_ptr().add(1).cast::<u16>();
+            assert_eq!(read_unaligned_utf16(unaligned, 8), None);
+            assert_eq!(
+                read_unaligned_utf16(unaligned, 9).as_deref(),
+                Some("xlive.dll")
+            );
+            assert_eq!(read_unaligned_utf16(empty.as_ptr(), 0).as_deref(), Some(""));
+        }
     }
 
     #[test]
@@ -525,18 +547,19 @@ mod tests {
         assert_eq!(truncate_utf8("a🎮b", 4), "a");
         assert_eq!(truncate_utf8("a🎮b", 5), "a🎮");
 
-        assert_eq!(unsafe { copy_cstr(std::ptr::null_mut(), 8, "abc") }, 0);
         let mut untouched = [0xAAu8; 4];
-        assert_eq!(unsafe { copy_cstr(untouched.as_mut_ptr(), 0, "abc") }, 0);
-        assert_eq!(untouched, [0xAA; 4]);
-
         let mut one = [0xAAu8; 2];
-        assert_eq!(unsafe { copy_cstr(one.as_mut_ptr(), 1, "日") }, 0);
-        assert_eq!(one, [0, 0xAA]);
-
-        // 6-byte buffer fits at most 5 payload bytes -> 1 CJK char (3 bytes) + NUL.
         let mut buf = [0xAAu8; 6];
-        let n = unsafe { copy_cstr(buf.as_mut_ptr(), buf.len(), "日本語") };
+        // SAFETY: Each destination buffer is valid and writable for the passed `cap` and disjoint from `src`.
+        let n = unsafe {
+            assert_eq!(copy_cstr(std::ptr::null_mut(), 8, "abc"), 0);
+            assert_eq!(copy_cstr(untouched.as_mut_ptr(), 0, "abc"), 0);
+            assert_eq!(copy_cstr(one.as_mut_ptr(), 1, "日"), 0);
+            copy_cstr(buf.as_mut_ptr(), buf.len(), "日本語")
+        };
+        assert_eq!(untouched, [0xAA; 4]);
+        assert_eq!(one, [0, 0xAA]);
+        // 6-byte buffer fits at most 5 payload bytes -> 1 CJK char (3 bytes) + NUL.
         assert_eq!(n, 3);
         assert_eq!(&buf[..n], "日".as_bytes());
         assert_eq!(buf[n], 0);

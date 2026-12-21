@@ -77,7 +77,6 @@
   "hook_rallyhere/src/rallyhere/session/tests/joins.rs": 1013,
   "hook_rallyhere/src/rallyhere/session/tests/mod.rs": 1119,
   "hook_rallyhere/src/rallyhere/session/tests/notify.rs": 1041,
-  "hook_rt/src/sys/hook.rs": 1242,
   "hook_saves/src/saves/hooks.rs": 1548,
   "hook_saves/src/saves/mod.rs": 2149,
   "hook_saves/src/saves/registry.rs": 1411,

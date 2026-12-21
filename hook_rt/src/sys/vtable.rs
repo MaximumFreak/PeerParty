@@ -23,14 +23,20 @@ macro_rules! vmethod {
         $vis unsafe extern "thiscall" fn $name($($a: $t),*) -> usize {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) -> bool $body
-            $crate::sys::ffi::catch_ffi(0usize, || unsafe { inner($($a),*) as usize })
+            $crate::sys::ffi::catch_ffi(0usize, || {
+                // SAFETY: Outer `unsafe extern "thiscall"` entry point transfers ABI invariants to `inner`.
+                unsafe { inner($($a),*) as usize }
+            })
         }
         $(#[$m])*
         #[cfg(not(target_arch = "x86"))]
         $vis unsafe extern "C" fn $name($($a: $t),*) -> usize {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) -> bool $body
-            $crate::sys::ffi::catch_ffi(0usize, || unsafe { inner($($a),*) as usize })
+            $crate::sys::ffi::catch_ffi(0usize, || {
+                // SAFETY: Outer `unsafe extern "C"` entry point transfers ABI invariants to `inner`.
+                unsafe { inner($($a),*) as usize }
+            })
         }
     };
     ($(#[$m:meta])* $vis:vis fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
@@ -39,14 +45,20 @@ macro_rules! vmethod {
         $vis unsafe extern "thiscall" fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || {
+                // SAFETY: Outer `unsafe extern "thiscall"` entry point transfers ABI invariants to `inner`.
+                unsafe { inner($($a),*) }
+            })
         }
         $(#[$m])*
         #[cfg(not(target_arch = "x86"))]
         $vis unsafe extern "C" fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || {
+                // SAFETY: Outer `unsafe extern "C"` entry point transfers ABI invariants to `inner`.
+                unsafe { inner($($a),*) }
+            })
         }
     };
 }
@@ -134,6 +146,7 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
     let Some(size) = n.checked_mul(each).filter(|&s| s > 0) else {
         return 0;
     };
+    // SAFETY: Allocates `size` bytes of RW pages; checked non-null below and freed on failure.
     let p = unsafe {
         VirtualAlloc(
             std::ptr::null(),
@@ -148,16 +161,21 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
     for i in 0..n {
         let c = code(i);
         if c.len() > each {
+            // SAFETY: `p` is a live allocation returned by `VirtualAlloc` above.
             unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
             return 0;
         }
+        // SAFETY: `i * each + each <= size` and `c.len() <= each` (checked above).
         unsafe {
             std::ptr::write_bytes(p.add(i * each), 0xCC, each);
             std::ptr::copy_nonoverlapping(c.as_ptr(), p.add(i * each), c.len());
         }
     }
     let mut old = 0;
-    if unsafe { VirtualProtect(p.cast(), size, PAGE_EXECUTE_READ, &mut old) } == 0 {
+    // SAFETY: `p` covers `size` committed bytes allocated above.
+    let protected = unsafe { VirtualProtect(p.cast(), size, PAGE_EXECUTE_READ, &mut old) };
+    if protected == 0 {
+        // SAFETY: `p` is a live allocation returned by `VirtualAlloc` above.
         unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
         return 0;
     }
@@ -188,21 +206,26 @@ static STATE: VtableState = VtableState::new();
 
 /// Every slot's forwarding stub, in one executable block.
 fn stubs() -> Option<usize> {
-    let base = *STATE.forward_base.get_or_init(|| unsafe {
-        exec_block(MAX_SLOTS, STUB, |i| {
-            let disp = ((i * size_of::<usize>()) as u32).to_le_bytes();
-            #[cfg(target_arch = "x86_64")]
-            // mov rcx,[rcx+8]; mov rax,[rcx]; jmp [rax+disp32]
-            let code: Vec<u8> = [
-                &[0x48, 0x8B, 0x49, 0x08, 0x48, 0x8B, 0x01, 0xFF, 0xA0][..],
-                &disp,
-            ]
-            .concat();
-            #[cfg(target_arch = "x86")]
-            // mov ecx,[ecx+4]; mov eax,[ecx]; jmp [eax+disp32]
-            let code: Vec<u8> = [&[0x8B, 0x49, 0x04, 0x8B, 0x01, 0xFF, 0xA0][..], &disp].concat();
-            code
-        })
+    let base = *STATE.forward_base.get_or_init(|| {
+        // SAFETY: Each emitted forwarding stub is 11-13 bytes (`<= STUB`) and jumps to the
+        // real object's matching vtable slot.
+        unsafe {
+            exec_block(MAX_SLOTS, STUB, |i| {
+                let disp = ((i * size_of::<usize>()) as u32).to_le_bytes();
+                #[cfg(target_arch = "x86_64")]
+                // mov rcx,[rcx+8]; mov rax,[rcx]; jmp [rax+disp32]
+                let code: Vec<u8> = [
+                    &[0x48, 0x8B, 0x49, 0x08, 0x48, 0x8B, 0x01, 0xFF, 0xA0][..],
+                    &disp,
+                ]
+                .concat();
+                #[cfg(target_arch = "x86")]
+                // mov ecx,[ecx+4]; mov eax,[ecx]; jmp [eax+disp32]
+                let code: Vec<u8> =
+                    [&[0x8B, 0x49, 0x04, 0x8B, 0x01, 0xFF, 0xA0][..], &disp].concat();
+                code
+            })
+        }
     });
     (base != 0).then_some(base)
 }
@@ -275,6 +298,8 @@ pub unsafe fn forwarded(vtable: *const usize, i: usize) {
     }
     // The tables are leaked heap memory of PeerParty's own: an aligned word, written
     // atomically, while other threads may be calling through it.
+    // SAFETY: Caller guarantees `vtable` is a leaked table from `build_noted` with `> i` slots;
+    // the slot is word-aligned and updated atomically.
     let slot = unsafe { std::sync::atomic::AtomicUsize::from_ptr(vtable.add(i) as *mut usize) };
     slot.store(base + i * STUB, std::sync::atomic::Ordering::Release);
 }
@@ -290,6 +315,7 @@ fn note_stubs(note: Note) -> Option<usize> {
     if let Some(&(_, block)) = blocks.iter().find(|&&(n, _)| n == f) {
         return Some(block);
     }
+    // SAFETY: `note_code` emits a valid register-preserving thunk shorter than `NOTE_STUB`.
     let block = unsafe { exec_block(MAX_SLOTS, NOTE_STUB, |i| note_code(i, f, base + i * STUB)) };
     if block == 0 {
         return None;
@@ -395,13 +421,17 @@ mod tests {
         type M = unsafe extern "C" fn(usize, u32) -> usize;
         #[cfg(target_arch = "x86")]
         type M = unsafe extern "thiscall" fn(usize, u32) -> usize;
+        // SAFETY: `vt` was built by `build` with 2 valid slots matching signature `M`.
         let slot = |i: usize| -> M { unsafe { std::mem::transmute(*vt.add(i)) } };
-        assert_eq!(unsafe { slot(0)(this, 5) }, 1005, "ours");
-        assert_eq!(
-            unsafe { slot(1)(this, 5) },
-            real + 25,
-            "the real method, on the real object"
-        );
+        // SAFETY: `proxy` holds a valid stand-in vtable and leaked real object pointer.
+        unsafe {
+            assert_eq!(slot(0)(this, 5), 1005, "ours");
+            assert_eq!(
+                slot(1)(this, 5),
+                real + 25,
+                "the real method, on the real object"
+            );
+        }
         assert!(build(MAX_SLOTS + 1, |_| None).is_none());
         assert!(forward_stub(MAX_SLOTS).is_none() && forward_stub(0).is_some());
     }
@@ -410,7 +440,9 @@ mod tests {
         peerparty_core::sync::Mutex::new(Vec::new());
     unsafe extern "C" fn note(this: usize, slot: usize) {
         NOTED.lock().push((this, slot));
+        // SAFETY: `note` is only invoked from `build_noted` stubs on a valid `Proxy`.
         let vt = unsafe { *(this as *const *const usize) };
+        // SAFETY: `vt` came from `build_noted` and `slot` is in bounds.
         unsafe { forwarded(vt, slot) };
     }
     vmethod! {
@@ -444,30 +476,29 @@ mod tests {
         type Many = unsafe extern "C" fn(usize, u32, f64, u32, f32, u32, f64) -> usize;
         #[cfg(target_arch = "x86")]
         type Many = unsafe extern "thiscall" fn(usize, u32, f64, u32, f32, u32, f64) -> usize;
-        let slot = |i: usize| -> M { unsafe { std::mem::transmute(*vt.add(i)) } };
-        let noting = unsafe { *vt.add(1) };
-        assert_ne!(
-            noting,
-            forward_stub(1).unwrap(),
-            "starts on the noting stub"
-        );
-        assert_eq!(
-            unsafe { slot(1)(this, 5) },
-            real + 25,
-            "the real method, arguments kept"
-        );
-        assert_eq!(
-            unsafe { *vt.add(1) },
-            forward_stub(1).unwrap(),
-            "then the plain stub"
-        );
-        assert_eq!(unsafe { slot(1)(this, 6) }, real + 26);
-        let m: Many = unsafe { std::mem::transmute(*vt.add(2)) };
-        assert_eq!(
-            unsafe { m(this, 1, 2.0, 3, 4.0, 5, 6.0) },
-            real + 654321,
-            "register and stack arguments, floats too"
-        );
+        // SAFETY: `vt` was built by `build_noted` with 3 slots matching `M` and `Many`.
+        unsafe {
+            let slot = |i: usize| -> M { std::mem::transmute(*vt.add(i)) };
+            let noting = *vt.add(1);
+            assert_ne!(
+                noting,
+                forward_stub(1).unwrap(),
+                "starts on the noting stub"
+            );
+            assert_eq!(
+                slot(1)(this, 5),
+                real + 25,
+                "the real method, arguments kept"
+            );
+            assert_eq!(*vt.add(1), forward_stub(1).unwrap(), "then the plain stub");
+            assert_eq!(slot(1)(this, 6), real + 26);
+            let m: Many = std::mem::transmute(*vt.add(2));
+            assert_eq!(
+                m(this, 1, 2.0, 3, 4.0, 5, 6.0),
+                real + 654321,
+                "register and stack arguments, floats too"
+            );
+        }
         let noted: Vec<(usize, usize)> = NOTED
             .lock()
             .iter()
@@ -483,14 +514,20 @@ mod tests {
 
     #[test]
     fn bool_vmethods_widen_to_full_register() {
-        assert_eq!(unsafe { is_nonzero(0, 0) }, 0usize);
-        assert_eq!(unsafe { is_nonzero(0, 7) }, 1usize);
+        // SAFETY: `is_nonzero` is a pure local test vmethod with no pointer preconditions.
+        unsafe {
+            assert_eq!(is_nonzero(0, 0), 0usize);
+            assert_eq!(is_nonzero(0, 7), 1usize);
+        }
     }
 
     #[test]
     fn exec_block_rejects_oversized_stub_and_zero_size() {
-        assert_eq!(unsafe { exec_block(0, 16, |_| vec![0x90]) }, 0);
-        assert_eq!(unsafe { exec_block(1, 0, |_| vec![]) }, 0);
-        assert_eq!(unsafe { exec_block(1, 4, |_| vec![0x90; 5]) }, 0);
+        // SAFETY: All three calls are rejected before allocating or executing any bytes.
+        unsafe {
+            assert_eq!(exec_block(0, 16, |_| vec![0x90]), 0);
+            assert_eq!(exec_block(1, 0, |_| vec![]), 0);
+            assert_eq!(exec_block(1, 4, |_| vec![0x90; 5]), 0);
+        }
     }
 }
