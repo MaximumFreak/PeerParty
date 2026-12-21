@@ -1,0 +1,421 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use peerparty_core::{Attr, Lobby, Member, Permission, Value};
+
+use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::encoding::uuid;
+use crate::util::json::Json;
+use crate::util::time::now_iso;
+
+use super::super::auth::{local_identity, peer_from_user_id, peer_user_id};
+use super::{
+    CHAT_SOCK, MAX_RELAY_PAYLOAD, MAX_SESSION_ATTRS, MAX_TRACKED_LOBBIES, PARTY_NS, SIG_SOCK,
+    all_friend_ids, encode_lobby_message, generate_join_code, parse_lobby_message,
+    register_join_waiter, state,
+};
+
+fn handle_friend_or_status(
+    msg_type: &str,
+    id: &str,
+    fields: &HashMap<String, String>,
+) -> Option<String> {
+    match msg_type {
+        "offlineNotificationRequest" => Some(encode_lobby_message(&[
+            ("type", "offlineNotificationResponse"),
+            ("id", id),
+            ("code", "0"),
+        ])),
+        "listOfFriendsRequest" => {
+            let friends = all_friend_ids().join(",");
+            let list = format!("[{friends}]");
+            Some(encode_lobby_message(&[
+                ("type", "listOfFriendsResponse"),
+                ("id", id),
+                ("code", "0"),
+                ("friendsId", &list),
+            ]))
+        }
+        "listIncomingFriendsRequest" => Some(encode_lobby_message(&[
+            ("type", "listIncomingFriendsResponse"),
+            ("id", id),
+            ("code", "0"),
+            ("friendsId", "[]"),
+        ])),
+        "listOutgoingFriendsRequest" => Some(encode_lobby_message(&[
+            ("type", "listOutgoingFriendsResponse"),
+            ("id", id),
+            ("code", "0"),
+            ("friendsId", "[]"),
+        ])),
+        "friendsStatusRequest" => {
+            let friends = all_friend_ids();
+            let avail: Vec<&str> = friends.iter().map(|_| "online").collect();
+            let act: Vec<&str> = friends.iter().map(|_| "").collect();
+            let seen_now = now_iso();
+            let seen: Vec<&str> = friends.iter().map(|_| seen_now.as_str()).collect();
+            let f_str = format!("[{}]", friends.join(","));
+            let a_str = format!("[{}]", avail.join(","));
+            let act_str = format!("[{}]", act.join(","));
+            let s_str = format!("[{}]", seen.join(","));
+            Some(encode_lobby_message(&[
+                ("type", "friendsStatusResponse"),
+                ("id", id),
+                ("code", "0"),
+                ("friendsId", &f_str),
+                ("availability", &a_str),
+                ("activity", &act_str),
+                ("lastSeenAt", &s_str),
+            ]))
+        }
+        "setUserStatusRequest" => {
+            let avail = fields
+                .get("availability")
+                .map(String::as_str)
+                .unwrap_or("online");
+            let act = fields.get("activity").map(String::as_str).unwrap_or("");
+            {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                st.availability = avail.chars().take(32).collect();
+                st.activity = act.chars().take(128).collect();
+            }
+            Some(encode_lobby_message(&[
+                ("type", "setUserStatusResponse"),
+                ("id", id),
+                ("code", "0"),
+            ]))
+        }
+        _ => None,
+    }
+}
+
+fn handle_session_attr(
+    msg_type: &str,
+    id: &str,
+    fields: &HashMap<String, String>,
+) -> Option<String> {
+    match msg_type {
+        "setSessionAttributeRequest" => {
+            let key = fields.get("key").map(String::as_str).unwrap_or("");
+            let val = fields.get("value").map(String::as_str).unwrap_or("");
+            if !key.is_empty() && key.len() <= 128 && val.len() <= 1024 {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                if st.session_attrs.len() < MAX_SESSION_ATTRS || st.session_attrs.contains_key(key)
+                {
+                    st.session_attrs.insert(key.to_string(), val.to_string());
+                }
+            }
+            Some(encode_lobby_message(&[
+                ("type", "setSessionAttributeResponse"),
+                ("id", id),
+                ("code", "0"),
+            ]))
+        }
+        "getSessionAttributeRequest" => {
+            let key = fields.get("key").map(String::as_str).unwrap_or("");
+            let val = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws")
+                .session_attrs
+                .get(key)
+                .cloned()
+                .unwrap_or_default();
+            Some(encode_lobby_message(&[
+                ("type", "getSessionAttributeResponse"),
+                ("id", id),
+                ("code", "0"),
+                ("value", &val),
+            ]))
+        }
+        "getAllSessionAttributeRequest" => {
+            let attrs_json = {
+                let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                let pairs: Vec<(String, Json)> = st
+                    .session_attrs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Json::str(v)))
+                    .collect();
+                Json::Obj(pairs).to_string()
+            };
+            Some(encode_lobby_message(&[
+                ("type", "getAllSessionAttributeResponse"),
+                ("id", id),
+                ("code", "0"),
+                ("attributes", &attrs_json),
+            ]))
+        }
+        _ => None,
+    }
+}
+
+fn handle_chat_or_signal(
+    msg_type: &str,
+    id: &str,
+    fields: &HashMap<String, String>,
+) -> Option<String> {
+    match msg_type {
+        "joinDefaultChannelRequest" => Some(encode_lobby_message(&[
+            ("type", "joinDefaultChannelResponse"),
+            ("id", id),
+            ("code", "0"),
+            ("channelSlug", "default-channel"),
+        ])),
+        "channelChatRequest" => {
+            let slug = fields
+                .get("channelSlug")
+                .map(String::as_str)
+                .unwrap_or("default-channel");
+            let payload = fields.get("payload").map(String::as_str).unwrap_or("");
+            let pkt = Json::obj(vec![
+                ("kind", Json::str("channel")),
+                ("channelSlug", Json::str(slug)),
+                ("payload", Json::str(payload)),
+            ])
+            .to_string();
+            if pkt.len() <= MAX_RELAY_PAYLOAD
+                && let Some(lan) = crate::net::lan()
+            {
+                for (peer, _) in lan.peers() {
+                    let _ = lan.send(peer, CHAT_SOCK, 0, pkt.as_bytes(), true, true, true);
+                }
+            }
+            Some(encode_lobby_message(&[
+                ("type", "channelChatResponse"),
+                ("id", id),
+                ("code", "0"),
+            ]))
+        }
+        "personalChatRequest" => {
+            let to = fields.get("to").map(String::as_str).unwrap_or("");
+            let payload = fields.get("payload").map(String::as_str).unwrap_or("");
+            let pkt = Json::obj(vec![
+                ("kind", Json::str("personal")),
+                ("payload", Json::str(payload)),
+            ])
+            .to_string();
+            if pkt.len() <= MAX_RELAY_PAYLOAD
+                && let Some(target) = peer_from_user_id(to)
+                && let Some(lan) = crate::net::lan()
+            {
+                let _ = lan.send(target, CHAT_SOCK, 0, pkt.as_bytes(), true, true, true);
+            }
+            Some(encode_lobby_message(&[
+                ("type", "personalChatResponse"),
+                ("id", id),
+                ("code", "0"),
+            ]))
+        }
+        "partyChatRequest" => {
+            let payload = fields.get("payload").map(String::as_str).unwrap_or("");
+            let pkt = Json::obj(vec![
+                ("kind", Json::str("party")),
+                ("payload", Json::str(payload)),
+            ])
+            .to_string();
+            if pkt.len() <= MAX_RELAY_PAYLOAD
+                && let Some(lan) = crate::net::lan()
+            {
+                for (peer, _) in lan.peers() {
+                    let _ = lan.send(peer, CHAT_SOCK, 0, pkt.as_bytes(), true, true, true);
+                }
+            }
+            Some(encode_lobby_message(&[
+                ("type", "partyChatResponse"),
+                ("id", id),
+                ("code", "0"),
+            ]))
+        }
+        "signalingP2PNotif" => {
+            let dest = fields
+                .get("destinationId")
+                .map(String::as_str)
+                .unwrap_or("");
+            let message = fields.get("message").map(String::as_str).unwrap_or("");
+            let pkt = Json::obj(vec![("message", Json::str(message))]).to_string();
+            if pkt.len() <= MAX_RELAY_PAYLOAD
+                && let Some(target) = peer_from_user_id(dest)
+                && let Some(lan) = crate::net::lan()
+            {
+                let _ = lan.send(target, SIG_SOCK, 0, pkt.as_bytes(), true, true, true);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn party_info_fields(resp_type: &str, id: &str, l: &Lobby) -> String {
+    let leader = peer_user_id(l.owner);
+    let members: Vec<String> = l.members.iter().map(|m| peer_user_id(m.id)).collect();
+    let m_str = format!("[{}]", members.join(","));
+    encode_lobby_message(&[
+        ("type", resp_type),
+        ("id", id),
+        ("code", "0"),
+        ("partyId", &l.id),
+        ("leaderId", &leader),
+        ("members", &m_str),
+        ("invitees", "[]"),
+        ("invitationToken", &l.id),
+    ])
+}
+
+fn handle_party_msg(msg_type: &str, id: &str, fields: &HashMap<String, String>) -> Option<String> {
+    match msg_type {
+        "partyCreateRequest" => {
+            let (me_uid, _) = local_identity();
+            let party_id = uuid();
+            let code = generate_join_code();
+            if let Some(lan) = crate::net::lan() {
+                let mut lobby = Lobby::new(PARTY_NS);
+                lobby.id = party_id.clone();
+                lobby.owner = lan.me();
+                lobby.max_members = 8;
+                lobby.permission = Permission::Public;
+                lobby.join_by_id = true;
+                lobby.attrs = vec![Attr {
+                    key: "code".into(),
+                    value: Value::Str(code.clone()),
+                    public: true,
+                }];
+                lobby.members = vec![Member {
+                    id: lan.me(),
+                    attrs: Vec::new(),
+                }];
+                let _ = lan.create_lobby(lobby);
+            }
+            {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                st.ws_party_id = Some(party_id.clone());
+                if st.joined_parties.len() < MAX_TRACKED_LOBBIES {
+                    st.joined_parties.insert(party_id.clone());
+                }
+            }
+            let members = format!("[{me_uid}]");
+            Some(encode_lobby_message(&[
+                ("type", "partyCreateResponse"),
+                ("id", id),
+                ("code", "0"),
+                ("partyId", &party_id),
+                ("leaderId", &me_uid),
+                ("members", &members),
+                ("invitees", "[]"),
+                ("invitationToken", &party_id),
+                ("partyCode", &code),
+            ]))
+        }
+        "partyInfoRequest" => {
+            let pid = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws")
+                .ws_party_id
+                .clone();
+            let Some(pid) = pid else {
+                return Some(encode_lobby_message(&[
+                    ("type", "partyInfoResponse"),
+                    ("id", id),
+                    ("code", "11233"),
+                ]));
+            };
+            match crate::net::lan().and_then(|lan| lan.lobby(&pid)) {
+                Some(l) => Some(party_info_fields("partyInfoResponse", id, &l)),
+                None => Some(encode_lobby_message(&[
+                    ("type", "partyInfoResponse"),
+                    ("id", id),
+                    ("code", "11233"),
+                ])),
+            }
+        }
+        "partyLeaveRequest" => {
+            let pid = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                let taken = st.ws_party_id.take();
+                if let Some(ref p) = taken {
+                    st.joined_parties.remove(p);
+                }
+                taken
+            };
+            if let Some(pid) = pid
+                && let Some(lan) = crate::net::lan()
+            {
+                let _ = lan.leave(&pid);
+            }
+            Some(encode_lobby_message(&[
+                ("type", "partyLeaveResponse"),
+                ("id", id),
+                ("code", "0"),
+            ]))
+        }
+        "partyJoinRequest" => {
+            let pid = fields.get("partyId").map(String::as_str).unwrap_or("");
+            if pid.is_empty() {
+                return Some(encode_lobby_message(&[
+                    ("type", "partyJoinResponse"),
+                    ("id", id),
+                    ("code", "11233"),
+                ]));
+            }
+            let rx = register_join_waiter(pid);
+            let started = crate::net::lan()
+                .map(|lan| lan.join_by_id(PARTY_NS, pid).is_ok())
+                .unwrap_or(false);
+            if started {
+                let _ = rx.recv_timeout(Duration::from_secs(2));
+            }
+            match crate::net::lan().and_then(|lan| lan.lobby(pid)) {
+                Some(l) => {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                    st.ws_party_id = Some(l.id.clone());
+                    if st.joined_parties.len() < MAX_TRACKED_LOBBIES {
+                        st.joined_parties.insert(l.id.clone());
+                    }
+                    drop(st);
+                    Some(party_info_fields("partyJoinResponse", id, &l))
+                }
+                None => Some(encode_lobby_message(&[
+                    ("type", "partyJoinResponse"),
+                    ("id", id),
+                    ("code", "11233"),
+                ])),
+            }
+        }
+        "partySendNotifRequest" => Some(encode_lobby_message(&[
+            ("type", "partySendNotifResponse"),
+            ("id", id),
+            ("code", "0"),
+        ])),
+        _ => None,
+    }
+}
+
+/// Dispatches one parsed AccelByte Lobby WebSocket text message and returns any
+/// immediate reply message.
+pub(crate) fn handle_lobby_message(text: &str) -> Option<String> {
+    let fields = parse_lobby_message(text);
+    let msg_type = fields.get("type").map(String::as_str).unwrap_or("");
+    let id = fields.get("id").map(String::as_str).unwrap_or("");
+
+    match msg_type {
+        "heartbeat" | "signalingP2PNotif" => handle_chat_or_signal(msg_type, id, &fields),
+        "offlineNotificationRequest"
+        | "listOfFriendsRequest"
+        | "listIncomingFriendsRequest"
+        | "listOutgoingFriendsRequest"
+        | "friendsStatusRequest"
+        | "setUserStatusRequest" => handle_friend_or_status(msg_type, id, &fields),
+        "setSessionAttributeRequest"
+        | "getSessionAttributeRequest"
+        | "getAllSessionAttributeRequest" => handle_session_attr(msg_type, id, &fields),
+        "joinDefaultChannelRequest"
+        | "channelChatRequest"
+        | "personalChatRequest"
+        | "partyChatRequest" => handle_chat_or_signal(msg_type, id, &fields),
+        "partyCreateRequest"
+        | "partyInfoRequest"
+        | "partyLeaveRequest"
+        | "partyJoinRequest"
+        | "partySendNotifRequest" => handle_party_msg(msg_type, id, &fields),
+        other => {
+            if !other.is_empty() {
+                crate::log::gap("accelbyte", &format!("lobby ws {other}"));
+            }
+            None
+        }
+    }
+}

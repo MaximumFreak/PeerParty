@@ -847,7 +847,7 @@ mod tests {
             frames
         });
         let mut written = 0u32;
-        for _ in 0..200_000 {
+        for _ in 0..if cfg!(miri) { 64 } else { 200_000 } {
             if let Some(s) = r.pick(1, |_| true) {
                 writes[s].fetch_add(1, Ordering::SeqCst);
                 r.publish(1, s, 0);

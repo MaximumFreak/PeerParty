@@ -327,6 +327,75 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_unsafe_safety(root, ["base"], baseline_path=bp), [])
 
+    def test_scan_long_fns_handles_multiline_arrays_and_decls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            f = src / "sample.rs"
+            body_lines = "".join("    let _ = 1;\n" for _ in range(10))
+            f.write_text(
+                "trait T {\n"
+                "    fn decl(\n"
+                "        buf: [u8; 4],\n"
+                "    );\n"
+                "}\n"
+                "pub fn big(\n"
+                "    buf: [u8; 4],\n"
+                ") -> usize {\n"
+                + body_lines
+                + "    0\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn huge_test() {\n"
+                + ("        let _ = 1;\n" * 20)
+                + "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            hits = hc.scan_long_fns(f, rel="core/src/sample.rs", max_lines=10)
+            self.assertEqual(hits, {"core/src/sample.rs::big": 15})
+
+    def test_check_fn_sizes_ratchet_and_tighten(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "a.rs").write_text(
+                "fn grew() {\n" + ("    let _ = 1;\n" * 11) + "}\n"
+                "fn new_big() {\n" + ("    let _ = 1;\n" * 10) + "}\n"
+                "fn shrunk() {\n    let _ = 1;\n}\n",
+                encoding="utf-8",
+            )
+            bp = root / "tools" / "fn_size_baseline.json"
+            bp.parent.mkdir(parents=True)
+            bp.write_text(
+                json.dumps(
+                    {
+                        "core/src/a.rs::grew": 12,
+                        "core/src/a.rs::shrunk": 15,
+                        "core/src/gone.rs::old": 20,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errs = hc.check_fn_sizes(root, ["core"], max_lines=10, headroom_slack=25, baseline_path=bp)
+            self.assertTrue(any("grew" in e and "grew past" in e for e in errs), errs)
+            self.assertTrue(any("new_big" in e and "not in" in e for e in errs), errs)
+            self.assertTrue(any("shrunk" in e and "remove it" in e for e in errs), errs)
+            self.assertTrue(any("gone.rs::old" in e and "remove it" in e for e in errs), errs)
+
+            written = hc.tighten_fn_size_baseline(root, ["core"], max_lines=10, baseline_path=bp)
+            self.assertEqual(written, 2)
+            self.assertEqual(
+                json.loads(bp.read_text(encoding="utf-8")),
+                {"core/src/a.rs::grew": 13, "core/src/a.rs::new_big": 12},
+            )
+            self.assertEqual(hc.check_fn_sizes(root, ["core"], max_lines=10, baseline_path=bp), [])
+
 
 if __name__ == "__main__":
     unittest.main()
