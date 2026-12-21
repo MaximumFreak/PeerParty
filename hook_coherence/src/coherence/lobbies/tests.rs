@@ -1,0 +1,200 @@
+use super::*;
+
+#[test]
+fn lobby_filter_evaluates_nested_logic_and_aggregations() {
+    let lobby = LobbyRec {
+        id: "lob-1".into(),
+        name: "Coop Run".into(),
+        region: "lan".into(),
+        tag: "ranked".into(),
+        max_players: 4,
+        closed: false,
+        unlisted: false,
+        is_private: false,
+        secret: String::new(),
+        invite_permissions: "owner".into(),
+        join_code: "ABC123".into(),
+        hide_from_presence: false,
+        max_reservations_per_req: 2,
+        max_reservation_timeout_secs: 30,
+        owner_id: "p1".into(),
+        sim_slug: String::new(),
+        room: None,
+        players: vec![
+            LobbyPlayerRec {
+                player_id: "p1".into(),
+                username: "a".into(),
+                display_name: "a".into(),
+                avatar_url: String::new(),
+                attributes: vec![CloudAttr {
+                    key: "mmr".into(),
+                    val: Json::int(1200),
+                    is_public: Some(true),
+                    idx: Some("int1".into()),
+                    aggr: Some("avg".into()),
+                }],
+            },
+            LobbyPlayerRec {
+                player_id: "p2".into(),
+                username: "b".into(),
+                display_name: "b".into(),
+                avatar_url: String::new(),
+                attributes: vec![CloudAttr {
+                    key: "mmr".into(),
+                    val: Json::int(1600),
+                    is_public: Some(true),
+                    idx: Some("int1".into()),
+                    aggr: Some("avg".into()),
+                }],
+            },
+        ],
+        attributes: vec![CloudAttr {
+            key: "mode".into(),
+            val: Json::str("hardcore"),
+            is_public: Some(true),
+            idx: Some("str1".into()),
+            aggr: None,
+        }],
+        reservations: Vec::new(),
+        created_at: 1_700_000_000,
+        lan_lobby_id: None,
+    };
+
+    let matching = Json::parse(
+        r#"{"op":"and","value":[
+            {"op":"=","key":"region","value":["lan"]},
+            {"op":"between","key":"int1","value":[1300,1500]},
+            {"op":"any","key":"str1","value":["casual","hardcore"]}
+        ]}"#,
+    )
+    .expect("filter");
+    assert!(eval_filter(&lobby, &matching, 0));
+
+    let non_matching = Json::parse(r#"{"op":">","key":"int1","value":[1500]}"#).expect("f");
+    assert!(!eval_filter(&lobby, &non_matching, 0));
+}
+
+#[test]
+fn lobby_create_search_invite_play_and_leave_roundtrip() {
+    let (c1, b1) = handle_lobbies(
+        "POST",
+        "/lobbies",
+        r#"{"name":"Squad","region":"lan","max_players":4,"attributes":[{"key":"map","val":"forest","pub":true,"idx":"str1"}]}"#,
+    );
+    assert_eq!(c1, 200);
+    let j1 = Json::parse(&b1).expect("lobby");
+    let id = j1.get_str("id").expect("id").to_string();
+    let owner = j1.get_str("owner_id").expect("owner").to_string();
+
+    let (c2, b2) = handle_lobbies(
+        "POST",
+        "/lobbies/search",
+        r#"{"filter":{"op":"=","key":"str1","value":["forest"]}}"#,
+    );
+    assert_eq!(c2, 200);
+    assert!(b2.contains(&id));
+
+    let (c3, b3) = handle_lobbies("POST", &format!("/lobbies/{id}/play"), "{}");
+    assert_eq!(c3, 200);
+    let j3 = Json::parse(&b3).expect("play");
+    assert!(j3.get("room").get_u64("unique_id").is_some());
+
+    let (c4, _) = handle_lobbies("DELETE", &format!("/lobbies/{id}/players/{owner}"), "");
+    assert_eq!(c4, 200);
+}
+
+#[test]
+fn join_and_invite_resolve_after_play_do_not_invert_lock_order() {
+    let (c1, b1) = handle_lobbies("POST", "/lobbies", r#"{"name":"LockTest","max_players":4}"#);
+    assert_eq!(c1, 200);
+    let j1 = Json::parse(&b1).expect("lobby");
+    let id = j1.get_str("id").expect("id").to_string();
+    let owner = j1.get_str("owner_id").expect("owner").to_string();
+
+    let (c2, _) = handle_lobbies("POST", &format!("/lobbies/{id}/play"), "{}");
+    assert_eq!(c2, 200);
+
+    let (c3, b3) = handle_lobbies("POST", &format!("/lobbies/{id}/invite-token"), "{}");
+    assert_eq!(c3, 200);
+    let token = Json::parse(&b3)
+        .expect("tok")
+        .get_str("token")
+        .expect("token")
+        .to_string();
+
+    // Both endpoints serialize lobby.room (locking coherence.rs) and must drop coherence.lobbies first.
+    let (c4, _) = handle_lobbies(
+        "POST",
+        "/lobbies/invites/resolve",
+        &format!(r#"{{"token":"{token}"}}"#),
+    );
+    assert_eq!(c4, 200);
+
+    let (c5, _) = handle_lobbies("POST", &format!("/lobbies/{id}/players"), "{}");
+    assert_eq!(c5, 200);
+
+    let (c6, _) = handle_lobbies("DELETE", &format!("/lobbies/{id}/players/{owner}"), "");
+    assert_eq!(c6, 200);
+}
+
+#[test]
+fn filter_ne_on_missing_key_and_saturating_sum() {
+    let lobby = LobbyRec {
+        id: "lob-edge".into(),
+        name: "Edge".into(),
+        region: "lan".into(),
+        tag: String::new(),
+        max_players: 4,
+        closed: false,
+        unlisted: false,
+        is_private: false,
+        secret: String::new(),
+        invite_permissions: "owner".into(),
+        join_code: "XYZ789".into(),
+        hide_from_presence: false,
+        max_reservations_per_req: 0,
+        max_reservation_timeout_secs: 30,
+        owner_id: "p1".into(),
+        sim_slug: String::new(),
+        room: None,
+        players: vec![
+            LobbyPlayerRec {
+                player_id: "p1".into(),
+                username: "a".into(),
+                display_name: "a".into(),
+                avatar_url: String::new(),
+                attributes: vec![CloudAttr {
+                    key: "score".into(),
+                    val: Json::int(i64::MAX),
+                    is_public: Some(true),
+                    idx: Some("int1".into()),
+                    aggr: Some("sum".into()),
+                }],
+            },
+            LobbyPlayerRec {
+                player_id: "p2".into(),
+                username: "b".into(),
+                display_name: "b".into(),
+                avatar_url: String::new(),
+                attributes: vec![CloudAttr {
+                    key: "score".into(),
+                    val: Json::int(10),
+                    is_public: Some(true),
+                    idx: Some("int1".into()),
+                    aggr: Some("sum".into()),
+                }],
+            },
+        ],
+        attributes: Vec::new(),
+        reservations: Vec::new(),
+        created_at: 0,
+        lan_lobby_id: None,
+    };
+
+    let ne_missing = Json::parse(r#"{"op":"ne","key":"missing_attr","value":["x"]}"#).expect("f");
+    assert!(eval_filter(&lobby, &ne_missing, 0));
+    assert_eq!(
+        resolve_lobby_field(&lobby, "int1"),
+        Some(Json::int(i64::MAX))
+    );
+}

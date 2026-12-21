@@ -15,11 +15,16 @@ from typing import Iterator
 ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent
 FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
 UNSAFE_SAFETY_BASELINE_REL = "tools/unsafe_safety_baseline.json"
+FN_SIZE_BASELINE_REL = "tools/fn_size_baseline.json"
 DEFAULT_MAX_FILE_LINES = 1000
+DEFAULT_MAX_FN_LINES = 250
 HEADROOM_SLACK = 25
 ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md")
 DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag)"
 UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
+FN_START_RE = re.compile(
+    r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b'
+)
 
 REQUIRED_FILES = (
     "LICENSE",
@@ -480,6 +485,175 @@ def tighten_unsafe_safety_baseline(
     return len(tightened)
 
 
+def _scan_fn_delims(line: str) -> str:
+    """Return `()[]{};` tokens outside line comments and string/char/raw-string literals."""
+    n = len(line)
+    i = 0
+    out: list[str] = []
+    while i < n:
+        ch = line[i]
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
+            j = i + 1
+            while j < n and line[j] == "#":
+                j += 1
+            if j < n and line[j] == '"':
+                hashes = j - (i + 1)
+                end_tok = '"' + ("#" * hashes)
+                k = line.find(end_tok, j + 1)
+                if k != -1:
+                    i = k + len(end_tok)
+                    continue
+                break
+        if ch == '"':
+            i += 1
+            while i < n:
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            if i + 2 < n and line[i + 1] == "\\":
+                end_q = line.find("'", i + 3)
+                if end_q != -1 and end_q - i <= 10:
+                    i = end_q + 1
+                    continue
+            elif i + 2 < n and line[i + 2] == "'":
+                i += 3
+                continue
+        if ch in "()[]{};":
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def scan_long_fns(
+    path: pathlib.Path,
+    *,
+    rel: str | None = None,
+    max_lines: int = DEFAULT_MAX_FN_LINES,
+) -> dict[str, int]:
+    """Return `{rel::fn_name: max_line_span}` for production functions exceeding `max_lines`."""
+    rel_posix = rel if rel is not None else path.as_posix()
+    if "test" in path.name or "/tests/" in rel_posix or path.name == "loopback.rs":
+        return {}
+    depth = 0
+    pending: list[object] | None = None  # [name, start_line, paren_depth]
+    active: list[list[object]] = []  # [name, start_line, outer_depth]
+    results: dict[str, int] = {}
+    for line_no, raw, code in iter_prod_lines(path):
+        if pending is None:
+            m = FN_START_RE.match(code)
+            if m:
+                pending = [m.group(1), line_no, 0]
+        delims = _scan_fn_delims(raw)
+        for ch in delims:
+            if pending is not None:
+                pdepth = int(pending[2])  # type: ignore[arg-type]
+                if ch in "([":
+                    pending[2] = pdepth + 1
+                elif ch in ")]":
+                    pending[2] = max(0, pdepth - 1)
+                elif pdepth == 0 and ch == "{":
+                    active.append([pending[0], pending[1], depth])
+                    pending = None
+                    depth += 1
+                    continue
+                elif pdepth == 0 and ch == ";":
+                    pending = None
+                    continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                while active and depth <= int(active[-1][2]):  # type: ignore[arg-type]
+                    name, start_line, _ = active.pop()
+                    length = line_no - int(start_line) + 1  # type: ignore[arg-type]
+                    if length > max_lines:
+                        key = f"{rel_posix}::{name}"
+                        if length > results.get(key, 0):
+                            results[key] = length
+    return results
+
+
+def check_fn_sizes(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    max_lines: int = DEFAULT_MAX_FN_LINES,
+    headroom_slack: int = HEADROOM_SLACK,
+    baseline_path: pathlib.Path | None = None,
+) -> list[str]:
+    """Ratchet oversized production functions against `fn_size_baseline.json`."""
+    bp = baseline_path if baseline_path is not None else (root / FN_SIZE_BASELINE_REL)
+    if not bp.is_file():
+        return []
+    baseline = json.loads(bp.read_text(encoding="utf-8"))
+    if not isinstance(baseline, dict):
+        return [f"{bp.as_posix()}: expected JSON object mapping path::fn -> max_lines"]
+
+    errors: list[str] = []
+    actual: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            for key, length in scan_long_fns(f, rel=rel, max_lines=max_lines).items():
+                actual[key] = length
+                if key not in baseline:
+                    errors.append(
+                        f"{key}: {length} lines exceeds {max_lines} "
+                        f"(not in {FN_SIZE_BASELINE_REL})"
+                    )
+                elif length > int(baseline[key]):
+                    errors.append(
+                        f"{key}: {length} lines grew past baseline ceiling {baseline[key]}"
+                    )
+
+    for key, limit in sorted(baseline.items()):
+        if key not in actual:
+            errors.append(
+                f"{FN_SIZE_BASELINE_REL}: stale entry `{key}` (missing or <= {max_lines}; remove it)"
+            )
+        elif not isinstance(limit, int) or limit <= max_lines:
+            errors.append(f"{FN_SIZE_BASELINE_REL}: invalid ceiling for `{key}`: {limit!r}")
+        elif limit - actual[key] > headroom_slack:
+            errors.append(
+                f"{FN_SIZE_BASELINE_REL}: stale headroom for `{key}` "
+                f"(actual={actual[key]}, ceiling={limit}; run `python tools/hygiene_check.py --tighten-baseline`)"
+            )
+    return errors
+
+
+def tighten_fn_size_baseline(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    max_lines: int = DEFAULT_MAX_FN_LINES,
+    baseline_path: pathlib.Path | None = None,
+) -> int:
+    """Rewrite `fn_size_baseline.json` with exact spans for prod functions > `max_lines`."""
+    bp = baseline_path if baseline_path is not None else (root / FN_SIZE_BASELINE_REL)
+    tightened: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            tightened.update(scan_long_fns(f, rel=rel, max_lines=max_lines))
+    bp.parent.mkdir(parents=True, exist_ok=True)
+    bp.write_text(json.dumps(tightened, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return len(tightened)
+
+
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     """Verify hardcoded peerparty-ci-linux:<tag> references match rust-toolchain.toml."""
     toolchain = root / "rust-toolchain.toml"
@@ -723,6 +897,10 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     if safety_errors:
         raise SystemExit("Undocumented unsafe block ratchet violations:\n" + "\n".join(safety_errors))
 
+    fn_errors = check_fn_sizes(root, members)
+    if fn_errors:
+        raise SystemExit("Function size ratchet violations:\n" + "\n".join(fn_errors))
+
     map_errors = check_architecture_map(root)
     if map_errors:
         raise SystemExit("Architecture map drift:\n" + "\n".join(map_errors))
@@ -747,8 +925,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("Cargo.toml: empty [workspace].members")
         size_count = tighten_file_size_baseline(root, members)
         safety_count = tighten_unsafe_safety_baseline(root, members)
+        fn_count = tighten_fn_size_baseline(root, members)
         print(f"Tightened {FILE_SIZE_BASELINE_REL} ({size_count} entries).")
         print(f"Tightened {UNSAFE_SAFETY_BASELINE_REL} ({safety_count} entries).")
+        print(f"Tightened {FN_SIZE_BASELINE_REL} ({fn_count} entries).")
         return 0
     check_repo(root)
     return 0

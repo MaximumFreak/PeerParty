@@ -164,7 +164,12 @@ mod tests {
     /// The icon fills its tile and leaves the corners clear at every size the exe has.
     #[test]
     fn draws_at_every_size() {
-        for n in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
+        let sizes: &[usize] = if cfg!(miri) {
+            &[16, 32]
+        } else {
+            &[16, 20, 24, 32, 40, 48, 64, 128, 256]
+        };
+        for &n in sizes {
             let px = icon_rgba(n);
             assert_eq!(px.len(), n * n * 4);
             assert_eq!(px[3], 0, "{n}: corner");
