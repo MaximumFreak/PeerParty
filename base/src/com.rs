@@ -43,7 +43,9 @@ pub unsafe trait ComIid: ComInterface {
 /// Base `IUnknown` COM interface marker.
 pub struct IUnknown;
 
+// SAFETY: `IUnknown` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for IUnknown {}
+// SAFETY: Matches the documented Windows COM IID for `IUnknown`.
 unsafe impl ComIid for IUnknown {
     const IID: Guid = Guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 }
@@ -62,7 +64,9 @@ pub struct ComPtr<T: ComInterface> {
 // Thread-safety mirrors the underlying interface marker `T`:
 // e.g. `ID3D11Device` / immutable resources are `Send + Sync`, whereas single-threaded
 // `ID3D11DeviceContext` is `Send` but `!Sync`.
+// SAFETY: `ComPtr<T>` only holds an owned COM interface pointer, so `Send` tracks `T`.
 unsafe impl<T: ComInterface + Send> Send for ComPtr<T> {}
+// SAFETY: `ComPtr<T>` only holds an owned COM interface pointer, so `Sync` tracks `T`.
 unsafe impl<T: ComInterface + Sync> Sync for ComPtr<T> {}
 
 impl<T: ComInterface> fmt::Debug for ComPtr<T> {
@@ -102,6 +106,8 @@ impl<T: ComInterface> ComPtr<T> {
     /// If non-zero, `ptr` must be a valid COM interface pointer of type `T`.
     #[inline]
     pub unsafe fn from_borrowed(ptr: usize) -> Option<Self> {
+        // SAFETY: Caller guarantees non-zero `ptr` is a valid COM interface pointer of type `T`;
+        // `add_ref` immediately increments its refcount before returning ownership.
         let owned = unsafe { Self::from_raw(ptr) }?;
         owned.add_ref();
         Some(owned)
@@ -121,15 +127,22 @@ impl<T: ComInterface> ComPtr<T> {
     }
 
     /// Reads the `slot`-th function pointer from this COM object's vtable.
+    ///
+    /// # Safety
+    /// `slot` must be a valid index into the COM interface's vtable for `T`.
     #[inline]
     pub(self) unsafe fn vtable_slot(&self, slot: usize) -> usize {
         let obj = self.ptr.as_ptr() as *const *const usize;
+        // SAFETY: `self.ptr` points to a valid COM object whose first word is its vtable
+        // pointer, and the caller guarantees `slot` is in bounds for `T`'s vtable.
         unsafe { *(*obj).add(slot) }
     }
 
     /// Calls `IUnknown::AddRef` (vtable slot 1).
     #[inline]
     fn add_ref(&self) -> u32 {
+        // SAFETY: `self.ptr` is a valid `IUnknown`-derived COM pointer whose vtable slot 1
+        // has the standard `AddRef` signature.
         unsafe {
             let f: unsafe extern "system" fn(usize) -> u32 =
                 std::mem::transmute(self.vtable_slot(1));
@@ -141,6 +154,8 @@ impl<T: ComInterface> ComPtr<T> {
     #[inline]
     pub fn query<U: ComIid>(&self) -> Option<ComPtr<U>> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `IUnknown`-derived COM pointer whose vtable slot 0
+        // matches `QueryInterface`; `U::IID` and `out` are valid for the duration of the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(0));
@@ -149,6 +164,7 @@ impl<T: ComInterface> ComPtr<T> {
         if hr < 0 {
             return None;
         }
+        // SAFETY: On success (`hr >= 0`), `QueryInterface` writes an owned `U` pointer to `out`.
         unsafe { ComPtr::from_raw(out) }
     }
 }
@@ -167,6 +183,8 @@ impl<T: ComInterface> Clone for ComPtr<T> {
 impl<T: ComInterface> Drop for ComPtr<T> {
     #[inline]
     fn drop(&mut self) {
+        // SAFETY: `self.ptr` is a valid owned `IUnknown`-derived COM pointer whose vtable
+        // slot 2 has the standard `Release` signature; this runs once on drop.
         unsafe {
             let f: unsafe extern "system" fn(usize) -> u32 =
                 std::mem::transmute(self.vtable_slot(2));
@@ -193,6 +211,8 @@ impl<'a, T: ComInterface> ComRef<'a, T> {
     /// If non-zero, `ptr` must remain a valid COM interface pointer of type `T` for `'a`.
     #[inline]
     pub unsafe fn from_raw(ptr: usize) -> Option<Self> {
+        // SAFETY: Caller guarantees non-zero `ptr` stays valid for `'a`; `ManuallyDrop`
+        // prevents `Release` from being called when this `ComRef` is dropped.
         let owned = unsafe { ComPtr::from_raw(ptr) }?;
         Some(Self {
             inner: ManuallyDrop::new(owned),
@@ -240,38 +260,48 @@ mod tests {
     const E_NOINTERFACE: i32 = -2147467262; // 0x80004002_u32 as i32
 
     struct IMockAlt;
+    // SAFETY: Mock vtable in tests begins with `IUnknown` (`QueryInterface`, `AddRef`, `Release`).
     unsafe impl ComInterface for IMockAlt {}
+    // SAFETY: Synthetic IID used only by `com::tests::MockObject`.
     unsafe impl ComIid for IMockAlt {
         const IID: Guid = Guid(0x12345678, 0x9abc, 0xdef0, [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     struct IMockMissing;
+    // SAFETY: Mock vtable in tests begins with `IUnknown` (`QueryInterface`, `AddRef`, `Release`).
     unsafe impl ComInterface for IMockMissing {}
+    // SAFETY: Synthetic IID used only by `com::tests::MockObject`.
     unsafe impl ComIid for IMockMissing {
         const IID: Guid = Guid(0xdeadbeef, 0x0000, 0x0000, [0; 8]);
     }
 
     unsafe extern "system" fn mock_qi(this: usize, iid: *const Guid, out: *mut usize) -> i32 {
+        // SAFETY: Mock vtable is only installed on live `MockObject` allocations.
         let obj = unsafe { &*(this as *const MockObject) };
+        // SAFETY: `ComPtr::query` passes a valid pointer to `U::IID`.
         let want = unsafe { *iid };
         if want == IUnknown::IID || want == IMockAlt::IID {
             obj.refs.fetch_add(1, Ordering::Relaxed);
             obj.add_ref_calls.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: `ComPtr::query` passes a valid writable `out` slot.
             unsafe { *out = this };
             0
         } else {
+            // SAFETY: `ComPtr::query` passes a valid writable `out` slot.
             unsafe { *out = 0 };
             E_NOINTERFACE
         }
     }
 
     unsafe extern "system" fn mock_add_ref(this: usize) -> u32 {
+        // SAFETY: Mock vtable is only installed on live `MockObject` allocations.
         let obj = unsafe { &*(this as *const MockObject) };
         obj.add_ref_calls.fetch_add(1, Ordering::Relaxed);
         obj.refs.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     unsafe extern "system" fn mock_release(this: usize) -> u32 {
+        // SAFETY: Mock vtable is only installed on live `MockObject` allocations.
         let obj = unsafe { &*(this as *const MockObject) };
         obj.release_calls.fetch_add(1, Ordering::Relaxed);
         obj.refs.fetch_sub(1, Ordering::Relaxed) - 1
@@ -316,8 +346,11 @@ mod tests {
 
     #[test]
     fn null_pointers_return_none() {
+        // SAFETY: Passing 0 is documented to safely return `None` without dereferencing.
         assert!(unsafe { ComPtr::<IUnknown>::from_raw(0) }.is_none());
+        // SAFETY: Passing 0 is documented to safely return `None` without dereferencing.
         assert!(unsafe { ComPtr::<IUnknown>::from_borrowed(0) }.is_none());
+        // SAFETY: Passing 0 is documented to safely return `None` without dereferencing.
         assert!(unsafe { ComRef::<IUnknown>::from_raw(0) }.is_none());
     }
 
@@ -325,6 +358,7 @@ mod tests {
     fn from_raw_owns_and_releases_on_drop() {
         let obj = MockObject::new(1);
         {
+            // SAFETY: `obj` is a valid pinned `MockObject` with 1 initial reference for this test.
             let p = unsafe { ComPtr::<IUnknown>::from_raw(obj.raw()) }.expect("non-null");
             assert_eq!(p.as_raw(), obj.raw());
             assert_eq!(obj.add_ref_calls.load(Ordering::Relaxed), 0);
@@ -338,6 +372,7 @@ mod tests {
     fn from_borrowed_addrefs_and_releases() {
         let obj = MockObject::new(1);
         {
+            // SAFETY: `obj` is a valid live `MockObject` whose refcount stays positive across the borrow.
             let p = unsafe { ComPtr::<IUnknown>::from_borrowed(obj.raw()) }.expect("non-null");
             assert_eq!(p.as_raw(), obj.raw());
             assert_eq!(obj.refs.load(Ordering::Relaxed), 2);
@@ -351,6 +386,7 @@ mod tests {
     fn clone_addrefs_and_each_drop_releases() {
         let obj = MockObject::new(1);
         {
+            // SAFETY: `obj` is a valid live `MockObject` with 1 initial reference owned by `p1`.
             let p1 = unsafe { ComPtr::<IUnknown>::from_raw(obj.raw()) }.expect("non-null");
             let p2 = p1.clone();
             assert_eq!(p1, p2);
@@ -367,12 +403,14 @@ mod tests {
     #[test]
     fn into_raw_transfers_ownership_without_release() {
         let obj = MockObject::new(1);
+        // SAFETY: `obj` is a valid live `MockObject` with 1 initial reference owned by `p`.
         let p = unsafe { ComPtr::<IUnknown>::from_raw(obj.raw()) }.expect("non-null");
         let raw = p.into_raw();
         assert_eq!(raw, obj.raw());
         assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
         assert_eq!(obj.release_calls.load(Ordering::Relaxed), 0);
         // Re-wrap and drop to verify cleanup.
+        // SAFETY: `raw` came directly from `into_raw` above and still owns 1 reference on `obj`.
         drop(unsafe { ComPtr::<IUnknown>::from_raw(raw) });
         assert_eq!(obj.refs.load(Ordering::Relaxed), 0);
         assert_eq!(obj.release_calls.load(Ordering::Relaxed), 1);
@@ -382,6 +420,7 @@ mod tests {
     fn com_ref_borrows_without_refcount_traffic() {
         let obj = MockObject::new(1);
         {
+            // SAFETY: `obj` outlives `r` and remains valid for the entire inner block.
             let r = unsafe { ComRef::<IUnknown>::from_raw(obj.raw()) }.expect("non-null");
             assert_eq!(r.as_raw(), obj.raw());
             assert_eq!(obj.add_ref_calls.load(Ordering::Relaxed), 0);
@@ -398,6 +437,7 @@ mod tests {
     #[test]
     fn query_interface_returns_typed_ptr_or_none() {
         let obj = MockObject::new(1);
+        // SAFETY: `obj` is a valid live `MockObject` with 1 initial reference owned by `unk`.
         let unk = unsafe { ComPtr::<IUnknown>::from_raw(obj.raw()) }.expect("non-null");
         assert!(unk.query::<IMockMissing>().is_none());
         {

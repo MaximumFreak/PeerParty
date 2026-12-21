@@ -82,25 +82,44 @@ pub struct ID3D11PixelShader;
 pub struct ID3D11Fence;
 pub struct ID3DBlob;
 
+// SAFETY: `ID3D11Device` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11Device {}
+// SAFETY: `ID3D11Device1` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11Device1 {}
+// SAFETY: `ID3D11Device5` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11Device5 {}
+// SAFETY: `ID3D11DeviceContext` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11DeviceContext {}
+// SAFETY: `ID3D11DeviceContext4` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11DeviceContext4 {}
+// SAFETY: `ID3D11Texture2D` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11Texture2D {}
+// SAFETY: `ID3D11ShaderResourceView` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11ShaderResourceView {}
+// SAFETY: `ID3D11RenderTargetView` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11RenderTargetView {}
+// SAFETY: `ID3D11Buffer` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11Buffer {}
+// SAFETY: `ID3D11BlendState` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11BlendState {}
+// SAFETY: `ID3D11RasterizerState` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11RasterizerState {}
+// SAFETY: `ID3D11DepthStencilState` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11DepthStencilState {}
+// SAFETY: `ID3D11SamplerState` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11SamplerState {}
+// SAFETY: `ID3D11InputLayout` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11InputLayout {}
+// SAFETY: `ID3D11VertexShader` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11VertexShader {}
+// SAFETY: `ID3D11PixelShader` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11PixelShader {}
+// SAFETY: `ID3D11Fence` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11Fence {}
+// SAFETY: `ID3DBlob` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3DBlob {}
 
+// SAFETY: Matches the documented Windows COM IID for `ID3D11Device1`.
 unsafe impl ComIid for ID3D11Device1 {
     const IID: Guid = Guid(
         0xa04bfb29,
@@ -110,6 +129,7 @@ unsafe impl ComIid for ID3D11Device1 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `ID3D11Device5`.
 unsafe impl ComIid for ID3D11Device5 {
     const IID: Guid = Guid(
         0x8ffde202,
@@ -119,6 +139,7 @@ unsafe impl ComIid for ID3D11Device5 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `ID3D11DeviceContext4`.
 unsafe impl ComIid for ID3D11DeviceContext4 {
     const IID: Guid = Guid(
         0x917600da,
@@ -128,6 +149,7 @@ unsafe impl ComIid for ID3D11DeviceContext4 {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `ID3D11Texture2D`.
 unsafe impl ComIid for ID3D11Texture2D {
     const IID: Guid = Guid(
         0x6f15aaf2,
@@ -137,6 +159,7 @@ unsafe impl ComIid for ID3D11Texture2D {
     );
 }
 
+// SAFETY: Matches the documented Windows COM IID for `ID3D11Fence`.
 unsafe impl ComIid for ID3D11Fence {
     const IID: Guid = Guid(
         0xaffde9d1,
@@ -152,6 +175,7 @@ impl ComPtr<ID3DBlob> {
     /// `ID3DBlob::GetBufferPointer` (slot 3) + `ID3DBlob::GetBufferSize` (slot 4).
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `self.ptr` is a valid `ID3DBlob` whose slots 3 and 4 return a live `(ptr, len)` buffer slice tied to `&self` (empty slice if null or zero-length).
         unsafe {
             let get_ptr: unsafe extern "system" fn(usize) -> *const u8 =
                 std::mem::transmute(self.vtable_slot(3));
@@ -175,6 +199,7 @@ impl ComPtr<ID3D11Device> {
     #[inline]
     pub fn create_buffer(&self, desc: &[u32; 6]) -> Result<ComPtr<ID3D11Buffer>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 3 is `CreateBuffer`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *const u32, usize, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(3));
@@ -183,6 +208,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateBuffer` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -202,6 +228,7 @@ impl ComPtr<ID3D11Device> {
             .as_ref()
             .map_or(std::ptr::null(), |s| s as *const SubresourceData);
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 5 is `CreateTexture2D`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(
                 usize,
@@ -214,6 +241,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateTexture2D` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -224,6 +252,7 @@ impl ComPtr<ID3D11Device> {
         resource: &ComPtr<ID3D11Texture2D>,
     ) -> Result<ComPtr<ID3D11ShaderResourceView>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 7 is `CreateShaderResourceView`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, usize, usize, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(7));
@@ -232,6 +261,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateShaderResourceView` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -242,6 +272,7 @@ impl ComPtr<ID3D11Device> {
         resource: &ComPtr<ID3D11Texture2D>,
     ) -> Result<ComPtr<ID3D11RenderTargetView>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 9 is `CreateRenderTargetView`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, usize, usize, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(9));
@@ -250,6 +281,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateRenderTargetView` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -261,6 +293,7 @@ impl ComPtr<ID3D11Device> {
         vs_bytecode: &[u8],
     ) -> Result<ComPtr<ID3D11InputLayout>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 11 is `CreateInputLayout`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(
                 usize,
@@ -282,6 +315,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateInputLayout` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -289,6 +323,7 @@ impl ComPtr<ID3D11Device> {
     #[inline]
     pub fn create_vertex_shader(&self, bytecode: &[u8]) -> Result<ComPtr<ID3D11VertexShader>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 12 is `CreateVertexShader`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *const u8, usize, usize, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(12));
@@ -303,6 +338,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateVertexShader` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -310,6 +346,7 @@ impl ComPtr<ID3D11Device> {
     #[inline]
     pub fn create_pixel_shader(&self, bytecode: &[u8]) -> Result<ComPtr<ID3D11PixelShader>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 15 is `CreatePixelShader`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *const u8, usize, usize, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(15));
@@ -324,6 +361,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreatePixelShader` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -334,6 +372,7 @@ impl ComPtr<ID3D11Device> {
         desc: &[u32; 2 + 8 * 8],
     ) -> Result<ComPtr<ID3D11BlendState>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 20 is `CreateBlendState`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *const u32, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(20));
@@ -342,6 +381,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateBlendState` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -352,6 +392,7 @@ impl ComPtr<ID3D11Device> {
         desc: &[u32; 13],
     ) -> Result<ComPtr<ID3D11DepthStencilState>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 21 is `CreateDepthStencilState`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *const u32, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(21));
@@ -360,6 +401,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateDepthStencilState` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -370,6 +412,7 @@ impl ComPtr<ID3D11Device> {
         desc: &[u32; 10],
     ) -> Result<ComPtr<ID3D11RasterizerState>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 22 is `CreateRasterizerState`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *const u32, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(22));
@@ -378,6 +421,7 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateRasterizerState` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
@@ -388,6 +432,7 @@ impl ComPtr<ID3D11Device> {
         desc: &[u32; 13],
     ) -> Result<ComPtr<ID3D11SamplerState>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 23 is `CreateSamplerState`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, *const u32, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(23));
@@ -396,12 +441,14 @@ impl ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateSamplerState` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 
     /// `ID3D11Device::GetDeviceRemovedReason` (slot 39).
     #[inline]
     pub fn get_device_removed_reason(&self) -> i32 {
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 39 is `GetDeviceRemovedReason`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(39));
@@ -413,6 +460,7 @@ impl ComPtr<ID3D11Device> {
     #[inline]
     pub fn immediate_context(&self) -> Option<ComPtr<ID3D11DeviceContext>> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 40 is `GetImmediateContext`, which writes an owned `ID3D11DeviceContext` pointer to `out`.
         unsafe {
             let f: unsafe extern "system" fn(usize, *mut usize) -> () =
                 std::mem::transmute(self.vtable_slot(40));
@@ -441,6 +489,7 @@ impl ID3D11DeviceExt for ComPtr<ID3D11Device> {
         desc: &[u32; 6],
     ) -> Result<ComPtr<ID3D11ShaderResourceView>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 7 is `CreateShaderResourceView`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, usize, *const u32, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(7));
@@ -449,6 +498,7 @@ impl ID3D11DeviceExt for ComPtr<ID3D11Device> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device::CreateShaderResourceView` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 }
@@ -461,6 +511,7 @@ impl ComPtr<ID3D11Device1> {
     #[expect(clippy::not_unsafe_ptr_arg_deref, reason = "opaque Win32 HANDLE")]
     pub fn open_shared_resource1(&self, handle: HANDLE) -> Result<ComPtr<ID3D11Texture2D>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device1` whose vtable slot 48 is `OpenSharedResource1`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, HANDLE, *const Guid, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(48));
@@ -469,6 +520,7 @@ impl ComPtr<ID3D11Device1> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device1::OpenSharedResource1` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 }
@@ -480,6 +532,7 @@ impl ComPtr<ID3D11Device5> {
     #[inline]
     pub fn create_fence(&self, initial_value: u64, flags: u32) -> Result<ComPtr<ID3D11Fence>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device5` whose vtable slot 68 is `CreateFence`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, u64, u32, *const Guid, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(68));
@@ -494,6 +547,7 @@ impl ComPtr<ID3D11Device5> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device5::CreateFence` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 }
@@ -510,6 +564,7 @@ impl ID3D11Device5Ext for ComPtr<ID3D11Device5> {
     #[expect(clippy::not_unsafe_ptr_arg_deref, reason = "opaque Win32 HANDLE")]
     fn open_shared_fence(&self, handle: HANDLE) -> Result<ComPtr<ID3D11Fence>, i32> {
         let mut out = 0usize;
+        // SAFETY: `self.ptr` is a valid `ID3D11Device5` whose vtable slot 67 is `OpenSharedFence`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, HANDLE, *const Guid, *mut usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(67));
@@ -518,6 +573,7 @@ impl ID3D11Device5Ext for ComPtr<ID3D11Device5> {
         if hr < 0 {
             return Err(hr);
         }
+        // SAFETY: On success, `ID3D11Device5::OpenSharedFence` writes an owned COM pointer to `out`.
         unsafe { ComPtr::from_raw(out) }.ok_or(hr)
     }
 }
@@ -529,6 +585,7 @@ impl ComPtr<ID3D11Fence> {
     #[inline]
     pub fn create_shared_handle(&self, access: u32) -> Result<*mut c_void, i32> {
         let mut handle: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `self.ptr` is a valid `ID3D11Fence` whose vtable slot 7 is `CreateSharedHandle`, and all borrowed arguments/out-pointers stay valid for the call.
         let hr = unsafe {
             let f: unsafe extern "system" fn(usize, usize, u32, usize, *mut *mut c_void) -> i32 =
                 std::mem::transmute(self.vtable_slot(7));
@@ -543,6 +600,7 @@ impl ComPtr<ID3D11Fence> {
     /// `ID3D11Fence::GetCompletedValue` (slot 8).
     #[inline]
     pub fn completed_value(&self) -> u64 {
+        // SAFETY: `self.ptr` is a valid `ID3D11Fence` whose vtable slot 8 is `GetCompletedValue`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize) -> u64 =
                 std::mem::transmute(self.vtable_slot(8));
@@ -562,6 +620,7 @@ impl ID3D11FenceExt for ComPtr<ID3D11Fence> {
     #[inline]
     #[expect(clippy::not_unsafe_ptr_arg_deref, reason = "opaque Win32 HANDLE")]
     fn set_event_on_completion(&self, value: u64, event: HANDLE) -> i32 {
+        // SAFETY: `self.ptr` is a valid `ID3D11Fence` whose vtable slot 9 is `SetEventOnCompletion`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, u64, HANDLE) -> i32 =
                 std::mem::transmute(self.vtable_slot(9));
@@ -577,6 +636,7 @@ impl ComPtr<ID3D11Texture2D> {
     #[inline]
     pub fn desc(&self) -> Texture2dDesc {
         let mut d = Texture2dDesc::default();
+        // SAFETY: `self.ptr` is a valid `ID3D11Texture2D` whose vtable slot 10 is `GetDesc`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, *mut Texture2dDesc) -> () =
                 std::mem::transmute(self.vtable_slot(10));
@@ -586,461 +646,6 @@ impl ComPtr<ID3D11Texture2D> {
     }
 }
 
-// --- ID3D11DeviceContext ---
+mod context;
 
-impl ComPtr<ID3D11DeviceContext> {
-    /// `ID3D11DeviceContext::VSSetConstantBuffers` (slot 7) for a single slot.
-    #[inline]
-    pub fn vs_set_constant_buffer(&self, slot: u32, buffer: &ComPtr<ID3D11Buffer>) {
-        let raw = buffer.as_raw();
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32, *const usize) -> () =
-                std::mem::transmute(self.vtable_slot(7));
-            f(self.as_raw(), slot, 1, &raw);
-        }
-    }
-
-    /// `ID3D11DeviceContext::PSSetShaderResources` (slot 8) for a single slot (`None` unbinds).
-    #[inline]
-    pub fn ps_set_shader_resource(
-        &self,
-        slot: u32,
-        srv: Option<&ComPtr<ID3D11ShaderResourceView>>,
-    ) {
-        let raw = srv.map_or(0, ComPtr::as_raw);
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32, *const usize) -> () =
-                std::mem::transmute(self.vtable_slot(8));
-            f(self.as_raw(), slot, 1, &raw);
-        }
-    }
-
-    /// `ID3D11DeviceContext::PSSetShader` (slot 9).
-    #[inline]
-    pub fn ps_set_shader(&self, shader: &ComPtr<ID3D11PixelShader>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, usize, u32) -> () =
-                std::mem::transmute(self.vtable_slot(9));
-            f(self.as_raw(), shader.as_raw(), 0, 0);
-        }
-    }
-
-    /// `ID3D11DeviceContext::PSSetSamplers` (slot 10) for a single slot.
-    #[inline]
-    pub fn ps_set_sampler(&self, slot: u32, sampler: Option<&ComPtr<ID3D11SamplerState>>) {
-        let raw = sampler.map_or(0, ComPtr::as_raw);
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32, *const usize) -> () =
-                std::mem::transmute(self.vtable_slot(10));
-            f(self.as_raw(), slot, 1, &raw);
-        }
-    }
-
-    /// `ID3D11DeviceContext::VSSetShader` (slot 11).
-    #[inline]
-    pub fn vs_set_shader(&self, shader: &ComPtr<ID3D11VertexShader>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, usize, u32) -> () =
-                std::mem::transmute(self.vtable_slot(11));
-            f(self.as_raw(), shader.as_raw(), 0, 0);
-        }
-    }
-
-    /// `ID3D11DeviceContext::DrawIndexed` (slot 12).
-    #[inline]
-    pub fn draw_indexed(&self, index_count: u32, start_index: u32, base_vertex: i32) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32, i32) -> () =
-                std::mem::transmute(self.vtable_slot(12));
-            f(self.as_raw(), index_count, start_index, base_vertex);
-        }
-    }
-
-    /// `ID3D11DeviceContext::Map` (slot 14).
-    #[inline]
-    pub fn map<R: ComInterface>(
-        &self,
-        resource: &ComPtr<R>,
-        subresource: u32,
-        map_type: u32,
-        map_flags: u32,
-    ) -> Result<MappedSubresource, i32> {
-        let mut mapped = MappedSubresource {
-            data: std::ptr::null_mut(),
-            row_pitch: 0,
-            depth_pitch: 0,
-        };
-        let hr = unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                usize,
-                u32,
-                u32,
-                u32,
-                *mut MappedSubresource,
-            ) -> i32 = std::mem::transmute(self.vtable_slot(14));
-            f(
-                self.as_raw(),
-                resource.as_raw(),
-                subresource,
-                map_type,
-                map_flags,
-                &mut mapped,
-            )
-        };
-        if hr < 0 {
-            return Err(hr);
-        }
-        Ok(mapped)
-    }
-
-    /// `ID3D11DeviceContext::Unmap` (slot 15).
-    #[inline]
-    pub fn unmap<R: ComInterface>(&self, resource: &ComPtr<R>, subresource: u32) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u32) -> () =
-                std::mem::transmute(self.vtable_slot(15));
-            f(self.as_raw(), resource.as_raw(), subresource);
-        }
-    }
-
-    /// `ID3D11DeviceContext::PSSetConstantBuffers` (slot 16) for a single slot.
-    #[inline]
-    pub fn ps_set_constant_buffer(&self, slot: u32, buffer: &ComPtr<ID3D11Buffer>) {
-        let raw = buffer.as_raw();
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32, *const usize) -> () =
-                std::mem::transmute(self.vtable_slot(16));
-            f(self.as_raw(), slot, 1, &raw);
-        }
-    }
-
-    /// `ID3D11DeviceContext::IASetInputLayout` (slot 17).
-    #[inline]
-    pub fn ia_set_input_layout(&self, layout: &ComPtr<ID3D11InputLayout>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize) -> () =
-                std::mem::transmute(self.vtable_slot(17));
-            f(self.as_raw(), layout.as_raw());
-        }
-    }
-
-    /// `ID3D11DeviceContext::IASetInputLayout(NULL)` (slot 17).
-    #[inline]
-    pub fn ia_clear_input_layout(&self) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize) -> () =
-                std::mem::transmute(self.vtable_slot(17));
-            f(self.as_raw(), 0);
-        }
-    }
-
-    /// `ID3D11DeviceContext::IASetVertexBuffers` (slot 18) for a single slot.
-    #[inline]
-    pub fn ia_set_vertex_buffer(
-        &self,
-        slot: u32,
-        buffer: &ComPtr<ID3D11Buffer>,
-        stride: u32,
-        offset: u32,
-    ) {
-        let raw = buffer.as_raw();
-        unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                u32,
-                u32,
-                *const usize,
-                *const u32,
-                *const u32,
-            ) -> () = std::mem::transmute(self.vtable_slot(18));
-            f(self.as_raw(), slot, 1, &raw, &stride, &offset);
-        }
-    }
-
-    /// `ID3D11DeviceContext::IASetIndexBuffer` (slot 19).
-    #[inline]
-    pub fn ia_set_index_buffer(&self, buffer: &ComPtr<ID3D11Buffer>, format: u32, offset: u32) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u32, u32) -> () =
-                std::mem::transmute(self.vtable_slot(19));
-            f(self.as_raw(), buffer.as_raw(), format, offset);
-        }
-    }
-
-    /// `ID3D11DeviceContext::GSSetShader(NULL, NULL, 0)` (slot 23).
-    #[inline]
-    pub fn gs_clear_shader(&self) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, usize, u32) -> () =
-                std::mem::transmute(self.vtable_slot(23));
-            f(self.as_raw(), 0, 0, 0);
-        }
-    }
-
-    /// `ID3D11DeviceContext::IASetPrimitiveTopology` (slot 24).
-    #[inline]
-    pub fn ia_set_primitive_topology(&self, topology: u32) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32) -> () =
-                std::mem::transmute(self.vtable_slot(24));
-            f(self.as_raw(), topology);
-        }
-    }
-
-    /// `ID3D11DeviceContext::OMSetRenderTargets` (slot 33) for a single RTV and no DSV.
-    #[inline]
-    pub fn om_set_render_target(&self, rtv: &ComPtr<ID3D11RenderTargetView>) {
-        let raw = rtv.as_raw();
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *const usize, usize) -> () =
-                std::mem::transmute(self.vtable_slot(33));
-            f(self.as_raw(), 1, &raw, 0);
-        }
-    }
-
-    /// `ID3D11DeviceContext::OMSetBlendState` (slot 35).
-    #[inline]
-    pub fn om_set_blend_state(
-        &self,
-        blend: Option<&ComPtr<ID3D11BlendState>>,
-        blend_factor: &[f32; 4],
-        sample_mask: u32,
-    ) {
-        let raw = blend.map_or(0, ComPtr::as_raw);
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const f32, u32) -> () =
-                std::mem::transmute(self.vtable_slot(35));
-            f(self.as_raw(), raw, blend_factor.as_ptr(), sample_mask);
-        }
-    }
-
-    /// `ID3D11DeviceContext::OMSetDepthStencilState` (slot 36).
-    #[inline]
-    pub fn om_set_depth_stencil_state(
-        &self,
-        depth: Option<&ComPtr<ID3D11DepthStencilState>>,
-        stencil_ref: u32,
-    ) {
-        let raw = depth.map_or(0, ComPtr::as_raw);
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u32) -> () =
-                std::mem::transmute(self.vtable_slot(36));
-            f(self.as_raw(), raw, stencil_ref);
-        }
-    }
-
-    /// `ID3D11DeviceContext::RSSetState` (slot 43).
-    #[inline]
-    pub fn rs_set_state(&self, rasterizer: Option<&ComPtr<ID3D11RasterizerState>>) {
-        let raw = rasterizer.map_or(0, ComPtr::as_raw);
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize) -> () =
-                std::mem::transmute(self.vtable_slot(43));
-            f(self.as_raw(), raw);
-        }
-    }
-
-    /// `ID3D11DeviceContext::RSSetViewports` (slot 44) for a single viewport.
-    #[inline]
-    pub fn rs_set_viewport(&self, viewport: &[f32; 6]) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *const [f32; 6]) -> () =
-                std::mem::transmute(self.vtable_slot(44));
-            f(self.as_raw(), 1, viewport);
-        }
-    }
-
-    /// `ID3D11DeviceContext::RSSetScissorRects` (slot 45) for 0 or 1 scissor rect.
-    #[inline]
-    pub fn rs_set_scissor_rect(&self, rect: Option<&[i32; 4]>) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, *const [i32; 4]) -> () =
-                std::mem::transmute(self.vtable_slot(45));
-            match rect {
-                Some(r) => f(self.as_raw(), 1, r),
-                None => f(self.as_raw(), 0, std::ptr::null()),
-            }
-        }
-    }
-
-    /// `ID3D11DeviceContext::CopyResource` (slot 47).
-    #[inline]
-    pub fn copy_resource<R1: ComInterface, R2: ComInterface>(
-        &self,
-        dst: &ComPtr<R1>,
-        src: &ComPtr<R2>,
-    ) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, usize) -> () =
-                std::mem::transmute(self.vtable_slot(47));
-            f(self.as_raw(), dst.as_raw(), src.as_raw());
-        }
-    }
-
-    /// `ID3D11DeviceContext::CopyResource` (slot 47) with a raw source resource pointer.
-    ///
-    /// # Safety
-    /// `src` must be a valid `ID3D11Resource` pointer belonging to the same device.
-    #[inline]
-    pub unsafe fn copy_resource_from_raw<R: ComInterface>(&self, dst: &ComPtr<R>, src: usize) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, usize) -> () =
-                std::mem::transmute(self.vtable_slot(47));
-            f(self.as_raw(), dst.as_raw(), src);
-        }
-    }
-
-    /// `ID3D11DeviceContext::UpdateSubresource` (slot 48) with a null `pDstBox`.
-    ///
-    /// # Safety
-    /// `src_data` must point to a valid buffer of at least the size required by `dst`
-    /// and `src_row_pitch` / `src_depth_pitch`.
-    #[inline]
-    pub unsafe fn update_subresource<R: ComInterface>(
-        &self,
-        dst: &ComPtr<R>,
-        dst_subresource: u32,
-        src_data: *const c_void,
-        src_row_pitch: u32,
-        src_depth_pitch: u32,
-    ) {
-        unsafe {
-            let f: unsafe extern "system" fn(
-                usize,
-                usize,
-                u32,
-                usize,
-                *const c_void,
-                u32,
-                u32,
-            ) -> () = std::mem::transmute(self.vtable_slot(48));
-            f(
-                self.as_raw(),
-                dst.as_raw(),
-                dst_subresource,
-                0,
-                src_data,
-                src_row_pitch,
-                src_depth_pitch,
-            );
-        }
-    }
-
-    /// `ID3D11DeviceContext::ClearRenderTargetView` (slot 50).
-    #[inline]
-    pub fn clear_render_target_view(&self, rtv: &ComPtr<ID3D11RenderTargetView>, color: &[f32; 4]) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, *const f32) -> () =
-                std::mem::transmute(self.vtable_slot(50));
-            f(self.as_raw(), rtv.as_raw(), color.as_ptr());
-        }
-    }
-
-    /// `ID3D11DeviceContext::ResolveSubresource` (slot 57).
-    #[inline]
-    pub fn resolve_subresource(
-        &self,
-        dst: &ComPtr<ID3D11Texture2D>,
-        dst_subresource: u32,
-        src: &ComPtr<ID3D11Texture2D>,
-        src_subresource: u32,
-        format: u32,
-    ) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u32, usize, u32, u32) -> () =
-                std::mem::transmute(self.vtable_slot(57));
-            f(
-                self.as_raw(),
-                dst.as_raw(),
-                dst_subresource,
-                src.as_raw(),
-                src_subresource,
-                format,
-            );
-        }
-    }
-
-    /// `ID3D11DeviceContext::HSSetShader(NULL, NULL, 0)` (slot 60).
-    #[inline]
-    pub fn hs_clear_shader(&self) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, usize, u32) -> () =
-                std::mem::transmute(self.vtable_slot(60));
-            f(self.as_raw(), 0, 0, 0);
-        }
-    }
-
-    /// `ID3D11DeviceContext::DSSetShader(NULL, NULL, 0)` (slot 64).
-    #[inline]
-    pub fn ds_clear_shader(&self) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, usize, u32) -> () =
-                std::mem::transmute(self.vtable_slot(64));
-            f(self.as_raw(), 0, 0, 0);
-        }
-    }
-
-    /// `ID3D11DeviceContext::Flush` (slot 111).
-    #[inline]
-    pub fn flush(&self) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize) -> () =
-                std::mem::transmute(self.vtable_slot(111));
-            f(self.as_raw());
-        }
-    }
-}
-
-/// Extension methods on [`ComPtr<ID3D11DeviceContext>`] kept as an opt-in trait so crates
-/// with their own context extension traits are not shadowed.
-pub trait ID3D11DeviceContextExt {
-    /// `ID3D11DeviceContext::Draw` (slot 13).
-    fn draw(&self, vertex_count: u32, start_vertex_location: u32);
-    /// `ID3D11DeviceContext::ClearState` (slot 110).
-    fn clear_state(&self);
-}
-
-impl ID3D11DeviceContextExt for ComPtr<ID3D11DeviceContext> {
-    #[inline]
-    fn draw(&self, vertex_count: u32, start_vertex_location: u32) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, u32, u32) -> () =
-                std::mem::transmute(self.vtable_slot(13));
-            f(self.as_raw(), vertex_count, start_vertex_location);
-        }
-    }
-
-    #[inline]
-    fn clear_state(&self) {
-        unsafe {
-            let f: unsafe extern "system" fn(usize) -> () =
-                std::mem::transmute(self.vtable_slot(110));
-            f(self.as_raw());
-        }
-    }
-}
-
-// --- ID3D11DeviceContext4 ---
-
-impl ComPtr<ID3D11DeviceContext4> {
-    /// `ID3D11DeviceContext4::Signal` (slot 147).
-    #[inline]
-    pub fn signal(&self, fence: &ComPtr<ID3D11Fence>, value: u64) -> i32 {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u64) -> i32 =
-                std::mem::transmute(self.vtable_slot(147));
-            f(self.as_raw(), fence.as_raw(), value)
-        }
-    }
-
-    /// `ID3D11DeviceContext4::Wait` (slot 148).
-    #[inline]
-    pub fn wait(&self, fence: &ComPtr<ID3D11Fence>, value: u64) -> i32 {
-        unsafe {
-            let f: unsafe extern "system" fn(usize, usize, u64) -> i32 =
-                std::mem::transmute(self.vtable_slot(148));
-            f(self.as_raw(), fence.as_raw(), value)
-        }
-    }
-}
+pub use context::ID3D11DeviceContextExt;
