@@ -128,8 +128,10 @@ impl PlatformGpuSampler {
         self.dedicated_vram_mib = dedicated_mib;
         #[cfg(target_pointer_width = "64")]
         if let Some(p) = system_proc_pub("gdi32.dll", c"D3DKMTQueryStatistics") {
+            // SAFETY: `D3DKMTQueryStatistics` in gdi32.dll matches `D3dkmtQueryStatsFn` on x64.
             let f: D3dkmtQueryStatsFn = unsafe { std::mem::transmute(p) };
             let mut qs = D3dkmtQueryStatistics::new(QS_ADAPTER, luid, std::ptr::null_mut(), 0);
+            // SAFETY: `qs` is a valid, 8-byte-aligned `D3dkmtQueryStatistics` struct.
             let st = unsafe { f(&mut qs) };
             if st >= 0 {
                 let nb_segments = qs.u32_at(0).min(MAX_TRACKED_SEGMENTS);
@@ -138,7 +140,9 @@ impl PlatformGpuSampler {
                 for seg in 0..nb_segments {
                     let mut sq =
                         D3dkmtQueryStatistics::new(QS_SEGMENT, luid, std::ptr::null_mut(), seg);
-                    if unsafe { f(&mut sq) } >= 0 {
+                    // SAFETY: `sq` is a valid initialized `D3dkmtQueryStatistics` struct.
+                    let seg_st = unsafe { f(&mut sq) };
+                    if seg_st >= 0 {
                         // `Aperture` is at offset 0x28: 0 = dedicated local VRAM, non-zero = shared aperture.
                         let aperture = sq.u32_at(0x28);
                         if aperture == 0 {
@@ -200,7 +204,9 @@ impl PlatformGpuSampler {
         for &seg in &self.dedicated_segments {
             let mut sq =
                 D3dkmtQueryStatistics::new(QS_SEGMENT, self.luid, std::ptr::null_mut(), seg);
-            if unsafe { query(&mut sq) } >= 0 {
+            // SAFETY: `sq` is a valid initialized `D3dkmtQueryStatistics` struct.
+            let st = unsafe { query(&mut sq) };
+            if st >= 0 {
                 let commit_limit = sq.u64_at(0x00);
                 let bytes_committed = sq.u64_at(0x08);
                 let bytes_resident = sq.u64_at(0x10);
@@ -236,7 +242,9 @@ impl PlatformGpuSampler {
                     std::ptr::null_mut(),
                     node as u32,
                 );
-                if unsafe { query(&mut nq) } >= 0 {
+                // SAFETY: `nq` is a valid initialized `D3dkmtQueryStatistics` struct.
+                let st = unsafe { query(&mut nq) };
+                if st >= 0 {
                     *slot = nq.i64_at(0).max(0) as u64;
                 }
             }
@@ -263,7 +271,9 @@ impl PlatformGpuSampler {
         // 3. GPU Temperature (deci-Celsius) via WDDM 2.4+ PHYSICAL_ADAPTER query.
         let mut pq =
             D3dkmtQueryStatistics::new(QS_PHYSICAL_ADAPTER, self.luid, std::ptr::null_mut(), 0);
-        if unsafe { query(&mut pq) } >= 0 {
+        // SAFETY: `pq` is a valid initialized `D3dkmtQueryStatistics` struct.
+        let pq_st = unsafe { query(&mut pq) };
+        if pq_st >= 0 {
             // `D3DKMT_ADAPTER_PERFDATA::Temperature` sits at offset 0x38 (deci-Celsius, 1 = 0.1°C).
             let raw_temp = pq.u32_at(0x38);
             if (100..=1300).contains(&raw_temp) {
@@ -278,6 +288,7 @@ impl PlatformGpuSampler {
             }
             // `dxgkrnl!DxgkQueryStatistics` requires `PROCESS_QUERY_INFORMATION` (0x0400);
             // passing `PROCESS_QUERY_LIMITED_INFORMATION` (0x1000) returns `STATUS_INVALID_PARAMETER` (0xC000000D).
+            // SAFETY: `OpenProcess` takes plain integer flags and returns NULL on failure.
             let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
             if h.is_null() {
                 if self.logged_proc_err.insert(pid) {
@@ -295,6 +306,7 @@ impl PlatformGpuSampler {
                 h,
                 SEGMENT_GROUP_LOCAL,
             );
+            // SAFETY: `sgq` is valid and `h` is a live process handle from `OpenProcess`.
             let sg_st = unsafe { query(&mut sgq) };
             let mut vram_ok = sg_st >= 0;
             let mut vram_bytes = if vram_ok { sgq.u64_at(0x10) } else { 0 };
@@ -303,7 +315,9 @@ impl PlatformGpuSampler {
                 let mut any_seg_ok = false;
                 for &seg in &self.dedicated_segments {
                     let mut psq = D3dkmtQueryStatistics::new(QS_PROCESS_SEGMENT, self.luid, h, seg);
-                    if unsafe { query(&mut psq) } >= 0 {
+                    // SAFETY: `psq` is valid and `h` is a live process handle.
+                    let ps_st = unsafe { query(&mut psq) };
+                    if ps_st >= 0 {
                         any_seg_ok = true;
                         seg_sum = seg_sum.saturating_add(psq.u64_at(0x00));
                     }
@@ -326,6 +340,7 @@ impl PlatformGpuSampler {
                 for (node, slot) in p_nodes.iter_mut().enumerate() {
                     let mut pnq =
                         D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, node as u32);
+                    // SAFETY: `pnq` is valid and `h` is a live process handle.
                     let st = unsafe { query(&mut pnq) };
                     if st >= 0 {
                         any_node_ok = true;
@@ -361,6 +376,7 @@ impl PlatformGpuSampler {
                     ));
                 }
             }
+            // SAFETY: `h` is a valid owned handle returned by `OpenProcess` above.
             unsafe { CloseHandle(h) };
         }
 
@@ -378,10 +394,15 @@ impl PlatformGpuSampler {
 
 /// Queries `(idle_100ns, total_100ns)` system CPU ticks via `GetSystemTimes`.
 pub fn query_system_cpu_ticks() -> Option<(u64, u64)> {
+    // SAFETY: `FILETIME` is a plain pair of `u32` integers for which zero is valid.
     let mut idle: FILETIME = unsafe { std::mem::zeroed() };
+    // SAFETY: `FILETIME` is a plain pair of `u32` integers for which zero is valid.
     let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    // SAFETY: `FILETIME` is a plain pair of `u32` integers for which zero is valid.
     let mut user: FILETIME = unsafe { std::mem::zeroed() };
-    if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+    // SAFETY: All three `FILETIME` out-pointers are valid writable stack locals.
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
         return None;
     }
     let ft = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
@@ -393,9 +414,12 @@ pub fn query_system_cpu_ticks() -> Option<(u64, u64)> {
 }
 
 pub fn query_system_ram_mib() -> (u32, u32) {
+    // SAFETY: `MEMORYSTATUSEX` is a plain C struct for which zero-initialization is valid.
     let mut st: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     st.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    if unsafe { GlobalMemoryStatusEx(&mut st) } == 0 {
+    // SAFETY: `st` is valid with `dwLength` initialized to its exact byte size.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
+    if ok == 0 {
         return (0, 0);
     }
     let total = (st.ullTotalPhys / (1024 * 1024)) as u32;
@@ -404,16 +428,22 @@ pub fn query_system_ram_mib() -> (u32, u32) {
 }
 
 pub fn query_process_cpu_ram_threads(pid: u32) -> (u64, u32, u32) {
+    // SAFETY: `OpenProcess` takes plain integer flags and returns NULL on failure.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return (0, 0, 0);
     }
+    // SAFETY: `FILETIME` is a plain pair of `u32` integers for which zero is valid.
     let mut create: FILETIME = unsafe { std::mem::zeroed() };
+    // SAFETY: `FILETIME` is a plain pair of `u32` integers for which zero is valid.
     let mut exit: FILETIME = unsafe { std::mem::zeroed() };
+    // SAFETY: `FILETIME` is a plain pair of `u32` integers for which zero is valid.
     let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    // SAFETY: `FILETIME` is a plain pair of `u32` integers for which zero is valid.
     let mut user: FILETIME = unsafe { std::mem::zeroed() };
-    let cpu = if unsafe { GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) } != 0
-    {
+    // SAFETY: `h` is a live process handle and all four `FILETIME` pointers are valid.
+    let times_ok = unsafe { GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) };
+    let cpu = if times_ok != 0 {
         let k = (u64::from(kernel.dwHighDateTime) << 32) | u64::from(kernel.dwLowDateTime);
         let u = (u64::from(user.dwHighDateTime) << 32) | u64::from(user.dwLowDateTime);
         k.saturating_add(u)
@@ -436,33 +466,45 @@ pub fn query_process_cpu_ram_threads(pid: u32) -> (u64, u32, u32) {
     type GetMem = unsafe extern "system" fn(HANDLE, *mut ProcessMemoryCounters, u32) -> i32;
     let mut ram_mib = 0u32;
     if let Some(p) = system_proc_pub("kernel32.dll", c"K32GetProcessMemoryInfo") {
+        // SAFETY: `K32GetProcessMemoryInfo` in kernel32.dll matches the `GetMem` ABI.
         let f: GetMem = unsafe { std::mem::transmute(p) };
+        // SAFETY: `ProcessMemoryCounters` is a plain C struct for which zero is valid.
         let mut mc: ProcessMemoryCounters = unsafe { std::mem::zeroed() };
         mc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
-        if unsafe { f(h, &mut mc, mc.cb) } != 0 {
+        // SAFETY: `h` is live and `mc` has `cb` set to its exact byte size.
+        let mem_ok = unsafe { f(h, &mut mc, mc.cb) };
+        if mem_ok != 0 {
             ram_mib = (mc.working_set_size / (1024 * 1024)) as u32;
         }
     }
+    // SAFETY: `h` is a valid owned handle returned by `OpenProcess` above.
     unsafe { CloseHandle(h) };
     (cpu, ram_mib, 0)
 }
 
 pub fn query_thread_counts() -> HashMap<u32, u32> {
     let mut map = HashMap::new();
+    // SAFETY: `CreateToolhelp32Snapshot` takes plain flags and returns INVALID_HANDLE_VALUE/NULL on error.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap.is_null() || snap == INVALID_HANDLE_VALUE {
         return map;
     }
+    // SAFETY: `PROCESSENTRY32W` is a plain C struct for which zero-initialization is valid.
     let mut pe: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
+    // SAFETY: `snap` is a valid snapshot handle and `pe.dwSize` is initialized.
+    let first_ok = unsafe { Process32FirstW(snap, &mut pe) };
+    if first_ok != 0 {
         loop {
             map.insert(pe.th32ProcessID, pe.cntThreads);
-            if unsafe { Process32NextW(snap, &mut pe) } == 0 {
+            // SAFETY: `snap` is a valid snapshot handle and `pe.dwSize` is initialized.
+            let next_ok = unsafe { Process32NextW(snap, &mut pe) };
+            if next_ok == 0 {
                 break;
             }
         }
     }
+    // SAFETY: `snap` is a valid owned handle returned by `CreateToolhelp32Snapshot`.
     unsafe { CloseHandle(snap) };
     map
 }
@@ -482,6 +524,7 @@ pub fn apply_cpu_balance_live(pids: &[u32], enable: bool) -> usize {
     };
     let mut applied = 0usize;
     for (idx, pid) in active.into_iter().enumerate() {
+        // SAFETY: `OpenProcess` takes plain integer flags and returns NULL on failure.
         let h = unsafe { OpenProcess(PROCESS_SET_LIMITED_INFORMATION, 0, pid) };
         if h.is_null() {
             continue;
@@ -496,6 +539,7 @@ pub fn apply_cpu_balance_live(pids: &[u32], enable: bool) -> usize {
         if ok {
             applied += 1;
         }
+        // SAFETY: `h` is a valid owned handle returned by `OpenProcess` above.
         unsafe { CloseHandle(h) };
     }
     applied
@@ -554,14 +598,19 @@ pub fn disable_background_throttling(handle: HANDLE) -> bool {
     let Some(f) = system_proc_pub("kernel32.dll", c"SetProcessInformation") else {
         return false;
     };
+    // SAFETY: `SetProcessInformation` in kernel32.dll matches the `SetProcInfoFn` ABI.
     let set_info: SetProcInfoFn = unsafe { std::mem::transmute(f) };
     let size = std::mem::size_of::<PowerThrottlingState>() as u32;
     let full = power_throttling_opt_out_state();
-    if unsafe { set_info(handle, PROCESS_POWER_THROTTLING_INFO_CLASS, &full, size) } != 0 {
+    // SAFETY: `handle` is non-null and `full` is a valid `PowerThrottlingState` of size `size`.
+    let ok = unsafe { set_info(handle, PROCESS_POWER_THROTTLING_INFO_CLASS, &full, size) };
+    if ok != 0 {
         return true;
     }
     let fallback = power_throttling_exec_speed_opt_out_state();
-    unsafe { set_info(handle, PROCESS_POWER_THROTTLING_INFO_CLASS, &fallback, size) != 0 }
+    // SAFETY: `handle` is non-null and `fallback` is a valid `PowerThrottlingState` of size `size`.
+    let fb_ok = unsafe { set_info(handle, PROCESS_POWER_THROTTLING_INFO_CLASS, &fallback, size) };
+    fb_ok != 0
 }
 
 /// Raises or restores process priority (`ABOVE_NORMAL_PRIORITY_CLASS` vs `NORMAL_PRIORITY_CLASS`)
@@ -579,6 +628,7 @@ pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
         if pid == 0 {
             continue;
         }
+        // SAFETY: `OpenProcess` takes plain integer flags and returns NULL on failure.
         let h = unsafe {
             OpenProcess(
                 PROCESS_SET_INFORMATION | PROCESS_SET_LIMITED_INFORMATION,
@@ -589,12 +639,15 @@ pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
         if h.is_null() {
             continue;
         }
-        if unsafe { SetPriorityClass(h, class) } != 0 {
+        // SAFETY: `h` is a valid process handle opened with `PROCESS_SET_INFORMATION`.
+        let prio_ok = unsafe { SetPriorityClass(h, class) };
+        if prio_ok != 0 {
             applied += 1;
         }
         if priority_boost_throttling_state(boost).is_some() {
             let _ = disable_background_throttling(h);
         }
+        // SAFETY: `h` is a valid owned handle returned by `OpenProcess` above.
         unsafe { CloseHandle(h) };
     }
     applied
@@ -642,26 +695,37 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
 
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
     let p = system_proc_pub("dxgi.dll", c"CreateDXGIFactory1")?;
+    // SAFETY: `CreateDXGIFactory1` in dxgi.dll matches `CreateFactory1`.
     let create: CreateFactory1 = unsafe { std::mem::transmute(p) };
     let mut factory = 0usize;
-    if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 || factory == 0 {
+    // SAFETY: `IID_IDXGIFACTORY1` is a valid static GUID and `factory` is a writable out-pointer.
+    let hr = unsafe { create(&IID_IDXGIFACTORY1, &mut factory) };
+    if hr < 0 || factory == 0 {
         return None;
     }
+    // SAFETY: `factory` is a live `IDXGIFactory1` COM object whose first field is its vtable pointer.
     let vt_f = unsafe { *(factory as *const *const usize) };
+    // SAFETY: `IDXGIFactory1::EnumAdapters1` is vtable slot 12.
     let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
         unsafe { std::mem::transmute(*vt_f.add(12)) };
     let mut best: Option<(((u32, i32), String, u32), bool)> = None;
     for idx in 0..8u32 {
         let mut adapter = 0usize;
-        if unsafe { enum_adapters1(factory, idx, &mut adapter) } < 0 || adapter == 0 {
+        // SAFETY: `factory` is live and `adapter` is a writable out-pointer.
+        let enum_hr = unsafe { enum_adapters1(factory, idx, &mut adapter) };
+        if enum_hr < 0 || adapter == 0 {
             break;
         }
+        // SAFETY: `adapter` is a live `IDXGIAdapter1` COM object with a valid vtable pointer.
         let vt_a = unsafe { *(adapter as *const *const usize) };
-        // IDXGIAdapter1::GetDesc1 is slot 10.
+        // SAFETY: `IDXGIAdapter1::GetDesc1` is vtable slot 10.
         let get_desc1: unsafe extern "system" fn(usize, *mut DxgiAdapterDesc1) -> i32 =
             unsafe { std::mem::transmute(*vt_a.add(10)) };
+        // SAFETY: `DxgiAdapterDesc1` is a plain C struct for which zero-initialization is valid.
         let mut desc: DxgiAdapterDesc1 = unsafe { std::mem::zeroed() };
-        if unsafe { get_desc1(adapter, &mut desc) } >= 0 {
+        // SAFETY: `adapter` is live and `desc` is a valid writable `DxgiAdapterDesc1`.
+        let desc_hr = unsafe { get_desc1(adapter, &mut desc) };
+        if desc_hr >= 0 {
             let is_sw = desc.flags & DXGI_ADAPTER_FLAG_SOFTWARE != 0;
             let end = desc
                 .description
@@ -702,15 +766,24 @@ fn query_adapter_vram(adapter: usize) -> (u32, u32) {
     );
     let mut out = (0u32, 0u32);
     let mut a3 = 0usize;
+    // SAFETY: `adapter` is a live COM object pointer passed by the caller.
     let vt_a = unsafe { *(adapter as *const *const usize) };
+    // SAFETY: `IUnknown::QueryInterface` is vtable slot 0.
     let qi: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
         unsafe { std::mem::transmute(*vt_a) };
-    if unsafe { qi(adapter, &IID_IDXGIADAPTER3, &mut a3) } >= 0 && a3 != 0 {
+    // SAFETY: `adapter` is live, `IID_IDXGIADAPTER3` is valid, and `a3` is writable.
+    let qi_hr = unsafe { qi(adapter, &IID_IDXGIADAPTER3, &mut a3) };
+    if qi_hr >= 0 && a3 != 0 {
+        // SAFETY: `VideoMemoryInfo` is a plain C struct of `u64` fields for which zero is valid.
         let mut info: VideoMemoryInfo = unsafe { std::mem::zeroed() };
+        // SAFETY: `a3` is a live `IDXGIAdapter3` COM object with a valid vtable pointer.
         let vt_a3 = unsafe { *(a3 as *const *const usize) };
+        // SAFETY: `IDXGIAdapter3::QueryVideoMemoryInfo` is vtable slot 14.
         let qvmi: unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32 =
             unsafe { std::mem::transmute(*vt_a3.add(14)) };
-        if unsafe { qvmi(a3, 0, 0, &mut info) } >= 0 {
+        // SAFETY: `a3` is live and `info` is a valid writable `VideoMemoryInfo`.
+        let q_hr = unsafe { qvmi(a3, 0, 0, &mut info) };
+        if q_hr >= 0 {
             out = (
                 (info.current_usage / (1024 * 1024)) as u32,
                 (info.budget / (1024 * 1024)) as u32,
@@ -729,19 +802,26 @@ fn query_dxgi_vram_fallback(target_luid: (u32, i32)) -> (u32, u32) {
     let Some(p) = system_proc_pub("dxgi.dll", c"CreateDXGIFactory1") else {
         return (0, 0);
     };
+    // SAFETY: `CreateDXGIFactory1` in dxgi.dll matches `CreateFactory1`.
     let create: CreateFactory1 = unsafe { std::mem::transmute(p) };
     let mut factory = 0usize;
-    if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 || factory == 0 {
+    // SAFETY: `IID_IDXGIFACTORY1` is a valid static GUID and `factory` is a writable out-pointer.
+    let hr = unsafe { create(&IID_IDXGIFACTORY1, &mut factory) };
+    if hr < 0 || factory == 0 {
         return (0, 0);
     }
+    // SAFETY: `factory` is a live `IDXGIFactory1` COM object with a valid vtable pointer.
     let vt_f = unsafe { *(factory as *const *const usize) };
+    // SAFETY: `IDXGIFactory1::EnumAdapters1` is vtable slot 12.
     let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
         unsafe { std::mem::transmute(*vt_f.add(12)) };
     let mut fallback = None;
     let mut out = (0u32, 0u32);
     for idx in 0..8u32 {
         let mut adapter = 0usize;
-        if unsafe { enum_adapters1(factory, idx, &mut adapter) } < 0 || adapter == 0 {
+        // SAFETY: `factory` is live and `adapter` is a writable out-pointer.
+        let enum_hr = unsafe { enum_adapters1(factory, idx, &mut adapter) };
+        if enum_hr < 0 || adapter == 0 {
             break;
         }
         if target_luid == (0, 0) {
@@ -750,13 +830,16 @@ fn query_dxgi_vram_fallback(target_luid: (u32, i32)) -> (u32, u32) {
             unsafe { release(adapter) };
             break;
         }
+        // SAFETY: `adapter` is a live `IDXGIAdapter1` COM object with a valid vtable pointer.
         let vt_a = unsafe { *(adapter as *const *const usize) };
+        // SAFETY: `IDXGIAdapter1::GetDesc1` is vtable slot 10.
         let get_desc1: unsafe extern "system" fn(usize, *mut DxgiAdapterDesc1) -> i32 =
             unsafe { std::mem::transmute(*vt_a.add(10)) };
+        // SAFETY: `DxgiAdapterDesc1` is a plain C struct for which zero-initialization is valid.
         let mut desc: DxgiAdapterDesc1 = unsafe { std::mem::zeroed() };
-        if unsafe { get_desc1(adapter, &mut desc) } >= 0
-            && (desc.luid_low, desc.luid_high) == target_luid
-        {
+        // SAFETY: `adapter` is live and `desc` is a valid writable `DxgiAdapterDesc1`.
+        let desc_hr = unsafe { get_desc1(adapter, &mut desc) };
+        if desc_hr >= 0 && (desc.luid_low, desc.luid_high) == target_luid {
             out = query_adapter_vram(adapter);
             // SAFETY: `adapter` is a non-null owned `IDXGIAdapter1` returned by `EnumAdapters1` above.
             unsafe { release(adapter) };
@@ -800,6 +883,7 @@ mod tests {
         assert!(!disable_background_throttling(std::ptr::null_mut()));
 
         // Calling on the current process handle succeeds on Windows 10/11.
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that requires no closing.
         let cur = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
         assert!(disable_background_throttling(cur));
     }
@@ -840,11 +924,13 @@ mod tests {
         assert_eq!(sampler.process_gpu_pct(u32::MAX), None);
         assert_eq!(sampler.process_vram_mib(u32::MAX), None);
         // Opening our own process with PROCESS_QUERY_INFORMATION must succeed (required by D3DKMT).
+        // SAFETY: `OpenProcess` takes plain integer flags and returns NULL on failure.
         let self_h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
         assert!(
             !self_h.is_null(),
             "OpenProcess(PROCESS_QUERY_INFORMATION) succeeded for current process"
         );
+        // SAFETY: `self_h` is a valid owned handle returned by `OpenProcess` above.
         unsafe { CloseHandle(self_h) };
     }
 }

@@ -11,6 +11,8 @@ struct H(*mut c_void);
 impl Drop for H {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: `self.0` is a valid non-null WinHTTP handle owned exclusively by `H`
+            // and is closed exactly once on drop.
             unsafe { WinHttpCloseHandle(self.0) };
         }
     }
@@ -106,6 +108,9 @@ fn open_https_request(
         Some(b) => u32::try_from(b.len()).map_err(|_| "request body too large".to_string())?,
         None => 0,
     };
+    // SAFETY: All WinHTTP handles are checked non-null before use and wrapped in `H` for
+    // RAII closing; all UTF-16 string slices, `redirect_policy`, `code`, `len`, and `body`
+    // remain alive and valid for the synchronous WinHTTP calls.
     unsafe {
         let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
         let session = H(WinHttpOpen(
@@ -191,8 +196,11 @@ fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         let mut n = 0u32;
-        if unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) } == 0
-        {
+        // SAFETY: `req.0` is a live WinHTTP request handle and `buf` is valid for
+        // `buf.len()` writable bytes during the synchronous read.
+        let ok =
+            unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) };
+        if ok == 0 {
             return Err(err("reading the answer"));
         }
         if n == 0 {
@@ -238,6 +246,8 @@ pub fn download_to_file(
         WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
         |code| code == 200,
     )?;
+    // SAFETY: `http.req.0` is a live WinHTTP request handle; `content_len`, `cl_len`, `buf`,
+    // and `n` are valid stack/heap allocations for the synchronous query and read calls.
     unsafe {
         let mut content_len = 0u32;
         let mut cl_len = 4u32;

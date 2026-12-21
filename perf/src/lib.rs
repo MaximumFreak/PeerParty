@@ -7,6 +7,8 @@
 //! (`LOAD_LIBRARY_SEARCH_SYSTEM32`); Linux reads `/proc`, `/sys/class/drm`, `hwmon`,
 //! and optional `libnvidia-ml.so.1`.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub mod hud;
 #[cfg(any(unix, test))]
 mod linux;
@@ -353,8 +355,63 @@ impl PerfMonitor {
         self.last_mode = mode;
         let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         let (ram_used_mib, ram_total_mib) = query_system_ram_mib();
+        self.update_system_cpu();
 
-        // System-wide CPU %
+        let platform = self.sample_platform(instances, mode, now);
+        if let Some(gp) = platform.gpu_sys.gpu_pct {
+            push_history(&mut self.sys_gpu_history, gp);
+        }
+
+        let system = SystemPerf {
+            logical_cores,
+            cpu_pct: self.sys_cpu_pct,
+            gpu_pct: platform.gpu_sys.gpu_pct,
+            gpu_name: platform.gpu_sys.gpu_name.clone(),
+            gpu_temp_c: platform.gpu_sys.gpu_temp_c,
+            gpu_power_w: platform.gpu_sys.gpu_power_w,
+            ram_used_mib,
+            ram_total_mib,
+            vram_used_mib: platform.gpu_sys.vram_used_mib,
+            vram_budget_mib: platform.gpu_sys.vram_budget_mib,
+            target_hz: target_hz.max(30),
+            cpu_history: self.sys_cpu_history.iter().copied().collect(),
+            gpu_history: self.sys_gpu_history.iter().copied().collect(),
+        };
+
+        let mut copies = Vec::with_capacity(instances.len());
+        self.prev.retain(|&idx, _| idx < instances.len());
+        self.fps_history.retain(|&idx, _| idx < instances.len());
+        self.ft_history.retain(|&idx, _| idx < instances.len());
+        let mut proc_threads = platform.proc_threads;
+        for (i, inst) in instances.iter().enumerate() {
+            copies.push(self.sample_copy(
+                i,
+                inst,
+                mode,
+                now,
+                logical_cores,
+                target_hz,
+                monitor_hz,
+                &mut proc_threads,
+                &platform.proc_groups,
+            ));
+        }
+
+        let issues = if mode == SampleMode::Full {
+            let raw_issues = diagnose_issues(&copies, &system, diag);
+            self.issue_tracker.update(raw_issues)
+        } else {
+            Vec::new()
+        };
+        self.snapshot = PerfSnapshot {
+            copies,
+            system,
+            issues,
+        };
+        &self.snapshot
+    }
+
+    fn update_system_cpu(&mut self) {
         if let Some((idle, total)) = query_system_cpu_ticks() {
             if let Some((prev_idle, prev_total)) = self.prev_sys_cpu {
                 let d_total = total.saturating_sub(prev_total);
@@ -368,10 +425,16 @@ impl PerfMonitor {
             self.prev_sys_cpu = Some((idle, total));
         }
         push_history(&mut self.sys_cpu_history, self.sys_cpu_pct);
+    }
 
-        // Platform-specific GPU + per-process stats batch.
+    fn sample_platform(
+        &mut self,
+        instances: &[PerfInstanceInput],
+        mode: SampleMode,
+        now: Instant,
+    ) -> PlatformBatch {
         #[cfg(windows)]
-        let (gpu_sys, mut proc_threads) = if mode == SampleMode::Full {
+        let (gpu_sys, proc_threads) = if mode == SampleMode::Full {
             let pids: Vec<u32> = instances
                 .iter()
                 .filter(|i| !i.gone && i.pid != 0)
@@ -381,6 +444,9 @@ impl PerfMonitor {
         } else {
             (self.gpu.sample(&[], now), HashMap::new())
         };
+        #[cfg(not(windows))]
+        let proc_threads = HashMap::new();
+
         #[cfg(unix)]
         let (gpu_sys, proc_groups) = if mode == SampleMode::Full {
             let launch_pids: Vec<u32> = instances
@@ -403,246 +469,298 @@ impl PerfMonitor {
             let gpu = self.gpu.sample_groups(&empty, now, mode);
             (gpu, empty)
         };
+        #[cfg(not(unix))]
+        let proc_groups = HashMap::new();
+
         #[cfg(not(any(windows, unix)))]
         let gpu_sys = GpuSystemSample::default();
 
-        if let Some(gp) = gpu_sys.gpu_pct {
-            push_history(&mut self.sys_gpu_history, gp);
+        PlatformBatch {
+            gpu_sys,
+            proc_threads,
+            proc_groups,
         }
+    }
 
-        let system = SystemPerf {
-            logical_cores,
-            cpu_pct: self.sys_cpu_pct,
-            gpu_pct: gpu_sys.gpu_pct,
-            gpu_name: gpu_sys.gpu_name,
-            gpu_temp_c: gpu_sys.gpu_temp_c,
-            gpu_power_w: gpu_sys.gpu_power_w,
-            ram_used_mib,
-            ram_total_mib,
-            vram_used_mib: gpu_sys.vram_used_mib,
-            vram_budget_mib: gpu_sys.vram_budget_mib,
-            target_hz: target_hz.max(30),
-            cpu_history: self.sys_cpu_history.iter().copied().collect(),
-            gpu_history: self.sys_gpu_history.iter().copied().collect(),
-        };
-
-        let mut copies = Vec::with_capacity(instances.len());
-        self.prev.retain(|&idx, _| idx < instances.len());
-        self.fps_history.retain(|&idx, _| idx < instances.len());
-        self.ft_history.retain(|&idx, _| idx < instances.len());
-        for (i, inst) in instances.iter().enumerate() {
-            let name = inst.name.clone();
-            #[cfg(unix)]
-            let stat_pid = if inst.launch_pid != 0 {
-                inst.launch_pid
-            } else {
-                inst.pid
-            };
-            #[cfg(not(unix))]
-            let stat_pid = inst.pid;
-
-            let ring_perf = inst.ring_perf;
-            let (generation, seq) = (inst.generation, inst.seq);
-
-            #[cfg(windows)]
-            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) =
-                if mode == SampleMode::SystemOnly || inst.gone || stat_pid == 0 {
-                    (None, 0, 0, None, None)
-                } else {
-                    let (cpu, ram, st_t) = win::query_process_cpu_ram_threads(stat_pid);
-                    let thr = if st_t > 0 {
-                        st_t
-                    } else {
-                        proc_threads.remove(&stat_pid).unwrap_or(0)
-                    };
-                    (
-                        Some(cpu),
-                        ram,
-                        thr,
-                        self.gpu.process_gpu_pct(stat_pid),
-                        self.gpu.process_vram_mib(stat_pid),
-                    )
-                };
-            #[cfg(unix)]
-            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) =
-                if mode == SampleMode::SystemOnly || inst.gone || stat_pid == 0 {
-                    (None, 0, 0, None, None)
-                } else {
-                    let (cpu, ram, thr) = proc_groups
-                        .get(&stat_pid)
-                        .map_or((0, 0, 0), |&(c, r, t, _)| (c, r, t));
-                    (
-                        Some(cpu),
-                        ram,
-                        thr,
-                        self.gpu.process_gpu_pct(stat_pid),
-                        self.gpu.process_vram_mib(stat_pid),
-                    )
-                };
-            #[cfg(not(any(windows, unix)))]
-            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) =
-                (None::<u64>, 0u32, 0u32, None, None);
-
-            let mut fps = 0.0f32;
-            let mut cpu_pct = 0.0f32;
-            let mut short_dt = false;
-            if let Some(prev) = self.prev.get(&i).copied()
-                && prev.pid == stat_pid
-            {
-                let dt = now.saturating_duration_since(prev.at).as_secs_f32();
-                if dt >= 0.05 {
-                    if generation != 0 && generation == prev.generation {
-                        let dp = seq.wrapping_sub(prev.seq) & 0xff_ffff;
-                        if dp < 0x80_0000 {
-                            fps = (dp as f32 / dt).clamp(0.0, 999.0);
-                        }
-                    }
-                    if let (Some(curr_cpu), Some(prev_cpu)) = (cpu_100ns, prev.cpu_100ns) {
-                        let dcpu = curr_cpu.saturating_sub(prev_cpu) as f64;
-                        let pct = (dcpu / 10_000_000.0)
-                            / (f64::from(dt) * f64::from(logical_cores.max(1)))
-                            * 100.0;
-                        cpu_pct = (pct as f32).clamp(0.0, 100.0);
-                    }
-                } else {
-                    short_dt = true;
-                    if let Some(prev_copy) = self.snapshot.copies.get(i).filter(|c| !c.gone) {
-                        fps = prev_copy.fps;
-                        cpu_pct = prev_copy.cpu_pct;
-                    }
-                }
-            }
-            let frame_ms = if short_dt {
-                self.snapshot
-                    .copies
-                    .get(i)
-                    .filter(|c| !c.gone)
-                    .map_or(0.0, |c| c.frame_ms)
-            } else if fps >= 0.5 {
-                ring_perf.map_or(1000.0 / fps, |rp| rp.avg_ms)
-            } else {
-                0.0
-            };
-
-            let prev_pid = self.prev.get(&i).map(|p| p.pid);
-            if !inst.gone && stat_pid != 0 {
-                if short_dt {
-                    if let Some(prev) = self.prev.get_mut(&i)
-                        && prev.cpu_100ns.is_none()
-                        && cpu_100ns.is_some()
-                    {
-                        prev.cpu_100ns = cpu_100ns;
-                    }
-                } else {
-                    self.prev.insert(
-                        i,
-                        PrevSample {
-                            pid: stat_pid,
-                            at: now,
-                            generation,
-                            seq,
-                            cpu_100ns,
-                        },
-                    );
-                    let f_hist = self.fps_history.entry(i).or_default();
-                    let ft_hist = self.ft_history.entry(i).or_default();
-                    if prev_pid.is_some_and(|p| p != stat_pid) {
-                        f_hist.clear();
-                        ft_hist.clear();
-                    }
-                    if fps >= 0.5 || !f_hist.is_empty() {
-                        push_history(f_hist, fps);
-                        push_history(ft_hist, if frame_ms > 0.0 { frame_ms } else { 0.0 });
-                    }
-                }
-            } else {
-                self.prev.remove(&i);
-                self.fps_history.remove(&i);
-                self.ft_history.remove(&i);
-            }
-            let fps_history: Vec<f32> = self
-                .fps_history
-                .get(&i)
-                .map(|h| h.iter().copied().collect())
-                .unwrap_or_default();
-            let frame_ms_history: Vec<f32> = self
-                .ft_history
-                .get(&i)
-                .map(|h| h.iter().copied().collect())
-                .unwrap_or_default();
-
-            let (fps_1pct_low, frame_ms_p99, pacing_jitter_ms) = if fps >= 0.5 {
-                if let Some(rp) = ring_perf {
-                    let p99 = rp.p99_ms.max(frame_ms);
-                    let low = if p99 > 0.1 {
-                        (1000.0 / p99).min(fps)
-                    } else {
-                        fps
-                    };
-                    (low, p99, rp.jitter_ms)
-                } else {
-                    let low = estimate_1pct_low(&fps_history, fps);
-                    let p99 = if low >= 0.5 { 1000.0 / low } else { frame_ms };
-                    (low, p99, 0.0)
-                }
-            } else {
-                (0.0, 0.0, 0.0)
-            };
-
-            let capture = classify_capture(
-                inst.gone,
-                inst.gpu_live,
-                inst.dwm_fallback,
-                inst.has_surface,
-                cfg!(unix),
-            );
-            let api = inst.api.clone();
-            let viewport = inst.viewport;
-            let monitor = inst.monitor;
-            let copy_hz = monitor_hz
-                .get(usize::from(monitor))
-                .copied()
-                .unwrap_or(target_hz)
-                .max(30);
-            let render_scale = inst.render_scale;
-            copies.push(CopyPerf {
-                index: i,
-                name,
-                pid: inst.pid,
-                gone: inst.gone,
-                fps,
-                frame_ms,
-                fps_1pct_low,
-                frame_ms_p99,
-                pacing_jitter_ms,
-                cpu_pct,
-                gpu_pct,
-                vram_mib,
-                ram_mib,
-                threads,
-                capture,
-                api,
-                viewport,
-                render_scale,
-                monitor,
-                monitor_hz: copy_hz,
-                fps_history,
-                frame_ms_history,
-            });
-        }
-
-        let issues = if mode == SampleMode::Full {
-            let raw_issues = diagnose_issues(&copies, &system, diag);
-            self.issue_tracker.update(raw_issues)
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "private helper extracted from sample_now"
+    )]
+    fn sample_copy(
+        &mut self,
+        i: usize,
+        inst: &PerfInstanceInput,
+        mode: SampleMode,
+        now: Instant,
+        logical_cores: u32,
+        target_hz: u32,
+        monitor_hz: &[u32],
+        proc_threads: &mut HashMap<u32, u32>,
+        proc_groups: &HashMap<u32, (u64, u32, u32, Vec<u32>)>,
+    ) -> CopyPerf {
+        let name = inst.name.clone();
+        #[cfg(unix)]
+        let stat_pid = if inst.launch_pid != 0 {
+            inst.launch_pid
         } else {
-            Vec::new()
+            inst.pid
         };
-        self.snapshot = PerfSnapshot {
-            copies,
-            system,
-            issues,
+        #[cfg(not(unix))]
+        let stat_pid = inst.pid;
+
+        let ring_perf = inst.ring_perf;
+        let (generation, seq) = (inst.generation, inst.seq);
+        let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) =
+            self.query_copy_stats(inst, mode, stat_pid, proc_threads, proc_groups);
+
+        let (fps, cpu_pct, short_dt) =
+            self.compute_rates(i, stat_pid, now, generation, seq, cpu_100ns, logical_cores);
+        let frame_ms = if short_dt {
+            self.snapshot
+                .copies
+                .get(i)
+                .filter(|c| !c.gone)
+                .map_or(0.0, |c| c.frame_ms)
+        } else if fps >= 0.5 {
+            ring_perf.map_or(1000.0 / fps, |rp| rp.avg_ms)
+        } else {
+            0.0
         };
-        &self.snapshot
+
+        let (fps_history, frame_ms_history) = self.update_copy_history(
+            i, inst.gone, stat_pid, short_dt, now, generation, seq, cpu_100ns, fps, frame_ms,
+        );
+        let (fps_1pct_low, frame_ms_p99, pacing_jitter_ms) =
+            compute_pacing(fps, frame_ms, ring_perf, &fps_history);
+
+        let capture = classify_capture(
+            inst.gone,
+            inst.gpu_live,
+            inst.dwm_fallback,
+            inst.has_surface,
+            cfg!(unix),
+        );
+        let monitor = inst.monitor;
+        let copy_hz = monitor_hz
+            .get(usize::from(monitor))
+            .copied()
+            .unwrap_or(target_hz)
+            .max(30);
+        CopyPerf {
+            index: i,
+            name,
+            pid: inst.pid,
+            gone: inst.gone,
+            fps,
+            frame_ms,
+            fps_1pct_low,
+            frame_ms_p99,
+            pacing_jitter_ms,
+            cpu_pct,
+            gpu_pct,
+            vram_mib,
+            ram_mib,
+            threads,
+            capture,
+            api: inst.api.clone(),
+            viewport: inst.viewport,
+            render_scale: inst.render_scale,
+            monitor,
+            monitor_hz: copy_hz,
+            fps_history,
+            frame_ms_history,
+        }
+    }
+
+    fn query_copy_stats(
+        &self,
+        inst: &PerfInstanceInput,
+        mode: SampleMode,
+        stat_pid: u32,
+        proc_threads: &mut HashMap<u32, u32>,
+        proc_groups: &HashMap<u32, (u64, u32, u32, Vec<u32>)>,
+    ) -> (Option<u64>, u32, u32, Option<f32>, Option<u32>) {
+        if mode == SampleMode::SystemOnly || inst.gone || stat_pid == 0 {
+            return (None, 0, 0, None, None);
+        }
+        #[cfg(windows)]
+        {
+            let _ = proc_groups;
+            let (cpu, ram, st_t) = win::query_process_cpu_ram_threads(stat_pid);
+            let thr = if st_t > 0 {
+                st_t
+            } else {
+                proc_threads.remove(&stat_pid).unwrap_or(0)
+            };
+            (
+                Some(cpu),
+                ram,
+                thr,
+                self.gpu.process_gpu_pct(stat_pid),
+                self.gpu.process_vram_mib(stat_pid),
+            )
+        }
+        #[cfg(unix)]
+        {
+            let _ = proc_threads;
+            let (cpu, ram, thr) = proc_groups
+                .get(&stat_pid)
+                .map_or((0, 0, 0), |&(c, r, t, _)| (c, r, t));
+            (
+                Some(cpu),
+                ram,
+                thr,
+                self.gpu.process_gpu_pct(stat_pid),
+                self.gpu.process_vram_mib(stat_pid),
+            )
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (proc_threads, proc_groups);
+            (None, 0, 0, None, None)
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "private helper extracted from sample_now"
+    )]
+    fn compute_rates(
+        &self,
+        i: usize,
+        stat_pid: u32,
+        now: Instant,
+        generation: u32,
+        seq: u32,
+        cpu_100ns: Option<u64>,
+        logical_cores: u32,
+    ) -> (f32, f32, bool) {
+        let mut fps = 0.0f32;
+        let mut cpu_pct = 0.0f32;
+        let mut short_dt = false;
+        if let Some(prev) = self.prev.get(&i).copied()
+            && prev.pid == stat_pid
+        {
+            let dt = now.saturating_duration_since(prev.at).as_secs_f32();
+            if dt >= 0.05 {
+                if generation != 0 && generation == prev.generation {
+                    let dp = seq.wrapping_sub(prev.seq) & 0xff_ffff;
+                    if dp < 0x80_0000 {
+                        fps = (dp as f32 / dt).clamp(0.0, 999.0);
+                    }
+                }
+                if let (Some(curr_cpu), Some(prev_cpu)) = (cpu_100ns, prev.cpu_100ns) {
+                    let dcpu = curr_cpu.saturating_sub(prev_cpu) as f64;
+                    let pct = (dcpu / 10_000_000.0)
+                        / (f64::from(dt) * f64::from(logical_cores.max(1)))
+                        * 100.0;
+                    cpu_pct = (pct as f32).clamp(0.0, 100.0);
+                }
+            } else {
+                short_dt = true;
+                if let Some(prev_copy) = self.snapshot.copies.get(i).filter(|c| !c.gone) {
+                    fps = prev_copy.fps;
+                    cpu_pct = prev_copy.cpu_pct;
+                }
+            }
+        }
+        (fps, cpu_pct, short_dt)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "private helper extracted from sample_now"
+    )]
+    fn update_copy_history(
+        &mut self,
+        i: usize,
+        gone: bool,
+        stat_pid: u32,
+        short_dt: bool,
+        now: Instant,
+        generation: u32,
+        seq: u32,
+        cpu_100ns: Option<u64>,
+        fps: f32,
+        frame_ms: f32,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let prev_pid = self.prev.get(&i).map(|p| p.pid);
+        if !gone && stat_pid != 0 {
+            if short_dt {
+                if let Some(prev) = self.prev.get_mut(&i)
+                    && prev.cpu_100ns.is_none()
+                    && cpu_100ns.is_some()
+                {
+                    prev.cpu_100ns = cpu_100ns;
+                }
+            } else {
+                self.prev.insert(
+                    i,
+                    PrevSample {
+                        pid: stat_pid,
+                        at: now,
+                        generation,
+                        seq,
+                        cpu_100ns,
+                    },
+                );
+                let f_hist = self.fps_history.entry(i).or_default();
+                let ft_hist = self.ft_history.entry(i).or_default();
+                if prev_pid.is_some_and(|p| p != stat_pid) {
+                    f_hist.clear();
+                    ft_hist.clear();
+                }
+                if fps >= 0.5 || !f_hist.is_empty() {
+                    push_history(f_hist, fps);
+                    push_history(ft_hist, if frame_ms > 0.0 { frame_ms } else { 0.0 });
+                }
+            }
+        } else {
+            self.prev.remove(&i);
+            self.fps_history.remove(&i);
+            self.ft_history.remove(&i);
+        }
+        let fps_history: Vec<f32> = self
+            .fps_history
+            .get(&i)
+            .map(|h| h.iter().copied().collect())
+            .unwrap_or_default();
+        let frame_ms_history: Vec<f32> = self
+            .ft_history
+            .get(&i)
+            .map(|h| h.iter().copied().collect())
+            .unwrap_or_default();
+        (fps_history, frame_ms_history)
+    }
+}
+
+struct PlatformBatch {
+    gpu_sys: GpuSystemSample,
+    proc_threads: HashMap<u32, u32>,
+    proc_groups: HashMap<u32, (u64, u32, u32, Vec<u32>)>,
+}
+
+fn compute_pacing(
+    fps: f32,
+    frame_ms: f32,
+    ring_perf: Option<peerparty_protocol::frame_ring::RingPerfSummary>,
+    fps_history: &[f32],
+) -> (f32, f32, f32) {
+    if fps < 0.5 {
+        return (0.0, 0.0, 0.0);
+    }
+    if let Some(rp) = ring_perf {
+        let p99 = rp.p99_ms.max(frame_ms);
+        let low = if p99 > 0.1 {
+            (1000.0 / p99).min(fps)
+        } else {
+            fps
+        };
+        (low, p99, rp.jitter_ms)
+    } else {
+        let low = estimate_1pct_low(fps_history, fps);
+        let p99 = if low >= 0.5 { 1000.0 / low } else { frame_ms };
+        (low, p99, 0.0)
     }
 }
 

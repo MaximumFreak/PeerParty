@@ -33,8 +33,11 @@ pub fn query_cpu_sets() -> Vec<CpuSetEntry> {
     let Some(f) = kernel32_proc(c"GetSystemCpuSetInformation") else {
         return Vec::new();
     };
+    // SAFETY: `kernel32_proc` returned the entry point for `GetSystemCpuSetInformation`,
+    // whose Win32 ABI signature matches `QueryFn`.
     let query: QueryFn = unsafe { std::mem::transmute(f) };
     let mut needed = 0u32;
+    // SAFETY: Passing a null buffer with length 0 queries the required byte size into `needed`.
     unsafe {
         query(
             std::ptr::null_mut(),
@@ -48,6 +51,7 @@ pub fn query_cpu_sets() -> Vec<CpuSetEntry> {
         return Vec::new();
     }
     let mut buf = vec![0u8; needed as usize];
+    // SAFETY: `buf` is allocated for `needed` writable bytes and `needed` is a valid out-pointer.
     let ok = unsafe {
         query(
             buf.as_mut_ptr(),
@@ -184,7 +188,10 @@ pub fn apply_cpu_sets(process: HANDLE, ids: &[u32]) -> bool {
     let Some(f) = kernel32_proc(c"SetProcessDefaultCpuSets") else {
         return false;
     };
+    // SAFETY: `kernel32_proc` returned `SetProcessDefaultCpuSets`, matching `SetFn`.
     let set: SetFn = unsafe { std::mem::transmute(f) };
+    // SAFETY: `process` is non-null (caller supplies an opaque process handle) and `ids`
+    // is a valid slice of `ids.len()` `u32` values for the duration of the call.
     unsafe { set(process, ids.as_ptr(), ids.len() as u32) != 0 }
 }
 
@@ -201,7 +208,9 @@ pub fn clear_cpu_sets(process: HANDLE) -> bool {
     let Some(f) = kernel32_proc(c"SetProcessDefaultCpuSets") else {
         return false;
     };
+    // SAFETY: `kernel32_proc` returned `SetProcessDefaultCpuSets`, matching `SetFn`.
     let set: SetFn = unsafe { std::mem::transmute(f) };
+    // SAFETY: Passing null with count 0 clears the default CPU Sets on the given handle.
     unsafe { set(process, std::ptr::null(), 0) != 0 }
 }
 
@@ -220,17 +229,24 @@ pub fn recommended_worker_cores(total_logical: u32, instances: u32) -> Option<u3
 
 fn kernel32_proc(name: &std::ffi::CStr) -> Option<usize> {
     static KERNEL32: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let m = *KERNEL32.get_or_init(|| unsafe {
-        LoadLibraryExW(
-            wide("kernel32.dll").as_ptr(),
-            std::ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        ) as usize
+    let m = *KERNEL32.get_or_init(|| {
+        // SAFETY: `wide("kernel32.dll")` is a live NUL-terminated UTF-16 string and
+        // `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts loading to System32.
+        unsafe {
+            LoadLibraryExW(
+                wide("kernel32.dll").as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            ) as usize
+        }
     });
     if m == 0 {
         return None;
     }
-    unsafe { GetProcAddress(m as _, name.as_ptr().cast()) }.map(|f| f as usize)
+    // SAFETY: `m` is a non-zero loaded module handle for `kernel32.dll` and `name` is a
+    // valid NUL-terminated C string.
+    let proc = unsafe { GetProcAddress(m as _, name.as_ptr().cast()) };
+    proc.map(|f| f as usize)
 }
 
 #[cfg(test)]
