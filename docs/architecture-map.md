@@ -34,12 +34,12 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 | --- | --- | --- | --- | ---: | --- |
 | `input` | `peerparty_input` | `confined` | `base`, `protocol`, `rt` | 8 | — |
 | `gfx` | `peerparty_gfx` | `confined` | `base`, `input`, `protocol`, `rt`, `vk_proto` | 7 | — |
-| `sys` | `peerparty_sys` | `confined` | `base`, `protocol`, `rt` | 7 | — |
+| `sys` | `peerparty_sys` | `documented` | `base`, `protocol`, `rt` | 7 | — |
 | `ui_kit` | `peerparty_ui_kit` | `forbid` | `base`, `input`, `rt`, `sys` | 7 | — |
 | `display` | `peerparty_display` | `confined` | `base`, `gfx`, `input`, `protocol`, `rt` | 5 | — |
 | `layout` | `peerparty_layout` | `forbid` | `display`, `gfx`, `input`, `protocol`, `rt`, `ui_kit` | 5 | — |
 | `scan` | `peerparty_scan` | `documented` | `core`, `protocol`, `rt`, `sys`, `ui_kit` | 1 | — |
-| `perf` | `peerparty_perf` | `confined` | `gfx`, `layout`, `protocol`, `rt`, `sys`, `ui_kit` | 3 | — |
+| `perf` | `peerparty_perf` | `documented` | `gfx`, `layout`, `protocol`, `rt`, `sys`, `ui_kit` | 3 | — |
 | `overlay` | `peerparty_overlay` | `forbid` | `base`, `input`, `layout`, `protocol`, `rt`, `ui_kit` | 2 | — |
 | `steamos` | `peerparty_steamos` | `deny` | `base`, `display`, `protocol`, `rt`, `sys` | 2 | — |
 

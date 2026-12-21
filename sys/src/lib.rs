@@ -2,6 +2,8 @@
 //! diagnostics, QR encoding, PE icon extraction, SteamOS artwork, native HTTP clients,
 //! Proton/Vulkan layer helpers, and release verification modularized from `app`.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub mod anticheat;
 pub mod audio;
 pub mod desktop_os;

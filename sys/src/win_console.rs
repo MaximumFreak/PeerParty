@@ -19,6 +19,8 @@ pub fn only_system_dlls() {
     use windows_sys::Win32::System::LibraryLoader::{
         LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_LIBRARY_SEARCH_USER_DIRS, SetDefaultDllDirectories,
     };
+    // SAFETY: `SetDefaultDllDirectories` only restricts future DLL search paths for the
+    // current process using documented bit flags and has no pointer preconditions.
     unsafe {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS)
     };
@@ -35,6 +37,9 @@ pub fn attach_console() {
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
         SetStdHandle,
     };
+    // SAFETY: All Win32 console/file calls receive valid constants or a live NUL-terminated
+    // UTF-16 string literal (`wide("CONOUT$")`), and `out` is only passed to `SetStdHandle`
+    // after verifying it is not `INVALID_HANDLE_VALUE`.
     unsafe {
         let has = |which| {
             let h = GetStdHandle(which);
