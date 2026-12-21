@@ -45,10 +45,11 @@ class NewSdkTests(unittest.TestCase):
             out = buf.getvalue()
             self.assertIn("Would create: hook_acme/Cargo.toml", out)
             self.assertIn("Would create: hook_acme/src/lib.rs", out)
-            self.assertIn("Would create: hook_acme/src/config.rs", out)
-            self.assertIn("Would create: hook_acme/src/state.rs", out)
-            self.assertIn("Would create: hook_acme/src/http.rs", out)
-            self.assertIn("Would create: hook_acme/src/tests.rs", out)
+            self.assertIn("Would create: hook_acme/src/acme/mod.rs", out)
+            self.assertIn("Would create: hook_acme/src/acme/config.rs", out)
+            self.assertIn("Would create: hook_acme/src/acme/state.rs", out)
+            self.assertIn("Would create: hook_acme/src/acme/http.rs", out)
+            self.assertIn("Would create: hook_acme/src/acme/tests.rs", out)
             for item in [
                 "Cargo.toml",
                 "protocol/src/catalog.rs",
@@ -80,10 +81,11 @@ class NewSdkTests(unittest.TestCase):
             expected = [
                 "Cargo.toml",
                 "src/lib.rs",
-                "src/config.rs",
-                "src/state.rs",
-                "src/http.rs",
-                "src/tests.rs",
+                "src/acme_cloud/mod.rs",
+                "src/acme_cloud/config.rs",
+                "src/acme_cloud/state.rs",
+                "src/acme_cloud/http.rs",
+                "src/acme_cloud/tests.rs",
             ]
             for rel in expected:
                 self.assertTrue((crate / rel).is_file(), f"missing {rel}")
@@ -95,17 +97,26 @@ class NewSdkTests(unittest.TestCase):
 
             lib_rs = (crate / "src/lib.rs").read_text(encoding="utf-8")
             self.assertIn("#![forbid(unsafe_code)]", lib_rs)
-            self.assertIn("pub const SESSION_NS: &str = \"acme_cloud.session\";", lib_rs)
-
-            state_rs = (crate / "src/state.rs").read_text(encoding="utf-8")
-            self.assertIn("peerparty_core::sync::traced::Mutex", state_rs)
-            self.assertNotIn("std::sync::Mutex", state_rs)
-
-            tests_rs = (crate / "src/tests.rs").read_text(encoding="utf-8")
+            self.assertIn("mod acme_cloud;", lib_rs)
+            self.assertNotIn("\npub mod config;", lib_rs)
             self.assertIn(
                 "peerparty_hook_rt::conformance::assert_baas_http_conformance",
-                tests_rs,
+                lib_rs,
             )
+
+            mod_rs = (crate / "src/acme_cloud/mod.rs").read_text(encoding="utf-8")
+            self.assertIn('pub const SESSION_NS: &str = "acme_cloud.session";', mod_rs)
+
+            http_rs = (crate / "src/acme_cloud/http.rs").read_text(encoding="utf-8")
+            self.assertIn("Json::u64(", http_rs)
+            self.assertNotIn("Json::num(", http_rs)
+
+            state_rs = (crate / "src/acme_cloud/state.rs").read_text(encoding="utf-8")
+            self.assertIn("peerparty_core::sync::traced::Mutex", state_rs)
+            self.assertIn("lock_ordered(", state_rs)
+            self.assertNotIn("STATE.lock().map(", state_rs)
+            self.assertNotIn("if let Ok(mut s) = STATE.lock()", state_rs)
+            self.assertNotIn("std::sync::Mutex", state_rs)
 
             # Refuse overwriting existing files unless --force is passed.
             err_buf = io.StringIO()
