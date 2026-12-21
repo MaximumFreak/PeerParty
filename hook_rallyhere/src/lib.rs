@@ -4,13 +4,12 @@
 
 pub(crate) use peerparty_hook_rt::{config, log, sys, util};
 
-mod host;
-pub(crate) use host::{eos, https, hub, net};
+pub(crate) use peerparty_hook_rt::host::{eos, https, hub, modes, net};
 
 mod rallyhere;
 
-pub use host::https::server::Request;
-pub use host::{RallyHereHost, set_host};
+pub use peerparty_hook_rt::host::https::server::Request;
+pub use peerparty_hook_rt::host::{HostServices as RallyHereHost, set_host};
 pub use rallyhere::{handle, is_host, redirect, wanted};
 
 pub mod harvest {
@@ -27,3 +26,14 @@ pub mod session {
 
 #[cfg(feature = "test-util")]
 pub use crate::rallyhere::{config as rh_config, tests_support};
+
+#[cfg(test)]
+mod conformance_tests {
+    #[test]
+    fn baas_http_conformance() {
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }
+}

@@ -90,7 +90,7 @@ pub fn wanted() -> bool {
             Some(on) => on,
             None => ships_multiplayer(),
         }
-        && !crate::host::modes::official("ugs")
+        && !crate::modes::official("ugs")
 }
 
 /// Names whose presence says the game uses Lobby or Relay.

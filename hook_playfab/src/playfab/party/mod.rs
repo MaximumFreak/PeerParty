@@ -632,7 +632,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     }
     let unified = detect_unified(base, exports, crate::playfab::core_is_loaded());
     UNIFIED.store(unified, Ordering::Relaxed);
-    crate::host::swap::register(base, module_name, resolve);
+    crate::swap::register(base, module_name, resolve);
     net::subscribe(Front::Party);
     LOADED.store(true, Ordering::Relaxed);
     let ours = exports

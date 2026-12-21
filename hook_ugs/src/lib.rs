@@ -4,12 +4,11 @@
 
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
-mod host;
-pub(crate) use host::{https, ipc, net, saves};
+pub(crate) use peerparty_hook_rt::host::{https, ipc, modes, net, saves};
 
 mod ugs;
 
-pub use host::{Request, UgsHost, set_host};
+pub use peerparty_hook_rt::host::{HostServices as UgsHost, Request, set_host};
 pub use ugs::{UgsState, handle, is_host, redirect, state, wanted};
 
 pub mod lobby {
@@ -26,4 +25,15 @@ pub mod dtls {
 
 pub mod relay {
     pub use crate::ugs::relay::parse_connection_data;
+}
+
+#[cfg(test)]
+mod conformance_tests {
+    #[test]
+    fn baas_http_conformance() {
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }
 }

@@ -3,8 +3,7 @@
 pub(crate) use peerparty_hook_rt::{log, log_throttled, sys, util};
 pub(crate) use peerparty_hook_voice as voice;
 
-mod host;
-pub(crate) use host::{hub, invite, ipc, net, overlay, saves, watch};
+pub(crate) use peerparty_hook_rt::host::{hub, invite, ipc, net, overlay, saves, swap, watch};
 
 mod eos;
 
@@ -13,4 +12,4 @@ pub use eos::{
     is_request_response, is_request_to_join, join_info, on_overlay_visible, product_user_id,
     reject_request_to_join, takes_presence_joins,
 };
-pub use host::{EosHost, InviteDecision, set_host};
+pub use peerparty_hook_rt::host::{HostServices as EosHost, InviteDecision, set_host};

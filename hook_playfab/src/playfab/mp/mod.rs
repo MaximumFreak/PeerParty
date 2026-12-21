@@ -955,7 +955,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         .any(|e| e.name.ends_with("WithEntityHandle") || e.name.ends_with("WithEntityHandles"))
         || crate::playfab::imports_playfab_core(base);
     UNIFIED.store(unified, Ordering::Relaxed);
-    crate::host::swap::register(base, module_name, resolve);
+    crate::swap::register(base, module_name, resolve);
     net::subscribe(Front::PfLobby);
     LOADED.store(true, Ordering::Relaxed);
     let ours = exports.iter().filter(|e| e.name.starts_with("PF")).count();

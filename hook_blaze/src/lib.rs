@@ -17,3 +17,14 @@ pub(crate) mod https {
 
 mod blaze;
 pub use blaze::{MSG_SOCK, NS, cert_names, frame, handle, is_host, qos, redirect, tdf, wanted};
+
+#[cfg(test)]
+mod conformance_tests {
+    #[test]
+    fn baas_http_conformance() {
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }
+}

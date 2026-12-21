@@ -102,7 +102,7 @@ mod x64 {
         );
         let _ = ABI.set(kind);
         SDK_BASE.store(base, Ordering::Relaxed);
-        crate::host::swap::register(base, module_name, resolve);
+        crate::swap::register(base, module_name, resolve);
         log!(
             "odin: {module_name} found ({kind:?} ABI); its voice calls come to PeerParty once the game initializes ODIN"
         );
@@ -121,8 +121,8 @@ mod x64 {
             }
             *last = Some(Instant::now());
         }
-        crate::host::swap::patch_imports();
-        if crate::host::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
+        crate::swap::patch_imports();
+        if crate::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
             IMPORTS_DONE.store(true, Ordering::Relaxed);
         }
     }

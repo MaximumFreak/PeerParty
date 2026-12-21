@@ -2,6 +2,8 @@
 //! configuration, logging, Windows/PE/detour/vtable plumbing, and small utilities.
 
 pub mod config;
+#[cfg(any(test, feature = "test-util"))]
+pub mod conformance;
 pub mod host;
 pub mod log;
 pub mod sys;

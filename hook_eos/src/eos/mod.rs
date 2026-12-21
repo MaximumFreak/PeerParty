@@ -335,7 +335,7 @@ fn pump() {
         .fetch_add(1, Ordering::Relaxed)
         .is_multiple_of(256)
     {
-        crate::host::swap::patch_imports();
+        crate::swap::patch_imports();
     }
     run_later();
     if let Some(lan) = lan() {
@@ -636,7 +636,7 @@ where
 /// The game's EOS SDK just loaded. Returns the exports hooked here, which the generic
 /// logging pass must leave alone.
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
-    crate::host::swap::register(base, module_name, resolve);
+    crate::swap::register(base, module_name, resolve);
     net::subscribe(Front::Eos);
     let mut skip = HashSet::new();
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Create") {
@@ -677,7 +677,7 @@ crate::sys::ffi::ffi_fn! {
             let _ = STATE.product.set(p.clone());
         }
         lan();
-        crate::host::swap::patch_imports();
+        crate::swap::patch_imports();
         let platform = DETOURS.create.call_or(0, |hook| unsafe { hook.call(options) });
         {
             let _err = LastErrorGuard::new();

@@ -20,3 +20,14 @@ pub use nakama::{
     MATCH_NS, PARTY_NS, cert_names, config as sdk_config, ensure_port_7350, handle, redirect, rt,
     wanted,
 };
+
+#[cfg(test)]
+mod conformance_tests {
+    #[test]
+    fn baas_http_conformance() {
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }
+}

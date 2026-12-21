@@ -2,8 +2,7 @@
 
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
-mod host;
-pub(crate) use host::{https, hub, net};
+pub(crate) use peerparty_hook_rt::host::{https, hub, modes, net};
 
 mod demonware;
 
@@ -13,4 +12,4 @@ pub use demonware::{
     DemonwareState, active, auth, crypto, is_host, lobby, mm, redirect, schannel, state, storage,
     stun, wanted,
 };
-pub use host::{DemonwareHost, Request, set_host};
+pub use peerparty_hook_rt::host::{HostServices as DemonwareHost, Request, set_host};

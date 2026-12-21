@@ -19,3 +19,14 @@ mod braincloud;
 pub use braincloud::{
     LOBBY_NS, auth, cert_names, config as sdk_config, handle, lobbies, redirect, social, wanted, ws,
 };
+
+#[cfg(test)]
+mod conformance_tests {
+    #[test]
+    fn baas_http_conformance() {
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }
+}

@@ -94,7 +94,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         );
         return HashSet::new();
     }
-    crate::host::swap::register(base, module_name, resolve);
+    crate::swap::register(base, module_name, resolve);
     let n = exports
         .iter()
         .filter(|e| e.name.starts_with("PartyXbl"))

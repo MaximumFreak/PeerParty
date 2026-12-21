@@ -144,7 +144,7 @@ pub fn active() -> bool {
     if test_setup().is_some() {
         return true;
     }
-    crate::host::config_modes_is_official_mode("rallyhere") && super::has_hosts()
+    crate::modes::is_official_mode("rallyhere") && super::has_hosts()
 }
 
 /// Whether the answer of a call to `host`'s `path` is held for the harvest.
@@ -170,7 +170,7 @@ fn official() -> bool {
     if test_setup().is_some() {
         return true;
     }
-    crate::host::config_modes_official("rallyhere")
+    crate::modes::official("rallyhere")
 }
 
 /// A finished call to one of the title's hosts that `watches` held the answer of.

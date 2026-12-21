@@ -11,5 +11,8 @@ peerparty_core = { path = "../core" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_protocol = { path = "../protocol" }
 
+[dev-dependencies]
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
 [lints]
 workspace = true

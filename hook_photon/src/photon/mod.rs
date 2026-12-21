@@ -117,7 +117,7 @@ pub fn wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("photon")
         && crate::config::HookConfig::global().sdk.photon != Some(false)
-        && !crate::host::config_modes_official("photon")
+        && !crate::modes::official("photon")
 }
 
 /// Whether this game has looked up Photon (it joins rooms by code).

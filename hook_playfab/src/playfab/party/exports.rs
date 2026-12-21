@@ -306,7 +306,7 @@ crate::sys::ffi::ffi_fn! {
     ) -> u32 {
         let _ = std::panic::catch_unwind(|| {
             if net::lan().is_some() && TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
-                crate::host::swap::patch_imports();
+                crate::swap::patch_imports();
             }
         });
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");

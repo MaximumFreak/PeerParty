@@ -18,3 +18,14 @@ pub use normcore::{
     AUDIO_SOCK, DATA_SOCK, ROOM_NS, SIG_SOCK, attach_native, cert_names, config as sdk_config,
     handle, redirect, wanted, ws,
 };
+
+#[cfg(test)]
+mod conformance_tests {
+    #[test]
+    fn baas_http_conformance() {
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }
+}
