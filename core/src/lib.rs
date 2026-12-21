@@ -1,5 +1,5 @@
-//! PeerParty's shared LAN core. SDK front ends (EOS now; Steamworks and PlayFab later)
-//! translate their APIs onto these primitives:
+//! PeerParty's shared LAN core. SDK front ends translate their APIs onto these
+//! primitives:
 //!
 //! - identity: a stable per-slot `PeerId` and a display name
 //! - discovery and connections: UDP beacons, then one TCP connection per peer pair
@@ -9,6 +9,8 @@
 //!   tunnel that carries the mesh (`inet`)
 //!
 //! Nothing here knows about any SDK.
+
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub mod crypto;
 pub(crate) use peerparty_protocol::env;

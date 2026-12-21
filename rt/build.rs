@@ -1,4 +1,4 @@
-//! Strips comments and blank lines from `launcher_rt/locales/*.txt` and writes them to
+//! Strips comments and blank lines from `rt/locales/*.txt` and writes them to
 //! `OUT_DIR/locales/<code>.txt` for `i18n.rs`.
 
 use std::env;
@@ -11,7 +11,7 @@ fn locales(out: &Path) {
     let dir = out.join("locales");
     std::fs::create_dir_all(&dir).expect("creating the locales folder");
     for e in std::fs::read_dir(&src)
-        .expect("reading launcher_rt/locales")
+        .expect("reading rt/locales")
         .flatten()
     {
         let p = e.path();

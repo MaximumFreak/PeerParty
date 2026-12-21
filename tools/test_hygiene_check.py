@@ -396,6 +396,25 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_fn_sizes(root, ["core"], max_lines=10, baseline_path=bp), [])
 
+    def test_iter_prod_lines_handles_cfg_test_struct_field(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "lib.rs"
+            p.write_text(
+                "fn make() -> S {\n"
+                "    S {\n"
+                "        #[cfg(test)]\n"
+                "        field: AtomicU64::new(0),\n"
+                "        real: 1,\n"
+                "    }\n"
+                "}\n"
+                "fn after() {}\n",
+                encoding="utf-8",
+            )
+            lines = [code.strip() for _, _, code in hc.iter_prod_lines(p)]
+            self.assertIn("real: 1,", lines)
+            self.assertIn("fn after() {}", lines)
+            self.assertFalse(any("field:" in l for l in lines))
+
 
 if __name__ == "__main__":
     unittest.main()

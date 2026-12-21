@@ -177,6 +177,8 @@ impl Keys {
 fn wipe<T>(v: &mut T) {
     let p = (v as *mut T).cast::<u8>();
     for i in 0..std::mem::size_of::<T>() {
+        // SAFETY: `p.add(i)` stays within the allocated size of `v`, and `v` is an
+        // initialized `ManuallyDrop` plain-array value that is never read again.
         unsafe { p.add(i).write_volatile(0) };
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);

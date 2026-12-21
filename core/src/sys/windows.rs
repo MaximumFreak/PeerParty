@@ -61,6 +61,7 @@ pub fn process_exe(pid: u32) -> Option<String> {
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         QueryFullProcessImageNameW, WaitForSingleObject,
     };
+    // SAFETY: Standard Win32 process handle lifecycle (`OpenProcess` -> query -> `CloseHandle`).
     unsafe {
         let h = OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -91,9 +92,12 @@ pub fn has_visible_window(pid: u32) -> bool {
         found: bool,
     }
     unsafe extern "system" fn each(hwnd: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `EnumWindows` passes `&mut f` from `has_visible_window` synchronously on this thread.
         let f = unsafe { &mut *(l as *mut Find) };
         let mut pid = 0;
+        // SAFETY: `hwnd` is supplied by `EnumWindows` and `pid` is a valid writable local.
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        // SAFETY: `hwnd` is a valid window handle passed by `EnumWindows`.
         if pid == f.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
             f.found = true;
             return 0;
@@ -101,6 +105,7 @@ pub fn has_visible_window(pid: u32) -> bool {
         1
     }
     let mut f = Find { pid, found: false };
+    // SAFETY: `f` outlives the synchronous `EnumWindows` call.
     unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
     f.found
 }
@@ -118,10 +123,10 @@ unsafe fn table_rows<R: Copy>(buf: &[u64], len: usize, rows_at: usize) -> Vec<R>
         return Vec::new();
     }
     let base = buf.as_ptr().cast::<u8>();
-    // The count is the table's first field, at its start; `buf` is aligned for both.
+    // SAFETY: `buf` is non-empty, `len >= 4`, and `u64` alignment covers `u32`.
     let count = unsafe { base.cast::<u32>().read() } as usize;
     let fits = (len - rows_at) / size_of::<R>();
-    // In bounds: at most `fits` rows from `rows_at`, all within `len <= buf`'s bytes.
+    // SAFETY: At most `fits` rows from `rows_at`, all within `len <= buf.len() * 8` bytes.
     unsafe { std::slice::from_raw_parts(base.add(rows_at).cast::<R>(), count.min(fits)) }.to_vec()
 }
 
@@ -155,6 +160,7 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
         GetIpAddrTable, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
     };
     let (buf, len) =
+        // SAFETY: `buf` and `len` come from `read_table` with matching writable capacity.
         read_table(|buf, len| unsafe { GetIpAddrTable(buf.cast(), len, 0) }).unwrap_or_default();
     // SAFETY: the table's own row type, all integers.
     let rows: Vec<MIB_IPADDRROW_XP> =
@@ -167,8 +173,10 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
 /// The next hop toward the internet (the route to 8.8.8.8). Sends nothing.
 pub fn default_gateway() -> Option<Ipv4Addr> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestRoute, MIB_IPFORWARDROW};
+    // SAFETY: `MIB_IPFORWARDROW` is a plain C struct where zero is valid.
     let mut row: MIB_IPFORWARDROW = unsafe { std::mem::zeroed() };
     let dest = u32::from_ne_bytes([8, 8, 8, 8]);
+    // SAFETY: `row` is a valid writable `MIB_IPFORWARDROW`.
     if unsafe { GetBestRoute(dest, 0, &mut row) } != 0 {
         return None;
     }
@@ -198,6 +206,7 @@ pub fn sockets_of(pid: u32, tcp: bool) -> Option<Vec<SocketAddr>> {
     };
     use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
     let table = |af: u16| {
+        // SAFETY: `buf` and `len` come from `read_table` with matching writable capacity.
         read_table(|buf, len| unsafe {
             if tcp {
                 GetExtendedTcpTable(buf, len, 0, af as u32, TCP_TABLE_OWNER_PID_LISTENER, 0)
@@ -221,6 +230,7 @@ fn tcp_rows(v4t: &(Vec<u64>, usize), v6t: &(Vec<u64>, usize), pid: u32) -> Vec<S
     // SAFETY: the tables' own row types, all integers and byte arrays.
     let r4: Vec<MIB_TCPROW_OWNER_PID> =
         unsafe { table_rows(&v4t.0, v4t.1, offset_of!(MIB_TCPTABLE_OWNER_PID, table)) };
+    // SAFETY: `MIB_TCP6ROW_OWNER_PID` is plain integer/byte-array data.
     let r6: Vec<MIB_TCP6ROW_OWNER_PID> =
         unsafe { table_rows(&v6t.0, v6t.1, offset_of!(MIB_TCP6TABLE_OWNER_PID, table)) };
     let mut out: Vec<SocketAddr> = r4
@@ -241,6 +251,7 @@ fn udp_rows(v4t: &(Vec<u64>, usize), v6t: &(Vec<u64>, usize), pid: u32) -> Vec<S
     // SAFETY: the tables' own row types, all integers and byte arrays.
     let r4: Vec<MIB_UDPROW_OWNER_PID> =
         unsafe { table_rows(&v4t.0, v4t.1, offset_of!(MIB_UDPTABLE_OWNER_PID, table)) };
+    // SAFETY: `MIB_UDP6ROW_OWNER_PID` is plain integer/byte-array data.
     let r6: Vec<MIB_UDP6ROW_OWNER_PID> =
         unsafe { table_rows(&v6t.0, v6t.1, offset_of!(MIB_UDP6TABLE_OWNER_PID, table)) };
     let mut out: Vec<SocketAddr> = r4
@@ -276,6 +287,7 @@ pub fn keepalive(stream: &TcpStream, idle: Duration, every: Duration) -> io::Res
         interval_ms: keepalive_ms(every),
     };
     let mut ret = 0u32;
+    // SAFETY: `v` is an initialized `#[repr(C)] Vals` matching `size_of::<Vals>()`; `ret` is writable.
     let r = unsafe {
         WSAIoctl(
             stream.as_raw_socket() as SOCKET,
@@ -302,6 +314,7 @@ pub fn keepalive(stream: &TcpStream, idle: Duration, every: Duration) -> io::Res
 pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {
     use windows_sys::Win32::Networking::WinSock::{SO_RCVBUF, SO_SNDBUF, SOL_SOCKET, setsockopt};
     for opt in [SO_RCVBUF, SO_SNDBUF] {
+        // SAFETY: `&bytes` is a valid 4-byte `i32` for `setsockopt`.
         unsafe {
             setsockopt(
                 sock.as_raw_socket() as usize,
@@ -338,6 +351,7 @@ pub fn recv_batch_nonblocking(
     for (i, buf) in bufs.iter_mut().enumerate() {
         if remaining == 0 {
             let mut avail = 0u32;
+            // SAFETY: `fd` is a valid socket owned by `sock` and `avail` is writable.
             if unsafe { ioctlsocket(fd, FIONREAD, &mut avail) } != 0 || avail == 0 {
                 break;
             }
@@ -375,6 +389,8 @@ pub fn shared_udp_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
         SOCKADDR, SOCKADDR_IN, SOL_SOCKET, WSADATA, WSAStartup, bind, closesocket, setsockopt,
         socket,
     };
+    // SAFETY: Standard Winsock init/socket/setsockopt/bind sequence; socket is closed on error
+    // and transferred into `UdpSocket` on success.
     unsafe {
         let mut data: WSADATA = std::mem::zeroed();
         // Returns the error itself (WSAGetLastError isn't usable before it succeeds).
@@ -440,6 +456,7 @@ pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::
             None => i32::MAX,
         };
         pfd.revents = 0;
+        // SAFETY: `pfd` is a valid stack-allocated `WSAPOLLFD` with count 1.
         let rc = unsafe { WSAPoll(&mut pfd, 1, ms) };
         if rc > 0 {
             return Ok(true);
@@ -447,6 +464,7 @@ pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::
         if rc == 0 {
             return Ok(false);
         }
+        // SAFETY: Called immediately after `WSAPoll` failed on this thread.
         let err = io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
         if err.kind() == io::ErrorKind::Interrupted {
             if deadline.is_some_and(|dl| Instant::now() >= dl) {
@@ -547,6 +565,7 @@ pub fn poll_tcp_pair(
         for pfd in &mut pfds[..count] {
             pfd.revents = 0;
         }
+        // SAFETY: `pfds[..count]` holds `count` valid initialized `WSAPOLLFD` entries.
         let rc = unsafe { WSAPoll(pfds.as_mut_ptr(), count as u32, ms) };
         if rc > 0 {
             let ready_a = idx_a.map_or(super::PollReady::default(), |i| {
@@ -560,6 +579,7 @@ pub fn poll_tcp_pair(
         if rc == 0 {
             return Ok((super::PollReady::default(), super::PollReady::default()));
         }
+        // SAFETY: Called immediately after `WSAPoll` failed on this thread.
         let err = io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
         if err.kind() == io::ErrorKind::Interrupted {
             if deadline.is_some_and(|dl| Instant::now() >= dl) {
@@ -579,6 +599,7 @@ mod tests {
     fn table<R: Copy>(count: u32, rows: &[R], rows_at: usize) -> (Vec<u64>, usize) {
         let len = rows_at + std::mem::size_of_val(rows);
         let mut buf = vec![0u64; len.div_ceil(8)];
+        // SAFETY: `buf` is allocated with `len >= rows_at + size_of_val(rows)` bytes.
         unsafe {
             let base = buf.as_mut_ptr().cast::<u8>();
             base.cast::<u32>().write(count);

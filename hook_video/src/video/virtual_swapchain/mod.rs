@@ -203,7 +203,7 @@ pub(super) fn should_try() -> bool {
 }
 
 /// Returns `true` when `format` is a standard swapchain format supported directly by the
-/// Windows compositor (`launcher_gfx::gpu`).
+/// Windows compositor (`gfx::gpu`).
 pub(crate) fn is_supported_format(format: u32) -> bool {
     matches!(format, 10 | 24 | 28 | 29 | 87 | 91)
 }

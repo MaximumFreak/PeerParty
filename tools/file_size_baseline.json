@@ -170,8 +170,5 @@
   "vk_layer/src/linux/swapchain.rs": 2066,
   "vk_layer/src/linux/virtual_hook_tests.rs": 2276,
   "vk_layer/src/virtual_swapchain.rs": 1520,
-  "vk_proto/src/swapchain_lifecycle.rs": 2375,
-  "vk_proto/src/vk_dispatch.rs": 1486,
-  "vk_proto/src/vk_ffi.rs": 2277,
-  "vk_proto/src/vk_swapchain.rs": 1930
+  "vk_proto/src/vk_ffi.rs": 2277
 }

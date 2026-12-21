@@ -1,7 +1,7 @@
 //! Zero-overhead revision-tracked wrapper for UI-visible `SessionHost` state.
 //!
 //! Read-only access via `Deref` never increments the revision counter, preserving the
-//! zero-clone idle-tick fast path in `launcher_shell_ui`. Every write goes through `set`,
+//! zero-clone idle-tick fast path in `shell_ui`. Every write goes through `set`,
 //! `edit_if`, `get_mut`, or `Option::take` so UI-visible host state cannot be mutated
 //! without invalidating `SessionHost::view_gen()`.
 

@@ -35,6 +35,7 @@ pub fn user_name() -> Option<String> {
 
 /// An exclusive `flock` on `fd`, without waiting.
 fn flock_now(fd: RawFd) -> io::Result<()> {
+    // SAFETY: `fd` is an open file descriptor owned by the caller.
     if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -111,6 +112,7 @@ pub fn process_exe(pid: u32) -> Option<String> {
     // Not 0, and not a negative pid_t: those name process groups.
     let id = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0)?;
     // Signal 0 only asks whether the process exists; EPERM: it does, as another user's.
+    // SAFETY: `id` is validated positive (`> 0`); signal 0 only probes process existence.
     if unsafe { libc::kill(id, 0) } != 0
         && io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
     {
@@ -136,6 +138,7 @@ pub fn has_visible_window(_pid: u32) -> bool {
 /// on the wire (`getifaddrs`).
 pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: `head` is a valid out-pointer; any populated list is freed via `freeifaddrs` below.
     if unsafe { libc::getifaddrs(&mut head) } != 0 {
         return Vec::new();
     }
@@ -143,6 +146,7 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
     let mut p = head;
     while !p.is_null() {
         // A node of the list getifaddrs made, freed below.
+        // SAFETY: `p` is a non-null node from `getifaddrs`, freed after the loop.
         let ifa = unsafe { &*p };
         p = ifa.ifa_next;
         if ifa.ifa_flags & libc::IFF_UP as libc::c_uint == 0
@@ -151,10 +155,12 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
         {
             continue;
         }
+        // SAFETY: `ifa.ifa_addr` is verified non-null and points to a valid `sockaddr`.
         if libc::c_int::from(unsafe { (*ifa.ifa_addr).sa_family }) != libc::AF_INET {
             continue;
         }
         // An AF_INET address is a sockaddr_in; the mask beside it is one too.
+        // SAFETY: An `AF_INET` address and its netmask are valid `sockaddr_in` values.
         let (a, m) = unsafe {
             (
                 ifa.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned(),
@@ -166,6 +172,7 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
             m.sin_addr.s_addr.to_ne_bytes(),
         ));
     }
+    // SAFETY: `head` was returned by a successful `getifaddrs` call and is freed once here.
     unsafe { libc::freeifaddrs(head) };
     out
 }
@@ -223,6 +230,7 @@ fn sockaddr_from_storage(
             if (len as usize) < size_of::<libc::sockaddr_in>() {
                 return None;
             }
+            // SAFETY: `ss_family == AF_INET` and `len >= size_of::<sockaddr_in>()`.
             let sin = unsafe {
                 (storage as *const libc::sockaddr_storage)
                     .cast::<libc::sockaddr_in>()
@@ -236,6 +244,7 @@ fn sockaddr_from_storage(
             if (len as usize) < size_of::<libc::sockaddr_in6>() {
                 return None;
             }
+            // SAFETY: `ss_family == AF_INET6` and `len >= size_of::<sockaddr_in6>()`.
             let sin6 = unsafe {
                 (storage as *const libc::sockaddr_storage)
                     .cast::<libc::sockaddr_in6>()
@@ -268,8 +277,11 @@ pub fn recv_batch_nonblocking(
     if cap == 0 {
         return;
     }
+    // SAFETY: `sockaddr_storage` is a plain C struct where zero is valid.
     let mut addrs: [libc::sockaddr_storage; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    // SAFETY: `iovec` is a plain C struct; entries are populated before `recvmmsg`.
     let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    // SAFETY: `mmsghdr` is a plain C struct; entries are populated before `recvmmsg`.
     let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
     for i in 0..cap {
         iovs[i].iov_base = bufs[i].as_mut_ptr().cast();
@@ -279,6 +291,7 @@ pub fn recv_batch_nonblocking(
         msgs[i].msg_hdr.msg_iov = &mut iovs[i];
         msgs[i].msg_hdr.msg_iovlen = 1 as _;
     }
+    // SAFETY: `msgs`, `iovs`, `addrs`, and `bufs` live across `recvmmsg` with valid lengths.
     let n = unsafe {
         libc::recvmmsg(
             sock.as_raw_fd(),
@@ -310,8 +323,10 @@ pub fn recv_batch_nonblocking(
 ) {
     let fd = sock.as_raw_fd();
     for (i, buf) in bufs.iter_mut().enumerate() {
+        // SAFETY: `sockaddr_storage` is a plain C struct where all-zero bytes are valid.
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut addrlen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: `buf` and `storage` are valid writable buffers for `recvfrom`.
         let n = unsafe {
             libc::recvfrom(
                 fd,
@@ -334,13 +349,16 @@ pub fn recv_batch_nonblocking(
 
 #[cfg(target_os = "linux")]
 fn sockaddr_into_storage(addr: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+    // SAFETY: `sockaddr_storage` is a plain C struct where all-zero bytes are valid.
     let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     match addr {
         SocketAddr::V4(v4) => {
+            // SAFETY: `sockaddr_in` is a plain C struct where all-zero bytes are valid.
             let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
             sin.sin_family = libc::AF_INET as libc::sa_family_t;
             sin.sin_port = v4.port().to_be();
             sin.sin_addr.s_addr = u32::from(*v4.ip()).to_be();
+            // SAFETY: `sockaddr_storage` is at least as large as `sockaddr_in`.
             unsafe {
                 (&mut storage as *mut libc::sockaddr_storage)
                     .cast::<libc::sockaddr_in>()
@@ -349,12 +367,14 @@ fn sockaddr_into_storage(addr: SocketAddr) -> (libc::sockaddr_storage, libc::soc
             (storage, size_of::<libc::sockaddr_in>() as libc::socklen_t)
         }
         SocketAddr::V6(v6) => {
+            // SAFETY: `sockaddr_in6` is a plain C struct where all-zero bytes are valid.
             let mut sin6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
             sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
             sin6.sin6_port = v6.port().to_be();
             sin6.sin6_flowinfo = v6.flowinfo().to_be();
             sin6.sin6_addr.s6_addr = v6.ip().octets();
             sin6.sin6_scope_id = v6.scope_id();
+            // SAFETY: `sockaddr_storage` is at least as large as `sockaddr_in6`.
             unsafe {
                 (&mut storage as *mut libc::sockaddr_storage)
                     .cast::<libc::sockaddr_in6>()
@@ -377,8 +397,11 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
     }
     const MAX_BATCH: usize = 64;
     let fd = sock.as_raw_fd();
+    // SAFETY: `sockaddr_storage` is a plain C struct where zero is valid.
     let mut addrs: [libc::sockaddr_storage; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    // SAFETY: `iovec` is a plain C struct; entries are populated before `sendmmsg`.
     let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    // SAFETY: `mmsghdr` is a plain C struct; entries are populated before `sendmmsg`.
     let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
     let mut total_sent = 0usize;
 
@@ -389,6 +412,7 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
             addrs[i] = storage;
             iovs[i].iov_base = data.as_ptr() as *mut libc::c_void;
             iovs[i].iov_len = data.len();
+            // SAFETY: `libc::msghdr` is a plain C struct where zero is valid.
             msgs[i].msg_hdr = unsafe { std::mem::zeroed() };
             msgs[i].msg_hdr.msg_namelen = addr_len;
             msgs[i].msg_hdr.msg_iovlen = 1 as _;
@@ -397,11 +421,14 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
         let addrs_ptr = addrs.as_mut_ptr();
         let iovs_ptr = iovs.as_mut_ptr();
         for (i, msg) in msgs[..len].iter_mut().enumerate() {
+            // SAFETY: `i < len <= MAX_BATCH`, so `addrs_ptr.add(i)` is in bounds.
             msg.msg_hdr.msg_name = unsafe { addrs_ptr.add(i).cast() };
+            // SAFETY: `i < len <= MAX_BATCH`, so `iovs_ptr.add(i)` is in bounds.
             msg.msg_hdr.msg_iov = unsafe { iovs_ptr.add(i) };
         }
         let mut offset = 0usize;
         while offset < len {
+            // SAFETY: `offset < len <= MAX_BATCH` and all referenced buffers outlive `sendmmsg`.
             let n = unsafe {
                 libc::sendmmsg(
                     fd,
@@ -454,6 +481,7 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
 }
 
 fn set_int(fd: RawFd, level: libc::c_int, opt: libc::c_int, v: libc::c_int) -> io::Result<()> {
+    // SAFETY: `&v` is a valid initialized `libc::c_int` matching `size_of::<libc::c_int>()`.
     let r = unsafe {
         libc::setsockopt(
             fd,
@@ -490,23 +518,28 @@ pub fn keepalive(stream: &TcpStream, idle: Duration, every: Duration) -> io::Res
 /// each gets the broadcasts), with broadcast on. std can't set SO_REUSEADDR before
 /// bind, so this builds the socket itself.
 pub fn shared_udp_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
+    // SAFETY: Standard POSIX socket creation with constant arguments.
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, libc::IPPROTO_UDP) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     // Ours alone from here: closed on every way out.
+    // SAFETY: `fd` is a freshly created socket owned solely by this function.
     let sock = unsafe { OwnedFd::from_raw_fd(fd) };
     // Not passed on to programs this one starts, as std's own sockets aren't.
+    // SAFETY: `fd` is open and owned by `sock`; `FD_CLOEXEC` prevents inheritance by children.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
         return Err(io::Error::last_os_error());
     }
     for opt in [libc::SO_REUSEADDR, libc::SO_BROADCAST] {
         set_int(fd, libc::SOL_SOCKET, opt, 1)?;
     }
+    // SAFETY: `sockaddr_in` is a plain C struct where all-zero bytes are valid.
     let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     addr.sin_family = libc::AF_INET as libc::sa_family_t;
     addr.sin_port = port.to_be();
     addr.sin_addr.s_addr = u32::from(ip).to_be();
+    // SAFETY: `addr` is a valid initialized `sockaddr_in` matching `size_of::<sockaddr_in>()`.
     let r = unsafe {
         libc::bind(
             fd,
@@ -543,6 +576,7 @@ pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::
             None => libc::c_int::MAX,
         };
         pfd.revents = 0;
+        // SAFETY: `pfd` is a valid stack-allocated `libc::pollfd` with count 1.
         let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
         if rc > 0 {
             return Ok(true);
@@ -620,6 +654,7 @@ pub fn poll_tcp_pair(
         };
         pfds[0].revents = 0;
         pfds[1].revents = 0;
+        // SAFETY: `pfds` is a valid stack-allocated array of 2 `libc::pollfd` structs.
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, ms) };
         if rc > 0 {
             return Ok((
