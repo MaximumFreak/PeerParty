@@ -17,3 +17,14 @@ pub(crate) mod https {
 
 mod ubisoft;
 pub use ubisoft::{NS, cert_names, handle, is_host, prudp, quazal, redirect, rmc, storm, wanted};
+
+#[cfg(test)]
+mod conformance_tests {
+    #[test]
+    fn baas_http_conformance() {
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }
+}

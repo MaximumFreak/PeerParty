@@ -4,14 +4,13 @@
 
 pub(crate) use peerparty_hook_rt::{log, sys, util};
 
-mod host;
-pub(crate) use host::{invite, ipc, net, overlay, swap};
+pub(crate) use peerparty_hook_rt::host::{invite, ipc, net, overlay, swap};
 
 mod discord;
 mod social;
 
 pub use discord::{NS, attach, overlay_changed};
-pub use host::{DiscordHost, InviteDecision, set_host};
+pub use peerparty_hook_rt::host::{HostServices as DiscordHost, InviteDecision, set_host};
 pub use social::attach as attach_social;
 
 /// Our published Discord activity join secret, if any (Game SDK or Social SDK).

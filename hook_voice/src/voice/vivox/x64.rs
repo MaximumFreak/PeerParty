@@ -642,7 +642,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
             .collect(),
     );
     SDK_BASE.store(base, Ordering::Relaxed);
-    crate::host::swap::register(base, module_name, resolve);
+    crate::swap::register(base, module_name, resolve);
     log!(
         "vivox: {module_name} found; its voice calls come to PeerParty once the game starts Vivox"
     );
@@ -665,8 +665,8 @@ pub fn looked_up(module: usize) {
         *last = Some(Instant::now());
     }
     let _ = module;
-    crate::host::swap::patch_imports();
-    if crate::host::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
+    crate::swap::patch_imports();
+    if crate::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
         IMPORTS_DONE.store(true, Ordering::Relaxed);
     }
 }

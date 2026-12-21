@@ -20,3 +20,14 @@ pub use pragma::{
     GAME_NS, INVITE_SOCK, PARTY_NS, active, cert_names, config as sdk_config, handle, redirect,
     wanted, ws,
 };
+
+#[cfg(test)]
+mod conformance_tests {
+    #[test]
+    fn baas_http_conformance() {
+        peerparty_hook_rt::conformance::assert_baas_http_conformance(
+            "conformance.example.test",
+            crate::handle,
+        );
+    }
+}

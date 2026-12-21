@@ -2,8 +2,7 @@
 
 pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys, util};
 
-mod host;
-pub(crate) use host::{invite, ipc, net, overlay, saves};
+pub(crate) use peerparty_hook_rt::host::{invite, ipc, net, overlay, saves};
 
 #[cfg(test)]
 pub(crate) fn skip(why: &str) {
@@ -16,4 +15,4 @@ pub(crate) fn skip(why: &str) {
 mod galaxy;
 
 pub use galaxy::{NS, attach, my_connect, overlay_changed, takes_joins};
-pub use host::{GalaxyHost, InviteDecision, set_host};
+pub use peerparty_hook_rt::host::{HostServices as GalaxyHost, InviteDecision, set_host};

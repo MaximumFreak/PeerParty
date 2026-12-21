@@ -159,10 +159,7 @@ pub fn wanted(host: &str) -> bool {
 /// Whether the setting or the game's PlayFab SDKs decide that lookups come here; None
 /// leaves it to whether the real host answers. `PEERPARTY_SKIP=playfab` turns it off.
 pub fn game_wants() -> Option<bool> {
-    if !crate::net::enabled()
-        || crate::net::skip("playfab")
-        || crate::host::modes::official("playfab")
-    {
+    if !crate::net::enabled() || crate::net::skip("playfab") || crate::modes::official("playfab") {
         return Some(false);
     }
     match crate::config::HookConfig::global().sdk.playfab {

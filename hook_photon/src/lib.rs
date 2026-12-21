@@ -4,12 +4,11 @@
 
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
-mod host;
-pub(crate) use host::{https, net};
+pub(crate) use peerparty_hook_rt::host::{https, modes, net};
 
 mod photon;
 
-pub use host::{PhotonHost, set_host};
+pub use peerparty_hook_rt::host::{HostServices as PhotonHost, set_host};
 pub use photon::{
     RoomView, gave, in_use, is_photon_host, is_server_target, local_room, redirect, room_view,
     wanted,

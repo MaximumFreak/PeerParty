@@ -154,7 +154,7 @@ pub fn wanted() -> bool {
             crate::config::HookConfig::global().sdk.rallyhere,
             !hosts().is_empty(),
         ) == Decision::On
-        && !crate::host::config_modes_official("rallyhere");
+        && !crate::modes::official("rallyhere");
     if on {
         // Only this namespace, and only while the stand-in is on. Other lobbies stay
         // at the usual public-session cap.

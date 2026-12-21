@@ -4,13 +4,12 @@
 pub(crate) use peerparty_hook_rt::{config, log, sys, util};
 pub(crate) use peerparty_hook_voice as voice;
 
-mod host;
-pub(crate) use host::{https, hub, ipc, net, saves, xboxlive};
+pub(crate) use peerparty_hook_rt::host::{https, hub, ipc, modes, net, saves, swap, xboxlive};
 
 mod playfab;
 
-pub use host::https::server::Request;
-pub use host::{PlayFabHost, set_host};
+pub use peerparty_hook_rt::host::https::server::Request;
+pub use peerparty_hook_rt::host::{HostServices as PlayFabHost, set_host};
 pub use playfab::{
     HOST_SUFFIX, core_loaded, entity_id, entity_of, game_wants, is_host, redirect, wanted,
 };

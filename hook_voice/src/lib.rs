@@ -8,16 +8,22 @@ pub(crate) use peerparty_hook_input as input;
 )]
 pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys};
 
-mod host;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use peerparty_hook_rt::host::swap;
 #[cfg_attr(
     not(target_arch = "x86_64"),
     allow(unused_imports, reason = "used only on x86_64 targets")
 )]
-pub(crate) use host::{ipc, net, ugs, window};
+pub(crate) use peerparty_hook_rt::host::{ipc, net, ugs};
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(unused_imports, reason = "used only on x86_64 targets")
+)]
+pub(crate) use peerparty_hook_window as window;
 
 mod voice;
 
-pub use host::{VoiceHost, set_host};
+pub use peerparty_hook_rt::host::{HostServices as VoiceHost, set_host};
 pub use voice::{
     Choice, DEVICE_RATE, Endpoint, Frame, RoomEvent, SOCKET_PREFIX, choose_device, devices_allowed,
     devices_version, in_use, join, joined, leave, members, mic_on, on_event, pan_gains, play_local,

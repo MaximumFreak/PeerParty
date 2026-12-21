@@ -70,7 +70,7 @@ pub fn wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("demonware")
         && crate::config::HookConfig::global().sdk.demonware != Some(false)
-        && !crate::host::modes::official("demonware")
+        && !crate::modes::official("demonware")
 }
 
 /// Whether the game has reached for Demonware and been sent here: then its Steam

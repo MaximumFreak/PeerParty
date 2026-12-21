@@ -41,7 +41,7 @@
   "hook_beamable/src/beamable/social.rs": 1009,
   "hook_coherence/src/coherence/lobbies.rs": 1469,
   "hook_coherence/src/coherence/rs.rs": 1186,
-  "hook_demonware/src/demonware/storage.rs": 1160,
+  "hook_demonware/src/demonware/storage.rs": 1158,
   "hook_discord/src/discord/abi.rs": 1106,
   "hook_discord/src/discord/tests.rs": 1033,
   "hook_discord/src/social/handles.rs": 2779,
