@@ -184,7 +184,7 @@ Code taken from other projects keeps its licence beside it:
 | Code | From | Licence |
 |---|---|---|
 | `vendor/retour` | retour (crates.io), with local fixes | BSD-2-Clause |
-| `hook/src/photon` (protocol layer) | Luxon and Luxon Server | BSD-3-Clause (`hook_photon/src/photon/LICENSE-Luxon`) |
+| `hook_photon/src/photon` (protocol layer) | Luxon and Luxon Server | BSD-3-Clause (`hook_photon/src/photon/LICENSE-Luxon`) |
 | `hook_video/src/video/vkshaders.rs` (`VERT`, `FRAG`) | Dear ImGui's precompiled Vulkan shaders | MIT |
 
 Every dependency's licence, and the notices those licences require, are in

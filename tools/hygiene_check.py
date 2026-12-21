@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import pathlib
 import re
@@ -14,6 +15,7 @@ from typing import Iterator
 ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent
 FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
 DEFAULT_MAX_FILE_LINES = 1000
+HEADROOM_SLACK = 25
 ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md")
 DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag)"
 
@@ -199,14 +201,20 @@ def check_bare_ffi(
 
 
 def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
-    """Verify repo-relative source/script paths referenced in Markdown docs exist on disk."""
-    prefixes = sorted(set(members) | {"tools", "tests", "vendor"}, key=len, reverse=True)
+    """Verify repo-relative file, directory, and extensionless paths in Markdown docs exist."""
+    known_prefixes = set(members) | {"tools", "tests", "vendor"}
+    prefixes = sorted(known_prefixes, key=len, reverse=True)
     alt = "|".join(re.escape(p) for p in prefixes)
     path_re = re.compile(rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}")
+    backtick_re = re.compile(r"`([A-Za-z0-9_./\\-]+/[A-Za-z0-9_./\\-]*)`")
 
     doc_files: list[pathlib.Path] = []
     for name in ROOT_DOC_FILES:
         p = root / name
+        if p.is_file():
+            doc_files.append(p)
+    for member in sorted(members):
+        p = root / member / "AGENTS.md"
         if p.is_file():
             doc_files.append(p)
     docs_dir = root / "docs"
@@ -217,10 +225,27 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
     for doc in doc_files:
         rel_doc = doc.relative_to(root).as_posix()
         for ln, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            seen: set[str] = set()
             for m in path_re.finditer(line):
                 target = m.group(0).replace("\\", "/")
+                if target in seen:
+                    continue
+                seen.add(target)
                 if not (root / target).exists():
                     errors.append(f"{rel_doc}:{ln}: broken path `{target}`")
+            for m in backtick_re.finditer(line):
+                raw = m.group(1).replace("\\", "/")
+                if any(tok in raw for tok in ("*", "<", ">", "...")) or raw.startswith("/"):
+                    continue
+                target = raw.rstrip("/")
+                if not target or target in seen or ".." in target.split("/"):
+                    continue
+                top = target.split("/", 1)[0]
+                if top not in known_prefixes and top != "launcher" and not top.startswith("launcher_"):
+                    continue
+                seen.add(target)
+                if not (root / target).exists():
+                    errors.append(f"{rel_doc}:{ln}: broken path `{raw}`")
     return errors
 
 
@@ -286,6 +311,7 @@ def check_file_sizes(
     members: list[str],
     *,
     max_lines: int = DEFAULT_MAX_FILE_LINES,
+    headroom_slack: int = HEADROOM_SLACK,
     baseline_path: pathlib.Path | None = None,
 ) -> list[str]:
     """Ratchet oversized `.rs` files under `<member>/src` against `file_size_baseline.json`."""
@@ -325,7 +351,36 @@ def check_file_sizes(
             )
         elif not isinstance(limit, int) or limit <= max_lines:
             errors.append(f"{FILE_SIZE_BASELINE_REL}: invalid ceiling for `{rel}`: {limit!r}")
+        elif limit - actual[rel] > headroom_slack:
+            errors.append(
+                f"{FILE_SIZE_BASELINE_REL}: stale headroom for `{rel}` "
+                f"(actual={actual[rel]}, ceiling={limit}; run `python tools/hygiene_check.py --tighten-baseline`)"
+            )
     return errors
+
+
+def tighten_file_size_baseline(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    max_lines: int = DEFAULT_MAX_FILE_LINES,
+    baseline_path: pathlib.Path | None = None,
+) -> int:
+    """Rewrite `file_size_baseline.json` with exact current line counts for files > `max_lines`."""
+    bp = baseline_path if baseline_path is not None else (root / FILE_SIZE_BASELINE_REL)
+    tightened: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            count = len(f.read_text(encoding="utf-8").splitlines())
+            if count > max_lines:
+                tightened[rel] = count
+    bp.parent.mkdir(parents=True, exist_ok=True)
+    bp.write_text(json.dumps(tightened, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return len(tightened)
 
 
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
@@ -550,7 +605,23 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
 
 
 def main(argv: list[str] | None = None) -> int:
-    root = pathlib.Path(argv[0]) if argv else ROOT_DEFAULT
+    parser = argparse.ArgumentParser(description="Repository hygiene checks for PeerParty")
+    parser.add_argument("root", nargs="?", type=pathlib.Path, default=ROOT_DEFAULT)
+    parser.add_argument(
+        "--tighten-baseline",
+        action="store_true",
+        help="Rewrite tools/file_size_baseline.json to exact current line counts",
+    )
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    if args.tighten_baseline:
+        ws = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        members = ws.get("workspace", {}).get("members", [])
+        if not members:
+            raise SystemExit("Cargo.toml: empty [workspace].members")
+        count = tighten_file_size_baseline(root, members)
+        print(f"Tightened {FILE_SIZE_BASELINE_REL} ({count} entries).")
+        return 0
     check_repo(root)
     return 0
 

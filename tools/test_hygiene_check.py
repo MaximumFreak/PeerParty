@@ -181,6 +181,62 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("deleted.rs" in e and "file missing" in e for e in errs), errs)
             self.assertTrue(any("shrunk.rs" in e and "remove it" in e for e in errs), errs)
 
+    def test_check_doc_paths_catches_dirs_extensionless_and_scoped_agents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "base" / "src").mkdir(parents=True)
+            (root / "base" / "src" / "LICENSE-Sample").write_text("MIT\n", encoding="utf-8")
+            (root / "base" / "AGENTS.md").write_text(
+                "Good dir `base/src/` and file `base/src/LICENSE-Sample`.\n"
+                "Skip placeholder `base/src/<mod>/` and `base/src/*.rs`.\n"
+                "Bad dir `base/ghost/`.\n",
+                encoding="utf-8",
+            )
+            (root / "AGENTS.md").write_text(
+                "Bad extless `base/src/LICENSE-Missing` and retired `launcher/src/`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["base"])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:1: broken path `base/src/LICENSE-Missing`",
+                    "AGENTS.md:1: broken path `launcher/src/`",
+                    "base/AGENTS.md:3: broken path `base/ghost/`",
+                ],
+            )
+
+    def test_check_file_sizes_headroom_and_tighten(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "big.rs").write_text("fn a() {}\n" * 15, encoding="utf-8")
+            (src / "small.rs").write_text("fn b() {}\n" * 8, encoding="utf-8")
+            bp = root / "tools" / "file_size_baseline.json"
+            bp.parent.mkdir(parents=True)
+            bp.write_text(
+                json.dumps({"core/src/big.rs": 45, "core/src/small.rs": 12}),
+                encoding="utf-8",
+            )
+            errs = hc.check_file_sizes(
+                root, ["core"], max_lines=10, headroom_slack=25, baseline_path=bp
+            )
+            self.assertTrue(any("stale headroom" in e and "big.rs" in e for e in errs), errs)
+            written = hc.tighten_file_size_baseline(
+                root, ["core"], max_lines=10, baseline_path=bp
+            )
+            self.assertEqual(written, 1)
+            self.assertEqual(json.loads(bp.read_text(encoding="utf-8")), {"core/src/big.rs": 15})
+            self.assertEqual(
+                hc.check_file_sizes(
+                    root, ["core"], max_lines=10, headroom_slack=25, baseline_path=bp
+                ),
+                [],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

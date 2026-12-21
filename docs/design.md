@@ -45,7 +45,8 @@ game.exe
  ├─ ws2_32 / dnsapi host lookups                                              ◄─┘ loads
  │
  └─ peerparty_hook.dll  (loaded first by peerparty.exe)
-      ├─ front ends:  Steam · EOS · PlayFab · Galaxy · Photon · UGS · Xbox Live
+      ├─ front ends:  Steam · EOS · PlayFab · Galaxy · Photon · UGS · Xbox Live · Discord ·
+      │               and 20+ additional SDK/BaaS layers (`hook_*/`)
       └─ LAN core:    identity · discovery · mesh · lobbies · presence · invites · channels · voice
                          │
                          └── TCP + UDP on the LAN, or an encrypted tunnel over the internet
@@ -162,7 +163,7 @@ has no game or SDK code in it.
   PeerParty id kept in `slot-N.previous`, else the newest neighbouring PeerParty save,
   else steam_api's; `hook_saves/src/saves/mod.rs`); a later copy gets a LAN one. Its saves are
   its own (**Players' saves**, below).
-- **Players' saves** (`protocol/src/saves.rs`, `hook/src/saves/`, `scan/src/saves.rs`).
+- **Players' saves** (`protocol/src/saves.rs`, `hook_saves/src/saves/`, `scan/src/saves.rs`).
   Player 1 keeps the real folders, registry and Steam Cloud. Players 2–16 each have a
   folder of their own, `%LOCALAPPDATA%\peerparty\saves\<game>-<hash>\player-N`, and the
   hook sends their game there from its first file call (PeerParty says which player a
@@ -378,7 +379,7 @@ has no game or SDK code in it.
     when they publish ours or one another LAN player also publishes (two copies on one
     Xbox account), and logs an `XUID clash` line.
 
-### Epic Online Services (`hook/src/eos/`)
+### Epic Online Services (`hook_eos/src/eos/`)
 
 - EOS is a flat C API with versioned option structs. Option structs are read field by
   field behind `ApiVersion` cutoffs, so any SDK version works; output structs are written
@@ -460,7 +461,7 @@ has no game or SDK code in it.
   P2P, chat, stats and achievements on disk, storage and cloud saves on disk, tokens.
   IApps (DLC) stays with Galaxy. Game servers aren't carried.
 
-### Photon (`hook/src/photon/`)
+### Photon (`hook_photon/src/photon/`)
 
 - Photon Cloud's hosts resolve to one copy on the LAN, which runs Photon's name, master
   and game servers inside its game process (UDP, TCP and WebSocket). The first copy to
@@ -471,7 +472,7 @@ has no game or SDK code in it.
   is connected to the forwarder's local socket for that peer and port.
 - The protocol layer (ENet, GpBinary 1.6 and 1.8, the key exchange and payload
   encryption, the server handlers) is ported from Luxon and Luxon Server (BSD-3-Clause,
-  `hook/src/photon/LICENSE-Luxon`). On top: Photon Chat, SQL lobby filters, inactive
+  `hook_photon/src/photon/LICENSE-Luxon`). On top: Photon Chat, SQL lobby filters, inactive
   players and rejoin, Bolt's relay events, and stand-ins for Fusion's room plugin in
   Host, Server, Client and Shared modes.
 - Secure WebSockets (Realtime v5's default sign-in, `wss://ns.photonengine.io:443`, and
@@ -484,7 +485,7 @@ has no game or SDK code in it.
   The local server issues its own session tokens; a title's custom-authentication
   webhook isn't called, and every client is accepted.
 
-### Unity Gaming Services (`hook/src/ugs/`)
+### Unity Gaming Services (`hook_ugs/src/ugs/`)
 
 - For games that ship Unity's Lobby, Relay or Multiplayer SDK: Authentication, Lobby
   (with Wire events over a WebSocket), Relay, Cloud Save and Remote Config are answered by
@@ -512,7 +513,7 @@ has no game or SDK code in it.
   the communications default until it's back.
 - QoS and Matchmaker are left alone.
 
-### RallyHere (`hook/src/rallyhere/`)
+### RallyHere (`hook_rallyhere/src/rallyhere/`)
 
 - For games whose sign-in, sessions and notifications use RallyHere's web API over HTTPS.
   Each title's API host comes from its configuration (`PEERPARTY_RALLYHERE_HOSTS` or the
@@ -579,7 +580,7 @@ has no game or SDK code in it.
   chat through `PartyXboxLive.dll`. Offline or signed out, the LAN's answers stand
   alone. `PEERPARTY_XBL_REAL=0` turns it off.
 
-### Demonware (`hook/src/demonware/`)
+### Demonware (`hook_demonware/src/demonware/`)
 
 - Activision's online service, statically linked into the game. Lookups of
   `*.demonware.net` resolve to PeerParty's own address in a game started through it.
@@ -599,7 +600,7 @@ has no game or SDK code in it.
   wire format only: an open-source community client was read for protocol facts, and
   none of its code is used.
 
-### EA Blaze / DirtySDK (`hook/src/blaze/`)
+### EA Blaze / DirtySDK (`hook_blaze/src/blaze/`)
 
 - EA's multiplayer backend and DirtySDK networking stack. Lookups of Blaze Redirector,
   GOS/Blaze game server, DirtySDK QoS, and Demangler hosts (`gosredirector.ea.com`,
@@ -617,7 +618,7 @@ has no game or SDK code in it.
 - `PEERPARTY_BLAZE=0`, `PEERPARTY_MODE_BLAZE=official`, or `PEERPARTY_SKIP=blaze` turns it
   off; `PEERPARTY_BLAZE_TRACE=1` logs RPC traffic.
 
-### Ubisoft Connect / Quazal / Storm (`hook/src/ubisoft/`)
+### Ubisoft Connect / Quazal / Storm (`hook_ubisoft/src/ubisoft/`)
 
 - Ubisoft multiplayer services, Quazal / Rendez-Vous (PRUDP V0/V1 + RMC + DDL), and Storm
   NAT/P2P helpers. Lookups of Ubisoft multiplayer, OnlineConfigService, Quazal, and Storm
@@ -640,7 +641,7 @@ has no game or SDK code in it.
 - `PEERPARTY_UBISOFT=0`, `PEERPARTY_MODE_UBISOFT=official`, or `PEERPARTY_SKIP=ubisoft`
   turns it off; `PEERPARTY_UBISOFT_TRACE=1` logs HTTP and RMC traffic.
 
-### GameSpy (`hook/src/gamespy/`)
+### GameSpy (`hook_gamespy/src/gamespy/`)
 
 - Classic GameSpy multiplayer services (QR2/QR1, Master Server Browser V2 `enctypex` and
   V1, GPCM presence & buddies, GPSP search, GameStats, NAT Negotiation, and MOTD/Sake
@@ -709,7 +710,7 @@ When a peer is reachable more than one way, the best path wins (LAN, then room, 
 public). A peer that appears on the LAN mid-game moves to it without leaving: the old
 connection is drained before the new one delivers, so nothing is lost or reordered.
 
-## The overlay (`app/src/host/`, `hook/src/present/`, `hook/src/padblock/`)
+## The overlay (`host/src/`, `hook_video/src/video/`, `hook_input/src/input/`)
 
 - peerparty.exe draws the overlay: egui rendered by a small software rasterizer into a
   canvas, shown in a layered topmost window that never takes focus, or handed to the
@@ -733,7 +734,7 @@ connection is drained before the new one delivers, so nothing is lost or reorder
   second and takes the overlay's settings and auto-accept that changed there
   (`reload_prefs`), so a `--set` for the run stays until that setting is changed.
 
-## Split screen (`app/src/host/`, `hook/src/video/`, `hook/src/input/`, `hook/src/saves/`)
+## Split screen (`host/src/`, `hook_video/src/video/`, `hook_input/src/input/`, `hook_saves/src/saves/`)
 
 A split-screen session is one peerparty.exe (the session host, `host/src/lib.rs`) running two
 to sixteen copies of the game, each a normal PeerParty copy with its own identity, that
@@ -885,7 +886,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   changes the display mode, pane or not. The copy keeps
   reading as the window in front (`GetForegroundWindow`,
   `GetFocus` and focus-loss messages) while another pane has the keyboard and mouse.
-- **Input** (`protocol/src/input_shm/mod.rs`, `input/src/input_hub/mod.rs`, `hook/src/input/`). The
+- **Input** (`protocol/src/input_shm/mod.rs`, `input/src/input_hub/mod.rs`, `hook_input/src/input/`). The
   host reads every controller, the keyboard and the mouse, and writes each copy's share
   into that copy's 256-byte shared-memory block. The hook answers XInput, DirectInput,
   HID, Raw Input, Windows.Gaming.Input and GameInput from it, so a pane sees its own
@@ -905,7 +906,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   `WH_MOUSE`), which Windows runs only for the devices' own input and never for the
   messages the session posts, has them called with each key and mouse message its pane is
   forwarded (`hook_window/src/msghook.rs`).
-- **Players' saves** (`hook/src/saves/`, `scan/src/saves.rs`). Player 1's copy uses
+- **Players' saves** (`hook_saves/src/saves/`, `scan/src/saves.rs`). Player 1's copy uses
   the game's own saves, untouched and the same ones it has when played alone. In players
   2–16's copies, the file calls for a save folder (Windows' data folders, Documents,
   Saved Games, Steam's userdata, or Proton/Wine `drive_c/users/` folders on Linux) go to
