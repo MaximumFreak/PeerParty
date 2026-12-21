@@ -438,8 +438,6 @@ Output: 2 DP-1
 #[cfg(target_os = "linux")]
 #[test]
 fn fifo_has_reader_distinguishes_stale_fifo_from_live_ipc_pipe() {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
 
     let dir = std::env::temp_dir().join(format!("peerparty-fifo-test-{}", std::process::id()));
@@ -454,9 +452,7 @@ fn fifo_has_reader_distinguishes_stale_fifo_from_live_ipc_pipe() {
     assert!(!fifo_has_reader(&regular));
 
     let fifo = dir.join("steam.pipe");
-    let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    let rc = unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
-    assert_eq!(rc, 0, "mkfifo should succeed");
+    peerparty_rt::os::linux::make_fifo(&fifo, 0o600).expect("mkfifo should succeed");
 
     // Stale FIFO with no reader returns false (ENXIO on O_WRONLY | O_NONBLOCK).
     assert!(!fifo_has_reader(&fifo));

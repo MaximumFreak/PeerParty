@@ -2,6 +2,8 @@
 //! vector icons, reusable widgets, animation helpers, shared dialogs/headers, gamepad
 //! navigation and debounce gating, and lightweight pattern matching.
 
+#![forbid(unsafe_code)]
+
 pub mod fx;
 pub mod icons;
 pub mod input_stage;

@@ -49,7 +49,7 @@ class VerifyPlanTests(unittest.TestCase):
         names = [s.name for s in steps]
         self.assertEqual(
             names,
-            ["hygiene", "tools-tests", "rustfmt", "clippy-x64", "clippy-x86", "tests"],
+            ["hygiene", "tools-tests", "rustfmt", "clippy-x64", "clippy-lib", "clippy-x86", "tests"],
         )
         self.assertEqual(warnings, [])
         by_name = {s.name: s for s in steps}
@@ -89,9 +89,21 @@ class VerifyPlanTests(unittest.TestCase):
         names = [s.name for s in steps]
         self.assertEqual(
             names,
-            ["hygiene", "tools-tests", "rustfmt", "clippy-x64", "clippy-app", "bin-check", "tests"],
+            [
+                "hygiene",
+                "tools-tests",
+                "rustfmt",
+                "clippy-x64",
+                "clippy-lib",
+                "doc-check",
+                "clippy-app",
+                "bin-check",
+                "tests",
+            ],
         )
         by_name = {s.name: s for s in steps}
+        self.assertEqual(by_name["doc-check"].env["RUSTDOCFLAGS"], "-D warnings")
+        self.assertIn("dead_code", by_name["clippy-lib"].cmd)
         self.assertIn("-D", by_name["clippy-app"].cmd)
         self.assertIn("dead_code", by_name["clippy-app"].cmd)
         self.assertEqual(by_name["tests"].cmd[:2], ("cargo", "test"))
@@ -110,7 +122,7 @@ class VerifyPlanTests(unittest.TestCase):
         )
         self.assertEqual(
             [s.name for s in steps],
-            ["hygiene", "tools-tests", "rustfmt", "clippy-linux", "bin-check", "tests"],
+            ["hygiene", "tools-tests", "rustfmt", "clippy-linux", "doc-check", "bin-check", "tests"],
         )
         self.assertEqual(warnings, [])
         by_name = {s.name: s for s in steps}

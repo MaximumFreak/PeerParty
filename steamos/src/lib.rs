@@ -9,19 +9,18 @@
 //!
 //! All parsers, VDF round-tripping, SteamOS detection, and temp-directory installation
 //! logic compile and run unit tests on both Windows and Linux.
-
+#![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+#![deny(clippy::missing_safety_doc)]
 #![cfg_attr(not(unix), allow(dead_code))]
-
 pub mod handoff;
-
 use peerparty_base::sync::Mutex;
+use peerparty_rt::icon_art;
+use peerparty_sys::{linux_vk_layer, steamos_art};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-use peerparty_rt::icon_art;
-use peerparty_sys::{linux_vk_layer, steamos_art};
 
 /// Serializes writes to `~/.local/share/peerparty` so startup auto-sync and a manual
 /// "Add to Steam Gaming Mode" click can never race on the install directory.

@@ -357,17 +357,21 @@ fn a_block_over_raw_memory() {
         "nothing past the block"
     );
     assert!(
+        // SAFETY: `words` lives for the test and contains only `AtomicU32`.
         unsafe { InputHeader::from_raw(base, INPUT_BLOCK_SIZE) }.is_some(),
         "exactly the block"
     );
     assert!(
+        // SAFETY: `from_raw` rejects buffers shorter than `INPUT_BLOCK_SIZE`.
         unsafe { InputHeader::from_raw(base, INPUT_BLOCK_SIZE - 1) }.is_none(),
         "too short"
     );
     assert!(
+        // SAFETY: `from_raw` rejects misaligned pointers before dereferencing.
         unsafe { InputHeader::from_raw(base.wrapping_add(2), 512) }.is_none(),
         "misaligned"
     );
+    // SAFETY: `from_raw` rejects null pointers before dereferencing.
     assert!(unsafe { InputHeader::from_raw(std::ptr::null(), 512) }.is_none());
 }
 
@@ -476,9 +480,11 @@ fn cursor_channel_coalesces_moves_and_publishes_feedback() {
         .collect();
     let base = words.as_ptr() as *const u8;
     assert!(
+        // SAFETY: `from_mapping` rejects mappings too small for `CursorChannel`.
         unsafe { CursorChannel::from_mapping(base, INPUT_BLOCK_SIZE) }.is_none(),
         "256-byte block has no channel"
     );
+    // SAFETY: `words` covers the full channel with atomic-only access for this test.
     let ch = unsafe { CursorChannel::from_mapping(base, words.len() * 4) }.unwrap();
     assert!(!ch.coalescing_active());
     assert_eq!(ch.read_feedback(), None);
@@ -602,9 +608,11 @@ fn cursor_bitmap_slot_round_trips_and_clears() {
     let words: Vec<AtomicU32> = (0..INPUT_SHM_SIZE / 4).map(|_| AtomicU32::new(0)).collect();
     let base = words.as_ptr() as *const u8;
     assert!(
+        // SAFETY: `from_mapping` rejects mappings too small for `CursorBitmapSlot`.
         unsafe { CursorBitmapSlot::from_mapping(base, 4096) }.is_none(),
         "4 KiB mapping has no bitmap slot"
     );
+    // SAFETY: `words` covers `INPUT_SHM_SIZE` with atomic-only access for this test.
     let slot = unsafe { CursorBitmapSlot::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
     let mut out = Vec::new();
     assert_eq!(slot.read_into(&mut out), None);
@@ -633,8 +641,11 @@ fn cursor_bitmap_slot_round_trips_and_clears() {
 fn fast_mouse_keyboard_and_multi_pads_round_trip() {
     let mut backing: Vec<AtomicU64> = (0..INPUT_SHM_SIZE / 8).map(|_| AtomicU64::new(0)).collect();
     let base = backing.as_mut_ptr() as *const u8;
+    // SAFETY: `backing` is 8-byte aligned, `INPUT_SHM_SIZE` bytes, and atomic-only for this test.
     let fm = unsafe { FastMouseBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+    // SAFETY: Same `backing` invariant as `fm` above; blocks occupy disjoint offsets.
     let fk = unsafe { FastKeyboardBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+    // SAFETY: Same `backing` invariant as `fm` above; blocks occupy disjoint offsets.
     let mp = unsafe { MultiPadsBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
     assert_eq!(fm.read(), None);
     assert_eq!(fk.read(), None);
@@ -726,6 +737,7 @@ fn fast_mouse_keyboard_and_multi_pads_round_trip() {
 fn fast_mouse_block_is_tear_free_under_concurrent_high_rate_updates() {
     let mut backing = vec![0u64; INPUT_SHM_SIZE / 8];
     let base_addr = backing.as_mut_ptr() as usize;
+    // SAFETY: `backing` lives across the joined writer thread and is accessed only via atomics.
     let fm =
         unsafe { FastMouseBlock::from_mapping(base_addr as *const u8, INPUT_SHM_SIZE) }.unwrap();
     fm.write(&VirtualMouse {
@@ -738,6 +750,7 @@ fn fast_mouse_block_is_tear_free_under_concurrent_high_rate_updates() {
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done_w = done.clone();
     let writer = std::thread::spawn(move || {
+        // SAFETY: `backing` stays alive until `writer.join()` completes; accesses are atomic.
         let fm = unsafe { FastMouseBlock::from_mapping(base_addr as *const u8, INPUT_SHM_SIZE) }
             .unwrap();
         for i in 1..=20_000i32 {
@@ -762,6 +775,7 @@ fn fast_mouse_block_is_tear_free_under_concurrent_high_rate_updates() {
 fn fast_mouse_record_delta_and_write_cursor_and_meta_do_not_clobber_each_other() {
     let mut backing = vec![0u64; INPUT_SHM_SIZE / 8];
     let base = backing.as_mut_ptr() as *const u8;
+    // SAFETY: `backing` is 8-byte aligned, `INPUT_SHM_SIZE` bytes, and atomic-only for this test.
     let fm = unsafe { FastMouseBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
     fm.write(&VirtualMouse {
         active: true,
@@ -794,6 +808,7 @@ fn fast_mouse_record_delta_and_write_cursor_and_meta_do_not_clobber_each_other()
 #[test]
 fn pad_standby_flag_round_trips_through_input_header() {
     let mut backing = vec![0u64; INPUT_SHM_SIZE / 8];
+    // SAFETY: `backing` is 8-byte aligned, `INPUT_SHM_SIZE` bytes, and atomic-only for this test.
     let hdr = unsafe { InputHeader::from_raw(backing.as_mut_ptr().cast::<u8>(), INPUT_SHM_SIZE) }
         .unwrap();
     hdr.init_mode(InputMode::Virtual);
@@ -823,7 +838,9 @@ fn pad_standby_flag_round_trips_through_input_header() {
 fn fast_path_generation_wrap_skips_zero_and_cursor_bitmap_clears_on_none() {
     let mut backing = vec![0u64; INPUT_SHM_SIZE / 8];
     let base = backing.as_mut_ptr().cast::<u8>();
+    // SAFETY: `backing` is 8-byte aligned, `INPUT_SHM_SIZE` bytes, and atomic-only for this test.
     let fm = unsafe { FastMouseBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+    // SAFETY: Same `backing` invariant as `fm` above; blocks occupy disjoint offsets.
     let fk = unsafe { FastKeyboardBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
     fm.generation.store(u32::MAX, Ordering::Relaxed);
     fm.record_delta(1, 2);
@@ -835,6 +852,7 @@ fn fast_path_generation_wrap_skips_zero_and_cursor_bitmap_clears_on_none() {
     assert_ne!(fk.generation.load(Ordering::Acquire), 0);
     assert!(fk.read().is_some());
 
+    // SAFETY: Same `backing` invariant as `fm` above; blocks occupy disjoint offsets.
     let bmp = unsafe { CursorBitmapSlot::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
     bmp.publish(1, 1, 1, 0, 0, &[1, 2, 3, 4]);
     let mut out = vec![0xAA; 8];
@@ -850,6 +868,7 @@ fn fast_path_generation_wrap_never_exposes_zero_to_concurrent_reader() {
         .map(|_| std::sync::atomic::AtomicU64::new(0))
         .collect();
     let base = backing.as_ptr().cast::<u8>();
+    // SAFETY: `backing` is 8-byte aligned, `INPUT_SHM_SIZE` bytes, and holds only `AtomicU64`.
     let fm = unsafe { FastMouseBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
     fm.generation.store(u32::MAX, Ordering::Release);
 

@@ -14,7 +14,7 @@
 //! | 64 | mouse: active, cursor x, y, motion x, y, wheel, buttons; 1 reserved |
 //! | 96 | keyboard: active, 8 words of keys (bit `vk % 32` of word `vk / 32`); 3 reserved |
 //! | 144 | wheel: connected, steer, throttle, brake, clutch, buttons; 2 reserved |
-//! | 176 | pane projection: dest x, y, w, h, uv[4], compositor hwnd lo/hi, pointer flags; 9 reserved |
+//! | 176 | pane projection: dest x, y, w, h, `uv[4]`, compositor hwnd lo/hi, pointer flags; 9 reserved |
 //! | 256 | cursor channel (128 bytes, optional): host->hook coalesced move; hook->host cursor shape, hide, clip |
 //!
 //! Signed values (thumbs, cursor, motion, steer) are their `i32` bits; narrower ones
@@ -298,6 +298,7 @@ impl InputHeader {
     /// writer) writable for `'a`, and that other processes touch only through atomic
     /// word accesses (this layout). None when `len` is too short or `base` misaligned.
     pub unsafe fn from_raw<'a>(base: *const u8, len: usize) -> Option<&'a InputHeader> {
+        // SAFETY: Caller upholds `map_at`'s validity, lifetime, and atomic-only access invariants.
         unsafe { map_at(base, len, 0) }
     }
 

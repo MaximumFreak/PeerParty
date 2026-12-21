@@ -141,7 +141,7 @@ pub(super) fn apply_test_intervals(cfg: &mut inet::Config, intervals: TestInterv
 }
 
 pub struct Options {
-    /// Peers only meet peers with the same game key ("eos:<product id>").
+    /// Peers only meet peers with the same game key (`"eos:<product id>"`).
     pub game: String,
     pub identity: Identity,
     pub discovery_port: u16,

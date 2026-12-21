@@ -279,8 +279,8 @@ pub const RENDER_SCALE_AUTO: u8 = 1;
 
 /// Per-pane target pixel budget used by `RENDER_SCALE_AUTO` for `players` simultaneous
 /// copies on a low-power handheld APU (`~1.05M px` for 1 player so 1280x800 stays native;
-/// `~580k px` for 2 players so 1280x800 targets 75% [960x600] and 1080p targets 50%
-/// [960x540] for clean CAS upscaling and low APU memory bandwidth; `~450k px` for 3+ players).
+/// `~580k px` for 2 players so 1280x800 targets 75% `[960x600]` and 1080p targets 50%
+/// `[960x540]` for clean CAS upscaling and low APU memory bandwidth; `~450k px` for 3+ players).
 pub fn auto_low_power_pixel_budget(players: usize) -> u64 {
     match players {
         0 | 1 => 1_050_000,

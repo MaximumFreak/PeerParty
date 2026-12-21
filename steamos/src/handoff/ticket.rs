@@ -336,7 +336,7 @@ pub fn runtime_dir() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(v));
     }
-    let uid = unsafe { libc::geteuid() };
+    let uid = peerparty_rt::os::linux::effective_user_id();
     let p = PathBuf::from(format!("/run/user/{uid}"));
     p.is_dir().then_some(p)
 }

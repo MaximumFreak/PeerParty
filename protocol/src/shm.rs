@@ -230,6 +230,7 @@ impl FrameHeader {
     /// writer) writable for `'a`, and that other processes touch only through atomic
     /// word accesses (this layout). None when `len` is too short or `base` misaligned.
     pub unsafe fn from_raw<'a>(base: *const u8, len: usize) -> Option<&'a FrameHeader> {
+        // SAFETY: Caller upholds `map_at`'s validity, lifetime, and atomic-only access invariants.
         unsafe { map_at(base, len, 0) }
     }
 
@@ -492,13 +493,16 @@ mod tests {
         assert_eq!(words[0].load(Ordering::Acquire), MAGIC);
         assert_eq!(words[7].load(Ordering::Acquire), 4, "capacity at 28");
         assert!(
+            // SAFETY: `from_raw` checks `len < BLOCK_SIZE` before dereferencing.
             unsafe { FrameHeader::from_raw(base, 255) }.is_none(),
             "too short"
         );
         assert!(
+            // SAFETY: `from_raw` checks pointer alignment before dereferencing.
             unsafe { FrameHeader::from_raw(base.wrapping_add(1), 512) }.is_none(),
             "misaligned"
         );
+        // SAFETY: `from_raw` rejects null pointers before dereferencing.
         assert!(unsafe { FrameHeader::from_raw(std::ptr::null(), 512) }.is_none());
         // A writer and a reader on two threads: the reader only ever takes whole frames.
         let shared = std::sync::Arc::new(FrameHeader::new());

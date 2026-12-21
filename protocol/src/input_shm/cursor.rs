@@ -87,6 +87,8 @@ const _: () = assert!(std::mem::offset_of!(CursorChannel, move_acked) == 64);
 impl CursorChannel {
     /// A zeroed channel (tests).
     pub fn new() -> CursorChannel {
+        // SAFETY: `CursorChannel` is `#[repr(C)]` containing only `AtomicU32` fields, for which
+        // all-zero bytes are a valid initialized bit pattern.
         unsafe { std::mem::zeroed() }
     }
 
@@ -95,6 +97,7 @@ impl CursorChannel {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a CursorChannel> {
+        // SAFETY: Caller upholds `map_at`'s validity, lifetime, and atomic-only access invariants.
         unsafe { map_at(base, len, CURSOR_CHANNEL_OFFSET) }
     }
 
@@ -237,6 +240,7 @@ impl CursorBitmapSlot {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a CursorBitmapSlot> {
+        // SAFETY: Caller upholds `map_at`'s validity, lifetime, and atomic-only access invariants.
         unsafe { map_at(base, len, CURSOR_BITMAP_OFFSET) }
     }
 

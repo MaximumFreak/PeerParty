@@ -102,11 +102,42 @@ pub mod linux {
     pub fn user_id() -> u32 {
         #[cfg(unix)]
         {
+            // SAFETY: `getuid` has no preconditions and cannot fail.
             unsafe { libc::getuid() }
         }
         #[cfg(not(unix))]
         {
             0
+        }
+    }
+
+    /// The process's effective numeric user id (0 off Unix).
+    pub fn effective_user_id() -> u32 {
+        #[cfg(unix)]
+        {
+            // SAFETY: `geteuid` has no preconditions and cannot fail.
+            unsafe { libc::geteuid() }
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
+    /// Creates a named pipe (FIFO) at `path` with permissions `mode`.
+    #[cfg(unix)]
+    pub fn make_fifo(path: &Path, mode: libc::mode_t) -> std::io::Result<()> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in FIFO path")
+        })?;
+        // SAFETY: `c_path` is a valid NUL-terminated string for the duration of the call.
+        if unsafe { libc::mkfifo(c_path.as_ptr(), mode) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
         }
     }
 
@@ -457,6 +488,25 @@ pub mod windows {
     /// Where PeerParty's logs go.
     pub fn logs_dir() -> PathBuf {
         std::env::temp_dir().join("peerparty").join("logs")
+    }
+
+    /// Windows' "Animation effects" (Settings > Accessibility > Visual effects).
+    pub fn animations_enabled() -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+        };
+        let mut on = 1i32;
+        // SAFETY: `on` is a valid writable `BOOL` (4-byte `i32`) out-parameter for
+        // `SPI_GETCLIENTAREAANIMATION`, and `fWinIni = 0` performs a read-only query.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&mut on as *mut i32).cast(),
+                0,
+            )
+        };
+        ok == 0 || on != 0
     }
 
     pub fn local_time() -> [u16; 6] {

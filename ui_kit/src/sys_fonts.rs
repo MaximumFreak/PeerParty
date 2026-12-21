@@ -116,19 +116,7 @@ mod imp {
 
     /// Windows' "Animation effects" (Settings > Accessibility > Visual effects).
     pub fn animations_enabled() -> bool {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
-        };
-        let mut on = 1i32;
-        let ok = unsafe {
-            SystemParametersInfoW(
-                SPI_GETCLIENTAREAANIMATION,
-                0,
-                (&mut on as *mut i32).cast(),
-                0,
-            )
-        };
-        ok == 0 || on != 0
+        peerparty_rt::os::windows::animations_enabled()
     }
 }
 

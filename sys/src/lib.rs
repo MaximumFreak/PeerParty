@@ -4,6 +4,7 @@
 
 pub mod anticheat;
 pub mod audio;
+pub mod desktop_os;
 pub mod diagnostics;
 pub mod firewall;
 pub mod gameroot;

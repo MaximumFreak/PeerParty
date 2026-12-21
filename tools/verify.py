@@ -25,6 +25,20 @@ import workspace_graph as wg  # noqa: E402
 
 ROOT_DEFAULT = wg.ROOT_DEFAULT
 
+DOC_CRATES_WIN = frozenset({
+    "peerparty_base",
+    "peerparty_protocol",
+    "peerparty_vk_proto",
+    "peerparty_core",
+    "peerparty_hook_rt",
+})
+DOC_CRATES_LINUX = frozenset({
+    "peerparty_base",
+    "peerparty_protocol",
+    "peerparty_vk_proto",
+    "peerparty_core",
+})
+
 
 @dataclasses.dataclass(frozen=True)
 class Step:
@@ -162,6 +176,36 @@ def build_plan(
                     cargo_env,
                 )
             )
+            steps.append(
+                Step(
+                    "clippy-lib",
+                    (
+                        "cargo",
+                        "clippy",
+                        "--locked",
+                        "--no-deps",
+                        "--lib",
+                        *_pkg_args(core_hook),
+                        "--",
+                        "-D",
+                        "warnings",
+                        "-D",
+                        "dead_code",
+                        "-D",
+                        "unused_imports",
+                    ),
+                    cargo_env,
+                )
+            )
+            doc_pkgs = [p for p in core_hook if p in DOC_CRATES_WIN]
+            if doc_pkgs:
+                steps.append(
+                    Step(
+                        "doc-check",
+                        ("cargo", "doc", "--locked", "--no-deps", *_pkg_args(doc_pkgs)),
+                        {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
+                    )
+                )
         if hook_x86_pkgs and include_x86:
             if has_i686_target:
                 steps.append(
@@ -264,6 +308,15 @@ def build_plan(
                     cargo_env,
                 )
             )
+            doc_pkgs = [p for p in core_pkgs if p in DOC_CRATES_LINUX]
+            if doc_pkgs:
+                steps.append(
+                    Step(
+                        "doc-check",
+                        ("cargo", "doc", "--locked", "--no-deps", *_pkg_args(doc_pkgs)),
+                        {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
+                    )
+                )
         if "peerparty" in linux_pkgs:
             steps.append(
                 Step(

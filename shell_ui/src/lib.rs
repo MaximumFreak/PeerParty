@@ -7,6 +7,7 @@
 //! in with the exact same chrome, Library, Players, and Settings UI as out-of-game:
 //! `Library` ? `Players` ? `Settings` | `Layout` ? `Inputs` ? `Performance`
 //! plus live status pills, bottom hint bar, and `? Resume`.
+#![cfg_attr(not(test), forbid(unsafe_code))]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -131,7 +132,6 @@ mod inputs;
 mod inputs_stage;
 mod perf;
 mod perf_stage;
-mod platform;
 mod players;
 mod players_rows;
 #[cfg(test)]

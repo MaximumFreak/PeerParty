@@ -346,7 +346,7 @@ pub fn scrub_int(key: &str, v: i64, with: Ipv4Addr) -> Option<i64> {
 }
 
 /// `s` (the value of attribute `key`) with the IP addresses in it replaced by `with`,
-/// keeping ports: "203.0.113.5:7777" becomes "198.18.4.9:7777", "[2001:db8::1]:80"
+/// keeping ports: "203.0.113.5:7777" becomes "198.18.4.9:7777", `"[2001:db8::1]:80"`
 /// becomes "198.18.4.9:80". `None`: nothing to replace. Values of keys that name a
 /// version or build keep public-looking quads that stand alone ("1.0.7.2").
 /// Full-width digits ("２０３．０．１１３．５") are read as ASCII; a value with an
