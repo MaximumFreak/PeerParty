@@ -11,7 +11,7 @@ pub mod gpu_egui;
 pub mod raster;
 pub mod render;
 pub mod ring;
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 pub mod tonemap;
 pub mod vkblit;
 pub mod vkblit_shaders;

@@ -105,7 +105,7 @@ impl P2pState {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "test-only reset helper")]
     fn reset(&self) {
         crate::steam::lock_sdk(&self.contacted, "steam.p2p.contacted").clear();
         crate::steam::lock_sdk(&self.used, "steam.p2p.used").clear();

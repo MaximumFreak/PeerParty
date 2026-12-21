@@ -1585,7 +1585,10 @@ fn stage_rect_for_aspect_preserves_target_monitor_aspect_ratio() {
 #[cfg(unix)]
 #[test]
 fn off_monitor_esc_does_not_dismiss_shell_ui() {
-    struct UnixInputGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    struct UnixInputGuard(
+        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        std::sync::MutexGuard<'static, ()>,
+    );
     impl Drop for UnixInputGuard {
         fn drop(&mut self) {
             input::capture(false);
@@ -1714,7 +1717,10 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
 #[cfg(unix)]
 #[test]
 fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
-    struct UnixInputGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    struct UnixInputGuard(
+        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        std::sync::MutexGuard<'static, ()>,
+    );
     impl Drop for UnixInputGuard {
         fn drop(&mut self) {
             input::capture(false);
@@ -2288,7 +2294,10 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
 
 #[test]
 fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
-    struct CleanupGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    struct CleanupGuard(
+        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        std::sync::MutexGuard<'static, ()>,
+    );
     impl Drop for CleanupGuard {
         fn drop(&mut self) {
             #[cfg(unix)]
@@ -2421,7 +2430,10 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
 
 #[test]
 fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter() {
-    struct CleanupGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    struct CleanupGuard(
+        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        std::sync::MutexGuard<'static, ()>,
+    );
     impl Drop for CleanupGuard {
         fn drop(&mut self) {
             #[cfg(unix)]
@@ -3757,7 +3769,10 @@ fn losing_accept_input_releases_pointer_and_cancels_active_drag() {
 
 #[test]
 fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
-    struct CleanupGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    struct CleanupGuard(
+        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        std::sync::MutexGuard<'static, ()>,
+    );
     impl Drop for CleanupGuard {
         fn drop(&mut self) {
             #[cfg(unix)]

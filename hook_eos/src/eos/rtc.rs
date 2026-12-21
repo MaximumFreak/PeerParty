@@ -24,6 +24,11 @@
 //! Tested from two Python copies on the EOS SDK (tests/sdk/eos_rtc_test.py); not
 //! yet in a game.
 
+#![allow(
+    non_snake_case,
+    reason = "EOS C ABI exports follow vendor PascalCase naming"
+)]
+
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::c_char;
@@ -123,7 +128,6 @@ fn str_of(p: *const c_char) -> String {
     unsafe { text(p) }.unwrap_or_default()
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct LocalRtcOptions {
     ApiVersion: i32,
@@ -305,7 +309,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 /// Options that start `{ApiVersion, LocalUserId, RoomName}` (most of RTC's).
-#[allow(non_snake_case)]
 #[repr(C)]
 struct RoomOptions {
     ApiVersion: i32,
@@ -361,7 +364,6 @@ fn complete<T: Send + 'static>(cb: usize, cd: usize, r: i32, local: usize, room:
 
 // ---- EOS_RTC ----
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct JoinRoomOptions {
     ApiVersion: i32,
@@ -418,7 +420,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct BlockOptions {
     ApiVersion: i32,
@@ -495,7 +496,6 @@ fn replay_members(
 
 // ---- EOS_RTCAudio ----
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct AudioBuffer {
     ApiVersion: i32,
@@ -505,7 +505,6 @@ struct AudioBuffer {
     Channels: u32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct SendAudioOptions {
     ApiVersion: i32,
@@ -540,7 +539,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct StatusOptions {
     ApiVersion: i32,
@@ -562,7 +560,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 /// UpdateReceiving (audio) and RTCData's UpdateReceiving share this layout.
-#[allow(non_snake_case)]
 #[repr(C)]
 struct ReceivingOptions {
     ApiVersion: i32,
@@ -585,7 +582,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct VolumeOptions {
     ApiVersion: i32,
@@ -625,7 +621,6 @@ fn update_volume(o: *const VolumeOptions, cd: usize, cb: usize, set: impl Fn(&st
     );
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct ParticipantVolumeOptions {
     ApiVersion: i32,
@@ -659,7 +654,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct PlatformUserOptions {
     ApiVersion: i32,
@@ -698,7 +692,6 @@ crate::sys::ffi::ffi_fn! {
 
 /// Input and output device information share one layout (and the deprecated
 /// AudioInputDeviceInfo / AudioOutputDeviceInfo too).
-#[allow(non_snake_case)]
 #[repr(C)]
 struct DeviceInfo {
     ApiVersion: i32,
@@ -707,7 +700,6 @@ struct DeviceInfo {
     DeviceName: *const c_char,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct IndexOptions {
     ApiVersion: i32,
@@ -818,7 +810,6 @@ crate::sys::ffi::ffi_fn! {
 
 /// Device settings start `{ApiVersion, LocalUserId, RealDeviceId}` (the deprecated
 /// SetAudioInput/OutputSettings' DeviceId is in the same place).
-#[allow(non_snake_case)]
 #[repr(C)]
 struct DeviceSettingsOptions {
     ApiVersion: i32,
@@ -902,7 +893,6 @@ fn devices_changed() {
     if before == 0 || before == now {
         return;
     }
-    #[allow(non_snake_case)]
     #[repr(C)]
     struct Info {
         ClientData: usize,
@@ -914,7 +904,6 @@ fn devices_changed() {
 
 // ---- EOS_RTCData ----
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct SendDataOptions {
     ApiVersion: i32,
@@ -942,7 +931,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct DataSendingOptions {
     ApiVersion: i32,
@@ -1001,7 +989,6 @@ crate::sys::ffi::ffi_fn! {
 
 // ---- the lobby's room ----
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct LobbyRoomOptions {
     ApiVersion: i32,
@@ -1125,7 +1112,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct LobbyRoomChanged {
     ClientData: usize,
@@ -1223,7 +1209,6 @@ fn sync_lobby_rooms_now(defer_notify: bool) {
 
 // ---- events ----
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct ParticipantStatusInfo {
     ClientData: usize,
@@ -1236,7 +1221,6 @@ struct ParticipantStatusInfo {
     bParticipantInBlocklist: i32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct AudioParticipantInfo {
     ClientData: usize,
@@ -1247,7 +1231,6 @@ struct AudioParticipantInfo {
     AudioStatus: i32,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct BeforeRenderInfo {
     ClientData: usize,
@@ -1257,7 +1240,6 @@ struct BeforeRenderInfo {
     ParticipantId: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct DataReceivedInfo {
     ClientData: usize,
@@ -1268,7 +1250,6 @@ struct DataReceivedInfo {
     ParticipantId: usize,
 }
 
-#[allow(non_snake_case)]
 #[repr(C)]
 struct DataParticipantInfo {
     ClientData: usize,
@@ -1460,7 +1441,6 @@ mod tests {
         assert_eq!(RoomWish::of(0), RoomWish::default());
 
         // ApiVersion < 1 returns defaults without reading past ApiVersion.
-        #[allow(non_snake_case)]
         #[repr(C)]
         struct LocalRtcOptionsV0 {
             ApiVersion: i32,

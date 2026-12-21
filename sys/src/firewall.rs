@@ -26,7 +26,10 @@
 //! rule matching, which has tests, is built there.
 
 // The rules' matching is built everywhere; only Windows reads and changes them.
-#![cfg_attr(not(windows), allow(dead_code))]
+#![cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "used only on Windows targets")
+)]
 
 use std::path::Path;
 #[cfg(windows)]

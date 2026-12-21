@@ -364,7 +364,10 @@ mod imp {
                         && (*cmsg).cmsg_type == libc::SCM_RIGHTS
                     {
                         let hdr_len = libc::CMSG_LEN(0) as usize;
-                        #[allow(clippy::unnecessary_cast)]
+                        #[allow(
+                            clippy::unnecessary_cast,
+                            reason = "cmsg_len width differs between glibc and musl"
+                        )]
                         let data_len = ((*cmsg).cmsg_len as usize).saturating_sub(hdr_len);
                         let count = data_len / std::mem::size_of::<RawFd>();
                         let data = libc::CMSG_DATA(cmsg);

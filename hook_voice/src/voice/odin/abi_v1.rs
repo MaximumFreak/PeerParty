@@ -44,7 +44,7 @@ const MAX_MIX_STREAMS: usize = 1024;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinMediaStreamType {
     Audio = 0,
     Video = 1,
@@ -59,7 +59,7 @@ impl crate::sys::ffi::FfiDefault for OdinMediaStreamType {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinNoiseSuppressionLevel {
     None = 0,
     Low = 1,
@@ -79,7 +79,7 @@ pub enum OdinRoomConnectionState {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinRoomConnectionStateChangeReason {
     ClientRequested = 0,
     ServerRequested = 1,
@@ -88,7 +88,7 @@ pub enum OdinRoomConnectionStateChangeReason {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinTokenAudience {
     None = 0,
     Gateway = 1,
@@ -97,7 +97,7 @@ pub enum OdinTokenAudience {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinUserDataTarget {
     Peer = 0,
     Room = 1,

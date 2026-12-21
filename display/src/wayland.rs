@@ -17,7 +17,7 @@
 //! Pure coordinate/scale/output-selection helpers compile and run unit tests on both
 //! Windows and Linux; the Wayland event loop and Vulkan surface creation are Unix-only.
 
-#![cfg_attr(not(unix), allow(dead_code))]
+#![cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
@@ -277,7 +277,10 @@ mod imp {
     use peerparty_rt::linux_display::{scale_to_dpi, wayland_fractional_scale};
 
     #[repr(C)]
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "mirrors C ABI VkWaylandSurfaceCreateInfoKHR layout"
+    )]
     struct WaylandSurfaceCreateInfo {
         s_type: u32,
         p_next: usize,

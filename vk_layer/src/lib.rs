@@ -7,7 +7,10 @@
 //! Unix domain socket (`SCM_RIGHTS`). When inactive or on any error, every hook fails
 //! open as a transparent pass-through and never panics across C FFI.
 
-#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, unused_imports, reason = "used only on Linux targets")
+)]
 
 pub(crate) mod ffi;
 pub(crate) mod gl;

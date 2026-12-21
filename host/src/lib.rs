@@ -1022,7 +1022,10 @@ impl SessionHost {
     }
 
     /// Records which UI layer currently owns monitor `mon`'s GPU Layer 2 texture cache.
-    #[cfg_attr(all(windows, not(test)), allow(dead_code))]
+    #[cfg_attr(
+        all(windows, not(test)),
+        allow(dead_code, reason = "used only off Windows or in tests")
+    )]
     pub(crate) fn set_monitor_overlay_owner(&mut self, mon: usize, owner: Option<OverlayOwner>) {
         self.shell.set_monitor_overlay_owner(mon, owner);
     }
@@ -1146,7 +1149,7 @@ impl SessionHost {
         platform::sync_audio_monitors(&mut self.audio, self.compositor.as_ref(), total);
     }
 
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(windows, allow(dead_code, reason = "used only on non-Windows targets"))]
     pub(crate) fn unix_shell_dpi_scale_ex(
         mon: MonitorBounds,
         per_output_dpi: bool,
@@ -1156,7 +1159,7 @@ impl SessionHost {
         ShellState::unix_dpi_scale_ex(mon, per_output_dpi, couch, env_scale)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
     pub(crate) fn unix_shell_dpi_scale(
         mon: MonitorBounds,
         couch: bool,

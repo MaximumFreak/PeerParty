@@ -12,7 +12,10 @@ use crate::store::Prefs;
 
 /// Why a game didn't start.
 #[derive(Debug)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "used only on Windows targets")
+)]
 pub enum LaunchError {
     /// The game's program (or the one a .bat runs) isn't there.
     Missing { path: PathBuf, error: String },
@@ -187,7 +190,7 @@ impl ChildEnv {
     /// Sets `k` unless it was explicitly set or removed on this `ChildEnv`, overriding any
     /// ambient value inherited from PeerParty's own process environment (such as Steam
     /// Gaming Mode's shortcut `SteamAppId` / `SteamGameId`).
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
     pub fn set_if_not_explicit(&mut self, k: &str, v: impl AsRef<OsStr>) {
         if !self.changes.contains_key(&Self::fold(k)) {
             self.set(k, v);
@@ -197,7 +200,7 @@ impl ChildEnv {
     /// Removes `k` unless it was explicitly set or removed on this `ChildEnv`, preventing
     /// ambient values inherited from PeerParty's own process environment from leaking into
     /// child processes.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
     pub fn remove_if_not_explicit(&mut self, k: &str) {
         if !self.changes.contains_key(&Self::fold(k)) {
             self.remove(k);
@@ -210,7 +213,10 @@ impl ChildEnv {
 
     /// The whole environment the game gets, in the system's order (by name, any case on
     /// Windows), each name once.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "used only on Windows targets")
+    )]
     pub fn vars(&self) -> Vec<(OsString, OsString)> {
         let mut all: BTreeMap<String, (OsString, OsString)> = BTreeMap::new();
         for (k, v) in env::vars_os() {

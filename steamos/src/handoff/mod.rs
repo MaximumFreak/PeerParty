@@ -22,7 +22,7 @@
 //! entry generation, and launch-trigger predicates compile and run unit tests on both
 //! Windows and Linux.
 
-#![cfg_attr(not(unix), allow(dead_code))]
+#![cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 
 use std::fs;
 use std::path::{Path, PathBuf};

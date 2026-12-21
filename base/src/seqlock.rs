@@ -469,7 +469,8 @@ mod tests {
 
         let lock = SeqLock::new(&shared.seq);
         start.wait();
-        for i in 1..=50_000u32 {
+        let writes: u32 = if cfg!(miri) { 64 } else { 50_000 };
+        for i in 1..=writes {
             let b = i.wrapping_mul(0x9E37_79B9) ^ 0xA5A5_5A5A;
             lock.write(|| {
                 shared.a.store(i, Ordering::Relaxed);
@@ -522,7 +523,8 @@ mod tests {
             writers.push(std::thread::spawn(move || {
                 let lock = SeqLock::new(&s.seq);
                 let mut writes = 0usize;
-                for i in 1..=10_000u64 {
+                let iters: u64 = if cfg!(miri) { 64 } else { 10_000 };
+                for i in 1..=iters {
                     let val = (tid << 32) | i;
                     if lock
                         .try_write(|| {

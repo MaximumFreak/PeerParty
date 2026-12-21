@@ -72,7 +72,10 @@ pub fn should_open_steam_keyboard(
 /// Invokes Steam's native on-screen keyboard (`steam://open/keyboard`) on a short-lived
 /// worker thread so the UI never blocks and the child process is always reaped (no zombies).
 /// Only falls back to `xdg-open` inside Gamescope so desktop sessions never cold-launch Steam.
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(unused_variables, reason = "used only on Linux targets")
+)]
 pub fn open_steam_keyboard(in_gamescope: bool) {
     #[cfg(target_os = "linux")]
     let _ = std::thread::Builder::new()

@@ -421,7 +421,7 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), S
 }
 
 /// (status, body, whether the whole body is here) of an HTTP/1.1 answer read so far.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
     let (status, body, complete, _) = parse_response_framed(got, false)?;
     Some((status, body, complete))

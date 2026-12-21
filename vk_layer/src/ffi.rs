@@ -109,7 +109,10 @@ pub(crate) fn catch_ffi<T>(fallback: T, f: impl FnOnce() -> T) -> T {
 /// Defines an FFI entry point wrapped in [`catch_ffi`], returning either an explicit
 /// `on_panic = <expr>;` fallback or [`FfiDefault::ffi_default()`] if the body panics so an
 /// unwind never crosses an `extern` boundary.
-#[cfg_attr(not(target_os = "linux"), allow(unused_macros))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(unused_macros, reason = "used only on Linux targets")
+)]
 macro_rules! ffi_fn {
     (on_panic = $fallback:expr; $(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
         $(#[$m])*

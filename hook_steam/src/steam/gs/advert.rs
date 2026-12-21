@@ -705,7 +705,7 @@ pub(super) fn tag_list(v: &str) -> Vec<String> {
 /// Whether a server passes a request's filters: each in turn, all of them; "and",
 /// "or", "nand" and "nor" take the next N filters (groups within groups too), as Steam's
 /// master server reads them.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
 pub(super) fn passes(l: &Lobby, filters: &[(String, String)]) -> bool {
     rejecting_filter(l, filters).is_none()
 }

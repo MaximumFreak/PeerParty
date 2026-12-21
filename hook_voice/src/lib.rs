@@ -2,11 +2,17 @@
 //! and Vivox SDK interception layer for PeerParty.
 
 pub(crate) use peerparty_hook_input as input;
-#[cfg_attr(not(target_arch = "x86_64"), allow(unused_imports))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(unused_imports, reason = "used only on x86_64 targets")
+)]
 pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys};
 
 mod host;
-#[cfg_attr(not(target_arch = "x86_64"), allow(unused_imports))]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(unused_imports, reason = "used only on x86_64 targets")
+)]
 pub(crate) use host::{ipc, net, ugs, window};
 
 mod voice;

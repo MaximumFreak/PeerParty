@@ -314,7 +314,10 @@ pub enum DeviceKind {
     Gamepad,
     Wheel,
     FlightStick,
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "used only on Windows targets")
+    )]
     Joystick,
 }
 
@@ -950,7 +953,10 @@ impl Pads {
 
     /// Fires a subtle UI haptic pulse on the active controller when supported (Linux
     /// evdev `FF_RUMBLE` or Windows `XInputSetState`).
-    #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_variables))]
+    #[cfg_attr(
+        not(any(target_os = "linux", windows)),
+        allow(unused_variables, reason = "used only on Linux and Windows")
+    )]
     pub fn rumble(&mut self, haptic: Haptic) {
         #[cfg(target_os = "linux")]
         {

@@ -379,7 +379,7 @@ fn a_block_over_raw_memory() {
 /// one publish, and their sequences never go back.
 #[test]
 fn readers_only_take_whole_snapshots() {
-    const WRITES: u32 = 50_000;
+    const WRITES: u32 = if cfg!(miri) { 64 } else { 50_000 };
     let shared = std::sync::Arc::new(InputHeader::new());
     shared.init();
     let w = shared.clone();
@@ -749,11 +749,12 @@ fn fast_mouse_block_is_tear_free_under_concurrent_high_rate_updates() {
     });
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done_w = done.clone();
+    const UPDATES: i32 = if cfg!(miri) { 64 } else { 20_000 };
     let writer = std::thread::spawn(move || {
         // SAFETY: `backing` stays alive until `writer.join()` completes; accesses are atomic.
         let fm = unsafe { FastMouseBlock::from_mapping(base_addr as *const u8, INPUT_SHM_SIZE) }
             .unwrap();
-        for i in 1..=20_000i32 {
+        for i in 1..=UPDATES {
             // Keep x == y so any torn 32-bit half would immediately break `cx == cy`.
             fm.record_motion(1, 2, i, i);
         }
@@ -767,7 +768,7 @@ fn fast_mouse_block_is_tear_free_under_concurrent_high_rate_updates() {
     let got = fm.read().unwrap();
     assert_eq!(
         (got.cursor_x, got.cursor_y, got.delta_x, got.delta_y),
-        (20_000, 20_000, 20_000, 40_000)
+        (UPDATES, UPDATES, UPDATES, UPDATES * 2)
     );
 }
 
@@ -883,7 +884,8 @@ fn fast_path_generation_wrap_never_exposes_zero_to_concurrent_reader() {
                 );
             }
         });
-        for _ in 0..20_000 {
+        let wraps: usize = if cfg!(miri) { 64 } else { 20_000 };
+        for _ in 0..wraps {
             fm.generation.store(u32::MAX, Ordering::Release);
             fm.record_delta(1, 0);
         }

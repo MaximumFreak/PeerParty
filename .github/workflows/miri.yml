@@ -1,0 +1,64 @@
+name: Miri
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "base/**"
+      - "protocol/**"
+      - "vk_proto/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/miri.yml"
+  push:
+    branches: [main]
+    paths:
+      - "base/**"
+      - "protocol/**"
+      - "vk_proto/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/miri.yml"
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: miri-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MIRIFLAGS: "-Zmiri-disable-isolation"
+
+jobs:
+  miri:
+    name: Miri (base, protocol, vk_proto)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install nightly Rust with Miri
+        run: |
+          rustup toolchain install nightly --component miri --profile minimal
+          rustup +nightly component add rust-src
+          cargo +nightly miri setup
+
+      - name: Miri test peerparty_base (pure modules)
+        run: >
+          cargo +nightly miri test --locked -p peerparty_base --
+          seqlock:: hash:: hex:: own:: redact:: sync::tests
+
+      - name: Miri test peerparty_protocol (skip OS transport)
+        run: >
+          cargo +nightly miri test --locked -p peerparty_protocol --
+          --skip transport::
+
+      - name: Miri test peerparty_vk_proto (skip OS swapchain lifecycle)
+        run: >
+          cargo +nightly miri test --locked -p peerparty_vk_proto --
+          --skip swapchain_lifecycle::

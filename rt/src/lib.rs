@@ -9,7 +9,7 @@ pub mod game_state;
 pub mod i18n;
 pub use peerparty_protocol::icon_art;
 pub mod launch_types;
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 pub mod linux_display;
 pub mod logging;
 #[cfg(unix)]

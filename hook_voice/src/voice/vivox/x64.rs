@@ -147,7 +147,7 @@ macro_rules! vivox_requests {
         }
         $(
             crate::sys::ffi::ffi_fn! {
-                #[allow(non_snake_case)]
+                #[allow(non_snake_case, reason = "mirrors vendor C ABI PascalCase naming")]
                 unsafe extern "C" fn $fn(out: *mut usize) -> i32 {
                     unsafe { create(stringify!($fn), req::$c, out) }
                 }

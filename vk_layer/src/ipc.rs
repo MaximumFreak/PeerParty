@@ -413,7 +413,10 @@ impl DmabufClient {
                                 && (*cmsg).cmsg_type == libc::SCM_RIGHTS
                             {
                                 let hdr_len = libc::CMSG_LEN(0) as usize;
-                                #[allow(clippy::unnecessary_cast)]
+                                #[allow(
+                                    clippy::unnecessary_cast,
+                                    reason = "cmsg_len width differs between glibc and musl"
+                                )]
                                 let cmsg_len = (*cmsg).cmsg_len as usize;
                                 if cmsg_len >= hdr_len {
                                     let count = (cmsg_len - hdr_len) / std::mem::size_of::<RawFd>();
@@ -583,7 +586,10 @@ mod tests {
             unsafe {
                 if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
                     let header_len = libc::CMSG_LEN(0) as usize;
-                    #[allow(clippy::unnecessary_cast)]
+                    #[allow(
+                        clippy::unnecessary_cast,
+                        reason = "cmsg_len width differs between glibc and musl"
+                    )]
                     let cmsg_len = (*cmsg).cmsg_len as usize;
                     if cmsg_len >= header_len {
                         let count = (cmsg_len - header_len) / std::mem::size_of::<RawFd>();
