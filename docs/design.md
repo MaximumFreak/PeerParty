@@ -163,7 +163,7 @@ has no game or SDK code in it.
   PeerParty id kept in `slot-N.previous`, else the newest neighbouring PeerParty save,
   else steam_api's; `hook_saves/src/saves/mod.rs`); a later copy gets a LAN one. Its saves are
   its own (**Players' saves**, below).
-- **Players' saves** (`protocol/src/saves.rs`, `hook_saves/src/saves/`, `scan/src/saves.rs`).
+- **Players' saves** (`protocol/src/saves.rs`, `hook_saves/src/saves/`, `scan/src/saves/`).
   Player 1 keeps the real folders, registry and Steam Cloud. Players 2–16 each have a
   folder of their own, `%LOCALAPPDATA%\peerparty\saves\<game>-<hash>\player-N`, and the
   hook sends their game there from its first file call (PeerParty says which player a
@@ -906,7 +906,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   `WH_MOUSE`), which Windows runs only for the devices' own input and never for the
   messages the session posts, has them called with each key and mouse message its pane is
   forwarded (`hook_window/src/msghook.rs`).
-- **Players' saves** (`hook_saves/src/saves/`, `scan/src/saves.rs`). Player 1's copy uses
+- **Players' saves** (`hook_saves/src/saves/`, `scan/src/saves/`). Player 1's copy uses
   the game's own saves, untouched and the same ones it has when played alone. In players
   2–16's copies, the file calls for a save folder (Windows' data folders, Documents,
   Saved Games, Steam's userdata, or Proton/Wine `drive_c/users/` folders on Linux) go to

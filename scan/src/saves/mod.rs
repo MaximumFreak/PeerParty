@@ -1,0 +1,568 @@
+//! The save manager: every player's saves for a game, and copying, swapping, resetting
+//! and restoring them between any two players while the game isn't running.
+//!
+//! Player 1's saves are where the game keeps them (the folders its copy was seen writing,
+//! `discovered.txt`, and its registry keys); players 2–4's are in PeerParty's data folder
+//! (protocol/src/saves.rs has the layout, the hook sends their game there). Everything a
+//! player has is taken as one snapshot:
+//!
+//! ```text
+//! fs\<Zone>\<rel>\...   files, by zone (player 1's real folders are copied in)
+//! registry.json         the game's keys under HKCU\Software, as data
+//! steam-remote\         Steam Remote Storage files
+//! stores\<sdk>\<name>   PeerParty's stand-ins' stores of this player (EOS, Galaxy,
+//!                       PlayFab, Unity Gaming Services), by the player's ids
+//! snapshot.txt          what it holds and, for player 1's, where each came from
+//! ```
+//!
+//! A copy makes the source's snapshot in a staging folder, renames the ids in it (a save
+//! keyed by player 1's SteamID becomes player 2's), backs up the destination's own as a
+//! snapshot in `player-N\backups\<time>-<why>` (the newest `KEEP_BACKUPS` are kept), and
+//! only then puts it in place: a copy that fails part-way leaves the destination as it
+//! was. Links and junctions inside saves are never followed, and a save over `MAX_COPY`
+//! isn't copied.
+//!
+//! Player 1's Steam Cloud files are Steam's: they are copied to other players, never
+//! written.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
+
+mod fs_ops;
+mod ops;
+mod reg;
+#[cfg(test)]
+mod tests;
+
+use fs_ops::{Manifest, tree_stats};
+pub use fs_ops::{PlayerLock, known_roots};
+
+/// Writes `bytes` to `path` via a unique sibling temp file + atomic rename so a crash
+/// mid-write never leaves a truncated metadata file behind.
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = path.with_file_name(name);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Backups kept per player.
+pub const KEEP_BACKUPS: usize = 5;
+/// A player's saves bigger than this aren't copied.
+pub const MAX_COPY: u64 = 1 << 30;
+/// PeerParty's stand-ins' stores that keep a player's data by its ids.
+const STORES: &[(&str, SourceKind)] = &[
+    ("eos-storage", SourceKind::Eos),
+    ("galaxy", SourceKind::Galaxy),
+    ("playfab", SourceKind::PlayFab),
+    ("ugs", SourceKind::Ugs),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// A copy of the game is running (as this player, 1-based).
+    Running(u32),
+    Same,
+    BadPlayer(u32),
+    TooBig {
+        what: String,
+        mb: u64,
+    },
+    NoBackup(String),
+    Io(String),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveError::Running(p) => write!(
+                f,
+                "the game is running as player {p}: close it to manage saves"
+            ),
+            SaveError::Same => write!(f, "that's the same player"),
+            SaveError::BadPlayer(p) => write!(
+                f,
+                "no player {p} (players are 1 to {})",
+                layout::MAX_PLAYERS
+            ),
+            SaveError::TooBig { what, mb } => write!(f, "{what} is over {mb} MB; not copied"),
+            SaveError::NoBackup(id) => write!(f, "no backup {id:?}"),
+            SaveError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+fn io(what: &str, p: &Path, e: std::io::Error) -> SaveError {
+    SaveError::Io(format!("{what} {}: {e}", p.display()))
+}
+
+/// What a player's saves are made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    Files,
+    Prefs,
+    Steam,
+    Eos,
+    Galaxy,
+    PlayFab,
+    Ugs,
+}
+
+impl SourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceKind::Files => "Files",
+            SourceKind::Prefs => "Prefs",
+            SourceKind::Steam => "Steam",
+            SourceKind::Eos => "EOS",
+            SourceKind::Galaxy => "Galaxy",
+            SourceKind::PlayFab => "PlayFab",
+            SourceKind::Ugs => "UGS",
+        }
+    }
+}
+
+/// One backup of a player's saves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Backup {
+    /// Its folder's name, `<yyyymmdd-hhmmss>-<why>`.
+    pub id: String,
+    pub path: PathBuf,
+    pub when: Option<SystemTime>,
+}
+
+/// One player's saves, as the manager lists them.
+#[derive(Clone, Debug, Default)]
+pub struct PlayerSaves {
+    /// 0 for player 1.
+    pub slot: u32,
+    pub files: usize,
+    pub bytes: u64,
+    pub newest: Option<SystemTime>,
+    pub kinds: Vec<SourceKind>,
+    pub backups: Vec<Backup>,
+    /// Its folder (player 1's: the first of its saves' folders, if known).
+    pub folder: Option<PathBuf>,
+    pub running: bool,
+}
+
+impl PlayerSaves {
+    pub fn has_saves(&self) -> bool {
+        !self.kinds.is_empty()
+    }
+}
+
+/// What a copy, swap, reset or restore did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    pub files: usize,
+    pub keys: usize,
+    /// The backup made of what was replaced.
+    pub backup: Option<String>,
+    /// What was left out, and why.
+    pub notes: Vec<String>,
+}
+
+/// One game's saves.
+pub struct GameSaves {
+    pub id: String,
+    pub data: PathBuf,
+    pub roots: Roots,
+    /// Where the game's identity keys are (`Identity::default_dir`).
+    pub identity: PathBuf,
+    /// The game's exe (for Steam's app id).
+    pub exe: Option<PathBuf>,
+}
+
+impl GameSaves {
+    /// The saves of the game the launcher knows by `key` (its listed exe, lowercase:
+    /// `store::key_of`), in `game_dir` (its folder, else the exe's).
+    pub fn for_game(key: &str, exe: Option<&Path>, game_dir: Option<&Path>) -> GameSaves {
+        let id = layout::game_id(key);
+        let data = peerparty_rt::os::data_dir();
+        let mut roots = known_roots();
+        roots.game_dir = game_dir
+            .map(|d| d.to_string_lossy().into_owned())
+            .or_else(|| {
+                exe.and_then(|e| e.parent())
+                    .map(|d| d.to_string_lossy().into_owned())
+            });
+        roots.shared = vec![
+            data.to_string_lossy().into_owned(),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        ];
+        // The launcher's own record of where the game was last started from wins.
+        if let Some(m) = Manifest::read(&layout::game_dir(&data, &id)) {
+            if roots.game_dir.is_none() || m.game_root.is_some() {
+                roots.game_dir = m.game_root.or(roots.game_dir);
+            }
+            roots.extra = m.save_paths;
+        }
+        GameSaves {
+            id,
+            data,
+            roots,
+            identity: peerparty_core::Identity::default_dir(),
+            exe: exe.map(Path::to_path_buf),
+        }
+    }
+
+    fn game_dir(&self) -> PathBuf {
+        layout::game_dir(&self.data, &self.id)
+    }
+
+    fn player_dir(&self, slot: u32) -> PathBuf {
+        layout::player_dir(&self.data, &self.id, slot)
+    }
+
+    /// Where player 1's saves were seen (logs and caches in the game's folder left
+    /// out), and where a Unity game keeps them before it was ever seen there.
+    pub fn discovered(&self) -> Vec<Discovered> {
+        let text = std::fs::read_to_string(self.player_dir(0).join(layout::DISCOVERED))
+            .unwrap_or_default();
+        let mut all: Vec<Discovered> = Discovered::parse_all(&text)
+            .into_iter()
+            .filter(|d| !matches!(d, Discovered::Files { zone: Zone::GameDir, rel, .. } if layout::noise_in_game_dir(rel)))
+            .collect();
+        for guess in self.unity_saves() {
+            let same = |d: &Discovered| match (d, &guess) {
+                (
+                    Discovered::Files {
+                        zone: a, rel: r, ..
+                    },
+                    Discovered::Files {
+                        zone: b, rel: s, ..
+                    },
+                ) => a == b && r.eq_ignore_ascii_case(s),
+                (Discovered::Registry(a), Discovered::Registry(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            };
+            if !all.iter().any(same) {
+                all.push(guess);
+            }
+        }
+        all
+    }
+
+    /// A Unity game's saves before player 1 ran it under PeerParty: its
+    /// `persistentDataPath` (`LocalLow\<company>\<product>`) and its PlayerPrefs key
+    /// (`HKCU\Software\<company>\<product>`), named by `<exe>_Data\app.info`, when they're
+    /// there. Without it the card said player 1 had no saves until the first run.
+    fn unity_saves(&self) -> Vec<Discovered> {
+        let Some(exe) = self.exe.as_deref() else {
+            return Vec::new();
+        };
+        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else {
+            return Vec::new();
+        };
+        let mut data = stem.to_os_string();
+        data.push("_Data");
+        let info = dir.join(data).join("app.info");
+        // Two short lines, company then product; anything else isn't Unity's.
+        if std::fs::metadata(&info).map_or(true, |m| m.len() > 4096) {
+            return Vec::new();
+        }
+        let text = std::fs::read_to_string(&info).unwrap_or_default();
+        let mut lines = text.lines().map(str::trim);
+        let ok = |s: &&str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && *s != "."
+                && *s != ".."
+                && !s.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        };
+        let (Some(company), Some(product)) = (lines.next().filter(ok), lines.next().filter(ok))
+        else {
+            return Vec::new();
+        };
+        let rel = format!("{company}\\{product}");
+        let mut out = Vec::new();
+        if let Some(real) =
+            layout::real_path(&self.roots, Zone::LocalLow, &rel).filter(|r| Path::new(r).is_dir())
+        {
+            out.push(Discovered::Files {
+                zone: Zone::LocalLow,
+                rel: rel.clone(),
+                real,
+            });
+        }
+        let key = format!("Software\\{rel}");
+        if layout::game_registry_key(&key).is_some() && reg::exists(&key) {
+            out.push(Discovered::Registry(key));
+        }
+        out
+    }
+
+    /// Where player 1's saves are best shown: a game's folder in Windows' data folders
+    /// before one in its own folder, a folder of saves there before any other file.
+    fn best_place(&self) -> Option<(Zone, String, String)> {
+        let rank = |zone: Zone, rel: &str| match zone {
+            Zone::GameDir if layout::strict_in_game_dir(rel) => 1,
+            Zone::GameDir => 2,
+            _ => 0,
+        };
+        self.discovered()
+            .into_iter()
+            .filter_map(|d| match d {
+                Discovered::Files { zone, rel, real } if Path::new(&real).exists() => {
+                    Some((zone, rel, real))
+                }
+                _ => None,
+            })
+            .min_by_key(|(zone, rel, _)| rank(*zone, rel))
+    }
+
+    /// Notes where player 1's saves are by hand (a folder the player picked).
+    pub fn add_discovered_folder(&self, folder: &Path) -> Result<(), SaveError> {
+        let full = folder.to_string_lossy().into_owned();
+        let Some((zone, rel)) = layout::classify(&self.roots, &full) else {
+            return Err(SaveError::Io(format!(
+                "{full} isn't a folder of the game's saves (Windows' data folders, Saved Games, Documents or the game's folder)"
+            )));
+        };
+        let mut all = self.discovered();
+        let line = Discovered::Files {
+            zone,
+            rel,
+            real: full,
+        };
+        if !all.contains(&line) {
+            all.push(line);
+        }
+        let dir = self.player_dir(0);
+        std::fs::create_dir_all(&dir).map_err(|e| io("making", &dir, e))?;
+        let text: String = all.iter().map(|d| d.to_line() + "\r\n").collect();
+        atomic_write(&dir.join(layout::DISCOVERED), text.as_bytes())
+            .map_err(|e| io("writing", &dir, e))
+    }
+
+    // ---- who's running ----
+
+    /// Holds player `slot` for a run of the game: another start as that player is
+    /// refused while it's held (`PlayerLock`).
+    pub fn lock_player(&self, slot: u32) -> Result<PlayerLock, SaveError> {
+        if slot >= layout::MAX_PLAYERS {
+            return Err(SaveError::BadPlayer(slot + 1));
+        }
+        let dir = self.player_dir(slot);
+        std::fs::create_dir_all(&dir).map_err(|e| io("making", &dir, e))?;
+        PlayerLock::take(&dir.join("running.lock")).ok_or(SaveError::Running(slot + 1))
+    }
+
+    /// The first player no run holds, from `from` up, held for this run.
+    pub fn lock_first_free(&self, from: u32) -> Option<(u32, PlayerLock)> {
+        (from..layout::MAX_PLAYERS).find_map(|s| self.lock_player(s).ok().map(|l| (s, l)))
+    }
+
+    /// The players a run of the game holds now.
+    pub fn running(&self) -> Vec<u32> {
+        (0..layout::MAX_PLAYERS)
+            .filter(|s| {
+                let p = self.player_dir(*s).join("running.lock");
+                p.exists() && PlayerLock::take(&p).is_none()
+            })
+            .collect()
+    }
+
+    fn not_running(&self) -> Result<(), SaveError> {
+        match self.running().first() {
+            Some(s) => Err(SaveError::Running(s + 1)),
+            None => Ok(()),
+        }
+    }
+
+    // ---- listing ----
+
+    /// Every player's saves (players 1 to 4).
+    pub fn inspect(&self) -> Vec<PlayerSaves> {
+        let running = self.running();
+        let best = self.best_place();
+        (0..layout::MAX_PLAYERS)
+            .map(|slot| {
+                let mut p = PlayerSaves {
+                    slot,
+                    running: running.contains(&slot),
+                    backups: self.backups(slot),
+                    ..PlayerSaves::default()
+                };
+                let add = |path: &Path, kind: SourceKind, p: &mut PlayerSaves| {
+                    let (n, bytes, newest) = tree_stats(path);
+                    if n > 0 {
+                        p.files += n;
+                        p.bytes += bytes;
+                        p.newest = p.newest.max(newest);
+                        if !p.kinds.contains(&kind) {
+                            p.kinds.push(kind);
+                        }
+                    }
+                };
+                if slot == 0 {
+                    for d in self.discovered() {
+                        if let Discovered::Files { real, .. } = &d {
+                            add(Path::new(real), SourceKind::Files, &mut p);
+                        }
+                        if let Discovered::Registry(k) = &d
+                            && reg::exists(k)
+                            && !p.kinds.contains(&SourceKind::Prefs)
+                        {
+                            p.kinds.push(SourceKind::Prefs);
+                        }
+                    }
+                    p.folder = best.as_ref().map(|(.., real)| PathBuf::from(real));
+                } else {
+                    let dir = self.player_dir(slot);
+                    add(&dir.join("fs"), SourceKind::Files, &mut p);
+                    add(&dir.join(layout::STEAM_REMOTE), SourceKind::Steam, &mut p);
+                    if reg::exists(&layout::registry_key(&self.id, slot)) {
+                        p.kinds.push(SourceKind::Prefs);
+                    }
+                    // The same game folder as player 1's, when this player has it.
+                    let fs = dir.join("fs");
+                    p.folder = best
+                        .as_ref()
+                        .map(|(zone, rel, _)| layout::sandbox_path(&fs, *zone, rel))
+                        .filter(|f| f.exists())
+                        .or_else(|| Some(fs).filter(|f| f.exists()));
+                }
+                for (path, kind) in self.store_entries(slot) {
+                    add(&path, kind, &mut p);
+                }
+                p
+            })
+            .collect()
+    }
+
+    /// A player's backups, newest first.
+    pub fn backups(&self, slot: u32) -> Vec<Backup> {
+        let dir = self.player_dir(slot).join(layout::BACKUPS);
+        let mut v: Vec<Backup> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| Backup {
+                id: e.file_name().to_string_lossy().into_owned(),
+                path: e.path(),
+                when: e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.created().or_else(|_| m.modified()).ok()),
+            })
+            .collect();
+        // Newest first: by the id's second, then by when the folder was made. By id alone,
+        // two made in one second went by their reasons' names ("before-restore" ahead of
+        // a later "before-reset"), and pruning to the newest five could drop the newest.
+        let second = |b: &Backup| b.id.get(..15).map(str::to_string).unwrap_or_default();
+        v.sort_by(|a, b| {
+            second(b)
+                .cmp(&second(a))
+                .then(b.when.cmp(&a.when))
+                .then(b.id.cmp(&a.id))
+        });
+        v
+    }
+
+    // ---- ids ----
+
+    /// The tokens player `slot`'s ids are in save names as; player 1's include the
+    /// game's own Steam account's, which its saves may be keyed by.
+    fn tokens(&self, slot: u32) -> Vec<Vec<String>> {
+        let Some(peer) = peerparty_core::Identity::ensure_slot(&self.identity, slot) else {
+            return Vec::new();
+        };
+        let mut v = Vec::new();
+        if slot == 0 {
+            for d in self.discovered() {
+                if let Discovered::SteamId(real) = d {
+                    v.push(layout::id_tokens(&peer.0, real));
+                }
+            }
+        }
+        v.push(layout::id_tokens(&peer.0, layout::lan_steam_id(&peer.0)));
+        v.push(layout::id_tokens(
+            &peer.0,
+            layout::legacy_lan_steam_id(&peer.0),
+        ));
+        v
+    }
+
+    /// (from, to) token lists for renaming `from`'s ids to `to`'s.
+    fn remap_pairs(&self, from: u32, to: u32) -> (Vec<String>, Vec<String>) {
+        let to_set = self.tokens(to).into_iter().next().unwrap_or_default();
+        let (mut f, mut t) = (Vec::new(), Vec::new());
+        for set in self.tokens(from) {
+            for (a, b) in set.into_iter().zip(to_set.iter()) {
+                f.push(a);
+                t.push(b.clone());
+            }
+        }
+        (f, t)
+    }
+
+    /// PeerParty's stores' entries for player `slot` (named by one of its ids).
+    fn store_entries(&self, slot: u32) -> Vec<(PathBuf, SourceKind)> {
+        let tokens: Vec<String> = self.tokens(slot).into_iter().flatten().collect();
+        let Some(game) = self
+            .exe
+            .as_deref()
+            .and_then(|e| e.file_stem())
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        else {
+            return Vec::new();
+        };
+        let matches = |name: &str| {
+            tokens.iter().any(|t| {
+                layout::remap_name(name, std::slice::from_ref(t), &["\u{1}".to_string()]).is_some()
+            })
+        };
+        let mut out = Vec::new();
+        for (sdk, kind) in STORES {
+            let base = self.data.join(sdk).join(&game);
+            // Entries keyed by id are at most two folders down (`<game>\<id>`,
+            // `<game>\<scope>\<id>.json`). Skip descending into a directory that already
+            // matched so nested files containing the same id aren't double-counted or copied.
+            for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if matches(&name) {
+                    out.push((e.path(), *kind));
+                    continue;
+                }
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    for child in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+                        let child_name = child.file_name().to_string_lossy().into_owned();
+                        if matches(&child_name) {
+                            out.push((child.path(), *kind));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}

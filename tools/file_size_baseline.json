@@ -138,8 +138,6 @@
   "protocol/src/ipc.rs": 1434,
   "protocol/src/saves.rs": 1548,
   "protocol/src/session.rs": 1485,
-  "scan/src/mainexe.rs": 1089,
-  "scan/src/saves.rs": 2288,
   "shell_ui/src/chrome.rs": 1498,
   "shell_ui/src/desktop/actions.rs": 1197,
   "shell_ui/src/desktop/game/details.rs": 1052,

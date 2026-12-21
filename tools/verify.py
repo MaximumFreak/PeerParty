@@ -32,6 +32,13 @@ DOC_CRATES_WIN = frozenset({
     "peerparty_core",
     "peerparty_hook_rt",
     "peerparty_rt",
+    "peerparty_scan",
+    "peerparty_sys",
+    "peerparty_ui_kit",
+    "peerparty_layout",
+    "peerparty_overlay",
+    "peerparty_steamos",
+    "peerparty_perf",
 })
 DOC_CRATES_LINUX = frozenset({
     "peerparty_base",
@@ -39,6 +46,13 @@ DOC_CRATES_LINUX = frozenset({
     "peerparty_vk_proto",
     "peerparty_core",
     "peerparty_rt",
+    "peerparty_scan",
+    "peerparty_sys",
+    "peerparty_ui_kit",
+    "peerparty_layout",
+    "peerparty_overlay",
+    "peerparty_steamos",
+    "peerparty_perf",
 })
 
 

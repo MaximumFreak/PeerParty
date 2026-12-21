@@ -28,7 +28,7 @@ unimplemented = "deny"
 unwrap_used = "deny"
 
 [workspace.dependencies]
-eframe = { version = "0.37", default-features = false }
+eframe = { version = "0.37", default-features = false, features = ["x11", "wayland"] }
 image = { version = "0.25", default-features = false }
 libc = "0.2"
 regex = "1"

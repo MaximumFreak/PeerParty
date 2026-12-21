@@ -333,11 +333,16 @@ jobs:
           if ($appArgs.Count -eq 0) { throw "No app workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @appArgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "app clippy failed" }
-          if (($env:APP_PKGS -split '\s+') -contains "peerparty_rt") {
+          $docAllow = @("peerparty_rt", "peerparty_scan", "peerparty_sys", "peerparty_ui_kit", "peerparty_layout", "peerparty_overlay", "peerparty_steamos", "peerparty_perf")
+          $docArgs = @()
+          foreach ($pkg in (($env:APP_PKGS -split '\s+') | Where-Object { $_ -and ($docAllow -contains $_) })) {
+            $docArgs += @("-p", $pkg)
+          }
+          if ($docArgs.Count -gt 0) {
             $env:RUSTDOCFLAGS = "-D warnings"
-            cargo doc --locked --no-deps -p peerparty_rt
+            cargo doc --locked --no-deps @docArgs
             Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue
-            if ($LASTEXITCODE -ne 0) { throw "peerparty_rt rustdoc check failed" }
+            if ($LASTEXITCODE -ne 0) { throw "Tier 2a rustdoc check failed" }
           }
           cargo nextest run --profile ci --locked @appArgs
           if ($LASTEXITCODE -ne 0) { throw "app nextest failed" }
@@ -638,7 +643,7 @@ jobs:
           DOC_ARGS=()
           for pkg in $CORE_PKGS $LINUX_PKGS; do
             case "$pkg" in
-              peerparty_base|peerparty_protocol|peerparty_vk_proto|peerparty_core|peerparty_rt)
+              peerparty_base|peerparty_protocol|peerparty_vk_proto|peerparty_core|peerparty_rt|peerparty_scan|peerparty_sys|peerparty_ui_kit|peerparty_layout|peerparty_overlay|peerparty_steamos|peerparty_perf)
                 DOC_ARGS+=(-p "$pkg")
                 ;;
             esac

@@ -1,0 +1,320 @@
+//! Filesystem helpers, per-player lock files, and known/Wine save roots.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use peerparty_protocol::saves::{self as layout, Roots, Zone};
+
+use super::{MAX_COPY, SaveError, atomic_write, io};
+
+/// The launcher's note of a game (`manifest.json`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Manifest {
+    pub(super) exe: String,
+    pub(super) game_root: Option<String>,
+    pub(super) save_paths: Vec<String>,
+}
+
+impl Manifest {
+    pub(super) fn read(dir: &Path) -> Option<Manifest> {
+        serde_json::from_str(&std::fs::read_to_string(dir.join(layout::MANIFEST)).ok()?).ok()
+    }
+
+    pub(super) fn write(&self, dir: &Path) {
+        if std::fs::create_dir_all(dir).is_ok()
+            && let Ok(text) = serde_json::to_string_pretty(self)
+        {
+            let _ = atomic_write(&dir.join(layout::MANIFEST), text.as_bytes());
+        }
+    }
+}
+
+/// A run's hold on a player: an open lock file no one else may open.
+pub struct PlayerLock {
+    _file: std::fs::File,
+}
+
+impl PlayerLock {
+    pub(super) fn take(path: &Path) -> Option<PlayerLock> {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            o.share_mode(0);
+        }
+        let f = o.open(path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: `f` is a live open file descriptor; `flock` only sets an advisory lock.
+            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                return None;
+            }
+        }
+        Some(PlayerLock { _file: f })
+    }
+}
+
+/// Windows' folders for programs' data, as Explorer has them.
+pub fn known_roots() -> Roots {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{
+            FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow,
+            FOLDERID_RoamingAppData, FOLDERID_SavedGames, SHGetKnownFolderPath,
+        };
+        let get = |id: &windows_sys::core::GUID| -> Option<String> {
+            let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+            // SAFETY: `id` is a valid KNOWNFOLDERID pointer and `p` receives a CoTaskMem-allocated PWSTR.
+            let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) };
+            let ok = hr >= 0 && !p.is_null();
+            let s = ok.then(|| {
+                let mut n = 0;
+                loop {
+                    // SAFETY: On success, `p` is a non-null NUL-terminated UTF-16 string valid until `CoTaskMemFree`.
+                    let ch = unsafe { *p.add(n) };
+                    if ch == 0 {
+                        break;
+                    }
+                    n += 1;
+                }
+                // SAFETY: Units `0..n` were verified initialized before the NUL terminator.
+                let units = unsafe { std::slice::from_raw_parts(p, n) };
+                String::from_utf16_lossy(units)
+            });
+            if !p.is_null() {
+                // SAFETY: `p` was allocated by `SHGetKnownFolderPath` via COM task memory.
+                unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(p.cast()) };
+            }
+            s
+        };
+        Roots {
+            local_low: get(&FOLDERID_LocalAppDataLow),
+            local: get(&FOLDERID_LocalAppData),
+            roaming: get(&FOLDERID_RoamingAppData),
+            documents: get(&FOLDERID_Documents),
+            saved_games: get(&FOLDERID_SavedGames),
+            ..Roots::default()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        wine_prefix_roots(
+            std::env::var_os("STEAM_COMPAT_DATA_PATH")
+                .map(PathBuf::from)
+                .as_deref(),
+            std::env::var_os("WINEPREFIX").map(PathBuf::from).as_deref(),
+            std::env::var("USER").ok().as_deref(),
+        )
+    }
+}
+
+/// Resolves Windows user-profile save folders inside a Proton `compatdata` or Wine prefix
+/// (`drive_c/users/steamuser` or `drive_c/users/<USER>`) so save isolation & backup work
+/// natively on Linux and SteamOS.
+#[cfg_attr(windows, allow(dead_code, reason = "used only on non-Windows targets"))]
+pub(super) fn wine_prefix_roots(
+    compat_data: Option<&Path>,
+    wineprefix: Option<&Path>,
+    user: Option<&str>,
+) -> Roots {
+    let pfx = wineprefix
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            compat_data
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|d| d.join("pfx"))
+        });
+    let Some(pfx) = pfx else {
+        return Roots::default();
+    };
+    let users = pfx.join("drive_c").join("users");
+    let mut cands = vec![users.join("steamuser")];
+    if let Some(u) = user.filter(|u| !u.is_empty()) {
+        cands.push(users.join(u));
+    }
+    cands.push(users.join("Public"));
+    let Some(home) = cands.into_iter().find(|p| p.is_dir()) else {
+        return Roots::default();
+    };
+    let dir = |p: PathBuf| p.is_dir().then(|| p.to_string_lossy().into_owned());
+    Roots {
+        local_low: dir(home.join("AppData/LocalLow")),
+        local: dir(home.join("AppData/Local")),
+        roaming: dir(home.join("AppData/Roaming")),
+        documents: dir(home.join("Documents")),
+        saved_games: dir(home.join("Saved Games")),
+        ..Roots::default()
+    }
+}
+
+/// Leftover atomic copy-up/seed staging files (`*.peerparty-copy`) from an interrupted
+/// copy must never be counted, snapshotted, or installed as player saves.
+pub(super) fn is_staging_copy(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".peerparty-copy"))
+}
+
+/// The game folders (`seed_root`s) a snapshot's `fs` holds, by zone.
+pub(super) fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
+    let mut out = Vec::new();
+    for zone in Zone::ALL {
+        let base = fs.join(zone.dir_name());
+        // Down to the seed depth (the game's folder in the zone); in the game's own
+        // folder, each file.
+        fn walk(base: &Path, p: &Path, zone: Zone, out: &mut Vec<(Zone, String)>) {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                let path = e.path();
+                if is_staging_copy(&path) {
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(base)
+                    .map(|r| r.to_string_lossy().replace('/', "\\"))
+                    .unwrap_or_default();
+                let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                let deep_enough = if zone == Zone::GameDir {
+                    !is_dir
+                } else {
+                    rel.split('\\').count() >= zone.seed_depth(&rel)
+                };
+                if deep_enough || !is_dir {
+                    out.push((zone, rel));
+                } else {
+                    walk(base, &path, zone, out);
+                }
+            }
+        }
+        walk(&base, &base, zone, &mut out);
+    }
+    out
+}
+
+/// Files, bytes and the newest file's time under `p` (looking at no more than 50,000).
+pub(super) fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
+    fn walk(p: &Path, acc: &mut (usize, u64, Option<SystemTime>), seen: &mut usize) {
+        if is_staging_copy(p) {
+            return;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
+            return;
+        };
+        *seen += 1;
+        if *seen > 50_000 || meta.file_type().is_symlink() || is_junction(p) {
+            return;
+        }
+        if meta.is_dir() {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                walk(&e.path(), acc, seen);
+            }
+        } else {
+            acc.0 += 1;
+            acc.1 += meta.len();
+            acc.2 = acc.2.max(meta.modified().ok());
+        }
+    }
+    let mut acc = (0, 0, None);
+    walk(p, &mut acc, &mut 0);
+    acc
+}
+
+/// Copies `from` (a file or a folder) to `to`, links and junctions left out; `budget` is
+/// what may still be copied. The files copied.
+pub(super) fn copy_tree(
+    from: &Path,
+    to: &Path,
+    budget: &mut u64,
+    what: &str,
+) -> Result<usize, SaveError> {
+    if is_staging_copy(from) {
+        return Ok(0);
+    }
+    let meta = std::fs::symlink_metadata(from).map_err(|e| io("reading", from, e))?;
+    if meta.file_type().is_symlink() || is_junction(from) {
+        return Ok(0);
+    }
+    if meta.is_dir() {
+        std::fs::create_dir_all(to).map_err(|e| io("making", to, e))?;
+        let mut n = 0;
+        for e in std::fs::read_dir(from)
+            .map_err(|e| io("reading", from, e))?
+            .flatten()
+        {
+            n += copy_tree(&e.path(), &to.join(e.file_name()), budget, what)?;
+        }
+        return Ok(n);
+    }
+    if meta.len() > *budget {
+        return Err(SaveError::TooBig {
+            what: what.to_string(),
+            mb: MAX_COPY >> 20,
+        });
+    }
+    *budget -= meta.len();
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
+    }
+    std::fs::copy(from, to).map_err(|e| io("copying", from, e))?;
+    Ok(1)
+}
+
+#[cfg(windows)]
+pub(super) fn is_junction(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const DIR: u32 = 0x10;
+    const REPARSE: u32 = 0x400;
+    std::fs::symlink_metadata(p)
+        .is_ok_and(|m| (m.file_attributes() & (DIR | REPARSE)) == (DIR | REPARSE))
+}
+
+#[cfg(not(windows))]
+pub(super) fn is_junction(_: &Path) -> bool {
+    false
+}
+
+pub(super) fn remove_any(p: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() && !is_junction(p) => {
+            std::fs::remove_dir_all(p)
+        }
+        Ok(m) if m.is_dir() || is_junction(p) => std::fs::remove_dir(p),
+        Ok(_) => std::fs::remove_file(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Renames entries under `dir` whose names hold one of `from`'s tokens to `to`'s
+/// (deepest first). The entries renamed.
+pub(super) fn rename_tokens(
+    dir: &Path,
+    from: &[String],
+    to: &[String],
+) -> Result<usize, SaveError> {
+    let mut n = 0;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(0);
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            n += rename_tokens(&path, from, to)?;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(new) = layout::remap_name(&name, from, to) {
+            let dest = path.with_file_name(&new);
+            // On case-insensitive filesystems (Windows), removing `dest` when only case
+            // differs would delete `path` itself before the rename.
+            if !name.eq_ignore_ascii_case(&new) {
+                remove_any(&dest).map_err(|e| io("replacing", &dest, e))?;
+            }
+            std::fs::rename(&path, &dest).map_err(|e| io("renaming", &path, e))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
