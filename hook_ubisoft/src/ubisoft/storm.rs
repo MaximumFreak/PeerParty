@@ -291,7 +291,8 @@ pub fn handle_http(
 
     // 3. OnlineConfigService (Quazal bootstrap config).
     if lower.contains("onlineconfigservice") || lower.contains("getonlineconfig") {
-        let sandbox_url = format!("prudp:/address={lan_ip};port={auth_port}");
+        // The Auth server listens on this copy's own address only.
+        let sandbox_url = format!("prudp:/address={server_ip};port={auth_port}");
         let ws_url = format!("https://{server_ip}/");
         let body = format!(
             r#"[{{"Name":"SandboxUrl","Values":[{}]}},{{"Name":"SandboxUrlWS","Values":[{}]}},{{"Name":"uplay_DownloadIndexUrl","Values":[]}},{{"Name":"ConnectionTimeout","Values":["30000"]}}]"#,

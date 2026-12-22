@@ -513,6 +513,8 @@ impl QuazalEndpoint {
     }
 }
 
+#[path = "quazal_classic.rs"]
+pub(super) mod classic;
 #[path = "quazal_rmc.rs"]
 mod rmc_dispatch;
 
@@ -562,6 +564,7 @@ fn bind_quazal_udp(ip: Ipv4Addr, preferred_port: u16, is_auth: bool, secure_port
         "peerparty-ubisoft-quazal-secure"
     };
     let mut endpoint = QuazalEndpoint::new(is_auth, ip, secure_port);
+    let mut classic = classic::Classic::default();
     let builder = std::thread::Builder::new().name(name.into());
     if let Err(e) = builder.spawn(move || {
         let mut buf = [0u8; prudp::MAX_PACKET_SIZE];
@@ -569,7 +572,11 @@ fn bind_quazal_udp(ip: Ipv4Addr, preferred_port: u16, is_auth: bool, secure_port
             let Ok((n, peer)) = sock.recv_from(&mut buf) else {
                 continue;
             };
-            for reply in endpoint.handle_datagram(&buf[..n], peer) {
+            let replies = classic
+                .handle(&mut endpoint, &buf[..n], peer)
+                .unwrap_or_else(|| endpoint.handle_datagram(&buf[..n], peer));
+            super::packet_trace::datagram(is_auth, &buf[..n], replies.len());
+            for reply in replies {
                 let _ = sock.send_to(&reply, peer);
             }
         }

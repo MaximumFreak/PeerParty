@@ -467,7 +467,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### aead 0.5.2, base64ct 1.8.3, block-buffer 0.10.4, chacha20 0.9.1, chacha20poly1305 0.10.1, cipher 0.4.4 and 15 more
+### aead 0.5.2, base64ct 1.8.3, block-buffer 0.10.4, chacha20 0.9.1, chacha20poly1305 0.10.1, cipher 0.4.4 and 17 more
 
 - aead 0.5.2 (MIT OR Apache-2.0), https://github.com/RustCrypto/traits
 - base64ct 1.8.3 (Apache-2.0 OR MIT), https://github.com/RustCrypto/formats
@@ -479,6 +479,7 @@ DEALINGS IN THE SOFTWARE.
 - cpufeatures 0.2.17 (MIT OR Apache-2.0), https://github.com/RustCrypto/utils
 - crypto-common 0.1.7 (MIT OR Apache-2.0), https://github.com/RustCrypto/traits
 - der 0.7.10 (Apache-2.0 OR MIT), https://github.com/RustCrypto/formats/tree/master/der
+- des 0.8.1 (MIT OR Apache-2.0), https://github.com/RustCrypto/block-ciphers
 - digest 0.10.7 (MIT OR Apache-2.0), https://github.com/RustCrypto/traits
 - hkdf 0.12.4 (MIT OR Apache-2.0), https://github.com/RustCrypto/KDFs/
 - hmac 0.12.1 (MIT OR Apache-2.0), https://github.com/RustCrypto/MACs
@@ -489,6 +490,7 @@ DEALINGS IN THE SOFTWARE.
 - sha2 0.10.9 (MIT OR Apache-2.0), https://github.com/RustCrypto/hashes
 - signature 2.2.0 (Apache-2.0 OR MIT), https://github.com/RustCrypto/traits/tree/master/signature
 - spki 0.7.3 (Apache-2.0 OR MIT), https://github.com/RustCrypto/formats/tree/master/spki
+- tiger 0.2.1 (MIT OR Apache-2.0), https://github.com/RustCrypto/hashes
 - universal-hash 0.5.1 (MIT OR Apache-2.0), https://github.com/RustCrypto/traits
 
 ```text
@@ -2837,6 +2839,38 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ```text
 Copyright (c) 2020-2023 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### des 0.8.1
+
+- des 0.8.1 (MIT OR Apache-2.0), https://github.com/RustCrypto/block-ciphers
+
+```text
+Copyright (c) 2017 Gulshan Singh, Antoni Boucher, Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -6965,6 +6999,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### tiger 0.2.1
+
+- tiger 0.2.1 (MIT OR Apache-2.0), https://github.com/RustCrypto/hashes
+
+```text
+Copyright (c) 2021 RustCrypto Developers
+Copyright (c) 2020 Ulrik Mikaelsson
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 ### tracing 0.1.44, tracing-core 0.1.36
