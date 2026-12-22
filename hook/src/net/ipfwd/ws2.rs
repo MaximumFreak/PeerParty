@@ -507,6 +507,10 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.connect.get() else {
             return -1;
         };
+        if IN_CONNECT_OUTER.with(|f| f.get()) {
+            // SAFETY: Pass-through if a third-party hook re-enters the exported `connect`.
+            return unsafe { real.call(s, name, len) };
+        }
         let vlan_active = crate::net::vlan::active();
         let pp_caller = crate::net::vlan::caller_is_peerparty();
         let own = vlan_active && pp_caller;
@@ -623,6 +627,10 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.wsaconnect.get() else {
             return -1;
         };
+        if IN_CONNECT_OUTER.with(|f| f.get()) {
+            // SAFETY: Pass-through if a third-party hook re-enters the exported `WSAConnect`.
+            return unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
+        }
         let vlan_active = crate::net::vlan::active();
         let pp_caller = crate::net::vlan::caller_is_peerparty();
         let own = vlan_active && pp_caller;

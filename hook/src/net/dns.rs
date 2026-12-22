@@ -748,12 +748,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_gai_outer(
-        node: *const i8,
-        service: *const i8,
-        hints: *const core::ffi::c_void,
-        result: *mut *mut u8,
+        node: *const i8, service: *const i8, hints: *const core::ffi::c_void, result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = HOOKS.gai.get() else { return 11001 };
+        // SAFETY: Pass-through if a third-party hook re-enters the exported `getaddrinfo`.
+        if IN_DNS_OUTER.with(|f| f.get()) { return unsafe { hook.call(node, service, hints, result) }; }
         if !node.is_null() && redirect(&host_a(node)).is_some() {
             // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
             return unsafe { gai_impl("dns getaddrinfo", node, service, result, |n| hook.call(n, service, hints, result)) };
@@ -784,12 +783,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_gaiw_outer(
-        node: *const u16,
-        service: *const u16,
-        hints: *const core::ffi::c_void,
-        result: *mut *mut u8,
+        node: *const u16, service: *const u16, hints: *const core::ffi::c_void, result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiw.get() else { return 11001 };
+        // SAFETY: Pass-through if a third-party hook re-enters the exported `GetAddrInfoW`.
+        if IN_DNS_OUTER.with(|f| f.get()) { return unsafe { hook.call(node, service, hints, result) }; }
         if !node.is_null() && redirect(&host_w(node)).is_some() {
             // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
             return unsafe { gai_impl("dns GetAddrInfoW", node, service, result, |n| hook.call(n, service, hints, result)) };
@@ -832,6 +830,8 @@ crate::sys::ffi::ffi_fn! {
         completion: *mut core::ffi::c_void, handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiexw.get() else { return 11001 };
+        // SAFETY: Pass-through if a third-party hook re-enters the exported `GetAddrInfoExW`.
+        if IN_DNS_OUTER.with(|f| f.get()) { return unsafe { hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle) }; }
         if !name.is_null() && redirect(&host_w(name)).is_some() {
             // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
             return unsafe {
