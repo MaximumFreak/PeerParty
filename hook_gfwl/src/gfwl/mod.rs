@@ -76,12 +76,14 @@ pub fn init(loaded_mods: &[(usize, String)]) {
         return;
     }
     let imports_xlive = loaded_mods.iter().any(|(base, _)| {
+        // SAFETY: `base` comes from the caller's list of currently loaded PE module base addresses.
         !unsafe { pe::ordinal_imports(*base as *const u8, "xlive.dll") }.is_empty()
     });
     if !imports_xlive {
         return;
     }
 
+    // SAFETY: `VirtualAlloc` with a null base reserves and commits one fresh RW page owned by this process.
     let page = unsafe {
         VirtualAlloc(
             std::ptr::null(),
@@ -94,6 +96,7 @@ pub fn init(loaded_mods: &[(usize, String)]) {
         log!("gfwl: failed to allocate synthetic module page");
         return;
     }
+    // SAFETY: `page` is a non-null, writable 4096-byte page just returned by `VirtualAlloc`.
     unsafe { page.cast::<u16>().write(0x5A4D) };
     SYNTHETIC_HANDLE.store(page as usize, Ordering::Release);
     SYNTHETIC_ACTIVE.store(true, Ordering::Release);
@@ -126,11 +129,13 @@ pub fn on_module_loaded(base: usize, full: &str) {
 }
 
 fn patch_module_imports(base: usize) -> usize {
+    // SAFETY: `base` is a loaded PE module base reported by the loader.
     let imps = unsafe { pe::ordinal_imports(base as *const u8, "xlive.dll") };
     let mut bound = 0usize;
     for imp in imps {
         if imp.ordinal != 0 {
             if let Some(addr) = ordinals::resolve_ordinal(imp.ordinal) {
+                // SAFETY: `imp.slot` is a valid IAT entry inside the loaded module's import table.
                 if unsafe { pe::write_slot(imp.slot, addr) } {
                     bound += 1;
                 }
@@ -144,6 +149,7 @@ fn patch_module_imports(base: usize) -> usize {
 
 fn is_xlive_ansi(ptr: *const u8) -> bool {
     let _err = LastErrorGuard::new();
+    // SAFETY: `bounded_cstr` checks null and reads at most 4096 bytes until NUL.
     let Some(cstr) = (unsafe { crate::sys::ffi::bounded_cstr(ptr.cast(), 4096) }) else {
         return false;
     };
@@ -156,6 +162,7 @@ fn is_xlive_ansi(ptr: *const u8) -> bool {
 
 fn is_xlive_wide(ptr: *const u16) -> bool {
     let _err = LastErrorGuard::new();
+    // SAFETY: `read_unaligned_utf16` checks null and reads at most 4096 code units until NUL.
     let Some(s) = (unsafe { crate::sys::ffi::read_unaligned_utf16(ptr, 4096) }) else {
         return false;
     };
@@ -168,6 +175,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `GetModuleHandleA`.
         DETOUR_GMHA.call_or(0, |orig| unsafe { orig.call(name) })
     }
 }
@@ -177,6 +185,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `GetModuleHandleW`.
         DETOUR_GMHW.call_or(0, |orig| unsafe { orig.call(name) })
     }
 }
@@ -185,10 +194,12 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_gmhexa(flags: u32, name: *const u8, out: *mut usize) -> i32 {
         if flags & 0x4 == 0 && is_xlive_ansi(name) {
             if !out.is_null() {
+                // SAFETY: Caller passed a non-null `phModule` out-pointer per the `GetModuleHandleExA` contract.
                 unsafe { out.write_unaligned(SYNTHETIC_HANDLE.load(Ordering::Acquire)) };
             }
             return 1;
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `GetModuleHandleExA`.
         DETOUR_GMHEXA.call_or(0, |orig| unsafe { orig.call(flags, name, out) })
     }
 }
@@ -197,10 +208,12 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_gmhexw(flags: u32, name: *const u16, out: *mut usize) -> i32 {
         if flags & 0x4 == 0 && is_xlive_wide(name) {
             if !out.is_null() {
+                // SAFETY: Caller passed a non-null `phModule` out-pointer per the `GetModuleHandleExW` contract.
                 unsafe { out.write_unaligned(SYNTHETIC_HANDLE.load(Ordering::Acquire)) };
             }
             return 1;
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `GetModuleHandleExW`.
         DETOUR_GMHEXW.call_or(0, |orig| unsafe { orig.call(flags, name, out) })
     }
 }
@@ -210,6 +223,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `LoadLibraryA`.
         DETOUR_LLA.call_or(0, |orig| unsafe { orig.call(name) })
     }
 }
@@ -219,6 +233,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `LoadLibraryW`.
         DETOUR_LLW.call_or(0, |orig| unsafe { orig.call(name) })
     }
 }
@@ -228,6 +243,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_ansi(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `LoadLibraryExA`.
         DETOUR_LLEXA.call_or(0, |orig| unsafe { orig.call(name, file, flags) })
     }
 }
@@ -237,6 +253,7 @@ crate::sys::ffi::ffi_fn! {
         if is_xlive_wide(name) {
             return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `LoadLibraryExW`.
         DETOUR_LLEXW.call_or(0, |orig| unsafe { orig.call(name, file, flags) })
     }
 }
@@ -249,6 +266,7 @@ crate::sys::ffi::ffi_fn! {
             let addr = name as usize;
             if addr == 0 {
                 err.disarm();
+                // SAFETY: `SetLastError` is thread-local and always safe to call.
                 unsafe { SetLastError(ERROR_PROC_NOT_FOUND) };
                 return 0;
             }
@@ -259,9 +277,11 @@ crate::sys::ffi::ffi_fn! {
                 }
                 ordinals::log_missing_ordinal(ord);
                 err.disarm();
+                // SAFETY: `SetLastError` is thread-local and always safe to call.
                 unsafe { SetLastError(ERROR_PROC_NOT_FOUND) };
                 return 0;
             }
+            // SAFETY: `bounded_cstr` checks null and reads at most 4096 bytes until NUL.
             if let Some(cstr) = unsafe { crate::sys::ffi::bounded_cstr(name.cast(), 4096) }
                 && let Ok(s) = cstr.to_str()
             {
@@ -271,19 +291,24 @@ crate::sys::ffi::ffi_fn! {
                 ordinals::log_missing_name(s);
             }
             err.disarm();
+            // SAFETY: `SetLastError` is thread-local and always safe to call.
             unsafe { SetLastError(ERROR_PROC_NOT_FOUND) };
             return 0;
         }
+        // SAFETY: Forwards the caller's unchanged arguments to the hooked `GetProcAddress`.
         DETOUR_GPA.call_or(0, |orig| unsafe { orig.call(module, name) })
     }
 }
 
 fn install_loader_hooks() {
+    // SAFETY: `wide("kernelbase.dll")` / `wide("kernel32.dll")` produce NUL-terminated UTF-16 slices.
     let kb = unsafe { GetModuleHandleW(wide("kernelbase.dll").as_ptr()) };
+    // SAFETY: Same as above for `kernel32.dll`.
     let k32 = unsafe { GetModuleHandleW(wide("kernel32.dll").as_ptr()) };
     let find = |sym: &CStr| -> Option<*const ()> {
         for dll in [kb, k32] {
             if !dll.is_null()
+                // SAFETY: `dll` is a valid loaded module handle and `sym` is a NUL-terminated ASCII name.
                 && let Some(p) = unsafe { GetProcAddress(dll, sym.as_ptr().cast()) }
             {
                 return Some(p as *const ());
@@ -292,38 +317,47 @@ fn install_loader_hooks() {
         None
     };
     if let Some(p) = find(c"GetModuleHandleA") {
+        // SAFETY: `p` is the Win32 `GetModuleHandleA` export matching `GetModuleHandleAFn`.
         let t: GetModuleHandleAFn = unsafe { std::mem::transmute(p) };
         DETOUR_GMHA.arm(t, detour_gmha, "gfwl", "GetModuleHandleA");
     }
     if let Some(p) = find(c"GetModuleHandleW") {
+        // SAFETY: `p` is the Win32 `GetModuleHandleW` export matching `GetModuleHandleWFn`.
         let t: GetModuleHandleWFn = unsafe { std::mem::transmute(p) };
         DETOUR_GMHW.arm(t, detour_gmhw, "gfwl", "GetModuleHandleW");
     }
     if let Some(p) = find(c"GetModuleHandleExA") {
+        // SAFETY: `p` is the Win32 `GetModuleHandleExA` export matching `GetModuleHandleExAFn`.
         let t: GetModuleHandleExAFn = unsafe { std::mem::transmute(p) };
         DETOUR_GMHEXA.arm(t, detour_gmhexa, "gfwl", "GetModuleHandleExA");
     }
     if let Some(p) = find(c"GetModuleHandleExW") {
+        // SAFETY: `p` is the Win32 `GetModuleHandleExW` export matching `GetModuleHandleExWFn`.
         let t: GetModuleHandleExWFn = unsafe { std::mem::transmute(p) };
         DETOUR_GMHEXW.arm(t, detour_gmhexw, "gfwl", "GetModuleHandleExW");
     }
     if let Some(p) = find(c"LoadLibraryA") {
+        // SAFETY: `p` is the Win32 `LoadLibraryA` export matching `LoadLibraryAFn`.
         let t: LoadLibraryAFn = unsafe { std::mem::transmute(p) };
         DETOUR_LLA.arm(t, detour_lla, "gfwl", "LoadLibraryA");
     }
     if let Some(p) = find(c"LoadLibraryW") {
+        // SAFETY: `p` is the Win32 `LoadLibraryW` export matching `LoadLibraryWFn`.
         let t: LoadLibraryWFn = unsafe { std::mem::transmute(p) };
         DETOUR_LLW.arm(t, detour_llw, "gfwl", "LoadLibraryW");
     }
     if let Some(p) = find(c"LoadLibraryExA") {
+        // SAFETY: `p` is the Win32 `LoadLibraryExA` export matching `LoadLibraryExAFn`.
         let t: LoadLibraryExAFn = unsafe { std::mem::transmute(p) };
         DETOUR_LLEXA.arm(t, detour_llexa, "gfwl", "LoadLibraryExA");
     }
     if let Some(p) = find(c"LoadLibraryExW") {
+        // SAFETY: `p` is the Win32 `LoadLibraryExW` export matching `LoadLibraryExWFn`.
         let t: LoadLibraryExWFn = unsafe { std::mem::transmute(p) };
         DETOUR_LLEXW.arm(t, detour_llexw, "gfwl", "LoadLibraryExW");
     }
     if let Some(p) = find(c"GetProcAddress") {
+        // SAFETY: `p` is the Win32 `GetProcAddress` export matching `GetProcAddressFn`.
         let t: GetProcAddressFn = unsafe { std::mem::transmute(p) };
         DETOUR_GPA.arm(t, detour_gpa, "gfwl", "GetProcAddress");
     }
@@ -340,6 +374,7 @@ mod tests {
         let mut ov = [0xDEAD_BEEFu32; 8];
         ov[3] = 0; // null hEvent
         ov[4] = 0; // null pCompletionRoutine
+        // SAFETY: `ov` holds a valid 28-byte writable `XOVERLAPPED` buffer with null event and APC routine.
         let rc =
             unsafe { state::complete_overlapped(ov.as_mut_ptr().cast(), state::ERROR_SUCCESS, 42) };
         assert_eq!(rc, state::ERROR_IO_PENDING);
@@ -351,11 +386,13 @@ mod tests {
         assert_eq!(ov[7], 0xDEAD_BEEF);
         let mut count = 0u32;
         assert_eq!(
+            // SAFETY: `ov` and `count` are valid writable stack locals matching `XOVERLAPPED` / `u32`.
             unsafe { state::overlapped_result(ov.as_mut_ptr().cast(), &mut count) },
             state::ERROR_SUCCESS
         );
         assert_eq!(count, 42);
         assert_eq!(
+            // SAFETY: `ov` is a valid readable 28-byte `XOVERLAPPED` buffer.
             unsafe { state::overlapped_extended_error(ov.as_mut_ptr().cast()) },
             state::ERROR_SUCCESS
         );
@@ -372,6 +409,7 @@ mod tests {
         let xnkid_in = [1u8, 2, 3, 4, 5, 6, 7, 8];
         let mut ina = 0u32;
         assert_eq!(
+            // SAFETY: All pointers reference live, properly sized stack arrays/locals.
             unsafe { state::register_xnaddr(xnaddr.as_ptr(), xnkid_in.as_ptr(), &mut ina) },
             0
         );
@@ -379,6 +417,7 @@ mod tests {
         let mut back = [0u8; 36];
         let mut xnkid_out = [0u8; 8];
         assert_eq!(
+            // SAFETY: `back` (36 bytes) and `xnkid_out` (8 bytes) are valid writable stack buffers.
             unsafe { state::lookup_xnaddr(ina, back.as_mut_ptr(), xnkid_out.as_mut_ptr()) },
             0
         );
@@ -386,6 +425,7 @@ mod tests {
         assert_eq!(xnkid_out, xnkid_in);
         assert_eq!(state::unregister_inaddr(ina), 0);
         assert_eq!(
+            // SAFETY: `back` (36 bytes) and `xnkid_out` (8 bytes) are valid writable stack buffers.
             unsafe { state::lookup_xnaddr(ina, back.as_mut_ptr(), xnkid_out.as_mut_ptr()) },
             state::WSAEINVAL
         );
@@ -395,6 +435,7 @@ mod tests {
         online_only[4..8].copy_from_slice(&[10, 245, 9, 9]);
         let mut ina2 = 0u32;
         assert_eq!(
+            // SAFETY: `online_only` is 36 bytes, `pxnkid` is null (allowed), and `ina2` is a valid `u32`.
             unsafe { state::register_xnaddr(online_only.as_ptr(), std::ptr::null(), &mut ina2) },
             0
         );
@@ -405,6 +446,7 @@ mod tests {
     #[test]
     fn session_search_probe_returns_buffer_size() {
         let mut cb = 0u32;
+        // SAFETY: Null `results` performs a size-only probe writing into live local `cb`.
         let rc = unsafe {
             state::session_search(4, &mut cb, std::ptr::null_mut(), std::ptr::null_mut())
         };
@@ -416,6 +458,7 @@ mod tests {
     fn protect_data_handles_probe_and_in_place_copy() {
         let mut data = *b"save-payload-123";
         let mut out_len = 0u32;
+        // SAFETY: Null `out_buf` performs a size-only probe into live local `out_len`.
         let hr = unsafe {
             ordinals::xlive_protect_data(
                 data.as_ptr(),
@@ -427,6 +470,7 @@ mod tests {
         };
         assert_eq!(hr, state::HRESULT_INSUFFICIENT_BUFFER as i32);
         assert_eq!(out_len, data.len() as u32);
+        // SAFETY: In-place copy uses `ptr::copy` with valid `data` length and live `out_len`.
         let hr2 = unsafe {
             ordinals::xlive_protect_data(
                 data.as_ptr(),
@@ -443,14 +487,17 @@ mod tests {
     #[test]
     fn pbuffer_round_trips_and_rejects_overflow() {
         let mut ptr: *mut u8 = std::ptr::null_mut();
+        // SAFETY: `ptr` is a valid out-pointer for the newly allocated protected buffer.
         assert_eq!(unsafe { state::pbuffer_alloc(16, &mut ptr) }, 0);
         assert!(!ptr.is_null());
         let mut out = [0u8; 4];
         assert_eq!(
+            // SAFETY: `ptr` was allocated by `pbuffer_alloc` and `out` has 4 writable bytes.
             unsafe { state::pbuffer_get_bytes(ptr, 0, out.as_mut_ptr(), 4) },
             0
         );
         assert_eq!(
+            // SAFETY: Overflowing offset is rejected by checked arithmetic before copying.
             unsafe { state::pbuffer_get_bytes(ptr, u32::MAX, out.as_mut_ptr(), 4) },
             state::E_INVALIDARG
         );
@@ -489,12 +536,15 @@ mod tests {
     fn qos_lookup_and_user_contexts_and_pbuffer_rw() {
         let mut qos: *mut core::ffi::c_void = std::ptr::null_mut();
         assert_eq!(
+            // SAFETY: `event` is null and `qos` is a valid writable out-pointer.
             unsafe { state::qos_lookup(2, std::ptr::null_mut(), &mut qos) },
             0
         );
         assert!(!qos.is_null());
         let words = qos.cast::<u32>();
+        // SAFETY: `qos_lookup` allocated at least `8 + 2 * 24` bytes so both header words are readable.
         assert_eq!(unsafe { words.read_unaligned() }, 2);
+        // SAFETY: Offset 1 word (`cxnqosPending`) lies within the allocated header.
         assert_eq!(unsafe { words.add(1).read_unaligned() }, 0);
         assert_eq!(state::qos_release(qos), 0);
 
@@ -504,13 +554,16 @@ mod tests {
         assert_eq!(state::get_user_property(7).as_deref(), Some(&b"hello"[..]));
 
         let mut pb: *mut u8 = std::ptr::null_mut();
+        // SAFETY: `pb` is a valid out-pointer for the newly allocated protected buffer.
         assert_eq!(unsafe { state::pbuffer_alloc(8, &mut pb) }, 0);
         assert_eq!(
+            // SAFETY: `pb` holds an 8-byte buffer; offset 0 fits a 4-byte `u32`.
             unsafe { ordinals::xlive_pbuffer_set_dword(pb, 0, 0x1122_3344) },
             0
         );
         let mut val = 0u32;
         assert_eq!(
+            // SAFETY: `pb` holds an 8-byte buffer and `val` is a valid writable `u32`.
             unsafe { ordinals::xlive_pbuffer_get_dword(pb, 0, &mut val) },
             0
         );
@@ -531,6 +584,7 @@ mod tests {
         let mut buf = vec![0u8; cb as usize];
         let mut got = 0u32;
         assert_eq!(
+            // SAFETY: `buf` has `cb` writable bytes and `got` is a valid writable `u32`.
             unsafe { state::enumerate(h, buf.as_mut_ptr(), cb, &mut got, std::ptr::null_mut()) },
             state::ERROR_SUCCESS
         );
@@ -544,6 +598,7 @@ mod tests {
 
         // Licence checks must never grant ownership locally.
         assert_ne!(
+            // SAFETY: `xlive_verify_arcade_license` does not dereference its pointer parameter.
             unsafe { ordinals::xlive_verify_arcade_license(std::ptr::null_mut(), 0) },
             0
         );
@@ -565,6 +620,7 @@ mod tests {
         let mut nonce = 0u64;
         let mut h = 0usize;
         assert_eq!(
+            // SAFETY: `nonce`, `client_info` (60-byte `XSESSION_INFO`), and `h` are valid stack locals.
             unsafe {
                 state::session_create(
                     0,
@@ -586,6 +642,7 @@ mod tests {
         let mut host_info = [0u8; 60];
         let mut host_h = 0usize;
         assert_eq!(
+            // SAFETY: `nonce`, `host_info` (60-byte `XSESSION_INFO`), and `host_h` are valid stack locals.
             unsafe {
                 state::session_create(
                     0x01,
@@ -607,6 +664,7 @@ mod tests {
         assert_ne!(&host_info[8..12], &[0u8; 4]);
         assert_ne!(&host_info[44..60], &[0u8; 16]);
         assert_eq!(
+            // SAFETY: Null `overlapped` executes synchronously without dereferencing a pointer.
             unsafe { state::session_delete(host_h, std::ptr::null_mut()) },
             state::ERROR_SUCCESS
         );
@@ -645,6 +703,7 @@ mod tests {
         let mut small = [0u8; 16];
         let mut got = 99u32;
         assert_eq!(
+            // SAFETY: `small` has 16 writable bytes and `got` is a valid writable `u32`.
             unsafe {
                 state::enumerate(
                     eh,
@@ -662,6 +721,7 @@ mod tests {
         // Oversized pbuffer allocation is rejected without OOM.
         let mut pb: *mut u8 = std::ptr::null_mut();
         assert_eq!(
+            // SAFETY: `pb` is a valid out-pointer; oversized requests fail before allocation.
             unsafe { state::pbuffer_alloc(128 * 1024 * 1024, &mut pb) },
             state::E_INVALIDARG
         );
