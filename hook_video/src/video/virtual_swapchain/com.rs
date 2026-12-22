@@ -1,692 +1,38 @@
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
-use peerparty_base::com::d3d11::{ID3D11Device, ID3D11Fence};
-use peerparty_base::com::{ComIid, ComInterface, ComPtr, ComRef, Guid as BaseGuid, IUnknown};
-use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, SLOTS};
+use peerparty_base::com::{ComPtr, IUnknown};
+use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, ReleaseSemaphore, WaitForSingleObject,
 };
 
-use super::d3d11_ring::SharedD3d11Ring;
-use super::d3d12_ring::SharedD3d12Ring;
 use super::{
     Backend, DXGI_ERROR_INVALID_CALL, DXGI_ERROR_MORE_DATA, DXGI_ERROR_NOT_FOUND,
-    DXGI_PRESENT_TEST, DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT,
-    DXGI_SWAP_EFFECT_SEQUENTIAL, E_FAIL, E_INVALIDARG, E_NOINTERFACE, IID_IDXGIDEVICESUBOBJECT,
-    IID_IDXGIOBJECT, IID_IDXGISWAPCHAIN, IID_IDXGISWAPCHAIN1, IID_IDXGISWAPCHAIN2,
-    IID_IDXGISWAPCHAIN4, IID_IUNKNOWN, MAX_DIMENSION, PrivateData, S_OK, SLOT_WAIT_CAP_MS,
-    SwapChainDesc1, VirtualSwapChainCom, d3d11_needs_copy_out, d3d11_zero_copy_pool,
-    default_color_space, find_containing_output, is_bitblt_swap_effect, is_flip_swap_effect,
-    is_supported_d3d11_format, is_supported_format, pick_cached_copy_slot,
-    pick_next_slot_excluding, resolve_dimensions, supports_color_space, unregister_active,
-    wait_for_free_slot,
+    DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT, E_INVALIDARG, E_NOINTERFACE,
+    IID_IDXGIDEVICESUBOBJECT, IID_IDXGIOBJECT, IID_IDXGISWAPCHAIN, IID_IDXGISWAPCHAIN1,
+    IID_IDXGISWAPCHAIN2, IID_IDXGISWAPCHAIN4, IID_IUNKNOWN, PrivateData, S_OK, SwapChainDesc1,
+    VirtualSwapChainCom, find_containing_output, is_bitblt_swap_effect, supports_color_space,
+    unregister_active,
 };
 use crate::log;
-use crate::video::capture;
-use crate::video::com::{
-    Guid, ID3D12Device, IID_ID3D11DEVICE, IID_ID3D12COMMANDQUEUE, IID_ID3D12FENCE,
-    IID_ID3D12RESOURCE, IID_IDXGISWAPCHAIN3, com_call, com_call_ptr_opt, com_call_ptr_res,
-    com_interfaces,
-};
+use crate::video::com::{Guid, IID_IDXGISWAPCHAIN3};
+use crate::video::d3d12;
 use crate::video::dxgi::SwapChainDesc;
 use crate::video::fullscreen::{FullscreenDesc, ModeDesc};
-use crate::video::{d3d11, d3d12, frame};
 
-// ---------------------------------------------------------------------------
-// Virtual-swapchain-local COM interfaces, IIDs, and typed extension traits
-// ---------------------------------------------------------------------------
-
-pub(super) trait ComPtrExt<T: ComInterface> {
-    fn into_unknown(self) -> ComPtr<IUnknown>;
-    fn as_unknown(&self) -> ComPtr<IUnknown>;
-    fn query_raw(&self, iid: &Guid, out: *mut usize) -> i32;
-}
-
-impl<T: ComInterface> ComPtrExt<T> for ComPtr<T> {
-    #[inline]
-    fn into_unknown(self) -> ComPtr<IUnknown> {
-        unsafe { ComPtr::from_raw(self.into_raw()) }.expect("ComPtr is non-null")
-    }
-
-    #[inline]
-    fn as_unknown(&self) -> ComPtr<IUnknown> {
-        unsafe { ComPtr::from_borrowed(self.as_raw()) }.expect("ComPtr is non-null")
-    }
-
-    #[inline]
-    fn query_raw(&self, iid: &Guid, out: *mut usize) -> i32 {
-        com_call!(self.as_raw(), 0, (iid => *const Guid, out => *mut usize) -> i32)
-    }
-}
-
-pub(super) fn query_d3d11_device<T: ComInterface>(obj: &ComPtr<T>) -> Option<ComPtr<ID3D11Device>> {
-    let mut out = 0usize;
-    let hr = obj.query_raw(&IID_ID3D11DEVICE, &mut out);
-    if hr < 0 {
-        return None;
-    }
-    unsafe { ComPtr::from_raw(out) }
-}
-
-pub(super) const fn base_guid(g: Guid) -> BaseGuid {
-    BaseGuid(g.0, g.1, g.2, g.3)
-}
-
-com_interfaces! {
-    pub(super) struct ID3D12CommandQueue = base_guid(IID_ID3D12COMMANDQUEUE);
-    pub(super) struct ID3D12Resource = base_guid(IID_ID3D12RESOURCE);
-    pub(super) struct ID3D12Fence = base_guid(IID_ID3D12FENCE);
-    pub(super) struct SharedFence;
-    pub(super) struct IDXGIAdapter1;
-    pub(super) struct IDXGIOutput;
-}
-
-pub(super) trait FenceInterface: ComInterface {}
-impl FenceInterface for ID3D11Fence {}
-impl FenceInterface for ID3D12Fence {}
-impl FenceInterface for SharedFence {}
-
-pub(super) trait FenceExt {
-    fn completed_value_common(&self) -> u64;
-    fn set_event_on_completion(&self, value: u64, event: HANDLE) -> i32;
-    fn to_shared_fence(&self) -> ComPtr<SharedFence>;
-}
-
-impl<T: FenceInterface> FenceExt for ComPtr<T> {
-    /// `ID3D11Fence::GetCompletedValue` / `ID3D12Fence::GetCompletedValue` (slot 8).
-    #[inline]
-    fn completed_value_common(&self) -> u64 {
-        com_call!(self.as_raw(), 8, () -> u64)
-    }
-
-    /// `ID3D11Fence::SetEventOnCompletion` / `ID3D12Fence::SetEventOnCompletion` (slot 9).
-    #[inline]
-    fn set_event_on_completion(&self, value: u64, event: HANDLE) -> i32 {
-        com_call!(self.as_raw(), 9, (value => u64, event => HANDLE) -> i32)
-    }
-
-    #[inline]
-    fn to_shared_fence(&self) -> ComPtr<SharedFence> {
-        unsafe { ComPtr::from_borrowed(self.as_raw()) }.expect("ComPtr is non-null")
-    }
-}
-
-pub(super) trait D3d11DeviceVscExt {
-    fn device_removed_reason(&self) -> i32;
-}
-
-impl D3d11DeviceVscExt for ComPtr<ID3D11Device> {
-    /// `ID3D11Device::GetDeviceRemovedReason` (slot 39).
-    #[inline]
-    fn device_removed_reason(&self) -> i32 {
-        com_call!(self.as_raw(), 39, () -> i32)
-    }
-}
-
-pub(super) trait D3d12CommandQueueExt {
-    fn device(&self) -> Option<ComPtr<ID3D12Device>>;
-    fn signal(&self, fence: &ComPtr<ID3D12Fence>, value: u64) -> i32;
-}
-
-impl D3d12CommandQueueExt for ComPtr<ID3D12CommandQueue> {
-    /// `ID3D12DeviceChild::GetDevice` (slot 7).
-    #[inline]
-    fn device(&self) -> Option<ComPtr<ID3D12Device>> {
-        com_call_ptr_opt!(self.as_raw(), 7, (&ID3D12Device::IID => *const BaseGuid))
-    }
-
-    /// `ID3D12CommandQueue::Signal` (slot 14).
-    #[inline]
-    fn signal(&self, fence: &ComPtr<ID3D12Fence>, value: u64) -> i32 {
-        com_call!(self.as_raw(), 14, (fence.as_raw() => usize, value => u64) -> i32)
-    }
-}
-
-pub(super) trait D3d12DeviceVscExt {
-    fn create_committed_resource(
-        &self,
-        heap_props: *const super::d3d12_ring::HeapProperties,
-        heap_flags: u32,
-        desc: &crate::video::capture::ResourceDesc,
-        initial_state: u32,
-    ) -> Result<ComPtr<ID3D12Resource>, i32>;
-    fn create_shared_handle<R: ComInterface>(
-        &self,
-        obj: &ComPtr<R>,
-        access: u32,
-    ) -> Result<HANDLE, i32>;
-    fn create_fence(&self, initial_value: u64, flags: u32) -> Result<ComPtr<ID3D12Fence>, i32>;
-    fn device_removed_reason(&self) -> i32;
-}
-
-impl D3d12DeviceVscExt for ComPtr<ID3D12Device> {
-    /// `ID3D12Device::CreateCommittedResource` (slot 27).
-    #[inline]
-    fn create_committed_resource(
-        &self,
-        heap_props: *const super::d3d12_ring::HeapProperties,
-        heap_flags: u32,
-        desc: &crate::video::capture::ResourceDesc,
-        initial_state: u32,
-    ) -> Result<ComPtr<ID3D12Resource>, i32> {
-        com_call_ptr_res!(
-            self.as_raw(),
-            27,
-            (
-                heap_props => *const super::d3d12_ring::HeapProperties,
-                heap_flags => u32,
-                desc => *const crate::video::capture::ResourceDesc,
-                initial_state => u32,
-                0 => usize,
-                &ID3D12Resource::IID => *const BaseGuid,
-            )
-        )
-    }
-
-    /// `ID3D12Device::CreateSharedHandle` (slot 31).
-    #[inline]
-    fn create_shared_handle<R: ComInterface>(
-        &self,
-        obj: &ComPtr<R>,
-        access: u32,
-    ) -> Result<HANDLE, i32> {
-        let mut handle: HANDLE = std::ptr::null_mut();
-        let hr = com_call!(
-            self.as_raw(),
-            31,
-            (obj.as_raw() => usize, 0 => usize, access => u32, 0 => usize, &mut handle => *mut HANDLE) -> i32
-        );
-        if hr < 0 || handle.is_null() {
-            return Err(hr);
-        }
-        Ok(handle)
-    }
-
-    /// `ID3D12Device::CreateFence` (slot 36).
-    #[inline]
-    fn create_fence(&self, initial_value: u64, flags: u32) -> Result<ComPtr<ID3D12Fence>, i32> {
-        com_call_ptr_res!(
-            self.as_raw(),
-            36,
-            (initial_value => u64, flags => u32, &ID3D12Fence::IID => *const BaseGuid)
-        )
-    }
-
-    /// `ID3D12Device::GetDeviceRemovedReason` (slot 37).
-    #[inline]
-    fn device_removed_reason(&self) -> i32 {
-        com_call!(self.as_raw(), 37, () -> i32)
-    }
-}
-
-pub(super) trait DxgiFactory1VscExt {
-    fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>>;
-}
-
-impl DxgiFactory1VscExt for ComPtr<peerparty_base::com::d3d11::IDXGIFactory1> {
-    /// `IDXGIFactory1::EnumAdapters1` (slot 12).
-    #[inline]
-    fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>> {
-        com_call_ptr_opt!(self.as_raw(), 12, (index => u32))
-    }
-}
-
-pub(super) trait DxgiAdapter1Ext {
-    fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>>;
-}
-
-impl DxgiAdapter1Ext for ComPtr<IDXGIAdapter1> {
-    /// `IDXGIAdapter::EnumOutputs` (slot 7).
-    #[inline]
-    fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>> {
-        com_call_ptr_opt!(self.as_raw(), 7, (index => u32))
-    }
-}
+#[path = "com_traits.rs"]
+mod com_traits;
+pub(super) use com_traits::*;
 
 #[cfg(test)]
-pub(super) mod test_com {
-    use std::ffi::c_void;
+#[path = "test_com.rs"]
+pub(super) mod test_com;
 
-    use peerparty_base::com::d3d11::{
-        ID3D11Device, ID3D11Device5, ID3D11Fence, ID3D11ShaderResourceView,
-    };
-    use peerparty_base::com::{ComIid, ComInterface, ComPtr};
-    use windows_sys::Win32::Foundation::HANDLE;
-
-    use super::{BaseGuid, base_guid};
-    use crate::video::com::{
-        Guid, ID3D11UnorderedAccessView, ID3D12CommandQueue, ID3D12Device, IID_ID3D11DEVICE1,
-        IID_ID3D12COMMANDALLOCATOR, IID_ID3D12GRAPHICSCOMMANDLIST, com_call, com_call_out_res,
-        com_call_ptr_res, com_call_sret, com_interfaces,
-    };
-    use crate::video::dxgi::SwapChainDesc;
-    use crate::video::virtual_swapchain::{IID_IDXGISWAPCHAIN4, SwapChainDesc1};
-
-    pub(in super::super) const IID_ID3D11TEXTURE2D: BaseGuid =
-        base_guid(crate::video::com::IID_ID3D11TEXTURE2D);
-
-    const IID_ID3D12DESCRIPTORHEAP: BaseGuid = BaseGuid(
-        0x8efb471d,
-        0x616c,
-        0x4f49,
-        [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51],
-    );
-
-    #[repr(C)]
-    pub(in super::super) struct Barrier {
-        pub kind: u32,
-        pub flags: u32,
-        pub resource: usize,
-        pub subresource: u32,
-        pub before: u32,
-        pub after: u32,
-    }
-
-    com_interfaces! {
-        pub(in super::super) struct ID3D11Device1 = base_guid(IID_ID3D11DEVICE1);
-        pub(in super::super) struct ID3D12DescriptorHeap = IID_ID3D12DESCRIPTORHEAP;
-        pub(in super::super) struct ID3D12CommandAllocator = base_guid(IID_ID3D12COMMANDALLOCATOR);
-        pub(in super::super) struct ID3D12GraphicsCommandList = base_guid(IID_ID3D12GRAPHICSCOMMANDLIST);
-        pub(in super::super) struct IDXGISwapChain4 = base_guid(IID_IDXGISWAPCHAIN4);
-    }
-
-    pub(in super::super) trait D3d11DeviceTestExt {
-        fn create_shader_resource_view_with_desc<R: ComInterface>(
-            &self,
-            resource: &ComPtr<R>,
-            desc: &[u32; 6],
-        ) -> Result<ComPtr<ID3D11ShaderResourceView>, i32>;
-        fn create_unordered_access_view_null<R: ComInterface>(
-            &self,
-            resource: &ComPtr<R>,
-        ) -> Result<ComPtr<ID3D11UnorderedAccessView>, i32>;
-    }
-
-    impl D3d11DeviceTestExt for ComPtr<ID3D11Device> {
-        /// `ID3D11Device::CreateShaderResourceView` (slot 7) with explicit desc.
-        #[inline]
-        fn create_shader_resource_view_with_desc<R: ComInterface>(
-            &self,
-            resource: &ComPtr<R>,
-            desc: &[u32; 6],
-        ) -> Result<ComPtr<ID3D11ShaderResourceView>, i32> {
-            com_call_ptr_res!(self.as_raw(), 7, (resource.as_raw() => usize, desc.as_ptr() => *const u32))
-        }
-
-        /// `ID3D11Device::CreateUnorderedAccessView` (slot 8) with null desc.
-        #[inline]
-        fn create_unordered_access_view_null<R: ComInterface>(
-            &self,
-            resource: &ComPtr<R>,
-        ) -> Result<ComPtr<ID3D11UnorderedAccessView>, i32> {
-            com_call_ptr_res!(self.as_raw(), 8, (resource.as_raw() => usize, 0 => usize))
-        }
-    }
-
-    pub(in super::super) trait D3d11Device1TestExt {
-        fn open_shared_resource1<T: ComInterface>(
-            &self,
-            handle: HANDLE,
-            iid: &BaseGuid,
-        ) -> Result<ComPtr<T>, i32>;
-    }
-
-    impl D3d11Device1TestExt for ComPtr<ID3D11Device1> {
-        /// `ID3D11Device1::OpenSharedResource1` (slot 48).
-        #[inline]
-        fn open_shared_resource1<T: ComInterface>(
-            &self,
-            handle: HANDLE,
-            iid: &BaseGuid,
-        ) -> Result<ComPtr<T>, i32> {
-            com_call_ptr_res!(self.as_raw(), 48, (handle => HANDLE, iid => *const BaseGuid))
-        }
-    }
-
-    pub(in super::super) trait D3d11Device5TestExt {
-        fn open_shared_fence(&self, handle: HANDLE) -> Result<ComPtr<ID3D11Fence>, i32>;
-    }
-
-    impl D3d11Device5TestExt for ComPtr<ID3D11Device5> {
-        /// `ID3D11Device5::OpenSharedFence` (slot 67).
-        #[inline]
-        fn open_shared_fence(&self, handle: HANDLE) -> Result<ComPtr<ID3D11Fence>, i32> {
-            com_call_ptr_res!(self.as_raw(), 67, (handle => HANDLE, &ID3D11Fence::IID => *const BaseGuid))
-        }
-    }
-
-    pub(in super::super) trait D3d12DeviceTestExt2 {
-        fn create_command_allocator(
-            &self,
-            kind: u32,
-        ) -> Result<ComPtr<ID3D12CommandAllocator>, i32>;
-        fn create_graphics_command_list(
-            &self,
-            node_mask: u32,
-            kind: u32,
-            allocator: &ComPtr<ID3D12CommandAllocator>,
-        ) -> Result<ComPtr<ID3D12GraphicsCommandList>, i32>;
-        fn create_descriptor_heap(
-            &self,
-            desc: &[u32; 4],
-        ) -> Result<ComPtr<ID3D12DescriptorHeap>, i32>;
-        fn create_render_target_view<R: ComInterface>(
-            &self,
-            resource: &ComPtr<R>,
-            rtv_handle: usize,
-        );
-    }
-
-    impl D3d12DeviceTestExt2 for ComPtr<ID3D12Device> {
-        /// `ID3D12Device::CreateCommandAllocator` (slot 9).
-        #[inline]
-        fn create_command_allocator(
-            &self,
-            kind: u32,
-        ) -> Result<ComPtr<ID3D12CommandAllocator>, i32> {
-            com_call_ptr_res!(
-                self.as_raw(),
-                9,
-                (kind => u32, &ID3D12CommandAllocator::IID => *const BaseGuid)
-            )
-        }
-
-        /// `ID3D12Device::CreateGraphicsCommandList` (slot 12).
-        #[inline]
-        fn create_graphics_command_list(
-            &self,
-            node_mask: u32,
-            kind: u32,
-            allocator: &ComPtr<ID3D12CommandAllocator>,
-        ) -> Result<ComPtr<ID3D12GraphicsCommandList>, i32> {
-            com_call_ptr_res!(
-                self.as_raw(),
-                12,
-                (
-                    node_mask => u32,
-                    kind => u32,
-                    allocator.as_raw() => usize,
-                    0 => usize,
-                    &ID3D12GraphicsCommandList::IID => *const BaseGuid,
-                )
-            )
-        }
-
-        /// `ID3D12Device::CreateDescriptorHeap` (slot 14).
-        #[inline]
-        fn create_descriptor_heap(
-            &self,
-            desc: &[u32; 4],
-        ) -> Result<ComPtr<ID3D12DescriptorHeap>, i32> {
-            com_call_ptr_res!(
-                self.as_raw(),
-                14,
-                (desc.as_ptr() => *const u32, &ID3D12DescriptorHeap::IID => *const BaseGuid)
-            )
-        }
-
-        /// `ID3D12Device::CreateRenderTargetView` (slot 20).
-        #[inline]
-        fn create_render_target_view<R: ComInterface>(
-            &self,
-            resource: &ComPtr<R>,
-            rtv_handle: usize,
-        ) {
-            com_call!(self.as_raw(), 20, (resource.as_raw() => usize, 0 => usize, rtv_handle => usize));
-        }
-    }
-
-    pub(in super::super) trait D3d12DescriptorHeapTestExt {
-        fn cpu_handle_start(&self) -> usize;
-    }
-
-    impl D3d12DescriptorHeapTestExt for ComPtr<ID3D12DescriptorHeap> {
-        /// `ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart` (slot 9).
-        #[inline]
-        fn cpu_handle_start(&self) -> usize {
-            com_call_sret!(self.as_raw(), 9 => usize)
-        }
-    }
-
-    pub(in super::super) trait D3d12GraphicsCommandListTestExt {
-        fn close(&self) -> i32;
-        fn resource_barrier(&self, count: u32, barriers: *const Barrier);
-        fn clear_render_target_view(&self, rtv_handle: usize, color: &[f32; 4]);
-    }
-
-    impl D3d12GraphicsCommandListTestExt for ComPtr<ID3D12GraphicsCommandList> {
-        /// `ID3D12GraphicsCommandList::Close` (slot 9).
-        #[inline]
-        fn close(&self) -> i32 {
-            com_call!(self.as_raw(), 9, () -> i32)
-        }
-
-        /// `ID3D12GraphicsCommandList::ResourceBarrier` (slot 26).
-        #[inline]
-        fn resource_barrier(&self, count: u32, barriers: *const Barrier) {
-            com_call!(self.as_raw(), 26, (count => u32, barriers => *const Barrier));
-        }
-
-        /// `ID3D12GraphicsCommandList::ClearRenderTargetView` (slot 48).
-        #[inline]
-        fn clear_render_target_view(&self, rtv_handle: usize, color: &[f32; 4]) {
-            com_call!(self.as_raw(), 48, (rtv_handle => usize, color.as_ptr() => *const f32, 0 => u32, 0 => usize));
-        }
-    }
-
-    pub(in super::super) trait D3d12CommandQueueTestExt {
-        fn execute_command_list(&self, list: &ComPtr<ID3D12GraphicsCommandList>);
-    }
-
-    impl D3d12CommandQueueTestExt for ComPtr<ID3D12CommandQueue> {
-        /// `ID3D12CommandQueue::ExecuteCommandLists` (slot 10).
-        #[inline]
-        fn execute_command_list(&self, list: &ComPtr<ID3D12GraphicsCommandList>) {
-            let raw = list.as_raw();
-            com_call!(self.as_raw(), 10, (1 => u32, &raw => *const usize));
-        }
-    }
-
-    pub(in super::super) trait SwapChain4TestExt {
-        fn set_private_data(&self, name: &Guid, data: &[u8]) -> i32;
-        fn get_private_data(&self, name: &Guid, p_size: *mut u32, data: *mut c_void) -> i32;
-        fn get_device_raw(&self, iid: &Guid, out: *mut usize) -> i32;
-        fn present(&self, sync_interval: u32, flags: u32) -> i32;
-        fn get_buffer<T: ComInterface>(
-            &self,
-            buffer: u32,
-            iid: &BaseGuid,
-        ) -> Result<ComPtr<T>, i32>;
-        fn set_fullscreen_state(&self, fullscreen: i32, target: usize) -> i32;
-        fn get_fullscreen_state(&self, fullscreen: *mut i32, target: *mut usize) -> i32;
-        fn get_desc(&self) -> Result<SwapChainDesc, i32>;
-        fn resize_buffers(
-            &self,
-            buffer_count: u32,
-            width: u32,
-            height: u32,
-            new_format: u32,
-            flags: u32,
-        ) -> i32;
-        fn get_last_present_count(&self) -> Result<u32, i32>;
-        fn get_desc1(&self) -> Result<SwapChainDesc1, i32>;
-        fn get_hwnd(&self) -> Result<usize, i32>;
-        fn set_background_color(&self, color: &[f32; 4]) -> i32;
-        fn get_background_color(&self) -> Result<[f32; 4], i32>;
-        fn set_rotation(&self, rotation: u32) -> i32;
-        fn get_rotation(&self) -> Result<u32, i32>;
-        fn set_source_size(&self, w: u32, h: u32) -> i32;
-        fn get_source_size(&self) -> Result<(u32, u32), i32>;
-        fn set_maximum_frame_latency(&self, max_latency: u32) -> i32;
-        fn get_maximum_frame_latency(&self) -> Result<u32, i32>;
-        fn get_frame_latency_waitable_object(&self) -> HANDLE;
-        fn set_matrix_transform(&self, matrix: &[f32; 6]) -> i32;
-        fn get_matrix_transform(&self) -> Result<[f32; 6], i32>;
-        fn get_current_back_buffer_index(&self) -> u32;
-        fn check_color_space_support(&self, color_space: u32) -> Result<u32, i32>;
-        fn set_color_space1(&self, color_space: u32) -> i32;
-    }
-
-    impl SwapChain4TestExt for ComPtr<IDXGISwapChain4> {
-        #[inline]
-        fn set_private_data(&self, name: &Guid, data: &[u8]) -> i32 {
-            let ptr = if data.is_empty() {
-                std::ptr::null()
-            } else {
-                data.as_ptr().cast()
-            };
-            com_call!(self.as_raw(), 3, (name => *const Guid, data.len() as u32 => u32, ptr => *const c_void) -> i32)
-        }
-
-        #[inline]
-        fn get_private_data(&self, name: &Guid, p_size: *mut u32, data: *mut c_void) -> i32 {
-            com_call!(self.as_raw(), 5, (name => *const Guid, p_size => *mut u32, data => *mut c_void) -> i32)
-        }
-
-        #[inline]
-        fn get_device_raw(&self, iid: &Guid, out: *mut usize) -> i32 {
-            com_call!(self.as_raw(), 7, (iid => *const Guid, out => *mut usize) -> i32)
-        }
-
-        #[inline]
-        fn present(&self, sync_interval: u32, flags: u32) -> i32 {
-            com_call!(self.as_raw(), 8, (sync_interval => u32, flags => u32) -> i32)
-        }
-
-        #[inline]
-        fn get_buffer<T: ComInterface>(
-            &self,
-            buffer: u32,
-            iid: &BaseGuid,
-        ) -> Result<ComPtr<T>, i32> {
-            com_call_ptr_res!(self.as_raw(), 9, (buffer => u32, iid => *const BaseGuid))
-        }
-
-        #[inline]
-        fn set_fullscreen_state(&self, fullscreen: i32, target: usize) -> i32 {
-            com_call!(self.as_raw(), 10, (fullscreen => i32, target => usize) -> i32)
-        }
-
-        #[inline]
-        fn get_fullscreen_state(&self, fullscreen: *mut i32, target: *mut usize) -> i32 {
-            com_call!(self.as_raw(), 11, (fullscreen => *mut i32, target => *mut usize) -> i32)
-        }
-
-        #[inline]
-        fn get_desc(&self) -> Result<SwapChainDesc, i32> {
-            com_call_out_res!(self.as_raw(), 12, () => SwapChainDesc)
-        }
-
-        #[inline]
-        fn resize_buffers(
-            &self,
-            buffer_count: u32,
-            width: u32,
-            height: u32,
-            new_format: u32,
-            flags: u32,
-        ) -> i32 {
-            com_call!(
-                self.as_raw(),
-                13,
-                (buffer_count => u32, width => u32, height => u32, new_format => u32, flags => u32) -> i32
-            )
-        }
-
-        #[inline]
-        fn get_last_present_count(&self) -> Result<u32, i32> {
-            com_call_out_res!(self.as_raw(), 17, () => u32)
-        }
-
-        #[inline]
-        fn get_desc1(&self) -> Result<SwapChainDesc1, i32> {
-            com_call_out_res!(self.as_raw(), 18, () => SwapChainDesc1)
-        }
-
-        #[inline]
-        fn get_hwnd(&self) -> Result<usize, i32> {
-            com_call_out_res!(self.as_raw(), 20, () => usize)
-        }
-
-        #[inline]
-        fn set_background_color(&self, color: &[f32; 4]) -> i32 {
-            com_call!(self.as_raw(), 25, (color => *const [f32; 4]) -> i32)
-        }
-
-        #[inline]
-        fn get_background_color(&self) -> Result<[f32; 4], i32> {
-            com_call_out_res!(self.as_raw(), 26, () => [f32; 4])
-        }
-
-        #[inline]
-        fn set_rotation(&self, rotation: u32) -> i32 {
-            com_call!(self.as_raw(), 27, (rotation => u32) -> i32)
-        }
-
-        #[inline]
-        fn get_rotation(&self) -> Result<u32, i32> {
-            com_call_out_res!(self.as_raw(), 28, () => u32)
-        }
-
-        #[inline]
-        fn set_source_size(&self, w: u32, h: u32) -> i32 {
-            com_call!(self.as_raw(), 29, (w => u32, h => u32) -> i32)
-        }
-
-        #[inline]
-        fn get_source_size(&self) -> Result<(u32, u32), i32> {
-            let (mut w, mut h) = (0u32, 0u32);
-            let hr = com_call!(self.as_raw(), 30, (&mut w => *mut u32, &mut h => *mut u32) -> i32);
-            if hr < 0 {
-                return Err(hr);
-            }
-            Ok((w, h))
-        }
-
-        #[inline]
-        fn set_maximum_frame_latency(&self, max_latency: u32) -> i32 {
-            com_call!(self.as_raw(), 31, (max_latency => u32) -> i32)
-        }
-
-        #[inline]
-        fn get_maximum_frame_latency(&self) -> Result<u32, i32> {
-            com_call_out_res!(self.as_raw(), 32, () => u32)
-        }
-
-        #[inline]
-        fn get_frame_latency_waitable_object(&self) -> HANDLE {
-            com_call!(self.as_raw(), 33, () -> HANDLE)
-        }
-
-        #[inline]
-        fn set_matrix_transform(&self, matrix: &[f32; 6]) -> i32 {
-            com_call!(self.as_raw(), 34, (matrix => *const [f32; 6]) -> i32)
-        }
-
-        #[inline]
-        fn get_matrix_transform(&self) -> Result<[f32; 6], i32> {
-            com_call_out_res!(self.as_raw(), 35, () => [f32; 6])
-        }
-
-        #[inline]
-        fn get_current_back_buffer_index(&self) -> u32 {
-            com_call!(self.as_raw(), 36, () -> u32)
-        }
-
-        #[inline]
-        fn check_color_space_support(&self, color_space: u32) -> Result<u32, i32> {
-            com_call_out_res!(self.as_raw(), 37, (color_space => u32) => u32)
-        }
-
-        #[inline]
-        fn set_color_space1(&self, color_space: u32) -> i32 {
-            com_call!(self.as_raw(), 38, (color_space => u32) -> i32)
-        }
-    }
-}
+#[path = "present.rs"]
+mod present;
+use present::{present_impl, resize_impl};
 
 /// `DXGI_FRAME_STATISTICS`.
 #[repr(C)]
@@ -798,6 +144,7 @@ macro_rules! vsc_shims {
         crate::sys::ffi::ffi_fn! {
             unsafe extern "system" fn $name($($arg: $ty,)* $out: *mut usize) -> i32 {
                 if !$out.is_null() {
+                    // SAFETY: `$out` is checked non-null and is a COM out-pointer for the call.
                     unsafe { *$out = 0 };
                 }
                 $hr
@@ -811,9 +158,11 @@ macro_rules! vsc_shims {
                 if out.is_null() {
                     return E_INVALIDARG;
                 }
+                // SAFETY: `this` is the COM `this` pointer from the vtable entry.
                 let Some(com) = (unsafe { as_com(this) }) else {
                     return E_INVALIDARG;
                 };
+                // SAFETY: `out` is checked non-null and writable for one `$ty`.
                 unsafe { *out = crate::sys::lock(&com.inner).$field };
                 S_OK
             }
@@ -826,9 +175,11 @@ macro_rules! vsc_shims {
                 if val.is_null() {
                     return E_INVALIDARG;
                 }
+                // SAFETY: `this` is the COM `this` pointer from the vtable entry.
                 let Some(com) = (unsafe { as_com(this) }) else {
                     return E_INVALIDARG;
                 };
+                // SAFETY: `val` is checked non-null and readable for one `$ty`.
                 crate::sys::lock(&com.inner).$field = unsafe { *val };
                 S_OK
             }
@@ -838,6 +189,7 @@ macro_rules! vsc_shims {
     (set_val fn $name:ident -> $field:ident : $ty:ty; $($rest:tt)*) => {
         crate::sys::ffi::ffi_fn! {
             unsafe extern "system" fn $name(this: usize, val: $ty) -> i32 {
+                // SAFETY: `this` is the COM `this` pointer from the vtable entry.
                 let Some(com) = (unsafe { as_com(this) }) else {
                     return E_INVALIDARG;
                 };
@@ -853,13 +205,16 @@ macro_rules! vsc_shims {
                 if riid.is_null() || out.is_null() {
                     return E_INVALIDARG;
                 }
+                // SAFETY: `out` is checked non-null and is a COM out-pointer.
                 unsafe { *out = 0 };
+                // SAFETY: `this` is the COM `this` pointer from the vtable entry.
                 let Some(com) = (unsafe { as_com(this) }) else {
                     return E_INVALIDARG;
                 };
                 let Some(obj) = crate::sys::lock(&com.inner).$field.clone() else {
                     return E_NOINTERFACE;
                 };
+                // SAFETY: `riid` is checked non-null and points to a `Guid`.
                 let iid = unsafe { *riid };
                 obj.query_raw(&iid, out)
             }
@@ -869,11 +224,15 @@ macro_rules! vsc_shims {
     () => {};
 }
 
+/// # Safety
+/// If `this != 0`, it must be a valid pointer to a live `VirtualSwapChainCom` allocation
+/// that remains valid for lifetime `'a`.
 #[inline]
-unsafe fn as_com<'a>(this: usize) -> Option<&'a VirtualSwapChainCom> {
+pub(super) unsafe fn as_com<'a>(this: usize) -> Option<&'a VirtualSwapChainCom> {
     if this == 0 {
         None
     } else {
+        // SAFETY: Caller guarantees `this` points to a live `VirtualSwapChainCom` for `'a`.
         Some(unsafe { &*(this as *const VirtualSwapChainCom) })
     }
 }
@@ -894,16 +253,20 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `out` is checked non-null and is a COM out-pointer.
         unsafe { *out = 0 };
         if riid.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
+        // SAFETY: `riid` is checked non-null and points to a `Guid`.
         let iid = unsafe { *riid };
         if supports_iid(&iid) {
             com.refcount.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: `out` is checked non-null and receives the returned COM interface pointer.
             unsafe { *out = this };
             S_OK
         } else {
@@ -914,6 +277,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_add_ref(this: usize) -> u32 {
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return 0;
         };
@@ -923,6 +287,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_release(this: usize) -> u32 {
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return 0;
         };
@@ -933,6 +298,8 @@ crate::sys::ffi::ffi_fn! {
             crate::video::dxgi::forget(this);
             crate::video::fullscreen::forget_swap(this);
             d3d12::forget_swap(this);
+            // SAFETY: `prev == 1` with `AcqRel` + `Acquire` fence guarantees this is the last
+            // reference to the `Box<VirtualSwapChainCom>` allocation created via `Box::into_raw`.
             unsafe { drop(Box::from_raw(this as *mut VirtualSwapChainCom)) };
             0
         } else {
@@ -946,9 +313,11 @@ crate::sys::ffi::ffi_fn! {
         if name.is_null() || (size > 0 && data.is_null()) {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
+        // SAFETY: `name` is checked non-null and points to a `Guid`.
         let key = unsafe { *name };
         const MAX_PRIVATE_DATA_BYTES: usize = 1024 * 1024;
         let bytes = if size > 0 {
@@ -956,6 +325,7 @@ crate::sys::ffi::ffi_fn! {
             if len > MAX_PRIVATE_DATA_BYTES || !crate::sys::win::readable(data as usize, len) {
                 return E_INVALIDARG;
             }
+            // SAFETY: `data` is non-null, `len <= MAX_PRIVATE_DATA_BYTES`, and `readable` succeeded.
             let Some(slice) = (unsafe {
                 crate::sys::ffi::bounded_bytes(data.cast::<u8>(), len, MAX_PRIVATE_DATA_BYTES)
             }) else {
@@ -987,10 +357,13 @@ crate::sys::ffi::ffi_fn! {
         if name.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
+        // SAFETY: `name` is checked non-null and points to a `Guid`.
         let key = unsafe { *name };
+        // SAFETY: `unk` is a caller-supplied `IUnknown*` (or 0); `from_borrowed` calls `AddRef`.
         let new_unk = unsafe { ComPtr::<IUnknown>::from_borrowed(unk) };
         let removed = {
             let mut inner = crate::sys::lock(&com.inner);
@@ -1014,9 +387,11 @@ crate::sys::ffi::ffi_fn! {
         if name.is_null() || p_size.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
+        // SAFETY: `name` is checked non-null and points to a `Guid`.
         let key = unsafe { *name };
         let raw_unk = {
             let inner = crate::sys::lock(&com.inner);
@@ -1027,15 +402,19 @@ crate::sys::ffi::ffi_fn! {
                 PrivateData::Bytes(bytes) => {
                     let needed = bytes.len() as u32;
                     if data.is_null() {
+                        // SAFETY: `p_size` is checked non-null.
                         unsafe { *p_size = needed };
                         return S_OK;
                     }
+                    // SAFETY: `p_size` is checked non-null and readable/writable.
                     let cap = unsafe { *p_size };
+                    // SAFETY: `p_size` is checked non-null.
                     unsafe { *p_size = needed };
                     if cap < needed {
                         return DXGI_ERROR_MORE_DATA;
                     }
                     if !bytes.is_empty() {
+                        // SAFETY: `data` is non-null with capacity `cap >= needed == bytes.len()`.
                         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len()) };
                     }
                     return S_OK;
@@ -1043,10 +422,13 @@ crate::sys::ffi::ffi_fn! {
                 PrivateData::Interface(unk) => {
                     let needed = std::mem::size_of::<usize>() as u32;
                     if data.is_null() {
+                        // SAFETY: `p_size` is checked non-null.
                         unsafe { *p_size = needed };
                         return S_OK;
                     }
+                    // SAFETY: `p_size` is checked non-null and readable/writable.
                     let cap = unsafe { *p_size };
+                    // SAFETY: `p_size` is checked non-null.
                     unsafe { *p_size = needed };
                     if cap < needed {
                         return DXGI_ERROR_MORE_DATA;
@@ -1055,306 +437,11 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
         };
+        // SAFETY: `data` is non-null with capacity `cap >= size_of::<usize>()`; unaligned write
+        // handles arbitrary caller buffer alignment.
         unsafe { data.cast::<usize>().write_unaligned(raw_unk) };
         S_OK
     }
-}
-
-fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
-    if flags & DXGI_PRESENT_TEST != 0 {
-        return S_OK;
-    }
-    let Some(com) = (unsafe { as_com(this) }) else {
-        return E_INVALIDARG;
-    };
-    crate::video::presented();
-
-    let (should_pace, fallback_sleep, waitable_sem, pending_wait) = {
-        let mut inner = crate::sys::lock(&com.inner);
-        let (w, h, hwnd) = (inner.desc.width, inner.desc.height, inner.hwnd);
-        if w > 0 && h > 0 {
-            crate::video::fullscreen::note_backbuffer_size(this, w, h);
-            if crate::video::fullscreen::has_pending_resize() {
-                crate::video::fullscreen::note_swapchain_present(this, w, h, hwnd);
-            }
-        }
-        let api = inner.backend.api_name();
-        crate::video::note_higher_layer_present(hwnd, api);
-        crate::video::report_viewport(w, h, hwnd, api);
-        inner.ensure_reported();
-
-        let cur = inner.current_slot;
-        let hdr10 = inner.color_space == COLOR_SPACE_HDR10;
-        let device_raw = inner.device.as_ref().map_or(0, ComPtr::as_raw);
-        let swap_effect = inner.desc.swap_effect;
-        let buf_count = (inner.desc.buffer_count as usize).clamp(1, SLOTS);
-        let preserve_backbuffer =
-            !inner.backend.is_d3d12() && swap_effect == DXGI_SWAP_EFFECT_SEQUENTIAL;
-        let mut ring_info = None;
-        let mut pub_slot = cur;
-        let mut slot_pool = buf_count;
-        let mut exclude_slot = None;
-        let mut update_copy_slot = false;
-
-        match &mut inner.backend {
-            Backend::D3d12 {
-                queue,
-                ring,
-                overlay,
-            } => {
-                if let Some(f) = frame()
-                    && let Some(ring) = ring.as_ref()
-                    && cur < SLOTS
-                    && let Some(target_res) = ring.textures[cur].as_ref()
-                {
-                    let q = queue.as_ref().map_or(0, ComPtr::as_raw);
-                    let renderer =
-                        overlay.get_or_insert_with(|| d3d12::Renderer::new_on_queue(device_raw, q));
-                    if let Some(r) = renderer.as_mut()
-                        && r.draw_resource(cur, target_res.as_raw(), w, h, &f, hdr10)
-                    {
-                        crate::video::drew("Direct3D 12");
-                    }
-                }
-                if let Some(ring) = ring.as_mut()
-                    && cur < SLOTS
-                    && let Some(content) = ring.content.as_ref()
-                    && let Some(q) = queue.as_ref()
-                {
-                    let val = ring.last_signaled.wrapping_add(1);
-                    // ID3D12CommandQueue::Signal is slot 14 (zero CopyResource, zero command list).
-                    let hr = q.signal(content, val);
-                    if hr < 0 {
-                        if let Some(d12_dev) =
-                            unsafe { ComRef::<ID3D12Device>::from_raw(device_raw) }
-                        {
-                            let reason = d12_dev.device_removed_reason();
-                            if reason < 0 {
-                                return reason;
-                            }
-                        }
-                        return hr;
-                    }
-                    ring.last_signaled = val;
-                    if capture::enabled() {
-                        capture::publish(ring.generation, cur, val);
-                    }
-                    ring_info = Some((ring.generation, ring.release_completed()));
-                }
-            }
-            Backend::D3d11 {
-                ring,
-                overlay,
-                last_returned_slot,
-                get_buffer_called_since_present,
-                copy_slot,
-            } => {
-                let is_msaa = ring.as_ref().is_some_and(|r| r.msaa_backbuffer.is_some());
-                let use_copy_out =
-                    !is_msaa && d3d11_needs_copy_out(swap_effect, *get_buffer_called_since_present);
-                if is_msaa {
-                    slot_pool = SLOTS;
-                    pub_slot = cur;
-                } else if use_copy_out {
-                    slot_pool = SLOTS;
-                    exclude_slot = Some(*last_returned_slot);
-                    update_copy_slot = true;
-                    pub_slot = if let Some(r) = ring.as_ref() {
-                        let live = capture::compositor_live();
-                        let ring_gen = r.generation;
-                        let rel_done = r.release_completed();
-                        pick_cached_copy_slot(*copy_slot, *last_returned_slot, live, |s| {
-                            capture::is_slot_busy_for(ring_gen, s, rel_done)
-                        })
-                    } else {
-                        pick_cached_copy_slot(*copy_slot, *last_returned_slot, false, |_| false)
-                    };
-                } else {
-                    slot_pool = d3d11_zero_copy_pool(swap_effect, buf_count as u32);
-                }
-                if let Some(ring) = ring.as_mut()
-                    && pub_slot < SLOTS
-                {
-                    if let Some(msaa) = ring.msaa_backbuffer.as_ref() {
-                        if let Some(dst_tex) = ring.textures[pub_slot].as_ref() {
-                            ring.ctx
-                                .resolve_subresource(dst_tex, 0, msaa, 0, ring.format);
-                        }
-                    } else if use_copy_out
-                        && let (Some(src_tex), Some(dst_tex)) = (
-                            ring.textures[*last_returned_slot].as_ref(),
-                            ring.textures[pub_slot].as_ref(),
-                        )
-                        && src_tex != dst_tex
-                    {
-                        ring.ctx.copy_resource(dst_tex, src_tex);
-                    }
-                    if let Some(f) = frame()
-                        && let Some(tex) = ring.textures[pub_slot].as_ref()
-                    {
-                        let renderer =
-                            overlay.get_or_insert_with(|| d3d11::Renderer::new(device_raw));
-                        if let Some(r) = renderer.as_mut() {
-                            if ring.overlay_rtvs[pub_slot].is_none() {
-                                ring.overlay_rtvs[pub_slot] = r.rtv_for_tex(tex);
-                            }
-                            if let Some(rtv) = ring.overlay_rtvs[pub_slot].as_ref() {
-                                r.hdr10 = hdr10;
-                                r.draw_rtv(rtv, w, h, &f);
-                                crate::video::drew("Direct3D 11");
-                            }
-                        }
-                    }
-                    if let Some(content) = ring.content.as_ref() {
-                        let val = ring.last_signaled.wrapping_add(1);
-                        let hr = ring.ctx4.signal(content, val);
-                        if hr < 0 {
-                            if let Some(d11_dev) =
-                                unsafe { ComRef::<ID3D11Device>::from_raw(device_raw) }
-                            {
-                                let reason = d11_dev.device_removed_reason();
-                                if reason < 0 {
-                                    return reason;
-                                }
-                            }
-                            return hr;
-                        }
-                        ring.ctx.flush();
-                        ring.last_signaled = val;
-                        if capture::enabled() {
-                            capture::publish(ring.generation, pub_slot, val);
-                        }
-                        ring_info = Some((ring.generation, ring.release_completed()));
-                    }
-                }
-                *get_buffer_called_since_present = false;
-            }
-        }
-
-        inner.present_count = inner.present_count.wrapping_add(1);
-        if update_copy_slot && !preserve_backbuffer {
-            // Keep GetCurrentBackBufferIndex() strictly within 0..buf_count even when cached-RTV
-            // copies ping-pong across the full 3-slot shared ring. For BitBlt SEQUENTIAL,
-            // current_slot stays pinned to buffer 0's retained texture.
-            inner.current_slot = (cur + 1) % buf_count;
-        }
-        let mut pending_wait = None;
-        if let Some((generation, rel_done)) = ring_info {
-            let live = capture::compositor_live();
-            if let Some(next) =
-                pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, live, |s| {
-                    capture::is_slot_busy_for(generation, s, rel_done)
-                })
-            {
-                if update_copy_slot {
-                    if let Backend::D3d11 { copy_slot, .. } = &mut inner.backend {
-                        *copy_slot = next;
-                    }
-                } else {
-                    inner.current_slot = next;
-                }
-            } else {
-                // Compositor is live and holding all other candidate slots (typically 2-buffer swapchain):
-                // wait briefly outside the lock so we never deadlock or tear.
-                let rel_fence = inner.backend.release_fence();
-                pending_wait = Some((
-                    pub_slot,
-                    slot_pool,
-                    exclude_slot,
-                    update_copy_slot,
-                    generation,
-                    rel_fence,
-                    inner.slot_event,
-                ));
-            }
-        } else {
-            let next =
-                pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, false, |_| false)
-                    .unwrap_or((pub_slot + 1) % slot_pool);
-            if update_copy_slot {
-                if let Backend::D3d11 { copy_slot, .. } = &mut inner.backend {
-                    *copy_slot = next;
-                }
-            } else {
-                inner.current_slot = next;
-            }
-        }
-
-        let should_pace = capture::pacing_wanted();
-        let fallback_sleep = if !should_pace && sync_interval > 0 {
-            let interval = Duration::from_micros(16_667 * u64::from(sync_interval.min(4)));
-            let now = Instant::now();
-            let sleep = match inner.last_vsync_at {
-                Some(prev) => {
-                    let target = prev + interval;
-                    if target > now {
-                        target - now
-                    } else {
-                        Duration::ZERO
-                    }
-                }
-                None => Duration::ZERO,
-            };
-            inner.last_vsync_at = Some(now + sleep);
-            sleep
-        } else {
-            inner.last_vsync_at = None;
-            Duration::ZERO
-        };
-        (
-            should_pace,
-            fallback_sleep,
-            inner.waitable_sem,
-            pending_wait,
-        )
-    };
-
-    if let Some((
-        pub_slot,
-        slot_pool,
-        exclude_slot,
-        update_copy_slot,
-        generation,
-        rel_fence,
-        slot_event,
-    )) = pending_wait
-    {
-        let chosen = wait_for_free_slot(
-            pub_slot,
-            slot_pool,
-            exclude_slot,
-            generation,
-            rel_fence.as_ref(),
-            slot_event,
-            Duration::from_millis(SLOT_WAIT_CAP_MS),
-        );
-        drop(rel_fence);
-        let next = chosen.unwrap_or_else(|| {
-            pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, false, |_| false)
-                .unwrap_or((pub_slot + 1) % slot_pool)
-        });
-        let mut inner = crate::sys::lock(&com.inner);
-        if inner.backend.current_generation() == Some(generation) {
-            if update_copy_slot {
-                if let Backend::D3d11 { copy_slot, .. } = &mut inner.backend {
-                    *copy_slot = next;
-                }
-            } else {
-                inner.current_slot = next;
-            }
-        }
-    }
-
-    if should_pace {
-        capture::pace();
-    } else if fallback_sleep > Duration::ZERO {
-        std::thread::sleep(fallback_sleep);
-    }
-
-    if !waitable_sem.is_null() {
-        unsafe { ReleaseSemaphore(waitable_sem, 1, std::ptr::null_mut()) };
-    }
-    S_OK
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -1362,7 +449,9 @@ crate::sys::ffi::ffi_fn! {
         if riid.is_null() || out.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `out` is checked non-null and is a COM out-pointer.
         unsafe { *out = 0 };
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
@@ -1401,6 +490,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(res) = res else {
             return DXGI_ERROR_INVALID_CALL;
         };
+        // SAFETY: `riid` is checked non-null and points to a `Guid`.
         let iid = unsafe { *riid };
         res.query_raw(&iid, out)
     }
@@ -1408,6 +498,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_set_fullscreen_state(this: usize, fullscreen: i32, _target: usize) -> i32 {
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
@@ -1423,6 +514,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_get_fullscreen_state(this: usize, fullscreen: *mut i32, target: *mut usize) -> i32 {
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
@@ -1431,6 +523,7 @@ crate::sys::ffi::ffi_fn! {
             (inner.want_fullscreen, inner.factory.clone())
         };
         if !fullscreen.is_null() {
+            // SAFETY: `fullscreen` is checked non-null.
             unsafe { *fullscreen = i32::from(want_fs) };
         }
         if !target.is_null() {
@@ -1439,6 +532,7 @@ crate::sys::ffi::ffi_fn! {
             } else {
                 0
             };
+            // SAFETY: `target` is checked non-null.
             unsafe { *target = out };
         }
         S_OK
@@ -1450,10 +544,12 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
         let inner = crate::sys::lock(&com.inner);
+        // SAFETY: `out` is checked non-null and writable for one `SwapChainDesc`.
         unsafe {
             *out = SwapChainDesc {
                 width: inner.desc.width,
@@ -1477,160 +573,14 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-fn resize_impl(
-    this: usize,
-    buffer_count: u32,
-    width: u32,
-    height: u32,
-    new_format: u32,
-    flags: u32,
-    queues: *const usize,
-) -> i32 {
-    let Some(com) = (unsafe { as_com(this) }) else {
-        return E_INVALIDARG;
-    };
-    let (resolved_w, resolved_h, hwnd) = {
-        let mut inner = crate::sys::lock(&com.inner);
-        let new_count = if buffer_count == 0 {
-            inner.desc.buffer_count
-        } else {
-            buffer_count
-        };
-        let min_count = if inner.backend.is_d3d12() || is_flip_swap_effect(inner.desc.swap_effect) {
-            2
-        } else {
-            1
-        };
-        if !(min_count..=SLOTS as u32).contains(&new_count) {
-            return DXGI_ERROR_INVALID_CALL;
-        }
-        let Some((rw, rh)) = resolve_dimensions(inner.hwnd, width, height).or_else(|| {
-            (inner.desc.width > 0 && inner.desc.height > 0)
-                .then_some((inner.desc.width, inner.desc.height))
-        }) else {
-            return DXGI_ERROR_INVALID_CALL;
-        };
-        if !(1..=MAX_DIMENSION).contains(&rw) || !(1..=MAX_DIMENSION).contains(&rh) {
-            return DXGI_ERROR_INVALID_CALL;
-        }
-        let fmt = if new_format == 0 {
-            inner.desc.format
-        } else {
-            new_format
-        };
-        let fmt_ok = if inner.backend.is_d3d12() {
-            is_supported_format(fmt)
-        } else {
-            is_supported_d3d11_format(fmt)
-        };
-        if !fmt_ok {
-            return DXGI_ERROR_INVALID_CALL;
-        }
-        let keep_win = crate::video::fullscreen::keep_windowed();
-        let eff_flags = crate::video::fullscreen::keep_flags(flags, keep_win);
-        let device_raw = inner.device.as_ref().map_or(0, ComPtr::as_raw);
-        let usage = inner.desc.buffer_usage;
-        let sample_count = inner.desc.sample_count;
-        let sample_quality = inner.desc.sample_quality;
-
-        let prev_gen = inner.backend.current_generation();
-        // Allocate the new ring before mutating queue/overlay state so a failure leaves
-        // the existing swapchain intact.
-        match &mut inner.backend {
-            Backend::D3d12 {
-                queue,
-                ring,
-                overlay,
-            } => {
-                let Some(dev_ref) = (unsafe { ComRef::<ID3D12Device>::from_raw(device_raw) })
-                else {
-                    return E_FAIL;
-                };
-                let Some(new_ring) = SharedD3d12Ring::new(&dev_ref, rw, rh, fmt, usage) else {
-                    return E_FAIL;
-                };
-                // Release overlay wrappers before dropping the old backbuffers.
-                if let Some(Some(r)) = overlay {
-                    r.release_buffers();
-                }
-                if !queues.is_null() {
-                    let first_q = unsafe { *queues };
-                    if let Some(q_ref) = unsafe { ComRef::<IUnknown>::from_raw(first_q) }
-                        && let Some(q) = q_ref.query::<ID3D12CommandQueue>()
-                        && queue.as_ref() != Some(&q)
-                    {
-                        let q_raw = q.as_raw();
-                        *queue = Some(q);
-                        *overlay = None;
-                        d3d12::note_swap(this, q_raw);
-                    }
-                }
-                // Drop old ring (waits briefly for GPU idle and retires old NT handles).
-                *ring = Some(new_ring);
-            }
-            Backend::D3d11 {
-                ring,
-                last_returned_slot,
-                get_buffer_called_since_present,
-                copy_slot,
-                ..
-            } => {
-                let Some(dev_ref) = (unsafe { ComRef::<ID3D11Device>::from_raw(device_raw) })
-                else {
-                    return E_FAIL;
-                };
-                let Some(new_ring) = SharedD3d11Ring::new(
-                    &dev_ref,
-                    rw,
-                    rh,
-                    fmt,
-                    usage,
-                    sample_count,
-                    sample_quality,
-                ) else {
-                    return E_FAIL;
-                };
-                // Drop old ring (waits briefly for GPU idle, releases cached overlay RTVs, retires NT handles).
-                *ring = Some(new_ring);
-                *last_returned_slot = 0;
-                *get_buffer_called_since_present = false;
-                *copy_slot = 1 % SLOTS;
-            }
-        }
-
-        if capture::typeless(fmt) != capture::typeless(inner.desc.format)
-            || !supports_color_space(fmt, inner.color_space)
-        {
-            inner.color_space = default_color_space(fmt);
-        }
-
-        inner.desc.buffer_count = new_count;
-        inner.desc.width = rw;
-        inner.desc.height = rh;
-        inner.desc.format = fmt;
-        inner.desc.flags = eff_flags;
-        inner.source_size = (rw, rh);
-        inner.current_slot = 0;
-        inner.reported_epoch = 0;
-        inner.ensure_reported_replacing(prev_gen);
-        (rw, rh, inner.hwnd)
-    };
-
-    if width > 0 && height > 0 {
-        crate::video::fullscreen::note_backbuffer_size(this, resolved_w, resolved_h);
-        crate::video::fullscreen::note_requested(this, resolved_w, resolved_h, hwnd, "DXGI");
-    } else {
-        crate::video::fullscreen::cancel_pending_resize(this);
-    }
-    S_OK
-}
-
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_get_containing_output(this: usize, out: *mut usize) -> i32 {
         if out.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `out` is checked non-null and is a COM out-pointer.
         unsafe { *out = 0 };
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
@@ -1638,6 +588,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(output) = find_containing_output(factory.as_ref()) else {
             return DXGI_ERROR_NOT_FOUND;
         };
+        // SAFETY: `out` is checked non-null and receives an owning COM pointer.
         unsafe { *out = output.into_raw() };
         S_OK
     }
@@ -1648,10 +599,12 @@ crate::sys::ffi::ffi_fn! {
         if stats.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
         let count = crate::sys::lock(&com.inner).present_count;
+        // SAFETY: `stats` is checked non-null and writable for one `FrameStatistics`.
         unsafe {
             *stats = FrameStatistics {
                 present_count: count,
@@ -1670,12 +623,14 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
         let inner = crate::sys::lock(&com.inner);
         let mut fs = inner.fs_desc;
         fs.windowed = i32::from(!inner.want_fullscreen);
+        // SAFETY: `out` is checked non-null and writable for one `FullscreenDesc`.
         unsafe { *out = fs };
         S_OK
     }
@@ -1683,6 +638,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_set_source_size(this: usize, width: u32, height: u32) -> i32 {
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
@@ -1700,10 +656,12 @@ crate::sys::ffi::ffi_fn! {
         if width.is_null() || height.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
         let (w, h) = crate::sys::lock(&com.inner).source_size;
+        // SAFETY: `width` and `height` are both checked non-null.
         unsafe {
             *width = w;
             *height = h;
@@ -1717,6 +675,7 @@ crate::sys::ffi::ffi_fn! {
         if max_latency == 0 || max_latency > 16 {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
@@ -1725,9 +684,11 @@ crate::sys::ffi::ffi_fn! {
         inner.max_frame_latency = max_latency;
         if !inner.waitable_sem.is_null() {
             if max_latency > prev {
+                // SAFETY: `inner.waitable_sem` is a valid Win32 semaphore handle owned by `inner`.
                 unsafe { ReleaseSemaphore(inner.waitable_sem, (max_latency - prev) as i32, std::ptr::null_mut()) };
             } else if max_latency < prev {
                 for _ in 0..(prev - max_latency) {
+                    // SAFETY: `inner.waitable_sem` is a valid Win32 semaphore handle owned by `inner`.
                     unsafe { WaitForSingleObject(inner.waitable_sem, 0) };
                 }
             }
@@ -1738,6 +699,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_get_frame_latency_waitable_object(this: usize) -> HANDLE {
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return std::ptr::null_mut();
         };
@@ -1746,7 +708,9 @@ crate::sys::ffi::ffi_fn! {
             return std::ptr::null_mut();
         }
         let mut dup: HANDLE = std::ptr::null_mut();
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle requiring no cleanup.
         let proc = unsafe { GetCurrentProcess() };
+        // SAFETY: `sem` is a live semaphore handle owned by `inner` and `&mut dup` is valid.
         let ok = unsafe { DuplicateHandle(proc, sem, proc, &mut dup, 0, 0, DUPLICATE_SAME_ACCESS) };
         if ok != 0 { dup } else { std::ptr::null_mut() }
     }
@@ -1754,6 +718,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_get_current_back_buffer_index(this: usize) -> u32 {
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return 0;
         };
@@ -1772,6 +737,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return E_INVALIDARG;
         }
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };
@@ -1781,6 +747,7 @@ crate::sys::ffi::ffi_fn! {
         } else {
             0
         };
+        // SAFETY: `out` is checked non-null.
         unsafe { *out = flags };
         S_OK
     }
@@ -1788,6 +755,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn vsc_set_color_space1(this: usize, color_space: u32) -> i32 {
+        // SAFETY: `this` is the COM `this` pointer from the vtable entry.
         let Some(com) = (unsafe { as_com(this) }) else {
             return E_INVALIDARG;
         };

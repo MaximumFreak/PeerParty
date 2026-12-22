@@ -87,47 +87,74 @@ type CreateInterfaceFn = unsafe extern "C" fn(*const c_char, *mut i32) -> usize;
 
 /// Calls a 2-out-arg C++ virtual method (`thiscall` on x86, `C` on x64):
 /// `void IVEngineClient::GetScreenSize(int &width, int &height)`.
+///
+/// # Safety
+/// `iface` must be a valid `IVEngineClient` pointer matching the Source SDK vtable layout.
 #[cfg(target_arch = "x86")]
 unsafe fn call_get_screen_size(iface: usize, w: &mut i32, h: &mut i32) {
+    // SAFETY: Caller guarantees `iface` is a valid `IVEngineClient` with slot 5 matching this signature.
     let f: unsafe extern "thiscall" fn(usize, *mut i32, *mut i32) =
         unsafe { std::mem::transmute(com::slot(iface, SLOT_GET_SCREEN_SIZE)) };
+    // SAFETY: `iface`, `w`, and `h` are valid pointers for `GetScreenSize`.
     unsafe { f(iface, w, h) };
 }
 
+/// # Safety
+/// `iface` must be a valid `IVEngineClient` pointer matching the Source SDK vtable layout.
 #[cfg(not(target_arch = "x86"))]
 unsafe fn call_get_screen_size(iface: usize, w: &mut i32, h: &mut i32) {
+    // SAFETY: Caller guarantees `iface` is a valid `IVEngineClient` with slot 5 matching this signature.
     let f: unsafe extern "C" fn(usize, *mut i32, *mut i32) =
         unsafe { std::mem::transmute(com::slot(iface, SLOT_GET_SCREEN_SIZE)) };
+    // SAFETY: `iface`, `w`, and `h` are valid pointers for `GetScreenSize`.
     unsafe { f(iface, w, h) };
 }
 
 /// Calls `void IVEngineClient::ClientCmd(const char *cmd)`.
+///
+/// # Safety
+/// `iface` must be a valid `IVEngineClient` pointer and `cmd` must be a NUL-terminated C string.
 #[cfg(target_arch = "x86")]
 unsafe fn call_client_cmd(iface: usize, cmd: *const c_char) {
+    // SAFETY: Caller guarantees `iface` is a valid `IVEngineClient` with slot 7 matching this signature.
     let f: unsafe extern "thiscall" fn(usize, *const c_char) =
         unsafe { std::mem::transmute(com::slot(iface, SLOT_CLIENT_CMD)) };
+    // SAFETY: `iface` and `cmd` are valid per caller contract.
     unsafe { f(iface, cmd) };
 }
 
+/// # Safety
+/// `iface` must be a valid `IVEngineClient` pointer and `cmd` must be a NUL-terminated C string.
 #[cfg(not(target_arch = "x86"))]
 unsafe fn call_client_cmd(iface: usize, cmd: *const c_char) {
+    // SAFETY: Caller guarantees `iface` is a valid `IVEngineClient` with slot 7 matching this signature.
     let f: unsafe extern "C" fn(usize, *const c_char) =
         unsafe { std::mem::transmute(com::slot(iface, SLOT_CLIENT_CMD)) };
+    // SAFETY: `iface` and `cmd` are valid per caller contract.
     unsafe { f(iface, cmd) };
 }
 
 /// Calls `ConCommandBase *ICvar::FindCommandBase(const char *name)`.
+///
+/// # Safety
+/// `cvar` must be a valid `ICvar` pointer whose `slot` matches `FindCommandBase`, and `name` must be NUL-terminated.
 #[cfg(target_arch = "x86")]
 unsafe fn call_find_command_base(cvar: usize, slot: usize, name: *const c_char) -> usize {
+    // SAFETY: Caller guarantees `cvar` and `slot` match `ICvar::FindCommandBase`.
     let f: unsafe extern "thiscall" fn(usize, *const c_char) -> usize =
         unsafe { std::mem::transmute(com::slot(cvar, slot)) };
+    // SAFETY: `cvar` and `name` are valid per caller contract.
     unsafe { f(cvar, name) }
 }
 
+/// # Safety
+/// `cvar` must be a valid `ICvar` pointer whose `slot` matches `FindCommandBase`, and `name` must be NUL-terminated.
 #[cfg(not(target_arch = "x86"))]
 unsafe fn call_find_command_base(cvar: usize, slot: usize, name: *const c_char) -> usize {
+    // SAFETY: Caller guarantees `cvar` and `slot` match `ICvar::FindCommandBase`.
     let f: unsafe extern "C" fn(usize, *const c_char) -> usize =
         unsafe { std::mem::transmute(com::slot(cvar, slot)) };
+    // SAFETY: `cvar` and `name` are valid per caller contract.
     unsafe { f(cvar, name) }
 }
 
@@ -211,6 +238,7 @@ pub(super) fn tick_present() {
     }
 
     if let Some((cmd_ptr, orig_flags)) = restore {
+        // SAFETY: `cmd_ptr` was validated and saved when `FCVAR_CLIENTCMD_CAN_EXECUTE` was added.
         unsafe { restore_cmd_flags(cmd_ptr, orig_flags) };
     }
     if let Some((tw, th)) = issue {
@@ -244,7 +272,9 @@ fn memory_accessible(addr: usize, len: usize, writable: bool) -> bool {
     let Some(end) = addr.checked_add(len) else {
         return false;
     };
+    // SAFETY: `MEMORY_BASIC_INFORMATION` is a plain C struct valid when zeroed.
     let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `mbi` is valid writable storage for `VirtualQuery`.
     let got = unsafe {
         VirtualQuery(
             addr as *const _,
@@ -278,42 +308,62 @@ const CMD_FLAGS_OFF: usize = 5 * std::mem::size_of::<usize>();
 const CMD_STRUCT_MIN_SIZE: usize = CMD_FLAGS_OFF + std::mem::size_of::<u32>();
 
 /// Validates that `cmd_ptr` looks like the registered `mat_setvideomode` `ConCommandBase`.
+///
+/// # Safety
+/// `cmd_ptr` must be safe to query with `VirtualQuery` and, if mapped writable, remain valid
+/// for the duration of this check.
 unsafe fn is_mat_setvideomode_cmd(cmd_ptr: usize) -> bool {
     if !memory_accessible(cmd_ptr, CMD_STRUCT_MIN_SIZE, true) {
         return false;
     }
+    // SAFETY: `memory_accessible` confirmed `cmd_ptr + CMD_REGISTERED_OFF` is committed and readable.
     let registered = unsafe { *((cmd_ptr + CMD_REGISTERED_OFF) as *const u8) };
     if registered != 1 {
         return false;
     }
+    // SAFETY: `memory_accessible` confirmed `cmd_ptr + CMD_NAME_OFF` is committed and readable.
     let name_ptr = unsafe { *((cmd_ptr + CMD_NAME_OFF) as *const usize) };
     let expected = b"mat_setvideomode\0";
     if !memory_accessible(name_ptr, expected.len(), false) {
         return false;
     }
+    // SAFETY: `memory_accessible` confirmed `name_ptr` is committed and readable for `expected.len()` bytes.
     let slice = unsafe { std::slice::from_raw_parts(name_ptr as *const u8, expected.len()) };
     slice == expected
 }
 
 /// Temporarily adds `FCVAR_CLIENTCMD_CAN_EXECUTE` to `mat_setvideomode` if needed.
 /// Returns `Some((cmd_ptr, orig_flags))` when the flags were changed.
+///
+/// # Safety
+/// `cmd_ptr` must satisfy `is_mat_setvideomode_cmd` preconditions and point to a `ConCommandBase`
+/// not concurrently mutated from another thread.
 unsafe fn ensure_cmd_executable(cmd_ptr: usize) -> Option<(usize, u32)> {
+    // SAFETY: Caller satisfies `is_mat_setvideomode_cmd` preconditions.
     if !unsafe { is_mat_setvideomode_cmd(cmd_ptr) } {
         return None;
     }
     let flags_ptr = (cmd_ptr + CMD_FLAGS_OFF) as *mut u32;
+    // SAFETY: `is_mat_setvideomode_cmd` verified `cmd_ptr..cmd_ptr+CMD_STRUCT_MIN_SIZE` is writable.
     let orig = unsafe { flags_ptr.read() };
     if (orig & FCVAR_CLIENTCMD_CAN_EXECUTE) != 0 {
         return None;
     }
+    // SAFETY: `flags_ptr` is valid writable storage for `u32`.
     unsafe { flags_ptr.write(orig | FCVAR_CLIENTCMD_CAN_EXECUTE) };
     Some((cmd_ptr, orig))
 }
 
 /// Restores `mat_setvideomode`'s original flags if `cmd_ptr` still points to it.
+///
+/// # Safety
+/// `cmd_ptr` must satisfy `is_mat_setvideomode_cmd` preconditions and point to a `ConCommandBase`
+/// not concurrently mutated from another thread.
 unsafe fn restore_cmd_flags(cmd_ptr: usize, orig_flags: u32) {
+    // SAFETY: Caller satisfies `is_mat_setvideomode_cmd` preconditions.
     if unsafe { is_mat_setvideomode_cmd(cmd_ptr) } {
         let flags_ptr = (cmd_ptr + CMD_FLAGS_OFF) as *mut u32;
+        // SAFETY: `is_mat_setvideomode_cmd` verified `flags_ptr` is writable.
         unsafe { flags_ptr.write(orig_flags) };
     }
 }
@@ -329,13 +379,16 @@ fn allow_mat_setvideomode() -> Option<(usize, u32)> {
         log!("video: Source vstdlib.dll has no CreateInterface export");
         return None;
     };
+    // SAFETY: Source's `CreateInterface` export matches `CreateInterfaceFn`.
     let create: CreateInterfaceFn = unsafe { std::mem::transmute(create_addr) };
     for (name, find_slot) in CVAR_FIND_SLOTS {
         let mut rc = 0i32;
+        // SAFETY: `name` is a NUL-terminated C string and `rc` is valid writable storage.
         let cvar = unsafe { create(name.as_ptr(), &mut rc) };
         if cvar == 0 || !memory_accessible(cvar, std::mem::size_of::<usize>(), false) {
             continue;
         }
+        // SAFETY: `cvar` is a valid `ICvar` interface for `name` matching `find_slot`.
         let cmd_ptr =
             unsafe { call_find_command_base(cvar, find_slot, c"mat_setvideomode".as_ptr()) };
         if cmd_ptr == 0 {
@@ -345,6 +398,7 @@ fn allow_mat_setvideomode() -> Option<(usize, u32)> {
             );
             continue;
         }
+        // SAFETY: `cmd_ptr` was returned by `FindCommandBase`.
         if !unsafe { is_mat_setvideomode_cmd(cmd_ptr) } {
             log!(
                 "video: Source {} FindCommandBase(mat_setvideomode) layout check didn't match; leaving flags alone",
@@ -352,6 +406,7 @@ fn allow_mat_setvideomode() -> Option<(usize, u32)> {
             );
             return None;
         }
+        // SAFETY: `cmd_ptr` just passed `is_mat_setvideomode_cmd` on the render thread.
         if let Some(patched) = unsafe { ensure_cmd_executable(cmd_ptr) } {
             log!(
                 "video: temporarily enabled FCVAR_CLIENTCMD_CAN_EXECUTE on mat_setvideomode ({})",
@@ -392,10 +447,12 @@ fn issue_resize(tw: u32, th: u32, vw: u32, vh: u32) -> Option<(usize, u32)> {
         disable_with("Source engine.dll has no CreateInterface export; skipping live resize");
         return None;
     };
+    // SAFETY: Source's `CreateInterface` export matches `CreateInterfaceFn`.
     let create: CreateInterfaceFn = unsafe { std::mem::transmute(create_addr) };
     let mut found: Option<(&CStr, usize)> = None;
     for name in CLIENT_IFACES {
         let mut rc = 0i32;
+        // SAFETY: `name` is NUL-terminated and `rc` is valid writable storage.
         let iface = unsafe { create(name.as_ptr(), &mut rc) };
         if iface != 0 && memory_accessible(iface, std::mem::size_of::<usize>(), false) {
             found = Some((name, iface));
@@ -407,6 +464,7 @@ fn issue_resize(tw: u32, th: u32, vw: u32, vh: u32) -> Option<(usize, u32)> {
         return None;
     };
     let (mut sw, mut sh) = (0i32, 0i32);
+    // SAFETY: `iface` is a valid `IVEngineClient` interface matching `GetScreenSize`.
     unsafe { call_get_screen_size(iface, &mut sw, &mut sh) };
     if vw > 0 && vh > 0 && !screen_size_matches(sw, sh, vw, vh, tw, th) {
         disable_with(&format!(
@@ -420,6 +478,7 @@ fn issue_resize(tw: u32, th: u32, vw: u32, vh: u32) -> Option<(usize, u32)> {
         "video: asking Source engine ({}) to resize live from {vw}x{vh} to {tw}x{th} (mat_setvideomode)",
         name.to_string_lossy()
     );
+    // SAFETY: `iface` passed `GetScreenSize` verification and `cmd` is NUL-terminated.
     unsafe { call_client_cmd(iface, cmd.as_ptr().cast()) };
     patched
 }
@@ -474,23 +533,30 @@ mod tests {
             flags: 0x0000_0008,
         };
         let ptr = (&mut cmd as *mut MockConCommandBase) as usize;
+        // SAFETY: `ptr` points to a local `MockConCommandBase` matching the Source layout.
         assert!(unsafe { is_mat_setvideomode_cmd(ptr) });
+        // SAFETY: `ptr` is exclusively owned by this test.
         let patched = unsafe { ensure_cmd_executable(ptr) };
         assert_eq!(patched, Some((ptr, 0x0000_0008)));
         assert_eq!(cmd.flags, 0x0000_0008 | FCVAR_CLIENTCMD_CAN_EXECUTE);
         // Second call sees the flag already present and makes no change.
+        // SAFETY: `ptr` is exclusively owned by this test.
         assert_eq!(unsafe { ensure_cmd_executable(ptr) }, None);
+        // SAFETY: `ptr` is exclusively owned by this test.
         unsafe { restore_cmd_flags(ptr, 0x0000_0008) };
         assert_eq!(cmd.flags, 0x0000_0008);
 
         // Wrong command name or unregistered command is rejected.
         cmd.name = c"quit".as_ptr().cast();
         let ptr = (&mut cmd as *mut MockConCommandBase) as usize;
+        // SAFETY: `ptr` points to a local `MockConCommandBase`.
         assert!(!unsafe { is_mat_setvideomode_cmd(ptr) });
+        // SAFETY: `ptr` points to a local `MockConCommandBase`.
         assert_eq!(unsafe { ensure_cmd_executable(ptr) }, None);
         cmd.name = c"mat_setvideomode".as_ptr().cast();
         cmd.registered = 0;
         let ptr = (&mut cmd as *mut MockConCommandBase) as usize;
+        // SAFETY: `ptr` points to a local `MockConCommandBase`.
         assert!(!unsafe { is_mat_setvideomode_cmd(ptr) });
     }
 }

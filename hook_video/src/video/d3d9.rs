@@ -23,21 +23,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "d3d9_com.rs"]
 mod d3d9_com;
+#[path = "d3d9_install.rs"]
+mod d3d9_install;
 #[path = "d3d9capture.rs"]
 mod d3d9capture;
 #[path = "d3d9modes.rs"]
 mod d3d9modes;
+pub use d3d9_install::install;
+pub(super) use d3d9_install::{arm_slot, install_split_hooks};
 pub use d3d9capture::redirect;
 
-use super::com::{self, HiddenWindow};
+use super::com;
 use super::frame;
 use crate::log;
-use crate::sys::detour::{Armed, DetourSlot};
+use crate::sys::detour::DetourSlot;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use d3d9_com::{
-    Direct3D9ExExt, Direct3D9Ext, Direct3DDevice9Ext, Direct3DStateBlock9Ext, Direct3DSurface9Ext,
-    Direct3DSwapChain9Ext, Direct3DTexture9Ext, IDirect3D9, IDirect3D9Ex, IDirect3DDevice9,
-    IDirect3DStateBlock9, IDirect3DSurface9, IDirect3DSwapChain9, IDirect3DTexture9, Viewport9,
+    Direct3DDevice9Ext, Direct3DStateBlock9Ext, Direct3DSurface9Ext, Direct3DSwapChain9Ext,
+    Direct3DTexture9Ext, IDirect3DDevice9, IDirect3DStateBlock9, IDirect3DSurface9,
+    IDirect3DSwapChain9, IDirect3DTexture9, Viewport9,
 };
 
 type Present = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> i32;
@@ -209,247 +213,6 @@ const THROWAWAY_BEHAVIOR: u32 = 0x02 | 0x20 | 0x0800;
 /// device, falling back to `D3DDEVTYPE_HAL` (1) only if a wrapper/driver rejects `NULLREF`.
 const THROWAWAY_DEVTYPES: [u32; 2] = [4, 1];
 
-/// Saves and restores the calling thread's x87 FPU control word around throwaway D3D9
-/// device creation on x86, in case a driver or wrapper alters FPU precision despite
-/// `D3DCREATE_FPU_PRESERVE`.
-#[cfg(target_arch = "x86")]
-struct FpuGuard(u16);
-
-#[cfg(target_arch = "x86")]
-impl FpuGuard {
-    fn enter() -> Self {
-        let mut cw: u16 = 0;
-        unsafe {
-            core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags))
-        };
-        Self(cw)
-    }
-}
-
-#[cfg(target_arch = "x86")]
-impl Drop for FpuGuard {
-    fn drop(&mut self) {
-        unsafe {
-            core::arch::asm!("fldcw [{}]", in(reg) &self.0, options(nostack, preserves_flags))
-        };
-    }
-}
-
-pub fn install() -> bool {
-    let m = com::module("d3d9.dll");
-    if m.is_null() {
-        return false;
-    }
-    let _early = d3d9capture::enter_early();
-    #[cfg(target_arch = "x86")]
-    let _fpu = FpuGuard::enter();
-    let Some(win) = HiddenWindow::new() else {
-        return false;
-    };
-    let pp = PresentParameters {
-        width: 64,
-        height: 64,
-        format: 0,
-        count: 1,
-        multisample: 0,
-        quality: 0,
-        swap_effect: 1, // DISCARD
-        window: win.0 as usize,
-        windowed: 1,
-        auto_depth: 0,
-        depth_format: 0,
-        flags: 0,
-        refresh: 0,
-        interval: 0x8000_0000, // IMMEDIATE
-    };
-    let want_split = wants_split_hooks();
-    let mut addrs: Vec<(usize, &str)> = Vec::new();
-    let mut modes = 0;
-    if let Some(f) = com::proc(m, c"Direct3DCreate9") {
-        let create: unsafe extern "system" fn(u32) -> usize = unsafe { std::mem::transmute(f) };
-        if let Some(d3d) = unsafe { ComPtr::<IDirect3D9>::from_raw(create(32)) } {
-            if let Some(dev) = THROWAWAY_DEVTYPES.into_iter().find_map(|kind| {
-                d3d.create_device(0, kind, win.0 as usize, THROWAWAY_BEHAVIOR, &pp)
-            }) {
-                addrs.push((com::slot(dev.as_raw(), 17), "Present"));
-                addrs.push((com::slot(dev.as_raw(), 16), "Reset"));
-                // IDirect3DDevice9::GetSwapChain (14): its Present (slot 3).
-                if let Some(sc) = dev.get_swap_chain(0) {
-                    addrs.push((com::slot(sc.as_raw(), 3), "SwapChain Present"));
-                }
-            }
-            if want_split {
-                addrs.push((com::slot(d3d.as_raw(), 16), "CreateDevice"));
-                modes += d3d9modes::install(d3d.as_raw(), false);
-            }
-        }
-    }
-    if let Some(f) = com::proc(m, c"Direct3DCreate9Ex") {
-        let create: unsafe extern "system" fn(u32, *mut usize) -> i32 =
-            unsafe { std::mem::transmute(f) };
-        let mut d3d_raw = 0usize;
-        if unsafe { create(32, &mut d3d_raw) } >= 0
-            && let Some(d3d) = (unsafe { ComPtr::<IDirect3D9Ex>::from_raw(d3d_raw) })
-        {
-            if let Some(dev) = THROWAWAY_DEVTYPES.into_iter().find_map(|kind| {
-                d3d.create_device_ex(0, kind, win.0 as usize, THROWAWAY_BEHAVIOR, &pp, 0)
-            }) {
-                // Usually the plain device's functions; when not, hooked as their own.
-                for (slot, plain, own) in [
-                    (17, "Present", "Present (9Ex)"),
-                    (16, "Reset", "Reset (9Ex)"),
-                ] {
-                    let a = com::slot(dev.as_raw(), slot);
-                    let seen = addrs.iter().any(|(x, l)| *x == a && *l == plain);
-                    addrs.push((
-                        a,
-                        if seen || !addrs.iter().any(|(_, l)| *l == plain) {
-                            plain
-                        } else {
-                            own
-                        },
-                    ));
-                }
-                addrs.push((com::slot(dev.as_raw(), 121), "PresentEx"));
-                addrs.push((com::slot(dev.as_raw(), 132), "ResetEx"));
-            }
-            if want_split {
-                let create = com::slot(d3d.as_raw(), 16);
-                if !addrs
-                    .iter()
-                    .any(|(a, l)| *a == create && *l == "CreateDevice")
-                {
-                    addrs.push((create, "CreateDevice (9Ex)"));
-                }
-                addrs.push((com::slot(d3d.as_raw(), 20), "CreateDeviceEx"));
-                modes += d3d9modes::install(d3d.as_raw(), true);
-            }
-        }
-    }
-    drop(win);
-    let mut n = 0;
-    for (addr, label) in addrs {
-        n += match label {
-            "Present" => arm_slot(&HOOKS.present, addr, present_hook as Present, label),
-            "Present (9Ex)" => {
-                arm_slot(&HOOKS.present_9ex, addr, present_9ex_hook as Present, label)
-            }
-            "SwapChain Present" => arm_slot(
-                &HOOKS.swap_present,
-                addr,
-                swap_present_hook as SwapPresent,
-                label,
-            ),
-            "PresentEx" => arm_slot(&HOOKS.present_ex, addr, present_ex_hook as PresentEx, label),
-            "Reset" => arm_slot(&HOOKS.reset, addr, reset_hook as Reset, label),
-            "Reset (9Ex)" => arm_slot(&HOOKS.reset_9ex, addr, reset_9ex_hook as Reset, label),
-            "ResetEx" => arm_slot(&HOOKS.reset_ex, addr, reset_ex_hook as ResetEx, label),
-            "CreateDevice" => arm_slot(&HOOKS.create, addr, create_hook as CreateDevice, label),
-            "CreateDevice (9Ex)" => arm_slot(
-                &HOOKS.create_9ex,
-                addr,
-                create_9ex_hook as CreateDevice,
-                label,
-            ),
-            _ => arm_slot(
-                &HOOKS.create_ex,
-                addr,
-                create_ex_hook as CreateDeviceEx,
-                label,
-            ),
-        };
-    }
-    if want_split {
-        STATE.split_hooked.store(true, Ordering::Release);
-    }
-    if modes > 0 {
-        log!(
-            "video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor"
-        );
-    }
-    d3d9capture::mark_early_done();
-    n > 0
-}
-
-/// Installs the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and display-mode
-/// spoofing) if `install()` originally ran in single-instance mode and split screen
-/// began later (`window::attach_late`). Needs no throwaway device or window.
-pub(super) fn install_split_hooks() {
-    if STATE.split_hooked.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let m = com::module("d3d9.dll");
-    if m.is_null() {
-        return;
-    }
-    let _early = d3d9capture::enter_early();
-    let mut addrs: Vec<(usize, &str)> = Vec::new();
-    let mut modes = 0;
-    if let Some(f) = com::proc(m, c"Direct3DCreate9") {
-        let create: unsafe extern "system" fn(u32) -> usize = unsafe { std::mem::transmute(f) };
-        if let Some(d3d) = unsafe { ComPtr::<IDirect3D9>::from_raw(create(32)) } {
-            addrs.push((com::slot(d3d.as_raw(), 16), "CreateDevice"));
-            modes += d3d9modes::install(d3d.as_raw(), false);
-        }
-    }
-    if let Some(f) = com::proc(m, c"Direct3DCreate9Ex") {
-        let create: unsafe extern "system" fn(u32, *mut usize) -> i32 =
-            unsafe { std::mem::transmute(f) };
-        let mut d3d_raw = 0usize;
-        if unsafe { create(32, &mut d3d_raw) } >= 0
-            && let Some(d3d) = (unsafe { ComPtr::<IDirect3D9Ex>::from_raw(d3d_raw) })
-        {
-            let create = com::slot(d3d.as_raw(), 16);
-            if !addrs
-                .iter()
-                .any(|(a, l)| *a == create && *l == "CreateDevice")
-            {
-                addrs.push((create, "CreateDevice (9Ex)"));
-            }
-            addrs.push((com::slot(d3d.as_raw(), 20), "CreateDeviceEx"));
-            modes += d3d9modes::install(d3d.as_raw(), true);
-        }
-    }
-    for (addr, label) in addrs {
-        match label {
-            "CreateDevice" => {
-                arm_slot(&HOOKS.create, addr, create_hook as CreateDevice, label);
-            }
-            "CreateDevice (9Ex)" => {
-                arm_slot(
-                    &HOOKS.create_9ex,
-                    addr,
-                    create_9ex_hook as CreateDevice,
-                    label,
-                );
-            }
-            _ => {
-                arm_slot(
-                    &HOOKS.create_ex,
-                    addr,
-                    create_ex_hook as CreateDeviceEx,
-                    label,
-                );
-            }
-        }
-    }
-    if modes > 0 {
-        log!(
-            "video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor"
-        );
-    }
-}
-
-pub(super) fn arm_slot<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
-where
-    T: retour::Function + Copy + Send + Sync + 'static,
-{
-    if addr == 0 || slot.is_armed() {
-        return 0;
-    }
-    usize::from(slot.try_arm_at(addr, detour, "present", label, true) == Armed::Hooked)
-}
-
 fn drop_texture() {
     STATE.has_tex.store(false, Ordering::Release);
     let tex = lock_ordered(&STATE.tex, LockLevel::Video, "video.d3d9.tex").take();
@@ -503,6 +266,8 @@ fn texture(
         // IDirect3DTexture9::LockRect / UnlockRect are slots 19 / 20; D3DLOCK_DISCARD.
         if let Some(lr) = t.tex.lock_rect(0, 0x2000) {
             let copied = if let Some(pitch) = valid_locked_pitch(lr.bits, lr.pitch, f.w) {
+                // SAFETY: `valid_locked_pitch` verified `lr.bits` is non-null and `pitch >= f.w * 4`,
+                // and `(f.w, f.h) == t.size` matches the locked texture dimensions.
                 unsafe { f.write_rows(&px, lr.bits, pitch) };
                 true
             } else {
@@ -681,6 +446,7 @@ fn presenting_swap(
     let outer = guard.is_outer();
     let lost = STATE.device_lost.load(Ordering::Acquire);
     let split = wants_split_hooks();
+    // SAFETY: `dev` is the `IDirect3DDevice9` `this` pointer passed by the caller into `Present*`.
     let dev_ref = unsafe { ComRef::<IDirect3DDevice9>::from_raw(dev) };
     if outer
         && !lost
@@ -742,7 +508,10 @@ fn presenting_swap(
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
         presenting(dev, wnd, || {
-            HOOKS.present.call_or(E_FAIL, |h| unsafe { h.call(dev, src, dst, wnd, dirty) })
+            HOOKS.present.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's original arguments to the detoured `IDirect3DDevice9::Present`.
+                unsafe { h.call(dev, src, dst, wnd, dirty) }
+            })
         })
     }
 }
@@ -750,7 +519,10 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_9ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
         presenting(dev, wnd, || {
-            HOOKS.present_9ex.call_or(E_FAIL, |h| unsafe { h.call(dev, src, dst, wnd, dirty) })
+            HOOKS.present_9ex.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's original arguments to the detoured `IDirect3DDevice9Ex::Present`.
+                unsafe { h.call(dev, src, dst, wnd, dirty) }
+            })
         })
     }
 }
@@ -758,7 +530,10 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
         presenting(dev, wnd, || {
-            HOOKS.present_ex.call_or(E_FAIL, |h| unsafe { h.call(dev, src, dst, wnd, dirty, flags) })
+            HOOKS.present_ex.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's original arguments to the detoured `IDirect3DDevice9Ex::PresentEx`.
+                unsafe { h.call(dev, src, dst, wnd, dirty, flags) }
+            })
         })
     }
 }
@@ -769,13 +544,17 @@ crate::sys::ffi::ffi_fn! {
     /// when swap chain 0 has never presented.
     unsafe extern "system" fn swap_present_hook(sc: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
         let real = || {
-            HOOKS.swap_present.call_or(E_FAIL, |h| unsafe { h.call(sc, src, dst, wnd, dirty, flags) })
+            HOOKS.swap_present.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's original arguments to the detoured `IDirect3DSwapChain9::Present`.
+                unsafe { h.call(sc, src, dst, wnd, dirty, flags) }
+            })
         };
         if IN_PRESENT.with(|p| p.get())
             || (!wants_split_hooks() && !STATE.has_tex.load(Ordering::Acquire) && !STATE.device_lost.load(Ordering::Acquire) && frame().is_none())
         {
             return real();
         }
+        // SAFETY: `sc` is the `IDirect3DSwapChain9` `this` pointer passed by the caller.
         let Some(sc_ref) = (unsafe { ComRef::<IDirect3DSwapChain9>::from_raw(sc) }) else {
             return real();
         };
@@ -815,6 +594,7 @@ fn note_size(dev: usize, pp: *const PresentParameters, hwnd: usize, hr: i32) {
     if hr < 0 || pp.is_null() {
         return;
     }
+    // SAFETY: `pp` was checked non-null and points to caller-owned `D3DPRESENT_PARAMETERS`.
     let (w, h, own) = unsafe { ((*pp).width, (*pp).height, (*pp).window) };
     let wnd = if own != 0 {
         own
@@ -832,6 +612,7 @@ fn note_size(dev: usize, pp: *const PresentParameters, hwnd: usize, hr: i32) {
 
 fn finish_d3d9_create(out: *mut usize, want_fs: bool, hr: i32) -> i32 {
     if hr >= 0 && !out.is_null() {
+        // SAFETY: On success `CreateDevice*` writes the new device pointer to non-null `out`.
         let dev = unsafe { *out };
         if dev != 0 {
             STATE.implicit_presented.store(false, Ordering::Release);
@@ -848,7 +629,10 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            HOOKS.reset.call_or(E_FAIL, |h| unsafe { h.call(dev, pp) })
+            HOOKS.reset.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's arguments to the detoured `IDirect3DDevice9::Reset`.
+                unsafe { h.call(dev, pp) }
+            })
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -862,7 +646,10 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            HOOKS.reset_9ex.call_or(E_FAIL, |h| unsafe { h.call(dev, pp) })
+            HOOKS.reset_9ex.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's arguments to the detoured `IDirect3DDevice9Ex::Reset`.
+                unsafe { h.call(dev, pp) }
+            })
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -876,7 +663,10 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            HOOKS.reset_ex.call_or(E_FAIL, |h| unsafe { h.call(dev, pp, if w { 0 } else { mode }) })
+            HOOKS.reset_ex.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's arguments to the detoured `IDirect3DDevice9Ex::ResetEx`.
+                unsafe { h.call(dev, pp, if w { 0 } else { mode }) }
+            })
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -888,9 +678,18 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            HOOKS.create.call_or(E_FAIL, |h| unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, out) })
+            HOOKS.create.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's arguments to the detoured `IDirect3D9::CreateDevice`.
+                unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, out) }
+            })
         });
-        note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
+        let dev = if out.is_null() || hr < 0 {
+            0
+        } else {
+            // SAFETY: On success `CreateDevice` wrote the device pointer to non-null `out`.
+            unsafe { *out }
+        };
+        note_size(dev, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
     }
 }
@@ -900,9 +699,18 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            HOOKS.create_9ex.call_or(E_FAIL, |h| unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, out) })
+            HOOKS.create_9ex.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's arguments to the detoured `IDirect3D9Ex::CreateDevice`.
+                unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, out) }
+            })
         });
-        note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
+        let dev = if out.is_null() || hr < 0 {
+            0
+        } else {
+            // SAFETY: On success `CreateDevice` wrote the device pointer to non-null `out`.
+            unsafe { *out }
+        };
+        note_size(dev, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
     }
 }
@@ -913,11 +721,18 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            HOOKS.create_ex.call_or(E_FAIL, |h| unsafe {
-                h.call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out)
+            HOOKS.create_ex.call_or(E_FAIL, |h| {
+                // SAFETY: Forwards the caller's arguments to the detoured `IDirect3D9Ex::CreateDeviceEx`.
+                unsafe { h.call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out) }
             })
         });
-        note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
+        let dev = if out.is_null() || hr < 0 {
+            0
+        } else {
+            // SAFETY: On success `CreateDeviceEx` wrote the device pointer to non-null `out`.
+            unsafe { *out }
+        };
+        note_size(dev, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
     }
 }
@@ -930,6 +745,7 @@ fn windowed(pp: *mut PresentParameters, call: impl FnOnce(bool) -> i32) -> i32 {
     if pp.is_null() {
         return call(false);
     }
+    // SAFETY: `pp` was checked non-null and points to valid caller-owned `D3DPRESENT_PARAMETERS`.
     let game = unsafe { (*pp).clone_values() };
     let want_fs = super::fullscreen::keep_windowed() && game.windowed == 0;
     let uncap = super::capture::wanted();
@@ -958,8 +774,10 @@ fn windowed(pp: *mut PresentParameters, call: impl FnOnce(bool) -> i32) -> i32 {
             fixed.format
         );
     }
+    // SAFETY: `pp` is valid for exclusive write during the synchronous hook invocation.
     unsafe { (*pp).set_values(fixed) };
     let hr = call(want_fs);
+    // SAFETY: Restores the caller's original `D3DPRESENT_PARAMETERS` fields before returning.
     unsafe { (*pp).set_values(game) };
     hr
 }
@@ -1019,131 +837,5 @@ fn windowed_values(v: Values) -> Values {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fullscreen_only_values_are_made_windowed() {
-        let v = windowed_values(Values {
-            windowed: 0,
-            refresh: 144,
-            interval: 2,
-            format: 23,
-        });
-        assert_eq!(
-            v,
-            Values {
-                windowed: 1,
-                refresh: 0,
-                interval: 1,
-                format: 0
-            }
-        );
-        let v = windowed_values(Values {
-            windowed: 0,
-            refresh: 60,
-            interval: 0x8000_0000,
-            format: 22,
-        });
-        assert_eq!(
-            (v.interval, v.format),
-            (0x8000_0000, 22),
-            "immediate and X8R8G8B8 stay"
-        );
-    }
-
-    #[test]
-    fn throwaway_behavior_sets_fpu_preserve() {
-        assert_ne!(
-            THROWAWAY_BEHAVIOR & 0x02,
-            0,
-            "D3DCREATE_FPU_PRESERVE must be set"
-        );
-        assert_ne!(
-            THROWAWAY_BEHAVIOR & 0x20,
-            0,
-            "D3DCREATE_SOFTWARE_VERTEXPROCESSING must be set"
-        );
-        assert_ne!(
-            THROWAWAY_BEHAVIOR & 0x0800,
-            0,
-            "D3DCREATE_NOWINDOWCHANGES must be set"
-        );
-        assert_eq!(THROWAWAY_DEVTYPES, [4, 1], "probe with NULLREF before HAL");
-    }
-
-    #[test]
-    fn device_lost_hresults_are_detected() {
-        assert!(is_device_lost(D3DERR_DEVICELOST));
-        assert!(is_device_lost(D3DERR_DEVICENOTRESET));
-        assert!(!is_device_lost(0));
-        assert!(!is_device_lost(0x0876_0868)); // S_PRESENT_OCCLUDED
-    }
-
-    #[test]
-    fn device_lost_state_transitions_on_present() {
-        // Normal present stays healthy without releasing resources.
-        assert_eq!(device_lost_after_present(false, 0), (false, false));
-        // Device lost triggers lost state and resource release.
-        assert_eq!(
-            device_lost_after_present(false, D3DERR_DEVICELOST),
-            (true, true)
-        );
-        // Repeated DEVICENOTRESET keeps lost state and ensures resources stay released.
-        assert_eq!(
-            device_lost_after_present(true, D3DERR_DEVICENOTRESET),
-            (true, true)
-        );
-        // Non-lost error while already lost keeps lost state.
-        assert_eq!(device_lost_after_present(true, -1), (true, false));
-        // Successful present recovers from lost state.
-        assert_eq!(device_lost_after_present(true, 0), (false, false));
-    }
-
-    #[test]
-    fn valid_locked_pitch_rejects_null_negative_and_narrow_pitches() {
-        let buf = [0u8; 64];
-        assert_eq!(valid_locked_pitch(std::ptr::null(), 64, 8), None);
-        assert_eq!(valid_locked_pitch(buf.as_ptr(), 0, 8), None);
-        assert_eq!(valid_locked_pitch(buf.as_ptr(), -16, 8), None);
-        assert_eq!(valid_locked_pitch(buf.as_ptr(), 28, 8), None);
-        assert_eq!(valid_locked_pitch(buf.as_ptr(), 32, 8), Some(32));
-        assert_eq!(valid_locked_pitch(buf.as_ptr(), 64, 8), Some(64));
-    }
-
-    #[test]
-    fn secondary_swapchain_only_presents_before_implicit_swapchain() {
-        assert!(should_present_swapchain(true, false));
-        assert!(should_present_swapchain(true, true));
-        assert!(should_present_swapchain(false, false));
-        assert!(!should_present_swapchain(false, true));
-    }
-
-    #[cfg(target_arch = "x86")]
-    #[test]
-    fn fpu_guard_restores_x87_precision_control() {
-        fn read_cw() -> u16 {
-            let mut cw: u16 = 0;
-            unsafe {
-                core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags))
-            };
-            cw
-        }
-        let before = read_cw();
-        {
-            let _guard = FpuGuard::enter();
-            // Clear precision control bits (bits 8..=9 -> 00 = 24-bit single precision),
-            // as Direct3D 9 CreateDevice does without D3DCREATE_FPU_PRESERVE.
-            let single = before & !0x0300;
-            unsafe {
-                core::arch::asm!("fldcw [{}]", in(reg) &single, options(nostack, preserves_flags))
-            };
-            assert_eq!(read_cw() & 0x0300, 0);
-        }
-        assert_eq!(
-            read_cw(),
-            before,
-            "FpuGuard must restore the calling thread's x87 control word"
-        );
-    }
-}
+#[path = "d3d9_tests.rs"]
+mod tests;

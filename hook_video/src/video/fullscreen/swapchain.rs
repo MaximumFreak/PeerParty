@@ -96,8 +96,10 @@ pub(in crate::video) fn keep_flags(flags: u32, windowed: bool) -> u32 {
 /// Hooks the fullscreen calls of DXGI's swap chains, factories, and outputs, found through
 /// the throwaway swap chain `swap` (dxgi.rs): every swap chain, factory and output shares them.
 pub fn install_dxgi(swap: usize) -> usize {
+    // SAFETY: `swap` is a live `IDXGISwapChain` pointer created by the caller.
     let unwrapped_swap = unsafe { crate::video::com::unwrap_reshade::<IDXGISwapChain>(swap) };
     let swap_raw = unwrapped_swap.as_ref().map_or(swap, ComPtr::as_raw);
+    // SAFETY: `swap_raw` is a live `IDXGISwapChain` pointer.
     let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap_raw) }) else {
         return 0;
     };
@@ -109,12 +111,14 @@ pub fn install_dxgi(swap: usize) -> usize {
     let mut create_hwnd_addr = None;
     let mut create_comp_addr = None;
     if let Some(factory) = swap_ref.parent::<IDXGIFactory>() {
+        // SAFETY: `factory.as_raw()` is a live `IDXGIFactory` pointer.
         let unwrapped_factory =
             unsafe { crate::video::com::unwrap_reshade::<IDXGIFactory>(factory.as_raw()) };
         let target_factory = unwrapped_factory.as_ref().unwrap_or(&factory);
         create_swap_addr = Some(target_factory.create_swap_chain_slot());
         make_assoc_addr = Some(target_factory.make_window_association_slot());
         if let Some(f2) = target_factory.query::<IDXGIFactory2>() {
+            // SAFETY: `f2.as_raw()` is a live `IDXGIFactory2` pointer.
             let unwrapped_f2 =
                 unsafe { crate::video::com::unwrap_reshade::<IDXGIFactory2>(f2.as_raw()) };
             let target_f2 = unwrapped_f2.as_ref().unwrap_or(&f2);
@@ -258,6 +262,7 @@ unsafe fn finish_virtual_create(
     if want_fs {
         told("a fullscreen swap chain");
     }
+    // SAFETY: `out` is a non-null caller out-parameter for the created swap chain pointer.
     unsafe { out.write(swap) };
     finish_create(swap, device, want_fs, Some((w, h, hwnd)));
     S_OK
@@ -268,6 +273,7 @@ crate::sys::ffi::ffi_fn! {
         if !keep_windowed() {
             return SWAPCHAIN_HOOKS
                 .set_fullscreen
+                // SAFETY: `real` is the original `SetFullscreenState` trampoline; forwarding args verbatim.
                 .call_or(E_FAIL, |real| unsafe { real.call(swap, fullscreen, target) });
         }
         wanted(swap, fullscreen != 0);
@@ -281,9 +287,11 @@ crate::sys::ffi::ffi_fn! {
         // Back to windowed if it went fullscreen before the copy was put in a pane.
         let mut now = 0i32;
         let Some(get) = SWAPCHAIN_HOOKS.get_fullscreen.get() else { return S_OK };
+        // SAFETY: `get` is the original `GetFullscreenState` trampoline and `&mut now` is valid.
         if unsafe { get.call(swap, &mut now, std::ptr::null_mut()) } >= 0 && now != 0 {
             return SWAPCHAIN_HOOKS
                 .set_fullscreen
+                // SAFETY: `real` is the original `SetFullscreenState` trampoline; forcing windowed mode.
                 .call_or(E_FAIL, |real| unsafe { real.call(swap, 0, 0) });
         }
         S_OK
@@ -294,19 +302,24 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_fullscreen(swap: usize, fullscreen: *mut i32, target: *mut usize) -> i32 {
         let hr = SWAPCHAIN_HOOKS
             .get_fullscreen
+            // SAFETY: `real` is the original `GetFullscreenState` trampoline; forwarding args verbatim.
             .call_or(E_FAIL, |real| unsafe { real.call(swap, fullscreen, target) });
         if hr < 0 || !keep_windowed() || !STATE.is_wanted(swap) {
             return hr;
         }
         if !fullscreen.is_null() {
+            // SAFETY: `fullscreen` was checked non-null above.
             unsafe { fullscreen.write(1) };
         }
         // The output a fullscreen swap chain would be on: the one its window is on.
         if !target.is_null()
+            // SAFETY: `target` was checked non-null above.
             && unsafe { target.read() } == 0
+            // SAFETY: `swap` is a live `IDXGISwapChain` pointer.
             && let Some(swap_ref) = (unsafe { ComRef::<IDXGISwapChain>::from_raw(swap) })
             && let Some(out) = swap_ref.containing_output()
         {
+            // SAFETY: `target` was checked non-null above and receives an owned `IDXGIOutput`.
             unsafe { target.write(out.into_raw()) };
         }
         hr
@@ -317,6 +330,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn resize_target(swap: usize, mode: usize) -> i32 {
         if keep_windowed() {
             if mode != 0 {
+                // SAFETY: `mode` is a non-zero caller pointer to `DXGI_MODE_DESC`.
                 let m = unsafe { *(mode as *const ModeDesc) };
                 crate::log_throttled!(4, |n| {
                     log!("video: the game asks for its window or display mode at {}x{} (ResizeTarget, call {n}): left as it is, the pane sizes the window", m.width, m.height);
@@ -326,6 +340,7 @@ crate::sys::ffi::ffi_fn! {
         }
         SWAPCHAIN_HOOKS
             .resize_target
+            // SAFETY: `real` is the original `ResizeTarget` trampoline; forwarding args verbatim.
             .call_or(E_FAIL, |real| unsafe { real.call(swap, mode) })
     }
 }
@@ -337,11 +352,13 @@ crate::sys::ffi::ffi_fn! {
         if !keep_windowed() || hwnd == 0 || flags & NO_ALT_ENTER != 0 {
             return SWAPCHAIN_HOOKS
                 .make_association
+                // SAFETY: `real` is the original `MakeWindowAssociation` trampoline; forwarding args verbatim.
                 .call_or(E_FAIL, |real| unsafe { real.call(factory, hwnd, flags) });
         }
         told_alt_enter(hwnd);
         SWAPCHAIN_HOOKS
             .make_association
+            // SAFETY: `real` is the original `MakeWindowAssociation` trampoline; adding `DXGI_MWA_NO_ALT_ENTER`.
             .call_or(E_FAIL, |real| unsafe { real.call(factory, hwnd, flags | NO_ALT_ENTER) })
     }
 }
@@ -351,29 +368,42 @@ crate::sys::ffi::ffi_fn! {
         if !desc.is_null()
             && !out.is_null()
             && crate::video::virtual_swapchain::should_try()
+            // SAFETY: `desc` was checked non-null above.
             && !crate::video::lower_layer_presents(|| unsafe { (*desc).window })
         {
             let keep_win = keep_windowed();
+            // SAFETY: `desc` was checked non-null above.
             let want_fs = keep_win && unsafe { (*desc).windowed } == 0;
+            // SAFETY: `factory`, `device`, and `desc` are valid caller arguments to `CreateSwapChain`.
             if let Some((swap, w, h)) = unsafe { crate::video::virtual_swapchain::try_create_swap_chain(factory, device, &*desc, keep_win) } {
+                // SAFETY: `out` and `desc` were checked non-null above.
                 return unsafe { finish_virtual_create(out, swap, device, w, h, (*desc).window, want_fs) };
             }
         }
         if !keep_windowed() || desc.is_null() {
             let hr = SWAPCHAIN_HOOKS
                 .create_swap_chain
+                // SAFETY: `real` is the original `CreateSwapChain` trampoline; forwarding args verbatim.
                 .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, out) });
             if hr >= 0 && !out.is_null() {
+                // SAFETY: `desc` is checked non-null before reading.
                 let dims = (!desc.is_null() && unsafe { (*desc).windowed } != 0)
+                    // SAFETY: `desc` was checked non-null above.
                     .then(|| unsafe { ((*desc).width, (*desc).height, (*desc).window) });
+                // SAFETY: `out` is non-null and populated by a successful `CreateSwapChain` call.
                 finish_create(unsafe { out.read() }, device, false, dims);
             }
             return hr;
         }
+        // SAFETY: `desc` was checked non-null above.
         let windowed_ptr = unsafe { &raw mut (*desc).windowed };
+        // SAFETY: `desc` was checked non-null above.
         let flags_ptr = unsafe { &raw mut (*desc).flags };
+        // SAFETY: `windowed_ptr` points to a valid field in `desc`.
         let orig_windowed = unsafe { windowed_ptr.read() };
+        // SAFETY: `flags_ptr` points to a valid field in `desc`.
         let orig_flags = unsafe { flags_ptr.read() };
+        // SAFETY: `desc` was checked non-null above.
         let (req_w, req_h, req_hwnd) = unsafe { ((*desc).width, (*desc).height, (*desc).window) };
         let want_fs = orig_windowed == 0;
         crate::log_throttled!(3, |n| {
@@ -383,22 +413,29 @@ crate::sys::ffi::ffi_fn! {
         if want_fs {
             told("a fullscreen swap chain");
             // The game's own description, windowed for the call and put back after.
+            // SAFETY: `windowed_ptr` points to the caller's mutable `desc.Windowed` field.
             unsafe { windowed_ptr.write(1) };
         }
         if new_flags != orig_flags {
+            // SAFETY: `flags_ptr` points to the caller's mutable `desc.Flags` field.
             unsafe { flags_ptr.write(new_flags) };
         }
         let hr = SWAPCHAIN_HOOKS
             .create_swap_chain
+            // SAFETY: `real` is the original `CreateSwapChain` trampoline; forwarding args verbatim.
             .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, out) });
         if want_fs {
+            // SAFETY: Restoring caller's original `desc.Windowed` value.
             unsafe { windowed_ptr.write(orig_windowed) };
         }
         if new_flags != orig_flags {
+            // SAFETY: Restoring caller's original `desc.Flags` value.
             unsafe { flags_ptr.write(orig_flags) };
         }
         if hr >= 0 && !out.is_null() {
+            // SAFETY: `desc` was checked non-null above.
             let (w, h) = unsafe { ((*desc).width, (*desc).height) };
+            // SAFETY: `out` is non-null and populated by a successful `CreateSwapChain` call.
             finish_create(unsafe { out.read() }, device, want_fs, Some((w, h, req_hwnd)));
         }
         hr
@@ -422,22 +459,30 @@ crate::sys::ffi::ffi_fn! {
             && !crate::video::lower_layer_presents(|| hwnd)
         {
             let keep_win = keep_windowed();
+            // SAFETY: `fs` is checked non-null before dereferencing.
             let fs_val = (!fs.is_null()).then(|| unsafe { *fs });
             let want_fs = keep_win && fs_val.is_some_and(|f| f.windowed == 0);
+            // SAFETY: `desc` is non-zero and points to `DXGI_SWAP_CHAIN_DESC1`.
             let desc_ref = unsafe { &*(desc as *const crate::video::virtual_swapchain::SwapChainDesc1) };
+            // SAFETY: `factory`, `device`, `hwnd`, and `desc_ref` are valid caller arguments.
             if let Some((swap, w, h)) = unsafe { crate::video::virtual_swapchain::try_create_for_hwnd(factory, device, hwnd, desc_ref, fs_val, keep_win) } {
+                // SAFETY: `out` was checked non-null above.
                 return unsafe { finish_virtual_create(out, swap, device, w, h, hwnd, want_fs) };
             }
         }
         if !keep_windowed() {
             let hr = SWAPCHAIN_HOOKS
                 .create_for_hwnd
+                // SAFETY: `real` is the original `CreateSwapChainForHwnd` trampoline; forwarding args verbatim.
                 .call_or(E_FAIL, |real| unsafe { real.call(factory, device, hwnd, desc, fs, output, out) });
             if hr >= 0 && !out.is_null() {
+                // SAFETY: `fs` is checked non-null before reading.
                 let dims = (desc != 0 && (fs.is_null() || unsafe { (*fs).windowed } != 0)).then(|| {
+                    // SAFETY: `desc` is non-zero and starts with `[Width, Height]` `u32` fields.
                     let d = unsafe { *(desc as *const [u32; 2]) };
                     (d[0], d[1], hwnd)
                 });
+                // SAFETY: `out` is non-null and populated by a successful `CreateSwapChainForHwnd` call.
                 finish_create(unsafe { out.read() }, device, false, dims);
             }
             return hr;
@@ -445,11 +490,13 @@ crate::sys::ffi::ffi_fn! {
         // Copy DXGI_SWAP_CHAIN_DESC1 (12 u32s, Flags at index 11) so we can strip mode switch
         // without mutating the caller's const struct.
         let desc1 = (desc != 0).then(|| {
+            // SAFETY: `desc` is non-zero and points to `DXGI_SWAP_CHAIN_DESC1` (12 u32s).
             let mut d = unsafe { *(desc as *const [u32; 12]) };
             d[11] = keep_flags(d[11], true);
             d
         });
         let desc_arg = desc1.as_ref().map_or(0, |d| d.as_ptr() as usize);
+        // SAFETY: `fs` is checked non-null before reading.
         let want_fs = !fs.is_null() && unsafe { (*fs).windowed } == 0;
         if let Some(d) = desc1 {
             let (req_w, req_h) = (d[0], d[1]);
@@ -459,6 +506,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let windowed = if want_fs {
             told("a fullscreen swap chain");
+            // SAFETY: `want_fs` implies `fs` is non-null.
             let mut w = unsafe { *fs };
             w.windowed = 1;
             w
@@ -468,8 +516,10 @@ crate::sys::ffi::ffi_fn! {
         let fs_arg = if want_fs { &raw const windowed } else { fs };
         let hr = SWAPCHAIN_HOOKS
             .create_for_hwnd
+            // SAFETY: `real` is the original `CreateSwapChainForHwnd` trampoline; forwarding args verbatim.
             .call_or(E_FAIL, |real| unsafe { real.call(factory, device, hwnd, desc_arg, fs_arg, output, out) });
         if hr >= 0 && !out.is_null() {
+            // SAFETY: `out` is non-null and populated by a successful `CreateSwapChainForHwnd` call.
             finish_create(unsafe { out.read() }, device, want_fs, desc1.map(|d| (d[0], d[1], hwnd)));
         }
         hr
@@ -494,6 +544,7 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         if let Some(hr) = reject_composition_swapchain(crate::window::in_pane()) {
             if !out.is_null() {
+                // SAFETY: `out` was checked non-null above.
                 unsafe { out.write(0) };
             }
             told_composition();
@@ -501,6 +552,7 @@ crate::sys::ffi::ffi_fn! {
         }
         SWAPCHAIN_HOOKS
             .create_for_composition
+            // SAFETY: `real` is the original `CreateSwapChainForComposition` trampoline; forwarding args verbatim.
             .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, output, out) })
     }
 }

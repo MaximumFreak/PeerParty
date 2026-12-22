@@ -47,10 +47,12 @@ impl WarpDevice {
             *mut u32,
             *mut usize,
         ) -> i32;
+        // SAFETY: `D3D11CreateDevice` exported by `d3d11.dll` matches `D3D11CreateDeviceFn`.
         let create: D3D11CreateDeviceFn = unsafe {
             std::mem::transmute(com::proc(m, c"D3D11CreateDevice").expect("D3D11CreateDevice"))
         };
         let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        // SAFETY: All out-pointers are valid stack locals; WARP requires no adapter.
         let hr = unsafe {
             create(
                 0,
@@ -70,7 +72,9 @@ impl WarpDevice {
             "WARP D3D11CreateDevice failed: {hr:#x}"
         );
         Self {
+            // SAFETY: `D3D11CreateDevice` succeeded and returned owned COM pointers.
             ctx: unsafe { ComPtr::from_raw(ctx) }.expect("non-null ID3D11DeviceContext"),
+            // SAFETY: `D3D11CreateDevice` succeeded and returned owned COM pointers.
             dev: unsafe { ComPtr::from_raw(dev) }.expect("non-null ID3D11Device"),
         }
     }
@@ -179,6 +183,7 @@ fn warp_d3d11_overlay_renderer_end_to_end_and_readback() {
 
     let mut renderer = Renderer::new(warp.dev.as_raw()).expect("d3d11::Renderer::new on WARP");
     let rtv =
+        // SAFETY: `renderer.rtv_for` returns an owned `ID3D11RenderTargetView` pointer or null.
         unsafe { ComPtr::<ID3D11RenderTargetView>::from_raw(renderer.rtv_for(target.as_raw())) }
             .expect("Renderer::rtv_for returned null");
 

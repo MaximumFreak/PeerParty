@@ -313,10 +313,13 @@ fn install_now() {
     let Some(f) = com::proc(com::module("d3d12.dll"), c"D3D12CreateDevice") else {
         return;
     };
+    // SAFETY: `D3D12CreateDevice` matches the `Create` signature from d3d12.h.
     let create: Create = unsafe { std::mem::transmute(f) };
     let mut dev = 0usize;
+    // SAFETY: `&ID3D12Device::IID` and `&mut dev` are valid pointers for `D3D12CreateDevice`.
     let hr = unsafe { create(0, 0xb000, &ID3D12Device::IID, &mut dev) };
     let Some(dev) = (if hr >= 0 {
+        // SAFETY: `D3D12CreateDevice` succeeded and returned an owned `ID3D12Device`.
         unsafe { ComPtr::<ID3D12Device>::from_raw(dev) }
     } else {
         None
@@ -329,6 +332,7 @@ fn install_now() {
     let Ok(queue) = dev.create_command_queue(&desc) else {
         return;
     };
+    // SAFETY: `queue.as_raw()` is a live `ID3D12CommandQueue` pointer.
     let unwrapped_queue = unsafe { com::unwrap_reshade::<ID3D12CommandQueue>(queue.as_raw()) };
     let queue_raw = unwrapped_queue
         .as_ref()
@@ -361,6 +365,7 @@ crate::sys::ffi::ffi_fn! {
         }
         HOOKS
             .execute
+            // SAFETY: `hook` is the original `ExecuteCommandLists` trampoline; forwarding args verbatim.
             .call_or_default(|hook| unsafe { hook.call(queue, n, lists) });
     }
 }
@@ -383,6 +388,7 @@ fn note_queue(queue: usize, in_present: bool) {
     } else if STATE.is_direct(queue) {
         return;
     }
+    // SAFETY: `queue` is a live `ID3D12CommandQueue` passed into `ExecuteCommandLists`.
     let Some(queue_ref) = (unsafe { ComRef::<ID3D12CommandQueue>::from_raw(queue) }) else {
         return;
     };
@@ -414,6 +420,7 @@ fn note_queue(queue: usize, in_present: bool) {
     };
     drop(dev);
     if let Some(old) = old {
+        // SAFETY: `old` was previously stored from `to_owned_ptr().into_raw()` and removed from the table.
         drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(old) });
     }
 }
@@ -433,6 +440,7 @@ pub fn note_swap(swap: usize, device: usize) {
     if swap == 0 {
         return;
     }
+    // SAFETY: `device` is a live COM pointer passed to `CreateSwapChain*`.
     let Some(device_ref) = (unsafe { ComRef::<IUnknown>::from_raw(device) }) else {
         return;
     };
@@ -452,6 +460,7 @@ pub fn note_swap(swap: usize, device: usize) {
         );
     }
     if let Some(old) = old {
+        // SAFETY: `old` was previously stored from `queue.into_raw()` and replaced/evicted.
         drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(old) });
     }
 }
@@ -464,6 +473,7 @@ pub fn swap_queue(swap: usize) -> Option<QueueRef> {
     }
     let q = crate::sys::lock(&STATE.swap_queues);
     let queue = q.get(swap)?;
+    // SAFETY: `queue` is kept alive by our owned ref in `swap_queues` while the lock is held.
     unsafe { ComRef::<ID3D12CommandQueue>::from_raw(queue) }.map(|r| QueueRef(r.to_owned_ptr()))
 }
 
@@ -479,6 +489,7 @@ pub fn forget_swap(swap: usize) {
     };
     STATE.clear_ignored();
     if let Some(queue) = old {
+        // SAFETY: `queue` was owned by `swap_queues` and has now been removed.
         drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(queue) });
     }
 }
@@ -501,6 +512,7 @@ pub fn forget_device(device: usize) {
     };
     STATE.clear_ignored();
     for queue in removed {
+        // SAFETY: Each `queue` was owned by `queues` and has now been removed.
         drop(unsafe { ComPtr::<ID3D12CommandQueue>::from_raw(queue) });
     }
 }
@@ -519,6 +531,7 @@ pub fn queue_of(device: usize) -> Option<QueueRef> {
     }
     let q = crate::sys::lock(&STATE.queues);
     let queue = q.first_for_device(device)?;
+    // SAFETY: `queue` is kept alive by our owned ref in `queues` while the lock is held.
     unsafe { ComRef::<ID3D12CommandQueue>::from_raw(queue) }.map(|r| QueueRef(r.to_owned_ptr()))
 }
 
@@ -541,6 +554,7 @@ pub struct Renderer {
     pub queue: usize,
 }
 
+// SAFETY: The objects are only used from the game's render thread, under the present lock.
 unsafe impl Send for Renderer {}
 
 impl Renderer {
@@ -558,7 +572,9 @@ impl Renderer {
         if device == 0 || queue == 0 {
             return None;
         }
+        // SAFETY: `device` and `queue` are live COM pointers validated non-zero above.
         let unwrapped_dev = unsafe { com::unwrap_reshade::<ID3D12Device>(device) };
+        // SAFETY: `queue` is a live `ID3D12CommandQueue` pointer.
         let unwrapped_queue = unsafe { com::unwrap_reshade::<ID3D12CommandQueue>(queue) };
         let raw_dev = unwrapped_dev.as_ref().map_or(device, ComPtr::as_raw);
         let raw_queue = unwrapped_queue.as_ref().map_or(queue, ComPtr::as_raw);
@@ -575,8 +591,10 @@ impl Renderer {
             *mut u32,
         ) -> i32;
         let create_ptr = com::proc(com::load("d3d11.dll"), c"D3D11On12CreateDevice")?;
+        // SAFETY: `D3D11On12CreateDevice` matches the `Create` signature from d3d11on12.h.
         let create: Create = unsafe { std::mem::transmute(create_ptr) };
         let (mut d11, mut ctx) = (0usize, 0usize);
+        // SAFETY: `raw_dev`, `&raw_queue`, `&mut d11`, and `&mut ctx` are valid for `D3D11On12CreateDevice`.
         let hr = unsafe {
             create(
                 raw_dev,
@@ -593,12 +611,15 @@ impl Renderer {
         };
         drop(unwrapped_queue);
         drop(unwrapped_dev);
+        // SAFETY: `ctx` is an owned `ID3D11DeviceContext` returned by `D3D11On12CreateDevice` (or 0).
         let _ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) };
         if hr < 0 {
+            // SAFETY: `d11` is an owned `ID3D11Device` (or 0) if partially populated before failure.
             drop(unsafe { ComPtr::<ID3D11Device>::from_raw(d11) });
             log!("present: D3D11On12CreateDevice failed ({hr:#x})");
             return None;
         }
+        // SAFETY: `D3D11On12CreateDevice` succeeded and returned an owned `ID3D11Device`.
         let Some(d11_dev) = (unsafe { ComPtr::<ID3D11Device>::from_raw(d11) }) else {
             log!("present: D3D11On12CreateDevice failed ({hr:#x})");
             return None;
@@ -657,6 +678,7 @@ impl Renderer {
         f: &Frame,
         hdr10: bool,
     ) -> bool {
+        // SAFETY: `resource` is a live `ID3D12Resource` back-buffer pointer owned by the swap chain.
         let Some(res_ref) = (unsafe { ComRef::<ID3D12Resource>::from_raw(resource) }) else {
             return false;
         };
@@ -679,6 +701,7 @@ impl Renderer {
 
     /// Draws `f` into the buffer `swap` presents next (`hdr10`: in HDR10's colour space).
     pub fn draw(&mut self, swap: usize, w: u32, h: u32, f: &Frame, hdr10: bool) -> bool {
+        // SAFETY: `swap` is a live DXGI swap-chain COM pointer.
         let Some(swap_ref) = (unsafe { ComRef::<IUnknown>::from_raw(swap) }) else {
             return false;
         };

@@ -375,6 +375,7 @@ fn client_size(hwnd: usize) -> Option<(u32, u32)> {
         right: 0,
         bottom: 0,
     };
+    // SAFETY: `hwnd` is a window handle and `&mut rc` is a valid `RECT` out-parameter.
     if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd as _, &mut rc) }
         == 0
     {

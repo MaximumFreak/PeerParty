@@ -75,6 +75,7 @@ pub struct D3d12Capture {
     device_removed: bool,
 }
 
+// SAFETY: D3D12 resources and command lists held here are synchronized behind a mutex.
 unsafe impl Send for D3d12Capture {}
 
 impl D3d12Capture {
@@ -85,9 +86,13 @@ impl D3d12Capture {
         height: u32,
         format: u32,
     ) -> Option<D3d12Capture> {
+        // SAFETY: `device` is a live `ID3D12Device` pointer (or ReShade wrapper).
         let device = unsafe { super::super::com::unwrap_reshade::<ID3D12Device>(device) }
+            // SAFETY: `device` is a live `ID3D12Device` pointer; `from_borrowed` AddRefs it.
             .or_else(|| unsafe { ComPtr::<ID3D12Device>::from_borrowed(device) })?;
+        // SAFETY: `queue` is a live `ID3D12CommandQueue` pointer (or ReShade wrapper).
         let queue = unsafe { super::super::com::unwrap_reshade::<ID3D12CommandQueue>(queue) }
+            // SAFETY: `queue` is a live `ID3D12CommandQueue` pointer; `from_borrowed` AddRefs it.
             .or_else(|| unsafe { ComPtr::<ID3D12CommandQueue>::from_borrowed(queue) })?;
         let mut c = D3d12Capture {
             lists: Vec::new(),
@@ -225,6 +230,7 @@ impl D3d12Capture {
     /// Copies `buffer` (the back buffer about to be presented) into a free slot, returning
     /// the signalled content-fence value if a copy was submitted.
     pub(in crate::video) fn capture_and_signal(&mut self, buffer: usize) -> Option<u64> {
+        // SAFETY: `buffer` is a live `ID3D12Resource` pointer borrowed for this call.
         let buf_ref = unsafe { ComRef::<ID3D12Resource>::from_raw(buffer) }?;
         let content = self.content.as_ref()?;
         let release_fence = self.release_fence.as_ref()?;
@@ -286,6 +292,7 @@ impl Drop for D3d12Capture {
                 .as_ref()
                 .is_some_and(|f| f.completed_value() < last)
         {
+            // SAFETY: Null parameters create an unnamed auto-reset event.
             let ev = unsafe {
                 windows_sys::Win32::System::Threading::CreateEventW(
                     std::ptr::null(),
@@ -300,10 +307,12 @@ impl Drop for D3d12Capture {
                     .as_ref()
                     .is_some_and(|content| content.set_event_on_completion(last, ev) >= 0)
                 {
+                    // SAFETY: `ev` is a valid event handle created above.
                     unsafe {
                         windows_sys::Win32::System::Threading::WaitForSingleObject(ev, 1000);
                     }
                 }
+                // SAFETY: Closing the event handle created above.
                 unsafe {
                     CloseHandle(ev);
                 }
@@ -364,6 +373,7 @@ pub struct D3d12Frames {
     made_for: (usize, usize, Kind, u64),
 }
 
+// SAFETY: `D3d12Frames` only holds `Send` D3D12 capture state synchronized behind a mutex.
 unsafe impl Send for D3d12Frames {}
 
 impl D3d12Frames {
@@ -375,6 +385,7 @@ impl D3d12Frames {
     /// Copies the buffer `swap` is about to present (its values in `color_space`), on
     /// `queue` of `device`.
     pub fn capture(&mut self, device: usize, queue: usize, swap: usize, color_space: u32) {
+        // SAFETY: `swap` is a live COM interface pointer borrowed for this call.
         let Some(swap_ref) = (unsafe { ComRef::<IUnknown>::from_raw(swap) }) else {
             return;
         };
@@ -473,6 +484,7 @@ mod tests {
             _value: u64,
             _event: HANDLE,
         ) -> i32 {
+            // SAFETY: `this` points to the live stack-allocated `FakeFence` in this test.
             let fence = unsafe { &*(this as *const FakeFence) };
             fence.set_event_calls.fetch_add(1, Ordering::AcqRel);
             -2147467259 // E_FAIL
@@ -488,6 +500,7 @@ mod tests {
             vtable: &VTBL,
             set_event_calls: AtomicU32::new(0),
         };
+        // SAFETY: `fake` matches the `ID3D12Fence` vtable slots exercised by `D3d12Capture::drop`.
         let fence_ptr =
             unsafe { ComPtr::<ID3D12Fence>::from_raw((&fake as *const FakeFence) as usize) }
                 .expect("non-null fake fence");

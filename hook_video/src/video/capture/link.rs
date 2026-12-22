@@ -20,12 +20,15 @@ pub(super) struct Link {
     pub(super) dir: Option<String>,
 }
 
+// SAFETY: `Link` owns valid Win32 handles and a mapped view synchronized via `STATE.link`.
 unsafe impl Send for Link {}
+// SAFETY: Shared access to `RingHeader` uses atomic operations only.
 unsafe impl Sync for Link {}
 
 impl Drop for Link {
     fn drop(&mut self) {
         use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+        // SAFETY: `self` owns `view`, `map`, and any non-null `event`/`pace` handles.
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                 Value: self.view.cast(),
@@ -53,6 +56,7 @@ pub(super) fn open_ring(ring: &str) -> Option<(HANDLE, Option<String>)> {
             Some(ShmBacking::WinMapping { name }) => name,
             _ => ring.to_string(),
         };
+        // SAFETY: `wide(&name)` is a NUL-terminated UTF-16 string.
         let map = unsafe { OpenFileMappingW(FILE_MAP_ALL_ACCESS, 0, wide(&name).as_ptr()) };
         return (!map.is_null()).then_some((map, None));
     };
@@ -61,6 +65,7 @@ pub(super) fn open_ring(ring: &str) -> Option<(HANDLE, Option<String>)> {
         OPEN_EXISTING,
     };
     let local = crate::sys::wine::windows_path(&path).into_owned();
+    // SAFETY: `wide(&local)` is a NUL-terminated UTF-16 path string.
     let file = unsafe {
         CreateFileW(
             wide(&local).as_ptr(),
@@ -75,6 +80,7 @@ pub(super) fn open_ring(ring: &str) -> Option<(HANDLE, Option<String>)> {
     if file == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
         return None;
     }
+    // SAFETY: `file` is a valid open file handle.
     let map = unsafe {
         windows_sys::Win32::System::Memory::CreateFileMappingW(
             file,
@@ -85,6 +91,7 @@ pub(super) fn open_ring(ring: &str) -> Option<(HANDLE, Option<String>)> {
             std::ptr::null(),
         )
     };
+    // SAFETY: Closing `file` after creating the file mapping object.
     unsafe { CloseHandle(file) };
     let dir = path
         .rfind(['/', '\\'])
@@ -97,6 +104,7 @@ pub(super) fn open_link(ring: &str, event: Option<&str>, pace: Option<&str>) -> 
     use windows_sys::Win32::System::Memory::{FILE_MAP_ALL_ACCESS, MapViewOfFile};
     use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW};
     let (map, dir) = open_ring(ring)?;
+    // SAFETY: `map` is a valid file mapping handle of at least `BLOCK_SIZE` bytes.
     let view = unsafe {
         MapViewOfFile(
             map,
@@ -108,13 +116,16 @@ pub(super) fn open_link(ring: &str, event: Option<&str>, pace: Option<&str>) -> 
     }
     .Value as *mut u8;
     if view.is_null() {
+        // SAFETY: Closing `map` on map failure.
         unsafe { CloseHandle(map) };
         return None;
     }
+    // SAFETY: `wide(e)` is a NUL-terminated UTF-16 event name.
     let event = event.map_or(std::ptr::null_mut(), |e| unsafe {
         OpenEventW(EVENT_MODIFY_STATE, 0, wide(e).as_ptr())
     });
     // SYNCHRONIZE (0x0010_0000) | EVENT_MODIFY_STATE (0x2) so we can wait and drain.
+    // SAFETY: `wide(e)` is a NUL-terminated UTF-16 event name.
     let pace = pace.map_or(std::ptr::null_mut(), |e| unsafe {
         OpenEventW(0x0010_0000 | EVENT_MODIFY_STATE, 0, wide(e).as_ptr())
     });
@@ -125,6 +136,7 @@ pub(super) fn open_link(ring: &str, event: Option<&str>, pace: Option<&str>) -> 
         pace,
         dir,
     };
+    // SAFETY: `link.view` is a valid mapped view of `BLOCK_SIZE` bytes.
     let ok = unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
         .is_some_and(|h| h.valid());
     ok.then_some(link)
@@ -134,6 +146,7 @@ pub(super) fn open_link(ring: &str, event: Option<&str>, pace: Option<&str>) -> 
 pub(super) fn with_ring<T>(f: impl FnOnce(&RingHeader) -> T) -> Option<T> {
     let guard = crate::sys::lock(&STATE.link);
     let link = guard.link.as_ref()?;
+    // SAFETY: `link.view` stays mapped for the duration of `guard`.
     let h = unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }?;
     Some(f(h))
 }
@@ -155,6 +168,7 @@ pub fn sync_active() -> bool {
         return false;
     };
     !link.pace.is_null()
+        // SAFETY: `link.view` stays mapped for the duration of `guard`.
         && unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
             .is_some_and(|h| h.sync_active())
 }
@@ -169,6 +183,7 @@ pub fn pace_active() -> bool {
     let Some(link) = guard.link.as_ref() else {
         return false;
     };
+    // SAFETY: `link.view` stays mapped for the duration of `guard`.
     unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
         .is_some_and(|h| h.pace_active())
 }
@@ -183,6 +198,7 @@ pub fn pacing_wanted() -> bool {
     let Some(link) = guard.link.as_ref() else {
         return false;
     };
+    // SAFETY: `link.view` stays mapped for the duration of `guard`.
     unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
         .is_some_and(|h| (!link.pace.is_null() && h.sync_active()) || h.pace_active())
 }

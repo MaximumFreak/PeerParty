@@ -71,6 +71,7 @@ where
     if addr == 0 {
         return 0;
     }
+    // SAFETY: `addr` is a non-zero vtable slot matching function pointer signature `T`.
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
     usize::from(
         crate::sys::detour::try_arm(slot.as_once_lock(), target, detour, "video", label, true)

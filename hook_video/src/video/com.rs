@@ -4,20 +4,20 @@
 
 use std::ffi::c_void;
 
+#[cfg(test)]
+use peerparty_base::com::d3d11::ID3D11Buffer;
 use peerparty_base::com::d3d11::{
     ID3D11BlendState, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
     ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
     ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, ID3DBlob,
-    IDXGIFactory1,
 };
-#[cfg(test)]
-use peerparty_base::com::d3d11::{ID3D11Buffer, ID3D11Device5, ID3D11Fence, IDXGIAdapter};
-use peerparty_base::com::{ComIid, ComInterface, ComPtr, Guid as BaseGuid, IUnknown};
+use peerparty_base::com::{ComInterface, ComPtr, Guid as BaseGuid, IUnknown};
 
 pub use crate::sys::com::Guid;
 
 /// The function at `slot` of `obj`'s vtable.
 pub fn slot(obj: usize, slot: usize) -> usize {
+    // SAFETY: Caller supplies a valid COM object pointer `obj` with a vtable of length > `slot`.
     unsafe { *(*(obj as *const *const usize)).add(slot) }
 }
 
@@ -27,8 +27,10 @@ macro_rules! com_interfaces {
         $(#[$meta])*
         $vis struct $name;
         $(#[$meta])*
+        // SAFETY: Macro callers only declare valid COM interface marker types.
         unsafe impl ::peerparty_base::com::ComInterface for $name {}
         $(#[$meta])*
+        // SAFETY: Macro callers supply the canonical IID matching `$name`.
         unsafe impl ::peerparty_base::com::ComIid for $name {
             const IID: ::peerparty_base::com::Guid = $iid;
         }
@@ -38,6 +40,7 @@ macro_rules! com_interfaces {
         $(#[$meta])*
         $vis struct $name;
         $(#[$meta])*
+        // SAFETY: Macro callers only declare valid COM interface marker types.
         unsafe impl ::peerparty_base::com::ComInterface for $name {}
         $crate::video::com::com_interfaces!($($rest)*);
     };
@@ -52,6 +55,8 @@ pub(crate) use com_interfaces;
 macro_rules! com_call {
     ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?) -> $ret:ty) => {{
         let __com_obj: usize = $obj;
+        // SAFETY: Caller guarantees `__com_obj` is a valid COM object pointer whose vtable
+        // slot `$slot` matches the declared `extern "system"` ABI signature.
         unsafe {
             let __com_fn: unsafe extern "system" fn(usize $(, $ty)*) -> $ret =
                 ::std::mem::transmute($crate::video::com::slot(__com_obj, $slot));
@@ -77,6 +82,7 @@ macro_rules! com_call_ptr_opt {
         if __com_hr < 0 {
             None
         } else {
+            // SAFETY: On `HRESULT >= 0`, COM transfers ownership of one interface ref (or null).
             unsafe { ::peerparty_base::com::ComPtr::from_raw(__com_out) }
         }
     }};
@@ -96,6 +102,7 @@ macro_rules! com_call_ptr_res {
         if __com_hr < 0 {
             Err(__com_hr)
         } else {
+            // SAFETY: On `HRESULT >= 0`, COM transfers ownership of one interface ref (or null).
             unsafe { ::peerparty_base::com::ComPtr::from_raw(__com_out) }.ok_or(__com_hr)
         }
     }};
@@ -106,6 +113,7 @@ pub(crate) use com_call_ptr_res;
 /// returning `Result<Out, i32>`.
 macro_rules! com_call_out_res {
     ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?) => $out:ty) => {{
+        // SAFETY: `$out` is a `#[repr(C)]` POD/COM output struct valid when zero-initialized.
         let mut __com_out: $out = unsafe { ::std::mem::zeroed() };
         let __com_hr: i32 = $crate::video::com::com_call!(
             $obj,
@@ -126,6 +134,7 @@ pub(crate) use com_call_out_res;
 /// returning `Option<Out>`.
 macro_rules! com_call_out_opt {
     ($obj:expr, $slot:expr, ($($arg:expr => $ty:ty),* $(,)?) => $out:ty) => {{
+        // SAFETY: `$out` is a `#[repr(C)]` POD/COM output struct valid when zero-initialized.
         let mut __com_out: $out = unsafe { ::std::mem::zeroed() };
         let __com_hr: i32 = $crate::video::com::com_call!(
             $obj,
@@ -142,12 +151,22 @@ pub(crate) use com_call_out_opt;
 /// `ID3D12CommandQueue::GetDesc`, returning the populated `Out`.
 macro_rules! com_call_sret {
     ($obj:expr, $slot:expr => $out:ty) => {{
+        // SAFETY: `$out` is a `#[repr(C)]` POD/COM output struct valid when zero-initialized.
         let mut __com_out: $out = unsafe { ::std::mem::zeroed() };
         $crate::video::com::com_call!($obj, $slot, (&mut __com_out => *mut $out) -> *mut $out);
         __com_out
     }};
 }
 pub(crate) use com_call_sret;
+
+#[path = "com_dxgi.rs"]
+mod com_dxgi;
+#[allow(unused_imports, reason = "re-exported for crate::video::com consumers")]
+pub(crate) use com_dxgi::*;
+
+#[cfg(test)]
+#[path = "com_tests.rs"]
+mod tests;
 
 /// D3DLOCKED_RECT, shared across Direct3D 9 overlay uploads and CPU readback.
 #[repr(C)]
@@ -306,12 +325,14 @@ pub(crate) unsafe fn unwrap_reshade<T: ComInterface>(obj: usize) -> Option<ComPt
 pub fn module(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `w` is a NUL-terminated UTF-16 string.
     unsafe { GetModuleHandleW(w.as_ptr()) }
 }
 
 pub fn load(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
     let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `w` is a NUL-terminated UTF-16 string.
     unsafe { LoadLibraryW(w.as_ptr()) }
 }
 
@@ -319,6 +340,7 @@ pub fn proc(m: windows_sys::Win32::Foundation::HMODULE, name: &std::ffi::CStr) -
     if m.is_null() {
         return None;
     }
+    // SAFETY: `m` is checked non-null and `name` is a valid NUL-terminated C string.
     unsafe { windows_sys::Win32::System::LibraryLoader::GetProcAddress(m, name.as_ptr().cast()) }
         .map(|f| f as usize)
 }
@@ -330,6 +352,7 @@ impl HiddenWindow {
     pub fn new() -> Option<HiddenWindow> {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `class` is a valid NUL-terminated UTF-16 string for the built-in STATIC class.
         let h = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -352,6 +375,7 @@ impl HiddenWindow {
 
 impl Drop for HiddenWindow {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an HWND created by `HiddenWindow::new` and destroyed once on drop.
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
     }
 }
@@ -372,8 +396,10 @@ pub fn compile(src: &str, entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Op
         *mut usize,
     ) -> i32;
     let m = load("d3dcompiler_47.dll");
+    // SAFETY: `D3DCompile` export from `d3dcompiler_47.dll` matches the declared ABI signature.
     let f: D3DCompile = unsafe { std::mem::transmute(proc(m, c"D3DCompile")?) };
     let (mut code, mut errors) = (0usize, 0usize);
+    // SAFETY: `src`, `entry`, `target` are valid for the duration of the call; out-pointers are valid.
     let hr = unsafe {
         f(
             src.as_ptr().cast(),
@@ -389,11 +415,13 @@ pub fn compile(src: &str, entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Op
             &mut errors,
         )
     };
+    // SAFETY: `D3DCompile` transfers ownership of `errors` (or 0) as an `ID3DBlob`/`IUnknown`.
     drop(unsafe { ComPtr::<IUnknown>::from_raw(errors) });
     if hr < 0 {
         crate::log!("video: shader {entry:?} didn't compile ({hr:#x})");
         return None;
     }
+    // SAFETY: `D3DCompile` succeeded and transferred ownership of `code` (or 0) as an `ID3DBlob`.
     let Some(blob) = (unsafe { ComPtr::<ID3DBlob>::from_raw(code) }) else {
         crate::log!("video: shader {entry:?} didn't compile ({hr:#x})");
         return None;
@@ -476,24 +504,6 @@ const IID_IDXGIADAPTER: Guid = Guid(
 pub(crate) fn ref_count<T: ComInterface>(ptr: &ComPtr<T>) -> u32 {
     com_call!(ptr.as_raw(), 1, () -> u32);
     com_call!(ptr.as_raw(), 2, () -> u32)
-}
-
-/// Declares an extension trait exposing vtable slot addresses on `ComPtr<I>`.
-macro_rules! com_slot_ext {
-    ($vis:vis trait $trait_name:ident for $iface:ty { $($fn_name:ident => $slot:expr),* $(,)? }) => {
-        $vis trait $trait_name {
-            $(fn $fn_name(&self) -> usize;)*
-        }
-
-        impl $trait_name for ComPtr<$iface> {
-            $(
-                #[inline]
-                fn $fn_name(&self) -> usize {
-                    slot(self.as_raw(), $slot)
-                }
-            )*
-        }
-    };
 }
 
 /// Extension methods on `ComPtr<ID3D11Device>` beyond `peerparty_base::com::d3d11`.
@@ -587,6 +597,7 @@ fn get_d3d11_shader<S: ComInterface>(
         slot_idx,
         (&mut out => *mut usize, std::ptr::null_mut() => *mut usize, std::ptr::null_mut() => *mut u32)
     );
+    // SAFETY: D3D11 `*GetShader` returns an `AddRef`'d shader interface pointer (or 0).
     unsafe { ComPtr::from_raw(out) }
 }
 
@@ -766,6 +777,7 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     fn ps_get_shader_resource(&self, slot_idx: u32) -> Option<ComPtr<ID3D11ShaderResourceView>> {
         let mut out = 0usize;
         com_call!(self.as_raw(), 73, (slot_idx => u32, 1 => u32, &mut out => *mut usize));
+        // SAFETY: `PSGetShaderResources` returns an `AddRef`'d SRV pointer (or 0).
         unsafe { ComPtr::from_raw(out) }
     }
 
@@ -780,6 +792,7 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     fn ps_get_sampler(&self, slot_idx: u32) -> Option<ComPtr<ID3D11SamplerState>> {
         let mut out = 0usize;
         com_call!(self.as_raw(), 75, (slot_idx => u32, 1 => u32, &mut out => *mut usize));
+        // SAFETY: `PSGetSamplers` returns an `AddRef`'d sampler pointer (or 0).
         unsafe { ComPtr::from_raw(out) }
     }
 
@@ -794,6 +807,7 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     fn ia_get_input_layout(&self) -> Option<ComPtr<ID3D11InputLayout>> {
         let mut out = 0usize;
         com_call!(self.as_raw(), 78, (&mut out => *mut usize));
+        // SAFETY: `IAGetInputLayout` returns an `AddRef`'d input-layout pointer (or 0).
         unsafe { ComPtr::from_raw(out) }
     }
 
@@ -830,6 +844,8 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
                 raw_uavs.as_mut_ptr() => *mut usize,
             )
         );
+        // SAFETY: `OMGetRenderTargetsAndUnorderedAccessViews` transfers ownership of one
+        // ref for each non-zero RTV/DSV/UAV pointer written into the output arrays.
         unsafe {
             SavedOutputMerger {
                 rtvs: std::array::from_fn(|i| ComPtr::from_raw(raw_rtvs[i])),
@@ -848,7 +864,9 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
             91,
             (&mut blend => *mut usize, factor.as_mut_ptr() => *mut f32, &mut mask => *mut u32)
         );
-        (unsafe { ComPtr::from_raw(blend) }, factor, mask)
+        // SAFETY: `OMGetBlendState` returns an `AddRef`'d blend-state pointer (or 0).
+        let blend = unsafe { ComPtr::from_raw(blend) };
+        (blend, factor, mask)
     }
 
     /// `ID3D11DeviceContext::OMGetDepthStencilState` (slot 92).
@@ -856,7 +874,9 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     fn om_get_depth_stencil_state(&self) -> (Option<ComPtr<ID3D11DepthStencilState>>, u32) {
         let (mut depth, mut stencil_ref) = (0usize, 0u32);
         com_call!(self.as_raw(), 92, (&mut depth => *mut usize, &mut stencil_ref => *mut u32));
-        (unsafe { ComPtr::from_raw(depth) }, stencil_ref)
+        // SAFETY: `OMGetDepthStencilState` returns an `AddRef`'d depth-stencil-state pointer (or 0).
+        let depth = unsafe { ComPtr::from_raw(depth) };
+        (depth, stencil_ref)
     }
 
     /// `ID3D11DeviceContext::RSGetState` (slot 94).
@@ -864,6 +884,7 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     fn rs_get_state(&self) -> Option<ComPtr<ID3D11RasterizerState>> {
         let mut raster = 0usize;
         com_call!(self.as_raw(), 94, (&mut raster => *mut usize));
+        // SAFETY: `RSGetState` returns an `AddRef`'d rasterizer-state pointer (or 0).
         unsafe { ComPtr::from_raw(raster) }
     }
 
@@ -893,595 +914,5 @@ impl D3d11ContextExt for ComPtr<ID3D11DeviceContext> {
     #[inline]
     fn clear_state(&self) {
         com_call!(self.as_raw(), 110, ());
-    }
-}
-
-/// Extension methods on `ComPtr<IDXGISwapChain>`.
-pub(crate) trait DxgiSwapChainExt {
-    fn parent<U: ComIid>(&self) -> Option<ComPtr<U>>;
-    fn device_d3d11(&self) -> Option<ComPtr<ID3D11Device>>;
-    fn device_d3d12(&self) -> Option<ComPtr<ID3D12Device>>;
-    #[cfg(test)]
-    fn present(&self, sync_interval: u32, flags: u32) -> i32;
-    fn get_buffer_d3d11(&self, buffer: u32) -> Option<ComPtr<ID3D11Texture2D>>;
-    fn desc(&self) -> Result<SwapChainDesc, i32>;
-    fn containing_output(&self) -> Option<ComPtr<IDXGIOutput>>;
-    fn present_slot(&self) -> usize;
-    fn set_fullscreen_state_slot(&self) -> usize;
-    fn get_fullscreen_state_slot(&self) -> usize;
-    fn resize_buffers_slot(&self) -> usize;
-    fn resize_target_slot(&self) -> usize;
-}
-
-impl DxgiSwapChainExt for ComPtr<IDXGISwapChain> {
-    /// `IDXGIObject::GetParent` (slot 6).
-    #[inline]
-    fn parent<U: ComIid>(&self) -> Option<ComPtr<U>> {
-        com_call_ptr_opt!(self.as_raw(), 6, (&U::IID => *const BaseGuid))
-    }
-
-    /// `IDXGISwapChain::GetDevice` (slot 7) for `ID3D11Device`.
-    #[inline]
-    fn device_d3d11(&self) -> Option<ComPtr<ID3D11Device>> {
-        com_call_ptr_opt!(self.as_raw(), 7, (&IID_ID3D11DEVICE => *const Guid))
-    }
-
-    /// `IDXGISwapChain::GetDevice` (slot 7) for `ID3D12Device`.
-    #[inline]
-    fn device_d3d12(&self) -> Option<ComPtr<ID3D12Device>> {
-        com_call_ptr_opt!(self.as_raw(), 7, (&IID_ID3D12DEVICE => *const Guid))
-    }
-
-    /// `IDXGISwapChain::Present` (slot 8).
-    #[cfg(test)]
-    #[inline]
-    fn present(&self, sync_interval: u32, flags: u32) -> i32 {
-        com_call!(self.as_raw(), 8, (sync_interval => u32, flags => u32) -> i32)
-    }
-
-    /// `IDXGISwapChain::GetBuffer` (slot 9) for `ID3D11Texture2D`.
-    #[inline]
-    fn get_buffer_d3d11(&self, buffer: u32) -> Option<ComPtr<ID3D11Texture2D>> {
-        com_call_ptr_opt!(self.as_raw(), 9, (buffer => u32, &IID_ID3D11TEXTURE2D => *const Guid))
-    }
-
-    /// `IDXGISwapChain::GetDesc` (slot 12).
-    #[inline]
-    fn desc(&self) -> Result<SwapChainDesc, i32> {
-        com_call_out_res!(self.as_raw(), 12, () => SwapChainDesc)
-    }
-
-    /// `IDXGISwapChain::GetContainingOutput` (slot 15).
-    #[inline]
-    fn containing_output(&self) -> Option<ComPtr<IDXGIOutput>> {
-        com_call_ptr_opt!(self.as_raw(), 15, ())
-    }
-
-    #[inline]
-    fn present_slot(&self) -> usize {
-        slot(self.as_raw(), 8)
-    }
-
-    #[inline]
-    fn set_fullscreen_state_slot(&self) -> usize {
-        slot(self.as_raw(), 10)
-    }
-
-    #[inline]
-    fn get_fullscreen_state_slot(&self) -> usize {
-        slot(self.as_raw(), 11)
-    }
-
-    #[inline]
-    fn resize_buffers_slot(&self) -> usize {
-        slot(self.as_raw(), 13)
-    }
-
-    #[inline]
-    fn resize_target_slot(&self) -> usize {
-        slot(self.as_raw(), 14)
-    }
-}
-
-com_slot_ext!(pub(crate) trait DxgiSwapChain1Ext for IDXGISwapChain1 {
-    present1_slot => 22,
-});
-
-com_slot_ext!(pub(crate) trait DxgiSwapChain3Ext for IDXGISwapChain3 {
-    set_color_space1_slot => 38,
-    resize_buffers1_slot => 39,
-});
-
-#[cfg(test)]
-pub(crate) trait D3d12DeviceExt {
-    fn create_command_queue(&self, desc: &[u32; 4]) -> Result<ComPtr<ID3D12CommandQueue>, i32>;
-}
-
-#[cfg(test)]
-impl D3d12DeviceExt for ComPtr<ID3D12Device> {
-    /// `ID3D12Device::CreateCommandQueue` (slot 8).
-    #[inline]
-    fn create_command_queue(&self, desc: &[u32; 4]) -> Result<ComPtr<ID3D12CommandQueue>, i32> {
-        com_call_ptr_res!(
-            self.as_raw(),
-            8,
-            (desc.as_ptr() => *const u32, &ID3D12CommandQueue::IID => *const BaseGuid)
-        )
-    }
-}
-
-com_slot_ext!(pub(crate) trait DxgiFactoryExt for IDXGIFactory {
-    make_window_association_slot => 8,
-    create_swap_chain_slot => 10,
-});
-
-pub(crate) trait DxgiFactory1Ext {
-    fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>>;
-}
-
-impl DxgiFactory1Ext for ComPtr<IDXGIFactory1> {
-    /// `IDXGIFactory1::EnumAdapters1` (slot 12).
-    #[inline]
-    fn enum_adapters1(&self, index: u32) -> Option<ComPtr<IDXGIAdapter1>> {
-        com_call_ptr_opt!(self.as_raw(), 12, (index => u32))
-    }
-}
-
-pub(crate) trait DxgiFactory2Ext {
-    fn create_swap_chain_for_hwnd_slot(&self) -> usize;
-    fn create_swap_chain_for_composition_slot(&self) -> usize;
-    #[cfg(test)]
-    fn create_swap_chain_for_hwnd(
-        &self,
-        device_or_queue: usize,
-        hwnd: usize,
-        desc: &[u32; 12],
-    ) -> Result<ComPtr<IDXGISwapChain>, i32>;
-}
-
-impl DxgiFactory2Ext for ComPtr<IDXGIFactory2> {
-    #[inline]
-    fn create_swap_chain_for_hwnd_slot(&self) -> usize {
-        slot(self.as_raw(), 15)
-    }
-
-    /// `IDXGIFactory2::CreateSwapChainForComposition` (slot 24).
-    #[inline]
-    fn create_swap_chain_for_composition_slot(&self) -> usize {
-        slot(self.as_raw(), 24)
-    }
-
-    /// `IDXGIFactory2::CreateSwapChainForHwnd` (slot 15).
-    #[cfg(test)]
-    #[inline]
-    fn create_swap_chain_for_hwnd(
-        &self,
-        device_or_queue: usize,
-        hwnd: usize,
-        desc: &[u32; 12],
-    ) -> Result<ComPtr<IDXGISwapChain>, i32> {
-        com_call_ptr_res!(
-            self.as_raw(),
-            15,
-            (
-                device_or_queue => usize,
-                hwnd => usize,
-                desc.as_ptr() => *const u32,
-                0 => usize,
-                0 => usize,
-            )
-        )
-    }
-}
-
-#[cfg(test)]
-pub(crate) trait DxgiFactory4Ext {
-    fn enum_warp_adapter(&self) -> Result<ComPtr<IDXGIAdapter>, i32>;
-}
-
-#[cfg(test)]
-impl DxgiFactory4Ext for ComPtr<IDXGIFactory4> {
-    /// `IDXGIFactory4::EnumWarpAdapter` (slot 27).
-    #[inline]
-    fn enum_warp_adapter(&self) -> Result<ComPtr<IDXGIAdapter>, i32> {
-        com_call_ptr_res!(self.as_raw(), 27, (&IID_IDXGIADAPTER => *const Guid))
-    }
-}
-
-/// `DXGI_ADAPTER_DESC1` (ABI-exact on x86 and x64).
-#[repr(C)]
-#[allow(dead_code, reason = "mirrors C ABI DXGI_ADAPTER_DESC1 layout")]
-pub(crate) struct AdapterDesc1 {
-    pub description: [u16; 128],
-    pub vendor_id: u32,
-    pub device_id: u32,
-    pub sub_sys_id: u32,
-    pub revision: u32,
-    pub dedicated_video_memory: usize,
-    pub dedicated_system_memory: usize,
-    pub shared_system_memory: usize,
-    pub luid_low: u32,
-    pub luid_high: i32,
-    pub flags: u32,
-}
-
-pub(crate) trait DxgiAdapter1Ext {
-    fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>>;
-    fn desc1(&self) -> Result<AdapterDesc1, i32>;
-}
-
-impl DxgiAdapter1Ext for ComPtr<IDXGIAdapter1> {
-    /// `IDXGIAdapter::EnumOutputs` (slot 7).
-    #[inline]
-    fn enum_outputs(&self, index: u32) -> Option<ComPtr<IDXGIOutput>> {
-        com_call_ptr_opt!(self.as_raw(), 7, (index => u32))
-    }
-
-    /// `IDXGIAdapter1::GetDesc1` (slot 10).
-    #[inline]
-    fn desc1(&self) -> Result<AdapterDesc1, i32> {
-        com_call_out_res!(self.as_raw(), 10, () => AdapterDesc1)
-    }
-}
-
-com_slot_ext!(pub(crate) trait DxgiAdapter3Ext for IDXGIAdapter3 {
-    query_video_memory_info_slot => 14,
-});
-
-com_slot_ext!(pub(crate) trait DxgiOutputExt for IDXGIOutput {
-    get_desc_slot => 7,
-    get_display_mode_list_slot => 8,
-    find_closest_matching_mode_slot => 9,
-});
-
-com_slot_ext!(pub(crate) trait DxgiOutput1Ext for IDXGIOutput1 {
-    get_display_mode_list1_slot => 19,
-    find_closest_matching_mode1_slot => 20,
-});
-
-#[cfg(test)]
-pub(crate) trait D3d11Device1Ext {
-    fn open_shared_texture_2d(
-        &self,
-        handle: windows_sys::Win32::Foundation::HANDLE,
-    ) -> Result<ComPtr<ID3D11Texture2D>, i32>;
-}
-
-#[cfg(test)]
-impl D3d11Device1Ext for ComPtr<ID3D11Device1> {
-    /// `ID3D11Device1::OpenSharedResource1` (slot 48).
-    #[inline]
-    fn open_shared_texture_2d(
-        &self,
-        handle: windows_sys::Win32::Foundation::HANDLE,
-    ) -> Result<ComPtr<ID3D11Texture2D>, i32> {
-        com_call_ptr_res!(
-            self.as_raw(),
-            48,
-            (handle => windows_sys::Win32::Foundation::HANDLE, &IID_ID3D11TEXTURE2D => *const Guid)
-        )
-    }
-}
-
-#[cfg(test)]
-pub(crate) trait D3d11Device5Ext {
-    fn open_shared_fence(
-        &self,
-        handle: windows_sys::Win32::Foundation::HANDLE,
-    ) -> Result<ComPtr<ID3D11Fence>, i32>;
-}
-
-#[cfg(test)]
-impl D3d11Device5Ext for ComPtr<ID3D11Device5> {
-    /// `ID3D11Device5::OpenSharedFence` (slot 67).
-    #[inline]
-    fn open_shared_fence(
-        &self,
-        handle: windows_sys::Win32::Foundation::HANDLE,
-    ) -> Result<ComPtr<ID3D11Fence>, i32> {
-        com_call_ptr_res!(
-            self.as_raw(),
-            67,
-            (handle => windows_sys::Win32::Foundation::HANDLE, &ID3D11Fence::IID => *const BaseGuid)
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    use peerparty_base::com::{ComIid, ComPtr, Guid as BaseGuid};
-
-    use super::slot;
-
-    const S_OK: i32 = 0;
-    const E_FAIL: i32 = -2147467259; // 0x80004005
-    const E_INVALIDARG: i32 = -2147024809; // 0x80070057
-
-    const TEST_IID: BaseGuid = BaseGuid(
-        0x11223344,
-        0x5566,
-        0x7788,
-        [0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00],
-    );
-
-    com_interfaces! {
-        struct IFakeCom = TEST_IID;
-    }
-
-    com_slot_ext!(trait FakeSlotExt for IFakeCom {
-        add_pair_slot => 3,
-        set_tag_slot => 4,
-    });
-
-    #[repr(C)]
-    struct FakeVtbl {
-        query_interface: unsafe extern "system" fn(usize, *const BaseGuid, *mut usize) -> i32,
-        add_ref: unsafe extern "system" fn(usize) -> u32,
-        release: unsafe extern "system" fn(usize) -> u32,
-        add_pair: unsafe extern "system" fn(usize, u32, u32) -> u32,
-        set_tag: unsafe extern "system" fn(usize, u32),
-        get_child: unsafe extern "system" fn(usize, i32, *mut usize) -> i32,
-        get_pair: unsafe extern "system" fn(usize, u32, *mut [u32; 2]) -> i32,
-        get_sret: unsafe extern "system" fn(usize, *mut [u32; 2]) -> *mut [u32; 2],
-    }
-
-    #[repr(C)]
-    struct FakeObj {
-        vtbl: *const FakeVtbl,
-        refs: AtomicU32,
-        tag: AtomicU32,
-    }
-
-    unsafe extern "system" fn fake_qi(_this: usize, _iid: *const BaseGuid, out: *mut usize) -> i32 {
-        if !out.is_null() {
-            unsafe { *out = 0 };
-        }
-        E_FAIL
-    }
-
-    unsafe extern "system" fn fake_add_ref(this: usize) -> u32 {
-        let obj = unsafe { &*(this as *const FakeObj) };
-        obj.refs.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    unsafe extern "system" fn fake_release(this: usize) -> u32 {
-        let obj = unsafe { &*(this as *const FakeObj) };
-        obj.refs.fetch_sub(1, Ordering::Relaxed).saturating_sub(1)
-    }
-
-    unsafe extern "system" fn fake_add_pair(this: usize, a: u32, b: u32) -> u32 {
-        let obj = unsafe { &*(this as *const FakeObj) };
-        a + b + obj.tag.load(Ordering::Relaxed)
-    }
-
-    unsafe extern "system" fn fake_set_tag(this: usize, tag: u32) {
-        let obj = unsafe { &*(this as *const FakeObj) };
-        obj.tag.store(tag, Ordering::Relaxed);
-    }
-
-    unsafe extern "system" fn fake_get_child(this: usize, mode: i32, out: *mut usize) -> i32 {
-        match mode {
-            0 => {
-                unsafe { fake_add_ref(this) };
-                unsafe { *out = this };
-                S_OK
-            }
-            1 => {
-                unsafe { *out = 0 };
-                S_OK
-            }
-            _ => {
-                unsafe { *out = this };
-                E_FAIL
-            }
-        }
-    }
-
-    unsafe extern "system" fn fake_get_pair(this: usize, scale: u32, out: *mut [u32; 2]) -> i32 {
-        if scale == 0 {
-            return E_INVALIDARG;
-        }
-        let obj = unsafe { &*(this as *const FakeObj) };
-        let tag = obj.tag.load(Ordering::Relaxed);
-        unsafe { *out = [scale, scale * 2 + tag] };
-        S_OK
-    }
-
-    unsafe extern "system" fn fake_get_sret(this: usize, out: *mut [u32; 2]) -> *mut [u32; 2] {
-        let obj = unsafe { &*(this as *const FakeObj) };
-        unsafe { *out = [0x1234, obj.tag.load(Ordering::Relaxed)] };
-        out
-    }
-
-    static FAKE_VTBL: FakeVtbl = FakeVtbl {
-        query_interface: fake_qi,
-        add_ref: fake_add_ref,
-        release: fake_release,
-        add_pair: fake_add_pair,
-        set_tag: fake_set_tag,
-        get_child: fake_get_child,
-        get_pair: fake_get_pair,
-        get_sret: fake_get_sret,
-    };
-
-    fn make_fake() -> Box<FakeObj> {
-        Box::new(FakeObj {
-            vtbl: &FAKE_VTBL,
-            refs: AtomicU32::new(1),
-            tag: AtomicU32::new(0),
-        })
-    }
-
-    #[test]
-    fn com_interfaces_and_slot_ext_bind_iid_and_slots() {
-        assert_eq!(IFakeCom::IID, TEST_IID);
-        let obj = make_fake();
-        let raw = (&*obj as *const FakeObj) as usize;
-        let ptr = unsafe { ComPtr::<IFakeCom>::from_borrowed(raw) }.unwrap();
-        assert_eq!(ptr.add_pair_slot(), fake_add_pair as *const () as usize);
-        assert_eq!(ptr.set_tag_slot(), fake_set_tag as *const () as usize);
-        drop(ptr);
-        assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn com_call_dispatches_value_and_void_slots() {
-        let obj = make_fake();
-        let raw = (&*obj as *const FakeObj) as usize;
-        assert_eq!(com_call!(raw, 3, (10 => u32, 20 => u32) -> u32), 30);
-        com_call!(raw, 4, (7 => u32));
-        assert_eq!(com_call!(raw, 3, (10 => u32, 20 => u32) -> u32), 37);
-    }
-
-    #[test]
-    fn com_call_ptr_opt_and_res_handle_ok_null_and_err() {
-        let obj = make_fake();
-        let raw = (&*obj as *const FakeObj) as usize;
-
-        // S_OK with non-null out pointer returns ComPtr and releases on drop.
-        let child_opt: Option<ComPtr<IFakeCom>> = com_call_ptr_opt!(raw, 5, (0 => i32));
-        let child_opt = child_opt.expect("S_OK with non-null pointer");
-        assert_eq!(child_opt.as_raw(), raw);
-        assert_eq!(obj.refs.load(Ordering::Relaxed), 2);
-        drop(child_opt);
-        assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
-
-        let child_res: Result<ComPtr<IFakeCom>, i32> = com_call_ptr_res!(raw, 5, (0 => i32));
-        let child_res = child_res.expect("S_OK with non-null pointer");
-        assert_eq!(obj.refs.load(Ordering::Relaxed), 2);
-        drop(child_res);
-        assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
-
-        // S_OK with null out pointer yields None / Err(S_OK).
-        let null_opt: Option<ComPtr<IFakeCom>> = com_call_ptr_opt!(raw, 5, (1 => i32));
-        assert!(null_opt.is_none());
-        let null_res: Result<ComPtr<IFakeCom>, i32> = com_call_ptr_res!(raw, 5, (1 => i32));
-        assert!(matches!(null_res, Err(S_OK)));
-
-        // Negative HRESULT ignores out pointer and yields None / Err(E_FAIL) without releasing.
-        let err_opt: Option<ComPtr<IFakeCom>> = com_call_ptr_opt!(raw, 5, (-1 => i32));
-        assert!(err_opt.is_none());
-        let err_res: Result<ComPtr<IFakeCom>, i32> = com_call_ptr_res!(raw, 5, (-1 => i32));
-        assert!(matches!(err_res, Err(E_FAIL)));
-        assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn com_call_out_and_sret_populate_outputs_and_propagate_hr() {
-        let obj = make_fake();
-        let raw = (&*obj as *const FakeObj) as usize;
-        com_call!(raw, 4, (5 => u32));
-
-        assert_eq!(
-            com_call_out_res!(raw, 6, (3 => u32) => [u32; 2]),
-            Ok([3, 11])
-        );
-        assert_eq!(
-            com_call_out_res!(raw, 6, (0 => u32) => [u32; 2]),
-            Err(E_INVALIDARG)
-        );
-        assert_eq!(
-            com_call_out_opt!(raw, 6, (4 => u32) => [u32; 2]),
-            Some([4, 13])
-        );
-        assert_eq!(com_call_out_opt!(raw, 6, (0 => u32) => [u32; 2]), None);
-        assert_eq!(com_call_sret!(raw, 7 => [u32; 2]), [0x1234, 5]);
-    }
-
-    #[test]
-    fn iid_unwrapped_object_matches_reshade_guid() {
-        let g = super::IID_UNWRAPPED_OBJECT;
-        assert_eq!(
-            (g.0, g.1, g.2, g.3),
-            (
-                0x7F2C9A11,
-                0x3B4E,
-                0x4D6A,
-                [0x81, 0x2F, 0x5E, 0x9C, 0xD3, 0x7A, 0x1B, 0x42],
-            )
-        );
-    }
-
-    #[test]
-    fn unwrap_reshade_handles_null_proxy_and_non_proxy() {
-        const E_NOINTERFACE: i32 = -2147467262; // 0x80004002
-
-        #[repr(C)]
-        struct ProxyVtbl {
-            query_interface:
-                unsafe extern "system" fn(usize, *const super::Guid, *mut usize) -> i32,
-            add_ref: unsafe extern "system" fn(usize) -> u32,
-            release: unsafe extern "system" fn(usize) -> u32,
-        }
-
-        #[repr(C)]
-        struct ProxyObj {
-            vtbl: *const ProxyVtbl,
-            refs: AtomicU32,
-            inner: usize,
-        }
-
-        unsafe extern "system" fn proxy_qi(
-            this: usize,
-            iid: *const super::Guid,
-            out: *mut usize,
-        ) -> i32 {
-            let proxy = unsafe { &*(this as *const ProxyObj) };
-            let got = unsafe { &*iid };
-            let want = super::IID_UNWRAPPED_OBJECT;
-            if (got.0, got.1, got.2, got.3) == (want.0, want.1, want.2, want.3) {
-                unsafe { fake_add_ref(proxy.inner) };
-                unsafe { *out = proxy.inner };
-                S_OK
-            } else {
-                if !out.is_null() {
-                    unsafe { *out = 0 };
-                }
-                E_NOINTERFACE
-            }
-        }
-
-        unsafe extern "system" fn proxy_add_ref(this: usize) -> u32 {
-            let proxy = unsafe { &*(this as *const ProxyObj) };
-            proxy.refs.fetch_add(1, Ordering::Relaxed) + 1
-        }
-
-        unsafe extern "system" fn proxy_release(this: usize) -> u32 {
-            let proxy = unsafe { &*(this as *const ProxyObj) };
-            proxy.refs.fetch_sub(1, Ordering::Relaxed).saturating_sub(1)
-        }
-
-        static PROXY_VTBL: ProxyVtbl = ProxyVtbl {
-            query_interface: proxy_qi,
-            add_ref: proxy_add_ref,
-            release: proxy_release,
-        };
-
-        // Null pointer returns None without dereferencing.
-        assert!(unsafe { super::unwrap_reshade::<IFakeCom>(0) }.is_none());
-
-        // Non-proxy object (QI fails) returns None without altering refcount.
-        let inner = make_fake();
-        let inner_raw = (&*inner as *const FakeObj) as usize;
-        assert!(unsafe { super::unwrap_reshade::<IFakeCom>(inner_raw) }.is_none());
-        assert_eq!(inner.refs.load(Ordering::Relaxed), 1);
-
-        // ReShade proxy returns AddRef'd inner pointer and releases it on drop.
-        let proxy = Box::new(ProxyObj {
-            vtbl: &PROXY_VTBL,
-            refs: AtomicU32::new(1),
-            inner: inner_raw,
-        });
-        let proxy_raw = (&*proxy as *const ProxyObj) as usize;
-        let unwrapped = unsafe { super::unwrap_reshade::<IFakeCom>(proxy_raw) }
-            .expect("proxy unwraps to inner COM object");
-        assert_eq!(unwrapped.as_raw(), inner_raw);
-        assert_eq!(inner.refs.load(Ordering::Relaxed), 2);
-        assert_eq!(proxy.refs.load(Ordering::Relaxed), 1);
-        drop(unwrapped);
-        assert_eq!(inner.refs.load(Ordering::Relaxed), 1);
-        assert_eq!(proxy.refs.load(Ordering::Relaxed), 1);
     }
 }
