@@ -633,6 +633,7 @@ fn notify_disabled_sdk_layer(kind: sdk::Sdk) {
         sdk::Sdk::Galaxy => Some("galaxy"),
         sdk::Sdk::Vivox => Some("vivox"),
         sdk::Sdk::Odin => Some("odin"),
+        sdk::Sdk::Agora => Some("agora"),
         sdk::Sdk::Shift => Some("shift"),
         sdk::Sdk::Discord | sdk::Sdk::DiscordSocial => Some("discord"),
         sdk::Sdk::SteamClient => None,
@@ -751,6 +752,18 @@ fn attach_sdk_layer(
                 ));
             }
         }
+        sdk::Sdk::Agora => {
+            if crate::net::enabled()
+                && !crate::net::skip("agora")
+                && crate::config::HookConfig::global().sdk.agora != Some(false)
+            {
+                typed.skip.extend(crate::voice::agora::attach(
+                    m.base as usize,
+                    &m.name,
+                    exports,
+                ));
+            }
+        }
         sdk::Sdk::SteamApi => {
             if crate::net::enabled()
                 && !crate::net::skip("steam")
@@ -786,10 +799,11 @@ fn consider_sdk_module(m: &Mod, kind: sdk::Sdk, table: &pe::ExportTable) {
         .count();
     // The call-logging hooks are diagnostics only. Steam's own client DLL is never
     // patched: PeerParty's Steam layer works through steam_api.
-    // Nor is Vivox's or ODIN's: their calls are taken over by name only.
+    // Nor is Vivox's, ODIN's, or Agora's: their calls are taken over by name only.
     let watch = kind != sdk::Sdk::SteamClient
         && kind != sdk::Sdk::Vivox
         && kind != sdk::Sdk::Odin
+        && kind != sdk::Sdk::Agora
         && (kind != sdk::Sdk::Shift || peerparty_hook_shift::trace::enabled())
         && !crate::net::skip("calls");
     let mut typed = if watch {

@@ -54,6 +54,7 @@ pub(super) use peerparty_core::{Event, Lan, PeerId, SendResult};
 pub(super) use crate::log;
 
 mod aec;
+pub(crate) mod agora;
 mod com;
 mod endpoints;
 pub(crate) mod odin;

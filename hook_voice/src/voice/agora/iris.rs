@@ -1,0 +1,742 @@
+//! Agora RTC Iris C ABI exports (`AgoraRtcWrapper.dll`, 64-bit).
+
+#![allow(non_snake_case, reason = "mirrors Agora Iris C ABI export names")]
+
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::voice::{self, Frame};
+
+use super::api::handle_call;
+use super::state::{IrisEventCallback, STATE, dispatch_event};
+use super::x64::{active, real};
+
+const IRIS_RESULT_BUF_CAP: usize = 65_536;
+const IRIS_VIDEO_ERR_NO_CACHE: c_int = 2;
+
+static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x4147_0001);
+
+fn next_handle() -> *mut c_void {
+    NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as *mut c_void
+}
+
+/// C struct matching `IrisRtcCApiParam` in Agora's Iris C API.
+#[repr(C)]
+pub struct IrisRtcCApiParam {
+    pub event: *const c_char,
+    pub data: *const c_char,
+    pub data_size: u32,
+    pub result: *mut c_char,
+    pub buffer: *mut *mut c_void,
+    pub length: *mut u32,
+    pub buffer_count: u32,
+}
+
+/// C struct matching `IrisRtcCEventHandlerNative`.
+#[repr(C)]
+pub struct IrisRtcCEventHandlerNative {
+    pub on_event: Option<IrisEventCallback>,
+}
+
+/// C struct matching `IrisAudioFrame`.
+#[repr(C)]
+pub struct IrisAudioFrame {
+    pub frame_type: c_int,
+    pub samples_per_channel: c_int,
+    pub bytes_per_sample: c_int,
+    pub channels: c_int,
+    pub samples_per_sec: c_int,
+    pub buffer: *mut c_void,
+    pub render_time_ms: i64,
+    pub avsync_type: c_int,
+    pub presentation_ms: i64,
+    pub audio_track_number: c_int,
+    pub rtp_timestamp: u32,
+}
+
+/// C struct matching `IrisSpatialAudioZone`.
+#[repr(C)]
+pub struct IrisSpatialAudioZone {
+    pub zone_set_id: c_int,
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub forward_length: f32,
+    pub right_length: f32,
+    pub up_length: f32,
+    pub audio_attenuation: f32,
+}
+
+fn write_result_buf(dst: *mut c_char, text: &str) {
+    if dst.is_null() {
+        return;
+    }
+    let bytes = text.as_bytes();
+    let n = bytes.len().min(IRIS_RESULT_BUF_CAP - 1);
+    // SAFETY: Caller allocated `IrisRtcCApiParam.result` (65536 bytes in Agora's C#
+    // wrapper) before calling `CallIrisApi`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, n);
+        *(dst as *mut u8).add(n) = 0;
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn CreateIrisApiEngine(engine: *mut c_void) -> *mut c_void {
+        if !active() {
+            let f = real("CreateIrisApiEngine");
+            if f != 0 {
+                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
+                let real_fn: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
+                    unsafe { std::mem::transmute(f) };
+                return unsafe { real_fn(engine) };
+            }
+            return std::ptr::null_mut();
+        }
+        next_handle()
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn DestroyIrisApiEngine(engine_ptr: *mut c_void) {
+        if !active() {
+            let f = real("DestroyIrisApiEngine");
+            if f != 0 {
+                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
+                let real_fn: unsafe extern "C" fn(*mut c_void) =
+                    unsafe { std::mem::transmute(f) };
+                unsafe { real_fn(engine_ptr) };
+            }
+            return;
+        }
+        let mut st = crate::sys::lock(&STATE);
+        st.reset();
+        super::state::stop_pump();
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn createIrisRtcEngine(engine: *mut c_void) -> *mut c_void {
+        // SAFETY: Delegates directly to our own `CreateIrisApiEngine` export.
+        unsafe { CreateIrisApiEngine(engine) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn destroyIrisRtcEngine(engine_ptr: *mut c_void) {
+        // SAFETY: Delegates directly to our own `DestroyIrisApiEngine` export.
+        unsafe { DestroyIrisApiEngine(engine_ptr) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn CreateIrisEventHandler(handler_marshal: *mut c_void) -> *mut c_void {
+        if !active() {
+            let f = real("CreateIrisEventHandler");
+            if f != 0 {
+                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
+                let real_fn: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
+                    unsafe { std::mem::transmute(f) };
+                return unsafe { real_fn(handler_marshal) };
+            }
+            return std::ptr::null_mut();
+        }
+        let handle = next_handle();
+        if !handler_marshal.is_null() {
+            // SAFETY: Caller passes a valid pointer to `IrisRtcCEventHandlerNative`.
+            let native = unsafe { &*(handler_marshal as *const IrisRtcCEventHandlerNative) };
+            if let Some(cb) = native.on_event {
+                let mut st = crate::sys::lock(&STATE);
+                st.event_handler_handles.insert(handle as usize, cb);
+            }
+        }
+        handle
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn DestroyIrisEventHandler(handle: *mut c_void) {
+        if !active() {
+            let f = real("DestroyIrisEventHandler");
+            if f != 0 {
+                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
+                let real_fn: unsafe extern "C" fn(*mut c_void) =
+                    unsafe { std::mem::transmute(f) };
+                unsafe { real_fn(handle) };
+            }
+            return;
+        }
+        let mut st = crate::sys::lock(&STATE);
+        if let Some(cb) = st.event_handler_handles.remove(&(handle as usize)) {
+            st.active_event_callbacks
+                .retain(|&c| !std::ptr::fn_addr_eq(c, cb));
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn CallIrisApi(
+        engine_ptr: *mut c_void,
+        api_param: *mut IrisRtcCApiParam,
+    ) -> c_int {
+        if !active() {
+            let f = real("CallIrisApi");
+            if f != 0 {
+                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
+                let real_fn: unsafe extern "C" fn(*mut c_void, *mut IrisRtcCApiParam) -> c_int =
+                    unsafe { std::mem::transmute(f) };
+                return unsafe { real_fn(engine_ptr, api_param) };
+            }
+            return -1;
+        }
+        if api_param.is_null() {
+            return -2; // ERR_INVALID_ARGUMENT
+        }
+        // SAFETY: Checked non-null; `api_param` is caller-owned for the call duration.
+        let param = unsafe { &*api_param };
+        let event_str = if param.event.is_null() {
+            ""
+        } else {
+            // SAFETY: `param.event` is a NUL-terminated C string supplied by the caller.
+            unsafe { CStr::from_ptr(param.event) }.to_str().unwrap_or("")
+        };
+        let data_str = if param.data.is_null() {
+            ""
+        } else {
+            // SAFETY: `param.data` is a NUL-terminated JSON C string supplied by the caller.
+            unsafe { CStr::from_ptr(param.data) }.to_str().unwrap_or("")
+        };
+        let count = (param.buffer_count as usize).min(16);
+        let buffers: &[*mut c_void] = if count > 0 && !param.buffer.is_null() {
+            // SAFETY: Caller supplies `buffer_count` pointers in `param.buffer`.
+            unsafe { std::slice::from_raw_parts(param.buffer, count) }
+        } else {
+            &[]
+        };
+        let lengths: &[u32] = if count > 0 && !param.length.is_null() {
+            // SAFETY: Caller supplies `buffer_count` lengths in `param.length`.
+            unsafe { std::slice::from_raw_parts(param.length, count) }
+        } else {
+            &[]
+        };
+
+        let (ret, result_json, callbacks, pending) = {
+            let mut st = crate::sys::lock(&STATE);
+            let (ret, res, evs) = handle_call(
+                &mut st,
+                engine_ptr as usize,
+                event_str,
+                data_str,
+                buffers,
+                lengths,
+            );
+            (ret, res, st.active_event_callbacks.clone(), evs)
+        };
+
+        write_result_buf(param.result, &result_json);
+        for ev in pending {
+            dispatch_event(&callbacks, ev);
+        }
+        ret
+    }
+}
+
+// --- Video rendering cache stubs (clean no-ops for voice-only LAN mode) ---
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn CreateIrisRtcRendering(_iris_engine: *mut c_void) -> *mut c_void {
+        next_handle()
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn FreeIrisRtcRendering(_handle: *mut c_void) {}
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn AddVideoFrameCacheKey(_handle: *mut c_void, _config: *mut c_void) {}
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn RemoveVideoFrameCacheKey(_handle: *mut c_void, _config: *mut c_void) {}
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn EmptyIrisRtcVideoFrameConfig(_config: *mut c_void) {}
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn GetVideoFrameCache(
+        _manager: *mut c_void,
+        _config: *mut c_void,
+        _frame: *mut c_void,
+        is_new_frame: *mut bool,
+    ) -> c_int {
+        if !is_new_frame.is_null() {
+            // SAFETY: Checked non-null output bool pointer.
+            unsafe { *is_new_frame = false };
+        }
+        IRIS_VIDEO_ERR_NO_CACHE
+    }
+}
+
+// --- High-performance ILocalSpatialAudioEngine C exports ---
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_SetMaxAudioRecvCount(
+        _engine: *mut c_void,
+        max_count: c_int,
+    ) -> c_int {
+        crate::sys::lock(&STATE).spatial.max_recv_count = max_count;
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_SetAudioRecvRange(
+        _engine: *mut c_void,
+        range: f32,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.recv_range = range;
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_SetDistanceUnit(
+        _engine: *mut c_void,
+        unit: f32,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.distance_unit = unit;
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_UpdateSelfPosition(
+        _engine: *mut c_void,
+        pos_x: f32,
+        pos_y: f32,
+        pos_z: f32,
+        _fwd_x: f32,
+        _fwd_y: f32,
+        _fwd_z: f32,
+        right_x: f32,
+        right_y: f32,
+        right_z: f32,
+        _up_x: f32,
+        _up_y: f32,
+        _up_z: f32,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.self_pose.pos = [pos_x, pos_y, pos_z];
+        st.spatial.self_pose.right = [right_x, right_y, right_z];
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_UpdateSelfPositionEx(
+        engine: *mut c_void,
+        pos_x: f32,
+        pos_y: f32,
+        pos_z: f32,
+        fwd_x: f32,
+        fwd_y: f32,
+        fwd_z: f32,
+        right_x: f32,
+        right_y: f32,
+        right_z: f32,
+        up_x: f32,
+        up_y: f32,
+        up_z: f32,
+        _channel_id: *const c_char,
+        _local_uid: u32,
+    ) -> c_int {
+        // SAFETY: Delegates directly to our own `ILocalSpatialAudioEngine_UpdateSelfPosition` export.
+        unsafe {
+            ILocalSpatialAudioEngine_UpdateSelfPosition(
+                engine, pos_x, pos_y, pos_z, fwd_x, fwd_y, fwd_z, right_x, right_y, right_z, up_x,
+                up_y, up_z,
+            )
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_UpdatePlayerPositionInfo(
+        _engine: *mut c_void,
+        _player_id: c_int,
+        _pos_x: f32,
+        _pos_y: f32,
+        _pos_z: f32,
+        _fwd_x: f32,
+        _fwd_y: f32,
+        _fwd_z: f32,
+    ) -> c_int {
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_MuteLocalAudioStream(
+        _engine: *mut c_void,
+        mute: bool,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.local_muted = mute;
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_MuteAllRemoteAudioStreams(
+        _engine: *mut c_void,
+        mute: bool,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.all_remote_muted = mute;
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_MuteRemoteAudioStream(
+        _engine: *mut c_void,
+        uid: u32,
+        mute: bool,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        if mute {
+            st.spatial.muted_remotes.insert(uid);
+        } else {
+            st.spatial.muted_remotes.remove(&uid);
+        }
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_UpdateRemotePosition(
+        _engine: *mut c_void,
+        uid: u32,
+        pos_x: f32,
+        pos_y: f32,
+        pos_z: f32,
+        _fwd_x: f32,
+        _fwd_y: f32,
+        _fwd_z: f32,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.remote_pos.insert(uid, [pos_x, pos_y, pos_z]);
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_UpdateRemotePositionEx(
+        engine: *mut c_void,
+        uid: u32,
+        pos_x: f32,
+        pos_y: f32,
+        pos_z: f32,
+        fwd_x: f32,
+        fwd_y: f32,
+        fwd_z: f32,
+        _channel_id: *const c_char,
+        _local_uid: u32,
+    ) -> c_int {
+        // SAFETY: Delegates directly to our own `ILocalSpatialAudioEngine_UpdateRemotePosition` export.
+        unsafe {
+            ILocalSpatialAudioEngine_UpdateRemotePosition(
+                engine, uid, pos_x, pos_y, pos_z, fwd_x, fwd_y, fwd_z,
+            )
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_RemoveRemotePosition(
+        _engine: *mut c_void,
+        uid: u32,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.remote_pos.remove(&uid);
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_RemoveRemotePositionEx(
+        engine: *mut c_void,
+        uid: u32,
+        _channel_id: *const c_char,
+        _local_uid: u32,
+    ) -> c_int {
+        // SAFETY: Delegates directly to our own `ILocalSpatialAudioEngine_RemoveRemotePosition` export.
+        unsafe { ILocalSpatialAudioEngine_RemoveRemotePosition(engine, uid) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_ClearRemotePositions(_engine: *mut c_void) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.remote_pos.clear();
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_ClearRemotePositionsEx(
+        engine: *mut c_void,
+        _channel_id: *const c_char,
+        _local_uid: u32,
+    ) -> c_int {
+        // SAFETY: Delegates directly to our own `ILocalSpatialAudioEngine_ClearRemotePositions` export.
+        unsafe { ILocalSpatialAudioEngine_ClearRemotePositions(engine) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_SetRemoteAudioAttenuation(
+        _engine: *mut c_void,
+        uid: u32,
+        attenuation: f64,
+        _force_set: bool,
+    ) -> c_int {
+        let mut st = crate::sys::lock(&STATE);
+        st.spatial.remote_attenuation.insert(uid, attenuation as f32);
+        st.sync_all_rooms();
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_SetZones(
+        _engine: *mut c_void,
+        _zones: *const IrisSpatialAudioZone,
+        _zone_count: u32,
+    ) -> c_int {
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ILocalSpatialAudioEngine_SetPlayerAttenuation(
+        _engine: *mut c_void,
+        _player_id: c_int,
+        _attenuation: f64,
+        _force_set: bool,
+    ) -> c_int {
+        0
+    }
+}
+
+// --- IMediaEngine C exports (custom PCM push/pull) ---
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn IMediaEngine_PushAudioFrame(
+        _engine: *mut c_void,
+        frame: *mut IrisAudioFrame,
+        _track_id: u32,
+    ) -> c_int {
+        if frame.is_null() {
+            return -2;
+        }
+        // SAFETY: Checked non-null pointer to `IrisAudioFrame`.
+        let f = unsafe { &*frame };
+        if f.buffer.is_null()
+            || f.samples_per_channel <= 0
+            || f.channels <= 0
+            || f.samples_per_sec <= 0
+            || f.bytes_per_sample != 2
+        {
+            return 0;
+        }
+        let sample_count = (f.samples_per_channel as usize)
+            .saturating_mul(f.channels as usize)
+            .min(96_000);
+        // SAFETY: Caller supplies `samples_per_channel * channels` 16-bit PCM samples.
+        let samples = unsafe { std::slice::from_raw_parts(f.buffer as *const i16, sample_count) };
+        let rooms: Vec<String> = {
+            let st = crate::sys::lock(&STATE);
+            st.channels.values().map(|c| c.room_name.clone()).collect()
+        };
+        let voice_frame = Frame {
+            rate: f.samples_per_sec as u32,
+            channels: f.channels as u32,
+            samples: samples.to_vec(),
+        };
+        for room in rooms {
+            if let Some(lan) = crate::net::lan() {
+                voice::send_audio(lan, &room, &voice_frame);
+            }
+        }
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn IMediaEngine_PullAudioFrame(
+        _engine: *mut c_void,
+        frame: *mut IrisAudioFrame,
+    ) -> c_int {
+        if frame.is_null() {
+            return -2;
+        }
+        // SAFETY: Checked non-null pointer to `IrisAudioFrame`.
+        let f = unsafe { &*frame };
+        if f.buffer.is_null()
+            || f.samples_per_channel <= 0
+            || f.channels <= 0
+            || f.bytes_per_sample != 2
+        {
+            return 0;
+        }
+        let sample_count = (f.samples_per_channel as usize)
+            .saturating_mul(f.channels as usize)
+            .min(96_000);
+        // SAFETY: Caller supplies writable 16-bit PCM buffer for `sample_count` samples.
+        let out = unsafe { std::slice::from_raw_parts_mut(f.buffer as *mut i16, sample_count) };
+        let mut st = crate::sys::lock(&STATE);
+        for slot in out.iter_mut() {
+            *slot = st.pull_ring.pop_front().unwrap_or(0);
+        }
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn IMediaEngine_PushVideoFrame(
+        _engine: *mut c_void,
+        _frame: *mut c_void,
+        _track_id: u32,
+    ) -> c_int {
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn IMediaEngine_PushEncodedVideoImage(
+        _engine: *mut c_void,
+        _buf: *mut c_void,
+        _len: u64,
+        _info: *mut c_void,
+        _track_id: u32,
+    ) -> c_int {
+        0
+    }
+}
+
+// --- Iris logger / JSON config stubs ---
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn InitIrisLogger(_path: *const c_char, _max_size: usize, _level: c_int) {}
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn WriteIrisLog(_level: c_int, _msg: *const c_char) {}
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn WriteIrisLogInternal(_level: c_int, _msg: *const c_char) {}
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn enableUseJsonArray(_enable: bool) {}
+}
+
+pub fn resolve(name: &str) -> Option<usize> {
+    match name {
+        "CreateIrisApiEngine" => Some(CreateIrisApiEngine as *const () as usize),
+        "DestroyIrisApiEngine" => Some(DestroyIrisApiEngine as *const () as usize),
+        "createIrisRtcEngine" => Some(createIrisRtcEngine as *const () as usize),
+        "destroyIrisRtcEngine" => Some(destroyIrisRtcEngine as *const () as usize),
+        "CreateIrisEventHandler" => Some(CreateIrisEventHandler as *const () as usize),
+        "DestroyIrisEventHandler" => Some(DestroyIrisEventHandler as *const () as usize),
+        "CallIrisApi" => Some(CallIrisApi as *const () as usize),
+        "CreateIrisRtcRendering" => Some(CreateIrisRtcRendering as *const () as usize),
+        "FreeIrisRtcRendering" => Some(FreeIrisRtcRendering as *const () as usize),
+        "AddVideoFrameCacheKey" => Some(AddVideoFrameCacheKey as *const () as usize),
+        "RemoveVideoFrameCacheKey" => Some(RemoveVideoFrameCacheKey as *const () as usize),
+        "EmptyIrisRtcVideoFrameConfig" => Some(EmptyIrisRtcVideoFrameConfig as *const () as usize),
+        "GetVideoFrameCache" => Some(GetVideoFrameCache as *const () as usize),
+        "ILocalSpatialAudioEngine_SetMaxAudioRecvCount" => {
+            Some(ILocalSpatialAudioEngine_SetMaxAudioRecvCount as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_SetAudioRecvRange" => {
+            Some(ILocalSpatialAudioEngine_SetAudioRecvRange as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_SetDistanceUnit" => {
+            Some(ILocalSpatialAudioEngine_SetDistanceUnit as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_UpdateSelfPosition" => {
+            Some(ILocalSpatialAudioEngine_UpdateSelfPosition as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_UpdateSelfPositionEx" => {
+            Some(ILocalSpatialAudioEngine_UpdateSelfPositionEx as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_UpdatePlayerPositionInfo" => {
+            Some(ILocalSpatialAudioEngine_UpdatePlayerPositionInfo as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_MuteLocalAudioStream" => {
+            Some(ILocalSpatialAudioEngine_MuteLocalAudioStream as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_MuteAllRemoteAudioStreams" => {
+            Some(ILocalSpatialAudioEngine_MuteAllRemoteAudioStreams as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_MuteRemoteAudioStream" => {
+            Some(ILocalSpatialAudioEngine_MuteRemoteAudioStream as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_UpdateRemotePosition" => {
+            Some(ILocalSpatialAudioEngine_UpdateRemotePosition as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_UpdateRemotePositionEx" => {
+            Some(ILocalSpatialAudioEngine_UpdateRemotePositionEx as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_RemoveRemotePosition" => {
+            Some(ILocalSpatialAudioEngine_RemoveRemotePosition as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_RemoveRemotePositionEx" => {
+            Some(ILocalSpatialAudioEngine_RemoveRemotePositionEx as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_ClearRemotePositions" => {
+            Some(ILocalSpatialAudioEngine_ClearRemotePositions as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_ClearRemotePositionsEx" => {
+            Some(ILocalSpatialAudioEngine_ClearRemotePositionsEx as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_SetRemoteAudioAttenuation" => {
+            Some(ILocalSpatialAudioEngine_SetRemoteAudioAttenuation as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_SetZones" => {
+            Some(ILocalSpatialAudioEngine_SetZones as *const () as usize)
+        }
+        "ILocalSpatialAudioEngine_SetPlayerAttenuation" => {
+            Some(ILocalSpatialAudioEngine_SetPlayerAttenuation as *const () as usize)
+        }
+        "IMediaEngine_PushAudioFrame" => Some(IMediaEngine_PushAudioFrame as *const () as usize),
+        "IMediaEngine_PullAudioFrame" => Some(IMediaEngine_PullAudioFrame as *const () as usize),
+        "IMediaEngine_PushVideoFrame" => Some(IMediaEngine_PushVideoFrame as *const () as usize),
+        "IMediaEngine_PushEncodedVideoImage" => {
+            Some(IMediaEngine_PushEncodedVideoImage as *const () as usize)
+        }
+        "InitIrisLogger" => Some(InitIrisLogger as *const () as usize),
+        "WriteIrisLog" => Some(WriteIrisLog as *const () as usize),
+        "WriteIrisLogInternal" => Some(WriteIrisLogInternal as *const () as usize),
+        "enableUseJsonArray" => Some(enableUseJsonArray as *const () as usize),
+        _ => None,
+    }
+}

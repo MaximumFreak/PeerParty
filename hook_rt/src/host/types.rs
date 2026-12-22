@@ -81,6 +81,8 @@ pub enum Front {
     Vivox,
     /// ODIN Voice (4Players) native C SDK stand-in (odin/), drained from its pump thread.
     Odin,
+    /// Agora RTC (Iris C API) local LAN voice stand-in (agora/), drained from its pump thread.
+    Agora,
     /// Games for Windows Live (gfwl/).
     Gfwl,
     /// Gearbox SHiFT (shift/), drained from its HTTP/XMPP handlers.
@@ -99,7 +101,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 29] = [
+    pub const ALL: [Front; 30] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -122,6 +124,7 @@ impl Front {
         Front::Bethesda,
         Front::Vivox,
         Front::Odin,
+        Front::Agora,
         Front::Gfwl,
         Front::Shift,
         Front::Blaze,
@@ -156,6 +159,7 @@ impl Front {
             Front::Bethesda => "Bethesda",
             Front::Vivox => "Vivox",
             Front::Odin => "Odin",
+            Front::Agora => "Agora",
             Front::Gfwl => "Gfwl",
             Front::Shift => "Shift",
             Front::Blaze => "Blaze",
