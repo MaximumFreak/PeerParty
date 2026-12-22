@@ -615,6 +615,8 @@ mod imp {
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::{FromRawFd, OwnedFd};
+            // SAFETY: `c"peerparty-curtain"` is a valid NUL-terminated static C string
+            // and `SYS_memfd_create` accepts `(const char *, unsigned int)` flags.
             let fd = unsafe {
                 libc::syscall(
                     libc::SYS_memfd_create,
@@ -623,9 +625,9 @@ mod imp {
                 )
             };
             if fd >= 0 {
-                return Some(File::from(unsafe {
-                    OwnedFd::from_raw_fd(fd as libc::c_int)
-                }));
+                // SAFETY: `memfd_create` succeeded and returned a fresh owned file descriptor.
+                let owned = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+                return Some(File::from(owned));
             }
         }
         use std::os::unix::fs::OpenOptionsExt;
@@ -784,6 +786,7 @@ mod imp {
                     events: libc::POLLIN,
                     revents: 0,
                 };
+                // SAFETY: `pfd` is a valid stack-allocated `pollfd` array of length 1.
                 let rc = unsafe { libc::poll(&mut pfd, 1, 40) };
                 if rc > 0 {
                     if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {

@@ -48,6 +48,7 @@ const DWMAPI_DLL: &[u16] = &[
 fn dwmapi_module() -> Option<HMODULE> {
     static MOD: OnceLock<usize> = OnceLock::new();
     let raw = *MOD.get_or_init(|| {
+        // SAFETY: `DWMAPI_DLL` is a static NUL-terminated UTF-16 string and System32 flag is valid.
         let h = unsafe {
             LoadLibraryExW(
                 DWMAPI_DLL.as_ptr(),
@@ -62,6 +63,7 @@ fn dwmapi_module() -> Option<HMODULE> {
 
 fn dwmapi_proc(name: &CStr) -> Option<unsafe extern "system" fn() -> isize> {
     let module = dwmapi_module()?;
+    // SAFETY: `module` is a live `dwmapi.dll` handle and `name` is a NUL-terminated ASCII symbol.
     unsafe { GetProcAddress(module, name.as_ptr().cast()) }
 }
 
@@ -137,13 +139,16 @@ struct DwmWindowApi {
 
 fn dwm_window_api() -> &'static DwmWindowApi {
     static API: OnceLock<DwmWindowApi> = OnceLock::new();
-    API.get_or_init(|| unsafe {
-        DwmWindowApi {
-            set_window_attribute: dwmapi_proc(c"DwmSetWindowAttribute")
-                .map(|p| std::mem::transmute(p)),
-            extend_frame: dwmapi_proc(c"DwmExtendFrameIntoClientArea")
-                .map(|p| std::mem::transmute(p)),
-            flush: dwmapi_proc(c"DwmFlush").map(|p| std::mem::transmute(p)),
+    API.get_or_init(|| {
+        // SAFETY: `dwmapi.dll` exports match the function pointer signatures in `dwmapi.h`.
+        unsafe {
+            DwmWindowApi {
+                set_window_attribute: dwmapi_proc(c"DwmSetWindowAttribute")
+                    .map(|p| std::mem::transmute(p)),
+                extend_frame: dwmapi_proc(c"DwmExtendFrameIntoClientArea")
+                    .map(|p| std::mem::transmute(p)),
+                flush: dwmapi_proc(c"DwmFlush").map(|p| std::mem::transmute(p)),
+            }
         }
     })
 }
@@ -183,7 +188,9 @@ pub fn dwm_thumbnail_source_size(dwm: &DwmThumbnails, thumbnail: Thumbnail) -> (
         return (0, 0);
     };
     let mut sz = SIZE { cx: 0, cy: 0 };
-    if unsafe { query(thumbnail, &mut sz) } >= 0 {
+    // SAFETY: `query` is `DwmQueryThumbnailSourceSize` and `sz` is a valid out-pointer.
+    let hr = unsafe { query(thumbnail, &mut sz) };
+    if hr >= 0 {
         (sz.cx.max(0) as u32, sz.cy.max(0) as u32)
     } else {
         (0, 0)
@@ -194,6 +201,7 @@ pub fn dwm_thumbnail_source_size(dwm: &DwmThumbnails, thumbnail: Thumbnail) -> (
 pub fn set_dark_titlebar(hwnd: HWND) {
     if let Some(f) = dwm_set_window_attribute() {
         let dark = 1i32;
+        // SAFETY: `dark` is a 4-byte `BOOL` matching attributes 20 and 19.
         unsafe {
             let _ = f(hwnd, 20, &dark, 4);
             let _ = f(hwnd, 19, &dark, 4);
@@ -211,6 +219,7 @@ pub fn extend_frame_into_client(hwnd: HWND, top: i32) {
             top,
             bottom: 0,
         };
+        // SAFETY: `m` is an initialized `MARGINS` struct passed by valid pointer.
         unsafe {
             let _ = f(hwnd, &m);
         }
@@ -220,6 +229,7 @@ pub fn extend_frame_into_client(hwnd: HWND, top: i32) {
 /// Sets Windows 11 `DWMWA_WINDOW_CORNER_PREFERENCE` (`1` = `DWMWCP_DONOTROUND`, `0` = `DWMWCP_DEFAULT`).
 pub fn set_window_corner_preference(hwnd: HWND, pref: i32) {
     if let Some(f) = dwm_set_window_attribute() {
+        // SAFETY: `pref` is a 4-byte enum value matching `DWMWA_WINDOW_CORNER_PREFERENCE` (33).
         unsafe {
             let _ = f(hwnd, 33, &pref, 4);
         }
@@ -230,6 +240,7 @@ pub fn set_window_corner_preference(hwnd: HWND, pref: i32) {
 pub fn set_dwm_transitions_disabled(hwnd: HWND, disabled: bool) {
     if let Some(f) = dwm_set_window_attribute() {
         let val = i32::from(disabled);
+        // SAFETY: `val` is a 4-byte `BOOL` matching `DWMWA_TRANSITIONS_FORCEDISABLED` (3).
         unsafe {
             let _ = f(hwnd, 3, &val, 4);
         }
@@ -239,6 +250,7 @@ pub fn set_dwm_transitions_disabled(hwnd: HWND, disabled: bool) {
 /// Waits for DWM to complete the current composition pass (`DwmFlush`).
 pub fn dwm_flush() {
     if let Some(f) = dwm_window_api().flush {
+        // SAFETY: `DwmFlush` takes no arguments and is safe to invoke on the UI thread.
         unsafe {
             let _ = f();
         }
@@ -247,7 +259,9 @@ pub fn dwm_flush() {
 
 /// Returns the window's effective DPI, clamped to at least 96.
 pub fn window_dpi(hwnd: HWND) -> u32 {
-    unsafe { GetDpiForWindow(hwnd) }.max(96)
+    // SAFETY: `GetDpiForWindow` accepts any HWND and returns 0 on invalid handles.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    dpi.max(96)
 }
 
 /// Converts a Win32 DPI value to a UI scale factor (`>= 1.0`).
@@ -257,8 +271,11 @@ pub fn dpi_scale(dpi: u32) -> f32 {
 
 /// Returns `hwnd`'s client dimensions `(width, height)`, or `None` if `GetClientRect` fails.
 pub fn client_size_opt(hwnd: HWND) -> Option<(u32, u32)> {
+    // SAFETY: `RECT` is a plain-old-data Win32 struct valid when zero-initialized.
     let mut r: RECT = unsafe { std::mem::zeroed() };
-    if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
+    // SAFETY: `r` is a valid out-pointer for `GetClientRect`.
+    let ok = unsafe { GetClientRect(hwnd, &mut r) };
+    if ok == 0 {
         return None;
     }
     Some((
@@ -278,11 +295,14 @@ pub fn client_size_or(hwnd: HWND, fallback: (u32, u32), min_dim: u32) -> (u32, u
 /// Returns `(x, y, width, height, dpi)` of `hwnd`'s client area in screen coordinates,
 /// or `None` when minimized or if `GetClientRect` fails.
 pub fn client_screen_bounds(hwnd: HWND) -> Option<(i32, i32, u32, u32, u32)> {
-    if unsafe { IsIconic(hwnd) } != 0 {
+    // SAFETY: `IsIconic` accepts any HWND and returns 0 on invalid handles.
+    let iconic = unsafe { IsIconic(hwnd) };
+    if iconic != 0 {
         return None;
     }
     let (w, h) = client_size_opt(hwnd)?;
     let mut tl = POINT { x: 0, y: 0 };
+    // SAFETY: `tl` is an initialized in/out `POINT` for `ClientToScreen`.
     unsafe { ClientToScreen(hwnd, &mut tl) };
     Some((tl.x, tl.y, w, h, window_dpi(hwnd)))
 }
@@ -291,29 +311,39 @@ pub fn client_screen_bounds(hwnd: HWND) -> Option<(i32, i32, u32, u32, u32)> {
 /// (`SM_CXSIZEFRAME + SM_CXPADDEDBORDER`, `SM_CYSIZEFRAME + SM_CXPADDEDBORDER`).
 pub fn maximized_frame_padding(hwnd: HWND) -> (i32, i32) {
     let dpi = window_dpi(hwnd);
+    // SAFETY: `GetSystemMetricsForDpi` takes scalar system-metric indices and DPI.
     let pad = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+    // SAFETY: `GetSystemMetricsForDpi` takes scalar system-metric indices and DPI.
     let fx = unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
+    // SAFETY: `GetSystemMetricsForDpi` takes scalar system-metric indices and DPI.
     let fy = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
     (fx, fy)
 }
 
 /// Queries `GetWindowPlacement` for `hwnd`, initializing `length` automatically.
 pub fn window_placement(hwnd: HWND) -> Option<WINDOWPLACEMENT> {
+    // SAFETY: `WINDOWPLACEMENT` is plain-old-data and valid when zero-initialized with `length` set.
     let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
     wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-    (unsafe { GetWindowPlacement(hwnd, &mut wp) } != 0).then_some(wp)
+    // SAFETY: `wp` is initialized with its struct size for `GetWindowPlacement`.
+    let ok = unsafe { GetWindowPlacement(hwnd, &mut wp) };
+    (ok != 0).then_some(wp)
 }
 
 /// Converts a `WINDOWPLACEMENT::rcNormalPosition` (workspace coordinates, offset by the
 /// primary monitor's work-area origin when a top/left taskbar is docked) to screen coordinates.
 pub fn workspace_rect_to_screen(rc: RECT) -> RECT {
+    // SAFETY: `MonitorFromPoint` takes a value `POINT` and valid fallback flag.
     let hprim = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     if hprim.is_null() {
         return rc;
     }
+    // SAFETY: `MONITORINFO` is plain-old-data and valid when zero-initialized with `cbSize` set.
     let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    if unsafe { GetMonitorInfoW(hprim, &mut mi) } == 0 {
+    // SAFETY: `hprim` is a non-null monitor handle and `mi.cbSize` is initialized.
+    let ok = unsafe { GetMonitorInfoW(hprim, &mut mi) };
+    if ok == 0 {
         return rc;
     }
     RECT {
@@ -368,13 +398,17 @@ pub fn clamp_rect_to_monitor_work(dst: RECT, monitor: RECT, work: RECT) -> RECT 
 
 /// Clamps `dst` onto the nearest surviving monitor's work area when off-screen.
 pub fn clamp_rect_to_surviving_monitor(dst: RECT) -> RECT {
+    // SAFETY: `dst` is a valid `RECT` passed by pointer with `MONITOR_DEFAULTTONEAREST`.
     let hmon = unsafe { MonitorFromRect(&dst, MONITOR_DEFAULTTONEAREST) };
     if hmon.is_null() {
         return dst;
     }
+    // SAFETY: `MONITORINFO` is plain-old-data and valid when zero-initialized with `cbSize` set.
     let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    if unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 {
+    // SAFETY: `hmon` is a non-null monitor handle and `mi.cbSize` is initialized.
+    let ok = unsafe { GetMonitorInfoW(hmon, &mut mi) };
+    if ok == 0 {
         return dst;
     }
     clamp_rect_to_monitor_work(dst, mi.rcMonitor, mi.rcWork)

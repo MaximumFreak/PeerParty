@@ -37,7 +37,10 @@ impl SwapFns {
     pub fn load(b: &Blitter) -> Option<Self> {
         type Gdpa = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
         let gdpa = vkfn!(b.vk.instance_fn(b.instance, c"vkGetDeviceProcAddr"), Gdpa)?;
-        let d = |n: &CStr| unsafe { gdpa(b.dev, n.as_ptr()) };
+        let d = |n: &CStr| {
+            // SAFETY: `b.dev` is a valid Vulkan device handle and `n.as_ptr()` is NUL-terminated.
+            unsafe { gdpa(b.dev, n.as_ptr()) }
+        };
         let i = |n: &CStr| b.vk.instance_fn(b.instance, n);
         Some(Self {
             caps: vkfn!(i(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"), _)?,
@@ -216,7 +219,9 @@ pub fn make_swap_for(
         }
     };
     let mut caps = [0u32; 13];
-    if unsafe { (f.caps)(b.phys, surface, &mut caps) } != 0 {
+    // SAFETY: `b.phys` and `surface` are valid Vulkan handles; `caps` matches `VkSurfaceCapabilitiesKHR`.
+    let caps_rc = unsafe { (f.caps)(b.phys, surface, &mut caps) };
+    if caps_rc != 0 {
         cleanup_old(b, &mut old);
         return None;
     }
@@ -230,12 +235,16 @@ pub fn make_swap_for(
         return None;
     }
     let mut n = 0u32;
-    if unsafe { (f.formats)(b.phys, surface, &mut n, std::ptr::null_mut()) } < 0 || n == 0 {
+    // SAFETY: Passing null queries the surface format count into `n`.
+    let formats_count_rc = unsafe { (f.formats)(b.phys, surface, &mut n, std::ptr::null_mut()) };
+    if formats_count_rc < 0 || n == 0 {
         cleanup_old(b, &mut old);
         return None;
     }
     let mut formats = vec![[0u32; 2]; n as usize];
-    if unsafe { (f.formats)(b.phys, surface, &mut n, formats.as_mut_ptr()) } < 0 || n == 0 {
+    // SAFETY: `formats` has capacity for `n` `VkSurfaceFormatKHR` entries.
+    let formats_rc = unsafe { (f.formats)(b.phys, surface, &mut n, formats.as_mut_ptr()) };
+    if formats_rc < 0 || n == 0 {
         cleanup_old(b, &mut old);
         return None;
     }
@@ -267,9 +276,13 @@ pub fn make_swap_for(
     let mode = if need_query && let Some(get_modes) = f.present_modes {
         let mut mc = 0u32;
         let mut modes = Vec::new();
-        if unsafe { get_modes(b.phys, surface, &mut mc, std::ptr::null_mut()) } >= 0 && mc > 0 {
+        // SAFETY: Passing null queries the present-mode count into `mc`.
+        let mc_rc = unsafe { get_modes(b.phys, surface, &mut mc, std::ptr::null_mut()) };
+        if mc_rc >= 0 && mc > 0 {
             modes.resize(mc as usize, 0);
-            if unsafe { get_modes(b.phys, surface, &mut mc, modes.as_mut_ptr()) } >= 0 {
+            // SAFETY: `modes` has length `mc` to receive `VkPresentModeKHR` values.
+            let modes_rc = unsafe { get_modes(b.phys, surface, &mut mc, modes.as_mut_ptr()) };
+            if modes_rc >= 0 {
                 modes.truncate(mc as usize);
             } else {
                 modes.clear();
@@ -312,30 +325,39 @@ pub fn make_swap_for(
         old: old_swap,
     };
     let mut swap = 0u64;
+    // SAFETY: `b.dev`, `surface`, and `info` are valid Vulkan objects for swapchain creation.
     let made = unsafe { (f.create)(b.dev, &info, 0, &mut swap) } == 0 && swap != 0;
     cleanup_old(b, &mut old);
     if !made {
         return None;
     }
     let mut count = 0u32;
-    if unsafe { (f.images)(b.dev, swap, &mut count, std::ptr::null_mut()) } < 0 || count == 0 {
+    // SAFETY: Passing null queries the swapchain image count into `count`.
+    let count_rc = unsafe { (f.images)(b.dev, swap, &mut count, std::ptr::null_mut()) };
+    if count_rc < 0 || count == 0 {
+        // SAFETY: `swap` was just created on `b.dev` and has not been destroyed.
         unsafe { (f.destroy)(b.dev, swap, 0) };
         return None;
     }
     let mut images = vec![0u64; count as usize];
-    if unsafe { (f.images)(b.dev, swap, &mut count, images.as_mut_ptr()) } < 0 || count == 0 {
+    // SAFETY: `images` has length `count` to receive the swapchain `VkImage` handles.
+    let images_rc = unsafe { (f.images)(b.dev, swap, &mut count, images.as_mut_ptr()) };
+    if images_rc < 0 || count == 0 {
+        // SAFETY: `swap` was just created on `b.dev` and has not been destroyed.
         unsafe { (f.destroy)(b.dev, swap, 0) };
         return None;
     }
     images.truncate(count as usize);
     let sem = || -> Option<u64> {
         let mut s = 0u64;
+        // SAFETY: `[9, 0, 0]` is a valid `VkSemaphoreCreateInfo` (`VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO`).
         let ok = unsafe { (b.fx.create_semaphore)(b.dev, &[9, 0, 0], 0, &mut s) } == 0 && s != 0;
         ok.then_some(s)
     };
     let mut rendered = Vec::with_capacity(images.len());
     for _ in 0..images.len() {
         let Some(s) = sem() else {
+            // SAFETY: Every handle in `rendered` and `swap` belongs to `b.dev` and is destroyed once.
             unsafe {
                 for r in rendered {
                     (b.fx.destroy_semaphore)(b.dev, r, 0);
@@ -350,6 +372,7 @@ pub fn make_swap_for(
     let mut built_acq = 0usize;
     while built_acq < FRAMES {
         let Some(s) = sem() else {
+            // SAFETY: All created semaphores and `swap` belong to `b.dev` and are destroyed once.
             unsafe {
                 for r in rendered
                     .into_iter()
@@ -379,8 +402,10 @@ pub fn make_swap_for(
 }
 
 pub fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {
+    // SAFETY: `b.dev` is a valid Vulkan device; wait for idle before destroying swapchain objects.
     unsafe { (b.fx.device_idle)(b.dev) };
     b.clear_targets();
+    // SAFETY: Device is idle and `s` owns these semaphores and swapchain handle exclusively.
     unsafe {
         for sem in s.rendered.into_iter().chain(s.acquired) {
             (b.fx.destroy_semaphore)(b.dev, sem, 0);

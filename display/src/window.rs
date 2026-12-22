@@ -53,13 +53,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         if m == WM_MOUSEACTIVATE {
             return MA_NOACTIVATE as LRESULT;
         }
+        // SAFETY: Forwarding standard window procedure arguments unchanged to `DefWindowProcW`.
         unsafe { DefWindowProcW(h, m, w, l) }
     }))
-    .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, w, l) })
+    .unwrap_or_else(|_| {
+        // SAFETY: Forwarding original window procedure arguments after catching a panic.
+        unsafe { DefWindowProcW(h, m, w, l) }
+    })
 }
 
 impl Layered {
     pub fn new() -> Option<Layered> {
+        // SAFETY: Passing null returns the current executable's module handle.
         let module = unsafe { GetModuleHandleW(std::ptr::null()) };
         CLASS.call_once(|| {
             let wc = WNDCLASSW {
@@ -74,8 +79,10 @@ impl Layered {
                 lpszMenuName: std::ptr::null(),
                 lpszClassName: CLASS_NAME.as_ptr(),
             };
+            // SAFETY: `wc` is fully initialized with a static NUL-terminated class name.
             unsafe { RegisterClassW(&wc) };
         });
+        // SAFETY: `CLASS_NAME` is a static NUL-terminated UTF-16 string and `module` is valid.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED
@@ -99,12 +106,16 @@ impl Layered {
         if hwnd.is_null() {
             return None;
         }
+        // SAFETY: Passing null retrieves the screen DC.
         let screen = unsafe { GetDC(std::ptr::null_mut()) };
+        // SAFETY: `screen` is either a valid DC handle or null (compatible with the screen).
         let dc = unsafe { CreateCompatibleDC(screen) };
         if !screen.is_null() {
+            // SAFETY: `screen` was returned by `GetDC(null)` and is released once.
             unsafe { ReleaseDC(std::ptr::null_mut(), screen) };
         }
         if dc.is_null() {
+            // SAFETY: `hwnd` was just created and is not owned elsewhere.
             unsafe { DestroyWindow(hwnd) };
             return None;
         }
@@ -123,6 +134,7 @@ impl Layered {
         if self.size == (w, h) && !self.bits.is_null() {
             return true;
         }
+        // SAFETY: `BITMAPINFO` is plain-old-data and valid when zero-initialized.
         let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
         bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
         bi.bmiHeader.biWidth = w as i32;
@@ -131,6 +143,7 @@ impl Layered {
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
         let mut bits = std::ptr::null_mut();
+        // SAFETY: `self.dc` is a valid compatible DC and `bi`/`bits` are valid pointers.
         let bmp = unsafe {
             CreateDIBSection(
                 self.dc,
@@ -143,14 +156,17 @@ impl Layered {
         };
         if bmp.is_null() || bits.is_null() {
             if !bmp.is_null() {
+                // SAFETY: `bmp` was just created and is not selected into any DC.
                 unsafe { DeleteObject(bmp) };
             }
             return false;
         }
         // The old bitmap is selected into the DC, and a selected bitmap can't be deleted:
         // select the new one first, which lets the old one go.
+        // SAFETY: `self.dc` and `bmp` are valid GDI handles owned by `self`.
         unsafe { SelectObject(self.dc, bmp) };
         if !self.bitmap.is_null() {
+            // SAFETY: The old bitmap is no longer selected into `self.dc`.
             unsafe { DeleteObject(self.bitmap) };
         }
         self.bitmap = bmp;
@@ -190,6 +206,8 @@ impl Layered {
         for &[x0, y0, x1, y1] in &rects {
             for row in y0..y1 {
                 let at = row * canvas.w + x0;
+                // SAFETY: `rects` are clamped to `(canvas.w, canvas.h)` and `self.bits` matches
+                // that DIB size; source and destination buffers do not overlap.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         canvas.px.as_ptr().add(at),
@@ -241,6 +259,7 @@ impl Layered {
             dwFlags: ULW_ALPHA,
             prcDirty: if full { std::ptr::null() } else { &rect },
         };
+        // SAFETY: `self.hwnd`, `self.dc`, and every pointer in `info` remain valid for the call.
         unsafe {
             UpdateLayeredWindowIndirect(self.hwnd, &info);
             if full {
@@ -261,6 +280,7 @@ impl Layered {
 
     pub fn hide(&mut self) {
         if self.shown {
+            // SAFETY: `self.hwnd` is a valid layered overlay window owned by `self`.
             unsafe { ShowWindow(self.hwnd, SW_HIDE) };
             self.shown = false;
         }
@@ -269,6 +289,7 @@ impl Layered {
 
 impl Drop for Layered {
     fn drop(&mut self) {
+        // SAFETY: `self` exclusively owns `hwnd`, `dc`, and `bitmap`; delete DC before bitmap.
         unsafe {
             DestroyWindow(self.hwnd);
             // The DC first, so the bitmap is no longer selected into anything.

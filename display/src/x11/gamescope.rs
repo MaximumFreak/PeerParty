@@ -122,7 +122,8 @@ unsafe fn with_root_children<R>(
     let mut parent: Window = 0;
     let mut children: *mut Window = std::ptr::null_mut();
     let mut nchildren: c_uint = 0;
-    if unsafe {
+    // SAFETY: `dpy` is a valid X11 connection and out-pointers live for the call.
+    let ok = unsafe {
         query_tree(
             dpy,
             root_win,
@@ -131,17 +132,19 @@ unsafe fn with_root_children<R>(
             &mut children,
             &mut nchildren,
         )
-    } == 0
-    {
+    };
+    if ok == 0 {
         return None;
     }
     let slice = if !children.is_null() && nchildren > 0 {
+        // SAFETY: `XQueryTree` returned `nchildren` valid `Window` entries in `children`.
         unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
     } else {
         &[]
     };
     let out = f(slice);
     if !children.is_null() {
+        // SAFETY: `children` was allocated by `XQueryTree` and is freed once via `XFree`.
         unsafe { xfree(children.cast()) };
     }
     Some(out)
@@ -152,10 +155,12 @@ unsafe fn viewable_window_attrs(
     dpy: *mut Display,
     win: Window,
 ) -> Option<XWindowAttributes> {
+    // SAFETY: `XWindowAttributes` is plain-old-data and valid when zero-initialized.
     let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
-    let ok = x
-        .get_window_attributes
-        .is_some_and(|f| unsafe { f(dpy, win, &mut attrs) != 0 });
+    let ok = x.get_window_attributes.is_some_and(|f| {
+        // SAFETY: Caller guarantees `dpy` is a valid X11 connection and `attrs` is writable.
+        unsafe { f(dpy, win, &mut attrs) != 0 }
+    });
     (ok && attrs.map_state == IS_VIEWABLE && attrs.width > 1 && attrs.height > 1).then_some(attrs)
 }
 
@@ -171,13 +176,17 @@ fn with_default_x11_display(
         return 0;
     };
     ensure_nonfatal_x11_errors(x);
+    // SAFETY: Passing null connects to the default `DISPLAY`.
     let dpy = unsafe { (x.open)(std::ptr::null()) };
     if dpy.is_null() {
         return 0;
     }
+    // SAFETY: `dpy` is a non-null X11 display connection.
     let screen = unsafe { (x.default_screen)(dpy) };
+    // SAFETY: `dpy` and `screen` are valid for querying the root window.
     let root_win = unsafe { (x.root)(dpy, screen) };
     let out = f(x, dpy, screen, root_win);
+    // SAFETY: `dpy` was opened in this function and is closed once.
     unsafe { (x.close)(dpy) };
     out
 }
@@ -187,6 +196,10 @@ fn with_default_x11_display(
 /// session without unmapping the launcher window (`active = false`), and to hand
 /// `STEAM_GAME` + focus straight back to the launcher before the compositor closes or after
 /// a solo game exits (`active = true`).
+///
+/// # Safety
+/// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
+/// must be its root window.
 pub(super) unsafe fn set_gamescope_pid_window_focus(
     x: &X,
     dpy: *mut Display,
@@ -201,6 +214,7 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
         return 0;
     }
     let val: c_ulong = if active { app_id as c_ulong } else { 0 };
+    // SAFETY: Caller guarantees `dpy` and `root_win` are valid for X11 queries and updates.
     let updated = unsafe {
         with_root_children(x, dpy, root_win, |slice| {
             let mut updated = 0usize;
@@ -242,6 +256,7 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
     }
     .unwrap_or(0);
     if updated > 0 {
+        // SAFETY: `dpy` is a valid X11 connection.
         unsafe { (x.flush)(dpy) };
     }
     updated
@@ -257,6 +272,7 @@ pub fn set_gamescope_app_focus(active: bool) -> usize {
     }
     with_default_x11_display(false, |x, dpy, _screen, root_win| {
         let gs = GamescopeAtoms::intern(x, dpy);
+        // SAFETY: `dpy` is valid and the atom name is a static NUL-terminated C string.
         let net_active_window = unsafe { (x.intern)(dpy, c"_NET_ACTIVE_WINDOW".as_ptr(), 0) };
         let focused_app = read_cardinal_property(x, dpy, root_win, gs.focused_app);
         let steam_app = std::env::var("SteamAppId").ok();
@@ -279,6 +295,7 @@ pub fn set_gamescope_app_focus(active: bool) -> usize {
             steam_app.as_deref(),
             steam_game.as_deref(),
         );
+        // SAFETY: `dpy` and `root_win` come from `with_default_x11_display`.
         unsafe {
             set_gamescope_pid_window_focus(
                 x,
@@ -361,13 +378,19 @@ fn watch_gamescope_overlay() {
     let mut chosen: Option<(*mut Display, Window, Atom, Atom, Atom, bool, &'static str)> = None;
     for &cand in candidates {
         let ptr = cand.map_or(std::ptr::null(), CStr::as_ptr);
+        // SAFETY: `ptr` is either null (default DISPLAY) or a static NUL-terminated C string.
         let dpy = unsafe { (x.open)(ptr) };
         if dpy.is_null() {
             continue;
         }
+        // SAFETY: `dpy` is a non-null open X11 display connection.
         let screen = unsafe { (x.default_screen)(dpy) };
+        // SAFETY: `dpy` and `screen` are valid for querying the root window.
         let root = unsafe { (x.root)(dpy, screen) };
-        let a = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
+        let a = |n: &CStr| {
+            // SAFETY: `dpy` is valid and `n` is a static NUL-terminated C string.
+            unsafe { (x.intern)(dpy, n.as_ptr(), 0) }
+        };
         let focused_app_atom = a(c"GAMESCOPE_FOCUSED_APP");
         let focused_gfx_atom = a(c"GAMESCOPE_FOCUSED_APP_GFX");
         let focused_win_atom = a(c"GAMESCOPE_FOCUSED_WINDOW");
@@ -390,6 +413,7 @@ fn watch_gamescope_overlay() {
             ));
             break;
         }
+        // SAFETY: `dpy` was opened in this loop and is not stored when unused.
         unsafe { (x.close)(dpy) };
     }
 
@@ -416,6 +440,7 @@ fn watch_gamescope_overlay() {
         (f_app, f_gfx, active)
     };
 
+    // SAFETY: `dpy` and `root` are valid open X11 handles owned by this watcher thread.
     unsafe {
         (x.select_input)(dpy, root, PROPERTY_CHANGE_MASK);
         (x.flush)(dpy);
@@ -427,11 +452,16 @@ fn watch_gamescope_overlay() {
         "gamescope: focus watcher attached (display={label} our_app={our_app_id:?} focused_app={init_app:?} focused_gfx={init_gfx:?} steam_overlay={last_active})"
     ));
 
+    // SAFETY: `dpy` is a valid open X11 connection.
     let fd = unsafe { conn_fn(dpy) };
     let mut ev: [c_long; 24] = [0; 24];
     loop {
+        // SAFETY: `dpy` is a valid open X11 connection.
         while unsafe { (x.pending)(dpy) } > 0 {
+            // SAFETY: `ev` matches the 24-`c_long` size of `XEvent`.
             unsafe { (x.next_event)(dpy, &mut ev) };
+            // SAFETY: `XEvent` is a C union aligned to `c_long`; reading `XPropertyEvent` is valid
+            // when inspecting its common leading `type_` field and matching `PROPERTY_NOTIFY`.
             let prop: &XPropertyEvent =
                 unsafe { &*(&ev as *const [c_long; 24]).cast::<XPropertyEvent>() };
             if prop.type_ == PROPERTY_NOTIFY
@@ -454,6 +484,7 @@ fn watch_gamescope_overlay() {
             events: libc::POLLIN,
             revents: 0,
         };
+        // SAFETY: `pfd` points to one initialized `pollfd` for the X11 connection fd.
         let rc = unsafe { libc::poll(&mut pfd, 1, 500) };
         if rc < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
@@ -466,6 +497,7 @@ fn watch_gamescope_overlay() {
         }
     }
     GAMESCOPE_STEAM_OVERLAY.store(false, Ordering::Release);
+    // SAFETY: `dpy` is owned by this thread and closed once on exit.
     unsafe { (x.close)(dpy) };
 }
 
@@ -475,7 +507,10 @@ fn watch_gamescope_overlay() {
 /// stacking) without iconifying them so DXVK/Vulkan swapchains keep presenting smoothly.
 pub fn demote_xwayland_game_windows() -> usize {
     with_default_x11_display(true, |x, dpy, _screen, root_win| {
-        let a = |name: &CStr| unsafe { (x.intern)(dpy, name.as_ptr(), 0) };
+        let a = |name: &CStr| {
+            // SAFETY: `dpy` is valid and `name` is a static NUL-terminated C string.
+            unsafe { (x.intern)(dpy, name.as_ptr(), 0) }
+        };
         let wine_style = a(c"_WINE_HWND_STYLE");
         let wine_exstyle = a(c"_WINE_HWND_EXSTYLE");
         let net_wm_pid = a(c"_NET_WM_PID");
@@ -484,6 +519,7 @@ pub fn demote_xwayland_game_windows() -> usize {
         let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
         let skip_pager = a(c"_NET_WM_STATE_SKIP_PAGER");
         let self_pid = std::process::id();
+        // SAFETY: `dpy` and `root_win` come from `with_default_x11_display`.
         let demoted = unsafe {
             with_root_children(x, dpy, root_win, |slice| {
                 let mut demoted = 0usize;
@@ -552,6 +588,7 @@ pub fn demote_xwayland_game_windows() -> usize {
         }
         .unwrap_or(0);
         if demoted > 0 {
+            // SAFETY: `dpy` is a valid open X11 display connection.
             unsafe { (x.flush)(dpy) };
         }
         demoted
@@ -563,11 +600,15 @@ pub fn demote_xwayland_game_windows() -> usize {
 /// loading curtain or Monitor 0.
 pub fn minimize_steam_windows() -> usize {
     with_default_x11_display(true, |x, dpy, screen, root_win| {
-        let a = |name: &CStr| unsafe { (x.intern)(dpy, name.as_ptr(), 0) };
+        let a = |name: &CStr| {
+            // SAFETY: `dpy` is valid and `name` is a static NUL-terminated C string.
+            unsafe { (x.intern)(dpy, name.as_ptr(), 0) }
+        };
         let net_wm_pid = a(c"_NET_WM_PID");
         let net_wm_state = a(c"_NET_WM_STATE");
         let below = a(c"_NET_WM_STATE_BELOW");
         let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
+        // SAFETY: `dpy` and `root_win` come from `with_default_x11_display`.
         let minimized = unsafe {
             with_root_children(x, dpy, root_win, |slice| {
                 let mut minimized = 0usize;
@@ -604,6 +645,7 @@ pub fn minimize_steam_windows() -> usize {
         }
         .unwrap_or(0);
         if minimized > 0 {
+            // SAFETY: `dpy` is a valid open X11 display connection.
             unsafe { (x.flush)(dpy) };
         }
         minimized
@@ -630,7 +672,10 @@ pub(super) struct GamescopeAtoms {
 
 impl GamescopeAtoms {
     pub(super) fn intern(x: &X, dpy: *mut Display) -> Self {
-        let a = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
+        let a = |n: &CStr| {
+            // SAFETY: `dpy` is valid and `n` is a static NUL-terminated C string.
+            unsafe { (x.intern)(dpy, n.as_ptr(), 0) }
+        };
         Self {
             steam_game: a(c"STEAM_GAME"),
             steam_overlay: a(c"STEAM_OVERLAY"),
@@ -700,6 +745,9 @@ pub(super) fn should_demote_gamescope_window(
 /// window rather than PeerParty or Steam UI, zeroes `STEAM_GAME` (delivering a post-map
 /// `PropertyNotify` that overrides Gamescope's `GetAppIdFromPid` inheritance) and lowers
 /// it in X11 stacking order.
+///
+/// # Safety
+/// `dpy` must be a valid open X11 `Display` connection returned by `x.open`.
 pub(super) unsafe fn demote_gamescope_child_window(
     x: &X,
     dpy: *mut Display,
@@ -726,10 +774,12 @@ pub(super) unsafe fn demote_gamescope_child_window(
     let has_wine = read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_style).is_some()
         || read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_exstyle).is_some();
     let is_session_child = pid.is_some_and(is_session_pid);
+    // SAFETY: `XWindowAttributes` is plain-old-data and valid when zero-initialized.
     let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
-    let has_attrs = x
-        .get_window_attributes
-        .is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 });
+    let has_attrs = x.get_window_attributes.is_some_and(|f| {
+        // SAFETY: Caller guarantees `dpy` is valid and `attrs` is writable.
+        unsafe { f(dpy, child, &mut attrs) != 0 }
+    });
     let viewable = has_attrs && attrs.map_state == IS_VIEWABLE;
     let (w, h) = if has_attrs {
         (attrs.width, attrs.height)
@@ -751,6 +801,7 @@ pub(super) unsafe fn demote_gamescope_child_window(
         return false;
     }
     let zero: c_ulong = 0;
+    // SAFETY: Caller guarantees `dpy` is valid and `zero` outlives `XChangeProperty`.
     unsafe {
         (x.change_property)(
             dpy,
@@ -784,6 +835,10 @@ pub(super) unsafe fn demote_gamescope_child_window(
 /// Sweeps Gamescope's X11 root children to zero `STEAM_GAME` on viewable child game
 /// windows and, when `dump_reason` is `Some`, logs a compact snapshot of Gamescope's
 /// focus properties and viewable top-level X11 windows to the shell log for diagnostics.
+///
+/// # Safety
+/// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
+/// must be its root window.
 pub(super) unsafe fn sweep_gamescope_windows(
     x: &X,
     dpy: *mut Display,
@@ -794,6 +849,7 @@ pub(super) unsafe fn sweep_gamescope_windows(
     force_rewrite: bool,
     dump_reason: Option<&str>,
 ) {
+    // SAFETY: Caller guarantees `dpy` and `root_win` are valid for X11 tree inspection and updates.
     unsafe {
         with_root_children(x, dpy, root_win, |slice| {
             let mut demoted_any = false;
@@ -892,6 +948,10 @@ pub(crate) fn pane_became_live(prev: &[bool], now: &[bool]) -> bool {
 
 /// Raises PeerParty's compositor window above child Proton/Wine game windows and, when
 /// `reclaim_focus` is true (Gamescope or ShellUi/overlay open), requests active X11 focus.
+///
+/// # Safety
+/// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
+/// must be its root window.
 pub(super) unsafe fn raise_compositor_window(
     x: &X,
     dpy: *mut Display,
@@ -914,6 +974,7 @@ pub(super) unsafe fn raise_compositor_window(
         );
     }
     if let Some(raise) = x.raise_window {
+        // SAFETY: Caller guarantees `dpy` is valid and `win` is the compositor window.
         unsafe { raise(dpy, win) };
     }
     if reclaim_focus {
@@ -922,8 +983,10 @@ pub(super) unsafe fn raise_compositor_window(
         }
         if let Some(set_focus) = x.set_input_focus {
             // RevertToParent (2), CurrentTime (0).
+            // SAFETY: Caller guarantees `dpy` is valid and `win` is the compositor window.
             unsafe { set_focus(dpy, win, 2, 0) };
         }
     }
+    // SAFETY: Caller guarantees `dpy` is valid.
     unsafe { (x.flush)(dpy) };
 }

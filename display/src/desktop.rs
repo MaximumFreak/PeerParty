@@ -59,6 +59,7 @@ mod win {
 
     /// Per-monitor DPI awareness, so the game's window is measured in real pixels.
     pub fn dpi_aware() {
+        // SAFETY: Passing the standard per-monitor-v2 awareness context constant.
         unsafe {
             windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
                 windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -70,6 +71,7 @@ mod win {
         use std::sync::OnceLock;
         static EVENT: OnceLock<usize> = OnceLock::new();
         *EVENT.get_or_init(|| {
+            // SAFETY: Creating an unnamed auto-reset event with default security attributes.
             let h = unsafe {
                 windows_sys::Win32::System::Threading::CreateEventW(
                     std::ptr::null(),
@@ -88,6 +90,7 @@ mod win {
     pub fn notify_input() {
         let ev = input_wake_event();
         if !ev.is_null() {
+            // SAFETY: `ev` is a valid non-null event handle created once for the process.
             unsafe { windows_sys::Win32::System::Threading::SetEvent(ev) };
         }
     }
@@ -98,13 +101,16 @@ mod win {
         let wake = input_wake_event();
         let rc = if !wake.is_null() {
             let handles = [*process, wake];
+            // SAFETY: `handles` contains two valid waitable handles live for the call.
             unsafe { MsgWaitForMultipleObjects(2, handles.as_ptr(), 0, ms, QS_ALLINPUT) }
         } else {
+            // SAFETY: `process` points to a single valid waitable handle live for the call.
             unsafe { MsgWaitForMultipleObjects(1, process, 0, ms, QS_ALLINPUT) }
         };
         if rc == WAIT_OBJECT_0 {
             return true;
         }
+        // SAFETY: `MSG` is plain-old-data and message pumping runs on the owning UI thread.
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -117,19 +123,23 @@ mod win {
 
     /// Whether the game has ended, without waiting.
     pub fn has_ended(process: &Ended) -> bool {
-        unsafe {
-            windows_sys::Win32::System::Threading::WaitForSingleObject(*process, 0) == WAIT_OBJECT_0
-        }
+        // SAFETY: `process` is a valid waitable handle; zero timeout polls without blocking.
+        let rc = unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(*process, 0) };
+        rc == WAIT_OBJECT_0
     }
 
     /// Whether key `vk` is down.
     pub fn key_down(vk: i32) -> bool {
-        unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
+        // SAFETY: `GetAsyncKeyState` accepts any virtual-key code with no preconditions.
+        let state = unsafe { GetAsyncKeyState(vk) };
+        state as u16 & 0x8000 != 0
     }
 
     pub fn foreground() -> Foreground {
         let mut pid = 0u32;
+        // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
         let fg = unsafe { GetForegroundWindow() };
+        // SAFETY: `GetWindowThreadProcessId` handles null HWNDs and `pid` is a valid out-pointer.
         unsafe { GetWindowThreadProcessId(fg, &mut pid) };
         Foreground {
             pid,
@@ -142,18 +152,24 @@ mod win {
     /// The process whose window is in front is `pid`.
     /// Whether `hwnd` is still a window.
     pub fn window_alive(hwnd: u64) -> bool {
-        hwnd != 0 && unsafe { IsWindow(hwnd as usize as HWND) } != 0
+        if hwnd == 0 {
+            return false;
+        }
+        // SAFETY: `IsWindow` safely validates any candidate HWND value.
+        unsafe { IsWindow(hwnd as usize as HWND) != 0 }
     }
 
     pub fn in_front(pid: u32) -> bool {
         if pid == 0 {
             return false;
         }
+        // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
         let fg = unsafe { GetForegroundWindow() };
         if fg.is_null() {
             return false;
         }
         let mut fg_pid = 0u32;
+        // SAFETY: `fg` is non-null and `fg_pid` is a valid out-pointer.
         unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
         fg_pid == pid
     }
@@ -162,6 +178,7 @@ mod win {
     /// notification state, which is what keeps notifications away from such games).
     pub fn exclusive_fullscreen() -> bool {
         let mut state = 0;
+        // SAFETY: `state` is a valid out-pointer for `SHQueryUserNotificationState`.
         let hr = unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut state) };
         hr >= 0 && state == 3 // QUNS_RUNNING_D3D_FULL_SCREEN
     }
@@ -238,6 +255,7 @@ mod win {
     /// opens a program's console by default, a mod loader's log window among them).
     fn is_console(h: HWND) -> bool {
         let mut class = [0u16; 64];
+        // SAFETY: `class` provides a writable UTF-16 buffer of `class.len()` elements.
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
         class[..n] == CONSOLE_CLASS || class[..n] == TERMINAL_CLASS
     }
@@ -250,6 +268,7 @@ mod win {
     )]
     pub fn is_dialog(h: HWND) -> bool {
         let mut class = [0u16; 16];
+        // SAFETY: `class` provides a writable UTF-16 buffer of `class.len()` elements.
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
         class[..n] == DIALOG_CLASS
     }
@@ -265,14 +284,14 @@ mod win {
             found: Vec<(u32, HWND)>,
         }
         unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
+            // SAFETY: `EnumWindows` passes back `&mut f` from `dialogs_for_pids` synchronously.
             let f = unsafe { &mut *(l as *mut Find<'_>) };
             let mut pid = 0u32;
+            // SAFETY: `h` is a valid HWND from `EnumWindows` and `pid` is a valid out-pointer.
             unsafe { GetWindowThreadProcessId(h, &mut pid) };
-            if pid != 0
-                && f.pids.contains(&pid)
-                && unsafe { IsWindowVisible(h) } != 0
-                && is_dialog(h)
-            {
+            // SAFETY: `IsWindowVisible` accepts any valid HWND from `EnumWindows`.
+            let visible = unsafe { IsWindowVisible(h) };
+            if pid != 0 && f.pids.contains(&pid) && visible != 0 && is_dialog(h) {
                 f.found.push((pid, h));
             }
             1
@@ -281,6 +300,7 @@ mod win {
             pids,
             found: Vec::new(),
         };
+        // SAFETY: `f` outlives the synchronous `EnumWindows` call.
         unsafe { EnumWindows(Some(each), &mut f as *mut Find<'_> as isize) };
         f.found
     }
@@ -295,7 +315,11 @@ mod win {
 
         /// Still a window (and one at all).
         pub fn alive(&self) -> bool {
-            !self.0.is_null() && unsafe { IsWindow(self.0) } != 0
+            if self.0.is_null() {
+                return false;
+            }
+            // SAFETY: `self.0` is a non-null HWND handle; `IsWindow` validates it safely.
+            unsafe { IsWindow(self.0) != 0 }
         }
 
         /// The raw window handle (0 if none).
@@ -315,21 +339,31 @@ mod win {
                 tool_area: i64,
             }
             unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
+                // SAFETY: `EnumWindows` passes back `&mut f` from `GameWindow::find` synchronously.
                 let f = unsafe { &mut *(l as *mut Find) };
                 let mut pid = 0u32;
+                // SAFETY: `h` is a valid HWND from `EnumWindows` and `pid` is a valid out-pointer.
                 unsafe { GetWindowThreadProcessId(h, &mut pid) };
-                if pid != f.pid || unsafe { IsWindowVisible(h) } == 0 {
+                // SAFETY: `IsWindowVisible` accepts any valid HWND from `EnumWindows`.
+                let visible = unsafe { IsWindowVisible(h) };
+                if pid != f.pid || visible == 0 {
                     return 1;
                 }
-                if !unsafe { GetWindow(h, GW_OWNER) }.is_null() || is_dialog(h) {
+                // SAFETY: `GetWindow(h, GW_OWNER)` safely queries the owner HWND.
+                let owner = unsafe { GetWindow(h, GW_OWNER) };
+                if !owner.is_null() || is_dialog(h) {
                     return 1;
                 }
+                // SAFETY: `RECT` is plain-old-data and valid when zero-initialized.
                 let mut r: RECT = unsafe { std::mem::zeroed() };
-                if unsafe { GetClientRect(h, &mut r) } == 0 {
+                // SAFETY: `r` is a valid out-pointer for `GetClientRect`.
+                let ok = unsafe { GetClientRect(h, &mut r) };
+                if ok == 0 {
                     return 1;
                 }
                 let (w, h_px) = (r.right - r.left, r.bottom - r.top);
                 let area = i64::from(w) * i64::from(h_px);
+                // SAFETY: `GetWindowLongW` safely reads extended style flags for `h`.
                 let ex = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32;
                 if ex & WS_EX_TOOLWINDOW != 0 {
                     if w > 100 && h_px > 100 && area > f.tool_area {
@@ -349,6 +383,7 @@ mod win {
                 best_tool: std::ptr::null_mut(),
                 tool_area: 0,
             };
+            // SAFETY: `f` outlives the synchronous `EnumWindows` call.
             unsafe { EnumWindows(Some(each), &mut f as *mut Find as isize) };
             GameWindow(if !f.best.is_null() {
                 f.best
@@ -362,12 +397,15 @@ mod win {
             if self.0.is_null() {
                 return None;
             }
+            // SAFETY: `RECT` is plain-old-data and valid when zero-initialized.
             let mut r: RECT = unsafe { std::mem::zeroed() };
             let mut tl = POINT { x: 0, y: 0 };
-            if unsafe { GetClientRect(self.0, &mut r) } == 0
-                || unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.0, &mut tl) }
-                    == 0
-            {
+            // SAFETY: `r` is a valid out-pointer for `GetClientRect`.
+            let got_rect = unsafe { GetClientRect(self.0, &mut r) };
+            // SAFETY: `tl` is an initialized in/out `POINT` for `ClientToScreen`.
+            let got_pos =
+                unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.0, &mut tl) };
+            if got_rect == 0 || got_pos == 0 {
                 return None;
             }
             let (w, h) = (r.right - r.left, r.bottom - r.top);
@@ -572,6 +610,7 @@ mod tests {
     fn win_wait_wakes_immediately_on_notify_input() {
         use std::time::{Duration, Instant};
 
+        // SAFETY: Creating a manual-reset test event with default security attributes.
         let ended = unsafe {
             windows_sys::Win32::System::Threading::CreateEventW(
                 std::ptr::null(),
@@ -592,6 +631,7 @@ mod tests {
         assert!(!wait(&ended, 1000));
         let elapsed = start.elapsed();
         handle.join().unwrap();
+        // SAFETY: `ended` was created in this test and is closed once.
         unsafe { windows_sys::Win32::Foundation::CloseHandle(ended) };
         assert!(
             elapsed < Duration::from_millis(250),

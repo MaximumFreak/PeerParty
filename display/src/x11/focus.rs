@@ -81,14 +81,18 @@ fn xwayland_focus_belongs_to_session() -> bool {
         return false;
     };
     ensure_nonfatal_x11_errors(x);
+    // SAFETY: `X11_HELPER_LOCK` serializes helper connections and `null` opens default `DISPLAY`.
     let dpy = unsafe { (x.open)(std::ptr::null()) };
     if dpy.is_null() {
         return false;
     }
     let mut focus_win: Window = 0;
     let mut revert: c_int = 0;
+    // SAFETY: `dpy` is non-null and both out-pointers refer to valid stack locals.
     unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
+    // SAFETY: `dpy` is valid and the atom name is a static NUL-terminated C string.
     let net_wm_pid = unsafe { (x.intern)(dpy, c"_NET_WM_PID".as_ptr(), 0) };
+    // SAFETY: `dpy` is valid and the atom name is a static NUL-terminated C string.
     let wine_style = unsafe { (x.intern)(dpy, c"_WINE_HWND_STYLE".as_ptr(), 0) };
     let has_session = !lock(&SESSION_PIDS).is_empty();
     let belongs = focus_win > 1
@@ -96,6 +100,7 @@ fn xwayland_focus_belongs_to_session() -> bool {
             || (has_session
                 && window_net_wm_pid(x, dpy, focus_win, net_wm_pid).is_none()
                 && read_cardinal_property_raw(x, dpy, focus_win, wine_style).is_some()));
+    // SAFETY: `dpy` was opened by `(x.open)` above and is not used after closing.
     unsafe { (x.close)(dpy) };
     belongs
 }
@@ -329,6 +334,7 @@ pub(super) fn focus_belongs_to_peer(
         let mut parent: Window = 0;
         let mut children: *mut Window = std::ptr::null_mut();
         let mut nchildren: c_uint = 0;
+        // SAFETY: `dpy` is a valid X11 display connection and all out-pointers are stack locals.
         let ok = unsafe {
             query_tree(
                 dpy,
@@ -342,16 +348,19 @@ pub(super) fn focus_belongs_to_peer(
         if ok != 0 {
             if cur == focus_win && !children.is_null() && nchildren > 0 {
                 // Check direct children in case `focus_win` is a WM frame reparenting a peer or game window.
+                // SAFETY: `XQueryTree` succeeded with non-null `children` of length `nchildren`.
                 let slice = unsafe { std::slice::from_raw_parts(children, nchildren as usize) };
                 if slice
                     .iter()
                     .any(|&c| window_belongs_to_peer_or_session(x, dpy, c, net_wm_pid))
                 {
+                    // SAFETY: `children` was allocated by `XQueryTree` and is freed once.
                     unsafe { xfree(children.cast()) };
                     return true;
                 }
             }
             if !children.is_null() {
+                // SAFETY: `children` was allocated by `XQueryTree` and is freed once.
                 unsafe { xfree(children.cast()) };
             }
         } else {
