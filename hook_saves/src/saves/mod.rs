@@ -60,11 +60,25 @@
 //!   in a split-screen pane.
 //! - screen_learn.rs: where any other game keeps its resolution, learned in split screen.
 
+mod adopt;
+mod copy;
 pub(crate) mod hooks;
 pub mod registry;
 pub mod screen_ini;
 pub mod screen_learn;
+#[cfg(test)]
+mod tests;
 pub mod vfs;
+
+pub use adopt::{
+    adopt_earlier_ids, adopt_legacy_steam, adopt_steam, earlier_own_steam_ids, first_slot,
+    learn_lan,
+};
+pub use copy::{set_aside_unreadable, write_whole};
+pub use hooks::attach_kernelbase;
+
+use adopt::{guess_earlier, guess_gfwl};
+use copy::{copy_fresh, is_empty_dir, replace, size_of_tree, worth_copying};
 
 use peerparty_core::sync::RwLock;
 use peerparty_core::sync::traced::Mutex;
@@ -243,556 +257,6 @@ pub fn learn(lan: &str, main: &str) {
     }
 }
 
-/// The game was shown SteamID `own` in place of steam_api's `game`: saves under its
-/// SteamID or account id start, once, from the ones under an earlier SteamID of its own
-/// for this PC (`earlier`, newest first) or else steam_api's (module docs).
-pub fn adopt_steam(own: u64, game: u64, earlier: &[u64]) {
-    if own == game || game == 0 {
-        return;
-    }
-    if !adopt_on() {
-        log!("saves: the game's saves under SteamID {own} start empty (PEERPARTY_STEAM_SAVES=0)");
-        return;
-    }
-    // A later player's saves start fresh unless asked to start from player 1's: steam_api's
-    // SteamID is player 1's.
-    if own_saves() && !enabled() {
-        log!(
-            "saves: player {}'s saves under SteamID {own} start empty (not from steam_api's SteamID's: that's player 1's)",
-            save_slot() + 1
-        );
-        return;
-    }
-    let mut n = 0;
-    for old in earlier.iter().filter(|o| **o != own && **o != game) {
-        let mut m = 0;
-        for (ours, from) in steam_names(own, *old) {
-            m += usize::from(add(&ours, &from, true));
-        }
-        if m > 0 {
-            log!(
-                "saves: saves under SteamID {own} start from a copy of {old}'s (account {}), PeerParty's earlier one for this PC, if it has any",
-                *old as u32
-            );
-        }
-        n += m;
-    }
-    for (ours, from) in steam_names(own, game) {
-        n += usize::from(add_pair(&ours, &from, true, true));
-    }
-    // With no earlier SteamID listed (a PC whose slot-0.id was deleted before ids were
-    // kept), one is looked for among the save's neighbours before steam_api's is taken.
-    // A listed one is exact: then a game with no save under it never had one.
-    // The current peer's legacy 0x8000_0000+ ID is always tried explicitly first, so it
-    // does not count as a listed previous peer ID here.
-    let current_legacy = first_slot().map(crate::steam::ids::legacy_lan_steam_id);
-    if should_guess_earlier(earlier, current_legacy) {
-        let mut never = vec![game];
-        never.extend(other_slot_steam_ids());
-        *lock_sdk(&STATE.guess, "saves.guess") = Some((own, never));
-    }
-    if n > 0 {
-        log!(
-            "saves: saves under SteamID {own} (account {}) start from a copy of {game}'s (account {}) the first time; the originals are only read",
-            own as u32,
-            game as u32
-        );
-        arm_now();
-    }
-}
-
-/// Whether `adopt_steam` should arm neighbour guessing (`STATE.guess`): true when no
-/// earlier peer ID is listed (ignoring the current slot's legacy `0x8000_0000+` ID, which
-/// is always included for in-place migration).
-fn should_guess_earlier(earlier: &[u64], current_legacy: Option<u64>) -> bool {
-    earlier.iter().all(|id| Some(*id) == current_legacy)
-}
-
-/// Migrates a copy's own saves keyed by its legacy `0x8000_0000+` LAN SteamID to its new
-/// positive-`i32` LAN SteamID, once only. Skipped under `--copy-saves` so player 1's save
-/// replaces it instead.
-pub fn adopt_legacy_steam(own: u64, legacy: u64) {
-    if own == 0
-        || legacy == 0
-        || own == legacy
-        || crate::config::HookConfig::global().saves.copy_saves
-    {
-        return;
-    }
-    let mut n = 0;
-    for (ours, from) in steam_names(own, legacy) {
-        n += usize::from(add(&ours, &from, true));
-    }
-    if n > 0 {
-        log!(
-            "saves: saves under SteamID {own} (account {}) start from a copy of legacy {legacy}'s (account {}) the first time",
-            own as u32,
-            legacy as u32
-        );
-        arm_now();
-    }
-}
-
-/// The LAN came up as the first copy: saves keyed by its EOS id, PlayFab id, or GFWL
-/// XUID start, once, from the ones under the ids the slot had before (module docs), and
-/// when PeerParty's synthetic GFWL stand-in is active, also adopt from an existing
-/// sibling XUID save folder on this PC.
-pub fn adopt_earlier_ids(lan: &peerparty_core::Lan) {
-    if lan.slot() != 0 || lan.server() || own_saves() {
-        return;
-    }
-    let earlier =
-        peerparty_core::Identity::previous_ids(&peerparty_core::Identity::default_dir(), 0);
-    let own_xuid = crate::gfwl::state::peer_xuid(lan.me());
-    let mut n = 0;
-    for old in earlier.iter().filter(|o| **o != lan.me()) {
-        n += usize::from(add(&lan.me().hex(), &old.hex(), true));
-        n += usize::from(add(
-            &crate::playfab::entity_of(lan.me()),
-            &crate::playfab::entity_of(*old),
-            true,
-        ));
-        for (ours, from) in xuid_names(own_xuid, crate::gfwl::state::peer_xuid(*old)) {
-            n += usize::from(add(&ours, &from, true));
-        }
-    }
-    let gfwl_guess = crate::gfwl::active() && adopt_on();
-    if gfwl_guess {
-        let mut never = other_slot_gfwl_xuids();
-        never.push(own_xuid);
-        *lock_sdk(&STATE.guess_gfwl, "saves.guess_gfwl") = Some((own_xuid, never));
-        for form in [format!("{own_xuid:016x}"), format!("{own_xuid:x}")] {
-            n += usize::from(add_pair(&form, "", true, true));
-        }
-    }
-    if n > 0 {
-        if !earlier.is_empty() {
-            log!(
-                "saves: saves under this copy's ids start from a copy of the ones under its earlier ids ({}) the first time",
-                earlier
-                    .iter()
-                    .map(|i| i.hex())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-        }
-        if gfwl_guess {
-            log!(
-                "saves: saves under GFWL XUID {own_xuid:016x} will adopt from an existing sibling XUID save the first time; the originals are only read"
-            );
-        }
-        // Called while the LAN is being set up: hooking takes the hook lock, which a
-        // thread loading a module may hold while it waits for the LAN, so not from here.
-        std::thread::spawn(arm_now);
-    }
-}
-
-/// SteamIDs that are never the first copy's earlier one: every slot's now (from their
-/// keys), and the other slots' earlier ones (second copies' saves).
-fn other_slot_steam_ids() -> Vec<u64> {
-    let dir = peerparty_core::Identity::default_dir();
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        let Some(rest) = name.strip_prefix("slot-") else {
-            continue;
-        };
-        if rest.ends_with(".ed25519") {
-            if let Some(id) = std::fs::read_to_string(e.path())
-                .ok()
-                .and_then(|t| id_of_key_file(&t))
-            {
-                out.push(crate::steam::ids::lan_steam_id(id));
-                out.push(crate::steam::ids::legacy_lan_steam_id(id));
-            }
-        } else if let Some(slot) = rest
-            .strip_suffix(".previous")
-            .and_then(|n| n.parse::<u32>().ok())
-            .filter(|n| *n != 0)
-        {
-            for id in peerparty_core::Identity::previous_ids(&dir, slot) {
-                out.push(crate::steam::ids::lan_steam_id(id));
-                out.push(crate::steam::ids::legacy_lan_steam_id(id));
-            }
-        }
-    }
-    out
-}
-
-/// GFWL XUIDs of other slots on this PC (never taken as player 1's existing save).
-fn other_slot_gfwl_xuids() -> Vec<u64> {
-    let dir = peerparty_core::Identity::default_dir();
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        let Some(rest) = name.strip_prefix("slot-") else {
-            continue;
-        };
-        if let Some(slot) = rest
-            .strip_suffix(".ed25519")
-            .and_then(|n| n.parse::<u32>().ok())
-            .filter(|n| *n != 0)
-        {
-            let _ = slot;
-            if let Some(id) = std::fs::read_to_string(e.path())
-                .ok()
-                .and_then(|t| id_of_key_file(&t))
-            {
-                out.push(crate::gfwl::state::peer_xuid(id));
-            }
-        } else if let Some(slot) = rest
-            .strip_suffix(".previous")
-            .and_then(|n| n.parse::<u32>().ok())
-            .filter(|n| *n != 0)
-        {
-            out.extend(
-                peerparty_core::Identity::previous_ids(&dir, slot)
-                    .into_iter()
-                    .map(crate::gfwl::state::peer_xuid),
-            );
-        }
-    }
-    out
-}
-
-/// Where `token` sits in `name` as a whole token (nothing alphanumeric either side).
-fn find_token(name: &str, token: &str) -> Option<usize> {
-    let lower = name.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(token).map(|i| i + from) {
-        let end = i + token.len();
-        let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
-        if edge(lower[..i].chars().next_back()) && edge(lower[end..].chars().next()) {
-            return Some(i);
-        }
-        from = end;
-    }
-    None
-}
-
-/// The newest modified time of any file under `p` (looking at no more than 10,000
-/// entries); None for a folder without files.
-fn newest_in(p: &Path) -> Option<std::time::SystemTime> {
-    fn walk(p: &Path, seen: &mut usize, best: &mut Option<std::time::SystemTime>) {
-        let Ok(meta) = std::fs::symlink_metadata(p) else {
-            return;
-        };
-        *seen += 1;
-        if *seen > 10_000 {
-            return;
-        }
-        if meta.is_dir() {
-            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-                walk(&e.path(), seen, best);
-            }
-        } else if let Ok(t) = meta.modified() {
-            *best = Some(best.map_or(t, |b| b.max(t)));
-        }
-    }
-    let mut best = None;
-    walk(p, &mut 0, &mut best);
-    best
-}
-
-/// The saves beside `root` (the save under SteamID `own`, by its SteamID or account id)
-/// that may be an earlier PeerParty SteamID's: the same name with another PeerParty
-/// SteamID in it (account 0x7800_0000 and up, where no real one is: steamids.rs), none of
-/// `never`'s. Each with its newest file's time; None when it holds no file.
-fn earlier_candidates(
-    root: &Path,
-    own: u64,
-    never: &[u64],
-) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
-    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str()))
-    else {
-        return Vec::new();
-    };
-    let forms = [(own.to_string(), true), ((own as u32).to_string(), false)];
-    let Some((token, wide, at)) = forms
-        .iter()
-        .find_map(|(t, wide)| find_token(name, t).map(|at| (t.as_str(), *wide, at)))
-    else {
-        return Vec::new();
-    };
-    let (prefix, suffix) = (
-        name[..at].to_ascii_lowercase(),
-        name[at + token.len()..].to_ascii_lowercase(),
-    );
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-        if n.len() <= prefix.len() + suffix.len()
-            || !n.starts_with(&prefix)
-            || !n.ends_with(&suffix)
-        {
-            continue;
-        }
-        let mid = &n[prefix.len()..n.len() - suffix.len()];
-        if !mid.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(v) = mid.parse::<u64>() else { continue };
-        let id = if wide {
-            if v >> 32 != own >> 32 {
-                continue;
-            }
-            v
-        } else {
-            match u32::try_from(v) {
-                Ok(a) => (own & !0xffff_ffff) | a as u64,
-                Err(_) => continue,
-            }
-        };
-        if (id as u32) < 0x7800_0000
-            || id as u32 == own as u32
-            || never.iter().any(|x| *x as u32 == id as u32)
-        {
-            continue;
-        }
-        out.push((e.path(), newest_in(&e.path())));
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
-/// The candidate whose newest file is the newest; one without files never wins.
-fn pick_newest(candidates: &[(PathBuf, Option<std::time::SystemTime>)]) -> Option<PathBuf> {
-    candidates
-        .iter()
-        .filter_map(|(p, t)| t.map(|t| (p, t)))
-        .max_by_key(|(_, t)| *t)
-        .map(|(p, _)| p.clone())
-}
-
-/// For `root`, a SteamID of its own's save with no earlier SteamID listed: the save under
-/// an earlier PeerParty SteamID beside it, if one can be told (module docs). Every
-/// candidate is logged, and why the one taken was.
-fn guess_earlier(root: &Path) -> Option<PathBuf> {
-    let (own, never) = lock_sdk(&STATE.guess, "saves.guess").clone()?;
-    let candidates = earlier_candidates(root, own, &never);
-    if candidates.is_empty() {
-        return None;
-    }
-    let ago = |t: &Option<std::time::SystemTime>| match t {
-        Some(t) => format!(
-            "newest file {} s old",
-            t.elapsed().map_or(0, |d| d.as_secs())
-        ),
-        None => "no files".to_string(),
-    };
-    for (p, t) in &candidates {
-        log!(
-            "saves: earlier SteamID of this PC's? candidate {} ({})",
-            p.display(),
-            ago(t)
-        );
-    }
-    let chosen = pick_newest(&candidates);
-    match &chosen {
-        Some(p) => {
-            let with_files = candidates.iter().filter(|c| c.1.is_some()).count();
-            let why = if with_files == 1 {
-                "the only one with files".to_string()
-            } else {
-                format!("the newest files of {with_files}")
-            };
-            log!(
-                "saves: {} taken as this PC's earlier SteamID's save for {}: {why}",
-                p.display(),
-                root.display()
-            );
-        }
-        None => log!(
-            "saves: no candidate for {} holds files; steam_api's save is next",
-            root.display()
-        ),
-    }
-    chosen
-}
-
-/// Sibling entries beside `root` (a GFWL save path carrying `own` as hex XUID) whose
-/// name has the same prefix/suffix around another 13..=16-digit hex XUID not in `never`.
-/// When `want_dir` is `Some(true)` only directories match; when `Some(false)` (or when
-/// `suffix` begins with `.`) only regular files match.
-fn gfwl_candidates(
-    root: &Path,
-    own: u64,
-    never: &[u64],
-    want_dir: Option<bool>,
-) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
-    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str()))
-    else {
-        return Vec::new();
-    };
-    let forms = [format!("{own:016x}"), format!("{own:x}")];
-    let Some((token, at)) = forms
-        .iter()
-        .find_map(|t| find_token(name, t).map(|at| (t.as_str(), at)))
-    else {
-        return Vec::new();
-    };
-    let (prefix, suffix) = (
-        name[..at].to_ascii_lowercase(),
-        name[at + token.len()..].to_ascii_lowercase(),
-    );
-    let expect_dir = want_dir.or_else(|| suffix.starts_with('.').then_some(false));
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-        if n.len() <= prefix.len() + suffix.len()
-            || !n.starts_with(&prefix)
-            || !n.ends_with(&suffix)
-        {
-            continue;
-        }
-        let mid = &n[prefix.len()..n.len() - suffix.len()];
-        if !(13..=16).contains(&mid.len()) || !mid.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let Ok(id) = u64::from_str_radix(mid, 16) else {
-            continue;
-        };
-        if id == 0 || id == own || never.contains(&id) {
-            continue;
-        }
-        if let Some(dir) = expect_dir {
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() != dir {
-                continue;
-            }
-        }
-        out.push((e.path(), newest_in(&e.path())));
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
-/// For `root`, a synthetic GFWL XUID save with no earlier PeerParty save found: adopt
-/// from the newest existing sibling XUID save beside it (excluding other PeerParty slots).
-fn guess_gfwl(root: &Path, want_dir: Option<bool>) -> Option<PathBuf> {
-    let (own, never) = lock_sdk(&STATE.guess_gfwl, "saves.guess_gfwl").clone()?;
-    let candidates = gfwl_candidates(root, own, &never, want_dir);
-    if candidates.is_empty() {
-        return None;
-    }
-    let ago = |t: &Option<std::time::SystemTime>| match t {
-        Some(t) => format!(
-            "newest file {} s old",
-            t.elapsed().map_or(0, |d| d.as_secs())
-        ),
-        None => "no files".to_string(),
-    };
-    for (p, t) in &candidates {
-        log!(
-            "saves: existing GFWL XUID save? candidate {} ({})",
-            p.display(),
-            ago(t)
-        );
-    }
-    let chosen = pick_newest(&candidates);
-    match &chosen {
-        Some(p) => {
-            let with_files = candidates.iter().filter(|c| c.1.is_some()).count();
-            let why = if with_files == 1 {
-                "the only one with files".to_string()
-            } else {
-                format!("the newest files of {with_files}")
-            };
-            log!(
-                "saves: {} adopted as existing GFWL save for {}: {why}",
-                p.display(),
-                root.display()
-            );
-        }
-        None => log!(
-            "saves: no GFWL candidate for {} holds files",
-            root.display()
-        ),
-    }
-    chosen
-}
-
-/// How a GFWL XUID shows up in a path: 16-digit padded hex, unpadded hex, or decimal.
-fn xuid_names(own: u64, from: u64) -> Vec<(String, String)> {
-    let mut v = vec![(format!("{own:016x}"), format!("{from:016x}"))];
-    let (a, b) = (format!("{own:x}"), format!("{from:x}"));
-    if a != v[0].0 || b != v[0].1 {
-        v.push((a, b));
-    }
-    v.push((own.to_string(), from.to_string()));
-    v
-}
-
-/// The SteamIDs of its own this PC's first copy had before (its legacy `0x8000_0000+`
-/// SteamID for the current peer id, plus its earlier peer ids').
-pub fn earlier_own_steam_ids() -> Vec<u64> {
-    let mut out = Vec::new();
-    if let Some(current) = first_slot() {
-        out.push(crate::steam::ids::legacy_lan_steam_id(current));
-    }
-    for id in peerparty_core::Identity::previous_ids(&peerparty_core::Identity::default_dir(), 0) {
-        out.push(crate::steam::ids::lan_steam_id(id));
-        out.push(crate::steam::ids::legacy_lan_steam_id(id));
-    }
-    out
-}
-
-/// How a SteamID shows up in a path: decimal, its account id, hex padded or not.
-fn steam_names(own: u64, game: u64) -> Vec<(String, String)> {
-    let mut v = vec![
-        (own.to_string(), game.to_string()),
-        (format!("{own:016x}"), format!("{game:016x}")),
-        (format!("{own:x}"), format!("{game:x}")),
-    ];
-    if own as u32 != game as u32 {
-        v.push(((own as u32).to_string(), (game as u32).to_string()));
-    }
-    v.dedup();
-    v
-}
-
-/// The LAN came up: a copy in a slot other than the first maps its ids (EOS, PlayFab,
-/// and GFWL XUID, from its peer id) to the first slot's. A dedicated server keeps its own.
-pub fn learn_lan(lan: &peerparty_core::Lan) {
-    if lan.slot() == 0 || lan.slot() == u32::MAX || lan.server() {
-        return;
-    }
-    if !enabled() {
-        return;
-    }
-    let Some(main) = first_slot() else { return };
-    learn(&lan.me().hex(), &main.hex());
-    learn(
-        &crate::playfab::entity_of(lan.me()),
-        &crate::playfab::entity_of(main),
-    );
-    for (ours, from) in xuid_names(
-        crate::gfwl::state::peer_xuid(lan.me()),
-        crate::gfwl::state::peer_xuid(main),
-    ) {
-        learn(&ours, &from);
-    }
-}
-
-/// The first copy's LAN identity on this PC: the id of the first slot's signing key
-/// (core's `Identity::claim`). Only read: a missing key isn't made here.
-pub fn first_slot() -> Option<peerparty_core::PeerId> {
-    let first = peerparty_core::Identity::default_dir().join("slot-0.ed25519");
-    let id = std::fs::read_to_string(&first)
-        .ok()
-        .and_then(|s| id_of_key_file(&s));
-    if id.is_none() {
-        log!("saves: no first-slot identity at {}", first.display());
-    }
-    id
-}
-
-/// The peer id for a slot's key file, read the way the core reads it.
-fn id_of_key_file(text: &str) -> Option<peerparty_core::PeerId> {
-    let key = peerparty_core::inet::public::IdentityKey::from_text(text)?;
-    Some(peerparty_core::PeerId::of_key(&key.public()))
-}
-
 /// Where `path`'s save comes from, in the order to try: (root, source, once, fallback),
 /// the root being the path up to the end of the component holding the id.
 fn sources_of(path: &str, pairs: &[Pair]) -> Vec<(String, String, bool, bool)> {
@@ -833,235 +297,6 @@ fn sources_of(path: &str, pairs: &[Pair]) -> Vec<(String, String, bool, bool)> {
         }
     }
     out
-}
-
-/// Copies what is newer under `from` to `to`. A link or junction inside the save is
-/// left out: following one would copy what `size_of_tree` didn't count (it doesn't
-/// follow them), and one pointing back up would never end. `from` itself is followed.
-fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
-    let meta = std::fs::metadata(from)?;
-    if meta.is_dir() {
-        std::fs::create_dir_all(to)?;
-        let mut n = 0;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            if entry.file_type()?.is_symlink() {
-                log!("saves: {} is a link; not copied", entry.path().display());
-                continue;
-            }
-            n += copy_newer(&entry.path(), &to.join(entry.file_name()))?;
-        }
-        return Ok(n);
-    }
-    let newer = match std::fs::metadata(to) {
-        Ok(dest) => match (meta.modified(), dest.modified()) {
-            (Ok(a), Ok(b)) => a > b,
-            _ => false,
-        },
-        Err(_) => true,
-    };
-    if !newer {
-        return Ok(0);
-    }
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::copy(from, to)?;
-    Ok(1)
-}
-
-/// Bytes under `p`, stopping once past `cap`. Follows `p` itself (matching `copy_newer`),
-/// while skipping symlinks/junctions encountered inside the tree.
-fn size_of_tree(p: &Path, cap: u64) -> u64 {
-    fn walk(p: &Path, cap: u64, follow_root: bool) -> u64 {
-        let meta = if follow_root {
-            std::fs::metadata(p)
-        } else {
-            std::fs::symlink_metadata(p)
-        };
-        let Ok(meta) = meta else {
-            return 0;
-        };
-        if !follow_root && meta.file_type().is_symlink() {
-            return 0;
-        }
-        if !meta.is_dir() {
-            return meta.len();
-        }
-        let mut total = 0;
-        for entry in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            total += walk(&entry.path(), cap.saturating_sub(total), false);
-            if total > cap {
-                break;
-            }
-        }
-        total
-    }
-    walk(p, cap, true)
-}
-
-/// Copies `from` to `to`, which doesn't exist: into a temporary name beside it first, so
-/// a copy cut short (the game closed mid-way) never passes for a finished one.
-fn copy_fresh(from: &Path, to: &Path) -> std::io::Result<usize> {
-    let (tmp, n) = stage_copy(from, to)?;
-    if let Err(e) = std::fs::rename(&tmp, to) {
-        drop_staged(&tmp);
-        return Err(e);
-    }
-    Ok(n)
-}
-
-/// All of `from` copied to `<to>.peerparty-copy`, for a rename onto `to` once it's
-/// whole: (that path, the files copied).
-fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
-    let mut tmp = to.as_os_str().to_owned();
-    tmp.push(".peerparty-copy");
-    let tmp = PathBuf::from(tmp);
-    if tmp.is_dir() {
-        std::fs::remove_dir_all(&tmp)?;
-    } else if tmp.exists() {
-        remove_staged_file(&tmp)?;
-    }
-    match copy_newer(from, &tmp) {
-        Ok(n) => Ok((tmp, n)),
-        Err(e) => {
-            drop_staged(&tmp);
-            Err(e)
-        }
-    }
-}
-
-#[expect(
-    clippy::permissions_set_readonly_false,
-    reason = "Windows-only staged file removal clears read-only attribute before retry"
-)]
-fn remove_staged_file(p: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(p) {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            if let Ok(meta) = std::fs::symlink_metadata(p) {
-                let mut perms = meta.permissions();
-                if perms.readonly() {
-                    perms.set_readonly(false);
-                    let _ = std::fs::set_permissions(p, perms);
-                    return std::fs::remove_file(p);
-                }
-            }
-            Err(e)
-        }
-        other => other,
-    }
-}
-
-fn drop_staged(tmp: &Path) {
-    let _ = if tmp.is_dir() {
-        std::fs::remove_dir_all(tmp)
-    } else {
-        remove_staged_file(tmp)
-    };
-}
-
-/// How many of a save's earlier versions `replace` keeps beside it.
-const BACKUPS: usize = 3;
-
-/// `<save>.peerparty-before`, then `-2`, `-3`: the save `replace` moved aside, newest
-/// first.
-fn backup_name(save: &Path, n: usize) -> PathBuf {
-    let mut name = save.as_os_str().to_owned();
-    name.push(if n <= 1 {
-        ".peerparty-before".to_string()
-    } else {
-        format!(".peerparty-before-{n}")
-    });
-    PathBuf::from(name)
-}
-
-fn remove_any(p: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
-        // A link to a folder (a junction too) goes as a folder; what it points to stays.
-        Ok(m) if m.is_symlink() && std::fs::metadata(p).is_ok_and(|t| t.is_dir()) => {
-            std::fs::remove_dir(p)
-        }
-        Ok(_) => std::fs::remove_file(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-/// `--copy-saves`: `to` becomes a copy of all of `from`. What was at `to` is moved
-/// aside first (`backup_name`, the older backups shifted along and the oldest dropped);
-/// if it can't be, nothing is copied and `to` stays as it was. Returns the files copied
-/// and the backup made, if there was anything to back up.
-fn replace(from: &Path, to: &Path) -> std::io::Result<(usize, Option<PathBuf>)> {
-    // The copy is made whole first: one that fails (a full disk, a locked file) leaves
-    // the save and its backups as they were, none shifted along or dropped.
-    let (tmp, n) = stage_copy(from, to)?;
-    let mut backup = None;
-    if std::fs::symlink_metadata(to).is_ok() {
-        let rotate = || -> std::io::Result<PathBuf> {
-            remove_any(&backup_name(to, BACKUPS))?;
-            for n in (1..BACKUPS).rev() {
-                let older = backup_name(to, n);
-                if std::fs::symlink_metadata(&older).is_ok() {
-                    std::fs::rename(&older, backup_name(to, n + 1))?;
-                }
-            }
-            let first = backup_name(to, 1);
-            std::fs::rename(to, &first)?;
-            Ok(first)
-        };
-        match rotate() {
-            Ok(first) => backup = Some(first),
-            Err(e) => {
-                drop_staged(&tmp);
-                return Err(e);
-            }
-        }
-    }
-    if let Err(e) = std::fs::rename(&tmp, to) {
-        // What was there goes back.
-        drop_staged(&tmp);
-        if let Some(b) = &backup {
-            let _ = remove_any(to);
-            let _ = std::fs::rename(b, to);
-        }
-        return Err(e);
-    }
-    Ok((n, backup))
-}
-
-/// Whether a root `sources_of` found can be a save to copy. Not a device path (a named
-/// pipe can carry an id, and even looking at one opens it), not Steam's own folder for
-/// an account (`userdata\<account id>`: every game's cloud files and settings, not
-/// this game's save), not PeerParty's own peer board or identity slots (a copy's
-/// `.peer` file carries its hex peer id), and not under the temp folder.
-fn worth_copying(root: &str, temp: Option<&str>) -> bool {
-    let lower = root.replace('/', "\\").to_ascii_lowercase();
-    if lower.starts_with(r"\\.\")
-        || lower.starts_with(r"\\?\globalroot")
-        || lower.starts_with(r"\\?\pipe\")
-        || lower.starts_with(r"\\?\unc\.\")
-    {
-        return false;
-    }
-    let parts: Vec<&str> = lower.trim_end_matches('\\').split('\\').collect();
-    if parts.len() >= 2 && parts[parts.len() - 2] == "userdata" {
-        return false;
-    }
-    if parts
-        .windows(2)
-        .any(|w| w[0] == "peerparty" && (w[1] == "peers" || w[1] == "identity"))
-    {
-        return false;
-    }
-    let temp = temp
-        .map(|t| {
-            t.replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_ascii_lowercase()
-        })
-        .filter(|t| !t.is_empty());
-    !temp.is_some_and(|t| lower.starts_with(&format!("{t}\\")))
 }
 
 /// A path the game opens or probes: copy its save in first, if it has one to start from.
@@ -1207,10 +442,6 @@ fn seen(path: &str) {
     }
 }
 
-fn is_empty_dir(p: &Path) -> bool {
-    std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none())
-}
-
 fn contains_ascii_ci_u16(hay: &[u16], needle_lower: &[u8]) -> bool {
     if needle_lower.is_empty() || !needle_lower.is_ascii() {
         return true;
@@ -1283,6 +514,10 @@ fn is_abs_win_u8(s: &[u8]) -> bool {
 /// `GetFullPathNameW`, and all string allocations for absolute paths that contain none
 /// of `PAIRS`'s ids (and no save-like hint while `UNMATCHED_SHOWN < 40`). Relative paths
 /// fall through so `GetFullPathNameW` resolves CWD.
+///
+/// # Safety
+/// `name` may be any pointer; low/null pointers are rejected before reading and reads are
+/// bounded by `readable_end`.
 unsafe fn might_match_w(name: *const u16) -> bool {
     if (name as usize) < 0x10000 {
         return false;
@@ -1295,12 +530,14 @@ unsafe fn might_match_w(name: *const u16) -> bool {
     };
     let max_len = (end.saturating_sub(name as usize) / std::mem::size_of::<u16>()).min(32768);
     let mut len = 0usize;
+    // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`, and `name` is aligned.
     while len < max_len && unsafe { *name.add(len) } != 0 {
         len += 1;
     }
     if len == 0 || len == max_len {
         return false;
     }
+    // SAFETY: The loop above verified `name[..len]` is aligned and readable without NUL terminators.
     let s = unsafe { std::slice::from_raw_parts(name, len) };
     if !is_abs_win_u16(s) {
         return true;
@@ -1317,6 +554,10 @@ unsafe fn might_match_w(name: *const u16) -> bool {
 }
 
 /// As `might_match_w`, for an ANSI (`*const u8`) path.
+///
+/// # Safety
+/// `name` may be any pointer; low/null pointers are rejected before reading and reads are
+/// bounded by `readable_end`.
 unsafe fn might_match_a(name: *const u8) -> bool {
     if (name as usize) < 0x10000 {
         return false;
@@ -1326,12 +567,14 @@ unsafe fn might_match_a(name: *const u8) -> bool {
     };
     let max_len = end.saturating_sub(name as usize).min(32768);
     let mut len = 0usize;
+    // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`.
     while len < max_len && unsafe { *name.add(len) } != 0 {
         len += 1;
     }
     if len == 0 || len == max_len {
         return false;
     }
+    // SAFETY: The loop above verified `name[..len]` is mapped and readable.
     let s = unsafe { std::slice::from_raw_parts(name, len) };
     if !is_abs_win_u8(s) {
         return true;
@@ -1354,6 +597,7 @@ fn touch(name: *const u16) {
     }
     BUSY.with(|b| b.set(true));
     let _ = std::panic::catch_unwind(|| {
+        // SAFETY: `name` is the non-null UTF-16 path passed to the hooked Win32 API.
         if unsafe { might_match_w(name) }
             && let Some(path) = read::wstr(name as usize)
         {
@@ -1370,6 +614,7 @@ fn touch_a(name: *const u8) {
     }
     BUSY.with(|b| b.set(true));
     let _ = std::panic::catch_unwind(|| {
+        // SAFETY: `name` is the non-null ANSI path passed to the hooked Win32 API.
         if unsafe { might_match_a(name) }
             && let Some(path) = ansi(name)
         {
@@ -1387,17 +632,20 @@ fn ansi(p: *const u8) -> Option<String> {
     let end = crate::sys::win::readable_end(p as usize)?;
     let max = (end - p as usize).min(32768);
     let mut len = 0usize;
+    // SAFETY: `len < max` stays inside the readable region reported by `readable_end`.
     while len < max && unsafe { *p.add(len) } != 0 {
         len += 1;
     }
     if len == 0 || len == max {
         return None;
     }
+    // SAFETY: Sizing query only; `p` is readable for `len` bytes and output buffer is null with size 0.
     let n = unsafe { MultiByteToWideChar(CP_ACP, 0, p, len as i32, std::ptr::null_mut(), 0) };
     if n <= 0 {
         return None;
     }
     let mut w = vec![0u16; n as usize];
+    // SAFETY: `p` is readable for `len` bytes and `w` has capacity for `n` UTF-16 code units.
     let n = unsafe { MultiByteToWideChar(CP_ACP, 0, p, len as i32, w.as_mut_ptr(), n) };
     (n > 0).then(|| String::from_utf16_lossy(&w[..n as usize]))
 }
@@ -1508,8 +756,6 @@ fn sandboxed(real: &str) -> Option<PathBuf> {
     Some(peerparty_protocol::saves::sandbox_path(&st.fs, zone, &rel))
 }
 
-pub use hooks::attach_kernelbase;
-
 /// Arms the file hooks now, from kernelbase as it's loaded (also for a split-screen
 /// copy without saves of its own to keep apart: its CreateFile keeps other players'
 /// controllers from it, input/device.rs).
@@ -1519,631 +765,18 @@ pub fn arm_now() {
         return;
     }
     let name: Vec<u16> = "kernelbase.dll".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `name` is a live NUL-terminated UTF-16 module name.
     let base = unsafe { GetModuleHandleW(name.as_ptr()) };
     if base.is_null() {
         log!("saves: kernelbase not found; saves aren't copied");
         return;
     }
+    // SAFETY: `base` is the non-null loaded module base of `kernelbase.dll`.
     match unsafe { crate::sys::pe::exports(base.cast()) } {
         Ok(t) => {
             let n = crate::sys::detour::batch(|| attach_kernelbase(&t.code));
             log!("saves file hooks {n}");
         }
         Err(e) => log!("saves: kernelbase's exports unreadable ({e}); saves aren't copied"),
-    }
-}
-
-/// A store file that is there but can't be read as one (damaged, or not ours) is moved
-/// aside to `<name>.unreadable-<seconds>`, so the empty store that replaces it doesn't
-/// overwrite what may still be recovered by hand. Logged with `what`.
-pub fn set_aside_unreadable(path: &Path, what: &str) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".unreadable-{secs}"));
-    let aside = path.with_file_name(name);
-    match std::fs::rename(path, &aside) {
-        Ok(()) => log!(
-            "{what}: {} couldn't be read; kept as {} and started empty",
-            path.display(),
-            aside.display()
-        ),
-        Err(e) => log!(
-            "{what}: {} couldn't be read, nor moved aside ({e})",
-            path.display()
-        ),
-    }
-}
-
-/// Writes a whole file (a save store) so that a crash, a power cut or a full disk
-/// mid-write leaves the old one whole: the data goes to a file in a `.peerparty-writing`
-/// folder beside it, is flushed to the disk, then takes the old one's place in one step
-/// (a rename within the volume). Listings of the store see files only, not that folder.
-pub fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let work = dir.join(".peerparty-writing");
-    std::fs::create_dir_all(&work)?;
-    let mut tmp_name = std::ffi::OsString::from(format!(
-        "{}-{}-",
-        std::process::id(),
-        STATE.write_next.fetch_add(1, Ordering::Relaxed)
-    ));
-    tmp_name.push(name);
-    let tmp = work.join(tmp_name);
-    let written = std::fs::File::create(&tmp).and_then(|mut f| {
-        f.write_all(data)?;
-        f.sync_all()
-    });
-    let done = written.and_then(|()| std::fs::rename(&tmp, path));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    let _ = std::fs::remove_dir(&work);
-    done
-}
-
-#[cfg(test)]
-mod tests {
-
-    use super::*;
-
-    /// A whole write replaces the file and leaves nothing beside it; one that can't
-    /// finish leaves the old file as it was.
-    #[test]
-    fn a_whole_write_replaces_the_file_in_one_step() {
-        let dir =
-            std::env::temp_dir().join(format!("peerparty-write-whole-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("store.json");
-        write_whole(&file, b"one").unwrap();
-        write_whole(&file, b"two").unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"two");
-        let names: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        assert_eq!(names, ["store.json"], "nothing left beside it");
-        // A file open without delete sharing can't be replaced: the old one stays.
-        let held = std::fs::File::open(&file).unwrap();
-        let blocked = write_whole(&file, b"three");
-        drop(held);
-        if blocked.is_err() {
-            assert_eq!(std::fs::read(&file).unwrap(), b"two");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn pair(ours: &str, from: &str, once: bool) -> Pair {
-        Pair {
-            ours: ours.into(),
-            ours_lower: ours.to_ascii_lowercase(),
-            from: from.into(),
-            once,
-            fallback: false,
-        }
-    }
-
-    #[test]
-    fn finds_the_id_component_and_its_main_twin() {
-        let pairs = vec![
-            pair("76561202255233024", "76561198000000001", false),
-            pair(
-                "abcdef0123456789abcdef0123456789",
-                "00112233445566778899aabbccddeeff",
-                false,
-            ),
-        ];
-        let got = sources_of(
-            r"C:\Users\x\AppData\LocalLow\Co\Game\76561202255233024\slot1\save.dat",
-            &pairs,
-        );
-        assert_eq!(
-            got,
-            vec![(
-                r"C:\Users\x\AppData\LocalLow\Co\Game\76561202255233024".into(),
-                r"C:\Users\x\AppData\LocalLow\Co\Game\76561198000000001".into(),
-                false,
-                false
-            )]
-        );
-        let got = sources_of(r"D:\Saves\profile_76561202255233024.sav", &pairs);
-        assert_eq!(got[0].1, r"D:\Saves\profile_76561198000000001.sav");
-        // Hex ids match whatever their case; ids inside longer numbers don't.
-        assert!(!sources_of(r"C:\s\ABCDEF0123456789ABCDEF0123456789\a", &pairs).is_empty());
-        assert!(sources_of(r"C:\s\176561202255233024\a", &pairs).is_empty());
-        assert!(sources_of(r"C:\s\nothing\here", &pairs).is_empty());
-    }
-
-    #[test]
-    fn under_steams_account_folder_only_the_games_folder_is_copied() {
-        let pairs = vec![pair("2147483714", "4660", true)];
-        let got = sources_of(
-            r"C:\Steam\userdata\2147483714\123450\remote\save.dat",
-            &pairs,
-        );
-        assert_eq!(got[0].0, r"C:\Steam\userdata\2147483714\123450");
-        assert_eq!(got[0].1, r"C:\Steam\userdata\4660\123450");
-        // The account folder itself is no save (`worth_copying` turns it down).
-        let got = sources_of(r"C:\Steam\userdata\2147483714", &pairs);
-        assert!(!worth_copying(&got[0].0, None));
-    }
-
-    #[test]
-    fn several_sources_for_one_id_in_order() {
-        let pairs = vec![pair("222", "111", false), pair("222", "000", false)];
-        let got = sources_of(r"C:\s\222\a.sav", &pairs);
-        assert_eq!(
-            got.iter().map(|g| g.1.as_str()).collect::<Vec<_>>(),
-            [r"C:\s\111", r"C:\s\000"]
-        );
-    }
-
-    #[test]
-    fn a_steamid_shows_up_four_ways() {
-        let own = 0x0110_0001_8000_0042u64;
-        let game = 0x0110_0001_0000_1234u64;
-        let names = steam_names(own, game);
-        assert!(names.contains(&(own.to_string(), game.to_string())));
-        assert!(names.contains(&("2147483714".into(), "4660".into())));
-        assert!(names.contains(&("0110000180000042".into(), "0110000100001234".into())));
-        assert!(names.contains(&("110000180000042".into(), "110000100001234".into())));
-    }
-
-    #[test]
-    fn copies_folders_keeping_newer_files() {
-        let base = std::env::temp_dir().join(format!("peerparty-saves-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (main, lan) = (base.join("111"), base.join("222"));
-        std::fs::create_dir_all(main.join("sub")).unwrap();
-        std::fs::write(main.join("a.sav"), "main").unwrap();
-        std::fs::write(main.join("sub").join("b.sav"), "main").unwrap();
-        assert_eq!(copy_newer(&main, &lan).unwrap(), 2);
-        assert_eq!(
-            std::fs::read_to_string(lan.join("sub").join("b.sav")).unwrap(),
-            "main"
-        );
-        // A file the LAN copy wrote since is newer and stays.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(lan.join("a.sav"), "lan").unwrap();
-        assert_eq!(copy_newer(&main, &lan).unwrap(), 0);
-        assert_eq!(std::fs::read_to_string(lan.join("a.sav")).unwrap(), "lan");
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn a_junction_inside_a_save_is_not_followed() {
-        use std::os::windows::process::CommandExt;
-        let base = std::env::temp_dir().join(format!("peerparty-junction-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (main, lan) = (base.join("111"), base.join("222"));
-        std::fs::create_dir_all(&main).unwrap();
-        std::fs::write(main.join("a.sav"), "main").unwrap();
-        // A junction back up to the save itself: followed, the copy would never end.
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(main.join("loop"))
-            .arg(&main)
-            .creation_flags(0x0800_0000)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "mklink /J: {made:?}");
-        assert!(size_of_tree(&main, MAX_COPY) < 100);
-        assert_eq!(copy_newer(&main, &lan).unwrap(), 1);
-        assert!(!lan.join("loop").exists());
-        remove_any(&main.join("loop")).unwrap();
-        assert!(
-            main.join("a.sav").exists(),
-            "removing the junction leaves what it pointed to"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn a_fresh_copy_leaves_nothing_half_done_and_the_original_alone() {
-        let base = std::env::temp_dir().join(format!("peerparty-fresh-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (old, new) = (base.join("4660"), base.join("2147483714"));
-        std::fs::create_dir_all(old.join("sub")).unwrap();
-        std::fs::write(old.join("a.sav"), "old").unwrap();
-        std::fs::write(old.join("sub").join("b.sav"), "old").unwrap();
-        // Left over from a copy cut short.
-        std::fs::create_dir_all(base.join("2147483714.peerparty-copy")).unwrap();
-        assert_eq!(copy_fresh(&old, &new).unwrap(), 2);
-        assert!(!base.join("2147483714.peerparty-copy").exists());
-        assert_eq!(
-            std::fs::read_to_string(new.join("sub").join("b.sav")).unwrap(),
-            "old"
-        );
-        std::fs::write(new.join("a.sav"), "new").unwrap();
-        assert_eq!(std::fs::read_to_string(old.join("a.sav")).unwrap(), "old");
-        // A file save, too.
-        std::fs::write(base.join("4660_save.dat"), "old").unwrap();
-        assert_eq!(
-            copy_fresh(
-                &base.join("4660_save.dat"),
-                &base.join("2147483714_save.dat")
-            )
-            .unwrap(),
-            1
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.join("2147483714_save.dat")).unwrap(),
-            "old"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// `--copy-saves` makes the second copy's save a copy of all of the first's: what it
-    /// had is moved aside whole, never merged file by file (a fresh save written since
-    /// would otherwise win over the real progress, file by file). Three backups are kept.
-    #[test]
-    fn copy_saves_replaces_the_save_whole_and_keeps_backups() {
-        let base = std::env::temp_dir().join(format!("peerparty-replace-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (main, lan) = (base.join("111"), base.join("222"));
-        std::fs::create_dir_all(main.join("sub")).unwrap();
-        std::fs::write(main.join("a.sav"), "main").unwrap();
-        std::fs::write(main.join("sub").join("b.sav"), "main").unwrap();
-        // Nothing there yet: a plain copy, no backup.
-        assert_eq!(replace(&main, &lan).unwrap(), (2, None));
-        // The second copy's own save, written after the first's: still replaced.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(lan.join("a.sav"), "lan").unwrap();
-        std::fs::write(lan.join("c.sav"), "lan only").unwrap();
-        let (n, backup) = replace(&main, &lan).unwrap();
-        assert_eq!(
-            (n, backup.as_deref()),
-            (2, Some(base.join("222.peerparty-before").as_path()))
-        );
-        assert_eq!(std::fs::read_to_string(lan.join("a.sav")).unwrap(), "main");
-        assert!(
-            !lan.join("c.sav").exists(),
-            "nothing of the old save is mixed in"
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.join("222.peerparty-before").join("c.sav")).unwrap(),
-            "lan only"
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.join("222.peerparty-before").join("a.sav")).unwrap(),
-            "lan"
-        );
-        // Each run moves the backups along: -2, -3, and the oldest goes.
-        for run in 0..3 {
-            std::fs::write(lan.join("run.txt"), format!("{run}")).unwrap();
-            replace(&main, &lan).unwrap();
-        }
-        assert_eq!(
-            std::fs::read_to_string(base.join("222.peerparty-before").join("run.txt")).unwrap(),
-            "2"
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.join("222.peerparty-before-2").join("run.txt")).unwrap(),
-            "1"
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.join("222.peerparty-before-3").join("run.txt")).unwrap(),
-            "0"
-        );
-        assert!(!base.join("222.peerparty-before-4").exists());
-        assert_eq!(
-            std::fs::read_to_string(main.join("a.sav")).unwrap(),
-            "main",
-            "the first copy's save is only read"
-        );
-        // A save that is one file, too.
-        std::fs::write(base.join("111_save.dat"), "main").unwrap();
-        std::fs::write(base.join("222_save.dat"), "lan").unwrap();
-        replace(&base.join("111_save.dat"), &base.join("222_save.dat")).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(base.join("222_save.dat")).unwrap(),
-            "main"
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.join("222_save.dat.peerparty-before")).unwrap(),
-            "lan"
-        );
-        // A source that can't be copied leaves the save where it was.
-        std::fs::write(lan.join("keep.txt"), "kept").unwrap();
-        assert!(replace(&base.join("missing"), &lan).is_err());
-        assert_eq!(
-            std::fs::read_to_string(lan.join("keep.txt")).unwrap(),
-            "kept"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// A SteamID of its own starts from the save under an earlier one of its own when
-    /// there is one, else steam_api's; and never over a save already there.
-    #[test]
-    fn an_earlier_own_steamid_comes_before_steam_apis() {
-        let own = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0xa1; 16]));
-        let old = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x10; 16]));
-        let game = 76561197960270388u64;
-        let mut pairs = Vec::new();
-        for (ours, from) in steam_names(own, old) {
-            pairs.push(pair(&ours, &from, true));
-        }
-        for (ours, from) in steam_names(own, game) {
-            pairs.push(Pair {
-                fallback: true,
-                ..pair(&ours, &from, true)
-            });
-        }
-        let base = std::env::temp_dir().join(format!("peerparty-earlier-{}", std::process::id()));
-        let path = base.join((own as u32).to_string()).join("save.bin");
-        let got = sources_of(&path.to_string_lossy(), &pairs);
-        let sources: Vec<_> = got.iter().map(|g| g.1.clone()).collect();
-        assert_eq!(
-            sources,
-            [
-                base.join((old as u32).to_string())
-                    .to_string_lossy()
-                    .into_owned(),
-                base.join((game as u32).to_string())
-                    .to_string_lossy()
-                    .into_owned()
-            ],
-            "the earlier own id's first"
-        );
-        assert!(
-            got.iter().all(|g| g.2),
-            "once only: an existing save for the new id is never touched"
-        );
-        assert_eq!(
-            got.iter().map(|g| g.3).collect::<Vec<_>>(),
-            [false, true],
-            "steam_api's is the fallback"
-        );
-    }
-
-    /// With no earlier SteamID listed, the save beside the new one under another
-    /// PeerParty SteamID is taken: the one with the newest file when there are several.
-    /// steam_api's, this PC's slots' now, real accounts' and empty ones never are.
-    #[test]
-    fn an_unlisted_earlier_steamid_is_the_newest_neighbour() {
-        use std::time::{Duration, SystemTime};
-        let base = std::env::temp_dir().join(format!("peerparty-guess-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let own = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0xa1; 16]));
-        let slot1 = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x2b; 16]));
-        let game = 76561197960270388u64;
-        let at = |days: u64| SystemTime::now() - Duration::from_secs(days * 86_400);
-        let save = |name: &str, when: Option<SystemTime>| {
-            let d = base.join(name);
-            std::fs::create_dir_all(&d).unwrap();
-            if let Some(when) = when {
-                let f = std::fs::File::create(d.join("save.bin")).unwrap();
-                f.set_modified(when).unwrap();
-            }
-        };
-        let older = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x10; 16]));
-        let newer = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x20; 16]));
-        let legacy = crate::steam::ids::legacy_lan_steam_id(peerparty_core::PeerId([0x25; 16]));
-        let empty = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x30; 16]));
-        save(&(older as u32).to_string(), Some(at(20)));
-        save(&(newer as u32).to_string(), Some(at(5)));
-        save(&(legacy as u32).to_string(), Some(at(10)));
-        save(&(empty as u32).to_string(), None);
-        // Newer still, and never taken: steam_api's, a slot's now, a real account's.
-        save(&(game as u32).to_string(), Some(at(1)));
-        save(&(slot1 as u32).to_string(), Some(at(1)));
-        save("12345", Some(at(1)));
-        save("notanid", Some(at(1)));
-        let root = base.join((own as u32).to_string());
-        let found = earlier_candidates(&root, own, &[game, slot1]);
-        let names: Vec<String> = found
-            .iter()
-            .map(|c| c.0.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        let mut want = vec![
-            (older as u32).to_string(),
-            (newer as u32).to_string(),
-            (legacy as u32).to_string(),
-            (empty as u32).to_string(),
-        ];
-        want.sort();
-        assert_eq!(names, want);
-        assert_eq!(
-            pick_newest(&found),
-            Some(base.join((newer as u32).to_string())),
-            "the newest files win"
-        );
-        // The SteamID64 form too, and a lone candidate wins as it is.
-        let wide = base.join("wide");
-        std::fs::create_dir_all(wide.join(format!("{older}"))).unwrap();
-        std::fs::write(wide.join(format!("{older}")).join("a"), "x").unwrap();
-        let found = earlier_candidates(&wide.join(own.to_string()), own, &[game]);
-        assert_eq!(pick_newest(&found), Some(wide.join(older.to_string())));
-        // Only empty ones: none.
-        assert_eq!(pick_newest(&[(base.join("x"), None)]), None);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn current_legacy_id_does_not_disable_unlisted_earlier_guessing() {
-        let cur_legacy = crate::steam::ids::legacy_lan_steam_id(peerparty_core::PeerId([0xa1; 16]));
-        let prev = crate::steam::ids::lan_steam_id(peerparty_core::PeerId([0x10; 16]));
-        assert!(should_guess_earlier(&[], Some(cur_legacy)));
-        assert!(should_guess_earlier(&[cur_legacy], Some(cur_legacy)));
-        assert!(!should_guess_earlier(&[cur_legacy, prev], Some(cur_legacy)));
-        assert!(!should_guess_earlier(&[prev], None));
-    }
-
-    #[test]
-    fn devices_steams_account_folders_and_temp_files_are_not_saves() {
-        let temp = Some(r"C:\Users\x\Tmp");
-        for ok in [
-            r"C:\Users\x\AppData\LocalLow\Co\Game\76561202255233024",
-            r"C:\Users\x\AppData\Local\Co\Game\Saved\SaveGames\4660",
-            r"D:\Games\Game\Saves\profile_4660.sav",
-            r"\\?\C:\Users\x\Saved Games\Co\4660",
-            r"\\nas\share\saves\4660",
-        ] {
-            assert!(worth_copying(ok, temp), "{ok}");
-        }
-        for not in [
-            r"\\.\pipe\peerparty-4660",
-            r"\\.\PhysicalDrive0",
-            r"\\?\GLOBALROOT\Device\4660",
-            r"\\?\pipe\x_4660",
-            r"C:\Program Files (x86)\Steam\userdata\4660",
-            r"C:\Program Files (x86)\Steam\UserData\4660\",
-            r"C:\Users\x\Tmp\4660",
-            r"c:/users/x/tmp/game/4660",
-        ] {
-            assert!(!worth_copying(not, temp), "{not}");
-        }
-        assert!(
-            worth_copying(r"C:\Users\x\Tmp2\4660", temp),
-            "only under the temp folder itself"
-        );
-        assert!(worth_copying(r"C:\Users\x\Tmp\4660", None));
-    }
-
-    /// A second copy's `.peer` file holds its hex peer id: never one of player 1's
-    /// copied over it (seen in a real two-copy start).
-    #[test]
-    fn peerpartys_own_peer_board_and_identity_are_not_saves() {
-        for not in [
-            r"C:\Users\x\AppData\Local\peerparty\peers\2b905cc8ae6b74b26cba924d66b5139e.peer",
-            r"C:\Users\x\AppData\Local\PeerParty\Identity\2b905cc8ae6b74b26cba924d66b5139e",
-        ] {
-            assert!(!worth_copying(not, None), "{not}");
-        }
-        // PeerParty's stand-in cloud saves are a player's save like any other.
-        assert!(worth_copying(
-            r"C:\Users\x\AppData\Local\peerparty\galaxy\game\2b905cc8ae6b74b26cba924d66b5139e",
-            None
-        ));
-        assert!(worth_copying(
-            r"C:\Users\x\AppData\Local\Co\peers\2b905cc8ae6b74b26cba924d66b5139e",
-            None
-        ));
-    }
-
-    /// The first slot's id is read from its key file, as the core makes it from the key.
-    #[test]
-    fn the_first_slot_is_its_keys_id() {
-        use peerparty_core::inet::public::IdentityKey;
-        use peerparty_core::{Identity, PeerId};
-        let dir = std::env::temp_dir().join(format!("peerparty-slot-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let me = Identity::claim(&dir);
-        assert_eq!(me.slot, 0);
-        let text = std::fs::read_to_string(dir.join("slot-0.ed25519")).unwrap();
-        assert_eq!(id_of_key_file(&text), Some(me.id));
-        let seed = [7u8; 32];
-        let hex: String = seed.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            id_of_key_file(&format!("{hex}\r\n")),
-            Some(PeerId::of_key(&IdentityKey::from_seed(seed).public()))
-        );
-        for bad in ["", "abc", &hex[..63], &format!("{}zz", &hex[..62])] {
-            assert_eq!(id_of_key_file(bad), None, "{bad:?}");
-        }
-        drop(me);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_tree_is_sized_up_to_the_cap() {
-        let base = std::env::temp_dir().join(format!("peerparty-size-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("d")).unwrap();
-        std::fs::write(base.join("a"), [0u8; 100]).unwrap();
-        std::fs::write(base.join("d").join("b"), [0u8; 50]).unwrap();
-        assert_eq!(size_of_tree(&base, 1000), 150);
-        assert!(size_of_tree(&base, 10) > 10);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn gfwl_xuid_adoption_picks_newest_sibling_and_excludes_other_slots() {
-        use std::time::{Duration, SystemTime};
-        let base =
-            std::env::temp_dir().join(format!("peerparty-gfwl-adopt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-
-        let own = 0x0009_0000_dc6d_45a1u64;
-        let slot1 = 0x0009_0000_2b90_5cc8u64;
-        let existing_old = 0xe000_0000_1111_2222u64;
-        let existing_new = 0x1000_1000_1000_1000u64;
-        let at = |days: u64| SystemTime::now() - Duration::from_secs(days * 86_400);
-        let make_dir = |name: &str, when: Option<SystemTime>| {
-            let d = base.join(name);
-            std::fs::create_dir_all(&d).unwrap();
-            if let Some(w) = when {
-                let f = std::fs::File::create(d.join("slot.sav")).unwrap();
-                f.set_modified(w).unwrap();
-            }
-        };
-        make_dir(&format!("{existing_old:016x}"), Some(at(10)));
-        make_dir(&format!("{existing_new:016x}"), Some(at(2)));
-        make_dir(&format!("{slot1:016x}"), Some(at(1))); // other slot: must be excluded
-        make_dir("Controls", Some(at(0))); // non-hex sibling: must be ignored
-        // A newer sibling file with a hex XUID name must not match when a directory is expected.
-        std::fs::write(base.join("2000200020002000"), b"file").unwrap();
-        std::fs::write(base.join("VideoOptions.xml"), b"<v/>").unwrap();
-        std::fs::write(base.join(format!("{existing_new:016x}.achieve")), b"ach").unwrap();
-        // A newer sibling directory with `.achieve` suffix must not match when a file is expected.
-        make_dir("3000300030003000.achieve", Some(at(0)));
-
-        let root_dir = base.join(format!("{own:016x}"));
-        let cands = gfwl_candidates(&root_dir, own, &[slot1, own], Some(true));
-        assert_eq!(cands.len(), 2);
-        assert_eq!(
-            pick_newest(&cands),
-            Some(base.join(format!("{existing_new:016x}")))
-        );
-
-        let root_ach = base.join(format!("{own:016x}.achieve"));
-        let ach_cands = gfwl_candidates(&root_ach, own, &[slot1, own], None);
-        assert_eq!(ach_cands.len(), 1);
-        assert_eq!(
-            pick_newest(&ach_cands),
-            Some(base.join(format!("{existing_new:016x}.achieve")))
-        );
-
-        // Empty-`from` fallback sentinel must produce empty source string, never the parent dir.
-        let pairs = [Pair {
-            ours: format!("{own:016x}"),
-            ours_lower: format!("{own:016x}"),
-            from: String::new(),
-            once: true,
-            fallback: true,
-        }];
-        let hits = sources_of(&root_dir.join("slot.sav").to_string_lossy(), &pairs);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].1, "");
-        assert!(hits[0].2 && hits[0].3);
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn busy_guard_restores_flag_after_unwind() {
-        assert!(!BUSY.with(Cell::get));
-        let res = std::panic::catch_unwind(|| {
-            let _g = Busy::enter();
-            assert!(BUSY.with(Cell::get));
-            panic!("simulated failure");
-        });
-        assert!(res.is_err());
-        assert!(!BUSY.with(Cell::get));
-    }
-
-    #[test]
-    fn ansi_rejects_null_low_and_unmapped_pointers() {
-        assert_eq!(ansi(std::ptr::null()), None);
-        assert_eq!(ansi(0x1234 as *const u8), None);
-        assert_eq!(ansi(0x0001_0000 as *const u8), None);
-        assert_eq!(ansi(c"save.dat".as_ptr().cast()), Some("save.dat".into()));
     }
 }

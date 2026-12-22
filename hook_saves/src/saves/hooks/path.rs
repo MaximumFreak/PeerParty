@@ -1,0 +1,400 @@
+//! Path-width abstraction, intent classification, and error helpers for `saves::hooks`.
+
+use crate::saves::vfs::{self, Intent, Route};
+use crate::saves::{BUSY, ansi, touch, touch_a};
+use crate::sys::read;
+
+/// A path the game passed, as the call should get it: None to pass the game's own, else
+/// the new path (NUL-terminated), or `Done` to answer the call without making it.
+pub(super) enum Own<T> {
+    Same,
+    To(Vec<T>),
+    Done,
+}
+
+fn route_str(path: Option<String>, intent: Intent) -> Route {
+    path.map_or(Route::Same, |p| vfs::route(&p, intent))
+}
+
+/// Encodes `p` as NUL-terminated ANSI (`CP_ACP`); when `reject_lossy` is true, returns
+/// `None` if any character cannot be represented in the active code page.
+fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Globalization::{
+        CP_SYMBOL, CP_UTF7, CP_UTF8, GetACP, WideCharToMultiByte,
+    };
+    const CP_GB18030: u32 = 54936;
+    let w: Vec<u16> = p.encode_utf16().collect();
+    // SAFETY: `GetACP` takes no pointers and has no preconditions.
+    let acp = unsafe { GetACP() };
+    // SAFETY: Sizing query only; `w` is a live UTF-16 slice and output buffer is null with size 0.
+    let n = unsafe {
+        WideCharToMultiByte(
+            acp,
+            0,
+            w.as_ptr(),
+            w.len() as i32,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if n <= 0 {
+        return None;
+    }
+    let mut out = vec![0u8; n as usize + 1];
+    let mut lossy = 0i32;
+    // Windows rejects non-null `lpUsedDefaultChar` with ERROR_INVALID_PARAMETER for
+    // UTF-7, UTF-8, symbol, and GB18030 code pages.
+    let lossy_ptr = if reject_lossy && !matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
+        &mut lossy as *mut i32
+    } else {
+        std::ptr::null_mut()
+    };
+    // SAFETY: `w` is a live UTF-16 slice and `out` has capacity for `n` bytes plus NUL.
+    let written = unsafe {
+        WideCharToMultiByte(
+            acp,
+            0,
+            w.as_ptr(),
+            w.len() as i32,
+            out.as_mut_ptr(),
+            n,
+            std::ptr::null(),
+            lossy_ptr,
+        )
+    };
+    if written <= 0 || (reject_lossy && lossy != 0) {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Character-width abstraction for Win32 `W` (`u16`) and `A` (`u8`) file path detours.
+pub(super) trait PathChar: Copy + std::panic::RefUnwindSafe {
+    fn own(name: *const Self, intent: Intent) -> Own<Self>;
+    fn ini(name: *const Self, intent: Intent) -> Own<Self>;
+    fn touch(name: *const Self);
+    fn read_str(name: *const Self) -> Option<String>;
+    fn refuse_open(name: *const Self) -> bool;
+    fn opened(name: *const Self, handle: isize);
+    fn check_listing(_name: *const Self) {}
+}
+
+impl PathChar for u16 {
+    fn own(name: *const Self, intent: Intent) -> Own<Self> {
+        if name.is_null() || !vfs::active() || BUSY.with(|b| b.get()) {
+            return Own::Same;
+        }
+        BUSY.with(|b| b.set(true));
+        let r = std::panic::catch_unwind(|| {
+            // SAFETY: `name` is the non-null UTF-16 path passed to the hooked Win32 API.
+            unsafe { vfs::route_w(name, intent) }
+        })
+        .unwrap_or(Route::Same);
+        BUSY.with(|b| b.set(false));
+        match r {
+            Route::Same => Own::Same,
+            Route::To(p) => Own::To(p.encode_utf16().chain(Some(0)).collect()),
+            Route::Done => Own::Done,
+        }
+    }
+
+    fn ini(name: *const Self, intent: Intent) -> Own<Self> {
+        if name.is_null()
+            || !matches!(
+                intent,
+                Intent::Read | Intent::Write | Intent::WriteExisting | Intent::Create
+            )
+            || BUSY.with(|b| b.get())
+            || crate::window::virtual_size().is_none()
+            || !crate::saves::screen_ini::active(intent)
+        {
+            return Own::Same;
+        }
+        BUSY.with(|b| b.set(true));
+        let r = std::panic::catch_unwind(|| {
+            // SAFETY: `name` is the non-null UTF-16 path passed to the hooked Win32 API.
+            if !unsafe { might_be_screen_ini_w(name) } {
+                return None;
+            }
+            read::wstr(name as usize).and_then(|p| crate::saves::screen_ini::route(&p, intent))
+        })
+        .unwrap_or(None);
+        BUSY.with(|b| b.set(false));
+        r.map_or(Own::Same, |p| {
+            Own::To(p.encode_utf16().chain(Some(0)).collect())
+        })
+    }
+
+    fn touch(name: *const Self) {
+        touch(name);
+    }
+
+    fn read_str(name: *const Self) -> Option<String> {
+        read::wstr(name as usize)
+    }
+
+    fn refuse_open(name: *const Self) -> bool {
+        // SAFETY: `name` is the UTF-16 device path passed to `CreateFile*`.
+        unsafe { crate::input::refuse_open_w(name) }
+    }
+
+    fn opened(name: *const Self, handle: isize) {
+        // SAFETY: `name` is the UTF-16 device path passed to `CreateFile*` and `handle` is its result.
+        unsafe { crate::input::opened_w(name, handle) };
+    }
+
+    fn check_listing(name: *const Self) {
+        if vfs::state().is_some_and(|s| s.slot != 0)
+            && let Some(p) = read::wstr(name as usize)
+        {
+            in_game_dir_listing(&p);
+        }
+    }
+}
+
+impl PathChar for u8 {
+    fn own(name: *const Self, intent: Intent) -> Own<Self> {
+        if name.is_null() || !vfs::active() || BUSY.with(|b| b.get()) {
+            return Own::Same;
+        }
+        BUSY.with(|b| b.set(true));
+        let r = std::panic::catch_unwind(|| route_str(ansi(name), intent)).unwrap_or(Route::Same);
+        BUSY.with(|b| b.set(false));
+        match r {
+            Route::Same => Own::Same,
+            Route::Done => Own::Done,
+            Route::To(p) => encode_ansi(&p, false).map_or(Own::Same, Own::To),
+        }
+    }
+
+    fn ini(name: *const Self, intent: Intent) -> Own<Self> {
+        if name.is_null()
+            || !matches!(
+                intent,
+                Intent::Read | Intent::Write | Intent::WriteExisting | Intent::Create
+            )
+            || BUSY.with(|b| b.get())
+            || crate::window::virtual_size().is_none()
+            || !crate::saves::screen_ini::active(intent)
+        {
+            return Own::Same;
+        }
+        BUSY.with(|b| b.set(true));
+        let r = std::panic::catch_unwind(|| {
+            ansi(name).and_then(|p| crate::saves::screen_ini::route(&p, intent))
+        })
+        .unwrap_or(None);
+        BUSY.with(|b| b.set(false));
+        r.and_then(|p| encode_ansi(&p, true))
+            .map_or(Own::Same, Own::To)
+    }
+
+    fn touch(name: *const Self) {
+        touch_a(name);
+    }
+
+    fn read_str(name: *const Self) -> Option<String> {
+        ansi(name)
+    }
+
+    fn refuse_open(name: *const Self) -> bool {
+        // SAFETY: `name` is the ANSI device path passed to `CreateFile*`.
+        unsafe { crate::input::refuse_open_a(name) }
+    }
+
+    fn opened(name: *const Self, handle: isize) {
+        // SAFETY: `name` is the ANSI device path passed to `CreateFile*` and `handle` is its result.
+        unsafe { crate::input::opened_a(name, handle) };
+    }
+}
+
+/// Fast UTF-16 extension pre-filter for `ini`: rejects binary assets (`.pak`, `.uasset`,
+/// `.dds`, `.dll`, etc.) without allocating a UTF-8 `String`.
+/// Returns `true` for extensionless files, paths longer than 512 code units, or any
+/// extension in `screen_learn::TEXT_EXTS`.
+///
+/// # Safety
+/// `name` may be any pointer; low/null pointers are rejected before reading and reads are
+/// bounded by `readable_end`.
+pub(super) unsafe fn might_be_screen_ini_w(name: *const u16) -> bool {
+    // Reject null and Windows null-guard low pointers without a kernel VirtualQuery.
+    if (name as usize) < 0x10000 {
+        return false;
+    }
+    let Some(end) = crate::sys::win::readable_end(name as usize) else {
+        return false;
+    };
+    let max_units = ((end - name as usize) / 2).min(512);
+    let mut len = 0usize;
+    let mut last_sep: Option<usize> = None;
+    let mut last_dot: Option<usize> = None;
+    while len < max_units {
+        // SAFETY: `len < max_units` stays within the readable region reported by `readable_end`.
+        let ch = unsafe { name.add(len).read_unaligned() };
+        if ch == 0 {
+            break;
+        }
+        if ch == b'\\' as u16 || ch == b'/' as u16 {
+            last_sep = Some(len);
+            last_dot = None;
+        } else if ch == b'.' as u16 {
+            last_dot = Some(len);
+        }
+        len += 1;
+    }
+    if len == 512 {
+        return true;
+    }
+    if len == max_units {
+        return false;
+    }
+    let name_start = last_sep.map_or(0, |i| i + 1);
+    if name_start >= len {
+        return false;
+    }
+    let Some(dot) = last_dot else {
+        return true;
+    };
+    let ext_len = len - (dot + 1);
+    if ext_len == 0 || ext_len > 16 {
+        return false;
+    }
+    let mut ext = [0u8; 16];
+    for (i, slot) in ext[..ext_len].iter_mut().enumerate() {
+        // SAFETY: `dot + 1 + i < len < max_units` stays within the readable region.
+        let ch = unsafe { name.add(dot + 1 + i).read_unaligned() };
+        if ch > 0x7f {
+            return false;
+        }
+        *slot = (ch as u8).to_ascii_lowercase();
+    }
+    crate::saves::screen_learn::TEXT_EXTS
+        .iter()
+        .any(|e| e.as_bytes() == &ext[..ext_len])
+}
+
+/// A move's source the call moved away (vfs.rs `gone`).
+pub(super) fn gone_path<C: PathChar>(name: *const C) {
+    if name.is_null() || !vfs::active() || BUSY.with(|b| b.get()) {
+        return;
+    }
+    BUSY.with(|b| b.set(true));
+    let _ = std::panic::catch_unwind(|| C::read_str(name).map(|p| vfs::gone(&p)));
+    BUSY.with(|b| b.set(false));
+}
+
+/// Official-mode Demonware cache snapshot: when the game writes or renames a file into
+/// its `LPC\` folder against official servers, copy finalized files into PeerParty's
+/// local publisher-file cache. Zero cost when Demonware isn't in `official` mode.
+pub(super) fn harvest_path<C: PathChar>(name: *const C, finalized: bool) {
+    if name.is_null() || !crate::demonware::storage::harvest_wanted() || BUSY.with(|b| b.get()) {
+        return;
+    }
+    BUSY.with(|b| b.set(true));
+    let _ = std::panic::catch_unwind(|| {
+        if let Some(p) = C::read_str(name) {
+            crate::demonware::storage::note_lpc_write(&p, finalized);
+        }
+    });
+    BUSY.with(|b| b.set(false));
+}
+
+/// Whether CreateFile's access and disposition write, make or only read.
+pub fn open_intent(access: u32, disposition: u32, flags: u32) -> Intent {
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+    const WRITES: u32 = 0x2 | 0x4 | 0x10 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000; // data, append, EA, attributes, delete, DAC, owner
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    match disposition {
+        // CREATE_ALWAYS (2) unconditionally replaces the file; CREATE_NEW (1) and
+        // OPEN_ALWAYS (4) can create a missing file; TRUNCATE_EXISTING (5) and
+        // OPEN_EXISTING (3) with write access only modify an existing file.
+        2 => Intent::Create,
+        1 | 4 => Intent::Write,
+        5 => Intent::WriteExisting,
+        _ if access & (GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED | WRITES) != 0
+            || flags & DELETE_ON_CLOSE != 0 =>
+        {
+            Intent::WriteExisting
+        }
+        _ => Intent::Read,
+    }
+}
+
+pub(super) const TRUE: i32 = 1;
+/// `MOVEFILE_COPY_ALLOWED`: a player's own folder may be on another drive than the path
+/// the game named.
+pub(super) const COPY_ALLOWED: u32 = 0x2;
+/// `MOVEFILE_DELAY_UNTIL_REBOOT`: mutually exclusive with `MOVEFILE_COPY_ALLOWED`
+/// (Windows fails `MoveFileEx` with `ERROR_INVALID_PARAMETER` if both are set).
+pub(super) const DELAY_UNTIL_REBOOT: u32 = 0x4;
+
+/// Adds `MOVEFILE_COPY_ALLOWED` when a move was redirected across volumes, unless
+/// `MOVEFILE_DELAY_UNTIL_REBOOT` is requested.
+pub(super) fn move_flags(flags: u32, redirected: bool) -> u32 {
+    if redirected && flags & DELAY_UNTIL_REBOOT == 0 {
+        flags | COPY_ALLOWED
+    } else {
+        flags
+    }
+}
+
+/// Whether either path of a move was sent elsewhere: then copying across drives is let.
+pub(super) fn moved<T>(a: &Own<T>, b: &Own<T>) -> bool {
+    matches!(a, Own::To(_)) || matches!(b, Own::To(_))
+}
+
+/// A split-screen copy can't open another player's game controller (input/device.rs).
+pub(super) fn not_there() -> isize {
+    // SAFETY: `SetLastError` only updates this thread's last-error slot.
+    unsafe {
+        windows_sys::Win32::Foundation::SetLastError(
+            windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND,
+        )
+    };
+    -1
+}
+
+/// A call answered done without making it (`Route::Done`).
+pub(super) fn done() -> i32 {
+    // SAFETY: `SetLastError` only updates this thread's last-error slot.
+    unsafe { windows_sys::Win32::Foundation::SetLastError(0) };
+    TRUE
+}
+
+/// A call answered with failure without making it: sets `LastError` so callers never see a
+/// stale error code from a previous API call.
+pub(super) fn fail<R>(err: u32, ret: R) -> R {
+    // SAFETY: `SetLastError` only updates this thread's last-error slot.
+    unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
+    ret
+}
+
+/// Missing trampoline fallback for handle-returning detours (`INVALID_HANDLE_VALUE`).
+pub(super) fn missing_trampoline_handle() -> isize {
+    fail(windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND, -1)
+}
+
+/// A later player lists a folder in the game's folder: its own files there aren't in it.
+fn in_game_dir_listing(pattern: &str) {
+    let Some(st) = vfs::state() else { return };
+    if BUSY.with(|b| b.get()) {
+        return;
+    }
+    BUSY.with(|b| b.set(true));
+    let _ = std::panic::catch_unwind(|| {
+        if let Some(full) = vfs::full_path(pattern)
+            && matches!(
+                st.compiled.classify_cow(&full),
+                Some((peerparty_protocol::saves::Zone::GameDir, _))
+            )
+        {
+            vfs::listing_gap(&full);
+        }
+    });
+    BUSY.with(|b| b.set(false));
+}

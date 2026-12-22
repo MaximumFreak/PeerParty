@@ -1,0 +1,293 @@
+//! File-tree copying, backup rotation, and atomic store writes for `saves`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+use crate::log;
+
+use super::STATE;
+
+/// Copies what is newer under `from` to `to`. A link or junction inside the save is
+/// left out: following one would copy what `size_of_tree` didn't count (it doesn't
+/// follow them), and one pointing back up would never end. `from` itself is followed.
+pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
+    let meta = std::fs::metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        let mut n = 0;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            if entry.file_type()?.is_symlink() {
+                log!("saves: {} is a link; not copied", entry.path().display());
+                continue;
+            }
+            n += copy_newer(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(n);
+    }
+    let newer = match std::fs::metadata(to) {
+        Ok(dest) => match (meta.modified(), dest.modified()) {
+            (Ok(a), Ok(b)) => a > b,
+            _ => false,
+        },
+        Err(_) => true,
+    };
+    if !newer {
+        return Ok(0);
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(from, to)?;
+    Ok(1)
+}
+
+/// Bytes under `p`, stopping once past `cap`. Follows `p` itself (matching `copy_newer`),
+/// while skipping symlinks/junctions encountered inside the tree.
+pub(super) fn size_of_tree(p: &Path, cap: u64) -> u64 {
+    fn walk(p: &Path, cap: u64, follow_root: bool) -> u64 {
+        let meta = if follow_root {
+            std::fs::metadata(p)
+        } else {
+            std::fs::symlink_metadata(p)
+        };
+        let Ok(meta) = meta else {
+            return 0;
+        };
+        if !follow_root && meta.file_type().is_symlink() {
+            return 0;
+        }
+        if !meta.is_dir() {
+            return meta.len();
+        }
+        let mut total = 0;
+        for entry in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            total += walk(&entry.path(), cap.saturating_sub(total), false);
+            if total > cap {
+                break;
+            }
+        }
+        total
+    }
+    walk(p, cap, true)
+}
+
+/// Copies `from` to `to`, which doesn't exist: into a temporary name beside it first, so
+/// a copy cut short (the game closed mid-way) never passes for a finished one.
+pub(super) fn copy_fresh(from: &Path, to: &Path) -> std::io::Result<usize> {
+    let (tmp, n) = stage_copy(from, to)?;
+    if let Err(e) = std::fs::rename(&tmp, to) {
+        drop_staged(&tmp);
+        return Err(e);
+    }
+    Ok(n)
+}
+
+/// All of `from` copied to `<to>.peerparty-copy`, for a rename onto `to` once it's
+/// whole: (that path, the files copied).
+fn stage_copy(from: &Path, to: &Path) -> std::io::Result<(PathBuf, usize)> {
+    let mut tmp = to.as_os_str().to_owned();
+    tmp.push(".peerparty-copy");
+    let tmp = PathBuf::from(tmp);
+    if tmp.is_dir() {
+        std::fs::remove_dir_all(&tmp)?;
+    } else if tmp.exists() {
+        remove_staged_file(&tmp)?;
+    }
+    match copy_newer(from, &tmp) {
+        Ok(n) => Ok((tmp, n)),
+        Err(e) => {
+            drop_staged(&tmp);
+            Err(e)
+        }
+    }
+}
+
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "Windows-only staged file removal clears read-only attribute before retry"
+)]
+fn remove_staged_file(p: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if let Ok(meta) = std::fs::symlink_metadata(p) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(p, perms);
+                    return std::fs::remove_file(p);
+                }
+            }
+            Err(e)
+        }
+        other => other,
+    }
+}
+
+fn drop_staged(tmp: &Path) {
+    let _ = if tmp.is_dir() {
+        std::fs::remove_dir_all(tmp)
+    } else {
+        remove_staged_file(tmp)
+    };
+}
+
+/// How many of a save's earlier versions `replace` keeps beside it.
+const BACKUPS: usize = 3;
+
+/// `<save>.peerparty-before`, then `-2`, `-3`: the save `replace` moved aside, newest
+/// first.
+fn backup_name(save: &Path, n: usize) -> PathBuf {
+    let mut name = save.as_os_str().to_owned();
+    name.push(if n <= 1 {
+        ".peerparty-before".to_string()
+    } else {
+        format!(".peerparty-before-{n}")
+    });
+    PathBuf::from(name)
+}
+
+pub(super) fn remove_any(p: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+        // A link to a folder (a junction too) goes as a folder; what it points to stays.
+        Ok(m) if m.is_symlink() && std::fs::metadata(p).is_ok_and(|t| t.is_dir()) => {
+            std::fs::remove_dir(p)
+        }
+        Ok(_) => std::fs::remove_file(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `--copy-saves`: `to` becomes a copy of all of `from`. What was at `to` is moved
+/// aside first (`backup_name`, the older backups shifted along and the oldest dropped);
+/// if it can't be, nothing is copied and `to` stays as it was. Returns the files copied
+/// and the backup made, if there was anything to back up.
+pub(super) fn replace(from: &Path, to: &Path) -> std::io::Result<(usize, Option<PathBuf>)> {
+    // The copy is made whole first: one that fails (a full disk, a locked file) leaves
+    // the save and its backups as they were, none shifted along or dropped.
+    let (tmp, n) = stage_copy(from, to)?;
+    let mut backup = None;
+    if std::fs::symlink_metadata(to).is_ok() {
+        let rotate = || -> std::io::Result<PathBuf> {
+            remove_any(&backup_name(to, BACKUPS))?;
+            for n in (1..BACKUPS).rev() {
+                let older = backup_name(to, n);
+                if std::fs::symlink_metadata(&older).is_ok() {
+                    std::fs::rename(&older, backup_name(to, n + 1))?;
+                }
+            }
+            let first = backup_name(to, 1);
+            std::fs::rename(to, &first)?;
+            Ok(first)
+        };
+        match rotate() {
+            Ok(first) => backup = Some(first),
+            Err(e) => {
+                drop_staged(&tmp);
+                return Err(e);
+            }
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, to) {
+        // What was there goes back.
+        drop_staged(&tmp);
+        if let Some(b) = &backup {
+            let _ = remove_any(to);
+            let _ = std::fs::rename(b, to);
+        }
+        return Err(e);
+    }
+    Ok((n, backup))
+}
+
+/// Whether a root `sources_of` found can be a save to copy. Not a device path (a named
+/// pipe can carry an id, and even looking at one opens it), not Steam's own folder for
+/// an account (`userdata\<account id>`: every game's cloud files and settings, not
+/// this game's save), not PeerParty's own peer board or identity slots (a copy's
+/// `.peer` file carries its hex peer id), and not under the temp folder.
+pub(super) fn worth_copying(root: &str, temp: Option<&str>) -> bool {
+    let lower = root.replace('/', "\\").to_ascii_lowercase();
+    if lower.starts_with(r"\\.\")
+        || lower.starts_with(r"\\?\globalroot")
+        || lower.starts_with(r"\\?\pipe\")
+        || lower.starts_with(r"\\?\unc\.\")
+    {
+        return false;
+    }
+    let parts: Vec<&str> = lower.trim_end_matches('\\').split('\\').collect();
+    if parts.len() >= 2 && parts[parts.len() - 2] == "userdata" {
+        return false;
+    }
+    if parts
+        .windows(2)
+        .any(|w| w[0] == "peerparty" && (w[1] == "peers" || w[1] == "identity"))
+    {
+        return false;
+    }
+    let temp = temp
+        .map(|t| {
+            t.replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_ascii_lowercase()
+        })
+        .filter(|t| !t.is_empty());
+    !temp.is_some_and(|t| lower.starts_with(&format!("{t}\\")))
+}
+
+pub(super) fn is_empty_dir(p: &Path) -> bool {
+    std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none())
+}
+
+/// A store file that is there but can't be read as one (damaged, or not ours) is moved
+/// aside to `<name>.unreadable-<seconds>`, so the empty store that replaces it doesn't
+/// overwrite what may still be recovered by hand. Logged with `what`.
+pub fn set_aside_unreadable(path: &Path, what: &str) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".unreadable-{secs}"));
+    let aside = path.with_file_name(name);
+    match std::fs::rename(path, &aside) {
+        Ok(()) => log!(
+            "{what}: {} couldn't be read; kept as {} and started empty",
+            path.display(),
+            aside.display()
+        ),
+        Err(e) => log!(
+            "{what}: {} couldn't be read, nor moved aside ({e})",
+            path.display()
+        ),
+    }
+}
+
+/// Writes a whole file (a save store) so that a crash, a power cut or a full disk
+/// mid-write leaves the old one whole: the data goes to a file in a `.peerparty-writing`
+/// folder beside it, is flushed to the disk, then takes the old one's place in one step
+/// (a rename within the volume). Listings of the store see files only, not that folder.
+pub fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let work = dir.join(".peerparty-writing");
+    std::fs::create_dir_all(&work)?;
+    let mut tmp_name = std::ffi::OsString::from(format!(
+        "{}-{}-",
+        std::process::id(),
+        STATE.write_next.fetch_add(1, Ordering::Relaxed)
+    ));
+    tmp_name.push(name);
+    let tmp = work.join(tmp_name);
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(data)?;
+        f.sync_all()
+    });
+    let done = written.and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let _ = std::fs::remove_dir(&work);
+    done
+}

@@ -107,10 +107,12 @@ static CLIENT_GET_PROFILING: DetourSlot<ClientRecvOutPtrFn> = DetourSlot::new();
 fn alloc_com_str(s: &str) -> *mut c_char {
     let bytes = s.as_bytes();
     let len = bytes.len();
+    // SAFETY: `CoTaskMemAlloc` takes a byte count and returns a newly allocated block or null.
     let ptr = unsafe { CoTaskMemAlloc(len + 1) } as *mut u8;
     if ptr.is_null() {
         return std::ptr::null_mut();
     }
+    // SAFETY: `ptr` is non-null and uniquely allocated for `len + 1` bytes; `bytes` does not overlap.
     unsafe {
         if len > 0 {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
@@ -164,6 +166,7 @@ crate::sys::ffi::ffi_fn! {
             None
         };
         let target = c_new.as_ref().map_or(url, |c| c.as_ptr());
+        // SAFETY: `target` is either the caller's pointer or our live `CString` for this call.
         MATCHER_CREATE.call_or(std::ptr::null_mut(), |orig| unsafe { orig.call(target) })
     }
 }
@@ -192,6 +195,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             client::delete(h);
         } else {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientDelete` export.
             CLIENT_DELETE.call_or((), |orig| unsafe { orig.call(handle) });
         }
     }
@@ -203,6 +207,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             alloc_com_str(client::start_connection(h))
         } else {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientStartConnection` export.
             CLIENT_START_CONN.call_or(std::ptr::null_mut(), |orig| unsafe { orig.call(handle) })
         }
     }
@@ -216,6 +221,7 @@ crate::sys::ffi::ffi_fn! {
                 client::connect(h, &ans);
             }
         } else {
+            // SAFETY: Forwards unmanaged handle and answer string directly to the original `ClientConnect` export.
             CLIENT_CONNECT.call_or((), |orig| unsafe { orig.call(handle, server_answer) });
         }
     }
@@ -227,6 +233,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             client::disconnect(h);
         } else {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientDisconnect` export.
             CLIENT_DISCONNECT.call_or((), |orig| unsafe { orig.call(handle) });
         }
     }
@@ -236,6 +243,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_client_set_auto_disc(handle: *mut c_void, enabled: u8) {
         let h = handle as usize;
         if !client::is_managed_handle(h) {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientSetAutoDisconnectEnabled` export.
             CLIENT_SET_AUTO_DISC.call_or((), |orig| unsafe { orig.call(handle, enabled) });
         }
     }
@@ -245,6 +253,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_client_bump_auto_disc(handle: *mut c_void) {
         let h = handle as usize;
         if !client::is_managed_handle(h) {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientBumpAutoDisconnectTime` export.
             CLIENT_BUMP_AUTO_DISC.call_or((), |orig| unsafe { orig.call(handle) });
         }
     }
@@ -261,6 +270,7 @@ crate::sys::ffi::ffi_fn! {
                 return 0;
             }
             if let Some(ev) = client::poll_state_event(h) {
+                // SAFETY: `out_event` is non-null and provided by the caller to receive the event struct.
                 unsafe {
                     (*out_event).event_code = ev.code;
                     (*out_event).message = alloc_com_str(&ev.message);
@@ -271,6 +281,7 @@ crate::sys::ffi::ffi_fn! {
                 0
             }
         } else {
+            // SAFETY: Forwards unmanaged handle and output pointer to the original `ClientGetStateEvent` export.
             CLIENT_GET_STATE.call_or(0, |orig| unsafe { orig.call(handle, out_event) })
         }
     }
@@ -282,6 +293,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             client::client_id(h)
         } else {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientGetClientID` export.
             CLIENT_GET_ID.call_or(-1, |orig| unsafe { orig.call(handle) })
         }
     }
@@ -293,6 +305,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             client::room_time(h)
         } else {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientGetRoomTime` export.
             CLIENT_GET_TIME.call_or(0.0, |orig| unsafe { orig.call(handle) })
         }
     }
@@ -304,6 +317,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             client::ping(h)
         } else {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientGetPing` export.
             CLIENT_GET_PING.call_or(0.0, |orig| unsafe { orig.call(handle) })
         }
     }
@@ -319,6 +333,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             if !out_stats.is_null() {
                 let s = client::stats(h);
+                // SAFETY: `out_stats` is non-null and provided by the caller to receive the stats struct.
                 unsafe {
                     (*out_stats) = ConnectionStatisticsBridged {
                         stats_ready: 1,
@@ -336,6 +351,7 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
         } else {
+            // SAFETY: Forwards unmanaged handle and output pointer to the original `ClientGetConnectionStatistics` export.
             CLIENT_GET_STATS.call_or((), |orig| unsafe { orig.call(handle, out_stats, channels) });
         }
     }
@@ -358,6 +374,7 @@ crate::sys::ffi::ffi_fn! {
             {
                 return 0;
             }
+            // SAFETY: `len` is bounded by `MAX_CLIENT_MSG_LEN` and non-empty ranges were checked readable.
             let Some(slice) =
                 (unsafe { crate::sys::ffi::bounded_bytes(data, len, MAX_CLIENT_MSG_LEN) })
             else {
@@ -365,6 +382,7 @@ crate::sys::ffi::ffi_fn! {
             };
             u8::from(client::send_persistence(h, slice, reliable != 0))
         } else {
+            // SAFETY: Forwards unmanaged handle and buffer arguments to the original `ClientSendPersistenceMessage` export.
             CLIENT_SEND_PERSIST.call_or(0, |orig| unsafe {
                 orig.call(handle, data, data_len, reliable)
             })
@@ -383,6 +401,7 @@ crate::sys::ffi::ffi_fn! {
                 return 0;
             }
             if let Some((cid, len, reliable)) = client::poll_persistence(h) {
+                // SAFETY: `out_evt` is non-null and provided by the caller to receive the event struct.
                 unsafe {
                     (*out_evt) = PersistenceMessageEvent {
                         client_id: cid,
@@ -395,6 +414,7 @@ crate::sys::ffi::ffi_fn! {
                 0
             }
         } else {
+            // SAFETY: Forwards unmanaged handle and output pointer to the original `ClientReceiveIncomingPersistenceMessage` export.
             CLIENT_RECV_PERSIST.call_or(0, |orig| unsafe { orig.call(handle, out_evt) })
         }
     }
@@ -416,17 +436,20 @@ crate::sys::ffi::ffi_fn! {
                 return 0;
             };
             if !msg.is_empty() {
+                // SAFETY: `take_persistence_data_if_fits` ensures `data` is non-null and `msg.len() <= cap`.
                 unsafe {
                     std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
                 }
             }
             if cap > msg.len() && !data.is_null() {
+                // SAFETY: `data` is non-null with capacity `cap > msg.len()`, so trailing bytes are in bounds.
                 unsafe {
                     std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
                 }
             }
             1
         } else {
+            // SAFETY: Forwards unmanaged handle and buffer arguments to the original `ClientReceiveIncomingPersistenceMessageData` export.
             CLIENT_RECV_PERSIST_DATA.call_or(0, |orig| unsafe { orig.call(handle, data, data_len) })
         }
     }
@@ -449,6 +472,7 @@ crate::sys::ffi::ffi_fn! {
             {
                 return 0;
             }
+            // SAFETY: `len` is bounded by `MAX_CLIENT_MSG_LEN` and non-empty ranges were checked readable.
             let Some(slice) =
                 (unsafe { crate::sys::ffi::bounded_bytes(data, len, MAX_CLIENT_MSG_LEN) })
             else {
@@ -456,6 +480,7 @@ crate::sys::ffi::ffi_fn! {
             };
             u8::from(client::send_rpc(h, slice, reliable != 0))
         } else {
+            // SAFETY: Forwards unmanaged handle and buffer arguments to the original `ClientSendRPCMessage` export.
             CLIENT_SEND_RPC.call_or(0, |orig| unsafe { orig.call(handle, data, data_len, reliable) })
         }
     }
@@ -472,6 +497,7 @@ crate::sys::ffi::ffi_fn! {
                 return 0;
             }
             if let Some((cid, len, reliable)) = client::poll_rpc(h) {
+                // SAFETY: `out_evt` is non-null and provided by the caller to receive the event struct.
                 unsafe {
                     (*out_evt) = RpcMessageEvent {
                         client_id: cid,
@@ -484,6 +510,7 @@ crate::sys::ffi::ffi_fn! {
                 0
             }
         } else {
+            // SAFETY: Forwards unmanaged handle and output pointer to the original `ClientReceiveIncomingRPCMessage` export.
             CLIENT_RECV_RPC.call_or(0, |orig| unsafe { orig.call(handle, out_evt) })
         }
     }
@@ -505,17 +532,20 @@ crate::sys::ffi::ffi_fn! {
                 return 0;
             };
             if !msg.is_empty() {
+                // SAFETY: `take_rpc_data_if_fits` ensures `data` is non-null and `msg.len() <= cap`.
                 unsafe {
                     std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
                 }
             }
             if cap > msg.len() && !data.is_null() {
+                // SAFETY: `data` is non-null with capacity `cap > msg.len()`, so trailing bytes are in bounds.
                 unsafe {
                     std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
                 }
             }
             1
         } else {
+            // SAFETY: Forwards unmanaged handle and buffer arguments to the original `ClientReceiveIncomingRPCMessageData` export.
             CLIENT_RECV_RPC_DATA.call_or(0, |orig| unsafe { orig.call(handle, data, data_len) })
         }
     }
@@ -527,6 +557,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             0
         } else {
+            // SAFETY: Forwards unmanaged handle and output pointer to the original `ClientReceiveIncomingAudioStreamEvent` export.
             CLIENT_RECV_AUDIO.call_or(0, |orig| unsafe { orig.call(handle, out_evt) })
         }
     }
@@ -538,6 +569,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             1
         } else {
+            // SAFETY: Forwards unmanaged handle directly to the original `ClientSetProfilingEnabled` export.
             CLIENT_SET_PROFILING.call_or(0, |orig| unsafe { orig.call(handle, enabled) })
         }
     }
@@ -549,6 +581,7 @@ crate::sys::ffi::ffi_fn! {
         if client::is_managed_handle(h) {
             0
         } else {
+            // SAFETY: Forwards unmanaged handle and output pointer to the original `ClientTryGetProfilingSample` export.
             CLIENT_GET_PROFILING.call_or(0, |orig| unsafe { orig.call(handle, out_sample) })
         }
     }

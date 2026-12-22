@@ -1,5 +1,7 @@
 //! Save-file isolation, VFS, registry, and screen-preference redirection layer for PeerParty.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_input as input;
 pub(crate) use peerparty_hook_rt::host::screen_prefs;
 
