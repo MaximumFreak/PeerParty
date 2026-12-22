@@ -8,6 +8,19 @@
 
 use std::fmt::Write as _;
 
+/// A parsed or constructed JSON value.
+///
+/// ```
+/// use peerparty_protocol::json::Json;
+///
+/// let steam_id: u64 = 76561198012345679;
+/// let doc = Json::parse(&format!(r#"{{"id":{steam_id},"ok":true,"name":"alice"}}"#))
+///     .expect("valid JSON");
+/// assert_eq!(doc.get_u64("id"), Some(steam_id));
+/// assert_eq!(doc.get_bool("ok"), Some(true));
+/// assert_eq!(doc.get_str("name"), Some("alice"));
+/// assert!(doc.get("missing").is_null());
+/// ```
 #[derive(Clone, Debug)]
 pub enum Json {
     Null,

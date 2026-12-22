@@ -24,12 +24,23 @@ const MAX_PNEXT_DEPTH: usize = 64;
 /// Summary of the first device-local Vulkan heap clamped by [`clamp_vulkan_budget_with`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VulkanBudgetClamp {
+    /// Reported `heapBudget` (bytes) before clamping.
     pub before: u64,
+    /// Clamped `heapBudget` (bytes) written back to the struct.
     pub capped: u64,
+    /// Total physical size (bytes) of the device-local heap.
     pub heap_size: u64,
 }
 
 /// Parses a `PEERPARTY_VRAM_SHARE` value into a valid fair-share divisor (`2..=16`).
+///
+/// ```
+/// use peerparty_vk_proto::vram::parse_vram_share;
+///
+/// assert_eq!(parse_vram_share(Some("4")), Some(4));
+/// assert_eq!(parse_vram_share(Some("1")), None);
+/// assert_eq!(parse_vram_share(Some("17")), None);
+/// ```
 pub fn parse_vram_share(raw: Option<&str>) -> Option<u32> {
     raw?.trim()
         .parse::<u32>()
@@ -39,6 +50,16 @@ pub fn parse_vram_share(raw: Option<&str>) -> Option<u32> {
 
 /// Computes the fair-share VRAM budget cap for one copy out of `share`, never exceeding
 /// `real_budget` and never double-dividing when the OS or driver already reduced `real_budget`.
+///
+/// ```
+/// use peerparty_vk_proto::vram::fair_budget;
+///
+/// const GIB: u64 = 1024 * 1024 * 1024;
+/// // 8 GiB GPU shared across 2 copies -> 85% * 8 GiB / 2.
+/// assert_eq!(fair_budget(8 * GIB, 7 * GIB, 2), (8 * GIB * 85 / 100) / 2);
+/// // Already lower than fair cap -> never double-divided.
+/// assert_eq!(fair_budget(8 * GIB, 2 * GIB, 2), 2 * GIB);
+/// ```
 pub fn fair_budget(physical_bytes: u64, real_budget: u64, share: u32) -> u64 {
     if share <= 1 || physical_bytes == 0 || real_budget == 0 {
         return real_budget;

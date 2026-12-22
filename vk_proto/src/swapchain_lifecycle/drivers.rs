@@ -406,8 +406,11 @@ pub fn submit_present_release<E, B: PresentBarrierBackend>(
 pub enum AcquireAttempt<S, W> {
     /// A slot was acquired; `status` is `VK_SUCCESS` or `VK_SUBOPTIMAL_KHR`.
     Acquired {
+        /// Index of the newly acquired swapchain slot.
         slot_idx: usize,
+        /// Acquire status (`VK_SUCCESS` or `VK_SUBOPTIMAL_KHR`).
         status: VkResult,
+        /// Platform-specific context forwarded to [`AcquireDriver::signal_acquire_sync`].
         signal_ctx: S,
     },
     /// No slot is currently free; caller may wait using `wait_ctx` and retry.
@@ -419,7 +422,9 @@ pub enum AcquireAttempt<S, W> {
 /// Platform driver for the shared `vkAcquireNextImage*KHR` retry, timeout, and
 /// semaphore/fence signaling loop in [`drive_acquire`].
 pub trait AcquireDriver {
+    /// Context returned by [`Self::try_acquire_step`] and consumed by [`Self::signal_acquire_sync`].
     type SignalCtx;
+    /// Context returned by [`Self::try_acquire_step`] and consumed by [`Self::wait_for_slot`].
     type WaitCtx;
 
     /// Attempts to acquire a free slot (typically under the swapchain state lock).
@@ -504,16 +509,22 @@ pub unsafe fn drive_acquire<D: AcquireDriver>(
 /// One virtual swapchain entry inside a multi-swapchain `vkQueuePresentKHR` batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentBatchItem {
+    /// Original index inside the caller's `pSwapchains` / `pImageIndices` / `pResults` arrays.
     pub batch_index: usize,
+    /// Virtual swapchain handle being presented.
     pub swapchain: VkSwapchainKHR,
+    /// Image slot index being presented.
     pub image_index: usize,
 }
 
 /// Outcome of presenting one virtual swapchain item inside [`drive_present_batch`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentVirtualOutcome {
+    /// Vulkan `VkResult` produced for this virtual swapchain.
     pub result: VkResult,
+    /// Whether this step consumed the batch's pending wait semaphores.
     pub consumed_waits: bool,
+    /// Optional completion semaphore carried forward to the next batch item.
     pub next_semaphore: Option<VkSemaphore>,
 }
 

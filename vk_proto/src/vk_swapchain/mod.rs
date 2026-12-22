@@ -43,6 +43,14 @@ pub const VIRTUAL_SWAPCHAIN_HANDLE_BASE: VkSwapchainKHR = 0x5050_5653_0000_0001;
 
 /// Lock-free monotonic allocator for synthetic `VkSwapchainKHR` handles starting at
 /// [`VIRTUAL_SWAPCHAIN_HANDLE_BASE`].
+///
+/// ```
+/// use peerparty_vk_proto::vk_swapchain::{VIRTUAL_SWAPCHAIN_HANDLE_BASE, VirtualHandleAllocator};
+///
+/// let alloc = VirtualHandleAllocator::new();
+/// assert_eq!(alloc.alloc(), VIRTUAL_SWAPCHAIN_HANDLE_BASE);
+/// assert_eq!(alloc.alloc(), VIRTUAL_SWAPCHAIN_HANDLE_BASE + 1);
+/// ```
 pub struct VirtualHandleAllocator(AtomicU64);
 
 impl Default for VirtualHandleAllocator {
@@ -139,14 +147,23 @@ pub fn is_virtual_swapchain_format_supported(vk_format: VkFormat) -> bool {
 /// creation request used to determine virtual-swapchain eligibility.
 #[derive(Clone, Copy, Debug)]
 pub struct VirtualSwapchainGeometry {
+    /// Requested swapchain width in pixels.
     pub width: u32,
+    /// Requested swapchain height in pixels.
     pub height: u32,
+    /// Requested `imageArrayLayers` (must be `1`).
     pub array_layers: u32,
+    /// Requested `minImageCount` (must be `<= SLOTS`).
     pub min_image_count: u32,
+    /// Requested `imageUsage` flags (must be non-zero).
     pub image_usage: VkFlags,
+    /// Requested `VkSwapchainCreateFlagsKHR`.
     pub flags: VkFlags,
+    /// Requested `imageSharingMode` (`EXCLUSIVE` or `CONCURRENT`).
     pub sharing_mode: u32,
+    /// Number of entries in `pQueueFamilyIndices`.
     pub queue_family_index_count: u32,
+    /// Whether `pQueueFamilyIndices` is non-null.
     pub has_queue_family_indices: bool,
 }
 
@@ -196,9 +213,13 @@ pub fn virtual_image_usage(requested_usage: VkFlags, ensure_color_attachment: bo
 /// Extracted image creation parameters derived from a `VkSwapchainCreateInfoKHR`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VirtualSwapchainImageParams {
+    /// Derived `VkImageCreateFlags` (e.g. `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT`).
     pub image_flags: VkFlags,
+    /// View formats extracted from `VkImageFormatListCreateInfo`, when mutable.
     pub view_formats: Vec<VkFormat>,
+    /// Queue family indices extracted when `sharing_mode == CONCURRENT`.
     pub queue_families: Vec<u32>,
+    /// Whether the swapchain uses `VK_SHARING_MODE_CONCURRENT`.
     pub is_concurrent: bool,
 }
 
@@ -382,7 +403,9 @@ pub fn find_readback_memory_type(
 /// Pre-copy and post-copy `VkImageMemoryBarrier` pairs for copying a swapchain image into
 /// an externally shared capture image (DMA-BUF on Linux, D3D11 shared texture on Windows).
 pub struct CaptureCopyBarriers {
+    /// Barriers recorded before `vkCmdCopyImage` (`[src, dst]`).
     pub before: [VkImageMemoryBarrier; 2],
+    /// Barriers recorded after `vkCmdCopyImage` (`[dst, src]`).
     pub after: [VkImageMemoryBarrier; 2],
 }
 
@@ -487,7 +510,9 @@ impl CaptureCopyBarriers {
 /// (`PRESENT_SRC_KHR -> TRANSFER_SRC_OPTIMAL` before `vkCmdCopyImageToBuffer`, and
 /// `TRANSFER_SRC_OPTIMAL -> PRESENT_SRC_KHR` after).
 pub struct ReadbackCopyBarriers {
+    /// Barrier recorded before `vkCmdCopyImageToBuffer`.
     pub before: VkImageMemoryBarrier,
+    /// Barrier recorded after `vkCmdCopyImageToBuffer`.
     pub after: VkImageMemoryBarrier,
 }
 
@@ -677,8 +702,11 @@ impl PresentWaitChain {
 /// Pre-populated `PRESENT_SRC_KHR -> GENERAL` + external queue-family ownership release
 /// barrier and pipeline stage masks for a virtual swapchain present submit.
 pub struct PresentReleaseBarrier {
+    /// Source pipeline stage mask derived from the swapchain's `imageUsage`.
     pub src_stage_mask: VkFlags,
+    /// Destination pipeline stage mask (`VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT`).
     pub dst_stage_mask: VkFlags,
+    /// Image memory barrier releasing ownership to `VK_QUEUE_FAMILY_EXTERNAL`.
     pub barrier: VkImageMemoryBarrier,
 }
 

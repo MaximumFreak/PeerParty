@@ -155,6 +155,5 @@
   "vk_layer/src/ipc.rs": 1235,
   "vk_layer/src/linux/swapchain.rs": 2066,
   "vk_layer/src/linux/virtual_hook_tests.rs": 2276,
-  "vk_layer/src/virtual_swapchain.rs": 1520,
-  "vk_proto/src/vk_ffi.rs": 2277
+  "vk_layer/src/virtual_swapchain.rs": 1520
 }
