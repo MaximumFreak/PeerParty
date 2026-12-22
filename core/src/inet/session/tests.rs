@@ -307,12 +307,15 @@ fn act_gone_marks_tunnel_down_before_closing_pipe() {
         read_timeout: Some(Duration::from_secs(2)),
     };
     let down_r = down.clone();
+    let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
     let t = thread::spawn(move || {
         let mut buf = [0u8; 8];
+        started_tx.send(()).unwrap();
         let n = reader.read(&mut buf).unwrap();
         (n, down_r.load(Ordering::Acquire))
     });
-    thread::sleep(Duration::from_millis(10));
+    started_rx.recv().unwrap();
+    thread::yield_now();
     let mut acts = ActBuf::default();
     acts.push(Act::Gone(Some(bridge), true));
     crate::inet::run(&sh, &mut acts);
@@ -679,19 +682,20 @@ fn direct_writer_backpressure_wakes_on_own_session_ack_and_removal() {
         tx: Box::default(),
     };
 
+    fn wait_for_waiter(slot: &SessionSlot, msg: &str) {
+        let wait_start = Instant::now();
+        while slot.drain_waiters.load(Ordering::Relaxed) == 0 {
+            assert!(wait_start.elapsed() < Duration::from_secs(1), "{msg}");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     let handle = thread::spawn(move || {
         writer.write_all(b"after-ack")?;
         Ok::<DirectWriter, io::Error>(writer)
     });
 
-    let wait_start = Instant::now();
-    while slot.drain_waiters.load(Ordering::Relaxed) == 0 {
-        assert!(
-            wait_start.elapsed() < Duration::from_secs(1),
-            "DirectWriter did not enter backpressure wait"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
+    wait_for_waiter(&slot, "DirectWriter did not enter backpressure wait");
 
     // Deliver an F_ACK freeing the 16 in-flight segments so backlog drops below MAX_QUEUED.
     let mut ack_pkt = head(T_DATA).to_vec();
@@ -716,14 +720,7 @@ fn direct_writer_backpressure_wakes_on_own_session_ack_and_removal() {
         assert!(s.stream.backlog() >= stream::MAX_QUEUED);
     }
     let handle = thread::spawn(move || writer.write_all(b"after-remove"));
-    let wait_start = Instant::now();
-    while slot.drain_waiters.load(Ordering::Relaxed) == 0 {
-        assert!(
-            wait_start.elapsed() < Duration::from_secs(1),
-            "DirectWriter did not re-enter backpressure wait"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
+    wait_for_waiter(&slot, "DirectWriter did not re-enter backpressure wait");
     slot.inner.lock().removed = true;
     slot.notify_all();
     let err = handle.join().unwrap().unwrap_err();

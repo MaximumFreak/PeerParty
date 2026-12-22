@@ -21,7 +21,7 @@ mod public;
 mod two_peers;
 
 /// Default polling interval for [`wait_until`] and [`wait_for`].
-const POLL_STEP: Duration = Duration::from_millis(10);
+const POLL_STEP: Duration = Duration::from_millis(5);
 
 thread_local! {
     static TURN: std::cell::OnceCell<peerparty_core::test_ports::Turn> = const { std::cell::OnceCell::new() };

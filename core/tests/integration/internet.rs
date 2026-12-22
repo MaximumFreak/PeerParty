@@ -74,16 +74,15 @@ fn wait(lan: &Lan, seen: &mut Vec<Event>, secs: u64, want: impl Fn(&Event) -> bo
 }
 
 fn receive(lan: &Lan, chan: u8, secs: u64) -> Packet {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    loop {
+    super::wait_for(Duration::from_secs(secs), || {
         if let Some(p) = lan.receive(Some(chan)) {
-            return p;
+            return Some(p);
         }
         lan.tick();
         lan.poll();
-        assert!(Instant::now() < deadline, "no packet on channel {chan}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        None
+    })
+    .unwrap_or_else(|| panic!("no packet on channel {chan}"))
 }
 
 /// Opens channel "game" from b to a and returns once both sides have it.

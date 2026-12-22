@@ -696,20 +696,19 @@ fn a_copy_on_another_version_is_seen_not_joined() {
         b[4..6].copy_from_slice(&(ours + 1).to_le_bytes());
         b
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        for b in [&older, &newer, &elsewhere] {
-            let _ = sock.send_to(b, ("127.0.0.1", disc));
-        }
-        a.tick();
-        let mut v = a.other_versions();
-        v.sort();
-        if v == [false, true] {
-            break;
-        }
-        assert!(Instant::now() < deadline, "heard {v:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let mut last = Vec::new();
+    assert!(
+        super::wait_until(Duration::from_secs(10), || {
+            for b in [&older, &newer, &elsewhere] {
+                let _ = sock.send_to(b, ("127.0.0.1", disc));
+            }
+            a.tick();
+            last = a.other_versions();
+            last.sort();
+            last == [false, true]
+        }),
+        "heard {last:?}"
+    );
     assert!(a.peers().is_empty(), "nobody joined");
     a.shutdown();
 }

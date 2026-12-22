@@ -136,17 +136,12 @@ fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
     wait_event(a, ea, 10, |e| matches!(e, Event::ChanOpen { .. }));
     wait_event(b, eb, 10, |e| matches!(e, Event::ChanOpen { .. }));
     let p = a.receive(Some(1)).or_else(|| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        super::wait_for(Duration::from_secs(10), || {
             a.tick();
-            if let Some(p) = a.receive(Some(1)) {
-                return Some(p);
-            }
-            assert!(Instant::now() < deadline, "no hello");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            a.receive(Some(1))
+        })
     });
-    assert_eq!(p.unwrap().data, b"hello");
+    assert_eq!(p.expect("no hello").data, b"hello");
 }
 
 /// Numbered reliable messages from `from` to `to` on channel 2, and what has arrived.
@@ -247,24 +242,22 @@ fn finish_streams(
     ab: &mut Stream,
     ba: &mut Stream,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while ab.got.len() < ab.sent as usize || ba.got.len() < ba.sent as usize {
-        a.tick();
-        b.tick();
-        ea.extend(a.poll());
-        eb.extend(b.poll());
-        ab.drain(b);
-        ba.drain(a);
-        assert!(
-            Instant::now() < deadline,
-            "a->b got {}/{}, b->a got {}/{}",
-            ab.got.len(),
-            ab.sent,
-            ba.got.len(),
-            ba.sent
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(30), || {
+            a.tick();
+            b.tick();
+            ea.extend(a.poll());
+            eb.extend(b.poll());
+            ab.drain(b);
+            ba.drain(a);
+            ab.got.len() >= ab.sent as usize && ba.got.len() >= ba.sent as usize
+        }),
+        "a->b got {}/{}, b->a got {}/{}",
+        ab.got.len(),
+        ab.sent,
+        ba.got.len(),
+        ba.sent
+    );
     // Nothing extra trickles in later (no duplicates from the old path).
     for _ in 0..50 {
         a.tick();
