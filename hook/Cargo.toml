@@ -64,3 +64,7 @@ peerparty_hook_voice = { path = "../hook_voice", features = ["test-util"] }
 
 [lints]
 workspace = true
+
+# Flagged by cargo-machete; deferred for removal on Windows when Cargo.lock can be updated.
+[package.metadata.cargo-machete]
+ignored = ["sha2"]

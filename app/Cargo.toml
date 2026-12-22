@@ -56,3 +56,7 @@ winresource = { workspace = true }
 
 [lints]
 workspace = true
+
+# Flagged by cargo-machete; deferred for removal on Windows when Cargo.lock can be updated.
+[package.metadata.cargo-machete]
+ignored = ["peerparty_overlay", "sha2"]
