@@ -138,6 +138,7 @@ impl Renderer {
                         p.draw.rotation,
                     );
                     if self.params != Some(params) {
+                        // SAFETY: `params` is a 48-byte `#[repr(C)] PaneParams` matching `self.cb`.
                         unsafe {
                             self.ctx.update_subresource(
                                 &self.cb,
@@ -320,6 +321,7 @@ impl Renderer {
         self.ctx.rs_set_state(Some(&self.raster_scissor));
         let scissor = crate::geometry::pane_scissor_rect(pane_clip);
         self.ctx.rs_set_scissor_rect(Some(&scissor));
+        // SAFETY: `toast_params` is a 48-byte `#[repr(C)] PaneParams` matching `self.cb`.
         unsafe {
             self.ctx
                 .update_subresource(&self.cb, 0, (&raw const toast_params).cast(), 0, 0);
@@ -407,9 +409,13 @@ impl Renderer {
         let valid = !mapped.data.is_null() && row_bytes <= pitch;
         if valid {
             if pitch == row_bytes {
+                // SAFETY: `valid` ensures `mapped.data` is non-null, `bgra.len() >= need`, and
+                // `pitch == row_bytes` so the mapped region covers `need` contiguous bytes.
                 unsafe { std::ptr::copy_nonoverlapping(bgra.as_ptr(), mapped.data, need) };
             } else {
                 for y in 0..h_usize {
+                    // SAFETY: `valid` ensures `row_bytes <= pitch` and `bgra.len() >= h * row_bytes`,
+                    // so row `y` is in bounds and non-overlapping in both source and mapped texture.
                     unsafe {
                         std::ptr::copy_nonoverlapping(
                             bgra.as_ptr().add(y * row_bytes),
@@ -556,6 +562,7 @@ impl Renderer {
             rotation: 0,
         };
         if self.params != Some(cursor_params) {
+            // SAFETY: `cursor_params` is a 48-byte `#[repr(C)] PaneParams` matching `self.cb`.
             unsafe {
                 self.ctx
                     .update_subresource(&self.cb, 0, (&raw const cursor_params).cast(), 0, 0);

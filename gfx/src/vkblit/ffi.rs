@@ -52,15 +52,18 @@ pub struct Vk {
 /// The Vulkan loader, kept loaded.
 pub(super) struct Library(*mut c_void);
 
+// SAFETY: `Library` only holds a process-local dynamic library handle opened via `dlopen`/`LoadLibraryExW` and closed on drop; moving it across threads is safe.
 unsafe impl Send for Library {}
 
 impl Drop for Library {
     fn drop(&mut self) {
         #[cfg(unix)]
+        // SAFETY: `self.0` is a valid non-null handle returned by `libc::dlopen` and closed once on drop.
         unsafe {
             libc::dlclose(self.0);
         }
         #[cfg(windows)]
+        // SAFETY: `self.0` is a valid module handle returned by `LoadLibraryExW` and freed once on drop.
         unsafe {
             windows_sys::Win32::Foundation::FreeLibrary(self.0.cast());
         }
@@ -72,12 +75,15 @@ impl Library {
         #[cfg(unix)]
         {
             for name in [c"libvulkan.so.1", c"libvulkan.so"] {
+                // SAFETY: `name` is a valid NUL-terminated C string.
                 let h = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
                 if !h.is_null() {
+                    // SAFETY: `h` is a valid handle from `dlopen` and the symbol name is NUL-terminated.
                     let f = unsafe { libc::dlsym(h, c"vkGetInstanceProcAddr".as_ptr()) };
                     if !f.is_null() {
                         return Some((Library(h), f as Pfn));
                     }
+                    // SAFETY: `h` is a valid handle from `dlopen` and will not be used after closing.
                     unsafe { libc::dlclose(h) };
                 }
             }
@@ -89,6 +95,7 @@ impl Library {
                 GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
             };
             let name: Vec<u16> = "vulkan-1.dll".encode_utf16().chain(Some(0)).collect();
+            // SAFETY: `name` is a valid NUL-terminated UTF-16 string and the search flag restricts loading to System32.
             let h = unsafe {
                 LoadLibraryExW(
                     name.as_ptr(),
@@ -99,8 +106,10 @@ impl Library {
             if h.is_null() {
                 return None;
             }
+            // SAFETY: `h` is a valid module handle from `LoadLibraryExW` and the export name is NUL-terminated.
             let Some(f) = (unsafe { GetProcAddress(h, c"vkGetInstanceProcAddr".as_ptr().cast()) })
             else {
+                // SAFETY: `h` is a valid module handle and will not be used after freeing.
                 unsafe { windows_sys::Win32::Foundation::FreeLibrary(h) };
                 return None;
             };
@@ -113,12 +122,14 @@ impl Vk {
     pub fn load() -> Option<Vk> {
         let (lib, gipa) = Library::open()?;
         Some(Vk {
+            // SAFETY: `gipa` is the non-null `vkGetInstanceProcAddr` symbol loaded from the Vulkan loader matching `PfnGetProcAddr`.
             gipa: unsafe { std::mem::transmute::<Pfn, PfnGetProcAddr>(gipa) },
             _lib: lib,
         })
     }
 
     pub fn instance_fn(&self, instance: usize, name: &CStr) -> Pfn {
+        // SAFETY: `self.gipa` is valid for the lifetime of `self._lib`, and `name` is a valid NUL-terminated C string.
         unsafe { (self.gipa)(instance, name.as_ptr()) }
     }
 }
@@ -131,6 +142,7 @@ macro_rules! vkfn {
         if p == 0 {
             None
         } else {
+            // SAFETY: Caller supplies the exact Vulkan function pointer signature `$t` matching the queried symbol name.
             Some(unsafe { ::std::mem::transmute::<$crate::vkblit::Pfn, $t>(p) })
         }
     }};
@@ -233,10 +245,15 @@ impl Deref for GfxFns {
 impl GfxFns {
     pub(super) fn load(d: &impl Fn(&CStr) -> Pfn) -> Option<Self> {
         Some(Self {
+            // SAFETY: `d` resolves device-level Vulkan function pointers via `vkGetDeviceProcAddr` matching each symbol's signature.
             core: unsafe { RawGfxPipelineFns::load(d)? },
+            // SAFETY: `d` resolves `vkFreeDescriptorSets` matching `PfnFreeDescSets`.
             free_sets: unsafe { load_raw_proc(d, c"vkFreeDescriptorSets")? },
+            // SAFETY: `d` resolves `vkCmdPushConstants` matching this function pointer signature.
             push: unsafe { load_raw_proc(d, c"vkCmdPushConstants")? },
+            // SAFETY: `d` resolves `vkCmdBindIndexBuffer` matching `PfnCmdBindIndexBuffer`.
             bind_index_buffer: unsafe { load_raw_proc(d, c"vkCmdBindIndexBuffer")? },
+            // SAFETY: `d` resolves `vkCmdDrawIndexed` matching `PfnCmdDrawIndexed`.
             draw_indexed: unsafe { load_raw_proc(d, c"vkCmdDrawIndexed")? },
         })
     }
@@ -268,17 +285,27 @@ impl Deref for DeviceFns {
 
 impl DeviceFns {
     pub(super) fn load(d: &impl Fn(&CStr) -> Pfn) -> Option<Self> {
+        // SAFETY: `d` resolves core device-level Vulkan function pointers via `vkGetDeviceProcAddr`.
         let core = unsafe { RawDeviceCoreFns::load(d)? };
         Some(Self {
+            // SAFETY: `d` resolves `vkCreateCommandPool` matching `PfnCreateFlaggedWords`.
             create_pool: unsafe { load_raw_proc(d, c"vkCreateCommandPool")? },
+            // SAFETY: `d` resolves `vkBeginCommandBuffer` matching `PfnBeginCmdBufferWords`.
             begin: unsafe { load_raw_proc(d, c"vkBeginCommandBuffer")? },
+            // SAFETY: `d` resolves `vkCmdCopyImageToBuffer` matching `PfnCmdCopyImageToBuffer`.
             copy_to_buffer: unsafe { load_raw_proc(d, c"vkCmdCopyImageToBuffer")? },
+            // SAFETY: `d` resolves `vkCmdBlitImage` matching `PfnCmdBlitImage`.
             blit: unsafe { load_raw_proc(d, c"vkCmdBlitImage")? },
+            // SAFETY: `d` resolves `vkCmdClearColorImage` matching `PfnCmdClearColorImage`.
             clear: unsafe { load_raw_proc(d, c"vkCmdClearColorImage")? },
+            // SAFETY: `d` resolves `vkCreateFence` matching `PfnCreateFlaggedWords`.
             create_fence: unsafe { load_raw_proc(d, c"vkCreateFence")? },
+            // SAFETY: `d` resolves `vkGetFenceStatus` matching `PfnGetFenceStatus`.
             get_fence_status: unsafe { load_raw_proc(d, c"vkGetFenceStatus")? },
+            // SAFETY: `d` resolves `vkCreateSemaphore` matching `PfnCreateFlaggedWords`.
             create_semaphore: unsafe { load_raw_proc(d, c"vkCreateSemaphore")? },
             device_idle: core.device_wait_idle,
+            // SAFETY: `d` resolves `vkDestroyDevice` matching `PfnDestroyDevice`.
             destroy_device: unsafe { load_raw_proc(d, c"vkDestroyDevice")? },
             core,
         })

@@ -83,6 +83,7 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         self.egui = None;
         if !self.waitable.is_null() {
+            // SAFETY: `self.waitable` is non-null, owned by `self`, and closed once on drop.
             unsafe { CloseHandle(self.waitable) };
         }
         if let Some(visual) = &self.dcomp_visual {
@@ -138,9 +139,11 @@ impl Renderer {
             *mut u32,
             *mut usize,
         ) -> i32;
+        // SAFETY: `D3D11CreateDevice` from `d3d11.dll` in System32 matches the `Create` signature.
         let create: Create =
             unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice")?) };
         let (mut dev_raw, mut ctx_raw, mut fl) = (0usize, 0usize, 0u32);
+        // SAFETY: `adapter` is valid and all out-pointers point to initialized stack locals.
         let hr = unsafe {
             create(
                 adapter.as_raw(),
@@ -158,7 +161,9 @@ impl Renderer {
         if hr < 0 {
             return None;
         }
+        // SAFETY: On success `D3D11CreateDevice` returns owned COM pointers for device and context.
         let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) }?;
+        // SAFETY: `ctx_raw` is an owned COM pointer returned alongside `dev_raw`.
         let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) }?;
         let dev1 = dev.query::<ID3D11Device1>()?;
         let dev5 = dev.query::<ID3D11Device5>()?;
@@ -334,6 +339,7 @@ impl Renderer {
     /// touching the D3D11 device or opened pane textures.
     pub(super) fn teardown_swap_chain(&mut self) {
         if !self.waitable.is_null() {
+            // SAFETY: `self.waitable` is owned by `self` and immediately nulled after closing.
             unsafe { CloseHandle(self.waitable) };
             self.waitable = std::ptr::null_mut();
         }
@@ -438,11 +444,13 @@ impl Renderer {
         let Some(create_fn) = system_proc("dcomp.dll", c"DCompositionCreateDevice") else {
             return false;
         };
+        // SAFETY: `DCompositionCreateDevice` from `dcomp.dll` in System32 matches `CreateDComp`.
         let create: CreateDComp = unsafe { std::mem::transmute(create_fn) };
         let Some(dxgi_dev) = self.dev.query::<IDXGIDevice>() else {
             return false;
         };
         let mut dcomp_dev_raw = 0usize;
+        // SAFETY: `dxgi_dev` is live and out-pointer points to a stack local.
         let hr = unsafe {
             create(
                 dxgi_dev.as_raw(),
@@ -452,6 +460,7 @@ impl Renderer {
         };
         drop(dxgi_dev);
         let Some(dcomp_dev) = (hr >= 0)
+            // SAFETY: On success `DCompositionCreateDevice` returns an owned `IDCompositionDevice`.
             .then(|| unsafe { ComPtr::<IDCompositionDevice>::from_raw(dcomp_dev_raw) })
             .flatten()
         else {
@@ -620,6 +629,8 @@ impl Renderer {
         if valid {
             for y in 0..height {
                 let from = &rows[y * stride..y * stride + n];
+                // SAFETY: `valid` ensures `mapped.data` is non-null, `n <= stride`, `n <= pitch`,
+                // and `rows.len() >= height * stride`, so each row copy is in bounds and disjoint.
                 unsafe {
                     std::ptr::copy_nonoverlapping(from.as_ptr(), mapped.data.add(y * pitch), n)
                 };
