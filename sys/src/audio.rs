@@ -39,7 +39,6 @@ impl SlotAudioTarget {
     /// Parses a persisted/CLI token (`""`/`"auto"` -> `FollowDisplay` when `per_display`
     /// else `SystemDefault`, `"default"` -> `SystemDefault`, `"display"` -> `FollowDisplay`,
     /// anything else -> `Sink(token)`).
-    #[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
     pub fn from_token(raw: &str, per_display_default: bool) -> SlotAudioTarget {
         let t = raw.trim();
         if t.is_empty() || t.eq_ignore_ascii_case("auto") {

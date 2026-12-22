@@ -10,7 +10,6 @@ pub mod desktop_os;
 pub mod diagnostics;
 pub mod firewall;
 pub mod gameroot;
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub mod linux_audio_map;
 #[cfg(unix)]
 pub mod linux_console;
@@ -18,9 +17,7 @@ pub mod linux_console;
 pub mod linux_control;
 #[cfg(unix)]
 pub mod linux_http;
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub mod linux_proton;
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub mod linux_vk_layer;
 pub mod pe_icon;
 pub mod qr;

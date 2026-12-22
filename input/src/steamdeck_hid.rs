@@ -19,11 +19,6 @@
 //! All packet parsing, feature-report builders, and sysfs uevent/interface parsers are
 //! pure functions tested on both Windows and Linux.
 
-#![cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, unused_imports, reason = "used only on Linux targets")
-)]
-
 use crate::pad::{
     BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, QUICK_ACCESS, RB, RIGHT, RSTICK, SOUTH, START,
     State, UP, WEST,

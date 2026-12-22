@@ -135,7 +135,7 @@ fn parse_netsh(text: &str) -> Option<(u32, u32)> {
 
 /// `ip_local_port_range`: the first and last port, inclusive.
 #[cfg_attr(
-    windows,
+    all(windows, not(test)),
     expect(dead_code, reason = "used only on non-Windows targets")
 )]
 fn parse_linux(text: &str) -> Option<(u32, u32)> {

@@ -116,10 +116,6 @@ pub struct KbmDeviceInfo {
 
 /// Direct lock-free target for a pinned physical keyboard on the dedicated Raw Input thread.
 #[derive(Clone)]
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "used only on Windows targets")
-)]
 pub struct DirectKbTarget {
     pub instance_idx: usize,
     pub mapping: std::sync::Arc<InputMapping>,
@@ -129,10 +125,6 @@ pub struct DirectKbTarget {
 
 /// Direct lock-free target for a pinned physical mouse on the dedicated Raw Input thread.
 #[derive(Clone)]
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "used only on Windows targets")
-)]
 pub struct DirectMouseTarget {
     pub mapping: std::sync::Arc<InputMapping>,
     pub hwnd: isize,
@@ -148,10 +140,6 @@ pub struct DirectMouseTarget {
 /// Snapshot of pinned and active shared KB/M routing read lock-free (via version check)
 /// by the dedicated Raw Input thread on every `WM_INPUT` packet.
 #[derive(Clone, Default)]
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "used only on Windows targets")
-)]
 pub struct DirectRouting {
     pub keyboards: HashMap<u64, DirectKbTarget>,
     pub mice: HashMap<u64, DirectMouseTarget>,
@@ -555,10 +543,6 @@ pub(super) fn modifier(vk: u8) -> bool {
 
 /// One raw input event, by device. (Off Windows nothing reads keyboards and mice apart
 /// yet: an evdev reader would make these.)
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "used only on Windows targets")
-)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RawEvent {
     Key {

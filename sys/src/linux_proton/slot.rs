@@ -19,7 +19,6 @@ pub(super) fn needs_container_staging(found: &Path) -> bool {
 /// package paths under `/usr/`, `/app/`, `/var/`, etc. are replaced or hidden inside the
 /// container; copying the helper into `data_dir` (`$HOME/.local/share/peerparty/peerparty.exe`)
 /// guarantees Proton can always spawn it.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf {
     let staged = data_dir.join("peerparty.exe");
     if !needs_container_staging(found) || found == staged {
@@ -67,7 +66,6 @@ pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf
 /// `STEAM_COMPAT_DATA_PATH`. Rewriting `waitforexitandrun` to `run` for secondary slots
 /// (and for all slots during simultaneous `--stagger 0` launches) lets every copy enter
 /// the active prefix concurrently without deadlocking.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn command_for_split_slot(
     command: &[OsString],
     slot: u32,
@@ -100,7 +98,6 @@ pub fn command_for_split_slot(
 /// during DLL injection fails with `ERROR_ACCESS_DENIED` (`os error 5`). Giving each
 /// secondary slot its own compatdata directory under `data_dir/prefixes/` gives every
 /// container its own in-namespace `wineserver` without touching Steam's `compatdata/`.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn compat_data_for_split_slot(
     exe: &Path,
     data_dir: &Path,
@@ -122,7 +119,6 @@ pub fn compat_data_for_split_slot(
 /// Returns the per-game shared shader cache root (`data_dir/shader-cache/<slug>`) so
 /// isolated split-screen Proton prefixes reuse compiled DXVK, VKD3D-Proton, and Mesa
 /// shader caches across all player slots instead of recompiling per prefix.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn shared_shader_cache_dir(exe: &Path, data_dir: &Path) -> PathBuf {
     data_dir.join("shader-cache").join(prefix_slug(exe))
 }
@@ -130,7 +126,6 @@ pub fn shared_shader_cache_dir(exe: &Path, data_dir: &Path) -> PathBuf {
 /// Returns the per-slot `PROTON_LOG_DIR` subdirectory so `PROTON_LOG=1` writes
 /// `steam-$SteamGameId.log` to distinct folders per split-screen player instead of
 /// unlinking earlier slots' logs on startup.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn proton_log_dir_for_slot(
     base_dir: Option<&Path>,
     home: Option<&Path>,
@@ -152,7 +147,6 @@ pub fn proton_log_dir_for_slot(
 /// concurrent split-screen instances sharing one directory would race on or delete each
 /// other's active `.write` file. Call [`seed_vkd3d_slot_cache`] to warm secondary slots
 /// from slot 0's merged `*.cache` files.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn shared_shader_cache_env(
     exe: &Path,
     data_dir: &Path,
@@ -175,7 +169,6 @@ pub fn shared_shader_cache_env(
 /// Seeds a secondary split-screen slot's isolated `vkd3d-proton` cache directory from
 /// slot 0's already-merged `*.cache` files (never copying in-flight `*.cache.write`
 /// files) when the slot directory does not already contain a `.cache` file.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn seed_vkd3d_slot_cache(exe: &Path, data_dir: &Path, slot: u32) {
     if slot == 0 {
         return;
