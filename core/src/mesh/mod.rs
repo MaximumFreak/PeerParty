@@ -367,228 +367,21 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     let upgrades = Arc::new(Upgrades::default());
     let heard: Heard = Arc::new(Mutex::new(HashMap::new()));
 
-    {
-        let (data, sink, stop) = (data.clone(), sink.clone(), stop.clone());
-        thread::Builder::new()
-            .name("peerparty-udp".into())
-            .spawn(move || {
-                let mut bufs = UdpRecvBuf::new();
-                let mut foreign: u64 = 0;
-                while !stop.load(Ordering::Relaxed) {
-                    pump_udp_once(&data, &sink, &stop, &mut bufs, &mut foreign);
-                }
-            })?;
-    }
-
-    {
-        let (cfg, sink, stop, data) = (cfg.clone(), sink.clone(), stop.clone(), data.clone());
-        thread::Builder::new()
-            .name("peerparty-accept".into())
-            .spawn(move || {
-                let waiting = Arc::new(AtomicUsize::new(0));
-                let mut turned_away: u64 = 0;
-                for stream in listener.incoming() {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let Ok(stream) = stream else { continue };
-                    if waiting.load(Ordering::Relaxed) >= MAX_HANDSHAKES {
-                        // Dropped, which closes it.
-                        turned_away += 1;
-                        if turned_away <= 3 || turned_away.is_power_of_two() {
-                            sink.log(&format!(
-                                "lan: {MAX_HANDSHAKES} connections haven't said hello yet: closed another ({turned_away} so far)"
-                            ));
-                        }
-                        continue;
-                    }
-                    waiting.fetch_add(1, Ordering::Relaxed);
-                    let guard = WaitingGuard(waiting.clone());
-                    let (cfg_c, sink_c, data_c) = (cfg.clone(), sink.clone(), data.clone());
-                    if let Err(e) = thread::Builder::new()
-                        .name("peerparty-handshake".into())
-                        .spawn(move || {
-                            let _guard = guard;
-                            if let Err(err) = handshake(Transport::Tcp(stream), &cfg_c, &sink_c, &data_c, None, false) {
-                                sink_c.log(&format!("lan accept failed: {err}"));
-                            }
-                        })
-                    {
-                        sink.log(&format!("lan accept spawn failed: {e}"));
-                    }
-                }
-            })?;
-        start_guard.accept_started = true;
-    }
-
-    {
-        let udp = udp.try_clone()?;
-        let (cfg, stop) = (cfg.clone(), stop.clone());
-        let beacon = Beacon {
-            game: cfg.game.clone(),
-            id: cfg.me,
-            port,
-        }
-        .encode();
-        let (sink, dialing, data, upgrades, heard) = (
-            sink.clone(),
-            dialing.clone(),
-            data.clone(),
-            upgrades.clone(),
-            heard.clone(),
-        );
-        thread::Builder::new()
-            .name("peerparty-beacon".into())
-            .spawn(move || {
-                let broadcast = SocketAddrV4::new(Ipv4Addr::BROADCAST, cfg.discovery_port);
-                let mut board: Option<Board> = None;
-                let mut board_tried: Option<Instant> = None;
-                // 255.255.255.255 leaves through one network only (the default route's):
-                // each network's own broadcast address reaches the others too.
-                let mut subnets: Vec<Ipv4Addr> = Vec::new();
-                let mut subnets_at: Option<Instant> = None;
-                let mut shared: Vec<(PeerId, IpAddr, u16)> = Vec::new();
-                while !stop.load(Ordering::Relaxed) {
-                    // LAN discovery can be turned on and off while we run.
-                    let lan = cfg.lan();
-                    if !lan {
-                        board = None;
-                        board_tried = None;
-                        shared.clear();
-                    } else if board.is_none()
-                        && board_tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-                    {
-                        board_tried = Some(Instant::now());
-                        board = Board::open(&cfg, port);
-                        shared.clear();
-                    }
-                    if lan && !crate::loopback_only() {
-                        let _ = udp.send_to(&beacon, broadcast);
-                        if subnets_at.is_none_or(|t| t.elapsed() >= ADAPTERS_EVERY) {
-                            subnets_at = Some(Instant::now());
-                            subnets = subnet_broadcasts();
-                        }
-                        for b in &subnets {
-                            let _ = udp.send_to(&beacon, SocketAddrV4::new(*b, cfg.discovery_port));
-                        }
-                    }
-                    if lan {
-                        for t in &cfg.extra_targets {
-                            let _ = udp.send_to(&beacon, t);
-                        }
-                    }
-                    // Read again: discovery turned off since the top of this pass dials
-                    // nobody from the board.
-                    if let Some(board) = &mut board
-                        && cfg.lan()
-                    {
-                        let others = board.others(&cfg);
-                        for &(id, tcp) in &others {
-                            if wanted(id, &cfg, &sink, &upgrades) {
-                                dial(
-                                    Ipv4Addr::LOCALHOST.into(),
-                                    tcp,
-                                    id,
-                                    true,
-                                    &cfg,
-                                    &sink,
-                                    &dialing,
-                                    &data,
-                                    &upgrades,
-                                );
-                            }
-                        }
-                        // A beacon sent to this PC's address (an extra target) reaches
-                        // only one of the copies sharing the discovery port: each copy
-                        // says on the board what it heard, and the others dial that too.
-                        let mut now_heard: Vec<(PeerId, IpAddr, u16)> = {
-                            let mut h = heard.lock();
-                            h.retain(|_, (_, _, at)| at.elapsed() < HEARD_FOR);
-                            h.iter()
-                                .map(|(id, (ip, port, _))| (*id, *ip, *port))
-                                .collect()
-                        };
-                        now_heard.sort();
-                        if now_heard != shared {
-                            board.share_heard(&now_heard);
-                            shared = now_heard;
-                        }
-                        for (id, ip, tcp) in board.heard_by(&others) {
-                            if id != cfg.me
-                                && !upgrades.backing_off(id)
-                                && wanted(id, &cfg, &sink, &upgrades)
-                            {
-                                dial(ip, tcp, id, true, &cfg, &sink, &dialing, &data, &upgrades);
-                            }
-                        }
-                    }
-                    thread::sleep(BEACON_EVERY);
-                }
-                drop(board);
-            })?;
-    }
-
-    let data_for_dials = data.clone();
-    {
-        let data = data_for_dials;
-        let (cfg, sink, stop, dialing, upgrades) = (
-            cfg.clone(),
-            sink.clone(),
-            stop.clone(),
-            dialing.clone(),
-            upgrades.clone(),
-        );
-        thread::Builder::new()
-            .name("peerparty-discovery".into())
-            .spawn(move || {
-                let mut buf = [0u8; 1500];
-                while !stop.load(Ordering::Relaxed) {
-                    let Ok((n, from)) = udp.recv_from(&mut buf) else {
-                        continue;
-                    };
-                    let Some(b) = Beacon::decode(&buf[..n]) else {
-                        if cfg.lan()
-                            && let Some((version, game, id)) = Beacon::peek(&buf[..n])
-                            && version != VERSION
-                            && game == cfg.game
-                            && id != cfg.me
-                        {
-                            sink.other_version(id, version);
-                        }
-                        continue;
-                    };
-                    if b.port == 0 {
-                        continue;
-                    }
-                    if cfg.lan() && b.id != cfg.me && b.game == cfg.game && !from.ip().is_loopback()
-                    {
-                        let mut h = heard.lock();
-                        if h.len() < 256 || h.contains_key(&b.id) {
-                            h.insert(b.id, (from.ip(), b.port, Instant::now()));
-                        }
-                    }
-                    if !cfg.lan()
-                        || b.id == cfg.me
-                        || b.game != cfg.game
-                        || upgrades.backing_off(b.id)
-                        || !wanted(b.id, &cfg, &sink, &upgrades)
-                    {
-                        continue;
-                    }
-                    dial(
-                        from.ip(),
-                        b.port,
-                        b.id,
-                        true,
-                        &cfg,
-                        &sink,
-                        &dialing,
-                        &data,
-                        &upgrades,
-                    );
-                }
-            })?;
-    }
+    spawn_udp_thread(&data, &sink, &stop)?;
+    spawn_accept_thread(listener, &cfg, &sink, &stop, &data)?;
+    start_guard.accept_started = true;
+    spawn_beacon_thread(
+        udp.try_clone()?,
+        port,
+        &cfg,
+        &stop,
+        &sink,
+        &dialing,
+        &data,
+        &upgrades,
+        &heard,
+    )?;
+    spawn_discovery_thread(udp, &cfg, &sink, &stop, &dialing, &data, &upgrades, &heard)?;
 
     start_guard.disarmed = true;
     Ok(Mesh {
@@ -601,6 +394,274 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
         upgrades,
         _own: own,
     })
+}
+
+fn spawn_udp_thread(
+    data: &Arc<UdpSocket>,
+    sink: &Arc<dyn Sink>,
+    stop: &Arc<AtomicBool>,
+) -> io::Result<()> {
+    let (data, sink, stop) = (data.clone(), sink.clone(), stop.clone());
+    thread::Builder::new()
+        .name("peerparty-udp".into())
+        .spawn(move || {
+            let mut bufs = UdpRecvBuf::new();
+            let mut foreign: u64 = 0;
+            while !stop.load(Ordering::Relaxed) {
+                pump_udp_once(&data, &sink, &stop, &mut bufs, &mut foreign);
+            }
+        })?;
+    Ok(())
+}
+
+fn spawn_accept_thread(
+    listener: TcpListener,
+    cfg: &Arc<Config>,
+    sink: &Arc<dyn Sink>,
+    stop: &Arc<AtomicBool>,
+    data: &Arc<UdpSocket>,
+) -> io::Result<()> {
+    let (cfg, sink, stop, data) = (cfg.clone(), sink.clone(), stop.clone(), data.clone());
+    thread::Builder::new()
+        .name("peerparty-accept".into())
+        .spawn(move || {
+            let waiting = Arc::new(AtomicUsize::new(0));
+            let mut turned_away: u64 = 0;
+            for stream in listener.incoming() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(stream) = stream else { continue };
+                if waiting.load(Ordering::Relaxed) >= MAX_HANDSHAKES {
+                    // Dropped, which closes it.
+                    turned_away += 1;
+                    if turned_away <= 3 || turned_away.is_power_of_two() {
+                        sink.log(&format!(
+                            "lan: {MAX_HANDSHAKES} connections haven't said hello yet: closed another ({turned_away} so far)"
+                        ));
+                    }
+                    continue;
+                }
+                waiting.fetch_add(1, Ordering::Relaxed);
+                let guard = WaitingGuard(waiting.clone());
+                let (cfg_c, sink_c, data_c) = (cfg.clone(), sink.clone(), data.clone());
+                if let Err(e) = thread::Builder::new()
+                    .name("peerparty-handshake".into())
+                    .spawn(move || {
+                        let _guard = guard;
+                        if let Err(err) = handshake(
+                            Transport::Tcp(stream),
+                            &cfg_c,
+                            &sink_c,
+                            &data_c,
+                            None,
+                            false,
+                        ) {
+                            sink_c.log(&format!("lan accept failed: {err}"));
+                        }
+                    })
+                {
+                    sink.log(&format!("lan accept spawn failed: {e}"));
+                }
+            }
+        })?;
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "thread spawner forwards shared mesh state directly"
+)]
+fn spawn_beacon_thread(
+    udp: UdpSocket,
+    port: u16,
+    cfg: &Arc<Config>,
+    stop: &Arc<AtomicBool>,
+    sink: &Arc<dyn Sink>,
+    dialing: &Dialing,
+    data: &Arc<UdpSocket>,
+    upgrades: &Arc<Upgrades>,
+    heard: &Heard,
+) -> io::Result<()> {
+    let (cfg, stop) = (cfg.clone(), stop.clone());
+    let beacon = Beacon {
+        game: cfg.game.clone(),
+        id: cfg.me,
+        port,
+    }
+    .encode();
+    let (sink, dialing, data, upgrades, heard) = (
+        sink.clone(),
+        dialing.clone(),
+        data.clone(),
+        upgrades.clone(),
+        heard.clone(),
+    );
+    thread::Builder::new()
+        .name("peerparty-beacon".into())
+        .spawn(move || {
+            let broadcast = SocketAddrV4::new(Ipv4Addr::BROADCAST, cfg.discovery_port);
+            let mut board: Option<Board> = None;
+            let mut board_tried: Option<Instant> = None;
+            // 255.255.255.255 leaves through one network only (the default route's):
+            // each network's own broadcast address reaches the others too.
+            let mut subnets: Vec<Ipv4Addr> = Vec::new();
+            let mut subnets_at: Option<Instant> = None;
+            let mut shared: Vec<(PeerId, IpAddr, u16)> = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                // LAN discovery can be turned on and off while we run.
+                let lan = cfg.lan();
+                if !lan {
+                    board = None;
+                    board_tried = None;
+                    shared.clear();
+                } else if board.is_none()
+                    && board_tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                {
+                    board_tried = Some(Instant::now());
+                    board = Board::open(&cfg, port);
+                    shared.clear();
+                }
+                if lan && !crate::loopback_only() {
+                    let _ = udp.send_to(&beacon, broadcast);
+                    if subnets_at.is_none_or(|t| t.elapsed() >= ADAPTERS_EVERY) {
+                        subnets_at = Some(Instant::now());
+                        subnets = subnet_broadcasts();
+                    }
+                    for b in &subnets {
+                        let _ = udp.send_to(&beacon, SocketAddrV4::new(*b, cfg.discovery_port));
+                    }
+                }
+                if lan {
+                    for t in &cfg.extra_targets {
+                        let _ = udp.send_to(&beacon, t);
+                    }
+                }
+                // Read again: discovery turned off since the top of this pass dials
+                // nobody from the board.
+                if let Some(board) = &mut board
+                    && cfg.lan()
+                {
+                    let others = board.others(&cfg);
+                    for &(id, tcp) in &others {
+                        if wanted(id, &cfg, &sink, &upgrades) {
+                            dial(
+                                Ipv4Addr::LOCALHOST.into(),
+                                tcp,
+                                id,
+                                true,
+                                &cfg,
+                                &sink,
+                                &dialing,
+                                &data,
+                                &upgrades,
+                            );
+                        }
+                    }
+                    // A beacon sent to this PC's address (an extra target) reaches
+                    // only one of the copies sharing the discovery port: each copy
+                    // says on the board what it heard, and the others dial that too.
+                    let mut now_heard: Vec<(PeerId, IpAddr, u16)> = {
+                        let mut h = heard.lock();
+                        h.retain(|_, (_, _, at)| at.elapsed() < HEARD_FOR);
+                        h.iter()
+                            .map(|(id, (ip, port, _))| (*id, *ip, *port))
+                            .collect()
+                    };
+                    now_heard.sort();
+                    if now_heard != shared {
+                        board.share_heard(&now_heard);
+                        shared = now_heard;
+                    }
+                    for (id, ip, tcp) in board.heard_by(&others) {
+                        if id != cfg.me
+                            && !upgrades.backing_off(id)
+                            && wanted(id, &cfg, &sink, &upgrades)
+                        {
+                            dial(ip, tcp, id, true, &cfg, &sink, &dialing, &data, &upgrades);
+                        }
+                    }
+                }
+                thread::sleep(BEACON_EVERY);
+            }
+            drop(board);
+        })?;
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "thread spawner forwards shared mesh state directly"
+)]
+fn spawn_discovery_thread(
+    udp: UdpSocket,
+    cfg: &Arc<Config>,
+    sink: &Arc<dyn Sink>,
+    stop: &Arc<AtomicBool>,
+    dialing: &Dialing,
+    data: &Arc<UdpSocket>,
+    upgrades: &Arc<Upgrades>,
+    heard: &Heard,
+) -> io::Result<()> {
+    let (cfg, sink, stop, dialing, data, upgrades, heard) = (
+        cfg.clone(),
+        sink.clone(),
+        stop.clone(),
+        dialing.clone(),
+        data.clone(),
+        upgrades.clone(),
+        heard.clone(),
+    );
+    thread::Builder::new()
+        .name("peerparty-discovery".into())
+        .spawn(move || {
+            let mut buf = [0u8; 1500];
+            while !stop.load(Ordering::Relaxed) {
+                let Ok((n, from)) = udp.recv_from(&mut buf) else {
+                    continue;
+                };
+                let Some(b) = Beacon::decode(&buf[..n]) else {
+                    if cfg.lan()
+                        && let Some((version, game, id)) = Beacon::peek(&buf[..n])
+                        && version != VERSION
+                        && game == cfg.game
+                        && id != cfg.me
+                    {
+                        sink.other_version(id, version);
+                    }
+                    continue;
+                };
+                if b.port == 0 {
+                    continue;
+                }
+                if cfg.lan() && b.id != cfg.me && b.game == cfg.game && !from.ip().is_loopback() {
+                    let mut h = heard.lock();
+                    if h.len() < 256 || h.contains_key(&b.id) {
+                        h.insert(b.id, (from.ip(), b.port, Instant::now()));
+                    }
+                }
+                if !cfg.lan()
+                    || b.id == cfg.me
+                    || b.game != cfg.game
+                    || upgrades.backing_off(b.id)
+                    || !wanted(b.id, &cfg, &sink, &upgrades)
+                {
+                    continue;
+                }
+                dial(
+                    from.ip(),
+                    b.port,
+                    b.id,
+                    true,
+                    &cfg,
+                    &sink,
+                    &dialing,
+                    &data,
+                    &upgrades,
+                );
+            }
+        })?;
+    Ok(())
 }
 
 struct StartGuard {

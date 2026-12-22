@@ -78,122 +78,31 @@ impl Inner {
         // lost because the peer went, or started waiting, between the two.
         let mut s = self.state.lock();
         if ordered {
-            let Some(p) = s.peers.get_mut(&conn.peer) else {
-                return;
-            };
-            // Taken off the early queue, then the connection dropped before it was delivered.
-            if drain.is_some_and(|cut| cut != p.drain_cut) {
-                return;
-            }
-            if Arc::ptr_eq(&p.conn, conn)
-                || p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn))
-                || conn.retired()
-            {
-                match &msg {
-                    &Msg::Session {
+            if let Some(p) = s.peers.get_mut(&conn.peer) {
+                if drain.is_some_and(|cut| cut != p.drain_cut) {
+                    return;
+                }
+                if Arc::ptr_eq(&p.conn, conn)
+                    || p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn))
+                    || conn.retired()
+                {
+                    if let &Msg::Session {
                         mine,
                         yours,
                         sent,
                         recv,
                         first,
-                    } => {
+                    } = &msg
+                    {
                         self.session_from(s, conn, mine, yours, Standing { sent, recv, first });
                         return;
                     }
-                    &Msg::Ack { recv } => {
-                        if p.phase.is_live() {
-                            p.link.acked(recv);
-                        }
-                        return;
-                    }
-                    Msg::Bye => {
-                        p.bye = true;
-                        return;
-                    }
-                    &Msg::Resend { from } => {
-                        if p.phase.is_live() {
-                            let again = p.link.resend(from, Instant::now());
-                            if !again.is_empty() {
-                                (self.log)(&format!(
-                                    "lan peer {} ({}) missed messages: {} sent again",
-                                    conn.peer,
-                                    p.name,
-                                    again.len()
-                                ));
-                            }
-                            for (n, k) in &again {
-                                match k {
-                                    crate::link::Kept::Msg(m) => {
-                                        p.conn.send_numbered(*n, m);
-                                    }
-                                    crate::link::Kept::Frame(f) => {
-                                        p.conn.send_raw(Arc::clone(f));
-                                    }
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    _ => {}
-                }
-                if p.phase.is_resuming() || (p.draining && !draining) {
-                    if p.early.len() >= MOVE_HOLD_MAX || p.early_bytes > MOVE_HOLD_BYTES {
-                        // Never seen: its Session is the first thing it sends.
-                        p.conn.close();
-                    } else {
-                        p.early_bytes += weight(&msg);
-                        p.early.push_back((conn.clone(), msg));
-                    }
-                    return;
-                }
-                if let Msg::Numbered { n, .. } = &msg {
-                    let (n, now) = (*n, Instant::now());
-                    if !p.link.received(n, now) {
-                        return;
-                    }
-                    if p.phase.is_live()
-                        && let Some(n) = p.link.ack_due(now)
-                    {
-                        p.conn.send(&Msg::Ack { recv: n });
-                    }
-                    if n > p.link.recv() {
-                        // Past a gap: held until what's before it comes (`release_gap`).
-                        if p.gap.is_empty() {
-                            (self.log)(&format!(
-                                "lan peer {} ({}): message {n} came before {}: holding it until that comes",
-                                conn.peer,
-                                p.name,
-                                p.link.recv() + 1
-                            ));
-                        }
-                        p.gap_bytes += weight(&msg);
-                        p.gap.insert(n, (conn.clone(), msg));
-                        if p.gap.len() > MOVE_HOLD_MAX || p.gap_bytes > MOVE_HOLD_BYTES {
-                            (self.log)(&format!(
-                                "lan peer {}: too much waiting on a gap in its messages; delivering without it",
-                                conn.peer
-                            ));
-                            let (mut rem_len, mut rem_bytes) = (p.gap.len(), p.gap_bytes);
-                            let mut released = p.link.recv();
-                            while rem_len > MOVE_HOLD_MAX || rem_bytes > MOVE_HOLD_BYTES {
-                                p.link.give_up_gap();
-                                let now_recv = p.link.recv();
-                                if now_recv == released {
-                                    break;
-                                }
-                                for (_, (_, m)) in p.gap.range((
-                                    std::ops::Bound::Excluded(released),
-                                    std::ops::Bound::Included(now_recv),
-                                )) {
-                                    rem_len = rem_len.saturating_sub(1);
-                                    rem_bytes = rem_bytes.saturating_sub(weight(m));
-                                }
-                                released = now_recv;
-                            }
-                        }
+                    if !self.accept_ordered_msg(p, conn, &msg, draining) {
                         return;
                     }
                 }
+            } else {
+                return;
             }
         }
         let msg = match msg {
@@ -207,57 +116,12 @@ impl Inner {
             }
             return;
         }
-        if public {
-            // A channel the stranger doesn't have yet, past what one player may have.
-            if let Msg::ChanRequest { socket } | Msg::ChanData { socket, .. } = &msg
-                && !s.chans.contains_key(by(&(conn.peer, socket.as_str())))
-                && s.chans.keys().filter(|(p, _)| *p == conn.peer).count() >= PUBLIC_CHANNELS
-            {
-                drop(s);
-                self.note_drop(
-                    conn.peer,
-                    "channels",
-                    "a new one ignored: this public player has as many open as one may have",
-                );
-                return;
+        if public && let Some(drop_msg) = check_public_rate(&mut s, conn.peer, &msg) {
+            drop(s);
+            if let Some((socket, why)) = drop_msg {
+                self.note_drop(conn.peer, socket, why);
             }
-            if let Msg::Invite { .. } = &msg
-                && let Some(p) = s.peers.get_mut(&conn.peer)
-                && !p
-                    .invites
-                    .take(Instant::now(), PUBLIC_INVITE_BURST, PUBLIC_INVITE_EVERY)
-            {
-                drop(s);
-                self.note_drop(
-                    conn.peer,
-                    "invites",
-                    "ignored: this public player sends more than a player would",
-                );
-                return;
-            }
-            if let Msg::Join { .. } = &msg
-                && let Some(p) = s.peers.get_mut(&conn.peer)
-                && !p
-                    .joins
-                    .take(Instant::now(), PUBLIC_JOIN_BURST, PUBLIC_JOIN_EVERY)
-            {
-                drop(s);
-                self.note_drop(
-                    conn.peer,
-                    "joins",
-                    "ignored: this public player sends more than a player would",
-                );
-                return;
-            }
-            if let Msg::Presence { kv } = &msg
-                && let Some(p) = s.peers.get_mut(&conn.peer)
-                && !p
-                    .presences
-                    .take(Instant::now(), PUBLIC_PRESENCE_BURST, PUBLIC_PRESENCE_EVERY)
-            {
-                p.presence_late = Some(kv.clone());
-                return;
-            }
+            return;
         }
         let Some(p) = s.peers.get_mut(&conn.peer) else {
             return;
@@ -312,6 +176,113 @@ impl Inner {
             s.inbox.dropped,
             s.inbox.over_share,
         );
+    }
+
+    /// Processes ordered-stream control frames, early-queue holding, and gap tracking.
+    /// Returns `true` when the message should continue to dispatch.
+    fn accept_ordered_msg(
+        &self,
+        p: &mut Peer,
+        conn: &Arc<Conn>,
+        msg: &Msg,
+        draining: bool,
+    ) -> bool {
+        match msg {
+            &Msg::Ack { recv } => {
+                if p.phase.is_live() {
+                    p.link.acked(recv);
+                }
+                return false;
+            }
+            Msg::Bye => {
+                p.bye = true;
+                return false;
+            }
+            &Msg::Resend { from } => {
+                if p.phase.is_live() {
+                    let again = p.link.resend(from, Instant::now());
+                    if !again.is_empty() {
+                        (self.log)(&format!(
+                            "lan peer {} ({}) missed messages: {} sent again",
+                            conn.peer,
+                            p.name,
+                            again.len()
+                        ));
+                    }
+                    for (n, k) in &again {
+                        match k {
+                            crate::link::Kept::Msg(m) => {
+                                p.conn.send_numbered(*n, m);
+                            }
+                            crate::link::Kept::Frame(f) => {
+                                p.conn.send_raw(Arc::clone(f));
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            _ => {}
+        }
+        if p.phase.is_resuming() || (p.draining && !draining) {
+            if p.early.len() >= MOVE_HOLD_MAX || p.early_bytes > MOVE_HOLD_BYTES {
+                // Never seen: its Session is the first thing it sends.
+                p.conn.close();
+            } else {
+                p.early_bytes += weight(msg);
+                p.early.push_back((conn.clone(), msg.clone()));
+            }
+            return false;
+        }
+        if let Msg::Numbered { n, .. } = msg {
+            let (n, now) = (*n, Instant::now());
+            if !p.link.received(n, now) {
+                return false;
+            }
+            if p.phase.is_live()
+                && let Some(n) = p.link.ack_due(now)
+            {
+                p.conn.send(&Msg::Ack { recv: n });
+            }
+            if n > p.link.recv() {
+                // Past a gap: held until what's before it comes (`release_gap`).
+                if p.gap.is_empty() {
+                    (self.log)(&format!(
+                        "lan peer {} ({}): message {n} came before {}: holding it until that comes",
+                        conn.peer,
+                        p.name,
+                        p.link.recv() + 1
+                    ));
+                }
+                p.gap_bytes += weight(msg);
+                p.gap.insert(n, (conn.clone(), msg.clone()));
+                if p.gap.len() > MOVE_HOLD_MAX || p.gap_bytes > MOVE_HOLD_BYTES {
+                    (self.log)(&format!(
+                        "lan peer {}: too much waiting on a gap in its messages; delivering without it",
+                        conn.peer
+                    ));
+                    let (mut rem_len, mut rem_bytes) = (p.gap.len(), p.gap_bytes);
+                    let mut released = p.link.recv();
+                    while rem_len > MOVE_HOLD_MAX || rem_bytes > MOVE_HOLD_BYTES {
+                        p.link.give_up_gap();
+                        let now_recv = p.link.recv();
+                        if now_recv == released {
+                            break;
+                        }
+                        for (_, (_, m)) in p.gap.range((
+                            std::ops::Bound::Excluded(released),
+                            std::ops::Bound::Included(now_recv),
+                        )) {
+                            rem_len = rem_len.saturating_sub(1);
+                            rem_bytes = rem_bytes.saturating_sub(weight(m));
+                        }
+                        released = now_recv;
+                    }
+                }
+                return false;
+            }
+        }
+        true
     }
 
     /// Zero-allocation fast path for unreliable `Msg::ChanData` datagrams (`ordered = false`).
@@ -688,4 +659,56 @@ impl Sink for Inner {
     fn log(&self, line: &str) {
         (self.log)(line);
     }
+}
+
+/// Checks per-peer public-session channel and rate limits.
+/// Returns `Some(Some((socket, reason)))` to drop and log, `Some(None)` to defer silently,
+/// or `None` to allow the message through.
+fn check_public_rate(
+    s: &mut State,
+    peer: PeerId,
+    msg: &Msg,
+) -> Option<Option<(&'static str, &'static str)>> {
+    // A channel the stranger doesn't have yet, past what one player may have.
+    if let Msg::ChanRequest { socket } | Msg::ChanData { socket, .. } = msg
+        && !s.chans.contains_key(by(&(peer, socket.as_str())))
+        && s.chans.keys().filter(|(p, _)| *p == peer).count() >= PUBLIC_CHANNELS
+    {
+        return Some(Some((
+            "channels",
+            "a new one ignored: this public player has as many open as one may have",
+        )));
+    }
+    if let Msg::Invite { .. } = msg
+        && let Some(p) = s.peers.get_mut(&peer)
+        && !p
+            .invites
+            .take(Instant::now(), PUBLIC_INVITE_BURST, PUBLIC_INVITE_EVERY)
+    {
+        return Some(Some((
+            "invites",
+            "ignored: this public player sends more than a player would",
+        )));
+    }
+    if let Msg::Join { .. } = msg
+        && let Some(p) = s.peers.get_mut(&peer)
+        && !p
+            .joins
+            .take(Instant::now(), PUBLIC_JOIN_BURST, PUBLIC_JOIN_EVERY)
+    {
+        return Some(Some((
+            "joins",
+            "ignored: this public player sends more than a player would",
+        )));
+    }
+    if let Msg::Presence { kv } = msg
+        && let Some(p) = s.peers.get_mut(&peer)
+        && !p
+            .presences
+            .take(Instant::now(), PUBLIC_PRESENCE_BURST, PUBLIC_PRESENCE_EVERY)
+    {
+        p.presence_late = Some(kv.clone());
+        return Some(None);
+    }
+    None
 }

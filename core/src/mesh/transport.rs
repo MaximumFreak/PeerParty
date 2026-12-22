@@ -271,20 +271,28 @@ pub(super) fn handshake(
             "LAN discovery was turned off while connecting",
         ));
     }
-    let queued = conn.queued.clone();
-    let ending = conn.ending.clone();
-    // A duplicate that lost the tie-break still runs its threads, retired: the peer may
-    // have queued data on it before it learned which connection wins, and cutting it
-    // would lose that.
     let keep = sink.connected(&conn, name);
     if !keep {
         conn.retire();
     }
+    spawn_conn_threads(conn, sink, reader, writer, rx, keep && udp != 0)
+}
 
+/// Starts the optional UDP ping probe thread plus the send/recv threads for `conn`.
+fn spawn_conn_threads(
+    conn: Arc<Conn>,
+    sink: &Arc<dyn Sink>,
+    reader: TransportReader,
+    mut writer: TransportWriter,
+    rx: mpsc::Receiver<WireFrame>,
+    start_ping: bool,
+) -> io::Result<()> {
+    let queued = conn.queued.clone();
+    let ending = conn.ending.clone();
     // Find out whether datagrams get through: a few times over the first seconds, then
     // now and then for as long as the connection lasts (a firewall prompt answered late,
     // a network that wasn't ready), until one gets through.
-    if keep && udp != 0 {
+    if start_ping {
         let conn_ping = conn.clone();
         if let Err(e) = thread::Builder::new()
             .name("peerparty-ping".into())

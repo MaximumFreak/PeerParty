@@ -1,0 +1,434 @@
+//! Inbox, channel, traffic-reporting, and loopback tests split out from `lan::tests`.
+
+use super::*;
+
+fn packet(n: u8, len: usize) -> Packet {
+    Packet {
+        peer: PeerId([n; 16]),
+        socket: "s".into(),
+        channel: 0,
+        data: vec![n; len],
+        ordered: true,
+    }
+}
+
+#[test]
+fn inbox_drops_the_oldest_past_its_caps() {
+    let mut inbox = Inbox::default();
+    for n in 0..5 {
+        inbox.push_capped(packet(n, 10), 3, 1000);
+    }
+    let kept: Vec<u8> = inbox.iter().map(|p| p.data[0]).collect();
+    assert_eq!(kept, [2, 3, 4]);
+    assert_eq!((inbox.bytes, inbox.dropped), (30, 2));
+
+    let mut inbox = Inbox::default();
+    inbox.push_capped(packet(1, 60), 100, 100);
+    inbox.push_capped(packet(2, 60), 100, 100);
+    assert_eq!(inbox.iter().map(|p| p.data[0]).collect::<Vec<_>>(), [2]);
+    // One packet over the byte cap on its own is still kept.
+    inbox.push_capped(packet(3, 500), 100, 100);
+    assert_eq!(inbox.iter().map(|p| p.data[0]).collect::<Vec<_>>(), [3]);
+    assert_eq!(inbox.bytes, 500);
+
+    assert!(inbox.take(None, |_| true).is_some());
+    assert_eq!((inbox.bytes, inbox.len, live_queues(&inbox)), (0, 0, 0));
+    inbox.push(packet(4, 7));
+    inbox.push(packet(5, 9));
+    inbox.retain(|p| p.data[0] == 5);
+    assert_eq!(inbox.bytes, 9);
+    assert_eq!(inbox.per_peer.len(), 1);
+    assert_eq!(inbox.per_peer[&PeerId([5; 16])], (1, 9));
+}
+
+/// A public player's packets stop at their share; the others' still go in, and the
+/// share frees up as the game reads.
+#[test]
+fn a_strangers_share_of_the_inbox_is_bounded() {
+    let mut inbox = Inbox::default();
+    for _ in 0..10 {
+        inbox.push_shared(packet(1, 10), 4, 1000);
+    }
+    assert_eq!((inbox.len, inbox.over_share), (4, 6), "count share");
+    for _ in 0..3 {
+        inbox.push_shared(packet(2, 400), 100, 1000);
+    }
+    assert_eq!(inbox.per_peer[&PeerId([2; 16])], (2, 800), "byte share");
+    // A friend's packets aren't held to a share, and nothing was pushed out for them.
+    for _ in 0..50 {
+        inbox.push(packet(3, 10));
+    }
+    assert_eq!(inbox.len, 56);
+    assert_eq!(inbox.dropped, 0);
+    // Read one: there's room for one more.
+    assert_eq!(
+        inbox.take(None, |_| true).unwrap().peer,
+        PeerId([1; 16]),
+        "the oldest"
+    );
+    inbox.push_shared(packet(1, 10), 4, 1000);
+    inbox.push_shared(packet(1, 10), 4, 1000);
+    assert_eq!(inbox.per_peer[&PeerId([1; 16])].0, 4);
+    assert_eq!(inbox.over_share, 8);
+    // A first packet bigger than the byte share is still taken (as a lone one over
+    // the inbox's cap is).
+    inbox.push_shared(packet(4, 5000), 100, 1000);
+    assert_eq!(inbox.per_peer[&PeerId([4; 16])], (1, 5000));
+    assert_eq!(
+        inbox.bytes,
+        inbox.iter().map(|p| p.data.len()).sum::<usize>()
+    );
+}
+
+/// Reads take the oldest packet of the sockets and channel asked for, whatever else
+/// waits; the inbox's oldest still goes first when it is full.
+#[test]
+fn inbox_reads_by_socket_and_channel_in_arrival_order() {
+    let p = |socket: &str, channel: u8, n: u8| Packet {
+        peer: PeerId([n; 16]),
+        socket: socket.into(),
+        channel,
+        data: vec![n],
+        ordered: true,
+    };
+    let mut inbox = Inbox::default();
+    // A channel nobody reads fills up first.
+    for n in 0..100 {
+        inbox.push(p("steam:p2p", 1, n));
+    }
+    inbox.push(p("steam:p2p", 0, 200));
+    inbox.push(p("galaxy:p2p", 0, 201));
+    inbox.push(p("steam:p2p", 0, 202));
+    let steam = |s: &str| s.starts_with("steam:");
+    assert_eq!(inbox.peek_len(Some(0), steam), Some(1));
+    assert_eq!(inbox.take(Some(0), steam).unwrap().data, [200]);
+    assert_eq!(inbox.take(Some(0), steam).unwrap().data, [202]);
+    assert!(inbox.take(Some(0), steam).is_none());
+    assert_eq!(
+        inbox.take(None, |_| true).unwrap().data,
+        [0],
+        "any channel: the oldest"
+    );
+    assert_eq!(inbox.take(Some(0), |_| true).unwrap().data, [201]);
+    assert_eq!((inbox.len, live_queues(&inbox)), (99, 1));
+    // Full: the oldest anywhere goes, not the newest channel's.
+    let mut inbox = Inbox::default();
+    inbox.push_capped(p("a", 0, 1), 2, 1000);
+    inbox.push_capped(p("b", 0, 2), 2, 1000);
+    inbox.push_capped(p("b", 0, 3), 2, 1000);
+    assert_eq!(inbox.iter().map(|p| p.data[0]).collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(live_queues(&inbox), 1);
+}
+
+/// A push wakes a thread waiting for packets (`Lan::wait_for_packet`) at once, not
+/// when its wait runs out.
+#[test]
+fn a_push_wakes_a_waiting_reader() {
+    let s = Arc::new(Mutex::new(Inbox::default()));
+    let (s2, start) = (s.clone(), Instant::now());
+    let waiter = std::thread::spawn(move || {
+        let mut g = s2.lock();
+        let arrived = g.arrived.clone();
+        g.waiting += 1;
+        while g.len == 0 && start.elapsed() < Duration::from_secs(10) {
+            g = arrived.wait_timeout(g, Duration::from_secs(10)).0;
+        }
+        g.waiting -= 1;
+        start.elapsed()
+    });
+    while s.lock().waiting == 0 {
+        std::thread::yield_now();
+    }
+    s.lock().push(packet(1, 4));
+    assert!(waiter.join().unwrap() < Duration::from_secs(5));
+}
+
+fn live_queues(inbox: &Inbox) -> usize {
+    inbox.queues.values().filter(|q| !q.is_empty()).count()
+}
+
+/// A socket's emptied queue stays for its next packet, up to `KEPT_EMPTY_QUEUES` of them;
+/// past that an emptied one goes, so new socket names can't pile up empty queues.
+#[test]
+fn inbox_keeps_a_bounded_number_of_emptied_queues() {
+    let p = |socket: String| Packet {
+        peer: PeerId([1; 16]),
+        socket: socket.into(),
+        channel: 0,
+        data: vec![1],
+        ordered: true,
+    };
+    let mut inbox = Inbox::default();
+    inbox.push(p("steam:p2p".into()));
+    assert!(inbox.take(None, |_| true).is_some());
+    assert_eq!(inbox.queues.len(), 1, "kept for the next packet");
+    inbox.push(p("steam:p2p".into()));
+    assert_eq!(inbox.queues.len(), 1, "the same queue");
+    assert!(inbox.take(None, |_| true).is_some());
+    for n in 0..1000 {
+        inbox.push(p(format!("s{n}")));
+        assert!(inbox.take(None, |_| true).is_some());
+    }
+    assert!(
+        inbox.queues.len() <= KEPT_EMPTY_QUEUES + 1,
+        "{} queues",
+        inbox.queues.len()
+    );
+    assert_eq!((inbox.len, inbox.bytes, live_queues(&inbox)), (0, 0, 0));
+}
+
+#[test]
+fn channel_hold_is_bounded() {
+    let mut chan = Chan::new(ChanState::Pending, "s");
+    assert!(chan.hold(0, true, &[1; 10], 2, 25));
+    assert!(chan.hold(0, true, &[2; 10], 2, 25));
+    assert!(!chan.hold(0, true, &[3; 1], 2, 25), "count cap");
+    let mut chan = Chan::new(ChanState::Pending, "s");
+    assert!(chan.hold(0, true, &[1; 20], 10, 25));
+    assert!(!chan.hold(0, true, &[2; 6], 10, 25), "byte cap");
+    assert!(chan.hold(0, true, &[2; 5], 10, 25));
+    assert_eq!(chan.take_delayed().len(), 2);
+    assert!(
+        chan.hold(0, true, &[3; 25], 10, 25),
+        "taking frees the hold"
+    );
+}
+
+#[test]
+fn channel_traffic_is_counted_and_reported_every_30_s() {
+    let mut s = State::default();
+    let peer = PeerId::random();
+    let key = (peer, "steam:msg".to_string());
+    s.chans
+        .insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
+    for _ in 0..2 {
+        s.handle_chan(
+            peer,
+            Msg::ChanData {
+                socket: "steam:msg".into(),
+                channel: 0,
+                reliable: true,
+                data: vec![1, 2, 3],
+            },
+            true,
+        );
+    }
+    assert_eq!(
+        (s.chans[&key].traffic.got, s.chans[&key].traffic.got_bytes),
+        (2, 6)
+    );
+    let t0 = Instant::now();
+    assert!(
+        s.traffic_report(t0).is_empty(),
+        "the first call only starts the clock"
+    );
+    assert!(s.traffic_report(t0 + TRAFFIC_EVERY / 2).is_empty());
+    let lines = s.traffic_report(t0 + TRAFFIC_EVERY);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for part in [
+        "lan traffic over the last 30.0 s with",
+        "no longer connected",
+        "steam:msg: sent 0 (0 B, the last never), got 2 (6 B",
+        "2 packet(s) (6 B) wait unread",
+    ] {
+        assert!(lines[0].contains(part), "{part} in {}", lines[0]);
+    }
+    let t = s.chans[&key].traffic;
+    assert_eq!((t.got, t.got_bytes), (0, 0), "counts start again");
+    assert!(t.last_got.is_some(), "the times stay");
+    // Unread packets keep the peer in the report; once read and quiet, it's left out.
+    assert_eq!(s.traffic_report(t0 + TRAFFIC_EVERY * 2).len(), 1);
+    while s.inbox.take(None, |_| true).is_some() {}
+    assert!(s.traffic_report(t0 + TRAFFIC_EVERY * 3).is_empty());
+    assert!(s.link_text(peer, t0, false).contains("steam:msg: sent 0"));
+}
+
+#[test]
+fn spans_and_sizes_read_well() {
+    assert_eq!(ago(Duration::from_millis(15)), "15 ms");
+    assert_eq!(ago(Duration::from_millis(2_400)), "2400 ms");
+    assert_eq!(ago(Duration::from_millis(12_340)), "12.3 s");
+    assert_eq!(ago(Duration::from_secs(600)), "10 min");
+    assert_eq!(size_text(512), "512 B");
+    assert_eq!(size_text(4_200), "4.1 KB");
+    assert_eq!(size_text(3 << 20), "3.0 MB");
+}
+
+#[test]
+fn inbox_take_batch_single_queue_fast_path_and_multi_queue_order() {
+    let peer = PeerId([9; 16]);
+    let mk = |socket: &str, ch: u8, b: u8| Packet {
+        peer,
+        socket: socket.into(),
+        channel: ch,
+        data: vec![b],
+        ordered: false,
+    };
+
+    // Single non-empty queue fast path.
+    let mut inbox = Inbox::default();
+    for b in 0..5u8 {
+        inbox.push_quiet(mk("game", 0, b));
+    }
+    let mut out = Vec::new();
+    assert_eq!(inbox.take_batch(Some(0), 3, |s| s == "game", &mut out), 3);
+    assert_eq!(
+        out.iter().map(|p| p.data[0]).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(inbox.len, 2);
+    assert_eq!(inbox.bytes, 2);
+    assert_eq!(inbox.per_peer.get(&peer), Some(&(2, 2)));
+
+    assert_eq!(inbox.take_batch(Some(0), 10, |s| s == "game", &mut out), 2);
+    assert_eq!(
+        out.iter().map(|p| p.data[0]).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3, 4]
+    );
+    assert_eq!(inbox.len, 0);
+    assert_eq!(inbox.bytes, 0);
+    assert!(!inbox.per_peer.contains_key(&peer));
+
+    // Multi-queue fallback preserves global arrival order across sockets.
+    inbox.push_quiet(mk("a", 0, 10));
+    inbox.push_quiet(mk("b", 0, 11));
+    inbox.push_quiet(mk("a", 0, 12));
+    inbox.push_quiet(mk("b", 0, 13));
+    out.clear();
+    assert_eq!(inbox.take_batch(Some(0), 10, |_| true, &mut out), 4);
+    assert_eq!(
+        out.iter().map(|p| p.data[0]).collect::<Vec<_>>(),
+        vec![10, 11, 12, 13]
+    );
+    assert_eq!(inbox.len, 0);
+
+    // take_batch_where drains across multiple channels in arrival order while skipping excluded ones.
+    inbox.push_quiet(mk("gns", 0, 20));
+    inbox.push_quiet(mk("gns", 255, 99));
+    inbox.push_quiet(mk("gns", 2, 21));
+    inbox.push_quiet(mk("gns", 1, 22));
+    out.clear();
+    assert_eq!(
+        inbox.take_batch_where(10, |ch, s| ch != 255 && s == "gns", &mut out),
+        3
+    );
+    assert_eq!(
+        out.iter()
+            .map(|p| (p.channel, p.data[0]))
+            .collect::<Vec<_>>(),
+        vec![(0, 20), (2, 21), (1, 22)]
+    );
+    assert_eq!(inbox.len, 1);
+    let ctrl = inbox.take(Some(255), |s| s == "gns").unwrap();
+    assert_eq!(ctrl.data, vec![99]);
+    assert_eq!(inbox.len, 0);
+}
+
+#[test]
+fn chan_data_interns_socket_arc_across_packets() {
+    let peer = PeerId([4; 16]);
+    let mut s = State::default();
+    let key = (peer, "steam:p2p".to_string());
+    s.chans
+        .insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
+    let now = Instant::now();
+    assert!(s.handle_chan_data_at(peer, "steam:p2p", 0, b"one", false, now, false));
+    assert!(s.handle_chan_data_at(peer, "steam:p2p", 0, b"two", false, now, false));
+    let p1 = s.inbox.take(Some(0), |_| true).unwrap();
+    let p2 = s.inbox.take(Some(0), |_| true).unwrap();
+    let chan_arc = &s.chans[&key].socket;
+    assert!(Arc::ptr_eq(&p1.socket, chan_arc));
+    assert!(Arc::ptr_eq(&p2.socket, chan_arc));
+    assert_eq!(s.chans[&key].traffic.got, 2);
+    assert_eq!(s.chans[&key].traffic.last_got, Some(now));
+}
+
+#[test]
+fn loopback_channel_delivers_held_and_live_packets() {
+    let port = crate::test_ports::claim(1);
+    let lan = Lan::start(Options {
+        game: "test-loopback".into(),
+        identity: Identity::ephemeral("host"),
+        discovery_port: port,
+        extra_targets: Vec::new(),
+        log: |_| {},
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    })
+    .expect("start");
+    let me = lan.me();
+
+    // auto_accept = false does not open a new loopback channel.
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, b"nope", true, true, false),
+        SendResult::NoChannel
+    );
+
+    // Oversized loopback payload is dropped cleanly.
+    let huge = vec![0u8; crate::wire::MAX_FRAME];
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, &huge, true, true, true),
+        SendResult::Dropped
+    );
+
+    // Client -> in-process game server: first packet holds and emits ChanRequest.
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, b"hello-gs", true, true, true),
+        SendResult::Held
+    );
+    assert!(
+        lan.receive_where(Some(0), |s| s == "steam:p2p:gs")
+            .is_none()
+    );
+    let events = lan.poll();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ChanRequest { peer, socket } if *peer == me && socket == "steam:p2p:gs"
+    )));
+
+    // Accepting the loopback channel opens it and flushes the held packet into the inbox.
+    lan.accept(me, "steam:p2p:gs");
+    let pkt = lan
+        .receive_where(Some(0), |s| s == "steam:p2p:gs")
+        .expect("held packet delivered");
+    assert_eq!(pkt.peer, me);
+    assert_eq!(pkt.data, b"hello-gs");
+    assert!(pkt.ordered);
+
+    // Subsequent sends deliver immediately (reliable and unreliable).
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, b"ping", false, true, true),
+        SendResult::Sent
+    );
+    let pkt2 = lan
+        .receive_where(Some(0), |s| s == "steam:p2p:gs")
+        .expect("live packet delivered");
+    assert_eq!(pkt2.data, b"ping");
+    assert!(!pkt2.ordered);
+
+    // Traffic report labels the self-channel as loopback rather than disconnected.
+    let desc = lan.describe_link(me);
+    assert!(desc.contains("(loopback)"), "unexpected link text: {desc}");
+
+    // Receiver pre-accepting before sender's first packet opens immediately on send.
+    lan.accept(me, "steam:p2p:gc");
+    assert_eq!(
+        lan.send(me, "steam:p2p:gc", 0, b"reply-gc", true, true, true),
+        SendResult::Sent
+    );
+    let reply = lan
+        .receive_where(Some(0), |s| s == "steam:p2p:gc")
+        .expect("pre-accepted reply delivered");
+    assert_eq!(reply.peer, me);
+    assert_eq!(reply.data, b"reply-gc");
+
+    // Closing drops the channel cleanly and allows reopening.
+    lan.close(me, Some("steam:p2p:gs"));
+    assert!(lan.channel_info(me, "steam:p2p:gs").is_none());
+    assert_eq!(
+        lan.send(me, "steam:p2p:gs", 0, b"reopen", true, true, true),
+        SendResult::Held
+    );
+}
