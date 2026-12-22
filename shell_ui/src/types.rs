@@ -182,13 +182,10 @@ pub struct ShellChromeView {
     /// Active button combo / hotkey hint for opening the in-game PeerParty menu.
     pub overlay_hint: String,
     /// Whether per-display audio routing is currently enabled (Linux/SteamOS).
-    #[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
     pub audio_per_display: bool,
     /// Selectable PipeWire audio outputs for per-player override (Linux/SteamOS).
-    #[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
     pub audio_sinks: Vec<peerparty_sys::audio::AudioSinkOption>,
     /// Compact active audio output labels parallel to `session.players` (Linux/SteamOS).
-    #[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
     pub player_audio_labels: Vec<String>,
 }
 

@@ -89,7 +89,6 @@ macro_rules! vivox_requests {
         }
         $(
             crate::sys::ffi::ffi_fn! {
-                #[expect(non_snake_case, reason = "mirrors vendor C ABI PascalCase naming")]
                 unsafe extern "C" fn $fn(out: *mut usize) -> i32 {
                     // SAFETY: `out` is forwarded from the C caller to `create`, which checks null before writing.
                     unsafe { create(stringify!($fn), req::$c, out) }

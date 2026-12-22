@@ -348,10 +348,6 @@ pub struct ShellUi<S = LayoutStudio> {
     /// Unified desktop/embedded state (`Owned` in Idle/CLI mode, `Shared` during in-process sessions).
     desktop: DesktopSlot,
     ctx: egui::Context,
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "used only on non-Windows targets")
-    )]
     render: render::Renderer,
     fonts: bool,
     ppp: f32,
