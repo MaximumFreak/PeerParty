@@ -143,6 +143,7 @@ pub(super) unsafe fn resolve_instance_device_proc(
     capture_enabled: bool,
     next_gipa: vk::PfnVkGetInstanceProcAddr,
 ) -> vk::PfnVkVoidFunction {
+    // SAFETY: Caller passes a valid `instance`, NUL-terminated `p_name`, and chained `next_gipa`.
     let next = unsafe { next_gipa(instance, p_name) };
     if next.is_some()
         && let Some(f) = intercepted_device_proc(name, capture_enabled, None)
@@ -161,6 +162,7 @@ ffi_fn! {
         instance: vk::VkInstance,
         p_name: *const c_char,
     ) -> vk::PfnVkVoidFunction {
+        // SAFETY: Caller satisfies the `vkGetInstanceProcAddr` ABI contract; `p_name` is read with `bounded_cstr`.
         unsafe {
             let name = bounded_cstr(p_name, MAX_CSTR_NAME_BYTES)?;
             if name == c"vkGetInstanceProcAddr" {
@@ -219,6 +221,7 @@ ffi_fn! {
         device: vk::VkDevice,
         p_name: *const c_char,
     ) -> vk::PfnVkVoidFunction {
+        // SAFETY: Caller satisfies the `vkGetDeviceProcAddr` ABI contract; `p_name` is read with `bounded_cstr`.
         unsafe {
             let name = bounded_cstr(p_name, MAX_CSTR_NAME_BYTES)?;
             if name == c"vkGetDeviceProcAddr" {
@@ -245,6 +248,7 @@ ffi_fn! {
     pub unsafe extern "C" fn peerparty_vkNegotiateLoaderLayerInterfaceVersion(
         p_version_struct: *mut vk::VkNegotiateLayerInterface,
     ) -> vk::VkResult {
+        // SAFETY: Nullness is checked below; when non-null, caller guarantees a valid writable `VkNegotiateLayerInterface`.
         unsafe {
             if p_version_struct.is_null() {
                 return vk::VK_ERROR_INITIALIZATION_FAILED;

@@ -7,6 +7,7 @@
 //! Unix domain socket (`SCM_RIGHTS`). When inactive or on any error, every hook fails
 //! open as a transparent pass-through and never panics across C FFI.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![cfg_attr(
     not(target_os = "linux"),
     allow(dead_code, unused_imports, reason = "used only on Linux targets")
@@ -122,6 +123,7 @@ mod tests {
         use std::ptr;
 
         assert_eq!(
+            // SAFETY: Passing null explicitly tests the layer's null-pointer guard.
             unsafe { peerparty_vkNegotiateLoaderLayerInterfaceVersion(ptr::null_mut()) },
             vk::VK_ERROR_INITIALIZATION_FAILED
         );
@@ -135,6 +137,7 @@ mod tests {
             pfn_get_physical_device_proc_addr: None,
         };
         assert_eq!(
+            // SAFETY: `bad` is a valid, exclusively borrowed `VkNegotiateLayerInterface`.
             unsafe { peerparty_vkNegotiateLoaderLayerInterfaceVersion(&mut bad) },
             vk::VK_ERROR_INITIALIZATION_FAILED
         );
@@ -148,6 +151,7 @@ mod tests {
             pfn_get_physical_device_proc_addr: None,
         };
         assert_eq!(
+            // SAFETY: `iface` is a valid, exclusively borrowed `VkNegotiateLayerInterface`.
             unsafe { peerparty_vkNegotiateLoaderLayerInterfaceVersion(&mut iface) },
             vk::VK_SUCCESS
         );
@@ -160,62 +164,73 @@ mod tests {
         assert!(iface.pfn_get_physical_device_proc_addr.is_none());
 
         assert!(
+            // SAFETY: Static C string literals are NUL-terminated and live for `'static`; null instance is valid per Vulkan spec.
             unsafe {
                 peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateInstance".as_ptr())
             }
             .is_some()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null instance is allowed by Vulkan spec.
             unsafe {
                 peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetInstanceProcAddr".as_ptr())
             }
             .is_some()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null instance is allowed by Vulkan spec.
             unsafe {
                 peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyInstance".as_ptr())
             }
             .is_none()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null instance is allowed by Vulkan spec.
             unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateDevice".as_ptr()) }
                 .is_none()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null instance is allowed by Vulkan spec.
             unsafe {
                 peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr())
             }
             .is_none()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null instance is allowed by Vulkan spec.
             unsafe {
                 peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyDevice".as_ptr())
             }
             .is_none()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null instance is allowed by Vulkan spec.
             unsafe {
                 peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkQueuePresentKHR".as_ptr())
             }
             .is_none()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null instance is allowed by Vulkan spec.
             unsafe {
                 peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateSwapchainKHR".as_ptr())
             }
             .is_none()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null instance is allowed by Vulkan spec.
             unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }
                 .is_none()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null device is checked before dereference.
             unsafe {
                 peerparty_vkGetDeviceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr())
             }
             .is_some()
         );
         assert!(
+            // SAFETY: Static C string literal is NUL-terminated and null device is checked before dereference.
             unsafe { peerparty_vkGetDeviceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }
                 .is_none()
         );
