@@ -22,12 +22,14 @@ fn wait_vblank(h: &RingHeader, state: &AtomicPaceState, pace: HANDLE) {
         state.last_paced_present.store(now, Ordering::Release);
         if !pace.is_null() {
             // Drain any stale signal so the next fast frame waits cleanly for a fresh VBlank.
+            // SAFETY: `pace` is a non-null event handle kept alive by the caller's `Arc<Link>`.
             unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(pace, 0) };
         }
         return;
     }
     let timeout_ms = pace_timeout_ms(h.sync_divisor());
     if !pace.is_null() {
+        // SAFETY: `pace` is a non-null event handle kept alive by the caller's `Arc<Link>`.
         unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(pace, timeout_ms) };
     } else {
         // Wine/non-DMA-BUF fallback without a Windows pace event: wait in 1 ms high-res
@@ -59,6 +61,7 @@ pub fn pace() {
         return;
     };
     let Some(h) =
+        // SAFETY: `link` is held as an `Arc<Link>` so `link.view` stays mapped for `BLOCK_SIZE` bytes.
         (unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) })
     else {
         return;
@@ -77,6 +80,7 @@ pub fn pace() {
             let wait_ms = ((slice_us + 500) / 1000).max(1) as u32;
             if !wait_until(link.pace, slice_us) {
                 if !link.pace.is_null() {
+                    // SAFETY: `link.pace` is a valid non-null event handle kept alive by `link`.
                     unsafe {
                         windows_sys::Win32::System::Threading::WaitForSingleObject(
                             link.pace, wait_ms,
@@ -115,6 +119,7 @@ impl Drop for ThreadTimer {
         if let Some(h) = self.0.get()
             && h != 0
         {
+            // SAFETY: `h` is a valid thread-local timer handle owned by `ThreadTimer`.
             unsafe { windows_sys::Win32::Foundation::CloseHandle(h as HANDLE) };
         }
     }
@@ -141,6 +146,7 @@ fn wait_until(pace: HANDLE, us: u64) -> bool {
     // One per presenting thread, closed automatically when the thread exits.
     let timer = TIMER.with(|t| {
         t.get_or_init(|| {
+            // SAFETY: Null parameters create an unnamed high-resolution waitable timer.
             let h = unsafe {
                 CreateWaitableTimerExW(
                     std::ptr::null(),
@@ -161,6 +167,7 @@ fn wait_until(pace: HANDLE, us: u64) -> bool {
         return false;
     }
     let due = relative_due_100ns(us);
+    // SAFETY: `timer` is valid and `due` is a valid stack local.
     if unsafe { SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0) } == 0 {
         return false;
     }
@@ -168,6 +175,7 @@ fn wait_until(pace: HANDLE, us: u64) -> bool {
     let n = if pace.is_null() { 1 } else { 2 };
     // The timeout only guards against a timer that never fires.
     let limit = (us / 1000).saturating_add(50).min(u32::MAX as u64) as u32;
+    // SAFETY: First `n` entries of `handles` are valid live kernel handles.
     unsafe { WaitForMultipleObjects(n, handles.as_ptr(), 0, limit) };
     true
 }
@@ -189,6 +197,7 @@ mod tests {
         use windows_sys::Win32::Foundation::GetHandleInformation;
         use windows_sys::Win32::System::Threading::CreateEventW;
 
+        // SAFETY: Null parameters create an unnamed manual-reset event.
         let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         assert!(!handle.is_null());
         {
@@ -207,6 +216,7 @@ mod tests {
         }
         let mut flags = 0u32;
         assert_eq!(
+            // SAFETY: Verifying that `ThreadTimer::drop` closed `handle`.
             unsafe { GetHandleInformation(handle, &mut flags) },
             0,
             "ThreadTimer::drop must close its kernel handle"

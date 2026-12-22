@@ -27,9 +27,20 @@ use crate::sys::detour::DetourSlot;
 use super::com;
 use super::frame;
 
+#[path = "gl_hooks.rs"]
+mod gl_hooks;
 #[path = "glcapture.rs"]
 mod glcapture;
 use crate::log;
+
+#[cfg(test)]
+use gl_hooks::{IN_SWAP, detach_capture_for_context, rect_size, swapping, teardown_dc_candidate};
+use gl_hooks::{
+    SwapControl, client_size, current_swap_interval, delete_context_hook, draw, dwm_flush_hook,
+    gdi_swap_hook, swap_hook, swap_layer_hook, sync_swap_interval,
+};
+#[cfg(test)]
+pub(crate) use gl_hooks::{desired_swap_interval, should_bypass_dwm_flush};
 
 type Swap = unsafe extern "system" fn(usize) -> i32;
 type SwapLayer = unsafe extern "system" fn(usize, u32) -> i32;
@@ -351,9 +362,10 @@ fn gl() -> Option<&'static Gl> {
         .get_or_init(|| {
             let m = com::module("opengl32.dll");
             macro_rules! f {
-                ($n:literal) => {
+                ($n:literal) => {{
+                    // SAFETY: Resolved export from `opengl32.dll` matches its corresponding `Gl` field signature.
                     unsafe { std::mem::transmute(com::proc(m, $n)?) }
-                };
+                }};
             }
             Some(Gl {
                 make_current: f!(c"wglMakeCurrent"),
@@ -394,6 +406,7 @@ where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     let Some(addr) = addr else { return false };
+    // SAFETY: Caller resolved `addr` for the exact Windows/WGL export matching `T`.
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
     crate::sys::detour::try_arm(slot.as_once_lock(), target, detour, "present", name, true)
         == crate::sys::detour::Armed::Hooked
@@ -473,24 +486,21 @@ fn try_install_dwm_flush() {
     }
 }
 
-/// Returns `true` when `DwmFlush` should return `S_OK` immediately instead of blocking
-/// on DWM VSync because OpenGL is actively presenting under PeerParty's split-screen pacer.
-pub(crate) fn should_bypass_dwm_flush(pacing_wanted: bool, gl_active: bool) -> bool {
-    pacing_wanted && gl_active
-}
-
 const TEXTURE_2D: u32 = 0x0DE1;
 const BGRA: u32 = 0x80E1;
 const UNSIGNED_BYTE: u32 = 0x1401;
 
 fn is_window(hwnd: usize) -> bool {
+    // SAFETY: `IsWindow` safely validates an arbitrary `HWND` value.
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as _) != 0 }
 }
 
 fn real_delete_context(g: &Gl, hglrc: usize) -> i32 {
     if let Some(d) = HOOKS.delete_context.get() {
+        // SAFETY: Forwards `wglDeleteContext` to the original trampoline.
         unsafe { d.call(hglrc) }
     } else {
+        // SAFETY: Calls unhooked `wglDeleteContext` directly.
         unsafe { (g.delete_context)(hglrc) }
     }
 }
@@ -500,25 +510,36 @@ fn real_delete_context(g: &Gl, hglrc: usize) -> i32 {
 /// abandoned so no GL call reaches an unrelated context. The calling thread's context is
 /// put back.
 fn retire(g: &Gl, mut c: Ctx) {
+    // SAFETY: `wglGetCurrentDC` / `wglGetCurrentContext` have no preconditions.
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
     if c.capture_ctx != 0 && c.capture_ctx == old_ctx && c.capture_ctx != c.ctx {
         c.capture = None;
         c.readback = None;
     }
     if c.ctx != 0 {
-        let current =
-            (c.hwnd == 0 || is_window(c.hwnd)) && unsafe { (g.make_current)(c.dc, c.ctx) } != 0;
+        let current = if c.hwnd == 0 || is_window(c.hwnd) {
+            // SAFETY: Window is live (or windowless) and `c.ctx` is PeerParty's private context.
+            unsafe { (g.make_current)(c.dc, c.ctx) != 0 }
+        } else {
+            false
+        };
         if current {
             if c.tex != 0 {
+                // SAFETY: `c.ctx` is current on this thread and owns `c.tex`.
                 unsafe { (g.delete_textures)(1, &c.tex) };
             }
             if c.capture_ctx == c.ctx {
                 c.capture = None;
                 c.readback = None;
             }
+            // SAFETY: Restoring caller's previous DC and context.
             unsafe { (g.make_current)(old_dc, old_ctx) };
-        } else if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
-            unsafe { (g.make_current)(old_dc, old_ctx) };
+        } else if old_ctx != 0 {
+            // SAFETY: `wglGetCurrentContext` has no preconditions.
+            if unsafe { (g.get_context)() } != old_ctx {
+                // SAFETY: Restoring caller's previous DC and context.
+                unsafe { (g.make_current)(old_dc, old_ctx) };
+            }
         }
         real_delete_context(g, c.ctx);
     }
@@ -592,6 +613,7 @@ fn own<'a>(
         let c = all.get_mut(key)?;
         c.dc = dc;
         if need_private_ctx && c.ctx == 0 {
+            // SAFETY: `dc` is the live swap DC passed by the game.
             let ctx = unsafe { (g.create_context)(dc) };
             if ctx == 0 {
                 crate::log_throttled!(2, |n| log!(
@@ -604,6 +626,7 @@ fn own<'a>(
         return Some(c);
     }
     let ctx = if need_private_ctx {
+        // SAFETY: `dc` is the live swap DC passed by the game.
         let ctx = unsafe { (g.create_context)(dc) };
         if ctx == 0 {
             crate::log_throttled!(2, |n| log!(
@@ -751,6 +774,7 @@ fn swap_turn(
     if f.is_none() && !cap && !all.any(|c| c.readback.is_some()) {
         return false;
     }
+    // SAFETY: `wglGetCurrentDC` / `wglGetCurrentContext` have no preconditions.
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
     let need_private_ctx = f.is_some() || old_ctx == 0;
     let mut captured_gpu = false;
@@ -759,11 +783,16 @@ fn swap_turn(
         let mut current = false;
         for attempt in 0..2 {
             let Some(c) = own(g, &mut all, dc, hwnd, true) else {
-                if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
-                    unsafe { (g.make_current)(old_dc, old_ctx) };
+                if old_ctx != 0 {
+                    // SAFETY: `wglGetCurrentContext` has no preconditions.
+                    if unsafe { (g.get_context)() } != old_ctx {
+                        // SAFETY: Restoring caller's previous DC and context.
+                        unsafe { (g.make_current)(old_dc, old_ctx) };
+                    }
                 }
                 return false;
             };
+            // SAFETY: `dc` is live and `c.ctx` is PeerParty's private context.
             if unsafe { (g.make_current)(dc, c.ctx) } != 0 {
                 current = true;
                 break;
@@ -781,8 +810,12 @@ fn swap_turn(
             }
         }
         if !current {
-            if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
-                unsafe { (g.make_current)(old_dc, old_ctx) };
+            if old_ctx != 0 {
+                // SAFETY: `wglGetCurrentContext` has no preconditions.
+                if unsafe { (g.get_context)() } != old_ctx {
+                    // SAFETY: Restoring caller's previous DC and context.
+                    unsafe { (g.make_current)(old_dc, old_ctx) };
+                }
             }
             return false;
         }
@@ -808,6 +841,7 @@ fn swap_turn(
                 }
             }
         }
+        // SAFETY: Restoring caller's previous DC and context.
         unsafe { (g.make_current)(old_dc, old_ctx) };
         if old_ctx != 0
             && (cap || drop_readback)
@@ -913,840 +947,6 @@ fn copy(c: &mut Ctx, w: u32, h: u32) -> bool {
     false
 }
 
-/// Draws the overlay `f` over the back buffer (`w x h`), our context current.
-fn draw(g: &Gl, c: &mut Ctx, f: &super::Frame, w: u32, h: u32) {
-    let (Ok(fw), Ok(fh), Ok(vw), Ok(vh)) = (
-        i32::try_from(f.w),
-        i32::try_from(f.h),
-        i32::try_from(w),
-        i32::try_from(h),
-    ) else {
-        return;
-    };
-    unsafe {
-        if c.tex == 0 {
-            (g.gen_textures)(1, &mut c.tex);
-        }
-        (g.bind_texture)(TEXTURE_2D, c.tex);
-        (g.pixel_storei)(0x0CF5, 4); // UNPACK_ALIGNMENT
-        (g.pixel_storei)(0x0CF2, 0); // UNPACK_ROW_LENGTH
-        if c.size != (f.w, f.h) {
-            (g.tex_parameteri)(TEXTURE_2D, 0x2801, 0x2600); // MIN_FILTER NEAREST
-            (g.tex_parameteri)(TEXTURE_2D, 0x2800, 0x2600); // MAG_FILTER NEAREST
-            (g.tex_image)(
-                TEXTURE_2D,
-                0,
-                0x8058,
-                fw,
-                fh,
-                0,
-                BGRA,
-                UNSIGNED_BYTE,
-                std::ptr::null(),
-            );
-            c.size = (f.w, f.h);
-            c.seq = None;
-        }
-        if c.seq != Some(f.seq)
-            && let Some(px) = f.stable()
-        {
-            (g.tex_sub_image)(
-                TEXTURE_2D,
-                0,
-                0,
-                0,
-                fw,
-                fh,
-                BGRA,
-                UNSIGNED_BYTE,
-                px.as_ptr() as *const u8,
-            );
-            c.seq = Some(f.seq);
-        }
-        if c.seq.is_some() {
-            (g.viewport)(0, 0, vw, vh);
-            (g.matrix_mode)(0x1701);
-            (g.load_identity)();
-            (g.ortho)(0.0, 1.0, 1.0, 0.0, -1.0, 1.0);
-            (g.matrix_mode)(0x1700);
-            (g.load_identity)();
-            for cap in [0x0B71u32, 0x0B44, 0x0C11, 0x0B50, 0x0BC0] {
-                (g.disable)(cap); // DEPTH_TEST, CULL_FACE, SCISSOR_TEST, LIGHTING, ALPHA_TEST
-            }
-            (g.enable)(TEXTURE_2D);
-            (g.enable)(0x0BE2); // BLEND
-            (g.blend_func)(1, 0x0303); // ONE, ONE_MINUS_SRC_ALPHA
-            (g.tex_env)(0x2300, 0x2200, 0x1E01); // TEXTURE_ENV_MODE REPLACE
-            (g.color)(1.0, 1.0, 1.0, 1.0);
-            (g.begin)(7); // QUADS
-            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-                (g.tex_coord)(u, v);
-                (g.vertex)(u, v);
-            }
-            (g.end)();
-            // What the copy reads next is the default framebuffer's texture state, not
-            // this one's.
-            (g.disable)(TEXTURE_2D);
-            (g.disable)(0x0BE2);
-            (g.bind_texture)(TEXTURE_2D, 0);
-            super::drew("OpenGL");
-        }
-    }
-}
-
-fn rect_size(left: i32, top: i32, right: i32, bottom: i32) -> (u32, u32) {
-    (
-        right.saturating_sub(left).max(0) as u32,
-        bottom.saturating_sub(top).max(0) as u32,
-    )
-}
-
-fn client_size(dc: usize) -> Option<(u32, u32, usize)> {
-    use windows_sys::Win32::Graphics::Gdi::WindowFromDC;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
-    let wnd = unsafe { WindowFromDC(dc as _) };
-    if wnd.is_null() {
-        return None;
-    }
-    let mut r = unsafe { std::mem::zeroed() };
-    if unsafe { GetClientRect(wnd, &mut r) } == 0 {
-        return None;
-    }
-    let (w, h) = rect_size(r.left, r.top, r.right, r.bottom);
-    Some((w, h, wnd as usize))
-}
-
-struct SwapControl {
-    set: unsafe extern "system" fn(i32) -> i32,
-    get: Option<unsafe extern "system" fn() -> i32>,
-}
-
-fn swap_control(g: &Gl) -> Option<&'static SwapControl> {
-    if let Some(cached) = STATE.swap_control.get() {
-        return cached.as_ref();
-    }
-    // wglGetProcAddress requires an active OpenGL context on this thread.
-    if unsafe { (g.get_context)() } == 0 {
-        return None;
-    }
-    STATE
-        .swap_control
-        .get_or_init(|| {
-            let m = com::module("opengl32.dll");
-            type GetProc = unsafe extern "system" fn(*const u8) -> usize;
-            let get_proc: GetProc =
-                unsafe { std::mem::transmute(com::proc(m, c"wglGetProcAddress")?) };
-            let ext = |n: &std::ffi::CStr| {
-                let p = unsafe { get_proc(n.as_ptr().cast()) };
-                (p > 3 && p != usize::MAX).then_some(p)
-            };
-            let set = unsafe { std::mem::transmute(ext(c"wglSwapIntervalEXT")?) };
-            let get = ext(c"wglGetSwapIntervalEXT").map(|p| unsafe { std::mem::transmute(p) });
-            Some(SwapControl { set, get })
-        })
-        .as_ref()
-}
-
-/// Computes whether `wglSwapIntervalEXT` should be updated to prevent double-VSync
-/// stalls while PeerParty's frame pacer is active, or restored once pacing stops.
-pub(crate) fn desired_swap_interval(
-    pacing_wanted: bool,
-    current_interval: Option<i32>,
-    saved_interval: &mut Option<i32>,
-    suppressed: &mut bool,
-) -> Option<i32> {
-    if pacing_wanted {
-        if let Some(cur) = current_interval {
-            if cur != 0 {
-                *saved_interval = Some(cur);
-                *suppressed = true;
-                return Some(0);
-            }
-            return None;
-        }
-        if !*suppressed {
-            *suppressed = true;
-            return Some(0);
-        }
-        None
-    } else if *suppressed {
-        *suppressed = false;
-        saved_interval.take()
-    } else {
-        None
-    }
-}
-
-fn sync_swap_interval(pacing_wanted: bool) {
-    if !pacing_wanted && !SWAP_INTERVAL_STATE.with(|s| s.get().0) {
-        return;
-    }
-    let Some(g) = gl() else { return };
-    if unsafe { (g.get_context)() } == 0 {
-        return;
-    }
-    let Some(sc) = swap_control(g) else { return };
-    let current = sc.get.map(|f| unsafe { f() });
-    let next = SWAP_INTERVAL_STATE.with(|s| {
-        let (mut suppressed, mut saved) = s.get();
-        let out = desired_swap_interval(pacing_wanted, current, &mut saved, &mut suppressed);
-        s.set((suppressed, saved));
-        out
-    });
-    if let Some(interval) = next {
-        unsafe { (sc.set)(interval) };
-    }
-}
-
-fn current_swap_interval(g: &Gl) -> Option<i32> {
-    if unsafe { (g.get_context)() } == 0 {
-        return None;
-    }
-    let sc = swap_control(g)?;
-    let get = sc.get?;
-    Some(unsafe { get() })
-}
-
-fn flush_current_context() {
-    if let Some(g) = gl()
-        && unsafe { (g.get_context)() } != 0
-    {
-        unsafe { (g.flush)() };
-    }
-}
-
-thread_local! {
-    /// Inside one of the swap hooks: a swap that calls another inside is seen once.
-    static IN_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Inside `delete_context_hook`: prevents re-entrant lock acquisition on `STATE.ctx`.
-    static IN_DELETE_CONTEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether we suppressed the game's OpenGL VSync (`wglSwapIntervalEXT(0)`) while
-    /// PeerParty's frame pacer is active, and the game's prior interval to restore.
-    static SWAP_INTERVAL_STATE: std::cell::Cell<(bool, Option<i32>)> = const { std::cell::Cell::new((false, None)) };
-}
-
-struct DetachedCapture {
-    dc: usize,
-    hwnd: usize,
-    capture: Option<glcapture::GlCapture>,
-    readback: Option<glcapture::GlReadback>,
-}
-
-/// Detaches and clears any `capture` / `readback` state owned by `hglrc` across tracked
-/// windows, skipping PeerParty's own private context (`c.ctx == hglrc`). Always clears
-/// `c.capture_ctx = 0` and resets cached probe failures (`Some(None)`) on matching
-/// entries so a reused `HGLRC` handle value can never inherit destroyed GL objects.
-fn detach_capture_for_context(all: &mut CtxTable<Ctx>, hglrc: usize) -> Vec<DetachedCapture> {
-    if hglrc == 0 {
-        return Vec::new();
-    }
-    let mut detached = Vec::new();
-    for c in all.iter_mut() {
-        if c.capture_ctx == hglrc && c.ctx != hglrc {
-            c.capture_ctx = 0;
-            let capture = c.capture.take().flatten();
-            let readback = c.readback.take().flatten();
-            if capture.is_some() || readback.is_some() {
-                detached.push(DetachedCapture {
-                    dc: c.dc,
-                    hwnd: c.hwnd,
-                    capture,
-                    readback,
-                });
-            }
-        }
-    }
-    detached
-}
-
-/// Selects a device context to pass to `wglMakeCurrent` during `wglDeleteContext` teardown.
-/// For windowed contexts (`hwnd != 0`), refuses to fall back to a cached `dc` once the
-/// window is gone (to avoid passing a destroyed or recycled HDC). For windowless contexts
-/// (`hwnd == 0`), uses the cached `dc`.
-fn teardown_dc_candidate(
-    hwnd: usize,
-    cached_dc: usize,
-    hwnd_live: bool,
-    fresh_dc: usize,
-) -> (usize, Option<usize>) {
-    if hwnd != 0 {
-        if !hwnd_live {
-            (0, None)
-        } else if fresh_dc != 0 {
-            (fresh_dc, Some(hwnd))
-        } else {
-            (cached_dc, None)
-        }
-    } else {
-        (cached_dc, None)
-    }
-}
-
-fn teardown_detached(g: &Gl, hglrc: usize, detached: Vec<DetachedCapture>) {
-    use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
-    if detached.is_empty() {
-        return;
-    }
-    let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
-    if old_ctx == hglrc {
-        // `hglrc` is already current on this thread: full GL + interop cleanup is safe.
-        drop(detached);
-        return;
-    }
-    // `hglrc` is not current (e.g. the game called `wglMakeCurrent(NULL, NULL)` before
-    // `wglDeleteContext`). Try making it current on a live DC for full cleanup, restoring
-    // the caller's context afterward; if that fails (e.g. `hglrc` is still current on
-    // another thread or its window is gone), abandon without issuing GL/WGL interop calls
-    // so we never touch an unrelated or concurrently bound context.
-    let mut temp_dc: Option<(usize, usize)> = None;
-    let mut made_current = false;
-    for item in &detached {
-        let hwnd_live = item.hwnd != 0 && is_window(item.hwnd);
-        let fresh_dc = if hwnd_live {
-            unsafe { GetDC(item.hwnd as _) as usize }
-        } else {
-            0
-        };
-        let (dc, owned_hwnd) = teardown_dc_candidate(item.hwnd, item.dc, hwnd_live, fresh_dc);
-        if dc != 0 && unsafe { (g.make_current)(dc, hglrc) } != 0 {
-            made_current = true;
-            if let Some(hwnd) = owned_hwnd {
-                temp_dc = Some((hwnd, dc));
-            }
-            break;
-        }
-        if let Some(hwnd) = owned_hwnd {
-            unsafe { ReleaseDC(hwnd as _, dc as _) };
-        }
-    }
-    if made_current {
-        drop(detached);
-        unsafe { (g.make_current)(old_dc, old_ctx) };
-        if let Some((hwnd, dc)) = temp_dc {
-            unsafe { ReleaseDC(hwnd as _, dc as _) };
-        }
-    } else {
-        if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
-            unsafe { (g.make_current)(old_dc, old_ctx) };
-        }
-        for item in detached {
-            if let Some(cap) = item.capture {
-                cap.abandon();
-            }
-            if let Some(rb) = item.readback {
-                rb.abandon();
-            }
-        }
-    }
-}
-
-struct DeleteContextGuard;
-
-impl Drop for DeleteContextGuard {
-    fn drop(&mut self) {
-        IN_DELETE_CONTEXT.with(|s| s.set(false));
-    }
-}
-
-fn on_delete_context(hglrc: usize) {
-    if hglrc == 0 || !STATE.has_ctx.load(Ordering::Acquire) {
-        return;
-    }
-    let _last_err = crate::sys::win::LastErrorGuard::new();
-    let detached = {
-        let mut all = crate::sys::lock(&STATE.ctx);
-        detach_capture_for_context(&mut all, hglrc)
-    };
-    if !detached.is_empty()
-        && let Some(g) = gl()
-    {
-        teardown_detached(g, hglrc, detached);
-    }
-}
-
-struct SwapGuard;
-
-impl Drop for SwapGuard {
-    fn drop(&mut self) {
-        IN_SWAP.with(|s| s.set(false));
-    }
-}
-
-fn swapping(dc: usize, real: impl FnOnce() -> i32) -> i32 {
-    let outer = !IN_SWAP.with(|s| s.replace(true));
-    let _guard = outer.then_some(SwapGuard);
-    let outcome = if outer {
-        std::panic::catch_unwind(|| on_swap(dc)).unwrap_or(SwapOutcome {
-            handled: false,
-            skip_real: false,
-        })
-    } else {
-        SwapOutcome {
-            handled: false,
-            skip_real: false,
-        }
-    };
-    let r = if outcome.skip_real {
-        flush_current_context();
-        1
-    } else {
-        real()
-    };
-    if outer {
-        drop(_guard);
-        if outcome.handled {
-            super::capture::pace();
-        }
-    }
-    r
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn swap_hook(dc: usize) -> i32 {
-        swapping(dc, || HOOKS.swap.get().map_or(0, |d| unsafe { d.call(dc) }))
-    }
-}
-
-/// WGL_SWAP_MAIN_PLANE: the swap that shows the frame.
-const MAIN_PLANE: u32 = 1;
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn swap_layer_hook(dc: usize, planes: u32) -> i32 {
-        let real = || {
-            HOOKS
-                .swap_layer
-                .get()
-                .map_or(0, |d| unsafe { d.call(dc, planes) })
-        };
-        if planes & MAIN_PLANE == 0 {
-            real()
-        } else {
-            swapping(dc, real)
-        }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn gdi_swap_hook(dc: usize) -> i32 {
-        swapping(dc, || {
-            HOOKS.gdi_swap.get().map_or(0, |d| unsafe { d.call(dc) })
-        })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn delete_context_hook(hglrc: usize) -> i32 {
-        let outer = !IN_DELETE_CONTEXT.with(|s| s.replace(true));
-        let _guard = outer.then_some(DeleteContextGuard);
-        if outer {
-            let _ = std::panic::catch_unwind(|| on_delete_context(hglrc));
-        }
-        HOOKS
-            .delete_context
-            .get()
-            .map_or(0, |d| unsafe { d.call(hglrc) })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn dwm_flush_hook() -> i32 {
-        if should_bypass_dwm_flush(
-            super::capture::pacing_wanted(),
-            STATE.gl_active.load(Ordering::Acquire),
-        ) {
-            return 0;
-        }
-        HOOKS.dwm_flush.get().map_or(0, |d| unsafe { d.call() })
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_bypass_dwm_flush_requires_pacing_and_active_gl() {
-        assert!(!should_bypass_dwm_flush(false, false));
-        assert!(!should_bypass_dwm_flush(false, true));
-        assert!(!should_bypass_dwm_flush(true, false));
-        assert!(should_bypass_dwm_flush(true, true));
-    }
-
-    #[test]
-    fn rect_size_clamps_inverted_and_overflowing_rects() {
-        assert_eq!(rect_size(0, 0, 1280, 720), (1280, 720));
-        assert_eq!(rect_size(100, 50, 50, 10), (0, 0));
-        assert_eq!(rect_size(-10, -20, 10, 20), (20, 40));
-        assert_eq!(rect_size(i32::MIN, 0, i32::MAX, 0), (i32::MAX as u32, 0));
-    }
-
-    #[test]
-    fn swap_guard_resets_reentrancy_flag_on_unwind() {
-        let res = std::panic::catch_unwind(|| {
-            let _ = swapping(0, || -> i32 { panic!("boom") });
-        });
-        assert!(res.is_err());
-        assert!(
-            !IN_SWAP.with(|s| s.get()),
-            "IN_SWAP must be cleared even when real swap panics"
-        );
-    }
-
-    #[test]
-    fn should_capture_gl_skips_when_dmabuf_active() {
-        assert!(!should_capture_gl(false, false));
-        assert!(!should_capture_gl(false, true));
-        assert!(should_capture_gl(true, false));
-        assert!(!should_capture_gl(true, true));
-    }
-
-    #[test]
-    fn desired_swap_interval_suppresses_and_restores_vsync() {
-        let mut saved = None;
-        let mut suppressed = false;
-        // Game has VSync on (1) and PeerParty pacing starts -> suppress to 0.
-        assert_eq!(
-            desired_swap_interval(true, Some(1), &mut saved, &mut suppressed),
-            Some(0)
-        );
-        assert_eq!(saved, Some(1));
-        assert!(suppressed);
-        // Subsequent frame already at 0 -> no-op.
-        assert_eq!(
-            desired_swap_interval(true, Some(0), &mut saved, &mut suppressed),
-            None
-        );
-        // Game changes VSync to 2 while pacing is still active -> re-suppress and update saved.
-        assert_eq!(
-            desired_swap_interval(true, Some(2), &mut saved, &mut suppressed),
-            Some(0)
-        );
-        assert_eq!(saved, Some(2));
-        // Pacing stops -> restore 2.
-        assert_eq!(
-            desired_swap_interval(false, Some(0), &mut saved, &mut suppressed),
-            Some(2)
-        );
-        assert_eq!(saved, None);
-        assert!(!suppressed);
-        // Further frames with pacing off -> no-op.
-        assert_eq!(
-            desired_swap_interval(false, Some(2), &mut saved, &mut suppressed),
-            None
-        );
-    }
-
-    #[test]
-    fn desired_swap_interval_respects_vsync_off_and_missing_getter() {
-        let mut saved = None;
-        let mut suppressed = false;
-        // Game already has VSync off -> never touch swap interval.
-        assert_eq!(
-            desired_swap_interval(true, Some(0), &mut saved, &mut suppressed),
-            None
-        );
-        assert!(!suppressed);
-        assert_eq!(
-            desired_swap_interval(false, Some(0), &mut saved, &mut suppressed),
-            None
-        );
-
-        // Driver lacks wglGetSwapIntervalEXT -> suppress once, do not spam, do not guess restore.
-        assert_eq!(
-            desired_swap_interval(true, None, &mut saved, &mut suppressed),
-            Some(0)
-        );
-        assert_eq!(
-            desired_swap_interval(true, None, &mut saved, &mut suppressed),
-            None
-        );
-        assert_eq!(
-            desired_swap_interval(false, None, &mut saved, &mut suppressed),
-            None
-        );
-        assert!(!suppressed);
-    }
-
-    #[test]
-    fn check_gl_skip_swap_defaults_on_and_respects_opt_out() {
-        assert!(check_gl_skip_swap(None));
-        assert!(check_gl_skip_swap(Some("")));
-        assert!(check_gl_skip_swap(Some("1")));
-        assert!(check_gl_skip_swap(Some("on")));
-        assert!(check_gl_skip_swap(Some("true")));
-        assert!(check_gl_skip_swap(Some("yes")));
-        assert!(!check_gl_skip_swap(Some("0")));
-        assert!(!check_gl_skip_swap(Some("false")));
-        assert!(!check_gl_skip_swap(Some("off")));
-        assert!(!check_gl_skip_swap(Some("no")));
-        assert!(!check_gl_skip_swap(Some(" FALSE ")));
-    }
-
-    #[test]
-    fn should_skip_real_swap_enforces_capture_compositor_pacing_resize_and_keepalive() {
-        let dims = Some((1280, 720));
-        // Steady-state captured frame with live compositor and PeerParty pacing -> skip.
-        assert!(should_skip_real_swap(
-            true, true, true, true, None, dims, dims, 0
-        ));
-        // Opt-out env var -> do not skip.
-        assert!(!should_skip_real_swap(
-            false, true, true, true, None, dims, dims, 0
-        ));
-        // Capture did not succeed this frame (busy slot / readback / Zink) -> do not skip.
-        assert!(!should_skip_real_swap(
-            true, false, true, true, None, dims, dims, 0
-        ));
-        // Compositor not live -> do not skip.
-        assert!(!should_skip_real_swap(
-            true, true, false, true, None, dims, dims, 0
-        ));
-        // Pacing off and game VSync on or unknown -> do not skip (prevents 5000 FPS spin).
-        assert!(!should_skip_real_swap(
-            true,
-            true,
-            true,
-            false,
-            Some(1),
-            dims,
-            dims,
-            0
-        ));
-        assert!(!should_skip_real_swap(
-            true, true, true, false, None, dims, dims, 0
-        ));
-        // Pacing off but game explicitly has VSync off (0) -> safe to skip.
-        assert!(should_skip_real_swap(
-            true,
-            true,
-            true,
-            false,
-            Some(0),
-            dims,
-            dims,
-            0
-        ));
-        // First frame (no prior real swap) or resize -> force real swap so ICD reallocates.
-        assert!(!should_skip_real_swap(
-            true, true, true, true, None, dims, None, 0
-        ));
-        assert!(!should_skip_real_swap(
-            true,
-            true,
-            true,
-            true,
-            None,
-            Some((1920, 1080)),
-            dims,
-            0
-        ));
-        assert!(!should_skip_real_swap(
-            true,
-            true,
-            true,
-            true,
-            None,
-            Some((0, 720)),
-            Some((0, 720)),
-            0
-        ));
-        assert!(!should_skip_real_swap(
-            true, true, true, true, None, None, dims, 0
-        ));
-        // Periodic keepalive: allow skipping frames 1..59, force real swap on 60th.
-        assert!(should_skip_real_swap(
-            true,
-            true,
-            true,
-            true,
-            None,
-            dims,
-            dims,
-            KEEPALIVE_SWAP_INTERVAL - 2
-        ));
-        assert!(!should_skip_real_swap(
-            true,
-            true,
-            true,
-            true,
-            None,
-            dims,
-            dims,
-            KEEPALIVE_SWAP_INTERVAL - 1
-        ));
-    }
-
-    #[test]
-    fn should_evict_gone_runs_on_miss_or_interval() {
-        assert!(should_evict_gone(true, 1));
-        assert!(should_evict_gone(true, 7));
-        assert!(should_evict_gone(false, 0));
-        assert!(!should_evict_gone(false, 1));
-        assert!(!should_evict_gone(false, EVICT_CHECK_INTERVAL - 1));
-        assert!(should_evict_gone(false, EVICT_CHECK_INTERVAL));
-    }
-
-    #[test]
-    fn ctx_table_lookup_lru_eviction_and_dead_window_sweep() {
-        let mut table = CtxTable::new();
-        assert!(table.is_empty());
-
-        // CtxKey prefers hwnd when non-zero, else dc.
-        assert_eq!(CtxKey::of(0x10, 0x200), CtxKey::Hwnd(0x200));
-        assert_eq!(CtxKey::of(0x10, 0), CtxKey::Dc(0x10));
-
-        // Fill up to MAX_CTX entries.
-        for i in 1..=MAX_CTX {
-            assert_eq!(table.insert(CtxKey::Hwnd(i), i * 10), None);
-        }
-        // Touch entry 1 so entry 2 becomes the least recently used.
-        assert_eq!(table.get_mut(CtxKey::Hwnd(1)).copied(), Some(10));
-        // Inserting a new entry evicts entry 2 (oldest untouched), not entry 1.
-        assert_eq!(table.insert(CtxKey::Hwnd(99), 990), Some(20));
-        assert!(table.contains(CtxKey::Hwnd(1)));
-        assert!(!table.contains(CtxKey::Hwnd(2)));
-        assert!(table.contains(CtxKey::Hwnd(99)));
-
-        // Dead-window sweep removes only matching entries.
-        let removed = table.remove_where(|v| *v >= 70);
-        assert!(removed.contains(&70));
-        assert!(removed.contains(&80));
-        assert!(removed.contains(&990));
-        assert!(!table.contains(CtxKey::Hwnd(99)));
-        assert!(table.contains(CtxKey::Hwnd(1)));
-
-        // Direct removal returns the entry once.
-        assert_eq!(table.remove(CtxKey::Hwnd(1)), Some(10));
-        assert_eq!(table.remove(CtxKey::Hwnd(1)), None);
-    }
-
-    #[test]
-    fn on_swap_yields_when_higher_layer_api_owns_same_hwnd() {
-        use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
-
-        let _turn = super::super::capture::tests::scoped_capture_test();
-        let (_map, name) = super::super::capture::tests::session_ring();
-        super::super::capture::configure(true, Some(&name), None);
-
-        let win = super::super::com::HiddenWindow::new().expect("hidden test window");
-        let hwnd = win.0 as usize;
-        let dc = unsafe { GetDC(win.0) };
-        assert!(!dc.is_null(), "GetDC on hidden window");
-
-        super::super::note_higher_layer_present(hwnd, "d3d11");
-        super::super::report_viewport(960, 1080, hwnd, "d3d11");
-
-        let outcome = on_swap(dc as usize);
-        assert_eq!(
-            outcome,
-            SwapOutcome {
-                handled: false,
-                skip_real: false,
-            },
-            "OpenGL swap must yield to active D3D11 capture on the same hwnd"
-        );
-        assert!(
-            super::super::capture::published().is_none(),
-            "OpenGL must not publish a competing capture generation"
-        );
-        assert_eq!(
-            *crate::sys::lock(&super::super::VIDEO.last_viewport),
-            (960, 1080, hwnd, "d3d11"),
-            "OpenGL must not overwrite active D3D11 viewport reporting"
-        );
-
-        unsafe { ReleaseDC(win.0, dc) };
-        drop(win);
-        super::super::window_destroyed(hwnd);
-        assert_eq!(
-            super::super::higher_layer_presents(hwnd),
-            None,
-            "destroyed window releases higher-layer suppression"
-        );
-    }
-
-    #[test]
-    fn allow_gl_skip_swap_disables_skipping_when_obs_loaded() {
-        assert!(allow_gl_skip_swap(true, false));
-        assert!(!allow_gl_skip_swap(true, true));
-        assert!(!allow_gl_skip_swap(false, false));
-        assert!(!allow_gl_skip_swap(false, true));
-    }
-
-    #[test]
-    fn should_check_obs_probes_immediately_then_throttles() {
-        assert!(should_check_obs(0));
-        assert!(!should_check_obs(1));
-        assert!(!should_check_obs(OBS_CHECK_INTERVAL - 1));
-        assert!(should_check_obs(OBS_CHECK_INTERVAL));
-        assert!(!should_check_obs(OBS_CHECK_INTERVAL + 1));
-        assert!(should_check_obs(OBS_CHECK_INTERVAL * 2));
-    }
-
-    #[test]
-    fn teardown_dc_candidate_rejects_destroyed_window_dc() {
-        // Destroyed window must never fall back to stale cached DC.
-        assert_eq!(teardown_dc_candidate(0x100, 0x10, false, 0), (0, None));
-        // Live window prefers fresh GetDC handle and tracks hwnd for ReleaseDC.
-        assert_eq!(
-            teardown_dc_candidate(0x100, 0x10, true, 0x20),
-            (0x20, Some(0x100))
-        );
-        // Live window falls back to cached DC only when GetDC returned 0.
-        assert_eq!(teardown_dc_candidate(0x100, 0x10, true, 0), (0x10, None));
-        // Windowless DC (hwnd == 0) uses cached DC directly.
-        assert_eq!(teardown_dc_candidate(0, 0x10, false, 0), (0x10, None));
-    }
-
-    #[test]
-    fn detach_capture_for_context_clears_matching_game_ctx_and_skips_private_ctx() {
-        let mk = |dc: usize, hwnd: usize, ctx: usize, capture_ctx: usize| Ctx {
-            dc,
-            hwnd,
-            ctx,
-            capture_ctx,
-            tex: 0,
-            size: (0, 0),
-            seq: None,
-            capture: Some(None),
-            readback: Some(None),
-            last_real_swap_size: Some((1280, 720)),
-            skipped_since_real: 5,
-        };
-        let mut table = CtxTable::new();
-        table.insert(CtxKey::Hwnd(0x100), mk(0x10, 0x100, 0, 0xAAA));
-        table.insert(CtxKey::Hwnd(0x200), mk(0x20, 0x200, 0x999, 0xAAA));
-        table.insert(CtxKey::Hwnd(0x300), mk(0x30, 0x300, 0xBBB, 0xBBB));
-        table.insert(CtxKey::Hwnd(0x400), mk(0x40, 0x400, 0, 0xCCC));
-
-        // Zero handle is a no-op.
-        assert!(detach_capture_for_context(&mut table, 0).is_empty());
-
-        // Deleting game context 0xAAA clears capture_ctx and cached tombstones on both
-        // windows that used it, without touching PeerParty's private context or 0xCCC.
-        let detached = detach_capture_for_context(&mut table, 0xAAA);
-        assert!(detached.is_empty());
-
-        let c1 = table.peek_mut(CtxKey::Hwnd(0x100)).unwrap();
-        assert_eq!(c1.capture_ctx, 0);
-        assert!(c1.capture.is_none());
-        assert!(c1.readback.is_none());
-
-        let c2 = table.peek_mut(CtxKey::Hwnd(0x200)).unwrap();
-        assert_eq!(c2.ctx, 0x999);
-        assert_eq!(c2.capture_ctx, 0);
-        assert!(c2.capture.is_none());
-        assert!(c2.readback.is_none());
-
-        // Deleting PeerParty's own private context 0xBBB via hook is ignored.
-        let _ = detach_capture_for_context(&mut table, 0xBBB);
-        let c3 = table.peek_mut(CtxKey::Hwnd(0x300)).unwrap();
-        assert_eq!(c3.capture_ctx, 0xBBB);
-        assert!(c3.capture.is_some());
-
-        // Unrelated game context 0xCCC is untouched.
-        let c4 = table.peek_mut(CtxKey::Hwnd(0x400)).unwrap();
-        assert_eq!(c4.capture_ctx, 0xCCC);
-        assert!(c4.capture.is_some());
-    }
-}
+#[path = "gl_tests.rs"]
+mod tests;

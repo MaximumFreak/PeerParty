@@ -75,9 +75,12 @@ pub(super) mod test_vk {
     impl TestInstance {
         pub(super) fn open(api: u32) -> Option<Self> {
             let module = com::load("vulkan-1.dll");
+            // SAFETY: `vkGetInstanceProcAddr` export matches `GetProc`.
             let gipa: GetProc =
                 unsafe { std::mem::transmute(com::proc(module, c"vkGetInstanceProcAddr")?) };
+            // SAFETY: `n` is a NUL-terminated C string passed to `vkGetInstanceProcAddr`.
             let ip = |inst: usize, n: &CStr| unsafe { gipa(inst, n.as_ptr()) };
+            // SAFETY: `vkCreateInstance` matches `PfnCreateInstance`.
             let create_instance: peerparty_vk_proto::vk_ffi::raw::PfnCreateInstance =
                 unsafe { std::mem::transmute(ip(0, c"vkCreateInstance")) };
             let app = AppInfo {
@@ -100,27 +103,33 @@ pub(super) mod test_vk {
                 exts: std::ptr::null(),
             };
             let mut inst = 0usize;
+            // SAFETY: `ii` and `inst` are valid pointers for `vkCreateInstance`.
             if unsafe { create_instance(&ii, 0, &mut inst) } != 0 {
                 eprintln!("no Vulkan instance: skipped");
                 return None;
             }
             type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
+            // SAFETY: `vkEnumeratePhysicalDevices` matches `Enumerate`.
             let enumerate: Enumerate =
                 unsafe { std::mem::transmute(ip(inst, c"vkEnumeratePhysicalDevices")) };
             let mut n = 1u32;
             let mut phys = 0usize;
+            // SAFETY: `inst`, `n`, and `phys` are valid for `vkEnumeratePhysicalDevices`.
             unsafe { enumerate(inst, &mut n, &mut phys) };
             if phys == 0 {
                 eprintln!("no Vulkan device: skipped");
                 return None;
             }
             type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
+            // SAFETY: `vkGetPhysicalDeviceQueueFamilyProperties` matches `Families`.
             let families: Families = unsafe {
                 std::mem::transmute(ip(inst, c"vkGetPhysicalDeviceQueueFamilyProperties"))
             };
             let mut fc = 0u32;
+            // SAFETY: Querying queue family count with a null output buffer.
             unsafe { families(phys, &mut fc, std::ptr::null_mut()) };
             let mut props = vec![[0u32; 6]; fc as usize];
+            // SAFETY: `props` has space for `fc` queue family property entries.
             unsafe { families(phys, &mut fc, props.as_mut_ptr()) };
             let family = props
                 .iter()
@@ -136,23 +145,30 @@ pub(super) mod test_vk {
         }
 
         pub(super) fn ip(&self, n: &CStr) -> usize {
+            // SAFETY: `self.gipa` and `self.inst` are valid and `n` is NUL-terminated.
             unsafe { (self.gipa)(self.inst, n.as_ptr()) }
         }
 
         pub(super) fn create_device<T>(&self, info: &T) -> (usize, usize, GetProc, Funcs) {
             type CreateDev =
                 unsafe extern "system" fn(usize, *const std::ffi::c_void, usize, *mut usize) -> i32;
+            // SAFETY: `vkCreateDevice` matches `CreateDev`.
             let create_dev: CreateDev = unsafe { std::mem::transmute(self.ip(c"vkCreateDevice")) };
             let mut dev = 0usize;
             assert_eq!(
+                // SAFETY: `self.phys`, `info`, and `dev` are valid for `vkCreateDevice`.
                 unsafe { create_dev(self.phys, (info as *const T).cast(), 0, &mut dev) },
                 0
             );
+            // SAFETY: `vkGetDeviceProcAddr` matches `GetProc`.
             let gdpa: GetProc = unsafe { std::mem::transmute(self.ip(c"vkGetDeviceProcAddr")) };
+            // SAFETY: `gdpa` and `dev` are valid and `n` is NUL-terminated.
             let dp = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
             let fx = funcs_with(dp, self.module).expect("device functions");
+            // SAFETY: `vkGetDeviceQueue` matches `GetQueue`.
             let get_queue: GetQueue = unsafe { std::mem::transmute(dp(c"vkGetDeviceQueue")) };
             let mut queue = 0usize;
+            // SAFETY: `dev`, `self.family`, and `queue` are valid for `vkGetDeviceQueue`.
             unsafe { get_queue(dev, self.family, 0, &mut queue) };
             (dev, queue, gdpa, fx)
         }
@@ -215,6 +231,7 @@ struct Dev {
     default_queue_family: Option<u32>,
 }
 
+// SAFETY: `Dev` is stored inside `STATE.world` behind a mutex and only accessed while locked.
 unsafe impl Send for Dev {}
 
 impl Dev {
@@ -235,10 +252,13 @@ impl Dev {
         if self.families.is_empty() {
             type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
             if let Some(f) = com::proc(module(), c"vkGetPhysicalDeviceQueueFamilyProperties") {
+                // SAFETY: `vkGetPhysicalDeviceQueueFamilyProperties` matches `Families`.
                 let f: Families = unsafe { std::mem::transmute(f) };
                 let mut n = 0u32;
+                // SAFETY: Querying queue family count with a null output buffer.
                 unsafe { f(self.phys, &mut n, std::ptr::null_mut()) };
                 let mut props = vec![[0u32; 6]; n as usize];
+                // SAFETY: `props` has space for `n` queue family property entries.
                 unsafe { f(self.phys, &mut n, props.as_mut_ptr()) };
                 self.families = props.iter().take(n as usize).map(|p| p[0]).collect();
             }
@@ -258,6 +278,7 @@ impl Dev {
             // Nothing drawn or copied: nothing of PeerParty's on the device.
             return;
         };
+        // SAFETY: `dev` is the valid owning `VkDevice` being destroyed.
         unsafe { (fx.device_wait_idle)(dev) };
         if let Some(mut c) = self.capture.take() {
             c.destroy(&fx, dev);
@@ -280,6 +301,7 @@ impl Dev {
 /// PeerParty's views and framebuffers of a swap chain's images.
 fn destroy_targets(fx: &Funcs, dev: usize, targets: Vec<(u64, u64)>) {
     for (view, fb) in targets {
+        // SAFETY: `fb` and `view` are valid handles created on `dev` and no longer in use.
         unsafe {
             (fx.gfx.destroy_framebuffer)(dev, fb, 0);
             (fx.gfx.destroy_view)(dev, view, 0);
@@ -459,7 +481,9 @@ fn install_now() {
                 get_instance_proc as GetProc,
             ),
         ] {
+            // SAFETY: `addr` is a loader export matching `GetProc`.
             let target: GetProc = unsafe { std::mem::transmute(addr) };
+            // SAFETY: `target` and `detour` share the `GetProc` signature and `slot` is static.
             if let Ok(h) = unsafe { GenericDetour::new(target, detour) }
                 && slot.as_once_lock().set(h).is_ok()
                 && let Some(d) = slot.get()
@@ -475,6 +499,7 @@ fn install_now() {
         {
             let _guard = crate::sys::hook::freeze(&addrs);
             for (_, d) in &prepared {
+                // SAFETY: Other threads are frozen outside the detour target addresses.
                 n += usize::from(unsafe { d.enable() }.is_ok());
             }
         }

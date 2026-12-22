@@ -50,6 +50,7 @@ impl Deref for Funcs {
 
 pub(super) fn funcs(dev: usize) -> Option<Funcs> {
     let gdpa = HOOKS.detours.get_device_proc.get()?;
+    // SAFETY: `gdpa` is the hooked `vkGetDeviceProcAddr` trampoline and `n` is NUL-terminated.
     funcs_with(|n| unsafe { gdpa.call(dev, n.as_ptr()) }, module())
 }
 
@@ -57,11 +58,16 @@ pub(super) fn funcs_with(
     get: impl Fn(&CStr) -> Pfn,
     m: windows_sys::Win32::Foundation::HMODULE,
 ) -> Option<Funcs> {
+    // SAFETY: `get` returns Vulkan device entry points matching the raw core signatures.
     let core = unsafe { RawDeviceCoreFns::load(&get)? };
+    // SAFETY: `get` returns Vulkan device entry points matching the raw graphics signatures.
     let gfx = unsafe { RawGfxPipelineFns::load(&get)? };
+    // SAFETY: `vkGetSwapchainImagesKHR` matches `PfnGetSwapchainImages`.
     let get_images = unsafe { load_raw_proc(&get, c"vkGetSwapchainImagesKHR")? };
+    // SAFETY: `vkGetPhysicalDeviceMemoryProperties` matches `PfnGetPhysicalDeviceMemoryProperties`.
     let mem_props: PfnGetPhysicalDeviceMemoryProperties =
         unsafe { std::mem::transmute(com::proc(m, c"vkGetPhysicalDeviceMemoryProperties")?) };
+    // SAFETY: `vkSignalSemaphore` / `vkSignalSemaphoreKHR` matches `SignalSemaphore`.
     let signal_semaphore: Option<SignalSemaphore> = unsafe {
         load_raw_proc(&get, c"vkSignalSemaphore")
             .or_else(|| load_raw_proc(&get, c"vkSignalSemaphoreKHR"))

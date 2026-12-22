@@ -389,7 +389,10 @@ pub fn publish(generation: u32, slot: usize, ready: u64) {
     let LinkState { link, frame_window } = &mut *state;
     let Some(link) = link.as_ref() else { return };
     if let Some(h) =
-        unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
+        // SAFETY: `link.view` stays mapped for the duration of the `STATE.link` lock.
+        unsafe {
+            RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE)
+        }
     {
         h.publish(generation, slot, ready);
         if let Some((avg, p99, max, jit)) = frame_window.record(mono_us()) {
@@ -397,6 +400,7 @@ pub fn publish(generation: u32, slot: usize, ready: u64) {
         }
     }
     if !link.event.is_null() {
+        // SAFETY: `link.event` is a valid non-null event handle kept alive under `STATE.link`.
         unsafe { windows_sys::Win32::System::Threading::SetEvent(link.event) };
     }
 }
@@ -410,6 +414,7 @@ pub(in crate::video) fn retire(handles: Vec<HANDLE>) {
     r.push(handles.into_iter().map(|h| h as usize).collect());
     while r.len() > 2 {
         for h in r.remove(0) {
+            // SAFETY: Closing retired NT handles after two generations have elapsed.
             unsafe { CloseHandle(h as HANDLE) };
         }
     }

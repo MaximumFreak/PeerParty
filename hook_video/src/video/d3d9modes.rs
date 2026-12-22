@@ -308,6 +308,7 @@ pub(super) fn install(d3d: usize, ex: bool) -> usize {
 }
 
 fn adapter_count(k: usize, this: usize) -> u32 {
+    // SAFETY: `d` is the original `GetAdapterCount` trampoline; forwarding caller arguments verbatim.
     let real = HOOKS.adapter_count[k].call_or_default(|d| unsafe { d.call(this) });
     if single_monitor().is_some() {
         let clamped = pane_adapter_count(real);
@@ -328,8 +329,9 @@ fn adapter_ident(
     flags: u32,
     out: *mut AdapterIdentifierPrefix,
 ) -> i32 {
-    let hr = HOOKS.adapter_ident[k].call_or(D3DERR_INVALIDCALL, |d| unsafe {
-        d.call(this, adapter, flags, out)
+    let hr = HOOKS.adapter_ident[k].call_or(D3DERR_INVALIDCALL, |d| {
+        // SAFETY: `d` is the original `GetAdapterIdentifier` trampoline; forwarding caller arguments verbatim.
+        unsafe { d.call(this, adapter, flags, out) }
     });
     if hr >= 0
         && !out.is_null()
@@ -337,18 +339,21 @@ fn adapter_ident(
         && let Some(mon) = single_monitor()
         && let Some(name) = crate::window::monitor_device_name(mon)
     {
+        // SAFETY: `out` is non-null and initialized by a successful `GetAdapterIdentifier` call.
         patch_device_name(unsafe { &mut (*out).device_name }, &name);
     }
     hr
 }
 
 fn adapter_mon(k: usize, this: usize, adapter: u32) -> isize {
+    // SAFETY: `d` is the original `GetAdapterMonitor` trampoline; forwarding caller arguments verbatim.
     let real = HOOKS.adapter_mon[k].call_or_default(|d| unsafe { d.call(this, adapter) });
     let pane_mon = (adapter == 0 && real != 0).then(single_monitor).flatten();
     pane_adapter_monitor(adapter, real, pane_mon)
 }
 
 fn count(k: usize, this: usize, adapter: u32, format: u32) -> u32 {
+    // SAFETY: `d` is the original `GetAdapterModeCount` trampoline; forwarding caller arguments verbatim.
     let real = HOOKS.count[k].call_or_default(|d| unsafe { d.call(this, adapter, format) });
     match pane() {
         Some(p) => {
@@ -368,8 +373,9 @@ fn enum_modes(
     out: *mut DisplayMode,
 ) -> i32 {
     let real = |i: u32, out: *mut DisplayMode| {
-        HOOKS.enum_modes[k].call_or(D3DERR_INVALIDCALL, |d| unsafe {
-            d.call(this, adapter, format, i, out)
+        HOOKS.enum_modes[k].call_or(D3DERR_INVALIDCALL, |d| {
+            // SAFETY: `d` is the original `EnumAdapterModes` trampoline; forwarding caller arguments verbatim.
+            unsafe { d.call(this, adapter, format, i, out) }
         })
     };
     let Some(p) = pane() else {
@@ -384,11 +390,13 @@ fn enum_modes(
     let mut now = DisplayMode::default();
     // A 9Ex object whose GetAdapterDisplayMode is the plain one's has it hooked there.
     let refresh = match HOOKS.current[k].get().or(HOOKS.current[0].get()) {
+        // SAFETY: `h` is the original `GetAdapterDisplayMode` trampoline and `&mut now` is valid.
         Some(h) if unsafe { h.call(this, adapter, &mut now) } >= 0 => now.refresh,
         _ => 0,
     };
     match pane_mode(index, first, refresh, p) {
         Some(m) => {
+            // SAFETY: `out` is checked non-null above and points to a caller-provided `D3DDISPLAYMODE`.
             unsafe { *out = m };
             0
         }
@@ -397,14 +405,16 @@ fn enum_modes(
 }
 
 fn current(k: usize, this: usize, adapter: u32, out: *mut DisplayMode) -> i32 {
-    let hr = HOOKS.current[k].call_or(D3DERR_INVALIDCALL, |d| unsafe {
-        d.call(this, adapter, out)
+    let hr = HOOKS.current[k].call_or(D3DERR_INVALIDCALL, |d| {
+        // SAFETY: `d` is the original `GetAdapterDisplayMode` trampoline; forwarding caller arguments verbatim.
+        unsafe { d.call(this, adapter, out) }
     });
     if hr >= 0
         && !out.is_null()
         && let Some(p) = pane()
     {
         told("GetAdapterDisplayMode", p);
+        // SAFETY: `out` is non-null and initialized by a successful `GetAdapterDisplayMode` call.
         unsafe { ((*out).width, (*out).height) = p };
     }
     hr
@@ -473,6 +483,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn count_ex(this: usize, adapter: u32, filter: usize) -> u32 {
+        // SAFETY: `d` is the original `GetAdapterModeCountEx` trampoline; forwarding args verbatim.
         let real = HOOKS.count_ex.call_or_default(|d| unsafe { d.call(this, adapter, filter) });
         match pane() {
             Some(p) => {
@@ -487,8 +498,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_ex(this: usize, adapter: u32, filter: usize, index: u32, out: *mut DisplayModeEx) -> i32 {
         let real = |i: u32, out: *mut DisplayModeEx| {
-            HOOKS.enum_ex.call_or(D3DERR_INVALIDCALL, |d| unsafe {
-                d.call(this, adapter, filter, i, out)
+            HOOKS.enum_ex.call_or(D3DERR_INVALIDCALL, |d| {
+                // SAFETY: `d` is the original `EnumAdapterModesEx` trampoline; forwarding args verbatim.
+                unsafe { d.call(this, adapter, filter, i, out) }
             })
         };
         let Some(p) = pane() else { return real(index, out) };
@@ -499,8 +511,9 @@ crate::sys::ffi::ffi_fn! {
         let mut first = DisplayModeEx { size: std::mem::size_of::<DisplayModeEx>() as u32, ..DisplayModeEx::default() };
         let ok = real(0, &mut first) >= 0;
         let mut now = DisplayModeEx { size: std::mem::size_of::<DisplayModeEx>() as u32, ..DisplayModeEx::default() };
-        let refresh = if HOOKS.current_ex.call_or(D3DERR_INVALIDCALL, |d| unsafe {
-            d.call(this, adapter, &mut now, std::ptr::null_mut())
+        let refresh = if HOOKS.current_ex.call_or(D3DERR_INVALIDCALL, |d| {
+            // SAFETY: `d` is the original `GetAdapterDisplayModeEx` trampoline and `&mut now` is valid.
+            unsafe { d.call(this, adapter, &mut now, std::ptr::null_mut()) }
         }) >= 0 {
             now.refresh
         } else {
@@ -509,6 +522,7 @@ crate::sys::ffi::ffi_fn! {
         let plain = ok.then_some(DisplayMode { width: first.width, height: first.height, refresh: first.refresh, format: first.format });
         match pane_mode(index, plain, refresh, p) {
             Some(m) => {
+                // SAFETY: `out` is checked non-null above and points to a caller-provided `D3DDISPLAYMODEEX`.
                 unsafe { *out = DisplayModeEx { size: (*out).size, width: m.width, height: m.height, refresh: m.refresh, format: m.format, scanline: first.scanline } };
                 0
             }
@@ -519,14 +533,16 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn current_ex(this: usize, adapter: u32, out: *mut DisplayModeEx, rotation: *mut u32) -> i32 {
-        let hr = HOOKS.current_ex.call_or(D3DERR_INVALIDCALL, |d| unsafe {
-            d.call(this, adapter, out, rotation)
+        let hr = HOOKS.current_ex.call_or(D3DERR_INVALIDCALL, |d| {
+            // SAFETY: `d` is the original `GetAdapterDisplayModeEx` trampoline; forwarding args verbatim.
+            unsafe { d.call(this, adapter, out, rotation) }
         });
         if hr >= 0
             && !out.is_null()
             && let Some(p) = pane()
         {
             told("GetAdapterDisplayModeEx", p);
+            // SAFETY: `out` is non-null and initialized by a successful `GetAdapterDisplayModeEx` call.
             unsafe { ((*out).width, (*out).height) = p };
         }
         hr

@@ -39,6 +39,7 @@ pub struct PixelFile {
     view: *mut u8,
 }
 
+// SAFETY: `file`, `map`, and `view` are owned by `PixelFile` and immutable after creation until drop.
 unsafe impl Send for PixelFile {}
 // SAFETY: `view`, `file`, `map` are immutable after creation; `write`/`deliver_slot`
 // write only into slots exclusively acquired through `capture::pick`.
@@ -87,6 +88,7 @@ impl PixelFile {
             std::process::id()
         );
         let local = crate::sys::wine::windows_path(&path).into_owned();
+        // SAFETY: `wide(&local)` is a valid NUL-terminated path and flags match Win32 `CreateFileW`.
         let file = unsafe {
             CreateFileW(
                 wide(&local).as_ptr(),
@@ -102,6 +104,7 @@ impl PixelFile {
             log!("video: the frames' pixel file {local} couldn't be made");
             return None;
         }
+        // SAFETY: `file` is a valid open file handle checked above.
         let map = unsafe {
             CreateFileMappingW(
                 file,
@@ -113,12 +116,15 @@ impl PixelFile {
             )
         };
         if map.is_null() {
+            // SAFETY: `file` is a valid open file handle being closed on error.
             unsafe { CloseHandle(file) };
             log!("video: the frames' pixel file couldn't be sized to {size} bytes");
             return None;
         }
+        // SAFETY: `map` is a valid mapping handle of `size` bytes.
         let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size) }.Value as *mut u8;
         if view.is_null() {
+            // SAFETY: `map` and `file` are valid open handles being closed on error.
             unsafe {
                 CloseHandle(map);
                 CloseHandle(file);
@@ -142,6 +148,7 @@ impl PixelFile {
     /// that maps it late.
     fn into_file(mut self) -> RetiredFile {
         use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+        // SAFETY: `self.view` and `self.map` are valid handles owned by `self`.
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                 Value: self.view.cast(),
@@ -163,12 +170,15 @@ impl PixelFile {
         if bits.is_null() || pitch < row {
             return;
         }
+        // SAFETY: `slot` is in bounds of the mapped pixel file.
         let base = unsafe { self.view.add(slot * self.slot) };
         if pitch == row {
+            // SAFETY: Caller guarantees `bits` is readable for `row * height` bytes and `base` has slot capacity.
             unsafe { std::ptr::copy_nonoverlapping(bits, base, row * self.kind.height as usize) };
             return;
         }
         for y in 0..self.kind.height as usize {
+            // SAFETY: Row `y` is in bounds of both `bits` and `base` per caller contract.
             unsafe { std::ptr::copy_nonoverlapping(bits.add(y * pitch), base.add(y * row), row) };
         }
     }
@@ -184,9 +194,11 @@ impl PixelFile {
             return;
         }
         let h = self.kind.height as usize;
+        // SAFETY: `slot` is in bounds of the mapped pixel file.
         let base = unsafe { self.view.add(slot * self.slot) };
         for y in 0..h {
             let src_y = h - 1 - y;
+            // SAFETY: `src_y` and `y` are both in `0..h`; caller guarantees `bits` holds `h` rows.
             unsafe {
                 std::ptr::copy_nonoverlapping(bits.add(src_y * pitch), base.add(y * row), row)
             };
@@ -202,6 +214,7 @@ impl PixelFile {
         let Some(slot) = capture::pick(self.generation, u64::MAX) else {
             return false;
         };
+        // SAFETY: Caller satisfies `write`'s preconditions and `slot` is exclusively owned.
         unsafe { self.write(slot, bits, pitch) };
         capture::publish(self.generation, slot, 0);
         true
@@ -242,6 +255,7 @@ impl PixelFile {
 impl Drop for PixelFile {
     fn drop(&mut self) {
         use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+        // SAFETY: Non-null handles are uniquely owned by this `PixelFile` and released once on drop.
         unsafe {
             if !self.view.is_null() {
                 UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
@@ -261,10 +275,12 @@ impl Drop for PixelFile {
 /// A retired generation's pixel file: only its handle (the file is deleted when it goes).
 struct RetiredFile(HANDLE);
 
+// SAFETY: `HANDLE` is an OS kernel handle safe to transfer across threads.
 unsafe impl Send for RetiredFile {}
 
 impl Drop for RetiredFile {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is a valid file handle owned by this `RetiredFile`.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -305,6 +321,7 @@ pub struct CpuFrames {
     pending_replacing: Option<u32>,
 }
 
+// SAFETY: `CpuFrames` owns its D3D11 device/context and target resources and is used sequentially from the render/capture path.
 unsafe impl Send for CpuFrames {}
 
 impl CpuFrames {
@@ -359,6 +376,7 @@ impl CpuFrames {
             }
         } else {
             if self.private.is_none() {
+                // SAFETY: `private_device` returns newly created owned COM pointers or null.
                 self.private = private_device(self.luid).and_then(|(d, c)| unsafe {
                     Some((ComPtr::from_raw(d)?, ComPtr::from_raw(c)?))
                 });
@@ -422,6 +440,7 @@ impl CpuFrames {
                     return false;
                 };
                 let Some(slot) = r.pick() else { return false };
+                // SAFETY: `bits` is valid for `kind.height` rows of `pitch_u32` bytes per caller contract.
                 unsafe {
                     r.ctx
                         .update_subresource(&r.textures[slot], 0, bits.cast(), pitch_u32, 0);
@@ -429,6 +448,7 @@ impl CpuFrames {
                 r.finish(slot);
                 true
             }
+            // SAFETY: Caller satisfies `deliver_slot` preconditions.
             Target::File(f) => unsafe { f.deliver_slot(bits, pitch) },
             Target::None => false,
         }
@@ -454,6 +474,7 @@ impl CpuFrames {
                 let Some(slot) = capture::pick(f.generation, u64::MAX) else {
                     return false;
                 };
+                // SAFETY: Caller satisfies `write_flipped` preconditions and `slot` is exclusively owned.
                 unsafe { f.write_flipped(slot, bits, pitch) };
                 capture::publish(f.generation, slot, 0);
                 true
@@ -478,6 +499,7 @@ impl CpuFrames {
                 }
                 for y in 0..h {
                     let src_y = h - 1 - y;
+                    // SAFETY: `src_y` and `y` are in `0..h`; `scratch` holds `need` bytes.
                     unsafe {
                         std::ptr::copy_nonoverlapping(
                             bits.add(src_y * pitch),
@@ -486,6 +508,7 @@ impl CpuFrames {
                         )
                     };
                 }
+                // SAFETY: `scratch` holds `h` rows of `row` bytes matching `r.textures[slot]`.
                 unsafe {
                     r.ctx.update_subresource(
                         &r.textures[slot],

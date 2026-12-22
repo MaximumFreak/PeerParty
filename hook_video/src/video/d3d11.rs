@@ -231,11 +231,12 @@ pub struct Renderer {
     uav_slots: usize,
 }
 
-// The objects are only used from the game's render thread, under the present lock.
+// SAFETY: The objects are only used from the game's render thread, under the present lock.
 unsafe impl Send for Renderer {}
 
 impl Renderer {
     pub fn new(device: usize) -> Option<Renderer> {
+        // SAFETY: `device` is a live borrowed `ID3D11Device` pointer supplied by the caller.
         let device = unsafe { ComPtr::<ID3D11Device>::from_borrowed(device) }?;
         let ctx = device.immediate_context()?;
         let uav_slots = if device.feature_level() >= 0xb100 {
@@ -344,6 +345,7 @@ impl Renderer {
                 .checked_mul(4)
                 .is_some_and(|row| (m.row_pitch as usize) >= row);
         if valid {
+            // SAFETY: `m.data` is non-null with `m.row_pitch >= f.w * 4` for the mapped texture.
             unsafe { f.write_rows(&px, m.data, m.row_pitch as usize) };
         }
         self.ctx.unmap(tex, 0);
@@ -381,6 +383,7 @@ impl Renderer {
     /// Raw-handle adapter for [`Self::rtv_for_tex`] (transfers an owned COM reference).
     #[cfg(test)]
     pub fn rtv_for(&self, texture: usize) -> usize {
+        // SAFETY: `texture` is a live `ID3D11Texture2D` pointer supplied by the test caller.
         let Some(tex_ref) = (unsafe { ComRef::<ID3D11Texture2D>::from_raw(texture) }) else {
             return 0;
         };
@@ -447,6 +450,7 @@ impl Renderer {
     /// Raw-handle adapter for [`Self::draw_rtv`].
     #[cfg(test)]
     pub fn draw(&mut self, rtv: usize, w: u32, h: u32, f: &Frame) {
+        // SAFETY: `rtv` is a live `ID3D11RenderTargetView` pointer supplied by the test caller.
         let Some(rtv_ref) = (unsafe { ComRef::<ID3D11RenderTargetView>::from_raw(rtv) }) else {
             return;
         };
@@ -509,8 +513,11 @@ fn shader_code(which: Shader) -> Option<&'static [u8]> {
 /// Reads back a render target texture's top-left pixel region, for tests.
 #[cfg(test)]
 pub fn read_pixels(device: usize, ctx: usize, tex: usize, w: u32, h: u32) -> Vec<u32> {
+    // SAFETY: Caller supplies live `ID3D11Device`, `ID3D11DeviceContext`, and `ID3D11Texture2D` pointers.
     let device = unsafe { ComRef::<ID3D11Device>::from_raw(device) }.expect("device");
+    // SAFETY: `ctx` is a live `ID3D11DeviceContext` pointer.
     let ctx = unsafe { ComRef::<ID3D11DeviceContext>::from_raw(ctx) }.expect("ctx");
+    // SAFETY: `tex` is a live `ID3D11Texture2D` pointer.
     let tex = unsafe { ComRef::<ID3D11Texture2D>::from_raw(tex) }.expect("tex");
     let desc = Texture2dDesc {
         width: w,
@@ -532,6 +539,7 @@ pub fn read_pixels(device: usize, ctx: usize, tex: usize, w: u32, h: u32) -> Vec
     let m = ctx.map(&staging, 0, 1, 0).expect("map staging");
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h as usize {
+        // SAFETY: `m.data` points to the mapped `w`x`h` BGRA8 staging buffer with pitch `m.row_pitch`.
         let row = unsafe {
             std::slice::from_raw_parts(
                 m.data.add(y * m.row_pitch as usize) as *const u32,
@@ -567,10 +575,12 @@ mod tests {
             *mut u32,
             *mut usize,
         ) -> i32;
+        // SAFETY: `D3D11CreateDevice` matches the `Create` signature from d3d11.h.
         let create: Create = unsafe {
             std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice").unwrap())
         };
         let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        // SAFETY: Local out-parameters are valid for `D3D11CreateDevice`.
         let hr = unsafe {
             create(
                 0,
@@ -586,7 +596,9 @@ mod tests {
             )
         };
         assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
+        // SAFETY: `D3D11CreateDevice` succeeded and returned owned `device` and `ctx` pointers.
         let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
+        // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11DeviceContext`.
         let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
         let (w, h) = (64u32, 32u32);
         let desc = Texture2dDesc {
@@ -626,6 +638,7 @@ mod tests {
             let tex = r.tex.as_ref().expect("tex");
             let m = ctx.map(tex, 0, 4, 0).unwrap();
             for y in 0..h as usize {
+                // SAFETY: `px` holds `w * h` u32s and `m.data` is a mapped `w`x`h` BGRA8 texture.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         px.as_ptr().add(y * w as usize) as *const u8,
@@ -668,14 +681,18 @@ mod tests {
             *mut u32,
             *mut usize,
         ) -> i32;
+        // SAFETY: `D3D11CreateDevice` matches the `Create` signature from d3d11.h.
         let create: Create = unsafe {
             std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice").unwrap())
         };
         for (level, slot) in [(0xb000u32, 1usize), (0xb100, 9)] {
             let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+            // SAFETY: Local out-parameters and `&level` are valid for `D3D11CreateDevice`.
             let hr = unsafe { create(0, 5, 0, 0x20, &level, 1, 7, &mut device, &mut fl, &mut ctx) };
             assert!(hr >= 0, "D3D11CreateDevice {level:#x} {hr:#x}");
+            // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11Device`.
             let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
+            // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11DeviceContext`.
             let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
             let (w, h) = (16u32, 16u32);
             let desc = Texture2dDesc {
@@ -745,6 +762,7 @@ mod tests {
             let staging = device.create_buffer(&staging_desc).unwrap();
             ctx.copy_structure_count(&staging, 0, &uav);
             let mp = ctx.map(&staging, 0, 1, 0).unwrap();
+            // SAFETY: `staging` is a mapped 16-byte buffer holding the copied `u32` counter.
             let count = unsafe { *(mp.data as *const u32) };
             ctx.unmap(&staging, 0);
             assert_eq!(count, 5, "feature level {level:#x}");
@@ -770,10 +788,12 @@ mod tests {
             *mut u32,
             *mut usize,
         ) -> i32;
+        // SAFETY: `D3D11CreateDevice` matches the `Create` signature from d3d11.h.
         let create: Create = unsafe {
             std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice").unwrap())
         };
         let (mut device, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        // SAFETY: Local out-parameters are valid for `D3D11CreateDevice`.
         let hr = unsafe {
             create(
                 0,
@@ -789,7 +809,9 @@ mod tests {
             )
         };
         assert!(hr >= 0, "D3D11CreateDevice {hr:#x}");
+        // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11Device`.
         let device = unsafe { ComPtr::<ID3D11Device>::from_raw(device) }.unwrap();
+        // SAFETY: `D3D11CreateDevice` succeeded and returned an owned `ID3D11DeviceContext`.
         let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx) }.unwrap();
         let (w, h) = (16u32, 16u32);
         let desc = Texture2dDesc {
@@ -822,6 +844,7 @@ mod tests {
             let tex = r.tex.as_ref().expect("tex");
             let mp = ctx.map(tex, 0, 4, 0).unwrap();
             for y in 0..h as usize {
+                // SAFETY: `px` holds `w * h` u32s and `mp.data` is a mapped `w`x`h` BGRA8 texture.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         px.as_ptr().add(y * w as usize) as *const u8,

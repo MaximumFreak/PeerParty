@@ -12,16 +12,25 @@
 mod com;
 mod d3d11_ring;
 mod d3d12_ring;
+mod policy;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+pub(super) use policy::should_try;
+pub(crate) use policy::{
+    d3d11_needs_copy_out, d3d11_zero_copy_pool, is_bitblt_swap_effect, is_eligible_d3d11_desc,
+    is_eligible_desc, is_flip_swap_effect, is_supported_d3d11_format, is_supported_format,
+    pick_cached_copy_slot, pick_next_slot_excluding,
+};
+#[cfg(test)]
+pub(crate) use policy::{is_virtual_swapchain_enabled_val, pick_next_slot};
+
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_base::com::d3d11::IDXGIFactory1;
 use peerparty_base::com::{ComPtr, ComRef, IUnknown};
 use peerparty_base::sync::traced::Mutex;
-use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::{
     COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB, SLOTS,
 };
@@ -140,243 +149,6 @@ pub(super) struct SwapChainDesc1 {
 
 const _: () = assert!(std::mem::size_of::<SwapChainDesc1>() == 48);
 
-/// Pure env-var parser: enabled by default unless explicitly set to `0`/`false`/`off`/`no`.
-pub(crate) fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {
-    match val.map(str::trim) {
-        None | Some("") => true,
-        Some(v) => !matches!(
-            v.to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        ),
-    }
-}
-
-/// Pure policy helper: returns `true` when virtual DXGI swapchain should be enabled
-/// given `PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN` and whether a conflicting graphics hook
-/// (OBS Game Capture or ReShade) is loaded.
-/// Explicit `0`/`false`/`off`/`no` always disables; explicit `1`/`true`/`on`/`yes`
-/// forces it on even when a conflicting hook is loaded; unset/default auto-disables when
-/// one is loaded.
-pub(crate) fn virtual_swapchain_allowed_val(val: Option<&str>, conflict_hook_loaded: bool) -> bool {
-    if !is_virtual_swapchain_enabled_val(val) {
-        return false;
-    }
-    !conflict_hook_loaded || val.and_then(env::parse_bool) == Some(true)
-}
-
-static OBS_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
-static RESHADE_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
-
-/// Returns `true` unless `PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN` is explicitly disabled or
-/// OBS Game Capture / ReShade is loaded (unless explicitly forced on).
-pub(crate) fn is_virtual_swapchain_enabled() -> bool {
-    let val = std::env::var(env::DXGI_VIRTUAL_SWAPCHAIN).ok();
-    if !is_virtual_swapchain_enabled_val(val.as_deref()) {
-        return false;
-    }
-    let obs = super::obs_graphics_hook_loaded();
-    let reshade = super::reshade_loaded();
-    if !virtual_swapchain_allowed_val(val.as_deref(), obs || reshade) {
-        if obs && !OBS_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
-            log!(
-                "video: OBS graphics hook detected; disabling virtual DXGI swapchain for coexistence (set {}=1 to force)",
-                env::DXGI_VIRTUAL_SWAPCHAIN
-            );
-        }
-        if reshade && !RESHADE_FALLBACK_LOGGED.swap(true, Ordering::Relaxed) {
-            log!(
-                "video: ReShade detected; disabling virtual DXGI swapchain for coexistence (set {}=1 to force)",
-                env::DXGI_VIRTUAL_SWAPCHAIN
-            );
-        }
-        return false;
-    }
-    true
-}
-
-/// Fast gate before checking device/descriptor eligibility.
-pub(super) fn should_try() -> bool {
-    !crate::sys::wine::is_wine()
-        && capture::wanted()
-        && !capture::pixels()
-        && is_virtual_swapchain_enabled()
-}
-
-/// Returns `true` when `format` is a standard swapchain format supported directly by the
-/// Windows compositor (`gfx::gpu`).
-pub(crate) fn is_supported_format(format: u32) -> bool {
-    matches!(format, 10 | 24 | 28 | 29 | 87 | 91)
-}
-
-/// Returns `true` when `format` is supported for a D3D11 virtual swapchain (including
-/// typed `_SRGB` formats `29` / `91`, which the compositor opens with an `_SRGB` SRV).
-pub(crate) fn is_supported_d3d11_format(format: u32) -> bool {
-    is_supported_format(format)
-}
-
-/// Returns `true` for legacy BitBlt swap effects (`DISCARD` / `SEQUENTIAL`).
-pub(crate) fn is_bitblt_swap_effect(swap_effect: u32) -> bool {
-    matches!(
-        swap_effect,
-        DXGI_SWAP_EFFECT_DISCARD | DXGI_SWAP_EFFECT_SEQUENTIAL
-    )
-}
-
-/// Returns `true` for flip-model swap effects (`FLIP_SEQUENTIAL` / `FLIP_DISCARD`).
-pub(crate) fn is_flip_swap_effect(swap_effect: u32) -> bool {
-    matches!(
-        swap_effect,
-        DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL | DXGI_SWAP_EFFECT_FLIP_DISCARD
-    )
-}
-
-/// Returns `true` when `desc` describes a swapchain eligible for zero-copy virtual
-/// backing on D3D12 (`is_d3d12 = true`, strictly requiring flip-model with `>= 2`
-/// buffers and `sample_count == 1`) or D3D11 (`is_d3d12 = false`, also allowing BitBlt
-/// `DISCARD`/`SEQUENTIAL` with `buffer_count >= 1`, `_SRGB` formats, and MSAA).
-pub(crate) fn is_eligible_desc_for(
-    desc: &SwapChainDesc1,
-    hwnd: usize,
-    resolved_w: u32,
-    resolved_h: u32,
-    is_d3d12: bool,
-) -> bool {
-    if hwnd == 0 || desc.stereo != 0 || desc.sample_count == 0 {
-        return false;
-    }
-    if !(1..=MAX_DIMENSION).contains(&resolved_w) || !(1..=MAX_DIMENSION).contains(&resolved_h) {
-        return false;
-    }
-    if is_d3d12 {
-        if desc.sample_count != 1
-            || !is_flip_swap_effect(desc.swap_effect)
-            || !(2..=SLOTS as u32).contains(&desc.buffer_count)
-        {
-            return false;
-        }
-        is_supported_format(desc.format)
-    } else {
-        let min_buffers = if is_flip_swap_effect(desc.swap_effect) {
-            if desc.sample_count != 1 {
-                return false;
-            }
-            2
-        } else if is_bitblt_swap_effect(desc.swap_effect) {
-            if desc.sample_count > D3D11_MAX_MULTISAMPLE_SAMPLE_COUNT {
-                return false;
-            }
-            1
-        } else {
-            return false;
-        };
-        if !(min_buffers..=SLOTS as u32).contains(&desc.buffer_count) {
-            return false;
-        }
-        is_supported_d3d11_format(desc.format)
-    }
-}
-
-/// Returns `true` when `desc` describes a flip-model D3D12 swapchain eligible for
-/// zero-copy virtual backing.
-pub(crate) fn is_eligible_desc(
-    desc: &SwapChainDesc1,
-    hwnd: usize,
-    resolved_w: u32,
-    resolved_h: u32,
-) -> bool {
-    is_eligible_desc_for(desc, hwnd, resolved_w, resolved_h, true)
-}
-
-/// Returns `true` when `desc` describes a D3D11 swapchain (flip-model or BitBlt)
-/// eligible for virtual backing.
-pub(crate) fn is_eligible_d3d11_desc(
-    desc: &SwapChainDesc1,
-    hwnd: usize,
-    resolved_w: u32,
-    resolved_h: u32,
-) -> bool {
-    is_eligible_desc_for(desc, hwnd, resolved_w, resolved_h, false)
-}
-
-/// Returns `true` when D3D11 `Present` must copy out of `last_returned_slot` into an
-/// alternate ring slot instead of publishing `current_slot` directly: either the game
-/// cached its RTV without calling `GetBuffer(0)` since the previous `Present`, or the
-/// swapchain uses `DXGI_SWAP_EFFECT_SEQUENTIAL` (whose buffer 0 contents must stay
-/// intact for the game across `Present`).
-pub(crate) fn d3d11_needs_copy_out(
-    swap_effect: u32,
-    get_buffer_called_since_present: bool,
-) -> bool {
-    !get_buffer_called_since_present || swap_effect == DXGI_SWAP_EFFECT_SEQUENTIAL
-}
-
-/// Number of ring slots available for zero-copy rotation on a D3D11 swapchain.
-/// BitBlt `DISCARD` has no rotating `GetCurrentBackBufferIndex` contract (buffer 0 is
-/// always the sole backbuffer), so it rotates across all `SLOTS` shared textures even
-/// when `buffer_count == 1`. Flip-model swapchains rotate within `0..buffer_count`.
-pub(crate) fn d3d11_zero_copy_pool(swap_effect: u32, buffer_count: u32) -> usize {
-    if swap_effect == DXGI_SWAP_EFFECT_DISCARD {
-        SLOTS
-    } else {
-        (buffer_count as usize).clamp(1, SLOTS)
-    }
-}
-
-/// Picks the next backbuffer index in `0..buffer_count` after publishing `current`,
-/// optionally excluding a slot (e.g. a D3D11 game's cached `GetBuffer(0)` slot).
-/// Returns `None` only when the compositor is live and every candidate slot is busy.
-pub(crate) fn pick_next_slot_excluding(
-    current: usize,
-    buffer_count: usize,
-    exclude: Option<usize>,
-    compositor_live: bool,
-    is_busy: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    if buffer_count <= 1 {
-        return Some(0);
-    }
-    let mut candidates = (1..buffer_count)
-        .map(|off| (current + off) % buffer_count)
-        .filter(|&slot| exclude != Some(slot));
-    if !compositor_live {
-        return candidates.next().or(Some((current + 1) % buffer_count));
-    }
-    candidates.find(|&slot| !is_busy(slot))
-}
-
-/// Picks a copy target slot in `0..SLOTS` distinct from `exclude` for a D3D11 cached-RTV
-/// frame, preferring `preferred` when valid and idle, otherwise another idle slot.
-pub(crate) fn pick_cached_copy_slot(
-    preferred: usize,
-    exclude: usize,
-    compositor_live: bool,
-    is_busy: impl Fn(usize) -> bool,
-) -> usize {
-    if preferred < SLOTS && preferred != exclude && (!compositor_live || !is_busy(preferred)) {
-        return preferred;
-    }
-    pick_next_slot_excluding(exclude, SLOTS, Some(exclude), compositor_live, is_busy)
-        .unwrap_or_else(|| {
-            if preferred < SLOTS && preferred != exclude {
-                preferred
-            } else {
-                (exclude + 1) % SLOTS
-            }
-        })
-}
-
-/// Picks the next backbuffer index in `0..buffer_count` after publishing `current`.
-/// Returns `None` only when the compositor is live and every other slot is currently busy.
-#[cfg(test)]
-pub(crate) fn pick_next_slot(
-    current: usize,
-    buffer_count: usize,
-    compositor_live: bool,
-    is_busy: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    pick_next_slot_excluding(current, buffer_count, None, compositor_live, is_busy)
-}
-
 fn default_color_space(format: u32) -> u32 {
     if capture::typeless(format) == 9 {
         COLOR_SPACE_SCRGB
@@ -404,6 +176,7 @@ fn resolve_dimensions(hwnd: usize, req_w: u32, req_h: u32) -> Option<(u32, u32)>
         right: 0,
         bottom: 0,
     };
+    // SAFETY: `rc` is valid writable storage for `GetClientRect`.
     if hwnd == 0 || unsafe { GetClientRect(hwnd as _, &mut rc) } == 0 {
         return None;
     }
@@ -428,11 +201,14 @@ fn wait_fence_idle<T: FenceInterface>(fence: Option<&ComPtr<T>>, target: u64) ->
     if target == 0 || fence.completed_value_common() >= target {
         return true;
     }
+    // SAFETY: Null parameters create an unnamed auto-reset event.
     let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
     if !ev.is_null() {
         if fence.set_event_on_completion(target, ev) >= 0 {
+            // SAFETY: `ev` is a valid event handle owned by this function.
             unsafe { WaitForSingleObject(ev, 1000) };
         }
+        // SAFETY: `ev` is no longer used after waiting.
         unsafe { CloseHandle(ev) };
     }
     fence.completed_value_common() >= target
@@ -482,8 +258,10 @@ fn wait_for_free_slot<T: FenceInterface>(
             && !slot_event.is_null()
         {
             reading_yields = 0;
+            // SAFETY: `slot_event` is a valid Win32 event handle owned by the swapchain.
             unsafe { ResetEvent(slot_event) };
             if fence.set_event_on_completion(target_val, slot_event) >= 0 {
+                // SAFETY: `slot_event` is a valid Win32 event handle owned by the swapchain.
                 unsafe { WaitForSingleObject(slot_event, rem_ms) };
                 continue;
             }
@@ -613,6 +391,7 @@ struct VirtualSwapChainInner {
     private_data: Vec<(Guid, PrivateData)>,
 }
 
+// SAFETY: Owned COM pointers and Win32 handles are protected by the outer `Mutex`.
 unsafe impl Send for VirtualSwapChainInner {}
 
 impl VirtualSwapChainInner {
@@ -664,10 +443,12 @@ impl Drop for VirtualSwapChainInner {
     fn drop(&mut self) {
         self.release_gpu_resources();
         if !self.waitable_sem.is_null() {
+            // SAFETY: `self.waitable_sem` is a valid semaphore handle owned by `self`.
             unsafe { CloseHandle(self.waitable_sem) };
             self.waitable_sem = std::ptr::null_mut();
         }
         if !self.slot_event.is_null() {
+            // SAFETY: `self.slot_event` is a valid event handle owned by `self`.
             unsafe { CloseHandle(self.slot_event) };
             self.slot_event = std::ptr::null_mut();
         }
@@ -709,6 +490,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
         let active = crate::sys::lock(&ACTIVE);
         let mut out = Vec::new();
         for &ptr in active.iter() {
+            // SAFETY: `ACTIVE` holds registered `VirtualSwapChainCom` pointers until `unregister_active`.
             let com = unsafe { &*(ptr as *const VirtualSwapChainCom) };
             // Only AddRef objects that are still live (refcount > 0).
             let mut c = com.refcount.load(Ordering::Acquire);
@@ -720,6 +502,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
                     Ordering::Acquire,
                 ) {
                     Ok(_) => {
+                        // SAFETY: We just incremented `refcount` from `c > 0` to `c + 1`.
                         if let Some(owned) = unsafe { ComPtr::<IUnknown>::from_raw(ptr) } {
                             out.push(owned);
                         }
@@ -737,6 +520,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     let mut live_devs = Vec::new();
     for swap in snapshot {
         let ptr = swap.as_raw();
+        // SAFETY: `swap` holds a strong COM reference keeping `VirtualSwapChainCom` alive.
         let com = unsafe { &*(ptr as *const VirtualSwapChainCom) };
         let (is_match, d3d12_dev, gen_id) = {
             let inner = crate::sys::lock(&com.inner);
@@ -766,6 +550,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     let count = matched.len();
     for swap in matched {
         let ptr = swap.as_raw();
+        // SAFETY: `swap` holds a strong COM reference keeping `VirtualSwapChainCom` alive.
         let com = unsafe { &*(ptr as *const VirtualSwapChainCom) };
         {
             let mut inner = crate::sys::lock(&com.inner);
@@ -801,6 +586,10 @@ fn find_containing_output(factory: Option<&ComPtr<IUnknown>>) -> Option<ComPtr<I
 /// Attempts to create a zero-copy virtual DXGI swapchain from `IDXGIFactory2::CreateSwapChainForHwnd`.
 /// Returns `Some((swapchain_ptr, resolved_width, resolved_height))` on success, or `None`
 /// to fall through transparently to the real DXGI swapchain.
+///
+/// # Safety
+/// `factory` and `device_or_queue` must be valid COM interface pointers for the duration of
+/// this call (or null).
 pub(super) unsafe fn try_create_for_hwnd(
     factory: usize,
     device_or_queue: usize,
@@ -816,6 +605,7 @@ pub(super) unsafe fn try_create_for_hwnd(
         return None;
     }
     let (device, backend): (ComPtr<IUnknown>, Backend) = {
+        // SAFETY: Caller guarantees `device_or_queue` is a valid COM pointer or null.
         let input_ref = unsafe { ComRef::<IUnknown>::from_raw(device_or_queue) }?;
         if let Some(queue) = input_ref.query::<ID3D12CommandQueue>() {
             if !is_eligible_desc(desc, hwnd, w, h) {
@@ -855,6 +645,7 @@ pub(super) unsafe fn try_create_for_hwnd(
         }
     };
 
+    // SAFETY: Caller guarantees `factory` is a valid COM pointer or null.
     let factory_ptr = unsafe { ComPtr::<IUnknown>::from_borrowed(factory) };
     let mut effective_desc = *desc;
     effective_desc.width = w;
@@ -876,6 +667,7 @@ pub(super) unsafe fn try_create_for_hwnd(
     let max_frame_latency = 1u32;
     let waitable_sem =
         if effective_desc.flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT != 0 {
+            // SAFETY: Valid semaphore counts with unnamed default security attributes.
             unsafe {
                 CreateSemaphoreW(
                     std::ptr::null(),
@@ -887,6 +679,7 @@ pub(super) unsafe fn try_create_for_hwnd(
         } else {
             std::ptr::null_mut()
         };
+    // SAFETY: Null parameters create an unnamed auto-reset event.
     let slot_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
 
     let color_space = default_color_space(effective_desc.format);
@@ -937,6 +730,10 @@ pub(super) unsafe fn try_create_for_hwnd(
 }
 
 /// Attempts to create a zero-copy virtual DXGI swapchain from `IDXGIFactory::CreateSwapChain`.
+///
+/// # Safety
+/// `factory` and `device_or_queue` must be valid COM interface pointers for the duration of
+/// this call (or null).
 pub(super) unsafe fn try_create_swap_chain(
     factory: usize,
     device_or_queue: usize,
@@ -964,6 +761,7 @@ pub(super) unsafe fn try_create_swap_chain(
         scaling: desc.scaling,
         windowed: desc.windowed,
     };
+    // SAFETY: Caller satisfies `try_create_for_hwnd` preconditions.
     unsafe {
         try_create_for_hwnd(
             factory,
@@ -973,24 +771,5 @@ pub(super) unsafe fn try_create_swap_chain(
             Some(fs),
             keep_windowed,
         )
-    }
-}
-
-#[cfg(test)]
-mod obs_tests {
-    use super::virtual_swapchain_allowed_val;
-
-    #[test]
-    fn obs_coexistence_disables_default_but_respects_explicit_override() {
-        assert!(virtual_swapchain_allowed_val(None, false));
-        assert!(!virtual_swapchain_allowed_val(None, true));
-        assert!(!virtual_swapchain_allowed_val(Some(""), true));
-        assert!(!virtual_swapchain_allowed_val(Some("  "), true));
-        assert!(virtual_swapchain_allowed_val(Some("1"), true));
-        assert!(virtual_swapchain_allowed_val(Some("true"), true));
-        assert!(virtual_swapchain_allowed_val(Some("ON"), true));
-        assert!(!virtual_swapchain_allowed_val(Some("0"), false));
-        assert!(!virtual_swapchain_allowed_val(Some("0"), true));
-        assert!(!virtual_swapchain_allowed_val(Some("false"), true));
     }
 }

@@ -108,11 +108,14 @@ pub(super) fn install_dxgi_output() -> usize {
         return 0;
     };
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+    // SAFETY: `CreateDXGIFactory1` matches the `CreateFactory1` signature from dxgi.h.
     let create: CreateFactory1 = unsafe { std::mem::transmute(create_ptr) };
     let mut factory_raw = 0usize;
+    // SAFETY: `&IID_IDXGIFACTORY1` and `&mut factory_raw` are valid pointers.
     if unsafe { create(&IID_IDXGIFACTORY1, &mut factory_raw) } < 0 {
         return 0;
     }
+    // SAFETY: `CreateDXGIFactory1` succeeded and returned an owned `IDXGIFactory1`.
     let Some(factory) = (unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }) else {
         return 0;
     };
@@ -323,11 +326,13 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_get_desc(output: usize, desc: *mut OutputDesc) -> i32 {
         let hr = OUTPUT_HOOKS
             .get_desc
+            // SAFETY: `real` is the original `IDXGIOutput::GetDesc` trampoline; forwarding args verbatim.
             .call_or(E_FAIL, |real| unsafe { real.call(output, desc) });
         if hr >= 0
             && !desc.is_null()
             && let Some((vw, vh)) = crate::window::screen_for_caller()
         {
+            // SAFETY: `desc` is non-null and initialized by a successful `GetDesc` call.
             unsafe {
                 (*desc).desktop_left = 0;
                 (*desc).desktop_top = 0;
@@ -339,6 +344,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// # Safety
+///
+/// If non-null, `num_modes` must be valid for read/write of a `u32`, and if `desc` is non-null
+/// it must be valid for writing `*num_modes` elements of `M`.
 unsafe fn get_modes_impl<M: DxgiMode>(
     label: &str,
     format: u32,
@@ -358,6 +367,7 @@ unsafe fn get_modes_impl<M: DxgiMode>(
     let mut real_count = 0u32;
     let hr = call(&mut real_count, std::ptr::null_mut());
     if hr < 0 || real_count == 0 {
+        // SAFETY: `num_modes` was checked non-null above.
         unsafe { *num_modes = 0 };
         return hr;
     }
@@ -376,14 +386,18 @@ unsafe fn get_modes_impl<M: DxgiMode>(
         );
     });
     if desc.is_null() {
+        // SAFETY: `num_modes` was checked non-null above.
         unsafe { *num_modes = modes.len() as u32 };
         return S_OK;
     }
+    // SAFETY: `num_modes` was checked non-null above.
     let cap = unsafe { *num_modes } as usize;
     if cap < modes.len() {
+        // SAFETY: `num_modes` was checked non-null above.
         unsafe { *num_modes = modes.len() as u32 };
         return DXGI_ERROR_MORE_DATA;
     }
+    // SAFETY: `cap >= modes.len()` and `desc`/`num_modes` are valid per caller contract.
     unsafe {
         std::ptr::copy_nonoverlapping(modes.as_ptr(), desc, modes.len());
         *num_modes = modes.len() as u32;
@@ -391,6 +405,9 @@ unsafe fn get_modes_impl<M: DxgiMode>(
     S_OK
 }
 
+/// # Safety
+///
+/// If non-null, `want` must be valid for reading `M` and `closest` must be valid for reading and writing `M`.
 unsafe fn find_closest_impl<M: DxgiMode>(
     want: *const M,
     closest: *mut M,
@@ -405,9 +422,12 @@ unsafe fn find_closest_impl<M: DxgiMode>(
         && !closest.is_null()
         && let Some((vw, vh)) = crate::window::modes_for_caller()
     {
+        // SAFETY: `want` is non-null and points to a caller-provided mode struct.
         let w = unsafe { (*want).dims() };
+        // SAFETY: `closest` is non-null and initialized by a successful `FindClosestMatchingMode` call.
         let mut c = unsafe { (*closest).dims() };
         closest_in_pane(w, &mut c, vw, vh);
+        // SAFETY: `closest` is non-null and writable per caller contract.
         unsafe { (*closest).set_dims(c.0, c.1) };
     }
     hr
@@ -415,6 +435,7 @@ unsafe fn find_closest_impl<M: DxgiMode>(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_get_modes(output: usize, format: u32, flags: u32, num_modes: *mut u32, desc: *mut ModeDesc) -> i32 {
+        // SAFETY: Caller supplies valid `num_modes` and optional `desc` buffer per DXGI contract.
         unsafe {
             get_modes_impl("output", format, num_modes, desc, |n, d| {
                 OUTPUT_HOOKS
@@ -427,6 +448,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_get_modes1(output: usize, format: u32, flags: u32, num_modes: *mut u32, desc: *mut ModeDesc1) -> i32 {
+        // SAFETY: Caller supplies valid `num_modes` and optional `desc` buffer per DXGI contract.
         unsafe {
             get_modes_impl("output1", format, num_modes, desc, |n, d| {
                 OUTPUT_HOOKS
@@ -439,6 +461,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_find_closest(output: usize, want: *const ModeDesc, closest: *mut ModeDesc, dev: usize) -> i32 {
+        // SAFETY: Caller supplies valid `want` and `closest` pointers per DXGI contract.
         unsafe {
             find_closest_impl(want, closest, || {
                 OUTPUT_HOOKS
@@ -451,6 +474,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_find_closest1(output: usize, want: *const ModeDesc1, closest: *mut ModeDesc1, dev: usize) -> i32 {
+        // SAFETY: Caller supplies valid `want` and `closest` pointers per DXGI contract.
         unsafe {
             find_closest_impl(want, closest, || {
                 OUTPUT_HOOKS

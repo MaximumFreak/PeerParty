@@ -61,6 +61,7 @@ pub struct D3d11Ring {
     value: u64,
 }
 
+// SAFETY: D3D11 textures, fences, devices, and contexts held here are moved under lock protection.
 unsafe impl Send for D3d11Ring {}
 
 impl D3d11Ring {
@@ -74,6 +75,7 @@ impl D3d11Ring {
         format: u32,
         bind: u32,
     ) -> Option<D3d11Ring> {
+        // SAFETY: `device` is a live `ID3D11Device` pointer passed by the D3D11 hook caller.
         let dev_ref = unsafe { ComRef::<ID3D11Device>::from_raw(device) }?;
         let Some(dev5) = dev_ref.query::<ID3D11Device5>() else {
             log!(
@@ -276,6 +278,7 @@ pub struct D3d11Capture {
     readback_failed: Option<(usize, (u32, u32, u32, u32), u32, u64)>,
 }
 
+// SAFETY: `D3d11Capture` only holds `Send` resources synchronized behind a mutex.
 unsafe impl Send for D3d11Capture {}
 
 /// A back buffer format's twin for its pixels: typed (a typeless buffer's bytes are its
@@ -306,6 +309,7 @@ pub struct D3d11Readback {
     frames: CpuFrames,
 }
 
+// SAFETY: `D3d11Readback` only holds `Send` D3D11 objects synchronized behind a mutex.
 unsafe impl Send for D3d11Readback {}
 
 impl D3d11Readback {
@@ -313,6 +317,7 @@ impl D3d11Readback {
     fn new(device: usize, src: &Texture2dDesc, color_space: u32) -> Option<D3d11Readback> {
         let format = pixel_twin(src.format);
         peerparty_protocol::frame_ring::bytes_per_pixel(format)?;
+        // SAFETY: `device` is a live `ID3D11Device` pointer; `from_borrowed` AddRefs it.
         let device = unsafe { ComPtr::<ID3D11Device>::from_borrowed(device) }?;
         let ctx = device.immediate_context()?;
         // STAGING, CPU_ACCESS_READ, in the back buffer's own format.
@@ -375,6 +380,7 @@ impl D3d11Readback {
             let Ok(m) = self.ctx.map(&self.staging[i].0, 0, 1, 0x10_0000) else {
                 break;
             };
+            // SAFETY: `m.data` is valid for `height * m.row_pitch` bytes while the staging texture is mapped.
             unsafe { self.frames.deliver(self.kind, m.data, m.row_pitch as usize) };
             self.ctx.unmap(&self.staging[i].0, 0);
             self.staging[i].1 = 0;
@@ -418,6 +424,7 @@ impl D3d11Capture {
         if device == 0 {
             return;
         }
+        // SAFETY: `backbuffer` is a live `ID3D11Texture2D` pointer borrowed for this call.
         let Some(backbuffer) = (unsafe { ComRef::<ID3D11Texture2D>::from_raw(backbuffer) }) else {
             return;
         };
@@ -511,12 +518,14 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
         *mut u32,
         *mut usize,
     ) -> i32;
+    // SAFETY: `D3D11CreateDevice` exported by `d3d11.dll` matches `Create`.
     let create: Create =
         unsafe { std::mem::transmute(super::super::com::proc(m, c"D3D11CreateDevice")?) };
     let adapter = luid.and_then(adapter_by_luid);
     let adapter_raw = adapter.as_ref().map_or(0, ComPtr::as_raw);
     let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
     // D3D_DRIVER_TYPE_UNKNOWN with an adapter, HARDWARE without; BGRA_SUPPORT.
+    // SAFETY: All out-pointers are valid stack locals and `adapter_raw` is either valid or null.
     let mut hr = unsafe {
         create(
             adapter_raw,
@@ -535,6 +544,7 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
         // Headless/VM fallback: try D3D_DRIVER_TYPE_WARP (5) when no hardware adapter exists.
         dev = 0;
         ctx = 0;
+        // SAFETY: All out-pointers are valid stack locals; WARP driver type 5 requires no adapter.
         hr = unsafe {
             create(
                 0,
@@ -561,12 +571,15 @@ pub fn private_device(luid: Option<(u32, i32)>) -> Option<(usize, usize)> {
 fn adapter_by_luid((low, high): (u32, i32)) -> Option<ComPtr<IDXGIAdapter>> {
     let m = super::super::com::load("dxgi.dll");
     type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+    // SAFETY: `CreateDXGIFactory1` exported by `dxgi.dll` matches `CreateFactory`.
     let create: CreateFactory =
         unsafe { std::mem::transmute(super::super::com::proc(m, c"CreateDXGIFactory1")?) };
     let mut factory_raw = 0usize;
+    // SAFETY: `factory_raw` is a valid out-pointer for `CreateDXGIFactory1`.
     if unsafe { create(&IDXGIFactory1::IID, &mut factory_raw) } < 0 {
         return None;
     }
+    // SAFETY: `CreateDXGIFactory1` returned an owned `IDXGIFactory1` pointer.
     let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }?;
     for i in 0..16u32 {
         let Some(a) = factory.enum_adapters(i) else {

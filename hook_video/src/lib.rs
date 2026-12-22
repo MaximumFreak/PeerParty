@@ -2,6 +2,8 @@
 //! present hooking, inbound overlay blitting, split-screen frame capture, fullscreen
 //! containment, and viewport reporting.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
 mod host;

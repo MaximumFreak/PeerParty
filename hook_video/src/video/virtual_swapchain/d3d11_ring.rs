@@ -33,6 +33,7 @@ pub(super) struct SharedD3d11Ring {
     pub(super) last_signaled: u64,
 }
 
+// SAFETY: COM pointers and handles in `SharedD3d11Ring` are exclusively owned and guarded by the swapchain mutex.
 unsafe impl Send for SharedD3d11Ring {}
 
 impl SharedD3d11Ring {

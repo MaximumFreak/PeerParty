@@ -76,7 +76,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `hook_steam` | `peerparty_hook_steam` | `confined` | `core`, `hook_input`, `hook_playfab`, `hook_rt`, `hook_window`, `protocol` | 1 | — |
 | `hook_ubisoft` | `peerparty_hook_ubisoft` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_ugs` | `peerparty_hook_ugs` | `forbid` | `core`, `hook_rt` | 1 | — |
-| `hook_video` | `peerparty_hook_video` | `confined` | `base`, `hook_rt`, `protocol`, `vk_proto` | 2 | `hook_video/AGENTS.md` |
+| `hook_video` | `peerparty_hook_video` | `documented` | `base`, `hook_rt`, `protocol`, `vk_proto` | 2 | `hook_video/AGENTS.md` |
 | `hook_voice` | `peerparty_hook_voice` | `documented` | `core`, `hook_input`, `hook_rt`, `hook_window` | 3 | — |
 | `hook_window` | `peerparty_hook_window` | `documented` | `core`, `hook_input`, `hook_rt`, `hook_video`, `protocol` | 4 | — |
 | `hook_xboxlive` | `peerparty_hook_xboxlive` | `documented` | `core`, `hook_rt` | 1 | — |

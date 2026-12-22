@@ -102,6 +102,7 @@ fn dwm_set_window_attribute() -> Option<DwmSetWindowAttributeFn> {
             LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
         };
         let dll = wide("dwmapi.dll");
+        // SAFETY: `dll` is a NUL-terminated system library name loaded from System32.
         let m = unsafe {
             LoadLibraryExW(
                 dll.as_ptr(),
@@ -110,6 +111,7 @@ fn dwm_set_window_attribute() -> Option<DwmSetWindowAttributeFn> {
             )
         };
         let p = super::super::com::proc(m, c"DwmSetWindowAttribute")?;
+        // SAFETY: `DwmSetWindowAttribute` exported by `dwmapi.dll` matches `DwmSetWindowAttributeFn`.
         Some(unsafe { std::mem::transmute::<usize, DwmSetWindowAttributeFn>(p) })
     })
 }
@@ -123,6 +125,7 @@ fn apply_dwm_cloak(hwnd: usize, cloak: bool) -> bool {
         return false;
     };
     let val: i32 = i32::from(cloak);
+    // SAFETY: `val` is a live 4-byte `BOOL` stack local matching `DWMWA_CLOAK`.
     let hr = unsafe { f(hwnd as HWND, DWMWA_CLOAK, (&val as *const i32).cast(), 4) };
     hr >= 0
 }

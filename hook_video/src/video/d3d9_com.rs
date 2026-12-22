@@ -319,6 +319,7 @@ impl Direct3DDevice9Ext for ComPtr<IDirect3DDevice9> {
         if hr < 0 {
             return None;
         }
+        // SAFETY: The D3D9 factory method succeeded and returned an owned COM interface pointer.
         unsafe { ComPtr::from_raw(out) }
     }
 
@@ -348,6 +349,7 @@ impl Direct3DDevice9Ext for ComPtr<IDirect3DDevice9> {
         if hr < 0 {
             return None;
         }
+        // SAFETY: The D3D9 factory method succeeded and returned an owned COM interface pointer.
         unsafe { ComPtr::from_raw(out) }
     }
 
@@ -397,6 +399,7 @@ impl Direct3DDevice9Ext for ComPtr<IDirect3DDevice9> {
         if hr < 0 {
             return None;
         }
+        // SAFETY: The D3D9 factory method succeeded and returned an owned COM interface pointer.
         unsafe { ComPtr::from_raw(out) }
     }
 

@@ -42,6 +42,7 @@ impl OverlayState {
         if v.is_null() {
             (0, 0)
         } else {
+            // SAFETY: `v` is a non-null `Box::into_raw` `View` that is never freed.
             unsafe { ((*v).base, (*v).size) }
         }
     }
@@ -92,11 +93,14 @@ fn open(name: &str) -> Option<(usize, usize)> {
         Some(ShmBacking::WinMapping { name: mapping }) => open_mapping(&mapping)?,
         None => {
             let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            // SAFETY: `wide` is NUL-terminated and valid for `OpenFileMappingW`.
             let map = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) };
             if map.is_null() {
                 return None;
             }
+            // SAFETY: `map` is a valid read-only file mapping handle.
             let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
+            // SAFETY: Closing `map` does not invalidate the mapped view.
             unsafe { windows_sys::Win32::Foundation::CloseHandle(map) };
             (view.Value as usize, usize::MAX)
         }
@@ -104,7 +108,9 @@ fn open(name: &str) -> Option<(usize, usize)> {
     if base == 0 {
         return None;
     }
+    // SAFETY: `MEMORY_BASIC_INFORMATION` is a plain C struct valid when zeroed.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `base` is a mapped view address and `info` is valid writable storage.
     let got = unsafe {
         VirtualQuery(
             base as *const _,
@@ -122,6 +128,7 @@ fn open(name: &str) -> Option<(usize, usize)> {
     if !header.is_some_and(FrameHeader::valid_magic) {
         // Not a frame block (or not one yet): its view goes, or each retry would map
         // another for the game's life.
+        // SAFETY: `base` was returned by `MapViewOfFile` and is not stored anywhere else.
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                 Value: base as *mut _,
@@ -139,11 +146,14 @@ fn open(name: &str) -> Option<(usize, usize)> {
 fn open_mapping(name: &str) -> Option<(usize, usize)> {
     use windows_sys::Win32::System::Memory::{FILE_MAP_READ, MapViewOfFile, OpenFileMappingW};
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` is NUL-terminated and valid for `OpenFileMappingW`.
     let map = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) };
     if map.is_null() {
         return None;
     }
+    // SAFETY: `map` is a valid read-only file mapping handle.
     let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
+    // SAFETY: Closing `map` does not invalidate the mapped view.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(map) };
     Some((view.Value as usize, usize::MAX))
 }
@@ -160,6 +170,7 @@ fn map_file(path: &str) -> Option<(usize, usize)> {
         CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
     };
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` is NUL-terminated and flags match Win32 `CreateFileW`.
     let file = unsafe {
         CreateFileW(
             wide.as_ptr(),
@@ -175,8 +186,10 @@ fn map_file(path: &str) -> Option<(usize, usize)> {
         return None;
     }
     let mut len = 0i64;
+    // SAFETY: `file` is a valid open handle and `len` is writable stack storage.
     let sized = unsafe { GetFileSizeEx(file, &mut len) } != 0 && len >= HEADER_SIZE as i64;
     let map = if sized {
+        // SAFETY: `file` is a valid open file handle of at least `HEADER_SIZE` bytes.
         unsafe {
             CreateFileMappingW(
                 file,
@@ -190,11 +203,14 @@ fn map_file(path: &str) -> Option<(usize, usize)> {
     } else {
         std::ptr::null_mut()
     };
+    // SAFETY: `file` is no longer needed once the mapping is created (or failed).
     unsafe { CloseHandle(file) };
     if map.is_null() {
         return None;
     }
+    // SAFETY: `map` is a valid read-only file mapping handle.
     let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
+    // SAFETY: Closing `map` does not invalidate the mapped view.
     unsafe { CloseHandle(map) };
     Some((
         view.Value as usize,
@@ -204,6 +220,7 @@ fn map_file(path: &str) -> Option<(usize, usize)> {
 
 fn header() -> Option<(&'static FrameHeader, usize)> {
     let (base, size) = STATE.view();
+    // SAFETY: `STATE.view()` returns a mapped region kept alive for the process lifetime.
     let h = unsafe { FrameHeader::from_raw(base as *const u8, size) }?;
     Some((h, size))
 }
@@ -258,6 +275,7 @@ impl Frame {
         STATE.held.store(true, Ordering::Release);
         copy.clear();
         copy.reserve(n);
+        // SAFETY: `copy` has reserved `n` elements and `self.px` points to `n` valid `u32` pixels per `fits`.
         unsafe {
             std::ptr::copy_nonoverlapping(self.px, copy.as_mut_ptr(), n);
             copy.set_len(n);
@@ -276,6 +294,7 @@ impl Frame {
         let Some(px) = self.stable() else {
             return false;
         };
+        // SAFETY: Caller satisfies `write_rows` preconditions and `px` is this frame's stable copy.
         unsafe { self.write_rows(&px, dst, pitch) };
         true
     }
@@ -298,12 +317,14 @@ impl Frame {
         }
         // Rows back to back (a texture as wide as the frame): one copy.
         if pitch == row {
+            // SAFETY: Caller guarantees `dst` holds `h` rows of `row` bytes and `px.len() >= need`.
             unsafe {
                 std::ptr::copy_nonoverlapping(px.as_ptr() as *const u8, dst, row * self.h as usize)
             };
             return;
         }
         for y in 0..self.h as usize {
+            // SAFETY: Row `y` is in bounds of both `px` and `dst` per checks and caller contract.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     (px.as_ptr() as *const u8).add(y * row),
@@ -344,8 +365,9 @@ mod tests {
             || {},
         );
         let header: Vec<u8> = (0..HEADER_SIZE / 4)
-            .flat_map(|i| unsafe {
-                (*(&writer as *const FrameHeader as *const u32).add(i)).to_le_bytes()
+            .flat_map(|i| {
+                // SAFETY: `i` ranges over `0..HEADER_SIZE / 4` within `FrameHeader`.
+                unsafe { (*(&writer as *const FrameHeader as *const u32).add(i)).to_le_bytes() }
             })
             .collect();
         {
@@ -358,6 +380,7 @@ mod tests {
         .to_env_string();
         let (base, mapped) = open(&name).expect("the file block maps");
         assert_eq!(mapped, size, "the file's bytes, not the view's whole pages");
+        // SAFETY: `base` is mapped and readable for `mapped` bytes as returned by `open`.
         let read = unsafe { FrameHeader::from_raw(base as *const u8, mapped) }
             .unwrap()
             .read();
@@ -365,6 +388,7 @@ mod tests {
         assert_eq!((read.w, read.h), (w, h));
         assert!(fits(read.w, read.h, mapped) && !fits(w, h + 1, mapped));
         assert_eq!(open(&format!("file:{}.missing", path.display())), None);
+        // SAFETY: `base` was mapped by `open` and is no longer referenced after this call.
         unsafe {
             windows_sys::Win32::System::Memory::UnmapViewOfFile(
                 windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
@@ -390,15 +414,19 @@ mod tests {
         let copy = f.stable().expect("a frame not in shared memory is whole");
         assert_eq!(&copy[..], &px[..]);
         let mut tight = [0u32; 6];
+        // SAFETY: `tight` holds 2 rows of 12 bytes (3 `u32`s each).
         unsafe { f.write_rows(&copy, tight.as_mut_ptr() as *mut u8, 12) };
         assert_eq!(tight, [1, 2, 3, 4, 5, 6]);
         let mut padded = [9u32; 8];
+        // SAFETY: `padded` holds 2 rows of 16 bytes (4 `u32`s each).
         unsafe { f.write_rows(&copy, padded.as_mut_ptr() as *mut u8, 16) };
         assert_eq!(padded, [1, 2, 3, 9, 4, 5, 6, 9]);
         // Short pitch or null destination must be a safe no-op.
         let mut untouched = [7u32; 6];
+        // SAFETY: `write_rows` returns early when `pitch < row` without writing to `untouched`.
         unsafe { f.write_rows(&copy, untouched.as_mut_ptr() as *mut u8, 8) };
         assert_eq!(untouched, [7u32; 6]);
+        // SAFETY: `write_rows` returns early when `dst` is null.
         unsafe { f.write_rows(&copy, std::ptr::null_mut(), 12) };
         drop(copy);
         assert!(STATE.held.load(Ordering::Acquire));

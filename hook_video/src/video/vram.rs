@@ -112,11 +112,14 @@ pub fn install_dxgi() -> bool {
         return false;
     };
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+    // SAFETY: `CreateDXGIFactory1` matches the `CreateFactory1` signature from dxgi.h.
     let create: CreateFactory1 = unsafe { std::mem::transmute(create_ptr) };
     let mut factory_raw = 0usize;
+    // SAFETY: `&IID_IDXGIFACTORY1` and `&mut factory_raw` are valid pointers.
     if unsafe { create(&IID_IDXGIFACTORY1, &mut factory_raw) } < 0 {
         return false;
     }
+    // SAFETY: `CreateDXGIFactory1` succeeded and returned an owned `IDXGIFactory1`.
     let Some(factory) = (unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }) else {
         return false;
     };
@@ -130,6 +133,7 @@ pub fn install_dxgi() -> bool {
     if addr == 0 {
         return false;
     }
+    // SAFETY: `addr` is the non-zero `IDXGIAdapter3::QueryVideoMemoryInfo` vtable slot.
     let target: QueryVideoMemoryInfoFn = unsafe { std::mem::transmute(addr) };
     let armed = crate::sys::detour::try_arm(
         HOOKS.query_video_mem.as_once_lock(),
@@ -150,6 +154,7 @@ fn dedicated_vram_of(adapter: usize) -> u64 {
     if let Some(bytes) = STATE.cached_vram(adapter) {
         return bytes;
     }
+    // SAFETY: `adapter` is a live `IDXGIAdapter1` pointer passed to `QueryVideoMemoryInfo`.
     let Some(adapter_ref) = (unsafe { ComRef::<IDXGIAdapter1>::from_raw(adapter) }) else {
         return 0;
     };
@@ -171,6 +176,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(detour) = HOOKS.query_video_mem.get() else {
             return windows_sys::Win32::Foundation::E_FAIL;
         };
+        // SAFETY: `detour` is the original `QueryVideoMemoryInfo` trampoline; forwarding args verbatim.
         let hr = unsafe { detour.call(adapter, node, segment_group, info) };
         if hr < 0 || segment_group != SEGMENT_LOCAL || info.is_null() {
             return hr;
@@ -178,6 +184,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(n) = share() else { return hr };
         let _ = std::panic::catch_unwind(|| {
             let dedicated = dedicated_vram_of(adapter);
+            // SAFETY: `info` is non-null and initialized by a successful `QueryVideoMemoryInfo` call.
             let mem = unsafe { &mut *info };
             let before = mem.budget;
             let capped = fair_budget(dedicated, before, n);
@@ -203,6 +210,7 @@ crate::sys::ffi::ffi_fn! {
 /// fair share (`PEERPARTY_VRAM_SHARE`).
 pub fn clamp_vulkan_budget(props: *mut VkMemoryProperties2) {
     let Some(n) = share() else { return };
+    // SAFETY: Caller passes a valid `VkPhysicalDeviceMemoryProperties2` pointer (or null, handled inside).
     if let Some(clamped) = unsafe { clamp_vulkan_budget_with(props, n) }
         && !STATE.logged_vk.swap(true, Ordering::Relaxed)
     {
@@ -244,6 +252,7 @@ mod tests {
     #[test]
     fn query_video_memory_info_hook_returns_e_fail_when_unarmed() {
         if HOOKS.query_video_mem.get().is_none() {
+            // SAFETY: Hook is unarmed so it returns `E_FAIL` immediately without dereferencing pointers.
             let hr =
                 unsafe { query_video_memory_info_hook(0, 0, SEGMENT_LOCAL, std::ptr::null_mut()) };
             assert_eq!(hr, windows_sys::Win32::Foundation::E_FAIL);

@@ -32,9 +32,11 @@ fn swapchain_info(surface: u64, old: u64) -> SwapchainInfo {
 fn a_swap_chain_replacing_another_is_tried_once() {
     let calls = std::cell::RefCell::new(Vec::new());
     let failing = |_: usize, i: *const SwapchainInfo, _: usize, _: *mut u64| {
-        calls
-            .borrow_mut()
-            .push((unsafe { (*i).usage }, unsafe { (*i).old }));
+        // SAFETY: `creating_swapchain` passes a valid pointer to `SwapchainInfo`.
+        let usage = unsafe { (*i).usage };
+        // SAFETY: `creating_swapchain` passes a valid pointer to `SwapchainInfo`.
+        let old = unsafe { (*i).old };
+        calls.borrow_mut().push((usage, old));
         -1000001004 // VK_ERROR_OUT_OF_DATE_KHR
     };
     let mut out = 0u64;
@@ -56,11 +58,13 @@ fn a_swap_chain_replacing_another_is_tried_once() {
     // depends on whether capture is wanted, which another test may have turned on).
     calls.borrow_mut().clear();
     let exact = |_: usize, i: *const SwapchainInfo, _: usize, o: *mut u64| {
+        // SAFETY: `creating_swapchain` passes a valid pointer to `SwapchainInfo`.
         let usage = unsafe { (*i).usage };
         calls.borrow_mut().push((usage, 0));
         if usage != 0x2 {
             return -3; // VK_ERROR_INITIALIZATION_FAILED
         }
+        // SAFETY: `creating_swapchain` passes a valid writable output swapchain pointer.
         unsafe { *o = 0x5a5a };
         0
     };
@@ -134,9 +138,11 @@ fn draw_once(
     let (phys, family) = (vk.phys, vk.family);
     // optimalTilingFeatures: COLOR_ATTACHMENT_BLEND and TRANSFER_SRC.
     type FormatProps = unsafe extern "system" fn(usize, u32, *mut [u32; 3]);
+    // SAFETY: `vkGetPhysicalDeviceFormatProperties` matches the `FormatProps` ABI.
     let format_props: FormatProps =
         unsafe { std::mem::transmute(vk.ip(c"vkGetPhysicalDeviceFormatProperties")) };
     let mut fp = [0u32; 3];
+    // SAFETY: `phys` is a valid physical device and `fp` is a writable output array.
     unsafe { format_props(phys, format, &mut fp) };
     if fp[1] & 0x100 == 0 {
         eprintln!("this Vulkan device can't blend into format {format}: skipped");
@@ -166,6 +172,7 @@ fn draw_once(
         features: 0,
     };
     let (dev, queue, gdpa, fx) = vk.create_device(&di);
+    // SAFETY: `dev` is a valid Vulkan device and `n` is a NUL-terminated ASCII name.
     let dp = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
 
     // The target, standing in for a swap chain image.
@@ -188,8 +195,13 @@ fn draw_once(
         initial_layout: 0,
     };
     let mut target = 0u64;
-    assert_eq!(unsafe { (fx.create_image)(dev, &ii, 0, &mut target) }, 0);
+    assert_eq!(
+        // SAFETY: `dev` and `ii` are valid and `target` is a writable output handle.
+        unsafe { (fx.create_image)(dev, &ii, 0, &mut target) },
+        0
+    );
     let mut reqs = [0u64; 3];
+    // SAFETY: `dev` and `target` are valid and `reqs` is a writable output array.
     unsafe { (fx.image_reqs)(dev, target, &mut reqs) };
     let ma = MemAlloc {
         s_type: 5,
@@ -198,8 +210,16 @@ fn draw_once(
         type_index: memory_type(&fx, phys, reqs[2], 0x1).unwrap(),
     };
     let mut tmem = 0u64;
-    assert_eq!(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut tmem) }, 0);
-    assert_eq!(unsafe { (fx.bind_image)(dev, target, tmem, 0) }, 0);
+    assert_eq!(
+        // SAFETY: `dev` and `ma` are valid and `tmem` is a writable output handle.
+        unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut tmem) },
+        0
+    );
+    assert_eq!(
+        // SAFETY: `dev`, `target`, and `tmem` are valid with offset 0.
+        unsafe { (fx.bind_image)(dev, target, tmem, 0) },
+        0
+    );
     let vi = ViewInfo {
         s_type: 15,
         next: 0,
@@ -211,7 +231,11 @@ fn draw_once(
         range: [1, 0, 1, 0, 1],
     };
     let mut tview = 0u64;
-    assert_eq!(unsafe { (fx.gfx.create_view)(dev, &vi, 0, &mut tview) }, 0);
+    assert_eq!(
+        // SAFETY: `dev` and `vi` are valid and `tview` is a writable output handle.
+        unsafe { (fx.gfx.create_view)(dev, &vi, 0, &mut tview) },
+        0
+    );
 
     // The overlay's objects, with the frame put in staging by hand (copy_to reads the
     // shared block, which a test doesn't have).
@@ -219,6 +243,7 @@ fn draw_once(
     let wait = || {};
     assert!(g.ensure_frame_objects(&fx, dev, w, h, &wait));
     let (sbuf, smem, sptr) = host_buffer(&fx, dev, phys, (w * h * 4) as usize, 0x1).unwrap();
+    // SAFETY: `sptr` is a mapped host-visible buffer of `w * h * 4` bytes.
     let px = unsafe { std::slice::from_raw_parts_mut(sptr as *mut u32, (w * h) as usize) };
     for y in 0..h as usize {
         for x in 0..w as usize {
@@ -245,6 +270,7 @@ fn draw_once(
     };
     let mut fb = 0u64;
     assert_eq!(
+        // SAFETY: `dev` and `fbi` are valid and `fb` is a writable output handle.
         unsafe { (fx.gfx.create_framebuffer)(dev, &fbi, 0, &mut fb) },
         0
     );
@@ -259,6 +285,7 @@ fn draw_once(
     };
     let mut pool = 0u64;
     assert_eq!(
+        // SAFETY: `dev` and `pool_info` are valid and `pool` is a writable output handle.
         unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) },
         0
     );
@@ -270,7 +297,11 @@ fn draw_once(
         count: 1,
     };
     let mut cmd = 0usize;
-    assert_eq!(unsafe { (fx.alloc_cmd)(dev, &ai, &mut cmd) }, 0);
+    assert_eq!(
+        // SAFETY: `dev` and `ai` are valid and `cmd` is a writable output handle.
+        unsafe { (fx.alloc_cmd)(dev, &ai, &mut cmd) },
+        0
+    );
     let begin = BeginInfo {
         s_type: 42,
         next: 0,
@@ -294,10 +325,13 @@ fn draw_once(
         layers: 1,
     };
     type Clear = unsafe extern "system" fn(usize, u64, u32, *const [f32; 4], u32, *const [u32; 5]);
+    // SAFETY: `vkCmdClearColorImage` matches the `Clear` ABI.
     let clear: Clear = unsafe { std::mem::transmute(dp(c"vkCmdClearColorImage")) };
     type CopyOut = unsafe extern "system" fn(usize, u64, u32, u64, u32, *const BufferImageCopy);
+    // SAFETY: `vkCmdCopyImageToBuffer` matches the `CopyOut` ABI.
     let copy_out: CopyOut = unsafe { std::mem::transmute(dp(c"vkCmdCopyImageToBuffer")) };
     let region = BufferImageCopy::color_2d(0, w, h, w, h);
+    // SAFETY: `cmd`, `begin`, `target`, and barrier structs are valid for command recording.
     unsafe {
         (fx.begin)(cmd, &begin);
         (fx.barrier)(
@@ -327,6 +361,7 @@ fn draw_once(
         );
     }
     g.record(&fx, cmd, pass, fb, w, h);
+    // SAFETY: `cmd`, `target`, `rbuf`, and `region` are valid during command recording.
     unsafe {
         (fx.barrier)(
             cmd,
@@ -354,15 +389,28 @@ fn draw_once(
         signal_count: 0,
         signals: std::ptr::null(),
     };
-    assert_eq!(unsafe { (fx.submit)(queue, 1, &submit, 0) }, 0);
+    assert_eq!(
+        // SAFETY: `queue` and `submit` are valid for single command buffer submission.
+        unsafe { (fx.submit)(queue, 1, &submit, 0) },
+        0
+    );
+    // SAFETY: `vkQueueWaitIdle` matches the function signature.
     let idle: unsafe extern "system" fn(usize) -> i32 =
         unsafe { std::mem::transmute(dp(c"vkQueueWaitIdle")) };
-    assert_eq!(unsafe { idle(queue) }, 0);
+    assert_eq!(
+        // SAFETY: `queue` is a valid Vulkan queue.
+        unsafe { idle(queue) },
+        0
+    );
+    // SAFETY: `rptr` is a mapped host-visible buffer of `size` bytes and GPU work is idle.
     let out = unsafe { std::slice::from_raw_parts(rptr as *const u8, size) }.to_vec();
+    // SAFETY: `dev` is a valid Vulkan device.
     unsafe { (fx.device_wait_idle)(dev) };
     g.destroy(&fx, dev);
+    // SAFETY: `vkDestroyDevice` matches the function signature.
     let destroy_dev: unsafe extern "system" fn(usize, usize) =
         unsafe { std::mem::transmute(dp(c"vkDestroyDevice")) };
+    // SAFETY: `dev` is idle and owned exclusively by this test helper.
     unsafe { destroy_dev(dev, 0) };
     Some(out)
 }
@@ -676,7 +724,10 @@ fn creating_swapchain_falls_back_cleanly_when_virtual_unavailable() {
     // Unknown device / unsupported format must fall through to the real WSI vkCreateSwapchainKHR.
     let called_with = std::cell::Cell::new(None);
     let real = |_: usize, i: *const SwapchainInfo, _: usize, o: *mut u64| {
-        called_with.set(Some(unsafe { (*i).format }));
+        // SAFETY: `creating_swapchain` passes a valid pointer to `SwapchainInfo`.
+        let fmt = unsafe { (*i).format };
+        called_with.set(Some(fmt));
+        // SAFETY: `creating_swapchain` passes a valid writable output swapchain pointer.
         unsafe { *o = 0x5a5b };
         VK_SUCCESS
     };
@@ -769,45 +820,56 @@ fn vulkan_hooks_return_error_when_dispatch_pfn_is_missing() {
     let mut index = 0u32;
 
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle 0, so null pointers are never read.
         unsafe { create_device(0, std::ptr::null(), 0, std::ptr::null_mut()) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle 0, so null pointers are never read.
         unsafe { create_surface(0, std::ptr::null(), 0, std::ptr::null_mut()) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle `dev`, so null pointer is unused.
         unsafe { create_swapchain(dev, std::ptr::null(), 0, &mut out_swap) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle `dev`, so null pointer is unused.
         unsafe { get_swapchain_images(dev, 1, &mut count, std::ptr::null_mut()) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle `dev`.
         unsafe { acquire_next_image(dev, 1, 0, 0, 0, &mut index) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle `dev`, so null pointer is unused.
         unsafe { acquire_next_image2(dev, std::ptr::null(), &mut index) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle `queue`, so null pointer is unused.
         unsafe { queue_submit(queue, 0, std::ptr::null(), 0) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle `queue`.
         unsafe { queue_submit2(queue, 0, 0, 0) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle `queue`.
         unsafe { queue_submit2_khr(queue, 0, 0, 0) },
         VK_ERROR_INITIALIZATION_FAILED
     );
     assert_eq!(
+        // SAFETY: Dispatch entry is absent for synthetic handle `queue`, so null pointer is unused.
         unsafe { queue_present(queue, std::ptr::null()) },
         VK_ERROR_INITIALIZATION_FAILED
     );
+    // SAFETY: Dispatch entries are absent for synthetic handles 0 and `dev`.
     unsafe {
         get_mem_props2(0, std::ptr::null_mut());
         get_mem_props2_khr(0, std::ptr::null_mut());
@@ -871,10 +933,12 @@ fn export_detour_routes_patched_address_to_trampoline_without_reentry() {
     type FnSig = unsafe extern "system" fn(u64, u64, u64) -> u64;
     let slot: ExportDetour<FnSig> = ExportDetour::new();
     let target_addr = target_fn as *const () as usize;
+    // SAFETY: `target_fn` is a pure arithmetic function with no preconditions.
     let want = unsafe { target_fn(5, 7, 11) };
     assert!(slot.detour_for(0).is_none());
     assert!(slot.detour_for(target_addr).is_none());
 
+    // SAFETY: `target_fn` has a patchable prologue and matches `FnSig` with `detour_fn`.
     let h = unsafe { retour::GenericDetour::new(target_fn as FnSig, detour_fn as FnSig) }
         .expect("GenericDetour on test target");
     assert!(slot.as_once_lock().set(h).is_ok());
@@ -885,6 +949,10 @@ fn export_detour_routes_patched_address_to_trampoline_without_reentry() {
     let d = slot
         .detour_for(target_addr)
         .expect("patched export address resolves to trampoline");
-    assert_eq!(unsafe { d.call(5, 7, 11) }, want);
+    assert_eq!(
+        // SAFETY: `d` is the trampoline for `target_fn`, a pure arithmetic function.
+        unsafe { d.call(5, 7, 11) },
+        want
+    );
     assert_eq!(DETOUR_CALLS.load(Ordering::Relaxed), 0);
 }
