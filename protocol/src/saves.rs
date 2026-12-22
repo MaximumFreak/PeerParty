@@ -136,6 +136,7 @@ pub enum Zone {
 }
 
 impl Zone {
+    /// All save zone variants.
     pub const ALL: [Zone; 8] = [
         Zone::LocalLow,
         Zone::Local,
@@ -161,6 +162,7 @@ impl Zone {
         }
     }
 
+    /// Parses a zone from its case-insensitive directory name.
     pub fn from_dir_name(name: &str) -> Option<Zone> {
         Zone::ALL
             .into_iter()
@@ -190,10 +192,15 @@ fn first(rel: &str) -> Option<&str> {
 /// launcher for copying); all full paths, any case.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Roots {
+    /// `%USERPROFILE%\AppData\LocalLow` root path.
     pub local_low: Option<String>,
+    /// `%LOCALAPPDATA%` root path.
     pub local: Option<String>,
+    /// `%APPDATA%` root path.
     pub roaming: Option<String>,
+    /// Documents folder root path.
     pub documents: Option<String>,
+    /// `%USERPROFILE%\Saved Games` root path.
     pub saved_games: Option<String>,
     /// The game's folder (`PEERPARTY_GAME_ROOT`, else the exe's).
     pub game_dir: Option<String>,
@@ -437,6 +444,7 @@ pub struct CompiledRoots {
 }
 
 impl CompiledRoots {
+    /// Pre-normalizes `roots` and sorts shell roots longest-first for repeated lookups.
     pub fn new(roots: &Roots) -> Self {
         let shared = roots
             .shared

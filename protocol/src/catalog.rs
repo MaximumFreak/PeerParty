@@ -10,7 +10,12 @@ pub enum AutoProbe {
     /// Not checked: `auto` acts as LAN.
     None,
     /// A short TCP connect to the service's host.
-    Tcp { host: &'static str, port: u16 },
+    Tcp {
+        /// Hostname or IP to probe.
+        host: &'static str,
+        /// TCP port to probe.
+        port: u16,
+    },
     /// Whether this user's Steam client is running.
     SteamClient,
     /// Whether a process of this exe name is running.
@@ -26,6 +31,7 @@ pub struct SdkEntry {
     pub label: &'static str,
     /// `PEERPARTY_MODE_<ID>` (`env::mode_env_key`).
     pub env_key: &'static str,
+    /// How `auto` mode checks whether the official service is reachable.
     pub auto_probe: AutoProbe,
     /// PeerParty's own HTTPS server answers it: the certificate check is hooked while
     /// any such service is on.
@@ -44,6 +50,7 @@ pub struct SdkEntry {
 }
 
 impl SdkEntry {
+    /// Returns the probe hostname when [`Self::auto_probe`] is [`AutoProbe::Tcp`].
     pub fn auto_probe_host(&self) -> Option<&'static str> {
         match self.auto_probe {
             AutoProbe::Tcp { host, .. } => Some(host),
@@ -51,6 +58,7 @@ impl SdkEntry {
         }
     }
 
+    /// Returns the probe TCP port when [`Self::auto_probe`] is [`AutoProbe::Tcp`].
     pub fn auto_probe_port(&self) -> Option<u16> {
         match self.auto_probe {
             AutoProbe::Tcp { port, .. } => Some(port),
@@ -384,6 +392,7 @@ pub enum LayerKind {
 pub struct LayerEntry {
     /// Its id in `PEERPARTY_SKIP` and the launcher's `layer.<id>` / `off.<id>` texts.
     pub id: &'static str,
+    /// Category of the layer (`Service`, `General`, or `Diagnostic`).
     pub kind: LayerKind,
     /// The launcher's game page lists it (it has `layer.<id>` and `off.<id>` texts).
     pub on_game_page: bool,

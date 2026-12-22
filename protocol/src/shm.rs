@@ -23,8 +23,11 @@
 
 use std::sync::atomic::{AtomicU32, Ordering, fence};
 
+/// Byte size of [`FrameHeader`].
 pub const HEADER_SIZE: usize = 256;
+/// Maximum number of opaque rectangles stored in [`FrameHeader`].
 pub const MAX_RECTS: usize = 8;
+/// Magic word identifying an overlay frame block (`b"LBOV"`).
 pub const MAGIC: u32 = u32::from_le_bytes(*b"LBOV");
 /// The least a block holds (a 1920x1200 frame); a bigger frame gets a bigger block.
 pub const MIN_CAPACITY: usize = 1920 * 1200;
@@ -36,18 +39,29 @@ pub const FLAG_COMPOSITOR_OUT: u32 = 1 << 0;
 /// The block's first 256 bytes, as both sides see them.
 #[repr(C)]
 pub struct FrameHeader {
+    /// Magic word ([`MAGIC`]).
     pub magic: AtomicU32,
+    /// Sequence lock counter (odd while writing, even when stable).
     pub seq: AtomicU32,
+    /// Non-zero when the overlay is visible.
     pub visible: AtomicU32,
     /// An `i32`, as its bits.
     pub x: AtomicU32,
+    /// Top offset in client pixels (an `i32`, as its bits).
     pub y: AtomicU32,
+    /// Frame width in pixels.
     pub w: AtomicU32,
+    /// Frame height in pixels.
     pub h: AtomicU32,
+    /// Allocated pixel capacity of the block.
     pub capacity: AtomicU32,
+    /// Number of valid entries in `rects` (at most [`MAX_RECTS`]).
     pub rect_count: AtomicU32,
+    /// Opaque rectangles (`x, y, w, h`) for copy-only render paths.
     pub rects: [[AtomicU32; 4]; MAX_RECTS],
+    /// Frame flag bits (`FLAG_*`).
     pub flags: AtomicU32,
+    /// Reserved words, zero-initialized.
     pub reserved: [AtomicU32; 22],
 }
 
@@ -77,15 +91,25 @@ pub fn fits(w: u32, h: u32, mapped: usize) -> bool {
 /// The header's words at one moment (one `FrameHeader::read`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct FrameInfo {
+    /// Snapshot sequence number.
     pub seq: u32,
+    /// Whether the overlay is visible.
     pub visible: bool,
+    /// Left offset in client pixels.
     pub x: i32,
+    /// Top offset in client pixels.
     pub y: i32,
+    /// Frame width in pixels.
     pub w: u32,
+    /// Frame height in pixels.
     pub h: u32,
+    /// Allocated pixel capacity of the block.
     pub capacity: u32,
+    /// Number of valid opaque rectangles in `rects`.
     pub rect_count: u32,
+    /// Opaque rectangles (`x, y, w, h`).
     pub rects: [[u32; 4]; MAX_RECTS],
+    /// Frame flag bits (`FLAG_*`).
     pub flags: u32,
 }
 
@@ -104,13 +128,19 @@ impl FrameInfo {
 /// What the writer publishes with a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct FrameWrite<'a> {
+    /// Whether the overlay is visible.
     pub visible: bool,
+    /// Left offset in client pixels.
     pub x: i32,
+    /// Top offset in client pixels.
     pub y: i32,
+    /// Frame width in pixels.
     pub w: u32,
+    /// Frame height in pixels.
     pub h: u32,
     /// Opaque rectangles (x, y, w, h): only the first `MAX_RECTS` are kept.
     pub rects: &'a [[u32; 4]],
+    /// Frame flag bits (`FLAG_*`).
     pub flags: u32,
 }
 
@@ -240,6 +270,7 @@ impl FrameHeader {
         self.magic.store(MAGIC, Ordering::Release);
     }
 
+    /// Returns `true` if the block header contains [`MAGIC`].
     pub fn valid_magic(&self) -> bool {
         self.magic.load(Ordering::Acquire) == MAGIC
     }

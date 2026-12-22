@@ -477,6 +477,11 @@ try {
         $runner = if ($nextest) { 'cargo nextest' } else { 'cargo test' }
         Invoke-CargoTests $runner @('--workspace', '--no-fail-fast')
         Invoke-CargoTests "$runner (32-bit)" @('-p', 'peerparty_base', '-p', 'peerparty_core', '-p', 'peerparty_hook_rt', '-p', 'peerparty_hook_demonware', '-p', 'peerparty_hook_eos', '-p', 'peerparty_hook_galaxy', '-p', 'peerparty_hook_gfwl', '-p', 'peerparty_hook_input', '-p', 'peerparty_hook_photon', '-p', 'peerparty_hook_playfab', '-p', 'peerparty_hook_rallyhere', '-p', 'peerparty_hook_steam', '-p', 'peerparty_hook_ugs', '-p', 'peerparty_hook_video', '-p', 'peerparty_hook_voice', '-p', 'peerparty_hook_xboxlive', '-p', 'peerparty_hook', '--lib', '--target', 'i686-pc-windows-msvc')
+        # nextest doesn't run doctests.
+        $t = Get-Date
+        cargo test --doc --locked -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
+        $secs = ((Get-Date) - $t).TotalSeconds
+        if ($LASTEXITCODE -eq 0) { Note 'cargo test --doc' 'pass' '' $secs } else { Note 'cargo test --doc' 'FAIL' 'see output above' $secs }
     }
 
     # Which SDK DLLs this run will load, before the exe build, so a 32-bit one can

@@ -14,10 +14,14 @@ mod sealed {
 /// An atomic unsigned integer counter usable as a [`SeqLock`] sequence word
 /// ([`AtomicU32`] or [`AtomicU64`]).
 pub trait SeqCounter: sealed::Sealed {
+    /// Unsigned integer value stored in the atomic counter.
     type Value: Copy + Eq;
 
+    /// Loads the sequence word with `order`.
     fn load(&self, order: Ordering) -> Self::Value;
+    /// Stores `val` into the sequence word with `order`.
     fn store(&self, val: Self::Value, order: Ordering);
+    /// Atomically replaces `current` with `new` using `success`/`failure` orderings.
     fn compare_exchange(
         &self,
         current: Self::Value,
@@ -26,9 +30,13 @@ pub trait SeqCounter: sealed::Sealed {
         failure: Ordering,
     ) -> Result<Self::Value, Self::Value>;
 
+    /// Returns `true` if `val` is zero (uninitialized).
     fn is_zero(val: Self::Value) -> bool;
+    /// Returns `true` if `val` is odd (write in progress).
     fn is_odd(val: Self::Value) -> bool;
+    /// Returns the next odd sequence number after `val`.
     fn next_odd(val: Self::Value) -> Self::Value;
+    /// Returns the next non-zero even sequence number after `odd`.
     fn next_even_nonzero(odd: Self::Value) -> Self::Value;
 }
 

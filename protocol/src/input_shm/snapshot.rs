@@ -26,6 +26,7 @@ impl InputMode {
         })
     }
 
+    /// Returns the numeric representation of this mode for shared memory.
     pub fn as_u32(self) -> u32 {
         self as u32
     }
@@ -34,15 +35,22 @@ impl InputMode {
 /// The copy's controller, as XInput describes one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct VirtualPad {
+    /// Whether the virtual controller is connected.
     pub connected: bool,
     /// XInput's `wButtons` in the low 16 bits; buttons XInput has no bit for (the guide
     /// button's own, paddles, a touchpad press) in the high 16.
     pub buttons: u32,
+    /// Left analog trigger (`0..=255`).
     pub left_trigger: u8,
+    /// Right analog trigger (`0..=255`).
     pub right_trigger: u8,
+    /// Left stick X axis.
     pub thumb_lx: i16,
+    /// Left stick Y axis.
     pub thumb_ly: i16,
+    /// Right stick X axis.
     pub thumb_rx: i16,
+    /// Right stick Y axis.
     pub thumb_ry: i16,
     /// XInput's `dwPacketNumber`: changes whenever the state does.
     pub packet_number: u32,
@@ -180,13 +188,17 @@ impl VirtualPad {
 /// The copy's mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct VirtualMouse {
+    /// Whether virtual mouse input is active.
     pub active: bool,
     /// Where the copy's cursor is, in its client pixels.
     pub cursor_x: i32,
+    /// Cursor Y position in client pixels.
     pub cursor_y: i32,
-    /// Motion and wheel so far, running totals that wrap (`motion_since`).
+    /// Motion X so far, a running total that wraps (`motion_since`).
     pub delta_x: i32,
+    /// Motion Y so far, a running total that wraps (`motion_since`).
     pub delta_y: i32,
+    /// Wheel scroll total so far, wrapping (`motion_since`).
     pub wheel_delta: i32,
     /// `MOUSE_*`.
     pub buttons: u32,
@@ -206,6 +218,7 @@ impl VirtualMouse {
         )
     }
 
+    /// Returns `true` if `button` (`MOUSE_*`) is currently pressed.
     pub fn is_down(&self, button: u32) -> bool {
         self.buttons & button != 0
     }
@@ -214,6 +227,7 @@ impl VirtualMouse {
 /// The copy's keyboard: which keys are down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct VirtualKeyboard {
+    /// Whether virtual keyboard input is active.
     pub active: bool,
     /// Bit `vk % 32` of word `vk / 32` for each Win32 virtual-key code.
     pub keys: [u32; KEY_WORDS],
@@ -222,10 +236,12 @@ pub struct VirtualKeyboard {
 }
 
 impl VirtualKeyboard {
+    /// Returns `true` if Win32 virtual-key code `vk` is currently pressed.
     pub fn is_down(&self, vk: u8) -> bool {
         self.keys[usize::from(vk >> 5)] & (1 << (vk & 31)) != 0
     }
 
+    /// Sets or clears the pressed bit for Win32 virtual-key code `vk`.
     pub fn set(&mut self, vk: u8, down: bool) {
         let (word, bit) = (&mut self.keys[usize::from(vk >> 5)], 1u32 << (vk & 31));
         if down {
@@ -239,13 +255,17 @@ impl VirtualKeyboard {
 /// The copy's wheel and pedals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct VirtualWheel {
+    /// Whether the virtual racing wheel is connected.
     pub connected: bool,
     /// Left negative, right positive.
     pub steer: i32,
-    /// Pedals, 0 released to `u16::MAX` pressed all the way.
+    /// Throttle pedal, 0 released to `u16::MAX` pressed all the way.
     pub throttle: u16,
+    /// Brake pedal, 0 released to `u16::MAX` pressed all the way.
     pub brake: u16,
+    /// Clutch pedal, 0 released to `u16::MAX` pressed all the way.
     pub clutch: u16,
+    /// Wheel button bitmask.
     pub buttons: u32,
 }
 
@@ -254,9 +274,13 @@ pub struct VirtualWheel {
 /// the game's client pixels in-process with zero IPC latency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct PaneProjection {
+    /// Pane left offset in compositor pixels.
     pub dest_x: i32,
+    /// Pane top offset in compositor pixels.
     pub dest_y: i32,
+    /// Pane width in compositor pixels.
     pub dest_w: u32,
+    /// Pane height in compositor pixels.
     pub dest_h: u32,
     /// `f32::to_bits` of `[u0, v0, u1, v1]`; all-zero means `[0.0, 0.0, 1.0, 1.0]`.
     pub uv_bits: [u32; 4],
@@ -267,6 +291,7 @@ pub struct PaneProjection {
 }
 
 impl PaneProjection {
+    /// Encodes a `[u0, v0, u1, v1]` float rectangle as raw `u32` bit patterns.
     pub fn uv_to_bits(uv: [f32; 4]) -> [u32; 4] {
         [
             uv[0].to_bits(),
@@ -285,10 +310,12 @@ impl PaneProjection {
         }
     }
 
+    /// Returns `true` if [`POINTER_LIVE_OS`] is set and the pane has non-zero size.
     pub fn live_os(&self) -> bool {
         self.flags & POINTER_LIVE_OS != 0 && self.dest_w > 0 && self.dest_h > 0
     }
 
+    /// Returns `true` if [`POINTER_COMPOSITOR_FRONT`] is set.
     pub fn compositor_front(&self) -> bool {
         self.flags & POINTER_COMPOSITOR_FRONT != 0
     }
@@ -429,8 +456,11 @@ impl PaneProjection {
 /// publishes (its `seq` is the block's own, and ignored).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct InputSnapshot {
+    /// Block sequence counter captured when this snapshot was read.
     pub seq: u32,
+    /// Active input routing mode for this copy.
     pub mode: InputMode,
+    /// `INPUT_FLAG_*` bitmask.
     pub flags: u32,
     /// Primary controller (port 0), kept in sync with `pads[0]` for single-pad callers.
     pub pad: VirtualPad,
@@ -440,9 +470,13 @@ pub struct InputSnapshot {
     pub pad_count: u8,
     /// Bit `port` is set when port `port` is carrying a first-use claim press.
     pub pad_claim_mask: u32,
+    /// Virtual mouse state.
     pub mouse: VirtualMouse,
+    /// Virtual keyboard state.
     pub keyboard: VirtualKeyboard,
+    /// Virtual racing wheel state.
     pub wheel: VirtualWheel,
+    /// Compositor pane projection metadata.
     pub pane: PaneProjection,
 }
 

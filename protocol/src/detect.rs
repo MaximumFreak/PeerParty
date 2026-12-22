@@ -4,28 +4,51 @@
 /// A multiplayer SDK that PeerParty carries, identified from shipped module filenames.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum DetectedSdk {
+    /// Valve Steamworks (`steam_api*.dll`).
     Steamworks,
+    /// Epic Online Services.
     Eos,
+    /// Microsoft PlayFab.
     PlayFab,
+    /// GOG Galaxy.
     Galaxy,
+    /// Discord Game SDK / Social SDK.
     Discord,
+    /// Exit Games Photon.
     Photon,
+    /// Unity Gaming Services.
     Ugs,
+    /// Unity Vivox voice.
     Vivox,
+    /// 4Players ODIN Voice.
     Odin,
+    /// Games for Windows Live.
     Gfwl,
+    /// RallyHere.
     RallyHere,
+    /// Heroic Labs Nakama.
     Nakama,
+    /// AccelByte Gaming Services.
     AccelByte,
+    /// Prism Ray Online Services (PROS).
     Pros,
+    /// coherence Cloud.
     Coherence,
+    /// LootLocker Game API.
     LootLocker,
+    /// Beamable.
     Beamable,
+    /// Normal Normcore.
     Normcore,
+    /// Colyseus.
     Colyseus,
+    /// Pragma Engine.
     Pragma,
+    /// brainCloud.
     BrainCloud,
+    /// WB Games Hydra.
     Hydra,
+    /// Ubisoft Connect.
     Ubisoft,
 }
 

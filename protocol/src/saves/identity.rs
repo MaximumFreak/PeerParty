@@ -7,8 +7,11 @@ use super::{MAX_DISCOVERED, Zone, is_safe_rel};
 pub enum Discovered {
     /// A game's saves in a zone (`seed_root`), and the real path it was seen at.
     Files {
+        /// Save zone where the files were observed.
         zone: Zone,
+        /// Path relative to the zone root.
         rel: String,
+        /// Full real filesystem path where the files were observed.
         real: String,
     },
     /// A registry key under `HKCU`, `Software\<vendor>\<product>`.
@@ -20,6 +23,7 @@ pub enum Discovered {
 }
 
 impl Discovered {
+    /// Serializes this entry as one tab-separated `discovered.txt` line.
     pub fn to_line(&self) -> String {
         let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
         match self {
@@ -35,6 +39,7 @@ impl Discovered {
         }
     }
 
+    /// Parses one tab-separated line from `discovered.txt`.
     pub fn from_line(line: &str) -> Option<Discovered> {
         let mut f = line.trim_end_matches(['\r', '\n']).split('\t');
         Some(match f.next()? {

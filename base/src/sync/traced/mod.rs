@@ -46,10 +46,13 @@ use super::Condvar;
 /// When a wait without a cycle is reported, and how often after that.
 #[derive(Clone, Copy, Debug)]
 pub struct Thresholds {
+    /// Delay before emitting the first long-wait report.
     pub report_after: Duration,
+    /// Interval between subsequent reports while the wait persists.
     pub repeat: Duration,
 }
 
+/// Default long-wait reporting thresholds (report after 2 s, repeat every 10 s).
 pub const DEFAULT_THRESHOLDS: Thresholds = Thresholds {
     report_after: Duration::from_secs(2),
     repeat: Duration::from_secs(10),
@@ -370,6 +373,7 @@ pub struct Mutex<T> {
     inner: std::sync::Mutex<T>,
 }
 
+/// RAII guard for a held [`Mutex`].
 pub struct MutexGuard<'a, T> {
     lock: &'a Mutex<T>,
     /// `None` only inside `wait_timeout`.

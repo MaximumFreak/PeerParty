@@ -269,6 +269,7 @@ impl LayoutPreset {
             .collect()
     }
 
+    /// Wire name for this layout preset.
     pub fn as_str(&self) -> &'static str {
         match self {
             LayoutPreset::Single => "single",
@@ -283,6 +284,7 @@ impl LayoutPreset {
         }
     }
 
+    /// Serializes this layout preset as JSON.
     pub fn to_json(&self) -> Json {
         let mut pairs = vec![("kind", Json::str(self.as_str()))];
         match self {
@@ -299,6 +301,7 @@ impl LayoutPreset {
         Json::obj(pairs)
     }
 
+    /// Parses a [`LayoutPreset`] from JSON.
     pub fn from_json(v: &Json) -> Option<LayoutPreset> {
         Some(match v.get("kind").as_str()? {
             "single" => LayoutPreset::Single,
@@ -332,8 +335,11 @@ impl LayoutPreset {
 /// A kind of input device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputDeviceKind {
+    /// Gamepad or controller.
     Controller,
+    /// Keyboard and mouse pair.
     KeyboardMouse,
+    /// Racing wheel.
     Wheel,
 }
 
@@ -349,12 +355,21 @@ pub enum InputAssignment {
     /// Nothing (a copy that's only watched).
     None,
     /// One controller, by its index.
-    Controller { index: u32 },
+    Controller {
+        /// Controller index.
+        index: u32,
+    },
     /// A keyboard and mouse, by device id; `ANY_KEYBOARD`: the PC's keyboards and mice
     /// together, while the copy's pane has the focus.
-    KeyboardMouse { device_id: u64 },
+    KeyboardMouse {
+        /// Raw input device identifier (`ANY_KEYBOARD` for all devices).
+        device_id: u64,
+    },
     /// A wheel, by device id.
-    Wheel { device_id: u64 },
+    Wheel {
+        /// Racing wheel device identifier.
+        device_id: u64,
+    },
 }
 
 impl InputAssignment {
@@ -368,6 +383,7 @@ impl InputAssignment {
         }
     }
 
+    /// Serializes this input assignment as JSON.
     pub fn to_json(&self) -> Json {
         match self {
             InputAssignment::All => json_obj!("kind" => "all"),
@@ -384,6 +400,7 @@ impl InputAssignment {
         }
     }
 
+    /// Parses an [`InputAssignment`] from JSON.
     pub fn from_json(v: &Json) -> Option<InputAssignment> {
         Some(match v.get_str("kind")? {
             "all" => InputAssignment::All,
@@ -405,6 +422,7 @@ impl InputAssignment {
 /// One copy's place in a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceSpec {
+    /// Identifier of this game copy within the session.
     pub id: InstanceId,
     /// Its player slot on this PC (0: the first player's identity and saves).
     pub slot: u32,
@@ -412,8 +430,9 @@ pub struct InstanceSpec {
     pub identity_override: Option<String>,
     /// Where its window goes; None leaves the window alone.
     pub pane: Option<PaneRect>,
-    /// The screen size the game is told it has (None: the real one).
+    /// The virtual screen width reported to the game (`None`: real width).
     pub virtual_width: Option<u32>,
+    /// The virtual screen height reported to the game (`None`: real height).
     pub virtual_height: Option<u32>,
     /// The DPI the game is told (None: the real one).
     pub dpi: Option<u32>,
@@ -421,6 +440,7 @@ pub struct InstanceSpec {
     pub focus_spoof: bool,
     /// Its frames are captured for a compositor (`shm::FLAG_COMPOSITOR_OUT`).
     pub compositor_capture: bool,
+    /// Input device assignment routed to this copy.
     pub input_assignment: InputAssignment,
 }
 
@@ -441,6 +461,7 @@ impl InstanceSpec {
         }
     }
 
+    /// Serializes this instance specification as JSON.
     pub fn to_json(&self) -> Json {
         json_obj!(
             "id" => self.id.0,

@@ -21,7 +21,11 @@
 //! No dependencies and no OS calls: it builds for the x64 and x86 hooks and for Linux
 //! alike.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub mod catalog;
 pub mod detect;

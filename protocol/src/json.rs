@@ -23,7 +23,9 @@ use std::fmt::Write as _;
 /// ```
 #[derive(Clone, Debug)]
 pub enum Json {
+    /// JSON `null`.
     Null,
+    /// JSON boolean.
     Bool(bool),
     /// A negative integer (a non-negative one may be here too when built by hand).
     Int(i64),
@@ -31,7 +33,9 @@ pub enum Json {
     U64(u64),
     /// A number with a fraction or an exponent, or an integer too big for 64 bits.
     Num(f64),
+    /// JSON string.
     Str(String),
+    /// JSON array.
     Arr(Vec<Json>),
     /// Keys keep their order; a key found twice is read as its first.
     Obj(Vec<(String, Json)>),
@@ -64,10 +68,12 @@ impl PartialEq for Json {
 const EXACT_IN_F64: f64 = 9_007_199_254_740_992.0;
 
 impl Json {
+    /// Builds a JSON object from `(key, value)` pairs.
     pub fn obj(pairs: Vec<(&str, Json)>) -> Json {
         Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
     }
 
+    /// Builds a JSON string value.
     pub fn str(s: impl Into<String>) -> Json {
         Json::Str(s.into())
     }
@@ -77,10 +83,12 @@ impl Json {
         u64::try_from(n).map_or(Json::Int(n), Json::U64)
     }
 
+    /// Builds a JSON unsigned 64-bit integer value.
     pub fn u64(n: u64) -> Json {
         Json::U64(n)
     }
 
+    /// Looks up `key` in a JSON object, returning `&Json::Null` if absent or not an object.
     pub fn get(&self, key: &str) -> &Json {
         match self {
             Json::Obj(pairs) => pairs
@@ -92,6 +100,7 @@ impl Json {
         }
     }
 
+    /// Returns the inner string slice if this value is [`Json::Str`].
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
@@ -99,6 +108,7 @@ impl Json {
         }
     }
 
+    /// Returns the inner boolean if this value is [`Json::Bool`].
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Json::Bool(b) => Some(*b),
@@ -138,6 +148,7 @@ impl Json {
         }
     }
 
+    /// Returns the array elements if this value is [`Json::Arr`], else an empty slice.
     pub fn as_arr(&self) -> &[Json] {
         match self {
             Json::Arr(v) => v,
@@ -145,6 +156,7 @@ impl Json {
         }
     }
 
+    /// Returns the object entries if this value is [`Json::Obj`], else an empty slice.
     pub fn as_obj(&self) -> &[(String, Json)] {
         match self {
             Json::Obj(v) => v,
@@ -152,34 +164,42 @@ impl Json {
         }
     }
 
+    /// Returns `true` if this value is [`Json::Null`].
     pub fn is_null(&self) -> bool {
         matches!(self, Json::Null)
     }
 
+    /// Looks up `key` as a string slice.
     pub fn get_str(&self, key: &str) -> Option<&str> {
         self.get(key).as_str()
     }
 
+    /// Looks up `key` as a boolean.
     pub fn get_bool(&self, key: &str) -> Option<bool> {
         self.get(key).as_bool()
     }
 
+    /// Looks up `key` as a `u64`.
     pub fn get_u64(&self, key: &str) -> Option<u64> {
         self.get(key).as_u64()
     }
 
+    /// Looks up `key` as a `u32`.
     pub fn get_u32(&self, key: &str) -> Option<u32> {
         self.get(key).as_u64().and_then(|n| u32::try_from(n).ok())
     }
 
+    /// Looks up `key` as a `u16`.
     pub fn get_u16(&self, key: &str) -> Option<u16> {
         self.get(key).as_u64().and_then(|n| u16::try_from(n).ok())
     }
 
+    /// Looks up `key` as a `u8`.
     pub fn get_u8(&self, key: &str) -> Option<u8> {
         self.get(key).as_u64().and_then(|n| u8::try_from(n).ok())
     }
 
+    /// Looks up `key` as an `i32`.
     pub fn get_i32(&self, key: &str) -> Option<i32> {
         self.get(key).as_i64().and_then(|n| i32::try_from(n).ok())
     }
@@ -198,6 +218,7 @@ impl Json {
         self.get_opt_u32(key).map(|v| v.unwrap_or(default))
     }
 
+    /// Parses a JSON value from `text`, returning `None` on syntax errors or trailing input.
     pub fn parse(text: &str) -> Option<Json> {
         let mut p = Parser {
             s: text.as_bytes(),
@@ -212,6 +233,7 @@ impl Json {
 
 /// Lightweight value-to-`Json` conversion for `json_obj!`.
 pub trait ToJson {
+    /// Converts `self` into a [`Json`] value.
     fn to_json(&self) -> Json;
 }
 

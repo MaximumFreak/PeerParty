@@ -18,8 +18,9 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A token's shortest and longest length (hex digits: 128 bits at least).
+/// Minimum token length in hex digits (128 bits).
 pub const MIN_TOKEN: usize = 32;
+/// Maximum token length in hex digits.
 pub const MAX_TOKEN: usize = 128;
 /// How long each side waits for the other's handshake line.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -76,9 +77,17 @@ pub fn frame_mapping_name(pid: u32, random: &[u8]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IpcEndpoint {
     /// Named pipes `<name>-up` and `<name>-down` (hook/src/ipc.rs).
-    WinPipe { name: String },
+    WinPipe {
+        /// Base named pipe path.
+        name: String,
+    },
     /// TCP on loopback, opened with `AUTH <token>`.
-    TcpToken { addr: SocketAddr, token: String },
+    TcpToken {
+        /// Loopback socket address.
+        addr: SocketAddr,
+        /// Shared authentication token (hex).
+        token: String,
+    },
 }
 
 impl IpcEndpoint {
@@ -104,6 +113,7 @@ impl IpcEndpoint {
         })
     }
 
+    /// Formats the endpoint as an environment variable string accepted by [`Self::parse`].
     pub fn to_env_string(&self) -> String {
         match self {
             IpcEndpoint::WinPipe { name } => name.clone(),
@@ -116,12 +126,19 @@ impl IpcEndpoint {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShmBacking {
     /// A named file mapping (`Local\peerparty-frame-...`).
-    WinMapping { name: String },
+    WinMapping {
+        /// Windows named mapping identifier.
+        name: String,
+    },
     /// A file both sides map (`file:<path>`).
-    FileMmap { path: String },
+    FileMmap {
+        /// Filesystem path to the backing file.
+        path: String,
+    },
 }
 
 impl ShmBacking {
+    /// Parses a `Local\...` mapping name or `file:<path>` string.
     pub fn parse(s: &str) -> Option<ShmBacking> {
         let s = s.trim();
         if s.contains(['\0', '\n']) || s.len() > 4096 {
@@ -139,6 +156,7 @@ impl ShmBacking {
         })
     }
 
+    /// Formats the backing as an environment variable string accepted by [`Self::parse`].
     pub fn to_env_string(&self) -> String {
         match self {
             ShmBacking::WinMapping { name } => name.clone(),
@@ -181,7 +199,9 @@ impl Write for IpcStream {
 /// One authenticated connection, as a stream to read lines from (wrap it in a
 /// `BufReader` for `ipc::read_line_capped`) and one to write them to.
 pub struct IpcStreams {
+    /// Read half of the shared TCP stream.
     pub read: IpcStream,
+    /// Write half of the shared TCP stream.
     pub write: IpcStream,
 }
 
@@ -251,6 +271,7 @@ impl TcpIpcServer {
         })
     }
 
+    /// Returns the loopback address and port the server is bound to.
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.listener.local_addr()
     }
@@ -334,8 +355,11 @@ impl TcpIpcClient {
 /// `MAP_SHARED` on Linux. The file is only ever this size, so a mapping of it can't be
 /// read past its end; on Unix only its owner can open it.
 pub struct FileShm {
+    /// Open handle to the backing file.
     pub file: std::fs::File,
+    /// Filesystem path of the backing file.
     pub path: std::path::PathBuf,
+    /// Fixed byte length of the backing file.
     pub size: u64,
 }
 

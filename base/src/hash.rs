@@ -2,10 +2,14 @@
 
 use std::hash::Hasher;
 
+/// Initial offset basis for 64-bit FNV-1a.
 pub const FNV1A64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+/// Multiplication prime for 64-bit FNV-1a.
 pub const FNV1A64_PRIME: u64 = 0x0100_0000_01b3;
 
+/// Initial offset basis for 32-bit FNV-1a.
 pub const FNV1A32_OFFSET: u32 = 0x811c_9dc5;
+/// Multiplication prime for 32-bit FNV-1a.
 pub const FNV1A32_PRIME: u32 = 0x0100_0193;
 
 /// Streaming 64-bit FNV-1a hasher (also implements [`std::hash::Hasher`]).
@@ -13,11 +17,13 @@ pub const FNV1A32_PRIME: u32 = 0x0100_0193;
 pub struct Fnv1a64(u64);
 
 impl Fnv1a64 {
+    /// Creates a new hasher initialized with [`FNV1A64_OFFSET`].
     #[inline]
     pub const fn new() -> Self {
         Self(FNV1A64_OFFSET)
     }
 
+    /// Feeds `bytes` into the running hash state.
     #[inline]
     pub fn write_bytes(&mut self, bytes: &[u8]) {
         let mut h = self.0;
@@ -28,6 +34,7 @@ impl Fnv1a64 {
         self.0 = h;
     }
 
+    /// Returns the current 64-bit hash value.
     #[inline]
     pub const fn finish_u64(&self) -> u64 {
         self.0
