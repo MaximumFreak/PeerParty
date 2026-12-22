@@ -1,0 +1,104 @@
+//! "GameConnect", which some games ask where their servers are before each LAN or online
+//! menu: `GET http://gconnect.ubi.com:3074/MatchMakingConfig.aspx`. With no answer it
+//! says its server is not available, for LAN play too.
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use super::agora;
+
+const PORT: u16 = 3074;
+const MAX_REQUEST: usize = 8192;
+
+/// Starts the server once, on this copy's own address `ip`.
+pub(super) fn ensure(ip: Ipv4Addr, auth_port: u16) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let listener = match TcpListener::bind(SocketAddrV4::new(ip, PORT)) {
+            Ok(l) => l,
+            Err(e) => {
+                crate::log!("ubisoft gameconnect could not listen on {ip}:{PORT}: {e}");
+                return;
+            }
+        };
+        let started = std::thread::Builder::new()
+            .name("peerparty-ubisoft-gameconnect".into())
+            .spawn(move || {
+                for conn in listener.incoming().flatten() {
+                    serve(conn, ip, auth_port);
+                }
+            });
+        if let Err(e) = started {
+            crate::log!("ubisoft gameconnect thread spawn failed: {e}");
+            return;
+        }
+        peerparty_core::own::tcp(PORT).forever();
+        crate::log!("ubisoft gameconnect on {ip}:{PORT}");
+    });
+}
+
+fn serve(mut conn: TcpStream, ip: Ipv4Addr, auth_port: u16) {
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut request = Vec::new();
+    let mut buf = [0u8; 1024];
+    while request.len() < MAX_REQUEST && !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        match conn.read(&mut buf) {
+            Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    let line = String::from_utf8_lossy(&request);
+    let (status, body) = answer(line.lines().next().unwrap_or_default(), ip, auth_port);
+    if crate::config::HookConfig::global().log.ubisoft_trace {
+        crate::log!("ubisoft gameconnect asked, answered {status}");
+    }
+    let _ = write!(
+        conn,
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+/// A host of Ubisoft's that PeerParty sends to this copy. Where the game starts from a host
+/// that is an address, it asks for its name, which this one has not, and gives up.
+const HOST: &str = "gconnect.ubi.com";
+
+/// Every address given is this copy's own, so that nothing goes to Ubisoft's servers.
+pub(super) fn answer(line: &str, ip: Ipv4Addr, auth_port: u16) -> (&'static str, String) {
+    if !line.starts_with("GET /MatchMakingConfig.aspx") {
+        return ("404 Not Found", String::new());
+    }
+    let web = format!("http://{ip}/");
+    let fields = [
+        (
+            "AuthenticationServer",
+            format!("{HOST}:{}", agora::AUTH_PORT),
+        ),
+        ("CreateAccount", web.clone()),
+        ("LobbyServer", format!("{HOST}:{}", agora::LOBBY_PORT)),
+        (
+            "MmpTitleId",
+            format!("{:#X}", agora::TITLE).replace("0X", "0x"),
+        ),
+        (
+            "SandboxUrl",
+            format!("prudp:/address={ip};port={auth_port}"),
+        ),
+        ("SandboxUrlWS", format!("{ip}:80")),
+        // The game only repeats it in its request for a ticket (agora/auth.rs), unread there.
+        ("SerialName", "PEERPARTY".into()),
+        ("uplay_DownloadServiceUrl", web.clone()),
+        ("uplay_DynContentBaseUrl", web.clone()),
+        ("uplay_DynContentSecureBaseUrl", web.clone()),
+        ("uplay_PackageBaseUrl", web.clone()),
+        ("uplay_WebServiceBaseUrl", web),
+    ];
+    let mut body = String::from("<RESPONSE xmlns=\"\">");
+    for (name, value) in fields {
+        body.push_str(&format!("<{name}><VALUE>{value}</VALUE></{name}>"));
+    }
+    body.push_str("</RESPONSE>");
+    ("200 OK", body)
+}

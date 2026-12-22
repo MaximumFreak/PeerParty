@@ -412,12 +412,55 @@ unsafe fn log_connect_diag(
     }
 }
 
+thread_local! {
+    /// Set while an outer cooperative `connect`/`WSAConnect` detour is chaining into a
+    /// third-party patch so PeerParty's inner detour passes through without double-running.
+    static IN_CONNECT_OUTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `name` targets a local, LAN, link-local, or PeerParty stand-in address that
+/// should bypass third-party Winsock connect blockers.
+///
+/// # Safety
+/// `name` (when non-null with `len >= 16`) must be readable for `len.min(28)` bytes.
+unsafe fn is_local_or_lan_dest(name: *const u8, len: i32) -> bool {
+    // SAFETY: Caller guarantees `name` is readable for `len.min(28)` bytes when non-null.
+    if let Some((dest, _)) = unsafe { parse(name, len) } {
+        let ip = *dest.ip();
+        return ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || fwd::is_routable(ip)
+            || crate::photon::gave(ip);
+    }
+    if !name.is_null() && len >= 24 {
+        // SAFETY: Checked `name` is non-null and `len >= 24` for a `SOCKADDR_IN6` header+addr.
+        let b = unsafe { std::slice::from_raw_parts(name, 24) };
+        let family = u16::from_le_bytes([b[0], b[1]]);
+        if family == 23 {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&b[8..24]);
+            let v6 = std::net::Ipv6Addr::from(octets);
+            return v6.is_loopback()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_unspecified();
+        }
+    }
+    false
+}
+
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_connect(s: usize, name: *const u8, len: i32) -> i32 {
         let Some(real) = HOOKS.connect.get() else {
             return -1;
         };
+        if IN_CONNECT_OUTER.with(|f| f.get()) {
+            // SAFETY: Inner pass-through while outer detour chains through a third-party hook.
+            return unsafe { real.call(s, name, len) };
+        }
         let vlan_active = crate::net::vlan::active();
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
         // SAFETY: Forwarding the caller's socket and address buffer from `connect`.
@@ -456,6 +499,66 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_connect_outer(
+        s: usize,
+        name: *const u8,
+        len: i32,
+    ) -> i32 {
+        let Some(real) = HOOKS.connect.get() else {
+            return -1;
+        };
+        if IN_CONNECT_OUTER.with(|f| f.get()) {
+            // SAFETY: Pass-through if a third-party hook re-enters the exported `connect`.
+            return unsafe { real.call(s, name, len) };
+        }
+        let vlan_active = crate::net::vlan::active();
+        let pp_caller = crate::net::vlan::caller_is_peerparty();
+        let own = vlan_active && pp_caller;
+        // SAFETY: Forwarding the caller's socket and address buffer from `connect`.
+        let (plan_tag, rc, err) = match unsafe {
+            plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
+        } {
+            ConnectPlan::Pass => {
+                // SAFETY: `name` and `len` are the caller's `connect` arguments.
+                let bypass = pp_caller || unsafe { is_local_or_lan_dest(name, len) };
+                let rc = if bypass {
+                    // SAFETY: Local/LAN/PeerParty connect bypasses third-party patch via clean trampoline.
+                    unsafe { real.call(s, name, len) }
+                } else {
+                    crate::sys::detour::with_reentry_guard(&IN_CONNECT_OUTER, || {
+                        // SAFETY: External connect chains through the third-party hook.
+                        HOOKS.connect.call_chained(-1, |next| unsafe { next.call(s, name, len) })
+                    })
+                };
+                let err = if rc != 0 {
+                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
+                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+                } else {
+                    0
+                };
+                ("pass", rc, err)
+            }
+            ConnectPlan::Rewrite(buf) => {
+                // SAFETY: Rewritten PeerParty target bypasses third-party patch via clean trampoline.
+                let rc = unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) };
+                let err = if rc != 0 {
+                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
+                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+                } else {
+                    0
+                };
+                ("rewrite", rc, err)
+            }
+            ConnectPlan::Refuse(err) => ("refuse", -1, err),
+        };
+        // SAFETY: `s`, `name`, and `len` are the caller's `connect` arguments.
+        unsafe { log_connect_diag("connect", s, name, len, own, plan_tag, rc, err) };
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
     pub(super) unsafe extern "system" fn detour_wsaconnect(
         s: usize,
         name: *const u8,
@@ -468,6 +571,10 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.wsaconnect.get() else {
             return -1;
         };
+        if IN_CONNECT_OUTER.with(|f| f.get()) {
+            // SAFETY: Inner pass-through while outer detour chains through a third-party hook.
+            return unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
+        }
         let vlan_active = crate::net::vlan::active();
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
         // SAFETY: Forwarding the caller's socket and address buffer from `WSAConnect`.
@@ -487,6 +594,74 @@ crate::sys::ffi::ffi_fn! {
             }
             ConnectPlan::Rewrite(buf) => {
                 // SAFETY: `buf` is a 28-byte local sockaddr and length is clamped to `ADDR_MAX`.
+                let rc = unsafe {
+                    real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos)
+                };
+                let err = if rc != 0 {
+                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
+                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+                } else {
+                    0
+                };
+                ("rewrite", rc, err)
+            }
+            ConnectPlan::Refuse(err) => ("refuse", -1, err),
+        };
+        // SAFETY: `s`, `name`, and `len` are the caller's `WSAConnect` arguments.
+        unsafe { log_connect_diag("WSAConnect", s, name, len, own, plan_tag, rc, err) };
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_wsaconnect_outer(
+        s: usize,
+        name: *const u8,
+        len: i32,
+        caller: *mut u8,
+        callee: *mut u8,
+        sqos: *mut u8,
+        gqos: *mut u8,
+    ) -> i32 {
+        let Some(real) = HOOKS.wsaconnect.get() else {
+            return -1;
+        };
+        if IN_CONNECT_OUTER.with(|f| f.get()) {
+            // SAFETY: Pass-through if a third-party hook re-enters the exported `WSAConnect`.
+            return unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
+        }
+        let vlan_active = crate::net::vlan::active();
+        let pp_caller = crate::net::vlan::caller_is_peerparty();
+        let own = vlan_active && pp_caller;
+        // SAFETY: Forwarding the caller's socket and address buffer from `WSAConnect`.
+        let (plan_tag, rc, err) = match unsafe {
+            plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
+        } {
+            ConnectPlan::Pass => {
+                // SAFETY: `name` and `len` are the caller's `WSAConnect` arguments.
+                let bypass = pp_caller || unsafe { is_local_or_lan_dest(name, len) };
+                let rc = if bypass {
+                    // SAFETY: Local/LAN/PeerParty WSAConnect bypasses third-party patch via clean trampoline.
+                    unsafe { real.call(s, name, len, caller, callee, sqos, gqos) }
+                } else {
+                    crate::sys::detour::with_reentry_guard(&IN_CONNECT_OUTER, || {
+                        // SAFETY: External WSAConnect chains through the third-party hook.
+                        HOOKS.wsaconnect.call_chained(-1, |next| unsafe {
+                            next.call(s, name, len, caller, callee, sqos, gqos)
+                        })
+                    })
+                };
+                let err = if rc != 0 {
+                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
+                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+                } else {
+                    0
+                };
+                ("pass", rc, err)
+            }
+            ConnectPlan::Rewrite(buf) => {
+                // SAFETY: Rewritten PeerParty target bypasses third-party patch via clean trampoline.
                 let rc = unsafe {
                     real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos)
                 };

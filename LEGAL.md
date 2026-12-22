@@ -47,6 +47,10 @@ players on one PC, directly with friends, and after its online services have clo
     PeerParty's own session tickets and tokens, and `bdDDL` checksum verification reports
     matching checksums; publisher files aren't bundled with PeerParty and are served only
     when already cached on the player's own PC;
+  - Ubisoft's online services sign in locally as this copy's player: Quazal logins, and the
+    sign-in and Demonware lobby of its Agora layer, with PeerParty's own tickets. In the game's
+    memory, its check of the sign-in server's certificate takes PeerParty's too. The one
+    privilege given is to play online; rewards and leaderboards come back empty;
   - RallyHere sign-in succeeds as this copy's player, and the tokens handed back are
     PeerParty's own; inventory reads come back empty, an entitlement check grants
     nothing, and store writes are refused;

@@ -635,6 +635,17 @@ has no game or SDK code in it.
   `ubisoft.session`), `Privileges` (basic online multiplayer only), and
   `UbiAccountManagement`. Storm REST and UDP NAT/Echo (`21037`) share the same LAN session
   store and report Open NAT.
+- The first Quazal games on PC (PRUDP V0 on stream `OldRVSec`) are served apart, in
+  `quazal_classic.rs`: a compression byte and per-packet RC4, packets signed for the side they
+  go to, two users on one socket, and a login ticket sealed with the user's key. The one
+  privilege they are given is to play online.
+- Some of them ask `gconnect.ubi.com:3074` (GameConnect, `gameconnect.rs`) for their servers
+  first, and find online matches with Agora, Ubisoft's layer over Demonware's lobby (`agora/`,
+  no relation to the Agora RTC voice SDK): a sign-in on TCP 3081 and the lobby on TCP 3105, both
+  on this copy's loopback address. Matches are shared through LAN presence, private ones never,
+  without the host's addresses. The game checks that Ubisoft signed the sign-in's certificate;
+  `hook/src/ubisoft/agora_trust.rs` has that check, in memory, take PeerParty's certificate and
+  no other. Leaderboards are empty.
 - Store, purchase, checkout, wallet, and subscription routes strictly return `403 Forbidden`,
   and entitlement, inventory, ownership, reward, and unlock routes return empty lists
   (`LEGAL.md`).

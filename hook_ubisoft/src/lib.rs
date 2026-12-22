@@ -16,6 +16,7 @@ pub(crate) mod https {
 }
 
 mod ubisoft;
+pub use ubisoft::agora::is_our_certificate;
 pub use ubisoft::{NS, cert_names, handle, is_host, prudp, quazal, redirect, rmc, storm, wanted};
 
 #[cfg(test)]

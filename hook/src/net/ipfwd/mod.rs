@@ -54,7 +54,28 @@ pub fn hooks_connect() -> bool {
 
 /// The first 14 bytes of Winsock's `connect` right after PeerParty armed its detour.
 pub fn connect_prologue() -> Option<[u8; 14]> {
-    HOOKS.connect_prologue.get().copied()
+    HOOKS.connect.inner_prologue()
+}
+
+/// Whether Winsock's `connect` was cooperatively re-wrapped over a third-party patch.
+pub fn connect_rewrapped() -> bool {
+    HOOKS.connect.is_outer_armed()
+}
+
+/// Re-wraps `connect` / `WSAConnect` if a later module overwrote PeerParty's prologues.
+pub fn rewrap_patched() -> usize {
+    let mut n = 0;
+    n += usize::from(HOOKS.connect.rewrap_if_overwritten(
+        ws2::detour_connect_outer,
+        "ipfwd",
+        "connect",
+    ));
+    n += usize::from(HOOKS.wsaconnect.rewrap_if_overwritten(
+        ws2::detour_wsaconnect_outer,
+        "ipfwd",
+        "WSAConnect",
+    ));
+    n
 }
 
 /// Whether the forwarder runs (internet play is on and winsock is hooked): typed-IP
@@ -105,29 +126,20 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     }
     let mut n = 0;
     n += hook_one(exports, "connect", |a| {
-        let ok = arm(
-            &HOOKS.connect,
+        HOOKS.connect.arm(
             // SAFETY: `a` is the `connect` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), Connect>(a) },
             ws2::detour_connect,
+            "ipfwd",
             "connect",
-        );
-        if ok {
-            let mut bytes = [0u8; 14];
-            // SAFETY: `a` points to executable code of `connect`, at least 14 bytes after detour patching.
-            unsafe {
-                std::ptr::copy_nonoverlapping(a as *const u8, bytes.as_mut_ptr(), bytes.len())
-            };
-            let _ = HOOKS.connect_prologue.set(bytes);
-        }
-        ok
+        )
     });
     n += hook_one(exports, "WSAConnect", |a| {
-        arm(
-            &HOOKS.wsaconnect,
+        HOOKS.wsaconnect.arm(
             // SAFETY: `a` is the `WSAConnect` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), WsaConnect>(a) },
             ws2::detour_wsaconnect,
+            "ipfwd",
             "WSAConnect",
         )
     });

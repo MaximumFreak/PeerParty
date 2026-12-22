@@ -239,32 +239,34 @@ fn game_window() -> bool {
         min: (i32, i32),
         found: bool,
     }
-    unsafe extern "system" fn each(w: HWND, look: LPARAM) -> i32 {
-        // SAFETY: `EnumWindows` passes back `&mut look` from `game_window` synchronously on this
-        // thread.
-        let look = unsafe { &mut *(look as *mut Look) };
-        let mut pid = 0u32;
-        // SAFETY: `w` is a window handle from `EnumWindows` and `pid` is a valid out-parameter.
-        unsafe { GetWindowThreadProcessId(w, &mut pid) };
-        // SAFETY: `w` is a window handle provided by `EnumWindows`.
-        if pid != std::process::id() || unsafe { IsWindowVisible(w) } == 0 {
-            return 1;
+    crate::sys::ffi::ffi_fn! {
+        unsafe extern "system" fn each(w: HWND, look: LPARAM) -> i32 {
+            // SAFETY: `EnumWindows` passes back `&mut look` from `game_window` synchronously on
+            // this thread.
+            let look = unsafe { &mut *(look as *mut Look) };
+            let mut pid = 0u32;
+            // SAFETY: `w` is a window handle from `EnumWindows` and `pid` is a valid out-parameter.
+            unsafe { GetWindowThreadProcessId(w, &mut pid) };
+            // SAFETY: `w` is a window handle provided by `EnumWindows`.
+            if pid != std::process::id() || unsafe { IsWindowVisible(w) } == 0 {
+                return 1;
+            }
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            // SAFETY: `w` is a window handle from `EnumWindows` and `r` is a valid out-parameter.
+            if unsafe { GetWindowRect(w, &mut r) } != 0
+                && r.right - r.left >= look.min.0
+                && r.bottom - r.top >= look.min.1
+            {
+                look.found = true;
+                return 0;
+            }
+            1
         }
-        let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        // SAFETY: `w` is a window handle from `EnumWindows` and `r` is a valid out-parameter.
-        if unsafe { GetWindowRect(w, &mut r) } != 0
-            && r.right - r.left >= look.min.0
-            && r.bottom - r.top >= look.min.1
-        {
-            look.found = true;
-            return 0;
-        }
-        1
     }
     let mut look = Look {
         min: game_window_min(crate::window::virtual_size()),

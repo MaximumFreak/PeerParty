@@ -40,8 +40,10 @@
 /// One `extern "system"` function per slot, each calling `$inner` with its slot index.
 macro_rules! slot_fn {
     ($ty:ty, $i:literal, $inner:ident, ($($a:ident: $t:ty),*) -> $r:ty) => {{
-        unsafe extern "system" fn f($($a: $t),*) -> $r {
-            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || $inner($i, $($a),*))
+        $crate::sys::ffi::ffi_fn! {
+            unsafe extern "system" fn f($($a: $t),*) -> $r {
+                $inner($i, $($a),*)
+            }
         }
         f as $ty
     }};

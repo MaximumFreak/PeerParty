@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
-use crate::sys::detour::DetourSlot;
+use crate::sys::detour::{DetourSlot, RewrapSlot};
 
 pub(super) type Connect = unsafe extern "system" fn(usize, *const u8, i32) -> i32;
 pub(super) type WsaConnect =
@@ -107,8 +107,8 @@ pub(super) struct TpWrap {
 /// Every slot is write-once (`DetourSlot` / `OnceLock`) at hook installation or first `WSAIoctl` /
 /// `BindIoCompletionCallback` discovery, so hot-path reads are lock-free.
 pub(super) struct IpfwdHooks {
-    pub(super) connect: DetourSlot<Connect>,
-    pub(super) wsaconnect: DetourSlot<WsaConnect>,
+    pub(super) connect: RewrapSlot<Connect>,
+    pub(super) wsaconnect: RewrapSlot<WsaConnect>,
     pub(super) sendto: DetourSlot<SendTo>,
     pub(super) wsasendto: DetourSlot<WsaSendTo>,
     pub(super) recvfrom: DetourSlot<RecvFrom>,
@@ -132,7 +132,6 @@ pub(super) struct IpfwdHooks {
     pub(super) wait_many_ex: DetourSlot<WaitManyEx>,
     pub(super) wsa_wait: DetourSlot<WsaWaitEvents>,
 
-    pub(super) connect_prologue: OnceLock<[u8; 14]>,
     /// The provider's ConnectEx that WSAIoctl handed out first; ours goes out in its place.
     pub(super) real_connectex: OnceLock<usize>,
     pub(super) real_recvmsg: OnceLock<usize>,
@@ -148,8 +147,8 @@ pub(super) struct IpfwdHooks {
 impl IpfwdHooks {
     pub(super) const fn new() -> Self {
         Self {
-            connect: DetourSlot::new(),
-            wsaconnect: DetourSlot::new(),
+            connect: RewrapSlot::new(),
+            wsaconnect: RewrapSlot::new(),
             sendto: DetourSlot::new(),
             wsasendto: DetourSlot::new(),
             recvfrom: DetourSlot::new(),
@@ -170,7 +169,6 @@ impl IpfwdHooks {
             wait_many: DetourSlot::new(),
             wait_many_ex: DetourSlot::new(),
             wsa_wait: DetourSlot::new(),
-            connect_prologue: OnceLock::new(),
             real_connectex: OnceLock::new(),
             real_recvmsg: OnceLock::new(),
             real_sendmsg: OnceLock::new(),

@@ -512,6 +512,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "des"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffdd80ce8ce993de27e9f063a444a4d53ce8e8db4c1f00cc03af5ad5a9867a1e"
+dependencies = [
+ "cipher",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2271,9 +2280,12 @@ dependencies = [
 name = "peerparty_hook_ubisoft"
 version = "2.0.0-beta.1"
 dependencies = [
+ "des",
+ "miniz_oxide 0.9.1",
  "peerparty_core",
  "peerparty_hook_rt",
  "peerparty_protocol",
+ "tiger",
 ]
 
 [[package]]
@@ -3273,6 +3285,15 @@ dependencies = [
  "quick-error",
  "weezl",
  "zune-jpeg",
+]
+
+[[package]]
+name = "tiger"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "579abbce4ad73b04386dbeb34369c9873a8f9b749c7b99cbf479a2949ff715ed"
+dependencies = [
+ "digest",
 ]
 
 [[package]]

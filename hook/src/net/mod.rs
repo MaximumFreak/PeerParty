@@ -464,10 +464,24 @@ pub fn lan() -> Option<&'static Lan> {
                 let _ = std::thread::Builder::new()
                     .name("peerparty-ws2-check".into())
                     .spawn(|| {
-                        for wait in [0, 3, 10] {
+                        let mut gap_logged = false;
+                        for wait in [0, 1, 3, 10] {
                             std::thread::sleep(std::time::Duration::from_secs(wait));
-                            if connect_patched_by().is_some() {
-                                break;
+                            let rewrapped = crate::sys::detour::batch(|| {
+                                ipfwd::rewrap_patched()
+                                    + dns::rewrap_patched()
+                                    + winhttp_guard::rewrap_patched()
+                            });
+                            if rewrapped > 0 {
+                                log!(
+                                    "net: cooperatively re-wrapped {rewrapped} patched network hook(s)"
+                                );
+                            }
+                            if !gap_logged
+                                && !ipfwd::connect_rewrapped()
+                                && connect_patched_by().is_some()
+                            {
+                                gap_logged = true;
                             }
                         }
                     });
@@ -481,6 +495,7 @@ pub fn lan() -> Option<&'static Lan> {
         .as_ref()
 }
 
+pub(crate) mod winhttp_guard;
 mod ws2_check;
 use ws2_check::connect_patched_by;
 
