@@ -68,6 +68,11 @@ impl InviteQueue {
         self.ui_events.get(&ev).cloned()
     }
 
+    /// Copies the invite id at `o.Index` into `buf` (or reports the required size in `*len`).
+    ///
+    /// # Safety
+    /// If non-null, `o` must be readable, `len` must be readable and writable, and when `buf` is
+    /// non-null with `*len` sufficient for the id plus NUL terminator, `buf` must be writable.
     pub(super) unsafe fn copy_id_by_index(
         &self,
         o: *const abi::IndexOptions,
@@ -77,11 +82,14 @@ impl InviteQueue {
         if o.is_null() || len.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null and points to caller-provided `IndexOptions`.
         let i = unsafe { (*o).Index } as usize;
         let Some(id) = self.invites.get(i).map(|(id, _, _)| id.clone()) else {
             return NOT_FOUND;
         };
         let need = id.len() as i32 + 1;
+        // SAFETY: `len` was checked non-null and caller guarantees `buf` holds at least `need`
+        // writable bytes when non-null and `*len >= need`.
         unsafe {
             if buf.is_null() || *len < need {
                 *len = need;
@@ -118,6 +126,10 @@ impl<M> Default for SearchStore<M> {
 }
 
 impl<M> SearchStore<M> {
+    /// Creates a new search handle in `ns` and writes its handle to `*out`.
+    ///
+    /// # Safety
+    /// If non-null, `o` must point to readable `U32Options` and `out` must be writable.
     pub(super) unsafe fn create(
         &mut self,
         ns: &str,
@@ -129,6 +141,7 @@ impl<M> SearchStore<M> {
         }
         let mut query = Query::new(ns);
         if !o.is_null() {
+            // SAFETY: `o` was checked non-null and points to caller-provided `U32Options`.
             let max = unsafe { (*o).Value };
             if max > 0 {
                 query.max_results = max.min(200);
@@ -141,6 +154,7 @@ impl<M> SearchStore<M> {
         });
         let k = handle_key(&*s);
         self.searches.insert(k, s);
+        // SAFETY: `out` was checked non-null and caller guarantees it is writable.
         unsafe { *out = k };
         SUCCESS
     }
@@ -159,8 +173,13 @@ impl<M> SearchStore<M> {
         })
     }
 
+    /// Sets the target member filter on search handle `h`.
+    ///
+    /// # Safety
+    /// If non-null, `o` must point to readable `PtrOptions`.
     pub(super) unsafe fn set_target(&mut self, h: usize, o: *const abi::PtrOptions) -> i32 {
         let target = (!o.is_null())
+            // SAFETY: `o` was checked non-null and points to caller-provided `PtrOptions`.
             .then(|| ids::peer_of_puid(unsafe { (*o).Value }))
             .flatten();
         if target.is_none() {
@@ -179,6 +198,10 @@ impl<M> SearchStore<M> {
             .map_or(0, |s| s.results.len() as u32)
     }
 
+    /// Returns a cloned search result at `o.Value`, or `missing` if unavailable.
+    ///
+    /// # Safety
+    /// If non-null, `o` must point to readable `U32Options`.
     pub(super) unsafe fn get_result(
         &self,
         h: usize,
@@ -188,6 +211,7 @@ impl<M> SearchStore<M> {
         if o.is_null() {
             return Err(INVALID_PARAMETERS);
         }
+        // SAFETY: `o` was checked non-null and points to caller-provided `U32Options`.
         let i = unsafe { (*o).Value } as usize;
         self.searches
             .get(&h)
@@ -202,6 +226,10 @@ impl<M> SearchStore<M> {
     }
 }
 
+/// Inserts a boxed `Lobby` details handle into `details` and writes its handle to `*out`.
+///
+/// # Safety
+/// If non-null, `out` must be writable.
 pub(super) unsafe fn hand_out_details(
     details: &mut HashMap<usize, Box<Lobby>>,
     lobby: Lobby,
@@ -213,6 +241,7 @@ pub(super) unsafe fn hand_out_details(
     let d = Box::new(lobby);
     let k = handle_key(&*d);
     details.insert(k, d);
+    // SAFETY: `out` was checked non-null and caller guarantees it is writable.
     unsafe { *out = k };
     SUCCESS
 }
@@ -221,12 +250,21 @@ pub(super) unsafe fn hand_out_details(
 pub(super) struct AttrCopy;
 
 impl AttrCopy {
+    /// Reads an EOS `AttributeData` pointer into an internal `Attr`.
+    ///
+    /// # Safety
+    /// If non-null, `data` must point to a readable `abi::AttributeData` struct with a readable
+    /// `Key` and (for string values) `AsUtf8` C string pointer.
     pub(super) unsafe fn read(data: *const abi::AttributeData, visibility: i32) -> Option<Attr> {
         if data.is_null() {
             return None;
         }
+        // SAFETY: `data` was checked non-null and caller guarantees it is readable.
         let d = unsafe { &*data };
+        // SAFETY: Caller guarantees `d.Key` is null or a readable C string.
         let key = unsafe { text(d.Key) }.filter(|k| !k.is_empty())?;
+        // SAFETY: `ValueType` selects the active field of the `AttrValue` union; string pointers
+        // are read via `text`.
         let value = unsafe {
             match d.ValueType {
                 abi::ATTR_BOOL => Value::Bool(d.Value.AsBool != 0),
@@ -277,6 +315,7 @@ impl AttrCopy {
             },
             keep,
         ) as *mut Both;
+        // SAFETY: `both` is the freshly heap-allocated `Both` registered in `STATE.owned`.
         unsafe {
             (*both).attr.Data = &mut (*both).data;
             &(*both).attr as *const abi::Attribute as usize
@@ -310,16 +349,17 @@ impl NotifyRegistry {
                 ClientData: cd,
                 Id: local,
             };
+            // SAFETY: `cb` is the game's EOS completion callback for `CompletionId`.
             unsafe { call(cb, &info) };
         });
     }
 }
 
 macro_rules! eos_release {
-    ($( $name:ident($h:ident) => $body:expr; )*) => {
+    ($( $vis:vis $name:ident($h:ident) => $body:expr; )*) => {
         $(
             crate::sys::ffi::ffi_fn! {
-                unsafe extern "system" fn $name($h: usize) {
+                $vis unsafe extern "system" fn $name($h: usize) {
                     $body
                 }
             }
@@ -329,10 +369,10 @@ macro_rules! eos_release {
 pub(super) use eos_release;
 
 macro_rules! eos_count_fn {
-    ($( $name:ident($h:ident, $o:ident) -> $ret:ty => $body:expr; )*) => {
+    ($( $vis:vis $name:ident($h:ident, $o:ident) -> $ret:ty => $body:expr; )*) => {
         $(
             crate::sys::ffi::ffi_fn! {
-                unsafe extern "system" fn $name($h: usize, $o: usize) -> $ret {
+                $vis unsafe extern "system" fn $name($h: usize, $o: usize) -> $ret {
                     $body
                 }
             }
@@ -342,17 +382,17 @@ macro_rules! eos_count_fn {
 pub(super) use eos_count_fn;
 
 macro_rules! eos_notify_pair {
-    (remove: $rm:ident; $( $name:ident => $kind:expr ),* $(,)?) => {
+    (remove: $rm_vis:vis $rm:ident; $( $vis:vis $name:ident => $kind:expr ),* $(,)?) => {
         $(
             crate::sys::ffi::ffi_fn! {
-                unsafe extern "system" fn $name(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-                    super::add_listener($kind, f, cd, None)
+                $vis unsafe extern "system" fn $name(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+                    crate::eos::add_listener($kind, f, cd, None)
                 }
             }
         )*
         crate::sys::ffi::ffi_fn! {
-            unsafe extern "system" fn $rm(_h: usize, id: u64) {
-                super::remove_listener(id);
+            $rm_vis unsafe extern "system" fn $rm(_h: usize, id: u64) {
+                crate::eos::remove_listener(id);
             }
         }
     };
@@ -360,10 +400,10 @@ macro_rules! eos_notify_pair {
 pub(super) use eos_notify_pair;
 
 macro_rules! eos_fn {
-    ($( $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? => $body:expr; )*) => {
+    ($( $vis:vis $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? => $body:expr; )*) => {
         $(
             crate::sys::ffi::ffi_fn! {
-                unsafe extern "system" fn $name($($arg: $ty),*) $(-> $ret)? {
+                $vis unsafe extern "system" fn $name($($arg: $ty),*) $(-> $ret)? {
                     $body
                 }
             }
@@ -425,33 +465,40 @@ mod tests {
         let mut len = 64;
 
         assert_eq!(
+            // SAFETY: Null options pointer is checked before dereferencing.
             unsafe { q.copy_id_by_index(std::ptr::null(), buf.as_mut_ptr(), &mut len) },
             INVALID_PARAMETERS
         );
         assert_eq!(
+            // SAFETY: Null length pointer is checked before dereferencing.
             unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), std::ptr::null_mut()) },
             INVALID_PARAMETERS
         );
         assert_eq!(
+            // SAFETY: `opts` is valid and `len` is a mutable stack local.
             unsafe { q.copy_id_by_index(&oob, buf.as_mut_ptr(), &mut len) },
             NOT_FOUND
         );
 
         len = 4;
         assert_eq!(
+            // SAFETY: `opts`, `buf`, and `len` are valid stack locals.
             unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), &mut len) },
             LIMIT_EXCEEDED
         );
         assert_eq!(len, id.len() as i32 + 1);
 
         assert_eq!(
+            // SAFETY: Null buffer is handled safely and `len` is a valid mutable stack local.
             unsafe { q.copy_id_by_index(&opts, std::ptr::null_mut(), &mut len) },
             LIMIT_EXCEEDED
         );
         assert_eq!(
+            // SAFETY: `buf` has 64 writable bytes and `len` holds the required length.
             unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), &mut len) },
             SUCCESS
         );
+        // SAFETY: `copy_id_by_index` succeeded and wrote a NUL-terminated string into `buf`.
         let got = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
         assert_eq!(got, id);
     }
@@ -460,6 +507,7 @@ mod tests {
     fn search_store_lifecycle_bounds_and_null_guards() {
         let mut store: SearchStore<()> = SearchStore::default();
         assert_eq!(
+            // SAFETY: Null `out` pointer returns `INVALID_PARAMETERS` without writing.
             unsafe { store.create("eos.lobby", std::ptr::null(), std::ptr::null_mut()) },
             INVALID_PARAMETERS
         );
@@ -470,6 +518,7 @@ mod tests {
             Value: 500,
         };
         assert_eq!(
+            // SAFETY: `max_opts` and `h` are valid stack locals.
             unsafe { store.create("eos.lobby", &max_opts, &mut h) },
             SUCCESS
         );
@@ -481,6 +530,7 @@ mod tests {
         assert_eq!(store.searches[&h].query.lobby_id.as_deref(), Some("lob-42"));
 
         assert_eq!(
+            // SAFETY: Null options pointer returns `INVALID_PARAMETERS`.
             unsafe { store.set_target(h, std::ptr::null()) },
             INVALID_PARAMETERS
         );
@@ -489,6 +539,7 @@ mod tests {
             Value: 0xDEAD,
         };
         assert_eq!(
+            // SAFETY: `bad_target` is a valid stack `PtrOptions`.
             unsafe { store.set_target(h, &bad_target) },
             INVALID_PARAMETERS
         );
@@ -497,6 +548,7 @@ mod tests {
             ApiVersion: 1,
             Value: ids::puid(peer),
         };
+        // SAFETY: `ok_target` is a valid stack `PtrOptions`.
         assert_eq!(unsafe { store.set_target(h, &ok_target) }, SUCCESS);
         assert_eq!(store.searches[&h].query.member, Some(peer));
 
@@ -512,10 +564,12 @@ mod tests {
             Value: 0,
         };
         assert_eq!(
+            // SAFETY: Null options pointer returns `Err(INVALID_PARAMETERS)`.
             unsafe { store.get_result(h, std::ptr::null(), NOT_FOUND) },
             Err(INVALID_PARAMETERS)
         );
         assert_eq!(
+            // SAFETY: `idx0` is a valid stack `U32Options`.
             unsafe { store.get_result(h, &idx0, NOT_FOUND) },
             Err(NOT_FOUND)
         );
@@ -525,6 +579,7 @@ mod tests {
         }
         assert_eq!(store.count(h), 1);
         assert_eq!(
+            // SAFETY: `idx0` is a valid stack `U32Options`.
             unsafe { store.get_result(h, &idx0, NOT_FOUND) }.map(|l| l.id),
             Ok("found-1".into())
         );
@@ -533,6 +588,7 @@ mod tests {
             Value: 1,
         };
         assert_eq!(
+            // SAFETY: `idx1` is a valid stack `U32Options`.
             unsafe { store.get_result(h, &idx1, NOT_FOUND) },
             Err(NOT_FOUND)
         );
@@ -545,6 +601,7 @@ mod tests {
 
     #[test]
     fn attr_copy_reads_all_types_rejects_invalid_and_round_trips_hand_out() {
+        // SAFETY: Null pointer returns `None` immediately.
         assert!(unsafe { AttrCopy::read(std::ptr::null(), abi::VISIBILITY_PUBLIC) }.is_none());
 
         let empty_key = abi::AttributeData {
@@ -553,6 +610,7 @@ mod tests {
             Value: abi::AttrValue { AsInt64: 1 },
             ValueType: abi::ATTR_INT64,
         };
+        // SAFETY: `empty_key` is a valid stack `AttributeData` with a literal C string key.
         assert!(unsafe { AttrCopy::read(&empty_key, abi::VISIBILITY_PUBLIC) }.is_none());
 
         let bad_type = abi::AttributeData {
@@ -561,6 +619,7 @@ mod tests {
             Value: abi::AttrValue { AsInt64: 1 },
             ValueType: 99,
         };
+        // SAFETY: `bad_type` is a valid stack `AttributeData` with a literal C string key.
         assert!(unsafe { AttrCopy::read(&bad_type, abi::VISIBILITY_PUBLIC) }.is_none());
 
         let null_str = abi::AttributeData {
@@ -571,6 +630,7 @@ mod tests {
             },
             ValueType: abi::ATTR_STRING,
         };
+        // SAFETY: `null_str` is a valid stack `AttributeData`; null `AsUtf8` is handled safely.
         let parsed = unsafe { AttrCopy::read(&null_str, 1) }.unwrap();
         assert_eq!(parsed.key, "empty_str");
         assert_eq!(parsed.value, Value::Str(String::new()));
@@ -605,8 +665,10 @@ mod tests {
                 1
             };
             let ptr = AttrCopy::hand_out(sample, vis);
+            // SAFETY: `ptr` was returned by `AttrCopy::hand_out` and remains alive until `release`.
             let attr = unsafe { &*(ptr as *const abi::Attribute) };
             assert_eq!(attr.Visibility, vis);
+            // SAFETY: `attr.Data` points to the owned `AttributeData` paired with `attr`.
             let back = unsafe { AttrCopy::read(attr.Data, attr.Visibility) }.unwrap();
             assert_eq!(back.key, sample.key);
             assert_eq!(back.value, sample.value);
@@ -637,6 +699,7 @@ mod tests {
     fn hand_out_details_rejects_null_and_stores_valid_handle() {
         let mut details = HashMap::new();
         assert_eq!(
+            // SAFETY: Null `out` pointer returns `INVALID_PARAMETERS` without writing.
             unsafe {
                 hand_out_details(&mut details, Lobby::new("eos.lobby"), std::ptr::null_mut())
             },
@@ -648,6 +711,7 @@ mod tests {
         let mut l = Lobby::new("eos.lobby");
         l.id = "det-1".into();
         assert_eq!(
+            // SAFETY: `out` is a valid mutable stack local.
             unsafe { hand_out_details(&mut details, l, &mut out) },
             SUCCESS
         );

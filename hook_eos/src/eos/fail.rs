@@ -88,6 +88,12 @@ fn client_data_slot(class: u8) -> usize {
     }
 }
 
+/// Executes a fail-fast stub handler for `class` with the captured ABI argument slots `a`.
+///
+/// # Safety
+/// For `ASYNC*` classes, `a[3]` must be 0 or a valid `extern "system" fn(*const usize)` callback
+/// pointer. For `COPY*` classes, the selected out-pointer slot in `a` must be 0 or valid for a
+/// single `usize` write.
 #[inline(never)]
 unsafe fn run(class: u8, a: &[usize]) -> usize {
     match class {
@@ -97,8 +103,12 @@ unsafe fn run(class: u8, a: &[usize]) -> usize {
             if callback != 0 {
                 super::later(move || {
                     let info = failed_info(client_data, at);
+                    // SAFETY: Caller guarantees non-zero `callback` matches the EOS async callback
+                    // ABI expecting a pointer to the callback info struct.
                     let f: unsafe extern "system" fn(*const usize) =
                         unsafe { std::mem::transmute(callback) };
+                    // SAFETY: `info` is an initialized stack buffer sized to cover the callback
+                    // info prefix for the duration of the call.
                     unsafe { f(info.as_ptr()) };
                 });
             }
@@ -111,6 +121,8 @@ unsafe fn run(class: u8, a: &[usize]) -> usize {
         c => {
             let out = a.get((c - COPY) as usize).copied().unwrap_or(0);
             if out != 0 {
+                // SAFETY: Caller guarantees the non-zero out-handle slot points to writable
+                // pointer-sized storage.
                 unsafe { (out as *mut usize).write(0) };
             }
             result::NOT_FOUND as u32 as usize
@@ -136,7 +148,10 @@ macro_rules! handlers {
             // edx:eax (edx is zero here); on x64 it's rax either way. Callers of the
             // narrower results ignore edx.
             unsafe extern "system" fn $name<const C: u8>($($a: usize),*) -> u64 {
-                crate::sys::ffi::catch_ffi(0, || unsafe { run(C, &[$($a),*]) as u64 })
+                crate::sys::ffi::catch_ffi(0, || {
+                    // SAFETY: The EOS caller supplies arguments matching the function shape `C`.
+                    unsafe { run(C, &[$($a),*]) as u64 }
+                })
             }
         )*
     };
@@ -295,6 +310,8 @@ pub fn noted(name: &str, handler: usize) -> usize {
     }
     let code = thunk_code(id, handler);
     debug_assert!(code.len() <= THUNK);
+    // SAFETY: `write` is the writable view of an allocation of `THUNKS * THUNK` bytes,
+    // `id < THUNKS`, and `code.len() <= THUNK`.
     unsafe {
         std::ptr::copy_nonoverlapping(code.as_ptr(), (write + id * THUNK) as *mut u8, code.len())
     };
@@ -309,10 +326,12 @@ mod tests {
     #[test]
     fn noted_thunks_reach_the_handler_with_the_arguments() {
         let h = handler(Class::Copy(3), 4).unwrap();
+        // SAFETY: `noted` returns a thunk jumping to a 4-slot `Copy(3)` handler.
         let f: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(noted("EOS_Test_CopyThing", h)) };
         let mut out = 0x5678usize;
         assert_eq!(
+            // SAFETY: `out` is a valid mutable stack local passed as the out-handle slot.
             unsafe { f(1, 2, 3, &mut out as *mut usize as usize) },
             result::NOT_FOUND as usize
         );
@@ -329,29 +348,37 @@ mod tests {
         assert_eq!(noted("EOS_Test_Release", h), h);
         // Six arguments: two on the stack past the shadow space.
         let z = handler(Class::Async, 6).unwrap();
+        // SAFETY: `noted` returns a thunk jumping to a 6-slot `Async` handler.
         let g: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(noted("EOS_Test_Six", z)) };
+        // SAFETY: Callback argument (slot 3) is 0, so no callback is invoked.
         assert_eq!(unsafe { g(0, 0, 0, 0, 5, 6) }, 0);
     }
 
     #[test]
     fn handlers_answer_by_class() {
+        // SAFETY: `handler(Class::Copy(2), 3)` matches the 3-arg `extern "system"` signature.
         let copy: unsafe extern "system" fn(usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Copy(2), 3).unwrap()) };
         let mut out = 0x1234usize;
         assert_eq!(
+            // SAFETY: `out` is a valid mutable stack local passed as slot 2.
             unsafe { copy(1, 2, &mut out as *mut usize as usize) },
             result::NOT_FOUND as usize
         );
         assert_eq!(out, 0);
+        // SAFETY: `handler(Class::AddNotify, 4)` matches the 4-arg `extern "system"` signature.
         let notify: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::AddNotify, 4).unwrap()) };
+        // SAFETY: `AddNotify` ignores its arguments and returns a fresh notification id.
         let (a, b) = unsafe { (notify(0, 0, 0, 0), notify(0, 0, 0, 0)) };
         assert!(a != 0 && b != a);
         assert!(handler(Class::Pass, 1).is_none());
         // EOS_NotificationId is 64-bit: the whole value comes back.
+        // SAFETY: `handler(Class::AddNotify, 4)` returns `u64`.
         let notify64: unsafe extern "system" fn(usize, usize, usize, usize) -> u64 =
             unsafe { std::mem::transmute(handler(Class::AddNotify, 4).unwrap()) };
+        // SAFETY: `AddNotify` ignores its arguments and returns a fresh notification id.
         let c = unsafe { notify64(0, 0, 0, 0) };
         assert!(c > b as u64 && c >> 32 == 0);
     }
@@ -379,18 +406,21 @@ mod tests {
         }
         let read = |class: u8| failed_info(0xC0DE, client_data_slot(class));
         let i = read(ASYNC_AFTER_PTR);
+        // SAFETY: `i` is a properly aligned `[usize; 34]` larger than `AfterPtr`.
         let s = unsafe { &*(i.as_ptr() as *const AfterPtr) };
         assert_eq!(
             (s.result, s.user, s.client_data),
             (result::NO_CONNECTION, 0, 0xC0DE)
         );
         let i = read(ASYNC_AFTER_U32);
+        // SAFETY: `i` is a properly aligned `[usize; 34]` larger than `AfterU32`.
         let s = unsafe { &*(i.as_ptr() as *const AfterU32) };
         assert_eq!(
             (s.result, s.snapshot, s.client_data),
             (result::NO_CONNECTION, 0, 0xC0DE)
         );
         let i = read(ASYNC);
+        // SAFETY: `i` is a properly aligned `[usize; 34]` larger than `Plain`.
         let s = unsafe { &*(i.as_ptr() as *const Plain) };
         assert_eq!((s.result, s.client_data), (result::NO_CONNECTION, 0xC0DE));
     }
@@ -411,35 +441,47 @@ mod tests {
 
     #[test]
     fn handler_shapes_cover_result_zero_void_and_copy_edge_cases() {
+        // SAFETY: `handler(Class::Result, 2)` matches the 2-arg `extern "system"` signature.
         let res: unsafe extern "system" fn(usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Result, 2).unwrap()) };
+        // SAFETY: `Result` ignores its arguments.
         assert_eq!(unsafe { res(1, 2) }, result::NO_CONNECTION as usize);
 
+        // SAFETY: `handler(Class::Zero, 2)` matches the 2-arg `extern "system"` signature.
         let zero: unsafe extern "system" fn(usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Zero, 2).unwrap()) };
+        // SAFETY: `Zero` ignores its arguments.
         assert_eq!(unsafe { zero(1, 2) }, 0);
 
+        // SAFETY: `handler(Class::Void, 1)` matches the 1-arg `extern "system"` signature.
         let void_fn: unsafe extern "system" fn(usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Void, 1).unwrap()) };
+        // SAFETY: `Void` ignores its argument.
         assert_eq!(unsafe { void_fn(1) }, 0);
 
         // Copy(i) where i >= slots returns NOT_FOUND without touching memory.
+        // SAFETY: `handler(Class::Copy(3), 3)` maps to `NOT_FOUND` for 3 args.
         let copy_oob: unsafe extern "system" fn(usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Copy(3), 3).unwrap()) };
         assert_eq!(
+            // SAFETY: `NOT_FOUND` ignores all arguments and does not dereference memory.
             unsafe { copy_oob(1, 2, 0x1234) },
             result::NOT_FOUND as usize
         );
 
         // Copy(i) with null out pointer returns NOT_FOUND safely.
+        // SAFETY: `handler(Class::Copy(2), 3)` matches the 3-arg `extern "system"` signature.
         let copy_null: unsafe extern "system" fn(usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Copy(2), 3).unwrap()) };
+        // SAFETY: Out-pointer slot is 0, so no write is performed.
         assert_eq!(unsafe { copy_null(1, 2, 0) }, result::NOT_FOUND as usize);
 
         // Copy with unsupported index falls back to Result (NO_CONNECTION).
+        // SAFETY: `handler(Class::Copy(9), 3)` falls back to `Result` for 3 args.
         let copy_other: unsafe extern "system" fn(usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Copy(9), 3).unwrap()) };
         assert_eq!(
+            // SAFETY: `Result` ignores all arguments.
             unsafe { copy_other(1, 2, 3) },
             result::NO_CONNECTION as usize
         );
@@ -452,14 +494,18 @@ mod tests {
         static GOT_RES: AtomicI32 = AtomicI32::new(-1);
         static GOT_CD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         unsafe extern "system" fn cb(info: *const super::super::abi::Completion) {
+            // SAFETY: `run` passes a valid stack buffer prefixed with `Completion`.
             let info = unsafe { &*info };
             GOT_RES.store(info.ResultCode, Ordering::SeqCst);
             GOT_CD.store(info.ClientData, Ordering::SeqCst);
         }
+        // SAFETY: `handler(Class::Async, 4)` matches the 4-arg `extern "system"` signature.
         let h: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(handler(Class::Async, 4).unwrap()) };
         // Null callback is a safe no-op.
+        // SAFETY: Callback slot is 0, so no callback is invoked.
         assert_eq!(unsafe { h(0, 0, 0x1111, 0) }, 0);
+        // SAFETY: `cb` matches the `Completion` callback ABI.
         assert_eq!(unsafe { h(0, 0, 0xBEEF, cb as *const () as usize) }, 0);
         super::super::run_later();
         assert_eq!(GOT_RES.load(Ordering::SeqCst), result::NO_CONNECTION);

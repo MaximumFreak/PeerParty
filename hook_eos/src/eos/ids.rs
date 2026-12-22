@@ -104,6 +104,10 @@ const MAX_TEXT_BYTES: usize = 64 * 1024;
 
 /// A C string argument, if present, readable, and terminated within [`MAX_TEXT_BYTES`].
 /// Decoded as UTF-8 (lossy beyond that).
+///
+/// # Safety
+/// If `p` is non-null, it must point to readable memory containing a NUL-terminated C string
+/// or a valid mapped range checked by `sys::read::utf8`.
 pub unsafe fn text(p: *const c_char) -> Option<String> {
     if p.is_null() {
         return None;
@@ -112,6 +116,11 @@ pub unsafe fn text(p: *const c_char) -> Option<String> {
 }
 
 /// `EOS_*_ToString`: writes the id's hex into the caller's buffer.
+///
+/// # Safety
+/// If `len` is non-null, it must be valid for reads and writes of `i32`. If `buf` is non-null
+/// and `*len` is large enough for the formatted string plus NUL terminator, `buf` must be valid
+/// for writes of `*len` bytes.
 pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) -> i32 {
     use super::abi::result::*;
     let Some(peer) = peer(kind, id) else {
@@ -128,6 +137,8 @@ pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) 
     else {
         return LIMIT_EXCEEDED;
     };
+    // SAFETY: Caller guarantees `len` is valid for reads/writes and `buf` has at least `need`
+    // writable bytes when non-null and `*len >= need`.
     unsafe {
         if buf.is_null() || *len < need {
             *len = need;
@@ -141,7 +152,11 @@ pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) 
 }
 
 /// `EOS_*_FromString`.
+///
+/// # Safety
+/// If `s` is non-null, it must satisfy the safety contract of [`text`].
 pub unsafe fn from_string(kind: Kind, s: *const c_char) -> usize {
+    // SAFETY: Caller guarantees `s` is either null or a readable C string for `text`.
     unsafe { text(s) }
         .and_then(|s| PeerId::from_hex(&s))
         .map_or(0, |p| handle(kind, p))
@@ -157,9 +172,11 @@ mod tests {
         let mut buf = [0 as c_char; 40];
         let mut len = 40;
         assert_eq!(
+            // SAFETY: `buf` has 40 writable bytes and `len` is a valid mutable stack local.
             unsafe { to_string(Kind::Product, puid(p), buf.as_mut_ptr(), &mut len) },
             super::super::abi::result::SUCCESS
         );
+        // SAFETY: `to_string` succeeded and wrote a NUL-terminated string into `buf`.
         let written = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
             .to_str()
             .unwrap()
@@ -182,14 +199,17 @@ mod tests {
         let mut buf = [0 as c_char; 40];
         let mut len = 10;
         assert_eq!(
+            // SAFETY: `buf` has 40 writable bytes and `len` is a valid mutable stack local.
             unsafe { to_string(Kind::Product, a, buf.as_mut_ptr(), &mut len) },
             super::super::abi::result::LIMIT_EXCEEDED
         );
         assert_eq!(len, 33);
         assert_eq!(
+            // SAFETY: `buf` has 40 writable bytes and `len` is set to 33.
             unsafe { to_string(Kind::Product, a, buf.as_mut_ptr(), &mut len) },
             0
         );
+        // SAFETY: `buf` holds the NUL-terminated id string written above.
         assert_eq!(unsafe { from_string(Kind::Product, buf.as_ptr()) }, a);
         assert_eq!(intern("lobby"), intern("lobby"));
     }
@@ -205,12 +225,14 @@ mod tests {
         let mut buf = [0 as c_char; 33];
         // Null len pointer -> INVALID_PARAMETERS.
         assert_eq!(
+            // SAFETY: Null `len` is handled before dereferencing either pointer.
             unsafe { to_string(Kind::Epic, e, buf.as_mut_ptr(), std::ptr::null_mut()) },
             INVALID_PARAMETERS
         );
         // Null buffer -> LIMIT_EXCEEDED and reports required length (33).
         let mut len = 0;
         assert_eq!(
+            // SAFETY: Null `buf` is handled safely; `len` is a valid mutable stack local.
             unsafe { to_string(Kind::Epic, e, std::ptr::null_mut(), &mut len) },
             LIMIT_EXCEEDED
         );
@@ -218,22 +240,26 @@ mod tests {
         // Negative or off-by-one length -> LIMIT_EXCEEDED.
         len = -5;
         assert_eq!(
+            // SAFETY: `len` is valid and negative so `buf` will not be written.
             unsafe { to_string(Kind::Epic, e, buf.as_mut_ptr(), &mut len) },
             LIMIT_EXCEEDED
         );
         assert_eq!(len, 33);
         len = 32;
         assert_eq!(
+            // SAFETY: `len` is valid and smaller than 33 so `buf` will not be written.
             unsafe { to_string(Kind::Epic, e, buf.as_mut_ptr(), &mut len) },
             LIMIT_EXCEEDED
         );
         assert_eq!(len, 33);
         // Exact fit -> SUCCESS + NUL-terminated hex.
         assert_eq!(
+            // SAFETY: `buf` has 33 writable bytes and `len` is 33.
             unsafe { to_string(Kind::Epic, e, buf.as_mut_ptr(), &mut len) },
             SUCCESS
         );
         assert_eq!(len, 33);
+        // SAFETY: `buf` holds the NUL-terminated id string written above.
         assert_eq!(unsafe { from_string(Kind::Epic, buf.as_ptr()) }, e);
     }
 
@@ -244,22 +270,27 @@ mod tests {
         let mut buf = [0 as c_char; 40];
         let mut len = 40;
         assert_eq!(
+            // SAFETY: Invalid handle returns early without touching `buf` or `len`.
             unsafe { to_string(Kind::Product, 0, buf.as_mut_ptr(), &mut len) },
             INVALID_PARAMETERS
         );
         assert_eq!(
+            // SAFETY: Invalid handle returns early without touching `buf` or `len`.
             unsafe { to_string(Kind::Epic, 0, buf.as_mut_ptr(), &mut len) },
             INVALID_PARAMETERS
         );
         assert_eq!(
+            // SAFETY: Invalid handle returns early without touching `buf` or `len`.
             unsafe { to_string(Kind::Product, 0xBAD, buf.as_mut_ptr(), &mut len) },
             INVALID_PARAMETERS
         );
         assert_eq!(
+            // SAFETY: Mismatched handle kind returns early without touching `buf` or `len`.
             unsafe { to_string(Kind::Epic, puid(p), buf.as_mut_ptr(), &mut len) },
             INVALID_PARAMETERS
         );
         assert_eq!(
+            // SAFETY: Mismatched handle kind returns early without touching `buf` or `len`.
             unsafe { to_string(Kind::Product, epic(p), buf.as_mut_ptr(), &mut len) },
             INVALID_PARAMETERS
         );
@@ -267,18 +298,24 @@ mod tests {
 
     #[test]
     fn from_string_rejects_null_empty_and_malformed_hex() {
+        // SAFETY: Null pointer returns early inside `text`.
         assert_eq!(unsafe { from_string(Kind::Product, std::ptr::null()) }, 0);
+        // SAFETY: Null pointer returns early inside `text`.
         assert_eq!(unsafe { from_string(Kind::Epic, std::ptr::null()) }, 0);
+        // SAFETY: Valid NUL-terminated C string literal.
         assert_eq!(unsafe { from_string(Kind::Product, c"".as_ptr()) }, 0);
         assert_eq!(
+            // SAFETY: Valid NUL-terminated C string literal.
             unsafe { from_string(Kind::Product, c"not-valid-hex".as_ptr()) },
             0
         );
         assert_eq!(
+            // SAFETY: Valid NUL-terminated C string literal.
             unsafe { from_string(Kind::Product, c"0102030405060708090a0b0c0d0e0f0".as_ptr()) },
             0
         );
         assert_eq!(
+            // SAFETY: Valid NUL-terminated C string literal.
             unsafe { from_string(Kind::Product, c"0102030405060708090a0b0c0d0e0f001".as_ptr()) },
             0
         );
@@ -286,6 +323,7 @@ mod tests {
         let p = PeerId([0xDE; 16]);
         let upper = CString::new(id_text(p).to_ascii_uppercase()).unwrap();
         assert_eq!(
+            // SAFETY: `upper` is a valid NUL-terminated `CString` alive for the call.
             unsafe { from_string(Kind::Product, upper.as_ptr()) },
             puid(p)
         );
@@ -293,17 +331,22 @@ mod tests {
 
     #[test]
     fn text_and_intern_handle_null_empty_and_embedded_nuls() {
+        // SAFETY: Null pointer returns `None` immediately.
         assert_eq!(unsafe { text(std::ptr::null()) }, None);
+        // SAFETY: Valid NUL-terminated C string literal.
         assert_eq!(unsafe { text(c"".as_ptr()) }, Some(String::new()));
         assert_eq!(
+            // SAFETY: Valid NUL-terminated C string literal.
             unsafe { text(c"hello-eos".as_ptr()) },
             Some("hello-eos".to_string())
         );
         let bad_utf8: [u8; 4] = [b'a', 0xFF, b'b', 0];
+        // SAFETY: `bad_utf8` is a valid NUL-terminated byte slice on the stack.
         let lossy = unsafe { text(bad_utf8.as_ptr().cast()) }.unwrap();
         assert!(lossy.starts_with('a') && lossy.ends_with('b'));
 
         let stripped = intern("alpha\0beta");
+        // SAFETY: `stripped` is an interned NUL-terminated `CString` leaked for process lifetime.
         assert_eq!(unsafe { text(stripped) }.as_deref(), Some("alphabeta"));
         assert_eq!(intern("alpha\0beta"), stripped);
         assert_ne!(intern("unique-a"), intern("unique-b"));
