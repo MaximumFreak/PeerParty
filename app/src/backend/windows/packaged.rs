@@ -59,7 +59,8 @@ pub fn find(exe: &Path) -> Option<Package> {
     let config = read_config(&content).unwrap_or_default();
     let (game, app_id) = pick(exe, &content, &config, &manifest)?;
     let (full_name, family) = names(&name, &publisher, &version, &arch, &resource)?;
-    if !is_installed(&full_name) {
+    let installed_path = registered_path(&full_name)?;
+    if !same_package_dir(&installed_path, &content) {
         return None;
     }
     Some(Package {
@@ -69,18 +70,48 @@ pub fn find(exe: &Path) -> Option<Package> {
     })
 }
 
-/// Whether `full_name` is actually registered as an installed MSIX/AppX package for this
-/// user. Unpackaged WinGDK copies may still carry an `appxmanifest.xml` on disk without
-/// being registered with Windows and must launch as regular Win32 executables.
-fn is_installed(full_name: &str) -> bool {
+/// Returns the registered install path for `full_name` for this user, or `None` if it is
+/// not registered as an installed MSIX/AppX package. Unpackaged WinGDK copies may carry
+/// an `appxmanifest.xml` on disk without being registered and must launch as Win32.
+fn registered_path(full_name: &str) -> Option<PathBuf> {
     use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
     use windows_sys::Win32::Storage::Packaging::Appx::GetPackagePathByFullName;
     let w = wide(full_name);
     let mut len: u32 = 0;
     // SAFETY: `w` is a null-terminated UTF-16 string; passing `len = 0` and a null
-    // output buffer queries package registration without writing to memory.
+    // output buffer queries package registration and required length without writing.
     let rc = unsafe { GetPackagePathByFullName(w.as_ptr(), &mut len, std::ptr::null_mut()) };
-    rc == ERROR_SUCCESS || rc == ERROR_INSUFFICIENT_BUFFER
+    if rc != ERROR_SUCCESS && rc != ERROR_INSUFFICIENT_BUFFER {
+        return None;
+    }
+    if len == 0 {
+        return Some(PathBuf::new());
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `w` is null-terminated and `buf` has capacity for `len` UTF-16 code units.
+    let rc = unsafe { GetPackagePathByFullName(w.as_ptr(), &mut len, buf.as_mut_ptr()) };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let end = (len as usize).saturating_sub(1).min(buf.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..end])))
+}
+
+/// Whether `content` (the folder containing `appxmanifest.xml`) matches the registered
+/// package's install path. When either path cannot be canonicalized (for example due to
+/// `WindowsApps` ACLs), returns `true` so legitimate Store installs are not rejected.
+fn same_package_dir(registered: &Path, content: &Path) -> bool {
+    if registered.as_os_str().is_empty() {
+        return true;
+    }
+    let (Ok(reg), Ok(cur)) = (
+        std::fs::canonicalize(registered),
+        std::fs::canonicalize(content),
+    ) else {
+        return true;
+    };
+    reg.to_string_lossy()
+        .eq_ignore_ascii_case(&cur.to_string_lossy())
 }
 
 /// The program a launch of `exe` runs and the Application that starts it. A package can
@@ -586,9 +617,7 @@ mod tests {
 
     #[test]
     fn unregistered_manifest_is_not_treated_as_packaged() {
-        assert!(!is_installed(
-            "Contoso.NotInstalled_1.0.0.0_x64__h91ms92gdsmmt"
-        ));
+        assert!(registered_path("Contoso.NotInstalled_1.0.0.0_x64__h91ms92gdsmmt").is_none());
         let tmp =
             std::env::temp_dir().join(format!("peerparty-packaged-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -608,5 +637,26 @@ mod tests {
         std::fs::write(&exe, b"").unwrap();
         assert!(find(&exe).is_none());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn registered_path_mismatch_is_rejected() {
+        let base = std::env::temp_dir().join(format!(
+            "peerparty-packaged-dir-test-{}",
+            std::process::id()
+        ));
+        let dir_a = base.join("store");
+        let dir_b = base.join("copy");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        assert!(same_package_dir(&dir_a, &dir_a));
+        assert!(same_package_dir(Path::new(""), &dir_a));
+        assert!(!same_package_dir(&dir_a, &dir_b));
+        // Unreadable / non-existent registered path falls back to true.
+        assert!(same_package_dir(&base.join("missing"), &dir_a));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
