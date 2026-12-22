@@ -137,10 +137,13 @@ pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32
     let mut last_err = 0u32;
     for &h in &job.hwnds {
         let hwnd = h as HWND;
+        // SAFETY: PostMessageW validates the HWND and DBT_DEVNODES_CHANGED carries no pointers.
         let mut ok = unsafe { PostMessageW(hwnd, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0) } != 0;
         let send_iface = |w: usize, buf: &[u32]| -> Result<(), u32> {
             let mut result = 0usize;
-            if unsafe {
+            // SAFETY: buf is a live 4-byte-aligned DEV_BROADCAST_DEVICEINTERFACE_W for the duration
+            // of the synchronous SendMessageTimeoutW call; result is a valid local output pointer.
+            let sent = unsafe {
                 SendMessageTimeoutW(
                     hwnd,
                     WM_DEVICECHANGE,
@@ -150,10 +153,11 @@ pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32
                     DEVICE_CHANGE_TIMEOUT_MS,
                     &mut result,
                 )
-            } != 0
-            {
+            };
+            if sent != 0 {
                 Ok(())
             } else {
+                // SAFETY: GetLastError reads the calling thread's last-error slot immediately.
                 Err(unsafe { GetLastError() })
             }
         };
@@ -190,11 +194,13 @@ pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32
         if let Some(dev) = job.removal_raw_handle
             && dev != 0
         {
+            // SAFETY: PostMessageW validates the HWND; dev is an opaque raw-input handle value.
             let _ = unsafe { PostMessageW(hwnd, WM_INPUT_DEVICE_CHANGE, GIDC_REMOVAL, dev) };
         }
         if let Some(dev) = job.arrival_raw_handle
             && dev != 0
         {
+            // SAFETY: PostMessageW validates the HWND; dev is an opaque raw-input handle value.
             let _ = unsafe { PostMessageW(hwnd, WM_INPUT_DEVICE_CHANGE, GIDC_ARRIVAL, dev) };
         }
     }
@@ -252,8 +258,10 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
     }
     crate::sys::ffi::ffi_fn! {
         unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
+            // SAFETY: EnumWindows passes &mut c from notify_devices_changed synchronously on this thread.
             let c = unsafe { &mut *(l as *mut Collect) };
             let mut pid = 0u32;
+            // SAFETY: pid is a valid local output pointer; Win32 validates the HWND.
             unsafe { GetWindowThreadProcessId(h, &mut pid) };
             if pid == c.pid {
                 c.hwnds.push(h as usize);
@@ -262,9 +270,11 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         }
     }
     let mut c = Collect {
+        // SAFETY: GetCurrentProcessId takes no arguments and always succeeds.
         pid: unsafe { GetCurrentProcessId() },
         hwnds: Vec::new(),
     };
+    // SAFETY: each is an extern "system" callback matching WNDENUMPROC; c stays alive for the call.
     unsafe { EnumWindows(Some(each), &mut c as *mut Collect as isize) };
     // Message-only windows (SDL's and Unity's device watchers) aren't top-level ones:
     // EnumWindows doesn't list them.
@@ -273,12 +283,14 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, HWND_MESSAGE};
         let mut after: HWND = std::ptr::null_mut();
         for _ in 0..4096 {
+            // SAFETY: null class and window names enumerate all message-only child windows.
             let h =
                 unsafe { FindWindowExW(HWND_MESSAGE, after, std::ptr::null(), std::ptr::null()) };
             if h.is_null() {
                 break;
             }
             let mut pid = 0u32;
+            // SAFETY: pid is a valid local output pointer; h is a non-null HWND returned by FindWindowExW.
             unsafe { GetWindowThreadProcessId(h, &mut pid) };
             if pid == c.pid && !c.hwnds.contains(&(h as usize)) && !msg_only.contains(&(h as usize))
             {
@@ -311,9 +323,10 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
             LockLevel::Window,
             "window.raw_devnotify_hwnds",
         );
-        reg.retain(
-            |&h| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } != 0,
-        );
+        reg.retain(|&h| {
+            // SAFETY: IsWindow safely validates whether an integer HWND still refers to a live window.
+            (unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) }) != 0
+        });
         reg.clone()
     };
     let job = DeviceNotifyJob {

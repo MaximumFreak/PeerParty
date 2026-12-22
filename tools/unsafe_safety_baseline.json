@@ -168,16 +168,5 @@
   "hook_voice/src/voice/devices.rs": 24,
   "hook_voice/src/voice/odin/abi_v1.rs": 43,
   "hook_voice/src/voice/odin/abi_v2.rs": 123,
-  "hook_voice/src/voice/vivox/x64.rs": 60,
-  "hook_window/src/msghook.rs": 8,
-  "hook_window/src/pointer.rs": 24,
-  "hook_window/src/window/device.rs": 12,
-  "hook_window/src/window/display.rs": 41,
-  "hook_window/src/window/focus.rs": 40,
-  "hook_window/src/window/messages.rs": 37,
-  "hook_window/src/window/mod.rs": 13,
-  "hook_window/src/window/placement.rs": 36,
-  "hook_window/src/window/zorder.rs": 36,
-  "hook_xboxlive/src/xboxlive/ui.rs": 32,
-  "hook_xboxlive/src/xboxlive/winhttp.rs": 9
+  "hook_voice/src/voice/vivox/x64.rs": 60
 }

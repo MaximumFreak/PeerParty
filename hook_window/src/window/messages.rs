@@ -15,10 +15,17 @@ crate::sys::ffi::ffi_fn! {
     /// A forwarded key isn't made into a second character; it's "translated" all the same
     /// (what `TranslateMessage` says for any key message).
     pub(super) unsafe extern "system" fn detour_translate_message(msg: *const Msg) -> i32 {
-        if !msg.is_null() && forwarded_key(unsafe { (*msg).message }, unsafe { (*msg).lparam }) {
-            return 1;
+        if !msg.is_null() {
+            // SAFETY: msg is non-null and points to a valid Win32 MSG provided by the caller.
+            let (m, l) = unsafe { ((*msg).message, (*msg).lparam) };
+            if forwarded_key(m, l) {
+                return 1;
+            }
         }
-        TRANSLATE.get().map_or(0, |h| unsafe { h.call(msg) })
+        TRANSLATE.get().map_or(0, |h| {
+            // SAFETY: Forwarding original MSG pointer to the detoured TranslateMessage.
+            unsafe { h.call(msg) }
+        })
     }
 }
 
@@ -42,19 +49,33 @@ pub fn track_mouse_flags(flags: u32, focus_spoof: bool) -> Option<u32> {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_track_mouse(t: *mut TrackMouse) -> i32 {
         let Some(h) = TRACK_MOUSE.get() else { return 0 };
-        if t.is_null() || unsafe { (*t).size } as usize != std::mem::size_of::<TrackMouse>() {
+        if t.is_null() {
+            // SAFETY: Forwarding null pointer to TrackMouseEvent so it sets the standard error.
             return unsafe { h.call(t) };
         }
+        // SAFETY: t is non-null and points to a caller-supplied TRACKMOUSEEVENT structure.
+        let size = unsafe { (*t).size } as usize;
+        if size != std::mem::size_of::<TrackMouse>() {
+            // SAFETY: Forwarding original pointer with unexpected size to TrackMouseEvent.
+            return unsafe { h.call(t) };
+        }
+        // SAFETY: t is non-null and its size matches TrackMouse.
         let flags = unsafe { (*t).flags };
         match track_mouse_flags(flags, STATE.focus_spoof.load(Ordering::Relaxed)) {
-            Some(f) if f == flags => unsafe { h.call(t) },
+            Some(f) if f == flags => {
+                // SAFETY: Forwarding unchanged TRACKMOUSEEVENT to the detoured TrackMouseEvent.
+                unsafe { h.call(t) }
+            }
             Some(f) => {
+                // SAFETY: t is non-null and its size matches TrackMouse.
+                let (hwnd, hover_time) = unsafe { ((*t).hwnd, (*t).hover_time) };
                 let mut copy = TrackMouse {
                     size: std::mem::size_of::<TrackMouse>() as u32,
                     flags: f,
-                    hwnd: unsafe { (*t).hwnd },
-                    hover_time: unsafe { (*t).hover_time },
+                    hwnd,
+                    hover_time,
                 };
+                // SAFETY: copy is a valid local TrackMouse passed for the synchronous call.
                 unsafe { h.call(&mut copy) }
             }
             None => 1,
@@ -94,6 +115,7 @@ static COUNTERS: MessageCounters = MessageCounters::new();
 
 pub(super) fn count_dispatched(msg: *const Msg) {
     if STATE.focus_spoof.load(Ordering::Relaxed) && !msg.is_null() {
+        // SAFETY: msg is non-null and points to a valid Win32 MSG provided by DispatchMessage.
         let (m, l) = unsafe { ((*msg).message, (*msg).lparam) };
         match m {
             0x0200 => {
@@ -123,15 +145,18 @@ pub(super) fn count_dispatched(msg: *const Msg) {
 }
 
 fn dispatch_impl(cell: &DetourSlot<DispatchMessageFn>, msg: *const Msg) -> isize {
-    if !msg.is_null()
-        && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe {
-            (*msg).wparam
-        })
-    {
-        return 0;
+    if !msg.is_null() {
+        // SAFETY: msg is non-null and points to a valid Win32 MSG provided by the caller.
+        let (message, wparam) = unsafe { ((*msg).message, (*msg).wparam) };
+        if crate::input::should_suppress_key_msg(message, wparam) {
+            return 0;
+        }
     }
     count_dispatched(msg);
-    cell.call_or(0, |h| unsafe { h.call(msg) })
+    cell.call_or(0, |h| {
+        // SAFETY: Forwarding original MSG pointer to the detoured DispatchMessageA/W.
+        unsafe { h.call(msg) }
+    })
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -152,10 +177,14 @@ pub(super) const WM_MOUSEMOVE_ID: u32 = 0x0200;
 /// When a split-screen game consumes `WM_MOUSEMOVE` directly in `PeekMessage` / `GetMessage`
 /// (bypassing `DispatchMessage` / `focus_proc`), acknowledge `CursorChannel` and refresh
 /// `lparam` from the live projected cursor so coalescing never stalls.
+///
+/// # Safety
+/// If non-null, `msg` must be valid for reads and writes of a `Msg`.
 pub(super) unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
     if !STATE.focus_spoof.load(Ordering::Relaxed) || msg.is_null() {
         return;
     }
+    // SAFETY: Caller guarantees non-null msg is valid for read and write.
     let m = unsafe { &mut *msg };
     if m.message == WM_MOUSEMOVE_ID && m.hwnd != 0 {
         m.lparam = crate::input::on_forwarded_mouse_move(m.hwnd, m.lparam);
@@ -170,9 +199,13 @@ fn peek_message_impl(
     max: u32,
     remove: u32,
 ) -> i32 {
-    let rc = cell.call_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
+    let rc = cell.call_or(0, |h| {
+        // SAFETY: Forwarding original arguments to the detoured PeekMessageA/W.
+        unsafe { h.call(msg, hwnd, min, max, remove) }
+    });
     if rc != 0 && (remove & PM_REMOVE) != 0 {
         let _err = LastErrorGuard::new();
+        // SAFETY: PeekMessage returned nonzero, so msg was populated by Win32.
         unsafe { refresh_dequeued_mouse_move(msg) };
     }
     rc
@@ -185,9 +218,13 @@ fn get_message_impl(
     min: u32,
     max: u32,
 ) -> i32 {
-    let rc = cell.call_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
+    let rc = cell.call_or(-1, |h| {
+        // SAFETY: Forwarding original arguments to the detoured GetMessageA/W.
+        unsafe { h.call(msg, hwnd, min, max) }
+    });
     if rc > 0 {
         let _err = LastErrorGuard::new();
+        // SAFETY: GetMessage returned > 0, so msg was populated by Win32.
         unsafe { refresh_dequeued_mouse_move(msg) };
     }
     rc
@@ -232,9 +269,9 @@ crate::sys::ffi::ffi_fn! {
             let game = live_primary();
             if game != 0 {
                 let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(game as HWND, &mut r) } != 0
-                    && point_in_rect(pt, r)
-                {
+                // SAFETY: r is a valid local output RECT; game is validated by live_primary().
+                let got_rect = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(game as HWND, &mut r) };
+                if got_rect != 0 && point_in_rect(pt, r) {
                     crate::log_throttled!(1, |_| {
                         log!("window: WindowFromPoint({}, {}) spoofed to game window 0x{game:x} (compositor sits in front)", pt.x, pt.y);
                     });
@@ -242,7 +279,10 @@ crate::sys::ffi::ffi_fn! {
                 }
             }
         }
-        WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(pt) })
+        WINDOW_FROM_POINT.get().map_or(0, |h| {
+            // SAFETY: Forwarding original POINT to the detoured WindowFromPoint.
+            unsafe { h.call(pt) }
+        })
     }
 }
 
@@ -258,7 +298,9 @@ pub(super) fn spoof_child_hit(parent: isize, pt: POINT, real: isize) -> isize {
             right: 0,
             bottom: 0,
         };
-        if unsafe { GetClientRect(parent as HWND, &mut r) } != 0 && point_in_rect(pt, r) {
+        // SAFETY: r is a valid local output RECT; parent matches live_primary().
+        let got_rect = unsafe { GetClientRect(parent as HWND, &mut r) };
+        if got_rect != 0 && point_in_rect(pt, r) {
             return parent;
         }
     }
@@ -267,21 +309,30 @@ pub(super) fn spoof_child_hit(parent: isize, pt: POINT, real: isize) -> isize {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_child_window_from_point(parent: isize, pt: POINT) -> isize {
-        let real = CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(parent, pt) });
+        let real = CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured ChildWindowFromPoint.
+            unsafe { h.call(parent, pt) }
+        });
         spoof_child_hit(parent, pt, real)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_child_window_from_point_ex(parent: isize, pt: POINT, flags: u32) -> isize {
-        let real = CHILD_WINDOW_FROM_POINT_EX.get().map_or(0, |h| unsafe { h.call(parent, pt, flags) });
+        let real = CHILD_WINDOW_FROM_POINT_EX.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured ChildWindowFromPointEx.
+            unsafe { h.call(parent, pt, flags) }
+        });
         spoof_child_hit(parent, pt, real)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_real_child_window_from_point(parent: isize, pt: POINT) -> isize {
-        let real = REAL_CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(parent, pt) });
+        let real = REAL_CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured RealChildWindowFromPoint.
+            unsafe { h.call(parent, pt) }
+        });
         spoof_child_hit(parent, pt, real)
     }
 }
@@ -295,16 +346,23 @@ crate::sys::ffi::ffi_fn! {
             // Clear virtual capture before calling Win32 so synchronous WM_CAPTURECHANGED(0)
             // passes through and re-entrant SetCapture in the handler isn't clobbered.
             let prev = VIRTUAL_CAPTURE.with(|c| c.replace(0));
-            let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(0) });
+            let real = SET_CAPTURE.get().map_or(0, |h| {
+                // SAFETY: Forwarding null HWND to the detoured SetCapture.
+                unsafe { h.call(0) }
+            });
             if !STATE.focus_spoof.load(Ordering::Relaxed) {
                 return real;
             }
             return if real != 0 { real } else { prev };
         }
-        let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(hwnd) });
+        let real = SET_CAPTURE.get().map_or(0, |h| {
+            // SAFETY: Forwarding original HWND to the detoured SetCapture.
+            unsafe { h.call(hwnd) }
+        });
         if !STATE.focus_spoof.load(Ordering::Relaxed) {
             return real;
         }
+        // SAFETY: IsWindow safely validates whether hwnd refers to a live window.
         if real == 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as HWND) } == 0 {
             return 0;
         }
@@ -315,11 +373,15 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_capture() -> isize {
-        let real = GET_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
+        let real = GET_CAPTURE.get().map_or(0, |h| {
+            // SAFETY: Forwarding call to the detoured GetCapture.
+            unsafe { h.call() }
+        });
         if real != 0 || !STATE.focus_spoof.load(Ordering::Relaxed) {
             return real;
         }
         let h = VIRTUAL_CAPTURE.with(|c| c.get());
+        // SAFETY: IsWindow safely validates whether h refers to a live window.
         if h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } == 0 {
             VIRTUAL_CAPTURE.with(|c| c.set(0));
             return 0;
@@ -333,7 +395,10 @@ crate::sys::ffi::ffi_fn! {
         // Clear virtual capture before calling Win32 so synchronous WM_CAPTURECHANGED(0)
         // passes through and re-entrant SetCapture in the handler isn't clobbered.
         let had = VIRTUAL_CAPTURE.with(|c| c.replace(0)) != 0;
-        let real = RELEASE_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
+        let real = RELEASE_CAPTURE.get().map_or(0, |h| {
+            // SAFETY: Forwarding call to the detoured ReleaseCapture.
+            unsafe { h.call() }
+        });
         if !STATE.focus_spoof.load(Ordering::Relaxed) {
             return real;
         }
@@ -363,6 +428,7 @@ pub fn log_mouse() {
         format!("({}, {})", last as u16 as i16, (last >> 16) as u16 as i16)
     };
     let mut cursor = POINT_ZERO;
+    // SAFETY: cursor is a valid local output POINT for GetCursorPos.
     let got =
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) } != 0;
     let hwnd = STATE.primary_hwnd.load(Ordering::Relaxed);
@@ -374,6 +440,7 @@ pub fn log_mouse() {
         bottom: 0,
     };
     if hwnd != 0 {
+        // SAFETY: client and rc are valid local output buffers; Win32 validates hwnd.
         unsafe {
             windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd as HWND, &mut client);
             GetClientRect(hwnd as HWND, &mut rc);
@@ -532,6 +599,7 @@ pub fn post_forwarded_input(ev: peerparty_protocol::ipc::WinInput) {
     let h = hwnd as HWND;
     match ev {
         WinInput::MouseMove { x, y, buttons } => {
+            // SAFETY: PostMessageW validates the HWND; mouse move carries no pointers.
             unsafe { PostMessageW(h, WM_MOUSEMOVE_ID, mk_wparam(buttons), point_lparam(x, y)) };
         }
         WinInput::MouseButton {
@@ -542,6 +610,7 @@ pub fn post_forwarded_input(ev: peerparty_protocol::ipc::WinInput) {
             buttons,
         } => {
             if let Some((msg, extra)) = mouse_button_msg(bit, down) {
+                // SAFETY: PostMessageW validates the HWND; mouse button message carries no pointers.
                 unsafe { PostMessageW(h, msg, mk_wparam(buttons) | extra, point_lparam(x, y)) };
             }
         }
@@ -552,13 +621,17 @@ pub fn post_forwarded_input(ev: peerparty_protocol::ipc::WinInput) {
             buttons,
         } => {
             let mut pt = POINT { x, y };
+            // SAFETY: pt is a valid local POINT; ClientToScreen validates h.
             unsafe { ClientToScreen(h, &mut pt) };
             let wp = (((clamp_i16(delta) as u16) as usize) << 16) | mk_wparam(buttons);
+            // SAFETY: PostMessageW validates the HWND; mouse wheel message carries no pointers.
             unsafe { PostMessageW(h, WM_MOUSEWHEEL_ID, wp, point_lparam(pt.x, pt.y)) };
         }
         WinInput::Key { vk, down } => {
+            // SAFETY: MapVirtualKeyW takes integer parameters and cannot dereference memory.
             let scan = unsafe { MapVirtualKeyW(u32::from(vk), 0) };
             let msg = if down { WM_KEYDOWN } else { WM_KEYUP_ID };
+            // SAFETY: PostMessageW validates the HWND; key message carries no pointers.
             unsafe { PostMessageW(h, msg, key_wparam(vk), key_lparam(vk, scan, down)) };
         }
     }

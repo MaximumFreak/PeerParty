@@ -1,6 +1,8 @@
 //! Per-instance window containment, virtual viewport/display spoofing, focus spoofing,
 //! message hooks, and mouse-in-pointer translation for PeerParty's hook.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_input as input;
 pub(crate) use peerparty_hook_rt::host::net;
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys};

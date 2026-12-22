@@ -130,6 +130,7 @@ pub fn attach(exports: &[Export]) -> usize {
     if let Some(a) = find("WinHttpConnect") {
         n += usize::from(arm(
             &CONNECT,
+            // SAFETY: Export address from `winhttp.dll` matches the `Connect` ABI signature.
             unsafe { std::mem::transmute::<*const (), Connect>(a) },
             connect as Connect,
             "WinHttpConnect",
@@ -138,6 +139,7 @@ pub fn attach(exports: &[Export]) -> usize {
     if let Some(a) = find("WinHttpOpenRequest") {
         n += usize::from(arm(
             &OPEN,
+            // SAFETY: Export address from `winhttp.dll` matches the `OpenRequest` ABI signature.
             unsafe { std::mem::transmute::<*const (), OpenRequest>(a) },
             open as OpenRequest,
             "WinHttpOpenRequest",
@@ -147,6 +149,7 @@ pub fn attach(exports: &[Export]) -> usize {
         if let Some(a) = find("WinHttpSendRequest") {
             n += usize::from(arm(
                 &SEND,
+                // SAFETY: Export address from `winhttp.dll` matches the `SendRequest` ABI signature.
                 unsafe { std::mem::transmute::<*const (), SendRequest>(a) },
                 send as SendRequest,
                 "WinHttpSendRequest",
@@ -155,6 +158,7 @@ pub fn attach(exports: &[Export]) -> usize {
         if let Some(a) = find("WinHttpWriteData") {
             n += usize::from(arm(
                 &WRITE,
+                // SAFETY: Export address from `winhttp.dll` matches the `WriteData` ABI signature.
                 unsafe { std::mem::transmute::<*const (), WriteData>(a) },
                 write as WriteData,
                 "WinHttpWriteData",
@@ -173,6 +177,7 @@ where
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn connect(session: usize, server: *const u16, port: u16, reserved: u32) -> usize {
+        // SAFETY: Forwarding arguments verbatim to the original `WinHttpConnect`.
         let h = CONNECT.call_or(0, |orig| unsafe { orig.call(session, server, port, reserved) });
         if h != 0 {
             let _err = LastErrorGuard::new();
@@ -197,6 +202,7 @@ crate::sys::ffi::ffi_fn! {
         accept: usize,
         flags: u32,
     ) -> usize {
+        // SAFETY: Forwarding arguments verbatim to the original `WinHttpOpenRequest`.
         let h = OPEN.call_or(0, |orig| unsafe {
             orig.call(connection, verb, object, version, referrer, accept, flags)
         });
@@ -239,6 +245,7 @@ fn trace_body(request: usize, data: *const u8, len: u32, what: &str) {
     let body = if data.is_null() || len == 0 || !crate::sys::read::readable(data as usize, len) {
         String::new()
     } else {
+        // SAFETY: `data` is non-null and verified readable for `len` bytes (`<= BODY_MAX`).
         unsafe { crate::sys::ffi::bounded_bytes(data, len, BODY_MAX) }
             .map(|b| String::from_utf8_lossy(b).replace(['\r', '\n'], " "))
             .unwrap_or_default()
@@ -260,6 +267,7 @@ crate::sys::ffi::ffi_fn! {
             let _err = LastErrorGuard::new();
             trace_body(request, optional, optional_len, "sent");
         }
+        // SAFETY: Forwarding arguments verbatim to the original `WinHttpSendRequest`.
         SEND.call_or(0, |orig| unsafe {
             orig.call(request, headers, headers_len, optional, optional_len, total, context)
         })
@@ -272,6 +280,7 @@ crate::sys::ffi::ffi_fn! {
             let _err = LastErrorGuard::new();
             trace_body(request, data, len, "sent more");
         }
+        // SAFETY: Forwarding arguments verbatim to the original `WinHttpWriteData`.
         WRITE.call_or(0, |orig| unsafe {
             orig.call(request, data, len, written)
         })

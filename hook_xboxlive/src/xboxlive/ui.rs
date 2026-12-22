@@ -172,6 +172,8 @@ pub fn attach(exports: &[Export]) -> usize {
         return 0;
     };
     super::state().ui.set_module(module_of(e.addr as usize));
+    // SAFETY: `e.addr` is the `QueryApiImpl` export address from `xgameruntime.dll`,
+    // matching the `QueryApi` system ABI signature.
     let target: QueryApi = unsafe { std::mem::transmute(e.addr) };
     usize::from(arm(&QUERY, target, query as QueryApi, "QueryApiImpl"))
 }
@@ -182,16 +184,29 @@ where
 {
     slot.try_arm(target, detour, "xgameui", label, true) == crate::sys::detour::Armed::Hooked
 }
+
+/// # Safety
+///
+/// `obj` must be a valid pointer to a COM-style interface pointer whose vtable has at
+/// least `i + 1` entries.
 unsafe fn slot(obj: usize, i: usize) -> usize {
+    // SAFETY: Caller guarantees `obj` points to a readable vtable pointer.
     let vtbl = unsafe { *(obj as *const *const usize) };
     if vtbl.is_null() {
         return 0;
     }
+    // SAFETY: Caller guarantees slot index `i` is within the object's vtable bounds.
     unsafe { *vtbl.add(i) }
 }
 
 /// The method at `i`, if it's xgameruntime's (a sanity check on the slot numbers).
+///
+/// # Safety
+///
+/// `obj` must be a valid pointer to a COM-style interface pointer whose vtable has at
+/// least `i + 1` entries.
 unsafe fn method(obj: usize, i: usize) -> Option<usize> {
+    // SAFETY: Caller guarantees `obj` and slot `i` satisfy `slot`'s contract.
     let f = unsafe { slot(obj, i) };
     (f != 0
         && super::state()
@@ -203,13 +218,19 @@ unsafe fn method(obj: usize, i: usize) -> Option<usize> {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query(clsid: *const [u8; 16], iid: *const [u8; 16], out: *mut usize) -> i32 {
+        // SAFETY: Forwarding the caller's pointers verbatim to the original `QueryApiImpl`.
         let hr = QUERY.call_or(-1, |orig| unsafe { orig.call(clsid, iid, out) });
         if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() {
             let _err = LastErrorGuard::new();
+            // SAFETY: Non-null checks above guarantee `clsid`, `out`, and `iid` are readable
+            // after `QueryApiImpl` returned success.
             let clsid_val = unsafe { *clsid };
+            // SAFETY: `out` is non-null and initialized on a succeeding `QueryApiImpl`.
             let obj = unsafe { *out };
+            // SAFETY: `iid` is non-null and valid for the duration of the call.
             let iid_val = unsafe { *iid };
             if clsid_val == CLSID_UI && obj != 0 && (iid_val == IID_UI || IID_UI_2_TO_4.contains(&iid_val)) {
+                // SAFETY: `obj` is a valid `IXGameUiImpl*` interface returned by `QueryApiImpl`.
                 unsafe { hook_methods(obj, iid_val != IID_UI) };
             }
             if clsid_val == XNETWORKING
@@ -217,9 +238,12 @@ crate::sys::ffi::ffi_fn! {
                 && !VERIFY.is_armed()
                 && (iid_val == XNETWORKING || iid_val == IID_XNETWORKING_2)
                 && crate::xboxlive::wanted()
+                // SAFETY: `obj` is a valid `IXNetworkingImpl*` interface with `SLOT_VERIFY_CERT`.
                 && let Some(f) = unsafe { method(obj, SLOT_VERIFY_CERT) }
                 && arm(
                     &VERIFY,
+                    // SAFETY: `method` verified `f` lies inside `xgameruntime.dll` at the
+                    // `XNetworkingVerifyServerCertificate` vtable slot.
                     unsafe { std::mem::transmute::<usize, VerifyCert>(f) },
                     verify_cert,
                     "XNetworkingVerifyServerCertificate",
@@ -242,10 +266,12 @@ fn server_cert(
         unsafe extern "system" fn(usize, u32, *mut core::ffi::c_void, *mut u32) -> i32;
     const WINHTTP_OPTION_SERVER_CERT_CONTEXT: u32 = 78;
     let name: Vec<u16> = "winhttp.dll".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `name` is a NUL-terminated UTF-16 string literal.
     let module = unsafe { GetModuleHandleW(name.as_ptr()) };
     if module.is_null() || request == 0 {
         return None;
     }
+    // SAFETY: `WinHttpQueryOption` in `winhttp.dll` matches the `QueryOption` signature.
     let query: QueryOption = unsafe {
         std::mem::transmute(GetProcAddress(
             module,
@@ -255,6 +281,7 @@ fn server_cert(
     let mut cert: *const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT =
         std::ptr::null();
     let mut len = size_of::<usize>() as u32;
+    // SAFETY: `cert` is a properly sized out-pointer for `WINHTTP_OPTION_SERVER_CERT_CONTEXT`.
     let ok = unsafe {
         query(
             request,
@@ -272,6 +299,8 @@ crate::sys::ffi::ffi_fn! {
             let _err = LastErrorGuard::new();
             if let Some(cert) = server_cert(request) {
                 let matched = crate::https::tls::is_peerparty(cert);
+                // SAFETY: `cert` was returned by `WinHttpQueryOption(WINHTTP_OPTION_SERVER_CERT_CONTEXT)`
+                // and must be freed via `CertFreeCertificateContext`.
                 unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };
                 if matched {
                     crate::log_throttled!(2, |n| {
@@ -286,24 +315,33 @@ crate::sys::ffi::ffi_fn! {
         if ours {
             return 0;
         }
+        // SAFETY: Forwarding arguments verbatim to the original `XNetworkingVerifyServerCertificate`.
         VERIFY.call_or(-1, |orig| unsafe { orig.call(this, request, info) })
     }
 }
 
+/// # Safety
+///
+/// `obj` must be a valid `IXGameUiImpl` pointer (or `IXGameUiImpl2`..`4` when `extended`
+/// is true) returned by `xgameruntime.dll`'s `QueryApiImpl`.
 unsafe fn hook_methods(obj: usize, extended: bool) {
     let mut n = 0;
     if !SEND.is_armed()
-        && let (Some(a), Some(r)) =
-            unsafe { (method(obj, SLOT_SEND), method(obj, SLOT_SEND_RESULT)) }
+        // SAFETY: Caller guarantees `obj` implements `IXGameUiImpl` with send-invite slots.
+        && let (Some(a), Some(r)) = unsafe {
+            (method(obj, SLOT_SEND), method(obj, SLOT_SEND_RESULT))
+        }
     {
         n += usize::from(arm(
             &SEND,
+            // SAFETY: `method` verified `a` is inside `xgameruntime.dll` at `SLOT_SEND`.
             unsafe { std::mem::transmute::<usize, SendInvite>(a) },
             send_invite,
             "ShowSendGameInviteAsync",
         ));
         n += usize::from(arm(
             &SEND_RESULT,
+            // SAFETY: `method` verified `r` is inside `xgameruntime.dll` at `SLOT_SEND_RESULT`.
             unsafe { std::mem::transmute::<usize, InviteResult>(r) },
             send_result,
             "ShowSendGameInviteResult",
@@ -311,6 +349,7 @@ unsafe fn hook_methods(obj: usize, extended: bool) {
     }
     if extended
         && !ACTIVITY.is_armed()
+        // SAFETY: Caller guarantees `extended` means `obj` implements `IXGameUiImpl2+`.
         && let (Some(a), Some(r)) = unsafe {
             (
                 method(obj, SLOT_ACTIVITY),
@@ -320,12 +359,14 @@ unsafe fn hook_methods(obj: usize, extended: bool) {
     {
         n += usize::from(arm(
             &ACTIVITY,
+            // SAFETY: `method` verified `a` is inside `xgameruntime.dll` at `SLOT_ACTIVITY`.
             unsafe { std::mem::transmute::<usize, ActivityInvite>(a) },
             activity_invite,
             "ShowMultiplayerActivityGameInviteAsync",
         ));
         n += usize::from(arm(
             &ACTIVITY_RESULT,
+            // SAFETY: `method` verified `r` is inside `xgameruntime.dll` at `SLOT_ACTIVITY_RESULT`.
             unsafe { std::mem::transmute::<usize, InviteResult>(r) },
             activity_result,
             "ShowMultiplayerActivityGameInviteResult",
@@ -337,16 +378,25 @@ unsafe fn hook_methods(obj: usize, extended: bool) {
 }
 
 /// Calls method `i` of the runtime's threading object.
+///
+/// # Safety
+///
+/// Must be called after `QUERY` is armed; `f` receives a valid `IXThreadingImpl` pointer
+/// that is released before returning.
 unsafe fn threading<R>(f: impl FnOnce(usize) -> R) -> Option<R> {
     let mut obj = 0usize;
+    // SAFETY: `THREADING` GUID pointers and `&mut obj` are valid for `QueryApiImpl`.
     let hr = unsafe { QUERY.get()?.call(&THREADING, &THREADING, &mut obj) };
     if hr < 0 || obj == 0 {
         log!("xgameui: no XThreadingImpl ({hr:#x})");
         return None;
     }
     let r = f(obj);
+    // SAFETY: `obj` is a valid COM interface returned by `QueryApiImpl` with `Release` at slot 2.
     if let Some(rel) = unsafe { method(obj, 2) } {
+        // SAFETY: `method` verified slot 2 lies in `xgameruntime.dll` and matches `IUnknown::Release`.
         let release: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(rel) };
+        // SAFETY: Releases the reference acquired from `QueryApiImpl` above.
         unsafe { release(obj) };
     }
     Some(r)
@@ -369,6 +419,8 @@ fn take(async_block: usize, what: &str) -> Option<i32> {
     }
     // Marked before it starts: the game may ask for the result as soon as it's done.
     super::state().ui.mark_ours(async_block);
+    // SAFETY: `threading` yields a valid `IXThreadingImpl` and `SLOT_RUN` is verified
+    // inside `xgameruntime.dll` with the `XAsyncRun` signature.
     let hr = unsafe {
         threading(|t| {
             let Some(run_addr) = method(t, SLOT_RUN) else {
@@ -392,6 +444,8 @@ fn result(async_block: usize) -> Option<i32> {
     if !super::state().ui.is_ours(async_block) {
         return None;
     }
+    // SAFETY: `threading` yields a valid `IXThreadingImpl` and `SLOT_GET_STATUS` is
+    // verified inside `xgameruntime.dll` with the `XAsyncGetStatus` signature.
     let hr = unsafe {
         threading(|t| {
             let Some(status_addr) = method(t, SLOT_GET_STATUS) else {
@@ -412,6 +466,7 @@ fn result(async_block: usize) -> Option<i32> {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn activity_invite(this: usize, async_block: usize, user: usize) -> i32 {
         take(async_block, "ShowMultiplayerActivityGameInvite").unwrap_or_else(|| {
+            // SAFETY: Forwarding arguments verbatim to the original method.
             ACTIVITY
                 .get()
                 .map_or(-1, |orig| unsafe { orig.call(this, async_block, user) })
@@ -422,6 +477,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn activity_result(this: usize, async_block: usize) -> i32 {
         result(async_block).unwrap_or_else(|| {
+            // SAFETY: Forwarding arguments verbatim to the original method.
             ACTIVITY_RESULT
                 .get()
                 .map_or(-1, |orig| unsafe { orig.call(this, async_block) })
@@ -441,6 +497,7 @@ crate::sys::ffi::ffi_fn! {
         context: usize,
     ) -> i32 {
         take(async_block, "ShowSendGameInvite").unwrap_or_else(|| {
+            // SAFETY: Forwarding arguments verbatim to the original method.
             SEND.get().map_or(-1, |orig| unsafe {
                 orig.call(this, async_block, user, config, template, session, text, context)
             })
@@ -451,6 +508,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn send_result(this: usize, async_block: usize) -> i32 {
         result(async_block).unwrap_or_else(|| {
+            // SAFETY: Forwarding arguments verbatim to the original method.
             SEND_RESULT
                 .get()
                 .map_or(-1, |orig| unsafe { orig.call(this, async_block) })

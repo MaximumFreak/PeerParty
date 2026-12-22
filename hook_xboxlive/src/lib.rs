@@ -1,6 +1,8 @@
 //! Xbox Live friends, profile, presence, privacy, MPSD sessions, RTA WebSocket, Multiplayer
 //! Activity, GDK UI, and WinHTTP trace layer for PeerParty.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
 pub(crate) use peerparty_hook_rt::host::{https, invite, ipc, net, overlay};

@@ -29,6 +29,7 @@ use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::sys::pe::Export;
 use crate::sys::win::{LastErrorGuard, proc_addr, wide};
 
+mod arm;
 mod device;
 mod display;
 mod focus;
@@ -70,6 +71,7 @@ use placement::*;
 use zorder::*;
 
 fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
+    // SAFETY: `wide(name)` is NUL-terminated UTF-16 valid for the duration of the call.
     let m =
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide(name).as_ptr()) };
     (!m.is_null()).then_some(m)
@@ -603,6 +605,7 @@ fn attach_late(slot: u32) {
     }
     if virtual_size().is_some()
         && let Some(kb) = module("kernelbase.dll")
+        // SAFETY: `kb` is a loaded PE module handle returned by `GetModuleHandleW("kernelbase.dll")`.
         && let Ok(table) = unsafe { crate::sys::pe::exports(kb.cast()) }
     {
         let n = crate::screen_prefs::attach_kernelbase(&table.code);
@@ -647,14 +650,18 @@ fn enable_dpi_awareness() {
         type SetAware = unsafe extern "system" fn() -> i32;
         const DPI_PER_MONITOR_V2: isize = -4;
         if let Some(a) = proc_addr(u32_mod, c"SetProcessDpiAwarenessContext") {
+            // SAFETY: `a` is the `user32.dll!SetProcessDpiAwarenessContext` export.
             let f: SetCtx = unsafe { std::mem::transmute(a) };
+            // SAFETY: `DPI_PER_MONITOR_V2` (-4) is a documented Windows DPI context constant.
             if unsafe { f(DPI_PER_MONITOR_V2) } != 0 {
                 log!("window: enabled Per-Monitor V2 DPI awareness for this split-screen copy");
             }
             return;
         }
         if let Some(a) = proc_addr(u32_mod, c"SetProcessDPIAware") {
+            // SAFETY: `a` is the `user32.dll!SetProcessDPIAware` export.
             let f: SetAware = unsafe { std::mem::transmute(a) };
+            // SAFETY: `SetProcessDPIAware` takes no arguments.
             if unsafe { f() } != 0 {
                 log!("window: enabled system DPI awareness for this split-screen copy");
             }
@@ -669,7 +676,9 @@ fn disable_window_ghosting() {
     STATE.ghosting_done.call_once(|| {
         type DisableGhosting = unsafe extern "system" fn();
         if let Some(a) = proc_addr(u32_mod, c"DisableProcessWindowsGhosting") {
+            // SAFETY: `a` is the `user32.dll!DisableProcessWindowsGhosting` export.
             let f: DisableGhosting = unsafe { std::mem::transmute(a) };
+            // SAFETY: `DisableProcessWindowsGhosting` takes no arguments.
             unsafe { f() };
             log!("window: disabled DWM window ghosting for this split-screen copy");
         }
@@ -710,363 +719,7 @@ fn hook_exports(exports: &[Export]) -> usize {
     arm_user32(&crate::sys::detour::Source::Exports(exports))
 }
 
-/// The user32 hooks, from its export list or from the loaded module (once).
-fn arm_user32(src: &crate::sys::detour::Source) -> usize {
-    let mut n = 0;
-    macro_rules! one {
-        ($cell:expr, $sym:literal, $ty:ty, $detour:ident) => {
-            n += crate::sys::detour::arm_from(
-                src,
-                $cell.as_once_lock(),
-                $sym,
-                $detour as $ty,
-                "window",
-            );
-        };
-    }
-    one!(
-        GET_METRICS,
-        c"GetSystemMetrics",
-        GetSystemMetricsFn,
-        detour_get_system_metrics
-    );
-    one!(
-        SYSTEM_PARAMETERS_INFO_W,
-        c"SystemParametersInfoW",
-        SystemParametersInfoFn,
-        detour_system_parameters_info_w
-    );
-    one!(
-        SYSTEM_PARAMETERS_INFO_A,
-        c"SystemParametersInfoA",
-        SystemParametersInfoFn,
-        detour_system_parameters_info_a
-    );
-    one!(
-        MONITOR_INFO_W,
-        c"GetMonitorInfoW",
-        GetMonitorInfoFn,
-        detour_get_monitor_info_w
-    );
-    one!(
-        MONITOR_INFO_A,
-        c"GetMonitorInfoA",
-        GetMonitorInfoFn,
-        detour_get_monitor_info_a
-    );
-    one!(
-        ENUM_DISP_W,
-        c"EnumDisplaySettingsW",
-        EnumDisplaySettingsWFn,
-        detour_enum_display_w
-    );
-    one!(
-        ENUM_DISP_A,
-        c"EnumDisplaySettingsA",
-        EnumDisplaySettingsAFn,
-        detour_enum_display_a
-    );
-    one!(
-        GET_FOREGROUND,
-        c"GetForegroundWindow",
-        GetForegroundWindowFn,
-        detour_get_foreground
-    );
-    one!(
-        SET_FOREGROUND,
-        c"SetForegroundWindow",
-        SetForegroundWindowFn,
-        detour_set_foreground_window
-    );
-    one!(
-        BRING_TO_TOP,
-        c"BringWindowToTop",
-        BringWindowToTopFn,
-        detour_bring_window_to_top
-    );
-    one!(
-        GET_ACTIVE,
-        c"GetActiveWindow",
-        GetActiveWindowFn,
-        detour_get_active
-    );
-    one!(GET_FOCUS, c"GetFocus", GetFocusFn, detour_get_focus);
-    one!(
-        REGISTER_RAW_INPUT,
-        c"RegisterRawInputDevices",
-        RegisterRawInputDevicesFn,
-        detour_register_raw_input
-    );
-    one!(
-        CREATE_WINDOW_EX_W,
-        c"CreateWindowExW",
-        CreateWindowExWFn,
-        detour_create_window_ex_w
-    );
-    one!(
-        CREATE_WINDOW_EX_A,
-        c"CreateWindowExA",
-        CreateWindowExAFn,
-        detour_create_window_ex_a
-    );
-    one!(
-        CREATE_DIALOG_PARAM_W,
-        c"CreateDialogParamW",
-        CreateDialogParamWFn,
-        detour_create_dialog_param_w
-    );
-    one!(
-        CREATE_DIALOG_PARAM_A,
-        c"CreateDialogParamA",
-        CreateDialogParamAFn,
-        detour_create_dialog_param_a
-    );
-    one!(
-        CREATE_DIALOG_INDIRECT_PARAM_W,
-        c"CreateDialogIndirectParamW",
-        CreateDialogIndirectParamFn,
-        detour_create_dialog_indirect_param_w
-    );
-    one!(
-        CREATE_DIALOG_INDIRECT_PARAM_A,
-        c"CreateDialogIndirectParamA",
-        CreateDialogIndirectParamFn,
-        detour_create_dialog_indirect_param_a
-    );
-    one!(
-        SET_WINDOW_POS,
-        c"SetWindowPos",
-        SetWindowPosFn,
-        detour_set_window_pos
-    );
-    one!(MOVE_WINDOW, c"MoveWindow", MoveWindowFn, detour_move_window);
-    one!(
-        SET_WINDOW_PLACEMENT,
-        c"SetWindowPlacement",
-        SetWindowPlacementFn,
-        detour_set_window_placement
-    );
-    one!(
-        SET_WINDOW_DISPLAY_AFFINITY,
-        c"SetWindowDisplayAffinity",
-        SetWindowDisplayAffinityFn,
-        detour_set_window_display_affinity
-    );
-    one!(
-        MONITOR_FROM_WINDOW,
-        c"MonitorFromWindow",
-        MonitorFromWindowFn,
-        detour_monitor_from_window
-    );
-    one!(
-        MONITOR_FROM_RECT,
-        c"MonitorFromRect",
-        MonitorFromRectFn,
-        detour_monitor_from_rect
-    );
-    one!(
-        MONITOR_FROM_POINT,
-        c"MonitorFromPoint",
-        MonitorFromPointFn,
-        detour_monitor_from_point
-    );
-    one!(
-        SET_LONG_W,
-        c"SetWindowLongW",
-        SetWindowLongFn,
-        detour_set_window_long_w
-    );
-    one!(
-        SET_LONG_A,
-        c"SetWindowLongA",
-        SetWindowLongFn,
-        detour_set_window_long_a
-    );
-    one!(
-        SET_LONG_PTR_W,
-        c"SetWindowLongPtrW",
-        SetWindowLongPtrFn,
-        detour_set_window_long_ptr_w
-    );
-    one!(
-        SET_LONG_PTR_A,
-        c"SetWindowLongPtrA",
-        SetWindowLongPtrFn,
-        detour_set_window_long_ptr_a
-    );
-    #[cfg(target_pointer_width = "64")]
-    {
-        one!(
-            GET_LONG_PTR_W,
-            c"GetWindowLongPtrW",
-            GetWindowLongPtrFn,
-            detour_get_window_long_ptr_w
-        );
-        one!(
-            GET_LONG_PTR_A,
-            c"GetWindowLongPtrA",
-            GetWindowLongPtrFn,
-            detour_get_window_long_ptr_a
-        );
-    }
-    #[cfg(target_pointer_width = "32")]
-    {
-        one!(
-            GET_LONG_PTR_W,
-            c"GetWindowLongW",
-            GetWindowLongPtrFn,
-            detour_get_window_long_ptr_w
-        );
-        one!(
-            GET_LONG_PTR_A,
-            c"GetWindowLongA",
-            GetWindowLongPtrFn,
-            detour_get_window_long_ptr_a
-        );
-    }
-    one!(SHOW_WINDOW, c"ShowWindow", ShowWindowFn, detour_show_window);
-    one!(
-        REDRAW_WINDOW,
-        c"RedrawWindow",
-        RedrawWindowFn,
-        detour_redraw_window
-    );
-    one!(
-        DESTROY_WINDOW,
-        c"DestroyWindow",
-        DestroyWindowFn,
-        detour_destroy_window
-    );
-    one!(
-        ENUM_DISP_EX_W,
-        c"EnumDisplaySettingsExW",
-        EnumDisplaySettingsExWFn,
-        detour_enum_display_ex_w
-    );
-    one!(
-        ENUM_DISP_EX_A,
-        c"EnumDisplaySettingsExA",
-        EnumDisplaySettingsExAFn,
-        detour_enum_display_ex_a
-    );
-    one!(
-        GET_METRICS_DPI,
-        c"GetSystemMetricsForDpi",
-        GetSystemMetricsForDpiFn,
-        detour_get_system_metrics_for_dpi
-    );
-    one!(
-        ENUM_MONITORS,
-        c"EnumDisplayMonitors",
-        EnumDisplayMonitorsFn,
-        detour_enum_display_monitors
-    );
-    one!(
-        TRANSLATE,
-        c"TranslateMessage",
-        TranslateMessageFn,
-        detour_translate_message
-    );
-    one!(
-        TRACK_MOUSE,
-        c"TrackMouseEvent",
-        TrackMouseEventFn,
-        detour_track_mouse
-    );
-    one!(
-        DISPATCH_W,
-        c"DispatchMessageW",
-        DispatchMessageFn,
-        detour_dispatch_w
-    );
-    one!(
-        DISPATCH_A,
-        c"DispatchMessageA",
-        DispatchMessageFn,
-        detour_dispatch_a
-    );
-    one!(
-        PEEK_MSG_W,
-        c"PeekMessageW",
-        PeekMessageFn,
-        detour_peek_message_w
-    );
-    one!(
-        PEEK_MSG_A,
-        c"PeekMessageA",
-        PeekMessageFn,
-        detour_peek_message_a
-    );
-    one!(
-        GET_MSG_W,
-        c"GetMessageW",
-        GetMessageFn,
-        detour_get_message_w
-    );
-    one!(
-        GET_MSG_A,
-        c"GetMessageA",
-        GetMessageFn,
-        detour_get_message_a
-    );
-    one!(
-        WINDOW_FROM_POINT,
-        c"WindowFromPoint",
-        WindowFromPointFn,
-        detour_window_from_point
-    );
-    one!(
-        CHILD_WINDOW_FROM_POINT,
-        c"ChildWindowFromPoint",
-        ChildWindowFromPointFn,
-        detour_child_window_from_point
-    );
-    one!(
-        CHILD_WINDOW_FROM_POINT_EX,
-        c"ChildWindowFromPointEx",
-        ChildWindowFromPointExFn,
-        detour_child_window_from_point_ex
-    );
-    one!(
-        REAL_CHILD_WINDOW_FROM_POINT,
-        c"RealChildWindowFromPoint",
-        ChildWindowFromPointFn,
-        detour_real_child_window_from_point
-    );
-    one!(SET_CAPTURE, c"SetCapture", SetCaptureFn, detour_set_capture);
-    one!(GET_CAPTURE, c"GetCapture", GetCaptureFn, detour_get_capture);
-    one!(
-        RELEASE_CAPTURE,
-        c"ReleaseCapture",
-        ReleaseCaptureFn,
-        detour_release_capture
-    );
-    one!(
-        CHANGE_DISPLAY_EX_W,
-        c"ChangeDisplaySettingsExW",
-        ChangeDisplayExFn,
-        detour_change_display_ex_w
-    );
-    one!(
-        CHANGE_DISPLAY_EX_A,
-        c"ChangeDisplaySettingsExA",
-        ChangeDisplayExFn,
-        detour_change_display_ex_a
-    );
-    one!(
-        CHANGE_DISPLAY_W,
-        c"ChangeDisplaySettingsW",
-        ChangeDisplayFn,
-        detour_change_display_w
-    );
-    one!(
-        CHANGE_DISPLAY_A,
-        c"ChangeDisplaySettingsA",
-        ChangeDisplayFn,
-        detour_change_display_a
-    );
-    n + crate::pointer::arm(src) + crate::msghook::arm(src)
-}
+use arm::arm_user32;
 
 const POINT_ZERO: windows_sys::Win32::Foundation::POINT =
     windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
@@ -1080,6 +733,7 @@ pub fn game_window() -> usize {
 /// answered with a dead window would send the game after nothing.
 fn live_primary() -> isize {
     let h = STATE.primary_hwnd.load(Ordering::Relaxed);
+    // SAFETY: `IsWindow` accepts any `HWND` handle safely.
     if h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } != 0 {
         h as isize
     } else {
@@ -1126,7 +780,10 @@ fn record_contained_created(hwnd: usize) {
         return;
     }
     if list.len() >= MAX_CONTAINED_TRACKED {
-        list.retain(|&h| unsafe { IsWindow(h as HWND) } != 0);
+        list.retain(|&h| {
+            // SAFETY: `IsWindow` accepts any `HWND` handle safely.
+            (unsafe { IsWindow(h as HWND) }) != 0
+        });
     }
     if list.len() < MAX_CONTAINED_TRACKED {
         list.push(hwnd);
@@ -1154,6 +811,7 @@ fn maybe_promote_contained(h: isize) {
         return;
     }
     let cur = live_primary() as usize;
+    // SAFETY: `IsWindowVisible` accepts any `HWND` handle safely.
     let cur_visible = cur != 0 && unsafe { IsWindowVisible(cur as HWND) } != 0;
     if should_promote_created(cur, cur_visible, false, hwnd, false, true) {
         if cur != 0 {
@@ -1171,8 +829,10 @@ fn maybe_promote_contained(h: isize) {
 fn note_created_window(hwnd: usize, was_created_visible: bool) {
     record_contained_created(hwnd);
     let cur = live_primary() as usize;
+    // SAFETY: `IsWindowVisible` accepts any `HWND` handle safely.
     let cur_visible = cur != 0 && unsafe { IsWindowVisible(cur as HWND) } != 0;
     let drawn = STATE.primary_drawn.load(Ordering::Acquire);
+    // SAFETY: `IsWindowVisible` accepts any `HWND` handle safely.
     let cand_visible =
         was_created_visible || (hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0);
     if should_promote_created(cur, cur_visible, drawn, hwnd, cand_visible, false) {
