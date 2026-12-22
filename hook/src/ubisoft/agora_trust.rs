@@ -10,6 +10,7 @@ mod x86 {
     use crate::log;
     use crate::sys::detour::{Armed, DetourSlot};
     use crate::sys::scan::{self, Found, Pattern};
+    use crate::sys::win::LastErrorGuard;
 
     /// (signature, its length, what it is over, its length, the key) -> 0 when it is good.
     type Verify = unsafe extern "C" fn(*const u8, u32, *const u8, u32, usize) -> i32;
@@ -24,26 +25,35 @@ mod x86 {
     /// Longer than any certificate the game takes.
     const MAX_CERTIFICATE: u32 = 0x2000;
 
-    unsafe extern "C" fn verify(
-        signature: *const u8,
-        signature_len: u32,
-        body: *const u8,
-        len: u32,
-        key: usize,
-    ) -> i32 {
-        if len <= MAX_CERTIFICATE && crate::sys::read::readable(body as usize, len as usize) {
-            // SAFETY: the game passes `len` bytes at `body`, checked readable just above, and
-            // keeps them until this returns.
-            let body = unsafe { std::slice::from_raw_parts(body, len as usize) };
-            if peerparty_hook_ubisoft::is_our_certificate(body) {
-                log!("ubisoft agora: PeerParty's certificate taken");
-                return 0;
+    crate::sys::ffi::ffi_fn! {
+        unsafe extern "C" fn verify(
+            signature: *const u8,
+            signature_len: u32,
+            body: *const u8,
+            len: u32,
+            key: usize,
+        ) -> i32 = 1; {
+            {
+                let _last_err = LastErrorGuard::new();
+                if !body.is_null()
+                    && len > 0
+                    && len <= MAX_CERTIFICATE
+                    && crate::sys::read::readable(body as usize, len as usize)
+                {
+                    // SAFETY: `body` is non-null, `len` is in `1..=MAX_CERTIFICATE`, checked
+                    // readable just above, and kept alive by the game until this returns.
+                    let body = unsafe { std::slice::from_raw_parts(body, len as usize) };
+                    if peerparty_hook_ubisoft::is_our_certificate(body) {
+                        log!("ubisoft agora: PeerParty's certificate taken");
+                        return 0;
+                    }
+                }
             }
+            // SAFETY: the game's own function, given the arguments it was called with.
+            VERIFY.call_or(1, |d| unsafe {
+                d.call(signature, signature_len, body, len, key)
+            })
         }
-        // SAFETY: the game's own function, given the arguments it was called with.
-        VERIFY.call_or(1, |d| unsafe {
-            d.call(signature, signature_len, body, len, key)
-        })
     }
 
     /// Looks for the check in the game's own program, once.
