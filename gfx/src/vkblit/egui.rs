@@ -131,6 +131,7 @@ impl VulkanEgui {
                 unnormalized: 0,
             };
             let mut s = 0u64;
+            // SAFETY: `dev` is a live Vulkan device and `si` is valid for the duration of this call.
             (unsafe { (g.f.create_sampler)(dev, &si, 0, &mut s) } == 0).then_some(s)
         };
         let ok = (|| {
@@ -145,6 +146,7 @@ impl VulkanEgui {
                 size_count: 2,
                 sizes: sizes.as_ptr(),
             };
+            // SAFETY: `dev` is a live Vulkan device and `dpi` points to `sizes` on the stack for this call.
             if unsafe { (g.f.create_desc_pool)(dev, &dpi, 0, &mut e.desc_pool) } != 0 {
                 return None;
             }
@@ -159,6 +161,7 @@ impl VulkanEgui {
                 push_count: 1,
                 pushes: &push_range,
             };
+            // SAFETY: `dev` is a live Vulkan device and `g.set_layout` / `push_range` remain valid for this call.
             if unsafe { (g.f.create_pipeline_layout)(dev, &pli, 0, &mut e.pipeline_layout) } != 0 {
                 return None;
             }
@@ -169,6 +172,7 @@ impl VulkanEgui {
                 size: std::mem::size_of_val(&EGUI_VERT),
                 code: EGUI_VERT.as_ptr(),
             };
+            // SAFETY: `dev` is a live Vulkan device and `EGUI_VERT` is a valid static SPIR-V slice.
             if unsafe { (g.f.create_shader)(dev, &vi, 0, &mut e.vert) } != 0 {
                 return None;
             }
@@ -179,6 +183,7 @@ impl VulkanEgui {
                 size: std::mem::size_of_val(&EGUI_FRAG),
                 code: EGUI_FRAG.as_ptr(),
             };
+            // SAFETY: `dev` is a live Vulkan device and `EGUI_FRAG` is a valid static SPIR-V slice.
             if unsafe { (g.f.create_shader)(dev, &fi, 0, &mut e.frag) } != 0 {
                 return None;
             }
@@ -204,6 +209,7 @@ impl VulkanEgui {
             range: [1, 0, 1, 0, 1],
         };
         let mut view = 0u64;
+        // SAFETY: `dev` and `image` are valid Vulkan handles and `vi` lives on the stack for this call.
         if unsafe { (g.f.create_view)(dev, &vi, 0, &mut view) } != 0 {
             return None;
         }
@@ -215,7 +221,9 @@ impl VulkanEgui {
             layouts: &g.set_layout,
         };
         let mut set = 0u64;
+        // SAFETY: `dev`, `self.desc_pool`, and `g.set_layout` are valid Vulkan handles for this call.
         if unsafe { (g.f.alloc_sets)(dev, &ai, &mut set) } != 0 {
+            // SAFETY: `view` was just created on `dev` and is unused.
             unsafe { (g.f.destroy_view)(dev, view, 0) };
             return None;
         }
@@ -260,6 +268,7 @@ impl VulkanEgui {
                 texel: 0,
             },
         ];
+        // SAFETY: `dev`, `set`, `view`, `sampler`, and both `ImageDesc` entries remain valid for this call.
         unsafe { (g.f.update_sets)(dev, 2, writes.as_ptr(), 0, 0) };
         Some((view, set))
     }
@@ -404,6 +413,7 @@ impl VulkanEgui {
             base_index: -1,
         };
         let mut pipe = 0u64;
+        // SAFETY: `dev`, `self.pipeline_layout`, `pass`, shaders, and all referenced pipeline state structs are valid for this call.
         if unsafe { (g.f.create_pipelines)(dev, 0, 1, &pi, 0, &mut pipe) } != 0 || pipe == 0 {
             return None;
         }
@@ -413,6 +423,7 @@ impl VulkanEgui {
 
     pub(super) fn finish_slot(&mut self, slot: usize, dev: usize, fx: &DeviceFns, g: &Gfx) {
         for old in self.retired[slot].drain(..) {
+            // SAFETY: Called only after the fence for `slot` has signaled, so no GPU work references these retired resources.
             unsafe {
                 if old.set != 0 {
                     let _ = (g.f.free_sets)(dev, self.desc_pool, 1, &old.set);
@@ -438,6 +449,7 @@ impl VulkanEgui {
                 .into_iter()
                 .flatten()
                 {
+                    // SAFETY: Called during teardown after waiting for all in-flight submissions.
                     unsafe {
                         (fx.destroy_buffer)(dev, buf.buffer, 0);
                         (fx.free_mem)(dev, buf.memory, 0);
@@ -445,6 +457,7 @@ impl VulkanEgui {
                 }
             }
             for (_, tex) in self.textures.drain() {
+                // SAFETY: Called during teardown after waiting for all in-flight submissions.
                 unsafe {
                     if tex.set != 0 {
                         let _ = (g.f.free_sets)(dev, self.desc_pool, 1, &tex.set);
@@ -457,6 +470,7 @@ impl VulkanEgui {
                 }
             }
         }
+        // SAFETY: Called during teardown after waiting for all in-flight submissions or on failed init.
         unsafe {
             for (_, pipe) in self.pipelines.drain() {
                 (g.f.destroy_pipeline)(dev, pipe, 0);
@@ -493,6 +507,7 @@ fn ensure_host_buf(
         return true;
     }
     if let Some(old) = slot_buf.take() {
+        // SAFETY: Callers ensure `slot_buf` belongs to a frame slot whose fence has signaled before resizing/destroying it.
         unsafe {
             (blitter.fx.destroy_buffer)(blitter.dev, old.buffer, 0);
             (blitter.fx.free_mem)(blitter.dev, old.memory, 0);
@@ -598,6 +613,7 @@ impl Blitter {
                     continue;
                 };
                 let Some((view, set)) = egui.alloc_tex_set(self.dev, g, image, linear) else {
+                    // SAFETY: `image` and `mem` were just allocated and are unused because descriptor allocation failed.
                     unsafe {
                         (self.fx.destroy_image)(self.dev, image, 0);
                         (self.fx.free_mem)(self.dev, mem, 0);
@@ -639,6 +655,7 @@ impl Blitter {
             for (id, w, h, bytes) in dirty_ids {
                 if let (Some(c), Some(t)) = (cache.get(&id), egui.textures.get_mut(&(cache_id, id)))
                 {
+                    // SAFETY: `upload_stage[slot]` is sized for `total_bytes`, `off + bytes <= total_bytes`, and `c.rgba` has at least `bytes`.
                     unsafe {
                         std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes)
                     };
@@ -692,6 +709,7 @@ impl Blitter {
                 egui.slot_key[slot] = (0, 0, 0, 0);
                 return false;
             }
+            // SAFETY: `vb[slot]` and `ib[slot]` are persistently mapped buffers allocated for at least `vb_bytes` and `ib_bytes`.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     egui.verts_scratch.as_ptr() as *const u8,
@@ -734,6 +752,7 @@ impl Blitter {
                 ));
             }
         }
+        // SAFETY: `cmd` is in the recording state for `slot` and all image/buffer handles and barrier slices remain valid for this call.
         unsafe {
             if !self.barriers_scratch.is_empty() {
                 (self.fx.barrier)(
@@ -808,6 +827,7 @@ impl Blitter {
         let cache_id = egui.slot_key[slot].0;
         let screen_size = [size.0 as f32, size.1 as f32];
         let zero_off = 0u64;
+        // SAFETY: `cmd` is inside an active compatible render pass, and `pipe`, `vb_buf`, `ib_buf`, descriptor sets, and push data are all live.
         unsafe {
             (g.f.bind_pipeline)(cmd, 0, pipe);
             (g.f.push_raw)(

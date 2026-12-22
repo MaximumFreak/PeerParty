@@ -84,6 +84,7 @@ pub(super) fn query_host_dmabuf_caps(
         p_next: (&mut id_props as *mut VkPhysicalDeviceIDProperties).cast::<c_void>(),
         properties_raw: [0u64; 128],
     };
+    // SAFETY: `phys` is a valid physical device handle and `props2`/`id_props` remain valid for the call.
     unsafe { get_props2(phys, &mut props2) };
     if id_props.device_uuid == [0u8; 16] {
         return None;
@@ -127,6 +128,7 @@ pub(super) fn query_host_dmabuf_caps(
                     .cast::<c_void>(),
                 format_properties: VkFormatProperties::default(),
             };
+            // SAFETY: `phys` is a valid physical device handle and `fmt_props`/`mod_list` live on the stack for this call.
             unsafe { get_fmt2(phys, vk_format, &mut fmt_props) };
             let count = (mod_list.drm_format_modifier_count as usize).min(256);
             if count == 0 {
@@ -135,6 +137,7 @@ pub(super) fn query_host_dmabuf_caps(
             let mut entries = vec![VkDrmFormatModifierPropertiesEXT::default(); count];
             mod_list.drm_format_modifier_count = count as u32;
             mod_list.p_drm_format_modifier_properties = entries.as_mut_ptr();
+            // SAFETY: `entries` has capacity `count` matching `mod_list.drm_format_modifier_count`.
             unsafe { get_fmt2(phys, vk_format, &mut fmt_props) };
 
             let mut modifiers = Vec::new();
@@ -187,6 +190,7 @@ pub(super) fn query_host_dmabuf_caps(
                         .cast::<c_void>(),
                     image_format_properties: VkImageFormatProperties::default(),
                 };
+                // SAFETY: `phys` is a valid physical device handle and `img_info`/`img_props` and their `p_next` chains live on the stack for this call.
                 if unsafe { get_img_fmt2(phys, &img_info, &mut img_props) } == 0
                     && (ext_props
                         .external_memory_properties
@@ -297,6 +301,7 @@ impl Blitter {
             if let Some(g) = self.gfx.as_ref() {
                 g.free_image_set(self.dev, slot.view, slot.set);
             }
+            // SAFETY: The caller waits for all in-flight submissions referencing these slots before dropping them.
             unsafe {
                 (self.fx.destroy_image)(self.dev, slot.image, 0);
                 (self.fx.free_mem)(self.dev, slot.mem, 0);
@@ -321,6 +326,7 @@ impl Blitter {
             if self.free_temp_sems.len() < MAX_POOLED_TEMP_SEMS {
                 self.free_temp_sems.push(sem);
             } else {
+                // SAFETY: Slot `s`'s fence has signaled, so `sem` is no longer in use by the GPU.
                 unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
             }
         }
@@ -429,10 +435,12 @@ impl Blitter {
                 initial_layout: UNDEFINED,
             };
             let mut image = 0u64;
+            // SAFETY: `self.dev` is valid and `ii` and its `p_next` chain (`ext_info`, `mod_info`, `plane_layouts`) live for this call.
             if unsafe { (self.fx.create_image)(self.dev, &ii, 0, &mut image) } != 0 || image == 0 {
                 return None;
             }
             let mut reqs = [0u64; 3];
+            // SAFETY: `self.dev` and `image` are valid and `reqs` is 24 bytes matching `VkMemoryRequirements`.
             unsafe { (self.fx.image_reqs)(self.dev, image, &mut reqs) };
             let mut type_bits = reqs[2];
             if let Some(get_props) = self.dmabuf_ext.get_memory_fd_properties {
@@ -441,6 +449,7 @@ impl Blitter {
                     p_next: ptr::null_mut(),
                     memory_type_bits: 0,
                 };
+                // SAFETY: `dup_fd` is an open DMA-BUF fd owned by this loop iteration and `fd_props` is valid.
                 if unsafe {
                     get_props(
                         self.dev,
@@ -457,6 +466,7 @@ impl Blitter {
                 .memory_type(type_bits, 0x1)
                 .or_else(|| self.memory_type(type_bits, 0))
             else {
+                // SAFETY: `image` was just created and is not bound to any command buffer.
                 unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
                 return None;
             };
@@ -479,7 +489,9 @@ impl Blitter {
                 type_index,
             };
             let mut mem = 0u64;
+            // SAFETY: `self.dev` is valid, `ma` and its `p_next` chain live for this call, and `dup_fd` stays open until Vulkan takes ownership on success.
             if unsafe { (self.fx.alloc_mem)(self.dev, &ma, 0, &mut mem) } != 0 || mem == 0 {
+                // SAFETY: `image` was just created and is not bound to any command buffer.
                 unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
                 // dup_fd drops here and closes cleanly on failure.
                 return None;
@@ -487,7 +499,9 @@ impl Blitter {
             // Vulkan took ownership of dup_fd on successful vkAllocateMemory.
             let _ = dup_fd.into_raw_fd();
 
+            // SAFETY: `image` and `mem` were just created with matching requirements and are unbound.
             if unsafe { (self.fx.bind_image)(self.dev, image, mem, 0) } != 0 {
+                // SAFETY: Destroys `image` and frees `mem` after failed bind; neither was submitted.
                 unsafe {
                     (self.fx.destroy_image)(self.dev, image, 0);
                     (self.fx.free_mem)(self.dev, mem, 0);
@@ -495,6 +509,7 @@ impl Blitter {
                 return None;
             }
             let Some((view, desc_set)) = gfx.alloc_image_set(self.dev, image, vk_fmt) else {
+                // SAFETY: Destroys `image` and frees `mem` after descriptor allocation failed; neither was submitted.
                 unsafe {
                     (self.fx.destroy_image)(self.dev, image, 0);
                     (self.fx.free_mem)(self.dev, mem, 0);
@@ -535,6 +550,7 @@ impl Blitter {
         if let Some(import_sem) = self.dmabuf_ext.import_semaphore_fd {
             let sem = self.free_temp_sems.pop().unwrap_or_else(|| {
                 let mut s = 0u64;
+                // SAFETY: `self.dev` is valid and `[9, 0, 0]` has the layout of `VkSemaphoreCreateInfo`.
                 if unsafe { (self.fx.create_semaphore)(self.dev, &[9, 0, 0], 0, &mut s) } == 0 {
                     s
                 } else {
@@ -550,6 +566,7 @@ impl Blitter {
                     handle_type: VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
                     fd: sync_fd.as_raw_fd(),
                 };
+                // SAFETY: `self.dev` and `sem` are valid, `info` lives for this call, and `sync_fd` stays open until Vulkan takes ownership on success.
                 if unsafe { import_sem(self.dev, &info) } == 0 {
                     // Vulkan consumed the sync fd on success.
                     let _ = sync_fd.into_raw_fd();
@@ -558,6 +575,7 @@ impl Blitter {
                     self.slot_temp_sems[self.slot].push(sem);
                     return;
                 }
+                // SAFETY: `sem` was not submitted to any queue and failed import.
                 unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
             }
         }
@@ -567,6 +585,7 @@ impl Blitter {
             events: libc::POLLIN,
             revents: 0,
         };
+        // SAFETY: `pfd` points to a single valid `pollfd` struct with an open fd for this call.
         unsafe { libc::poll(&mut pfd, 1, 16) };
     }
 
@@ -677,6 +696,7 @@ impl Blitter {
             false
         };
         if let Some((rx, rel_peer, generation, old_slot, last_used)) = release_prev {
+            // SAFETY: `self.dev` and `self.fences[s]` are valid handles (`s < FRAMES`).
             if let Some(target_slot) = release_target_slot(last_used, &self.in_flight, |s| unsafe {
                 (self.fx.get_fence_status)(self.dev, self.fences[s]) == 0
             }) {

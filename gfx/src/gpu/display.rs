@@ -193,9 +193,11 @@ pub(super) fn compile(entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Option
         *mut usize,
         *mut usize,
     ) -> i32;
+    // SAFETY: `D3DCompile` from `d3dcompiler_47.dll` in System32 matches the `Compile` signature.
     let f: Compile =
         unsafe { std::mem::transmute(system_proc("d3dcompiler_47.dll", c"D3DCompile")?) };
     let (mut code, mut errors) = (0usize, 0usize);
+    // SAFETY: `HLSL`, `entry`, and `target` are valid for the call and out-pointers are stack locals.
     let hr = unsafe {
         f(
             HLSL.as_ptr(),
@@ -211,10 +213,12 @@ pub(super) fn compile(entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Option
             &mut errors,
         )
     };
+    // SAFETY: `errors` is either 0 or an owned `ID3DBlob` returned by `D3DCompile`.
     let _errors = unsafe { ComPtr::<ID3DBlob>::from_raw(errors) };
     if hr < 0 {
         return None;
     }
+    // SAFETY: On success `D3DCompile` returns an owned `ID3DBlob` pointer in `code`.
     let code = unsafe { ComPtr::<ID3DBlob>::from_raw(code) }?;
     Some(code.as_bytes().to_vec())
 }
@@ -314,6 +318,7 @@ impl DisplayProbe {
     }
 }
 
+// SAFETY: `Renderer` is owned and used exclusively by the single compositor render thread.
 unsafe impl Send for Renderer {}
 
 #[derive(Clone, Copy, PartialEq)]
@@ -426,8 +431,10 @@ fn refresh_hz_of(device: &[u16; 32]) -> Option<u32> {
     use windows_sys::Win32::Graphics::Gdi::{
         DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
     };
+    // SAFETY: `DEVMODEW` is a plain-old-data Win32 struct where all-zero is valid.
     let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
     dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    // SAFETY: `device` is a NUL-terminated UTF-16 display name and `dm.dmSize` is set.
     if unsafe { EnumDisplaySettingsW(device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0
         && dm.dmDisplayFrequency > 1
     {
@@ -446,11 +453,15 @@ pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
         QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
     };
     let (mut np, mut nm) = (0u32, 0u32);
+    // SAFETY: Out-pointers reference initialized stack locals.
     if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) } != 0 {
         return None;
     }
+    // SAFETY: `DISPLAYCONFIG_PATH_INFO` and `DISPLAYCONFIG_MODE_INFO` are POD structs.
     let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![unsafe { std::mem::zeroed() }; np as usize];
+    // SAFETY: `DISPLAYCONFIG_MODE_INFO` is a POD struct where all-zero is valid.
     let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![unsafe { std::mem::zeroed() }; nm as usize];
+    // SAFETY: `paths` and `modes` are sized according to `np` and `nm`.
     if unsafe {
         QueryDisplayConfig(
             QDC_ONLY_ACTIVE_PATHS,
@@ -472,22 +483,26 @@ pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
     };
     let want = name(device);
     for p in paths.iter().take(np as usize) {
+        // SAFETY: `DISPLAYCONFIG_SOURCE_DEVICE_NAME` is a POD struct where all-zero is valid.
         let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = unsafe { std::mem::zeroed() };
         source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
         source.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
         source.header.adapterId = p.sourceInfo.adapterId;
         source.header.id = p.sourceInfo.id;
+        // SAFETY: `source.header` is initialized with the matching struct type and size.
         if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0
             || name(&source.viewGdiDeviceName) != want
         {
             continue;
         }
+        // SAFETY: `DISPLAYCONFIG_SDR_WHITE_LEVEL` is a POD struct where all-zero is valid.
         let mut white: DISPLAYCONFIG_SDR_WHITE_LEVEL = unsafe { std::mem::zeroed() };
         white.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
         white.header.size = std::mem::size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32;
         white.header.adapterId = p.targetInfo.adapterId;
         white.header.id = p.targetInfo.id;
         // SDRWhiteLevel: 1000 is 80 nits.
+        // SAFETY: `white.header` is initialized with the matching struct type and size.
         if unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0 && white.SDRWhiteLevel > 0
         {
             return Some(white.SDRWhiteLevel as f32 / 1000.0);
@@ -498,17 +513,21 @@ pub(super) fn sdr_white_level(device: &[u16; 32]) -> Option<f32> {
 
 pub(super) fn monitor_of(hwnd: HWND) -> usize {
     use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    // SAFETY: `MonitorFromWindow` safely handles any HWND (returning nearest monitor or null).
     unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) as usize }
 }
 
 pub(super) fn factory() -> Option<ComPtr<IDXGIFactory1>> {
     type Create = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+    // SAFETY: `CreateDXGIFactory1` from `dxgi.dll` in System32 matches the `Create` signature.
     let create: Create =
         unsafe { std::mem::transmute(system_proc("dxgi.dll", c"CreateDXGIFactory1")?) };
     let mut f = 0usize;
+    // SAFETY: `IID` is valid and `f` is an initialized stack local.
     if unsafe { create(&IDXGIFactory1::IID, &mut f) } < 0 {
         return None;
     }
+    // SAFETY: On success `CreateDXGIFactory1` returns an owned `IDXGIFactory1` pointer.
     unsafe { ComPtr::from_raw(f) }
 }
 

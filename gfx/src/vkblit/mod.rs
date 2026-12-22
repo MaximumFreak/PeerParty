@@ -40,6 +40,7 @@ mod dmabuf_import;
 mod egui;
 mod ffi;
 mod gfx;
+mod init;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,9 @@ pub use ffi::{
     SHADER_READ, SubmitInfo, TRANSFER_DST, TRANSFER_SRC, UNDEFINED, Vk, cas_strength_for_pane,
 };
 use gfx::*;
+use init::CreatedDevice;
+#[cfg(unix)]
+pub use init::probe_host_dmabuf_caps;
 
 /// A pane's image and double-buffered staging buffers, for frames of one generation.
 pub(super) struct PaneImage {
@@ -162,179 +166,8 @@ pub struct Blitter {
     destroy_instance: unsafe extern "system" fn(usize, usize),
 }
 
+// SAFETY: `Blitter` owns its Vulkan handles and mapped staging pointers exclusively and is only used from one render thread at a time.
 unsafe impl Send for Blitter {}
-
-#[cfg(unix)]
-struct ProbedDmabufExts {
-    ext_flags: DmabufExt,
-    extra_exts: Vec<&'static CStr>,
-    has_ext_sem_fd: bool,
-}
-
-#[cfg(unix)]
-fn probe_dmabuf_device_exts(vk: &Vk, instance: usize, phys: usize) -> ProbedDmabufExts {
-    use peerparty_vk_proto::vk_ffi::{VK_MAX_EXTENSION_NAME_SIZE, VkExtensionProperties};
-    type EnumDevExts = unsafe extern "system" fn(
-        usize,
-        *const c_char,
-        *mut u32,
-        *mut VkExtensionProperties,
-    ) -> i32;
-    let mut ext_flags = DmabufExt::default();
-    let mut extra_exts = Vec::new();
-    let mut has_ext_sem_fd = false;
-    if let Some(enum_exts) = vkfn!(
-        vk.instance_fn(instance, c"vkEnumerateDeviceExtensionProperties"),
-        EnumDevExts
-    ) {
-        let mut ec = 0u32;
-        if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, std::ptr::null_mut()) } == 0
-            && ec > 0
-        {
-            let mut props = vec![
-                VkExtensionProperties {
-                    extension_name: [0; VK_MAX_EXTENSION_NAME_SIZE],
-                    spec_version: 0
-                };
-                ec as usize
-            ];
-            if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, props.as_mut_ptr()) } == 0 {
-                let has = |target: &CStr| {
-                    props
-                        .iter()
-                        .take(ec as usize)
-                        .any(|p| unsafe { CStr::from_ptr(p.extension_name.as_ptr()) == target })
-                };
-                let has_ext_mem = has(c"VK_KHR_external_memory");
-                let has_ext_mem_fd = has(c"VK_KHR_external_memory_fd");
-                let has_dma_buf = has(c"VK_EXT_external_memory_dma_buf");
-                let has_fmt_list = has(c"VK_KHR_image_format_list");
-                let has_drm_mod = has(c"VK_EXT_image_drm_format_modifier");
-                has_ext_sem_fd = has(c"VK_KHR_external_semaphore_fd");
-
-                if has_ext_mem {
-                    extra_exts.push(c"VK_KHR_external_memory");
-                }
-                if has_ext_mem_fd {
-                    extra_exts.push(c"VK_KHR_external_memory_fd");
-                    ext_flags.external_memory_fd = true;
-                }
-                if has_dma_buf {
-                    extra_exts.push(c"VK_EXT_external_memory_dma_buf");
-                    ext_flags.external_memory_dma_buf = true;
-                }
-                if has_dma_buf && has_drm_mod && has_fmt_list {
-                    extra_exts.push(c"VK_KHR_image_format_list");
-                    extra_exts.push(c"VK_EXT_image_drm_format_modifier");
-                    ext_flags.image_drm_format_modifier = true;
-                }
-                if has_ext_sem_fd {
-                    extra_exts.push(c"VK_KHR_external_semaphore_fd");
-                }
-            }
-        }
-    }
-    ProbedDmabufExts {
-        ext_flags,
-        extra_exts,
-        has_ext_sem_fd,
-    }
-}
-
-/// Probes the default Linux graphics physical device's DMA-BUF import capabilities
-/// without opening a window surface, so `DmabufReceiver` sockets can advertise
-/// `DmabufMsg::HostCaps` immediately to early-connecting game processes before the
-/// compositor window finishes opening.
-#[cfg(unix)]
-pub fn probe_host_dmabuf_caps() -> Option<peerparty_vk_proto::dmabuf::DmabufHostCaps> {
-    let vk = Vk::load()?;
-    type CreateInstance = unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
-    let create_instance = vkfn!(vk.instance_fn(0, c"vkCreateInstance"), CreateInstance)?;
-    let mut instance = 0usize;
-    let apis = [(1u32 << 22) | (1u32 << 12), 1u32 << 22];
-    for api in apis {
-        let app = AppInfo {
-            s_type: 0,
-            next: 0,
-            name: c"PeerParty".as_ptr(),
-            version: 1,
-            engine: std::ptr::null(),
-            engine_version: 0,
-            api,
-        };
-        let ii = InstanceInfo {
-            s_type: 1,
-            next: 0,
-            flags: 0,
-            app: &app,
-            layer_count: 0,
-            layers: 0,
-            ext_count: 0,
-            exts: std::ptr::null(),
-        };
-        if unsafe { create_instance(&ii, 0, &mut instance) } == 0 && instance != 0 {
-            break;
-        }
-        instance = 0;
-    }
-    if instance == 0 {
-        return None;
-    }
-    let destroy_instance = vkfn!(
-        vk.instance_fn(instance, c"vkDestroyInstance"),
-        unsafe extern "system" fn(usize, usize)
-    )?;
-    struct InstanceGuard {
-        instance: usize,
-        destroy: unsafe extern "system" fn(usize, usize),
-    }
-    impl Drop for InstanceGuard {
-        fn drop(&mut self) {
-            unsafe { (self.destroy)(self.instance, 0) };
-        }
-    }
-    let _guard = InstanceGuard {
-        instance,
-        destroy: destroy_instance,
-    };
-
-    type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
-    type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
-    let enumerate = vkfn!(
-        vk.instance_fn(instance, c"vkEnumeratePhysicalDevices"),
-        Enumerate
-    )?;
-    let families = vkfn!(
-        vk.instance_fn(instance, c"vkGetPhysicalDeviceQueueFamilyProperties"),
-        Families
-    )?;
-    let mut n = 0u32;
-    unsafe { enumerate(instance, &mut n, std::ptr::null_mut()) };
-    if n == 0 {
-        return None;
-    }
-    let mut physs = vec![0usize; n as usize];
-    unsafe { enumerate(instance, &mut n, physs.as_mut_ptr()) };
-    let phys = physs.iter().take(n as usize).copied().find(|&p| {
-        let mut fc = 0u32;
-        unsafe { families(p, &mut fc, std::ptr::null_mut()) };
-        if fc == 0 {
-            return false;
-        }
-        let mut props = vec![[0u32; 6]; fc as usize];
-        unsafe { families(p, &mut fc, props.as_mut_ptr()) };
-        (0..fc).any(|f| props[f as usize][0] & 1 != 0)
-    })?;
-
-    let probed = probe_dmabuf_device_exts(&vk, instance, phys);
-    query_host_dmabuf_caps(
-        &vk,
-        instance,
-        phys,
-        probed.ext_flags.external_memory_fd && probed.ext_flags.external_memory_dma_buf,
-        probed.ext_flags.image_drm_format_modifier,
-    )
-}
 
 impl Blitter {
     /// An instance with `instance_exts`, then `surface(instance)` (a window's surface,
@@ -377,6 +210,7 @@ impl Blitter {
                 ext_count: exts.len() as u32,
                 exts: exts.as_ptr(),
             };
+            // SAFETY: `create_instance` is loaded from the Vulkan loader and `ii` / `app` / `exts` remain valid for this call.
             if unsafe { create_instance(&ii, 0, &mut instance) } == 0 && instance != 0 {
                 break;
             }
@@ -417,6 +251,7 @@ impl Blitter {
                 if !self.armed {
                     return;
                 }
+                // SAFETY: Each handle is destroyed at most once during failed initialization unwind.
                 unsafe {
                     if self.dev != 0
                         && let Some(destroy_device) = self.destroy_device
@@ -448,107 +283,28 @@ impl Blitter {
             destroy_instance,
             armed: true,
         };
-        type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
-        type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
         type MemProps = unsafe extern "system" fn(usize, *mut u8);
-        let enumerate = vkfn!(
-            vk.instance_fn(instance, c"vkEnumeratePhysicalDevices"),
-            Enumerate
-        )?;
-        let families = vkfn!(
-            vk.instance_fn(instance, c"vkGetPhysicalDeviceQueueFamilyProperties"),
-            Families
-        )?;
         let mem_props = vkfn!(
             vk.instance_fn(instance, c"vkGetPhysicalDeviceMemoryProperties"),
             MemProps
         )?;
-        let mut n = 0u32;
-        unsafe { enumerate(instance, &mut n, std::ptr::null_mut()) };
-        let mut physs = vec![0usize; n as usize];
-        unsafe { enumerate(instance, &mut n, physs.as_mut_ptr()) };
-        let (phys, family) = physs.iter().take(n as usize).find_map(|&p| {
-            let mut fc = 0u32;
-            unsafe { families(p, &mut fc, std::ptr::null_mut()) };
-            let mut props = vec![[0u32; 6]; fc as usize];
-            unsafe { families(p, &mut fc, props.as_mut_ptr()) };
-            (0..fc)
-                .find(|&f| {
-                    props[f as usize][0] & 1 != 0 && can_present(&vk, instance, p, f, surface)
-                })
-                .map(|f| (p, f))
-        })?;
-        let priority = 1.0f32;
-        let qi = QueueInfo {
-            s_type: 2,
-            next: 0,
-            flags: 0,
-            family,
-            count: 1,
-            priorities: &priority,
-        };
-        let base_exts: Vec<*const c_char> = device_exts.iter().map(|e| e.as_ptr()).collect();
+        let (phys, family) =
+            Self::pick_physical_device_and_queue(&vk, instance, surface, &can_present)?;
         #[cfg(unix)]
-        let (mut dmabuf_ext, mut exts, mut want_ext_sem_fd) = {
-            let probed = probe_dmabuf_device_exts(&vk, instance, phys);
-            let mut all_exts = base_exts.clone();
-            for ext in probed.extra_exts {
-                if !device_exts.contains(&ext) {
-                    all_exts.push(ext.as_ptr());
-                }
-            }
-            (probed.ext_flags, all_exts, probed.has_ext_sem_fd)
-        };
+        let CreatedDevice {
+            dev,
+            mut dmabuf_ext,
+            want_ext_sem_fd,
+        } = Self::create_device_with_fallback(&vk, instance, phys, family, device_exts)?;
         #[cfg(not(unix))]
-        let exts = base_exts;
-        let di = DeviceInfo {
-            s_type: 3,
-            next: 0,
-            flags: 0,
-            queue_count: 1,
-            queues: &qi,
-            layer_count: 0,
-            layers: 0,
-            ext_count: exts.len() as u32,
-            exts: exts.as_ptr(),
-            features: 0,
-        };
-        type CreateDevice =
-            unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
-        let create_device = vkfn!(vk.instance_fn(instance, c"vkCreateDevice"), CreateDevice)?;
-        let mut dev = 0usize;
-        if unsafe { create_device(phys, &di, 0, &mut dev) } != 0 || dev == 0 {
-            #[cfg(unix)]
-            if exts.len() > base_exts.len() {
-                exts = base_exts;
-                dmabuf_ext = DmabufExt::default();
-                want_ext_sem_fd = false;
-                let di_base = DeviceInfo {
-                    s_type: 3,
-                    next: 0,
-                    flags: 0,
-                    queue_count: 1,
-                    queues: &qi,
-                    layer_count: 0,
-                    layers: 0,
-                    ext_count: exts.len() as u32,
-                    exts: exts.as_ptr(),
-                    features: 0,
-                };
-                if unsafe { create_device(phys, &di_base, 0, &mut dev) } != 0 || dev == 0 {
-                    return None;
-                }
-            } else {
-                return None;
-            }
-            #[cfg(not(unix))]
-            return None;
-        }
+        let CreatedDevice { dev } =
+            Self::create_device_with_fallback(&vk, instance, phys, family, device_exts)?;
         init_guard.dev = dev;
         let gdpa = vkfn!(
             vk.instance_fn(instance, c"vkGetDeviceProcAddr"),
             PfnGetProcAddr
         )?;
+        // SAFETY: `dev` is a valid device handle and `n` is a NUL-terminated C string.
         let d = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
         init_guard.destroy_device = vkfn!(d(c"vkDestroyDevice"), PfnDestroyDevice);
         #[cfg(unix)]
@@ -563,50 +319,16 @@ impl Blitter {
         let fx = DeviceFns::load(&d)?;
         let get_queue = vkfn!(d(c"vkGetDeviceQueue"), PfnGetDeviceQueue)?;
         let mut queue = 0usize;
+        // SAFETY: `dev` and `family` are valid and queue index 0 was requested in `create_device_with_fallback`.
         unsafe { get_queue(dev, family, 0, &mut queue) };
         let mut props = [0u8; 520];
+        // SAFETY: `props` is 520 bytes matching `VkPhysicalDeviceMemoryProperties`.
         unsafe { mem_props(phys, props.as_mut_ptr()) };
         let count = u32::from_le_bytes(props[0..4].try_into().ok()?).min(32);
         let mem_types = (0..count as usize)
             .map(|i| u32::from_le_bytes(std::array::from_fn(|j| props[4 + i * 8 + j])))
             .collect();
-        let mut pool = 0u64;
-        let mut fences = [0u64; FRAMES];
-        let mut cmds = [0usize; FRAMES];
-        let pool_info: [usize; 3] = [39, 0, 0x2 | (family as usize) << 32];
-        let fence_info: [usize; 3] = [8, 0, 1];
-        if unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) } != 0 {
-            return None;
-        }
-        for fence in &mut fences {
-            if unsafe { (fx.create_fence)(dev, &fence_info, 0, fence) } != 0 {
-                unsafe {
-                    for f in fences {
-                        if f != 0 {
-                            (fx.destroy_fence)(dev, f, 0);
-                        }
-                    }
-                    (fx.destroy_pool)(dev, pool, 0);
-                }
-                return None;
-            }
-        }
-        let ai = AllocInfo {
-            s_type: 40,
-            next: 0,
-            pool,
-            level: 0,
-            count: FRAMES as u32,
-        };
-        if unsafe { (fx.alloc_cmd)(dev, &ai, cmds.as_mut_ptr()) } != 0 {
-            unsafe {
-                for f in fences {
-                    (fx.destroy_fence)(dev, f, 0);
-                }
-                (fx.destroy_pool)(dev, pool, 0);
-            }
-            return None;
-        }
+        let (pool, fences, cmds) = Self::create_sync_and_cmds(&fx, dev, family)?;
         let gfx = Gfx::new(dev, &d);
         #[cfg(unix)]
         let host_dmabuf_caps = query_host_dmabuf_caps(
@@ -714,6 +436,7 @@ impl Blitter {
             type_index,
         };
         let mut mem = 0u64;
+        // SAFETY: `self.dev` is valid and `ma` lives for this call; `type_index` is valid for this physical device.
         (unsafe { (self.fx.alloc_mem)(self.dev, &ma, 0, &mut mem) } == 0).then_some(mem)
     }
 
@@ -737,16 +460,21 @@ impl Blitter {
             initial_layout: 0,
         };
         let mut image = 0u64;
+        // SAFETY: `self.dev` is valid and `ii` matches `VkImageCreateInfo`.
         if unsafe { (self.fx.create_image)(self.dev, &ii, 0, &mut image) } != 0 {
             return None;
         }
         let mut reqs = [0u64; 3];
+        // SAFETY: `self.dev` and `image` are valid and `reqs` is 24 bytes matching `VkMemoryRequirements`.
         unsafe { (self.fx.image_reqs)(self.dev, image, &mut reqs) };
         let Some(mem) = self.alloc(reqs, &[0x1, 0]) else {
+            // SAFETY: `image` was just created and never bound or submitted.
             unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
             return None;
         };
+        // SAFETY: `image` and `mem` were just created with matching requirements and are unbound.
         if unsafe { (self.fx.bind_image)(self.dev, image, mem, 0) } != 0 {
+            // SAFETY: Destroys `image` and frees `mem` after failed bind; neither was submitted.
             unsafe {
                 (self.fx.destroy_image)(self.dev, image, 0);
                 (self.fx.free_mem)(self.dev, mem, 0);
@@ -783,20 +511,25 @@ impl Blitter {
             families: 0,
         };
         let mut buf = 0u64;
+        // SAFETY: `self.dev` is valid and `bi` matches `VkBufferCreateInfo`.
         if unsafe { (self.fx.create_buffer)(self.dev, &bi, 0, &mut buf) } != 0 {
             return None;
         }
         let mut reqs = [0u64; 3];
+        // SAFETY: `self.dev` and `buf` are valid and `reqs` is 24 bytes matching `VkMemoryRequirements`.
         unsafe { (self.fx.buffer_reqs)(self.dev, buf, &mut reqs) };
         let Some(mem) = self.alloc(reqs, &[0x2 | 0x4 | 0x8, 0x2 | 0x4]) else {
+            // SAFETY: `buf` was just created and never bound or submitted.
             unsafe { (self.fx.destroy_buffer)(self.dev, buf, 0) };
             return None;
         };
         let mut ptr = std::ptr::null_mut();
+        // SAFETY: `buf` and `mem` match requirements and `mem` is host-visible and coherent.
         if unsafe {
             (self.fx.bind_buffer)(self.dev, buf, mem, 0) != 0
                 || (self.fx.map)(self.dev, mem, 0, u64::MAX, 0, &mut ptr) != 0
         } {
+            // SAFETY: Destroys `buf` and frees `mem` after failed bind/map; neither was submitted.
             unsafe {
                 (self.fx.destroy_buffer)(self.dev, buf, 0);
                 (self.fx.free_mem)(self.dev, mem, 0);
@@ -809,6 +542,7 @@ impl Blitter {
     pub(super) fn alloc_staging_pair(&self, size: usize) -> Option<[(u64, u64, *mut u8); FRAMES]> {
         let a = self.buffer(size, 0x1)?;
         let Some(b) = self.buffer(size, 0x1) else {
+            // SAFETY: `a` was just allocated by `self.buffer` and has not been submitted.
             unsafe {
                 (self.fx.destroy_buffer)(self.dev, a.0, 0);
                 (self.fx.free_mem)(self.dev, a.1, 0);
@@ -822,6 +556,7 @@ impl Blitter {
         if let Some(g) = self.gfx.as_ref() {
             g.free_image_set(self.dev, p.view, p.set);
         }
+        // SAFETY: Caller waited for all in-flight submissions referencing `p`'s image and staging buffers.
         unsafe {
             (self.fx.destroy_image)(self.dev, p.image, 0);
             (self.fx.free_mem)(self.dev, p.image_mem, 0);
@@ -846,6 +581,7 @@ impl Blitter {
         const FENCE_WAIT_NS: u64 = 1_000_000_000;
         let s = self.slot;
         if self.in_flight[s] {
+            // SAFETY: `self.dev` and `self.fences[s]` are valid handles (`s < FRAMES`).
             let r =
                 unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS) };
             if r != 0 {
@@ -865,6 +601,7 @@ impl Blitter {
         const FENCE_WAIT_NS: u64 = 1_000_000_000;
         for s in 0..FRAMES {
             if self.in_flight[s] {
+                // SAFETY: `self.dev` and `self.fences[s]` are valid handles (`s < FRAMES`).
                 let r = unsafe {
                     (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS)
                 };
@@ -910,6 +647,7 @@ impl Blitter {
     pub fn read_back(&mut self, image: u64, w: u32, h: u32, buffer: u64) {
         self.wait_slot();
         let cmd = self.cmds[self.slot];
+        // SAFETY: `cmd` belongs to the waited slot; `image` and `buffer` are caller-provided valid handles.
         unsafe {
             (self.fx.reset_cmd)(cmd, 0);
             (self.fx.begin)(cmd, &[42, 0, 1, 0]);
@@ -923,6 +661,7 @@ impl Blitter {
     /// Destroys a test-allocated `VkImage` and its backing `VkDeviceMemory` (integration tests).
     #[doc(hidden)]
     pub fn destroy_image_and_mem(&self, image: u64, mem: u64) {
+        // SAFETY: Test-only helper destroying caller-owned `image` and `mem` after `wait()`.
         unsafe {
             (self.fx.destroy_image)(self.dev, image, 0);
             (self.fx.free_mem)(self.dev, mem, 0);
@@ -932,6 +671,7 @@ impl Blitter {
     /// Destroys a test-allocated `VkBuffer` and its backing `VkDeviceMemory` (integration tests).
     #[doc(hidden)]
     pub fn destroy_buffer_and_mem(&self, buffer: u64, mem: u64) {
+        // SAFETY: Test-only helper destroying caller-owned `buffer` and `mem` after `wait()`.
         unsafe {
             (self.fx.destroy_buffer)(self.dev, buffer, 0);
             (self.fx.free_mem)(self.dev, mem, 0);
@@ -943,6 +683,7 @@ impl Drop for Blitter {
     fn drop(&mut self) {
         self.wait();
         if !self.in_flight.iter().any(|&f| f) {
+            // SAFETY: No frames remain in flight; waiting for device idle before tearing down Vulkan handles.
             unsafe { (self.fx.device_idle)(self.dev) };
         }
         for p in std::mem::take(&mut self.panes).into_iter().flatten() {
@@ -958,6 +699,7 @@ impl Drop for Blitter {
                 self.finish_slot_dmabuf(s);
             }
             for sem in self.free_temp_sems.drain(..) {
+                // SAFETY: `self.dev` is idle or waited; destroys pooled temporary semaphores once.
                 unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
             }
         }
@@ -974,6 +716,7 @@ impl Drop for Blitter {
                 self.destroy_overlay_stage(old);
             }
         }
+        // SAFETY: All child resources have been destroyed above; destroys fences, pool, device, and instance once on drop.
         unsafe {
             for f in self.fences {
                 if f != 0 {

@@ -53,6 +53,7 @@ impl Shared {
         let name = frame_mapping_name(pid, &peerparty_base::random_array::<8>());
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         let size = block_size(capacity)?;
+        // SAFETY: `wide` is NUL-terminated for the call and `size` fits in 64 bits.
         let map = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
@@ -67,7 +68,9 @@ impl Shared {
             return None;
         }
         // ERROR_ALREADY_EXISTS: someone else's block of that name.
+        // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
         if unsafe { windows_sys::Win32::Foundation::GetLastError() } == 183 {
+            // SAFETY: `map` is a valid non-null handle owned exclusively by this branch.
             unsafe { CloseHandle(map) };
             return None;
         }
@@ -85,6 +88,7 @@ impl Shared {
             size as u64,
         )
         .ok()?;
+        // SAFETY: `file.file` is an open read/write file handle valid for this call.
         let map = unsafe {
             CreateFileMappingW(
                 file.file.as_raw_handle(),
@@ -146,8 +150,10 @@ impl Shared {
         capacity: usize,
         file: Option<FileShm>,
     ) -> Option<Shared> {
+        // SAFETY: `map` is a valid file-mapping handle covering at least `size` bytes.
         let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size) };
         if view.Value.is_null() {
+            // SAFETY: `map` is owned by this function and mapping failed.
             unsafe { CloseHandle(map) };
             if let Some(f) = file {
                 let _ = f.remove();
@@ -213,6 +219,8 @@ impl Shared {
                             if at + (x1 - x0) > n {
                                 break;
                             }
+                            // SAFETY: `at + (x1 - x0) <= n <= c.px.len()` and `n <= self.capacity`,
+                            // so both the canvas slice and mapped pixel region are in bounds and disjoint.
                             unsafe {
                                 std::ptr::copy_nonoverlapping(
                                     c.px.as_ptr().add(at) as *const u8,
@@ -223,6 +231,8 @@ impl Shared {
                         }
                     }
                 }
+                // SAFETY: `n <= c.w * c.h == c.px.len()` and `n <= self.capacity`, so `n * 4` bytes
+                // are valid in both `c.px` and the mapped view after `HEADER_SIZE`, and disjoint.
                 None => unsafe {
                     std::ptr::copy_nonoverlapping(
                         c.px.as_ptr() as *const u8,
@@ -242,6 +252,7 @@ impl Shared {
 impl Drop for Shared {
     fn drop(&mut self) {
         // Off Windows the mapping goes with `map`, after this.
+        // SAFETY: `self.view` and `self.map` are owned by `self` and released once on drop.
         #[cfg(windows)]
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
@@ -284,6 +295,7 @@ mod tests {
             (true, -3, 9, 64, 32, 2)
         );
         assert_eq!(f.opaque().len(), MAX_RECTS);
+        // SAFETY: `s.view` holds at least `HEADER_SIZE + 64 * 32 * 4` mapped bytes and is page-aligned.
         let px =
             unsafe { std::slice::from_raw_parts(s.view.add(HEADER_SIZE) as *const u32, 64 * 32) };
         assert_eq!(px, &c.px[..]);
@@ -291,6 +303,7 @@ mod tests {
         let mut c2 = canvas(64, 32);
         c2.px.iter_mut().for_each(|p| *p = 7);
         s.write(&c2, 0, 0, true, &[], Some(&[[0, 0, 2, 1]]));
+        // SAFETY: `s.view` holds at least `HEADER_SIZE + 64 * 32 * 4` mapped bytes and is page-aligned.
         let px =
             unsafe { std::slice::from_raw_parts(s.view.add(HEADER_SIZE) as *const u32, 64 * 32) };
         assert_eq!((px[0], px[1], px[2]), (7, 7, c.px[2]));

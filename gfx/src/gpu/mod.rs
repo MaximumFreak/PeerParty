@@ -66,9 +66,11 @@ fn system_proc(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
         match l.get(dll) {
             Some(&m) => m,
             None => {
+                let wide_dll = wide(dll);
+                // SAFETY: `wide_dll` is NUL-terminated and restricts loading to System32.
                 let m = unsafe {
                     LoadLibraryExW(
-                        wide(dll).as_ptr(),
+                        wide_dll.as_ptr(),
                         std::ptr::null_mut(),
                         LOAD_LIBRARY_SEARCH_SYSTEM32,
                     )
@@ -81,6 +83,7 @@ fn system_proc(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
             }
         }
     };
+    // SAFETY: `m` is a loaded System32 module handle and `name` is a valid C string.
     unsafe { GetProcAddress(m as _, name.as_ptr().cast()) }.map(|f| f as usize)
 }
 
@@ -113,7 +116,9 @@ pub struct SharedSurface {
     pixels: Option<super::ring::PixelFrames>,
 }
 
+// SAFETY: `SharedSurface` owns duplicated OS handles and immutable metadata only.
 unsafe impl Send for SharedSurface {}
+// SAFETY: Shared references never mutate or close the handles owned by `SharedSurface`.
 unsafe impl Sync for SharedSurface {}
 
 impl SharedSurface {
@@ -137,12 +142,14 @@ impl SharedSurface {
                 pixels: Some(p),
             });
         }
+        // SAFETY: `OpenProcess` with `PROCESS_DUP_HANDLE` is safe for any PID.
         let process = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, m.pid) };
         if process.is_null() {
             return None;
         }
         let dup = |h: u64| -> Option<HANDLE> {
             let mut out: HANDLE = std::ptr::null_mut();
+            // SAFETY: `process` is valid and `out` is an initialized stack local.
             let ok = unsafe {
                 DuplicateHandle(
                     process,
@@ -179,10 +186,12 @@ impl SharedSurface {
             (c, r) => {
                 ok = false;
                 for h in [c, r].into_iter().flatten() {
+                    // SAFETY: `h` is a duplicated handle owned exclusively by this branch.
                     unsafe { CloseHandle(h) };
                 }
             }
         }
+        // SAFETY: `process` is non-null and owned exclusively by this function.
         unsafe { CloseHandle(process) };
         ok.then_some(s)
     }
@@ -196,6 +205,7 @@ impl Drop for SharedSurface {
             .chain([self.content, self.release])
         {
             if !h.is_null() {
+                // SAFETY: Each non-null handle is owned by `self` and closed once on drop.
                 unsafe { CloseHandle(h) };
             }
         }
@@ -364,12 +374,15 @@ struct Shared {
 }
 
 struct Handle(HANDLE);
+// SAFETY: `Handle` owns a Win32 event handle that may be transferred across threads.
 unsafe impl Send for Handle {}
+// SAFETY: Win32 event handles are safe to share across threads for signaling/waiting.
 unsafe impl Sync for Handle {}
 
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: `self.0` is non-null, owned by `self`, and closed once on drop.
             unsafe { CloseHandle(self.0) };
         }
     }
@@ -403,12 +416,16 @@ impl Gpu {
 
     fn start_inner(hwnd: HWND, pause_on_occluded: bool) -> Option<Gpu> {
         let event_name = format!(r"Local\peerparty-frames-{}-{}", std::process::id(), token());
+        let wide_name = wide(&event_name);
         // Auto-reset: one wake per burst of frames.
-        let frames = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&event_name).as_ptr()) };
+        // SAFETY: `wide_name` is NUL-terminated for the duration of `CreateEventW`.
+        let frames = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide_name.as_ptr()) };
+        // SAFETY: Unnamed auto-reset event creation takes no borrowed pointers.
         let wake = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
         if frames.is_null() || wake.is_null() {
             for h in [frames, wake] {
                 if !h.is_null() {
+                    // SAFETY: `h` is owned exclusively by this branch and closed once.
                     unsafe { CloseHandle(h) };
                 }
             }
@@ -453,6 +470,7 @@ impl Gpu {
     /// panes on other monitors still receive `FLAG_HIDDEN` during zoom).
     pub fn set_session_any_visible(&self, any: bool) {
         if self.shared.session_any_visible.swap(any, Ordering::Release) != any {
+            // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -465,6 +483,7 @@ impl Gpu {
             w.0 += 1;
             w.1 = panes;
             drop(w);
+            // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -474,6 +493,7 @@ impl Gpu {
     pub fn set_sync_interval(&self, interval: u8) {
         let clamped = u32::from(interval.min(4));
         if self.shared.sync_interval.swap(clamped, Ordering::AcqRel) != clamped {
+            // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -483,6 +503,7 @@ impl Gpu {
     /// so Windows can promote it to Independent Flip (bypassing DWM composition).
     pub fn set_transparency(&self, need: bool) {
         if self.shared.need_transparency.swap(need, Ordering::AcqRel) != need {
+            // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -551,6 +572,7 @@ impl Gpu {
         ui.rev = ui.rev.wrapping_add(1);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
+        // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
         unsafe { SetEvent(self.wake.0) };
     }
 
@@ -576,6 +598,7 @@ impl Gpu {
         self.shared.instant_present.store(true, Ordering::Release);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
+        // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
         unsafe { SetEvent(self.wake.0) };
     }
 
@@ -595,6 +618,7 @@ impl Gpu {
         ui.rev = ui.rev.wrapping_add(1);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
+        // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
         unsafe { SetEvent(self.wake.0) };
     }
 
@@ -628,6 +652,7 @@ impl Gpu {
         ui.rev = ui.rev.wrapping_add(1);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
+        // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
         unsafe { SetEvent(self.wake.0) };
     }
 
@@ -669,6 +694,7 @@ impl Gpu {
         // `None`; the reset and overlay eviction will apply atomically when `shell_win` submits
         // the first Library `set_underlay` frame.
         if has_underlay {
+            // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -679,6 +705,7 @@ impl Gpu {
         if ui.overlay.take().is_some() {
             ui.rev = ui.rev.wrapping_add(1);
             drop(ui);
+            // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -691,6 +718,7 @@ impl Gpu {
             s.0 = s.0.wrapping_add(1);
             s.1 = stage;
             drop(s);
+            // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -762,10 +790,13 @@ impl Gpu {
         let start = std::time::Instant::now();
         let deadline = start + timeout;
         while std::time::Instant::now() < deadline {
+            // SAFETY: `IsIconic` safely queries any HWND.
             if unsafe { IsIconic(hwnd) } != 0 {
                 break;
             }
+            // SAFETY: `MSG` is a POD Win32 struct where all-zero is valid.
             let mut msg: MSG = unsafe { std::mem::zeroed() };
+            // SAFETY: `msg` is initialized and `PM_NOREMOVE` only peeks queued messages.
             unsafe {
                 let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
             }
@@ -784,7 +815,9 @@ impl Gpu {
                         break;
                     }
                 } else {
+                    // SAFETY: `RECT` is a POD Win32 struct where all-zero is valid.
                     let mut r: RECT = unsafe { std::mem::zeroed() };
+                    // SAFETY: `r` is initialized and `GetClientRect` safely validates `hwnd`.
                     if unsafe { GetClientRect(hwnd, &mut r) } != 0 {
                         let cur = (((r.right - r.left).max(1) as u64) << 32)
                             | ((r.bottom - r.top).max(1) as u64);
@@ -819,6 +852,7 @@ impl Gpu {
             DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
         };
         self.shared.quit.store(true, Ordering::Release);
+        // SAFETY: `self.wake.0` is a valid event handle owned by `self.wake`.
         unsafe { SetEvent(self.wake.0) };
         let Some(t) = self.thread.take() else {
             return !self.left_running;
@@ -827,8 +861,11 @@ impl Gpu {
         // window's) keeps answering them while it waits, for a few seconds at most.
         let start = std::time::Instant::now();
         while !t.is_finished() && start.elapsed() < std::time::Duration::from_secs(3) {
+            // SAFETY: `MSG` is a POD Win32 struct where all-zero is valid.
             let mut msg: MSG = unsafe { std::mem::zeroed() };
+            // SAFETY: `msg` is initialized and `PeekMessageW` writes valid Win32 messages into it.
             while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                // SAFETY: `msg` was just returned by `PeekMessageW`.
                 unsafe {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);

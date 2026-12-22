@@ -81,6 +81,7 @@ impl Gfx {
                 border: 0,
                 unnormalized: 0,
             };
+            // SAFETY: `dev` is a live Vulkan device, `si` is valid for this call, and `g.sampler` receives the created handle.
             if unsafe { (g.f.create_sampler)(dev, &si, 0, &mut g.sampler) } != 0 {
                 return false;
             }
@@ -107,6 +108,7 @@ impl Gfx {
                 count: 2,
                 bindings: bindings.as_ptr(),
             };
+            // SAFETY: `dev` is a live Vulkan device and `sli` points to `bindings` live on the stack for this call.
             if unsafe { (g.f.create_set_layout)(dev, &sli, 0, &mut g.set_layout) } != 0 {
                 return false;
             }
@@ -120,6 +122,7 @@ impl Gfx {
                 size_count: 2,
                 sizes: sizes.as_ptr(),
             };
+            // SAFETY: `dev` is a live Vulkan device and `dpi` points to `sizes` live on the stack for this call.
             if unsafe { (g.f.create_desc_pool)(dev, &dpi, 0, &mut g.desc_pool) } != 0 {
                 return false;
             }
@@ -133,6 +136,7 @@ impl Gfx {
                 push_count: 1,
                 pushes: &push_range,
             };
+            // SAFETY: `dev` is a live Vulkan device and `g.set_layout` / `push_range` remain valid for this call.
             if unsafe { (g.f.create_pipeline_layout)(dev, &pli, 0, &mut g.pipeline_layout) } != 0 {
                 return false;
             }
@@ -143,6 +147,7 @@ impl Gfx {
                 size: std::mem::size_of_val(&COMPOSITOR_VERT),
                 code: COMPOSITOR_VERT.as_ptr(),
             };
+            // SAFETY: `dev` is a live Vulkan device and `COMPOSITOR_VERT` is a valid static SPIR-V slice.
             if unsafe { (g.f.create_shader)(dev, &vi, 0, &mut g.vert) } != 0 {
                 return false;
             }
@@ -153,6 +158,7 @@ impl Gfx {
                 size: std::mem::size_of_val(&COMPOSITOR_FRAG),
                 code: COMPOSITOR_FRAG.as_ptr(),
             };
+            // SAFETY: `dev` is a live Vulkan device and `COMPOSITOR_FRAG` is a valid static SPIR-V slice.
             unsafe { (g.f.create_shader)(dev, &fi, 0, &mut g.frag) == 0 }
         })();
         if ok {
@@ -180,6 +186,7 @@ impl Gfx {
             range: [1, 0, 1, 0, 1],
         };
         let mut view = 0u64;
+        // SAFETY: `dev` and `image` are valid Vulkan handles and `vi` lives on the stack for this call.
         if unsafe { (self.f.create_view)(dev, &vi, 0, &mut view) } != 0 {
             return None;
         }
@@ -191,7 +198,9 @@ impl Gfx {
             layouts: &self.set_layout,
         };
         let mut set = 0u64;
+        // SAFETY: `dev`, `self.desc_pool`, and `self.set_layout` are valid Vulkan handles for this call.
         if unsafe { (self.f.alloc_sets)(dev, &ai, &mut set) } != 0 {
+            // SAFETY: `view` was just created on `dev` and is unused.
             unsafe { (self.f.destroy_view)(dev, view, 0) };
             return None;
         }
@@ -231,11 +240,13 @@ impl Gfx {
                 texel: 0,
             },
         ];
+        // SAFETY: `dev`, `set`, `view`, `self.sampler`, and both `ImageDesc` entries are valid for the duration of this call.
         unsafe { (self.f.update_sets)(dev, 2, writes.as_ptr(), 0, 0) };
         Some((view, set))
     }
 
     pub(super) fn free_image_set(&self, dev: usize, view: u64, set: u64) {
+        // SAFETY: Callers wait for any in-flight command buffer referencing `set`/`view` before freeing them on `dev`.
         unsafe {
             if set != 0 {
                 let _ = (self.f.free_sets)(dev, self.desc_pool, 1, &set);
@@ -289,6 +300,7 @@ impl Gfx {
                 deps: 0,
             };
             let mut pass = 0u64;
+            // SAFETY: `dev` is a live Vulkan device and `rpi` / `att` / `sub` / `color_ref` live on the stack for this call.
             if unsafe { (self.f.create_render_pass)(dev, &rpi, 0, &mut pass) } == 0 {
                 pass
             } else {
@@ -301,11 +313,13 @@ impl Gfx {
         }
         let dont_care_pass = make_pass(2); // VK_ATTACHMENT_LOAD_OP_DONT_CARE
         if dont_care_pass == 0 {
+            // SAFETY: `clear_pass` was just created on `dev` and is unused.
             unsafe { (self.f.destroy_render_pass)(dev, clear_pass, 0) };
             return None;
         }
         let load_pass = make_pass(0); // VK_ATTACHMENT_LOAD_OP_LOAD
         if load_pass == 0 {
+            // SAFETY: Both render passes were just created on `dev` and are unused.
             unsafe {
                 (self.f.destroy_render_pass)(dev, dont_care_pass, 0);
                 (self.f.destroy_render_pass)(dev, clear_pass, 0);
@@ -437,6 +451,7 @@ impl Gfx {
                 base_index: -1,
             };
             let mut pipe = 0u64;
+            // SAFETY: `dev`, `self.pipeline_layout`, `clear_pass`, shaders, and all referenced state structs are valid for this call.
             if unsafe { (self.f.create_pipelines)(dev, 0, 1, &pi, 0, &mut pipe) } == 0 {
                 pipe
             } else {
@@ -446,6 +461,7 @@ impl Gfx {
         let opaque = make_pipe(&opaque_blend);
         let blended = make_pipe(&alpha_blend);
         if opaque == 0 || blended == 0 {
+            // SAFETY: These pipelines and render passes were just created on `dev` and are not referenced by any command buffer.
             unsafe {
                 if opaque != 0 {
                     (self.f.destroy_pipeline)(dev, opaque, 0);
@@ -493,6 +509,7 @@ impl Gfx {
             range: [1, 0, 1, 0, 1],
         };
         let mut view = 0u64;
+        // SAFETY: `dev` and `target` are valid Vulkan handles and `vi` lives on the stack for this call.
         if unsafe { (self.f.create_view)(dev, &vi, 0, &mut view) } != 0 {
             return None;
         }
@@ -508,7 +525,9 @@ impl Gfx {
             layers: 1,
         };
         let mut fb = 0u64;
+        // SAFETY: `dev`, `pass`, and `view` are valid Vulkan handles for the duration of this call.
         if unsafe { (self.f.create_framebuffer)(dev, &fbi, 0, &mut fb) } != 0 {
+            // SAFETY: `view` was just created on `dev` and is unused.
             unsafe { (self.f.destroy_view)(dev, view, 0) };
             return None;
         }
@@ -518,6 +537,7 @@ impl Gfx {
 
     pub(super) fn clear_targets(&mut self, dev: usize) {
         for (_, (view, fb)) in self.targets.drain() {
+            // SAFETY: Callers wait for all in-flight work before clearing swapchain targets.
             unsafe {
                 (self.f.destroy_framebuffer)(dev, fb, 0);
                 (self.f.destroy_view)(dev, view, 0);
@@ -528,6 +548,7 @@ impl Gfx {
     pub(super) fn drop_overlay(&mut self, dev: usize, fx: &DeviceFns) {
         if let Some(ov) = self.overlay.take() {
             self.free_image_set(dev, ov.view, ov.set);
+            // SAFETY: Callers wait for all in-flight command buffers before dropping the overlay resources.
             unsafe {
                 (fx.destroy_image)(dev, ov.image, 0);
                 (fx.free_mem)(dev, ov.image_mem, 0);
@@ -544,6 +565,7 @@ impl Gfx {
             self.drop_overlay(dev, fx);
         }
         self.clear_targets(dev);
+        // SAFETY: Called only after `Blitter::wait`/`device_idle` or during failed init before any submission uses these handles.
         unsafe {
             for (_, p) in self.passes.drain() {
                 (self.f.destroy_pipeline)(dev, p.blend_pipe, 0);

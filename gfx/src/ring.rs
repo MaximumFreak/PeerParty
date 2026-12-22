@@ -55,7 +55,10 @@ pub struct RingBlock {
     pace: Option<(String, windows_sys::Win32::Foundation::HANDLE)>,
 }
 
+// SAFETY: `RingBlock` owns its OS mapping/event handles and only exposes atomic header
+// access and immutable handle names across threads.
 unsafe impl Send for RingBlock {}
+// SAFETY: Shared access only reads atomic fields in `RingHeader` and signals the OS event/futex.
 unsafe impl Sync for RingBlock {}
 
 #[cfg(windows)]
@@ -68,11 +71,15 @@ fn create_pace_event(pid: u32) -> Option<(String, windows_sys::Win32::Foundation
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::Threading::CreateEventW;
     let name = format!(r"Local\peerparty-pace-{pid}-{}", token());
-    let h = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide(&name).as_ptr()) };
+    let wide_name = wide(&name);
+    // SAFETY: `wide_name` is NUL-terminated for the duration of `CreateEventW`.
+    let h = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide_name.as_ptr()) };
     if h.is_null() {
         return None;
     }
+    // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
     if unsafe { GetLastError() } == 183 {
+        // SAFETY: `h` is a valid event handle owned exclusively by this branch.
         unsafe { CloseHandle(h) };
         return None;
     }
@@ -88,6 +95,8 @@ impl RingBlock {
             CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
         };
         let name = format!(r"Local\peerparty-ring-{pid}-{}", token());
+        let wide_name = wide(&name);
+        // SAFETY: `wide_name` is NUL-terminated and 4096 bytes fits in the low size dword.
         let map = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
@@ -95,19 +104,23 @@ impl RingBlock {
                 PAGE_READWRITE,
                 0,
                 4096,
-                wide(&name).as_ptr(),
+                wide_name.as_ptr(),
             )
         };
         if map.is_null() {
             return None;
         }
         // ERROR_ALREADY_EXISTS: someone else's block of that name.
+        // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
         if unsafe { GetLastError() } == 183 {
+            // SAFETY: `map` is a valid handle owned exclusively by this branch.
             unsafe { CloseHandle(map) };
             return None;
         }
+        // SAFETY: `map` is a valid 4096-byte file-mapping handle.
         let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4096) }.Value as *mut u8;
         if view.is_null() {
+            // SAFETY: `map` is valid and mapping failed.
             unsafe { CloseHandle(map) };
             return None;
         }
@@ -137,6 +150,7 @@ impl RingBlock {
             use windows_sys::Win32::System::Memory::{
                 CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
             };
+            // SAFETY: `file.file` is an open read/write file handle valid for this call.
             let map = unsafe {
                 CreateFileMappingW(
                     file.file.as_raw_handle(),
@@ -151,9 +165,11 @@ impl RingBlock {
                 let _ = file.remove();
                 return None;
             }
+            // SAFETY: `map` is a valid 4096-byte file-mapping handle.
             let view =
                 unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4096) }.Value as *mut u8;
             if view.is_null() {
+                // SAFETY: `map` is valid and mapping failed.
                 unsafe { CloseHandle(map) };
                 let _ = file.remove();
                 return None;
@@ -180,6 +196,7 @@ impl RingBlock {
     }
 
     pub fn header(&self) -> &RingHeader {
+        // SAFETY: `self.view` is a live page-aligned read/write mapping of at least `BLOCK_SIZE` bytes.
         unsafe { RingHeader::from_raw(self.view, BLOCK_SIZE) }.expect("a page-aligned view")
     }
 
@@ -215,11 +232,13 @@ impl RingBlock {
     pub fn signal_pace(&self) {
         #[cfg(windows)]
         if let Some((_, h)) = &self.pace {
+            // SAFETY: `*h` is a valid event handle owned by `self`.
             unsafe { windows_sys::Win32::System::Threading::SetEvent(*h) };
         }
         #[cfg(target_os = "linux")]
         {
             self.header().bump_pace_seq();
+            // SAFETY: `pace_seq_ptr()` points to a live, 4-byte-aligned atomic u32 inside `self.view`.
             unsafe {
                 libc::syscall(
                     libc::SYS_futex,
@@ -250,18 +269,22 @@ impl Drop for RingBlock {
             use windows_sys::Win32::Foundation::CloseHandle;
             use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
             if let Some((_, h)) = self.pace.take() {
+                // SAFETY: `h` is owned by `self` and closed once on drop.
                 unsafe { CloseHandle(h) };
             }
+            // SAFETY: `self.view` is a live mapping owned by `self` and unmapped once on drop.
             unsafe {
                 UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                     Value: self.view.cast(),
                 })
             };
             match &mut self.keep {
+                // SAFETY: `*map` is owned by `self` and closed once on drop.
                 Keep::Mapping(map) => unsafe {
                     CloseHandle(*map);
                 },
                 Keep::File(file, map) => {
+                    // SAFETY: `*map` is owned by `self` and closed once on drop.
                     unsafe { CloseHandle(*map) };
                     if let Some(f) = file.take() {
                         let _ = f.remove();
@@ -300,6 +323,7 @@ impl ReadMap {
             use windows_sys::Win32::System::Memory::{
                 CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
             };
+            // SAFETY: `f.file` is an open file handle valid for creating a read-only mapping.
             let map = unsafe {
                 CreateFileMappingW(
                     f.file.as_raw_handle(),
@@ -313,8 +337,10 @@ impl ReadMap {
             if map.is_null() {
                 return None;
             }
+            // SAFETY: `map` is a valid file-mapping handle covering at least `len` bytes.
             let ptr = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, len) }.Value as *const u8;
             if ptr.is_null() {
+                // SAFETY: `map` is owned by this function and mapping failed.
                 unsafe { CloseHandle(map) };
                 return None;
             }
@@ -323,6 +349,7 @@ impl ReadMap {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
+            // SAFETY: `f.file` is an open file descriptor of at least `len > 0` bytes.
             let ptr = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
@@ -343,6 +370,7 @@ impl ReadMap {
 
 impl Drop for ReadMap {
     fn drop(&mut self) {
+        // SAFETY: `self.ptr` and `self.map` are owned by `self` and released once on drop.
         #[cfg(windows)]
         unsafe {
             use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
@@ -351,6 +379,7 @@ impl Drop for ReadMap {
             });
             windows_sys::Win32::Foundation::CloseHandle(self.map);
         }
+        // SAFETY: `self.ptr` was returned by `mmap` with length `self.len` and is unmapped once.
         #[cfg(unix)]
         unsafe {
             libc::munmap(self.ptr as *mut _, self.len);
@@ -373,7 +402,9 @@ pub struct PixelFrames {
     map: ReadMap,
 }
 
+// SAFETY: `PixelFrames` only exposes immutable reads from its owned read-only mapping.
 unsafe impl Send for PixelFrames {}
+// SAFETY: Shared references only read immutable mapped bytes via `slot()`.
 unsafe impl Sync for PixelFrames {}
 
 impl PixelFrames {
@@ -421,6 +452,7 @@ impl PixelFrames {
     /// Slot `i`'s rows (`stride` bytes each, `height` of them).
     pub fn slot(&self, i: usize) -> &[u8] {
         let i = i % SLOTS;
+        // SAFETY: `open()` verified `map.len >= pixels_size(stride, height)` which covers all `SLOTS`.
         unsafe {
             std::slice::from_raw_parts(
                 self.map.ptr.add(i * self.slot),
@@ -530,6 +562,7 @@ mod tests {
             tv_nsec: 0,
         };
         let start = std::time::Instant::now();
+        // SAFETY: `pace_seq_ptr()` points to a live, 4-byte-aligned atomic u32 inside `ring`.
         let rc = unsafe {
             libc::syscall(
                 libc::SYS_futex,
