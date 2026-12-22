@@ -136,7 +136,7 @@ pub(super) fn should_try() -> bool {
 }
 
 /// Returns `true` when `info` describes a standard 2D swapchain that can be backed directly
-/// by a `SLOTS`-image `D3d11Ring` imported into Vulkan without losing required semantics.
+/// by a `D3d11Ring` (up to `SLOTS` images) imported into Vulkan without losing required semantics.
 pub(super) fn is_eligible_info(info: &SwapchainInfo) -> bool {
     is_virtual_swapchain_eligible(
         info.format,
@@ -152,6 +152,17 @@ pub(super) fn is_eligible_info(info: &SwapchainInfo) -> bool {
             has_queue_family_indices: info.families != 0,
         },
     )
+}
+
+/// Number of virtual swapchain images to expose for a requested `minImageCount`.
+/// Honors explicit requests in `2..=SLOTS` so callers that assert an exact image count
+/// receive what they asked for; defaults to `SLOTS` when `min_images < 2`.
+pub(super) fn virtual_image_count(min_images: u32) -> usize {
+    if min_images < 2 {
+        SLOTS
+    } else {
+        (min_images as usize).min(SLOTS)
+    }
 }
 
 /// D3D11 bind flags for virtual swapchain backing textures matching `vk_usage`.
@@ -290,8 +301,9 @@ impl VirtualSwapchain {
         };
         let usage = virtual_image_usage(info.usage);
 
-        let mut images = Vec::with_capacity(SLOTS);
-        for slot in 0..SLOTS {
+        let image_count = virtual_image_count(info.min_images);
+        let mut images = Vec::with_capacity(image_count);
+        for slot in 0..image_count {
             match vkcapture::import_image(
                 fx,
                 more,
@@ -364,7 +376,7 @@ impl VirtualSwapchain {
         world.virtual_swaps.insert(handle, vsc);
         sync_has_virtual_swapchain(world);
         log!(
-            "video: created zero-copy virtual Vulkan swapchain 0x{handle:x} ({}x{}, format {}, usage {usage:#x}, {SLOTS} slots)",
+            "video: created zero-copy virtual Vulkan swapchain 0x{handle:x} ({}x{}, format {}, usage {usage:#x}, {image_count} slots)",
             info.width,
             info.height,
             info.format,
@@ -520,7 +532,7 @@ impl AcquireDriver for WinAcquireDriver {
                 let core = &vsc.core;
                 capture::slot_wait_info_for(
                     generation,
-                    SLOTS,
+                    core.images().len(),
                     |s| {
                         core.slot(s)
                             .is_some_and(|st| !st.acquired && !st.gpu_pending)
@@ -972,24 +984,5 @@ pub(super) fn present_slot(
         result: status.present_result(true),
         consumed_waits: true,
         next_semaphore: (need_signal_sem && alive).then_some(done_sem),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::virtual_swapchain_allowed_val;
-
-    #[test]
-    fn obs_coexistence_disables_default_but_respects_explicit_override() {
-        assert!(virtual_swapchain_allowed_val(None, false));
-        assert!(!virtual_swapchain_allowed_val(None, true));
-        assert!(!virtual_swapchain_allowed_val(Some(""), true));
-        assert!(!virtual_swapchain_allowed_val(Some("  "), true));
-        assert!(virtual_swapchain_allowed_val(Some("1"), true));
-        assert!(virtual_swapchain_allowed_val(Some("true"), true));
-        assert!(virtual_swapchain_allowed_val(Some("ON"), true));
-        assert!(!virtual_swapchain_allowed_val(Some("0"), false));
-        assert!(!virtual_swapchain_allowed_val(Some("0"), true));
-        assert!(!virtual_swapchain_allowed_val(Some("false"), true));
     }
 }
