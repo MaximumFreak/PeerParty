@@ -1,9 +1,4 @@
 {
-  "hook_photon/src/photon/chat.rs::op": 453,
-  "hook_photon/src/photon/fusion/plugin.rs::message": 360,
-  "hook_photon/src/photon/host.rs::start": 416,
-  "hook_photon/src/photon/quantum.rs::handle_protocol": 497,
-  "hook_photon/src/photon/server/game_server.rs::on_raise_event": 393,
   "shell_ui/src/desktop/game/advanced.rs::advanced_split": 271,
   "shell_ui/src/desktop/mod.rs::draw_library_embedded": 273,
   "shell_ui/src/desktop/saves.rs::saves_card": 327,
