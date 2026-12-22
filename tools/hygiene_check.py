@@ -461,7 +461,7 @@ def tighten_file_size_baseline(
 def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> int:
     """Count production `unsafe {` blocks lacking a nearby `SAFETY:` comment."""
     rel_posix = rel if rel is not None else path.as_posix()
-    if "test" in path.name or "/tests/" in rel_posix or path.name == "loopback.rs":
+    if "test" in path.name or "/tests/" in rel_posix:
         return 0
     lines = path.read_text(encoding="utf-8").splitlines()
     count = 0
@@ -617,7 +617,7 @@ def scan_long_fns(
 ) -> dict[str, int]:
     """Return `{rel::fn_name: max_line_span}` for production functions exceeding `max_lines`."""
     rel_posix = rel if rel is not None else path.as_posix()
-    if "test" in path.name or "/tests/" in rel_posix or path.name == "loopback.rs":
+    if "test" in path.name or "/tests/" in rel_posix:
         return {}
     depth = 0
     pending: list[object] | None = None  # [name, start_line, paren_depth]
@@ -934,7 +934,7 @@ def check_own_socket_registration(
             continue
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
+            if "test" in f.name or "/tests/" in rel:
                 continue
             tcp_bind_line: int | None = None
             udp_bind_line: int | None = None
@@ -1028,7 +1028,7 @@ def check_ip_redaction(
             continue
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
+            if "test" in f.name or "/tests/" in rel:
                 continue
             raw_lines = f.read_text(encoding="utf-8").splitlines()
             prod_lines = [""] * len(raw_lines)
@@ -1388,7 +1388,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     for src_rel in all_src_dirs:
         for f in sorted((root / src_rel).rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
+            if "test" in f.name or "/tests/" in rel:
                 continue
             for i, line, code in iter_prod_lines(f):
                 if BRITTLE_UNWRAP_RE.search(code):
@@ -1424,7 +1424,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
             continue
         for f in sorted((root / src_rel).rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
+            if "test" in f.name or "/tests/" in rel:
                 continue
             buf_start = None
             buf_parts: list[str] = []

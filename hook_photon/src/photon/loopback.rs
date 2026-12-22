@@ -4,6 +4,8 @@
 //! from EncryptionData). The client side sends what Photon's client libraries send on
 //! the wire (checked against Photon's own client in tests/photon).
 
+#![cfg(test)]
+
 mod core;
 mod features;
 mod plugins;
