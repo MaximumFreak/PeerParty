@@ -156,6 +156,28 @@ fn handles_legal_documents_presence_friends_and_auxiliary() {
         assert_eq!(resp.status, 200, "path={path}");
         assert!(Json::parse(resp.body_str()).is_some(), "path={path}");
     }
+
+    let platforms = handle(&make_req(
+        "GET",
+        "titlestorage.bethesda.net",
+        "/titlestorage/v1/products/my-product/platforms",
+        &[],
+        "",
+    ));
+    assert_eq!(platforms.status, 200);
+    let platforms_json = Json::parse(platforms.body_str()).expect("platforms json");
+    assert!(platforms_json.get("platforms").as_arr().is_empty());
+
+    let slots = handle(&make_req(
+        "GET",
+        "titlestorage.bethesda.net",
+        "/titlestorage/v1/products/my-product/platforms/STEAM/slots/1",
+        &[],
+        "",
+    ));
+    assert_eq!(slots.status, 200);
+    let slots_json = Json::parse(slots.body_str()).expect("slots json");
+    assert!(slots_json.get("slots").as_arr().is_empty());
 }
 
 #[test]
