@@ -1,3 +1,4 @@
+use super::super::distance;
 use super::*;
 
 const RATES: [u32; 4] = [60, 30, 30, 30];

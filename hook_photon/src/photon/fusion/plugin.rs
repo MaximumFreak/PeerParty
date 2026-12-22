@@ -118,278 +118,18 @@ impl Plugin {
                 peer_mode,
                 requests,
                 ..
-            } => {
-                if game_mode == SHARED
-                    && matches!(
-                        self.topology,
-                        RoomTopology::Unassigned | RoomTopology::Shared { .. }
-                    )
-                {
-                    if matches!(self.topology, RoomTopology::Unassigned) {
-                        self.topology = RoomTopology::Shared { server: None };
-                    }
-                    let id = unique();
-                    // The first peer's config gives the session's tick rate.
-                    let was_server = self.peers.get(&sender).is_some_and(|p| p.server);
-                    let first = was_server
-                        || (self.config.is_none() && !self.peers.values().any(|p| p.server));
-                    let asks = if first && self.config.is_none() {
-                        join_requests::NETWORK_CONFIG
-                    } else {
-                        0
-                    };
-                    // Each peer's player index, kept for an actor that joins again: its Fusion
-                    // connection to the Shared server gets the same one.
-                    let player = self.player_for(sender, shared_v);
-                    self.peers.insert(
-                        sender,
-                        Peer {
-                            server: first,
-                            unique_id: id,
-                            version: shared_v,
-                            started: true,
-                            reflexive: None,
-                            wants_host_info: false,
-                            awaiting_rejoin: false,
-                            player: Some(player),
-                        },
-                    );
-                    if let Some(s) = self.topology.shared_server_mut() {
-                        s.reserve(sender, player);
-                    }
-                    let (a, b, c) = shared_v.fusion;
-                    log.push(format!(
-                        "photon: Fusion Shared peer joined as actor {sender} (Fusion {a}.{b}.{c}, protocol {}): player {player}{}",
-                        shared_v.protocol,
-                        if shared_v.protocol >= 7 { "" } else { " (said only by its connection: this protocol's Join has no player)" }
-                    ));
-                    let confirm = Body::Join {
-                        kind: 2,
-                        game_mode,
-                        peer_mode,
-                        requests: asks | (requests & join_requests::DISABLE_NAT_PUNCH),
-                        unique_id: Some(id.to_vec()),
-                        player_ref: player as i32,
-                        player_counter: self.player_counter(),
-                    };
-                    out.push((sender, encode(&Message::new(shared_v, confirm))));
-                    let start = Body::Start {
-                        remote_server: 0,
-                        requests: start_requests::CONNECT_TO_SHARED,
-                    };
-                    out.push((sender, encode(&Message::new(shared_v, start))));
-                    return;
-                }
-                if game_mode != CLIENT_SERVER || self.topology.is_shared() {
-                    log.push(format!(
-                        "photon: Fusion room mixes Host and Shared modes; refusing actor {sender}"
-                    ));
-                    out.push((
-                        sender,
-                        encode(&Message::new(
-                            shared_v,
-                            Body::Disconnect {
-                                reason: INCOMPATIBLE_CONFIGURATION,
-                            },
-                        )),
-                    ));
-                    return;
-                }
-                let server = peer_mode == PEER_SERVER;
-                if server
-                    && let RoomTopology::HostLeft(prev) = self.topology
-                    && prev != sender
-                {
-                    log.push(format!("photon: Fusion room's host (actor {prev}) left; refusing actor {sender} as a new host"));
-                    out.push((
-                        sender,
-                        encode(&Message::new(
-                            shared_v,
-                            Body::Disconnect {
-                                reason: SERVER_ALREADY_IN_ROOM,
-                            },
-                        )),
-                    ));
-                    return;
-                }
-                if server
-                    && let RoomTopology::Host(host) = self.topology
-                    && host != sender
-                {
-                    log.push(format!("photon: Fusion room already has a host (actor {host}); refusing actor {sender}"));
-                    out.push((
-                        sender,
-                        encode(&Message::new(
-                            shared_v,
-                            Body::Disconnect {
-                                reason: SERVER_ALREADY_IN_ROOM,
-                            },
-                        )),
-                    ));
-                    return;
-                }
-                if server
-                    && let RoomTopology::Migrating { new_host } = self.topology
-                    && new_host != sender
-                {
-                    log.push(format!("photon: Fusion host migration elected actor {new_host}; refusing actor {sender} as host"));
-                    out.push((
-                        sender,
-                        encode(&Message::new(
-                            shared_v,
-                            Body::Disconnect {
-                                reason: SERVER_ALREADY_IN_ROOM,
-                            },
-                        )),
-                    ));
-                    return;
-                }
-                let id = unique();
-                let mut asks = join_requests::REFLEXIVE_INFO;
-                if server {
-                    asks |= join_requests::NETWORK_CONFIG;
-                    self.topology = RoomTopology::Host(sender);
-                }
-                // Fusion protocol 8+ (late 2.0.x and 2.1+) takes every peer's own PlayerRef
-                // from its Join confirmation (the host's too), and its host places each
-                // client's connection by the player the plugin mapped to its unique id:
-                // those peers are answered in their own protocol, with a player each.
-                let modern = shared_v.protocol >= 8;
-                let v = if modern { shared_v } else { v };
-                let player = modern.then(|| self.player_for(sender, shared_v));
-                self.peers.insert(
-                    sender,
-                    Peer {
-                        server,
-                        unique_id: id,
-                        version: v,
-                        started: false,
-                        reflexive: None,
-                        wants_host_info: false,
-                        awaiting_rejoin: false,
-                        player,
-                    },
-                );
-                log.push(format!(
-                    "photon: Fusion {} joined as actor {sender}{}",
-                    if server { "host" } else { "client" },
-                    player.map_or(String::new(), |p| format!(
-                        " (Fusion {}.{}.{}, protocol {}): player {p}",
-                        v.fusion.0, v.fusion.1, v.fusion.2, v.protocol
-                    ))
-                ));
-                let confirm = Body::Join {
-                    kind: 2,
-                    game_mode,
-                    peer_mode,
-                    requests: asks | (requests & join_requests::DISABLE_NAT_PUNCH),
-                    unique_id: Some(id.to_vec()),
-                    player_ref: player.map_or(-1, |p| p as i32),
-                    player_counter: self.player_counter(),
-                };
-                out.push((sender, encode(&Message::new(v, confirm))));
-                if server {
-                    // The clients already here, for the host to place their connections.
-                    let mapped: Vec<i32> = self
-                        .peers
-                        .iter()
-                        .filter(|(a, p)| {
-                            **a != sender && !p.server && !p.awaiting_rejoin && p.player.is_some()
-                        })
-                        .map(|(a, _)| *a)
-                        .collect();
-                    for a in mapped {
-                        self.send_mapping(a, out);
-                    }
-                    self.start(sender, out);
-                    // Clients that joined before the host start now, and any reflexive
-                    // addresses they already reported go to the host.
-                    let waiting: Vec<i32> = self
-                        .peers
-                        .iter()
-                        .filter(|(_, p)| !p.server && !p.awaiting_rejoin && !p.started)
-                        .map(|(a, _)| *a)
-                        .collect();
-                    for a in waiting {
-                        self.start(a, out);
-                    }
-                    for info in self
-                        .peers
-                        .values()
-                        .filter(|p| !p.server && !p.awaiting_rejoin)
-                        .filter_map(|p| p.reflexive.clone())
-                    {
-                        out.push((sender, encode(&Message::new(v, info))));
-                    }
-                } else if self.topology.host().is_some() {
-                    self.send_mapping(sender, out);
-                    self.start(sender, out);
-                }
-            }
+            } => self.handle_join(
+                sender, game_mode, peer_mode, requests, shared_v, v, unique, out, log,
+            ),
             Body::NetworkConfig { config, .. } => {
-                if crate::config::HookConfig::global().log.photon_trace
-                    && let Some(cfg) = config.as_deref()
-                    && (self.plugin_name() != PLUGIN_NAME || m.version.fusion >= (2, 1, 0))
-                {
-                    let (a, b, c) = m.version.fusion;
-                    let flat: String = cfg
-                        .chars()
-                        .take(4096)
-                        .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
-                        .collect();
-                    log.push(format!(
-                        "photon: Fusion NetworkConfig from actor {sender} (Fusion {a}.{b}.{c}, plugin '{}', {} chars): {flat}{}",
-                        self.plugin_name(),
-                        cfg.len(),
-                        if cfg.chars().count() > 4096 { " ..." } else { "" }
-                    ));
-                }
-                let shared_first =
-                    self.topology.is_shared() && self.peers.get(&sender).is_some_and(|p| p.server);
-                if self.topology.host() == Some(sender) || (shared_first && self.config.is_none()) {
-                    self.config = config;
-                }
+                self.handle_network_config(sender, m.version, config, log);
             }
             Body::ReflexiveInfo {
                 public,
                 private,
                 nat,
                 ..
-            } => {
-                let Some(p) = self.peers.get_mut(&sender) else {
-                    return;
-                };
-                if p.awaiting_rejoin {
-                    return;
-                }
-                let info = Body::ReflexiveInfo {
-                    actor: sender,
-                    public,
-                    private,
-                    nat,
-                    unique_id: Some(p.unique_id.to_vec()),
-                };
-                p.reflexive = Some(info.clone());
-                if p.server {
-                    // Clients waiting for the host's addresses get them now.
-                    let waiting: Vec<i32> = self
-                        .peers
-                        .iter()
-                        .filter(|(_, c)| !c.awaiting_rejoin && c.wants_host_info)
-                        .map(|(a, _)| *a)
-                        .collect();
-                    for a in waiting {
-                        self.send_host_info(a, out);
-                    }
-                } else {
-                    p.wants_host_info = true;
-                    if let Some(h) = self.topology.host() {
-                        let hv = self.peers[&h].version;
-                        out.push((h, encode(&Message::new(hv, info))));
-                    }
-                    self.send_host_info(sender, out);
-                }
-            }
+            } => self.handle_reflexive_info(sender, public, private, nat, out),
             Body::Snapshot {
                 tick,
                 network_id,
@@ -397,50 +137,9 @@ impl Plugin {
                 size,
                 crc,
                 data,
-            } => {
-                if self.topology.host() != Some(sender) {
-                    return;
-                }
-                match kind {
-                    snapshot_kind::DATA => {
-                        if let Some(bytes) = data {
-                            if bytes.len() > MAX_SNAPSHOT_BYTES {
-                                log.push(format!(
-                                    "photon: Fusion host snapshot at tick {tick} exceeds {MAX_SNAPSHOT_BYTES} bytes ({}), ignoring",
-                                    bytes.len()
-                                ));
-                            } else if !bytes.is_empty()
-                                && self.snapshot.as_ref().is_none_or(|prev| tick >= prev.tick)
-                            {
-                                self.snapshot = Some(StoredSnapshot {
-                                    tick,
-                                    network_id,
-                                    size,
-                                    crc,
-                                    data: bytes,
-                                });
-                            }
-                        }
-                        let sv = self.peers.get(&sender).map_or(shared_v, |p| p.version);
-                        let confirm = Body::Snapshot {
-                            tick,
-                            network_id,
-                            kind: snapshot_kind::CONFIRMATION,
-                            size: 0,
-                            crc: 0,
-                            data: None,
-                        };
-                        out.push((sender, encode(&Message::new(sv, confirm))));
-                    }
-                    snapshot_kind::CLEAR => {
-                        self.snapshot = None;
-                        log.push(format!(
-                            "photon: Fusion host (actor {sender}) cleared host-migration snapshot"
-                        ));
-                    }
-                    _ => {}
-                }
-            }
+            } => self.handle_snapshot(
+                sender, shared_v, tick, network_id, kind, size, crc, data, out, log,
+            ),
             Body::ChangeMasterClient { candidate } if self.topology.is_shared() => {
                 log.push(format!("photon: Fusion Shared actor {sender} asks for actor {candidate} as the master client"));
                 self.master_request = Some(candidate);
@@ -453,6 +152,391 @@ impl Plugin {
                     self.plugin_name()
                 ));
             }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "extracted Join handler keeping message() dispatch concise"
+    )]
+    fn handle_join(
+        &mut self,
+        sender: i32,
+        game_mode: u8,
+        peer_mode: u8,
+        requests: u32,
+        shared_v: Version,
+        v: Version,
+        unique: &impl Fn() -> [u8; 8],
+        out: &mut Out,
+        log: &mut Vec<String>,
+    ) {
+        if game_mode == SHARED
+            && matches!(
+                self.topology,
+                RoomTopology::Unassigned | RoomTopology::Shared { .. }
+            )
+        {
+            self.handle_shared_join(
+                sender, game_mode, peer_mode, requests, shared_v, unique, out, log,
+            );
+            return;
+        }
+        if game_mode != CLIENT_SERVER || self.topology.is_shared() {
+            log.push(format!(
+                "photon: Fusion room mixes Host and Shared modes; refusing actor {sender}"
+            ));
+            out.push((
+                sender,
+                encode(&Message::new(
+                    shared_v,
+                    Body::Disconnect {
+                        reason: INCOMPATIBLE_CONFIGURATION,
+                    },
+                )),
+            ));
+            return;
+        }
+        let server = peer_mode == PEER_SERVER;
+        if server
+            && let RoomTopology::HostLeft(prev) = self.topology
+            && prev != sender
+        {
+            log.push(format!("photon: Fusion room's host (actor {prev}) left; refusing actor {sender} as a new host"));
+            out.push((
+                sender,
+                encode(&Message::new(
+                    shared_v,
+                    Body::Disconnect {
+                        reason: SERVER_ALREADY_IN_ROOM,
+                    },
+                )),
+            ));
+            return;
+        }
+        if server
+            && let RoomTopology::Host(host) = self.topology
+            && host != sender
+        {
+            log.push(format!(
+                "photon: Fusion room already has a host (actor {host}); refusing actor {sender}"
+            ));
+            out.push((
+                sender,
+                encode(&Message::new(
+                    shared_v,
+                    Body::Disconnect {
+                        reason: SERVER_ALREADY_IN_ROOM,
+                    },
+                )),
+            ));
+            return;
+        }
+        if server
+            && let RoomTopology::Migrating { new_host } = self.topology
+            && new_host != sender
+        {
+            log.push(format!("photon: Fusion host migration elected actor {new_host}; refusing actor {sender} as host"));
+            out.push((
+                sender,
+                encode(&Message::new(
+                    shared_v,
+                    Body::Disconnect {
+                        reason: SERVER_ALREADY_IN_ROOM,
+                    },
+                )),
+            ));
+            return;
+        }
+        let id = unique();
+        let mut asks = join_requests::REFLEXIVE_INFO;
+        if server {
+            asks |= join_requests::NETWORK_CONFIG;
+            self.topology = RoomTopology::Host(sender);
+        }
+        // Fusion protocol 8+ (late 2.0.x and 2.1+) takes every peer's own PlayerRef
+        // from its Join confirmation (the host's too), and its host places each
+        // client's connection by the player the plugin mapped to its unique id:
+        // those peers are answered in their own protocol, with a player each.
+        let modern = shared_v.protocol >= 8;
+        let v = if modern { shared_v } else { v };
+        let player = modern.then(|| self.player_for(sender, shared_v));
+        self.peers.insert(
+            sender,
+            Peer {
+                server,
+                unique_id: id,
+                version: v,
+                started: false,
+                reflexive: None,
+                wants_host_info: false,
+                awaiting_rejoin: false,
+                player,
+            },
+        );
+        log.push(format!(
+            "photon: Fusion {} joined as actor {sender}{}",
+            if server { "host" } else { "client" },
+            player.map_or(String::new(), |p| format!(
+                " (Fusion {}.{}.{}, protocol {}): player {p}",
+                v.fusion.0, v.fusion.1, v.fusion.2, v.protocol
+            ))
+        ));
+        let confirm = Body::Join {
+            kind: 2,
+            game_mode,
+            peer_mode,
+            requests: asks | (requests & join_requests::DISABLE_NAT_PUNCH),
+            unique_id: Some(id.to_vec()),
+            player_ref: player.map_or(-1, |p| p as i32),
+            player_counter: self.player_counter(),
+        };
+        out.push((sender, encode(&Message::new(v, confirm))));
+        if server {
+            // The clients already here, for the host to place their connections.
+            let mapped: Vec<i32> = self
+                .peers
+                .iter()
+                .filter(|(a, p)| {
+                    **a != sender && !p.server && !p.awaiting_rejoin && p.player.is_some()
+                })
+                .map(|(a, _)| *a)
+                .collect();
+            for a in mapped {
+                self.send_mapping(a, out);
+            }
+            self.start(sender, out);
+            // Clients that joined before the host start now, and any reflexive
+            // addresses they already reported go to the host.
+            let waiting: Vec<i32> = self
+                .peers
+                .iter()
+                .filter(|(_, p)| !p.server && !p.awaiting_rejoin && !p.started)
+                .map(|(a, _)| *a)
+                .collect();
+            for a in waiting {
+                self.start(a, out);
+            }
+            for info in self
+                .peers
+                .values()
+                .filter(|p| !p.server && !p.awaiting_rejoin)
+                .filter_map(|p| p.reflexive.clone())
+            {
+                out.push((sender, encode(&Message::new(v, info))));
+            }
+        } else if self.topology.host().is_some() {
+            self.send_mapping(sender, out);
+            self.start(sender, out);
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "extracted Shared-mode Join helper"
+    )]
+    fn handle_shared_join(
+        &mut self,
+        sender: i32,
+        game_mode: u8,
+        peer_mode: u8,
+        requests: u32,
+        shared_v: Version,
+        unique: &impl Fn() -> [u8; 8],
+        out: &mut Out,
+        log: &mut Vec<String>,
+    ) {
+        if matches!(self.topology, RoomTopology::Unassigned) {
+            self.topology = RoomTopology::Shared { server: None };
+        }
+        let id = unique();
+        // The first peer's config gives the session's tick rate.
+        let was_server = self.peers.get(&sender).is_some_and(|p| p.server);
+        let first = was_server || (self.config.is_none() && !self.peers.values().any(|p| p.server));
+        let asks = if first && self.config.is_none() {
+            join_requests::NETWORK_CONFIG
+        } else {
+            0
+        };
+        // Each peer's player index, kept for an actor that joins again: its Fusion
+        // connection to the Shared server gets the same one.
+        let player = self.player_for(sender, shared_v);
+        self.peers.insert(
+            sender,
+            Peer {
+                server: first,
+                unique_id: id,
+                version: shared_v,
+                started: true,
+                reflexive: None,
+                wants_host_info: false,
+                awaiting_rejoin: false,
+                player: Some(player),
+            },
+        );
+        if let Some(s) = self.topology.shared_server_mut() {
+            s.reserve(sender, player);
+        }
+        let (a, b, c) = shared_v.fusion;
+        log.push(format!(
+            "photon: Fusion Shared peer joined as actor {sender} (Fusion {a}.{b}.{c}, protocol {}): player {player}{}",
+            shared_v.protocol,
+            if shared_v.protocol >= 7 {
+                ""
+            } else {
+                " (said only by its connection: this protocol's Join has no player)"
+            }
+        ));
+        let confirm = Body::Join {
+            kind: 2,
+            game_mode,
+            peer_mode,
+            requests: asks | (requests & join_requests::DISABLE_NAT_PUNCH),
+            unique_id: Some(id.to_vec()),
+            player_ref: player as i32,
+            player_counter: self.player_counter(),
+        };
+        out.push((sender, encode(&Message::new(shared_v, confirm))));
+        let start = Body::Start {
+            remote_server: 0,
+            requests: start_requests::CONNECT_TO_SHARED,
+        };
+        out.push((sender, encode(&Message::new(shared_v, start))));
+    }
+
+    fn handle_network_config(
+        &mut self,
+        sender: i32,
+        version: Version,
+        config: Option<String>,
+        log: &mut Vec<String>,
+    ) {
+        if crate::config::HookConfig::global().log.photon_trace
+            && let Some(cfg) = config.as_deref()
+            && (self.plugin_name() != PLUGIN_NAME || version.fusion >= (2, 1, 0))
+        {
+            let (a, b, c) = version.fusion;
+            let flat: String = cfg
+                .chars()
+                .take(4096)
+                .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
+                .collect();
+            log.push(format!(
+                "photon: Fusion NetworkConfig from actor {sender} (Fusion {a}.{b}.{c}, plugin '{}', {} chars): {flat}{}",
+                self.plugin_name(),
+                cfg.len(),
+                if cfg.chars().count() > 4096 {
+                    " ..."
+                } else {
+                    ""
+                }
+            ));
+        }
+        let shared_first =
+            self.topology.is_shared() && self.peers.get(&sender).is_some_and(|p| p.server);
+        if self.topology.host() == Some(sender) || (shared_first && self.config.is_none()) {
+            self.config = config;
+        }
+    }
+
+    fn handle_reflexive_info(
+        &mut self,
+        sender: i32,
+        public: [u64; 3],
+        private: [u64; 3],
+        nat: u8,
+        out: &mut Out,
+    ) {
+        let Some(p) = self.peers.get_mut(&sender) else {
+            return;
+        };
+        if p.awaiting_rejoin {
+            return;
+        }
+        let info = Body::ReflexiveInfo {
+            actor: sender,
+            public,
+            private,
+            nat,
+            unique_id: Some(p.unique_id.to_vec()),
+        };
+        p.reflexive = Some(info.clone());
+        if p.server {
+            // Clients waiting for the host's addresses get them now.
+            let waiting: Vec<i32> = self
+                .peers
+                .iter()
+                .filter(|(_, c)| !c.awaiting_rejoin && c.wants_host_info)
+                .map(|(a, _)| *a)
+                .collect();
+            for a in waiting {
+                self.send_host_info(a, out);
+            }
+        } else {
+            p.wants_host_info = true;
+            if let Some(h) = self.topology.host() {
+                let hv = self.peers[&h].version;
+                out.push((h, encode(&Message::new(hv, info))));
+            }
+            self.send_host_info(sender, out);
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "extracted Snapshot handler")]
+    fn handle_snapshot(
+        &mut self,
+        sender: i32,
+        shared_v: Version,
+        tick: i32,
+        network_id: u32,
+        kind: u8,
+        size: i32,
+        crc: u64,
+        data: Option<Vec<u8>>,
+        out: &mut Out,
+        log: &mut Vec<String>,
+    ) {
+        if self.topology.host() != Some(sender) {
+            return;
+        }
+        match kind {
+            snapshot_kind::DATA => {
+                if let Some(bytes) = data {
+                    if bytes.len() > MAX_SNAPSHOT_BYTES {
+                        log.push(format!(
+                            "photon: Fusion host snapshot at tick {tick} exceeds {MAX_SNAPSHOT_BYTES} bytes ({}), ignoring",
+                            bytes.len()
+                        ));
+                    } else if !bytes.is_empty()
+                        && self.snapshot.as_ref().is_none_or(|prev| tick >= prev.tick)
+                    {
+                        self.snapshot = Some(StoredSnapshot {
+                            tick,
+                            network_id,
+                            size,
+                            crc,
+                            data: bytes,
+                        });
+                    }
+                }
+                let sv = self.peers.get(&sender).map_or(shared_v, |p| p.version);
+                let confirm = Body::Snapshot {
+                    tick,
+                    network_id,
+                    kind: snapshot_kind::CONFIRMATION,
+                    size: 0,
+                    crc: 0,
+                    data: None,
+                };
+                out.push((sender, encode(&Message::new(sv, confirm))));
+            }
+            snapshot_kind::CLEAR => {
+                self.snapshot = None;
+                log.push(format!(
+                    "photon: Fusion host (actor {sender}) cleared host-migration snapshot"
+                ));
+            }
+            _ => {}
         }
     }
 
