@@ -76,6 +76,7 @@ mod state;
 mod tests;
 mod wgi;
 mod xinput;
+mod xinput_prime;
 
 pub use kbm::{FocusGainGuard, suppress_focus_click_buttons};
 use kbm::{cursor_pos, real_cursor_pos, remember_cursor};

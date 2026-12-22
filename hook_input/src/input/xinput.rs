@@ -5,13 +5,14 @@
 //!   never nested with each other or with any other `hook_input` lock, and never held
 //!   across real XInput FFI calls (`real_xinput` releases the slot lock before invoking
 //!   the detour target and re-acquires it to store the result).
-//! - `STATE.own_hid_read`, `STATE.primed_xinput14`, `STATE.log_once`, and `XINPUT_STATE`
+//! - `STATE.own_hid_read`, `STATE.log_once`, and `XINPUT_STATE`
 //!   (in `state.rs`) are lock-free atomics on the per-frame XInput polling fast path.
 //! - `STATE.start` is a write-once `OnceLock<Instant>`.
 //! - `IN_XINPUT` is a thread-local re-entrancy guard preventing wrapper DLL forwarding
 //!   (`xinput1_3.dll` / `xinput9_1_0.dll` -> `xinput1_4.dll`) from double-routing.
 
 use super::seat::*;
+use super::xinput_prime::prime_xinput14;
 use super::*;
 
 /// Short per-slot cache for `real_xinput` so 1000+ Hz WGI/DirectInput/GameInput polling
@@ -55,7 +56,6 @@ impl XInputLogOnce {
 struct XInputHookState {
     real_cache: [Mutex<RealXInputCache>; 4],
     start: OnceLock<std::time::Instant>,
-    primed_xinput14: AtomicBool,
     /// This copy's own HID controllers (`hid_key`s), once the game reads them natively
     /// (direct HID, Raw Input, or DirectInput): XInput and Windows.Gaming.Input don't
     /// also synthesize a virtual Xbox pad for that same controller.
@@ -76,7 +76,6 @@ impl XInputHookState {
                 )
             }; 4],
             start: OnceLock::new(),
-            primed_xinput14: AtomicBool::new(false),
             own_hid_read: [const { AtomicU64::new(0) };
                 peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE],
             log_once: XInputLogOnce::new(),
@@ -710,43 +709,6 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             }
         }
     }
-}
-
-/// Ensures `xinput1_4.dll` is loaded and hooked before third-party overlay DLLs load.
-///
-/// Legacy XInput wrapper DLLs (`xinput1_3.dll`, `xinput9_1_0.dll`) normally load
-/// `xinput1_4.dll` lazily on their first real call. When our hook answers early (in
-/// `Route::Standby`, `Route::Absent`, or `Route::Virtual`) without calling into the
-/// wrapper, `xinput1_4.dll` stays unloaded; a third-party overlay DLL that hooks the
-/// highest-version loaded XInput DLL then patches `xinput1_3.dll` on top of our detour
-/// and can swallow subsequent `XInputGetState` / `XInputGetStateEx` calls. Loading and
-/// hooking `xinput1_4.dll` once outside the loader lock keeps the legacy wrapper's
-/// detours intact.
-pub(super) fn prime_xinput14() {
-    if STATE.primed_xinput14.load(Ordering::Relaxed) || crate::watch::in_loader() {
-        return;
-    }
-    if STATE.primed_xinput14.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
-    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    let saved_err = unsafe { GetLastError() };
-    if module("xinput1_4.dll").is_none() {
-        let wide: Vec<u16> = "xinput1_4.dll".encode_utf16().chain(Some(0)).collect();
-        let m = unsafe {
-            LoadLibraryExW(
-                wide.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if !m.is_null() {
-            let n = hook_xinput("xinput1_4.dll");
-            log!("input: primed xinput1_4.dll (extra_hooked={n}) while serving early XInput calls");
-        }
-    }
-    unsafe { SetLastError(saved_err) };
 }
 
 pub(super) const REAL_XINPUT_TTL_US: u64 = 2_000;

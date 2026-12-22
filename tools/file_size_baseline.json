@@ -44,7 +44,7 @@
   "hook_input/src/input/dinput/tests.rs": 1158,
   "hook_input/src/input/hid.rs": 1874,
   "hook_input/src/input/tests.rs": 1734,
-  "hook_input/src/input/xinput.rs": 1369,
+  "hook_input/src/input/xinput.rs": 1331,
   "hook_normcore/src/normcore/client.rs": 1115,
   "hook_photon/src/photon/chat.rs": 1209,
   "hook_photon/src/photon/enet.rs": 1693,
