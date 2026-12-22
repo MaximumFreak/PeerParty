@@ -1,0 +1,754 @@
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+
+use super::{
+    ShellAction, ShellSessionView, ShellTab, ShellUi, TAB_TRANSITION_SECS, TOAST_IN_SECS,
+    TOAST_OUT_SECS,
+};
+use peerparty_input::pad::Style;
+use peerparty_layout::{StudioAction, StudioInfo};
+use peerparty_perf::PerfSnapshot;
+use peerparty_rt::t;
+use peerparty_ui_kit::icons::Glyph;
+use peerparty_ui_kit::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
+use peerparty_ui_kit::theme::{self, ACCENT_HI, BG, GOOD, SURFACE, WARN};
+use peerparty_ui_kit::widgets;
+
+impl ShellUi {
+    pub(super) fn draw_top_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        ease: f32,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        avg_fps: f32,
+        pad_style: Style,
+        pad_connected: bool,
+        ask_close_shell: &mut bool,
+    ) {
+        let lib_count = self.with_desktop_ref(|d| d.library_count()).unwrap_or(0);
+
+        let top_y = (ease - 1.0) * TOP_BAR_H;
+        egui::Area::new(egui::Id::unique("shell-top-bar"))
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .interactable(self.is_opening())
+            .fixed_pos(pos2(0.0, top_y))
+            .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(ease);
+                ui.set_min_size(vec2(screen.x, TOP_BAR_H));
+                ui.set_max_size(vec2(screen.x, TOP_BAR_H));
+                let full = Rect::from_min_size(pos2(0.0, top_y), vec2(screen.x, TOP_BAR_H));
+                shell_chrome::top_bar_backdrop(ui, full, 248);
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(16, 0))
+                    .show(ui, |ui| {
+                        peerparty_ui_kit::nav::scope(ui, "shell-top-bar", |ui| {
+                            ui.set_min_height(TOP_BAR_H);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                shell_chrome::brand_header(ui, "PeerParty", true);
+                                ui.add_space(10.0);
+
+                                let show_tab_bumpers = self.input.last_nav_was_pad
+                                    && (pad_connected || self.on_steamos)
+                                    && !(self.tab == ShellTab::Layout
+                                        && self.studio.is_pad_adjusting());
+                                if show_tab_bumpers {
+                                    let gw = peerparty_ui_kit::icons::glyph_width(Glyph::Lb);
+                                    let (gr, _) = ui
+                                        .allocate_exact_size(vec2(gw, 20.0), egui::Sense::hover());
+                                    peerparty_ui_kit::icons::glyph_alpha(
+                                        ui.painter(),
+                                        gr.center(),
+                                        Glyph::Lb,
+                                        pad_style,
+                                        0.85,
+                                    );
+                                }
+                                let mut tab_strip =
+                                    shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
+                                for &tab in ShellTab::tabs_for(self.mode) {
+                                    if tab == ShellTab::Layout {
+                                        shell_chrome::top_bar_divider(ui);
+                                    }
+                                    let active = self.tab == tab;
+                                    let (badge, warn_badge) = match tab {
+                                        ShellTab::Players if !view.session.invites.is_empty() => {
+                                            (Some(view.session.invites.len().to_string()), false)
+                                        }
+                                        ShellTab::Players if view.has_alerts() => {
+                                            (Some("!".to_string()), true)
+                                        }
+                                        ShellTab::Performance if !perf.issues.is_empty() => {
+                                            (Some(perf.issues.len().to_string()), true)
+                                        }
+                                        ShellTab::Library if lib_count > 0 => {
+                                            (Some(lib_count.to_string()), false)
+                                        }
+                                        _ => (None, false),
+                                    };
+                                    if shell_chrome::tab_pill_in_strip(
+                                        ui,
+                                        &mut tab_strip,
+                                        Some(tab.icon()),
+                                        tab.label(),
+                                        badge.as_deref(),
+                                        warn_badge,
+                                        active,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.switch_tab(tab, false);
+                                    }
+                                }
+                                tab_strip.finish(ui);
+                                if show_tab_bumpers {
+                                    let gw = peerparty_ui_kit::icons::glyph_width(Glyph::Rb);
+                                    let (gr, _) = ui
+                                        .allocate_exact_size(vec2(gw, 20.0), egui::Sense::hover());
+                                    peerparty_ui_kit::icons::glyph_alpha(
+                                        ui.painter(),
+                                        gr.center(),
+                                        Glyph::Rb,
+                                        pad_style,
+                                        0.85,
+                                    );
+                                }
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        if view.session.closing {
+                                            shell_chrome::status_pill(
+                                                ui,
+                                                t!("shell.closing_session"),
+                                                Some(WARN),
+                                                false,
+                                            );
+                                        } else if shell_chrome::resume_button(
+                                            ui,
+                                            t!("shell.resume"),
+                                        )
+                                        .clicked()
+                                        {
+                                            *ask_close_shell = true;
+                                        }
+                                        let room_text = view
+                                            .session
+                                            .room_code
+                                            .as_deref()
+                                            .map(|code| t!("shell.room_pill", code = code));
+                                        let room_w = room_text.as_deref().map(|txt| {
+                                            shell_chrome::status_pill_width(ui, txt, true)
+                                        });
+                                        let gap = ui.spacing().item_spacing.x;
+                                        let room_fits =
+                                            room_w.is_some_and(|w| ui.available_width() >= w);
+                                        let room_reserve = if room_fits {
+                                            room_w.map_or(0.0, |w| w + gap)
+                                        } else {
+                                            0.0
+                                        };
+                                        let status_avail =
+                                            (ui.available_width() - room_reserve).max(0.0);
+                                        let perf_dot =
+                                            if !perf.issues.is_empty() { WARN } else { GOOD };
+                                        if let Some(status) = shell_chrome::fit_session_status(
+                                            ui,
+                                            &view.session.game_name,
+                                            view.session.player_count,
+                                            avg_fps,
+                                            status_avail,
+                                        ) && shell_chrome::status_pill(
+                                            ui,
+                                            &status,
+                                            Some(perf_dot),
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.switch_tab(ShellTab::Performance, false);
+                                        }
+                                        if room_fits
+                                            && let (Some(code), Some(txt), Some(rw)) = (
+                                                &view.session.room_code,
+                                                room_text.as_deref(),
+                                                room_w,
+                                            )
+                                            && ui.available_width() >= rw
+                                            && shell_chrome::status_pill(
+                                                ui,
+                                                txt,
+                                                Some(ACCENT_HI),
+                                                true,
+                                            )
+                                            .on_hover_text(t!("shell.copy_room_tip"))
+                                            .clicked()
+                                        {
+                                            ui.ctx().copy_text(code.clone());
+                                            self.show_toast(
+                                                t!("shell.room_copied", code = code),
+                                                GOOD,
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    });
+            });
+    }
+
+    pub(super) fn draw_tab_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        stage_rect: Rect,
+        ease: f32,
+        studio_info: &StudioInfo,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        avg_fps: f32,
+        pad_style: Style,
+        cursor: Pos2,
+        pointer_down: bool,
+        pressed_now: bool,
+        released_now: bool,
+        alt_down: bool,
+        studio_actions: &mut Vec<StudioAction>,
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) {
+        let tab_t = if self.animations {
+            self.tab_anim_at.map_or(1.0, |t| {
+                (t.elapsed().as_secs_f32() / TAB_TRANSITION_SECS).clamp(0.0, 1.0)
+            })
+        } else {
+            1.0
+        };
+        let tab_ease = 1.0 - (1.0 - tab_t).powi(3);
+        let panel_alpha = ease * tab_ease;
+        let tab_slide_x = if self.animations {
+            self.tab_slide_dir * 14.0 * (1.0 - tab_ease)
+        } else {
+            0.0
+        };
+
+        match self.tab {
+            ShellTab::Layout => {
+                self.studio.draw_embedded(
+                    ui,
+                    screen,
+                    stage_rect,
+                    TOP_BAR_H + 10.0,
+                    studio_info,
+                    cursor,
+                    pointer_down,
+                    pressed_now,
+                    released_now,
+                    alt_down,
+                    studio_actions,
+                );
+            }
+            ShellTab::Library => {
+                let rect = Rect::from_min_max(
+                    pos2(16.0, TOP_BAR_H + 10.0),
+                    pos2(screen.x - 16.0, screen.y - BOTTOM_BAR_H - 8.0),
+                );
+                let mut confirm_close = self.confirm_close.is_some();
+                let mut outcome = crate::types::LibraryPanelOutcome::default();
+                egui::Area::new(egui::Id::unique("shell-library-embedded"))
+                    .order(egui::Order::Middle)
+                    .fade_in(false)
+                    .interactable(self.is_opening())
+                    .fixed_pos(rect.min)
+                    .show(ui.ctx(), |ui| {
+                        ui.multiply_opacity(panel_alpha);
+                        ui.set_min_size(rect.size());
+                        ui.set_max_size(rect.size());
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), 242))
+                            .stroke(Stroke::new(1.0, theme::line()))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(egui::Margin::same(14))
+                            .show(ui, |ui| {
+                                outcome = self.ensure_desktop_with(|d| {
+                                    d.draw_library_embedded(
+                                        ui,
+                                        &view.session.game_name,
+                                        view.session.player_count,
+                                        avg_fps,
+                                        &mut confirm_close,
+                                        &view.input.pad_devices,
+                                        &view.input.kbm_devices,
+                                    )
+                                });
+                            });
+                    });
+                if self.is_opening() {
+                    if confirm_close {
+                        self.confirm_close.get_or_insert(super::CloseConfirm {
+                            focus: false,
+                            btn_id: None,
+                        });
+                    } else {
+                        self.confirm_close = None;
+                    }
+                    if outcome.resume {
+                        *ask_close_shell = true;
+                    }
+                    if outcome.close_session {
+                        actions.push(ShellAction::CloseSession);
+                    }
+                    if let Some(req) = outcome.switch_game {
+                        actions.push(ShellAction::SwitchGame(req));
+                    }
+                }
+            }
+            ShellTab::Players => {
+                let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
+                let updated_prefs = self
+                    .draw_floating_side_panel(
+                        ui,
+                        egui::Id::unique("shell-players-panel"),
+                        ShellTab::Players,
+                        screen,
+                        ease,
+                        panel_alpha,
+                        tab_slide_x,
+                        panel_w,
+                        248,
+                        egui::Margin::same(16),
+                        |this, ui| {
+                            let mut prefs = None;
+                            peerparty_ui_kit::widgets::vscroll()
+                                .id_salt("shell-players-scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    Self::apply_pad_scroll(this.input.pad_scroll_y, ui);
+                                    prefs = peerparty_ui_kit::nav::scope_trapped(
+                                        ui,
+                                        ("shell-panel", ShellTab::Players as u8),
+                                        |ui| {
+                                            this.draw_players_panel(
+                                                ui,
+                                                view,
+                                                pad_style,
+                                                actions,
+                                                ask_close_shell,
+                                            )
+                                        },
+                                    );
+                                });
+                            prefs
+                        },
+                    )
+                    .flatten();
+                if self.is_opening()
+                    && let Some((before, after)) = updated_prefs
+                {
+                    self.animations = after.effects;
+                    self.haptics = after.haptics;
+                    actions.push(ShellAction::SyncPrefs(before, after));
+                }
+            }
+            ShellTab::Settings => {
+                let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
+                let updated_prefs = self
+                    .draw_floating_side_panel(
+                        ui,
+                        egui::Id::unique(("shell-embedded-panel", ShellTab::Settings as u8)),
+                        ShellTab::Settings,
+                        screen,
+                        ease,
+                        panel_alpha,
+                        tab_slide_x,
+                        panel_w,
+                        248,
+                        egui::Margin::symmetric(16, 10),
+                        |this, ui| {
+                            peerparty_ui_kit::nav::scope_trapped(
+                                ui,
+                                ("shell-panel", ShellTab::Settings as u8),
+                                |ui| this.ensure_desktop_with(|d| d.draw_settings_embedded(ui)),
+                            )
+                        },
+                    )
+                    .flatten();
+                if self.is_opening()
+                    && let Some((before, after)) = updated_prefs
+                {
+                    self.animations = after.effects;
+                    let enabled_haptics = !self.haptics && after.haptics;
+                    self.haptics = after.haptics;
+                    if enabled_haptics && self.input.last_nav_was_pad {
+                        actions.push(ShellAction::Haptic(peerparty_input::pad::Haptic::Tick));
+                    }
+                    actions.push(ShellAction::SyncPrefs(before, after));
+                }
+            }
+            _ => {
+                let tab = self.tab;
+                let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
+                self.draw_floating_side_panel(
+                    ui,
+                    egui::Id::unique(("shell-side-panel", tab as u8)),
+                    tab,
+                    screen,
+                    ease,
+                    panel_alpha,
+                    tab_slide_x,
+                    panel_w,
+                    246,
+                    egui::Margin::same(16),
+                    |this, ui| {
+                        let mut scroll =
+                            peerparty_ui_kit::widgets::vscroll().auto_shrink([false, false]);
+                        if tab == ShellTab::Inputs {
+                            // Disable drag-to-scroll on Inputs so dragging device cards vertically
+                            // never fights the list scroll.
+                            scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
+                                drag: egui::scroll_area::DragScroll::Never,
+                                ..egui::scroll_area::ScrollSource::ALL
+                            });
+                        }
+                        scroll.show(ui, |ui| {
+                            Self::apply_pad_scroll(this.input.pad_scroll_y, ui);
+                            peerparty_ui_kit::nav::scope_trapped(
+                                ui,
+                                ("shell-panel", tab as u8),
+                                |ui| match tab {
+                                    ShellTab::Inputs => this.draw_inputs_panel(
+                                        ui,
+                                        view,
+                                        cursor,
+                                        pressed_now,
+                                        actions,
+                                    ),
+                                    ShellTab::Performance => {
+                                        this.draw_performance_panel(ui, view, perf, actions)
+                                    }
+                                    _ => {}
+                                },
+                            );
+                        });
+                    },
+                );
+            }
+        }
+    }
+
+    fn apply_pad_scroll(pad_scroll_y: f32, ui: &mut egui::Ui) {
+        if pad_scroll_y.abs() > 1.0 {
+            let dy = pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+            ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+        }
+    }
+
+    fn draw_floating_side_panel<R>(
+        &mut self,
+        ui: &egui::Ui,
+        area_id: egui::Id,
+        tab: ShellTab,
+        screen: Vec2,
+        ease: f32,
+        panel_alpha: f32,
+        tab_slide_x: f32,
+        panel_w: f32,
+        fill_alpha: u8,
+        inner_margin: egui::Margin,
+        body: impl FnOnce(&mut Self, &mut egui::Ui) -> R,
+    ) -> Option<R> {
+        let pad = (screen.x * 0.022).clamp(16.0, 32.0);
+        let slide_x = if self.animations {
+            28.0 * (1.0 - ease) + tab_slide_x
+        } else {
+            0.0
+        };
+        let panel_rect = Rect::from_min_max(
+            pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
+            pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
+        );
+        let mut out = None;
+        egui::Area::new(area_id)
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .interactable(self.is_opening())
+            .fixed_pos(panel_rect.min)
+            .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(panel_alpha);
+                ui.set_min_size(panel_rect.size());
+                ui.set_max_size(panel_rect.size());
+                let p = ui.painter();
+                peerparty_ui_kit::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(
+                        SURFACE.r(),
+                        SURFACE.g(),
+                        SURFACE.b(),
+                        fill_alpha,
+                    ))
+                    .stroke(Stroke::new(1.0, theme::line_strong()))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(inner_margin)
+                    .show(ui, |ui| {
+                        let top_hi = Rect::from_min_size(
+                            panel_rect.min + vec2(14.0, 1.0),
+                            vec2((panel_rect.width() - 28.0).max(0.0), 1.0),
+                        );
+                        ui.painter()
+                            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
+                        out = Some(body(self, ui));
+                    });
+            });
+        peerparty_ui_kit::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", tab as u8));
+        out
+    }
+
+    pub(super) fn draw_bottom_hint_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        ease: f32,
+        view: &ShellSessionView,
+        pad_style: Style,
+        pad_connected: bool,
+    ) {
+        let bot_y = screen.y - BOTTOM_BAR_H * ease;
+        let nav_active = widgets::nav_mode();
+        let pad_hints = self.input.last_nav_was_pad && (pad_connected || self.on_steamos);
+        let spark_focused = self.perf_tab.sparkline_focused;
+        let on_close_confirm = self.tab == ShellTab::Players
+            && self
+                .confirm_close
+                .as_ref()
+                .and_then(|c| c.btn_id)
+                .is_some_and(|id| ui.ctx().memory(|m| m.focused()) == Some(id));
+        egui::Area::new(egui::Id::unique("shell-bottom-bar"))
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .interactable(false)
+            .fixed_pos(pos2(0.0, bot_y))
+            .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(ease);
+                ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
+                ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
+                let hints: Vec<(Option<Glyph>, &str, &str)> = if pad_hints && nav_active {
+                    match self.tab {
+                        ShellTab::Layout if self.studio.is_pad_toolbar() => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("hint.select")),
+                            (Some(Glyph::East), "", t!("hint.back")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                        ],
+                        ShellTab::Layout if self.studio.is_pad_adjusting() => {
+                            let mut h = vec![
+                                (Some(Glyph::Dpad), "", t!("studio.pad_resize")),
+                                (Some(Glyph::RStick), "", t!("studio.pad_move")),
+                            ];
+                            if view.chrome.monitor_count > 1 {
+                                h.push((Some(Glyph::Lb), "", t!("shell.hint_monitor")));
+                            }
+                            h.push((Some(Glyph::South), "", t!("studio.pad_back")));
+                            h
+                        }
+                        ShellTab::Layout => {
+                            let mut h = vec![
+                                (Some(Glyph::Dpad), "", t!("studio.pad_select")),
+                                (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            ];
+                            if view.chrome.monitor_count > 1 {
+                                h.push((Some(Glyph::Back), "", t!("shell.hint_monitor")));
+                            }
+                            h.push((Some(Glyph::East), "", t!("shell.hint_resume")));
+                            h
+                        }
+                        ShellTab::Library => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("hint.select")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_return")),
+                            (Some(Glyph::Back), "", t!("shell.hint_search")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
+                        ],
+                        ShellTab::Performance if self.perf_tab.notices.is_some() => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("hint.select")),
+                            (Some(Glyph::East), "", t!("perf.tune_hide")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
+                        ],
+                        ShellTab::Performance if spark_focused => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_scrub")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_resume")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
+                        ],
+                        ShellTab::Inputs if self.inputs_tab.pad_target_pane.is_some() => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_choose_screen")),
+                            (Some(Glyph::South), "", t!("shell.hint_assign")),
+                            (Some(Glyph::East), "", t!("common.cancel")),
+                        ],
+                        ShellTab::Inputs => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("shell.hint_pick_assign")),
+                            (Some(Glyph::West), "", t!("shell.hint_unassign")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_resume")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
+                        ],
+                        _ if on_close_confirm => vec![
+                            (Some(Glyph::South), "", t!("hint.hold_confirm")),
+                            (Some(Glyph::East), "", t!("common.cancel")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                        ],
+                        _ => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("hint.select")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_resume")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
+                        ],
+                    }
+                } else if nav_active {
+                    match self.tab {
+                        ShellTab::Layout => vec![
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "R", t!("shell.hint_rotate")),
+                            (None, "M", t!("shell.hint_monitor")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                        ShellTab::Library => vec![
+                            (None, "↑↓", t!("shell.hint_navigate")),
+                            (None, "Enter", t!("hint.select")),
+                            (None, "Ctrl+F", t!("shell.hint_search")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_return")),
+                        ],
+                        ShellTab::Performance if self.perf_tab.notices.is_some() => vec![
+                            (None, "↑↓", t!("shell.hint_navigate")),
+                            (None, "Enter", t!("hint.select")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("perf.tune_hide")),
+                        ],
+                        ShellTab::Performance if spark_focused => vec![
+                            (None, "←→", t!("shell.hint_scrub")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                        ShellTab::Inputs if self.inputs_tab.selected_device.is_some() => vec![
+                            (None, "←→", t!("shell.hint_choose_screen")),
+                            (None, "Enter", t!("shell.hint_assign")),
+                            (None, "Esc", t!("common.cancel")),
+                        ],
+                        ShellTab::Inputs => vec![
+                            (None, "↑↓", t!("shell.hint_navigate")),
+                            (None, "Enter", t!("shell.hint_pick_assign")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                        _ => vec![
+                            (None, "↑↓", t!("shell.hint_navigate")),
+                            (None, "Enter", t!("hint.select")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                    }
+                } else {
+                    match self.tab {
+                        ShellTab::Layout => vec![
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "R", t!("shell.hint_rotate")),
+                            (None, "M", t!("shell.hint_monitor")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                        ShellTab::Library => vec![
+                            (None, "Ctrl+F", t!("shell.hint_search")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, t!("shell.key_click"), t!("shell.hint_inspect")),
+                            (None, "Esc", t!("shell.hint_return")),
+                        ],
+                        ShellTab::Inputs => vec![
+                            (None, t!("shell.key_drag"), t!("shell.hint_drag_assign")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                        _ => vec![
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Shift+Tab", t!("shell.hint_resume")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                    }
+                };
+                let right = format!("PeerParty {}", self.backend.version_tag());
+                shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
+            });
+    }
+
+    pub(super) fn draw_toast(&mut self, ctx: &egui::Context, screen: Vec2, shell_ease: f32) {
+        self.next_wakeup = None;
+        let Some(toast) = &self.toast else { return };
+        let age = toast.at.elapsed().as_secs_f32();
+        let fade = if let Some(dur) = toast.duration {
+            let show = dur.as_secs_f32();
+            if age >= show {
+                self.toast = None;
+                return;
+            }
+            let f = if self.animations {
+                let in_f = (age / TOAST_IN_SECS).clamp(0.0, 1.0);
+                let out_f = ((show - age) / TOAST_OUT_SECS).clamp(0.0, 1.0);
+                let raw = in_f.min(out_f);
+                (1.0 - (1.0 - raw).powi(3)) * shell_ease
+            } else {
+                shell_ease
+            };
+            let wakeup_wait = if self.animations {
+                let fade_out_at = show - TOAST_OUT_SECS;
+                (age >= TOAST_IN_SECS && age < fade_out_at)
+                    .then(|| Duration::from_secs_f32((fade_out_at - age).max(0.01)))
+            } else {
+                Some(Duration::from_secs_f32((show - age).max(0.01)))
+            };
+            if let Some(wait) = wakeup_wait {
+                ctx.request_repaint_after(wait);
+                self.next_wakeup = Some(Instant::now() + wait);
+            }
+            f
+        } else if self.animations {
+            let in_f = (age / TOAST_IN_SECS).clamp(0.0, 1.0);
+            (1.0 - (1.0 - in_f).powi(3)) * shell_ease
+        } else {
+            shell_ease
+        };
+        let y_off = if self.animations {
+            (1.0 - fade) * 8.0
+        } else {
+            0.0
+        };
+        let (_rect, dismissed) = shell_chrome::draw_toast_pill(
+            ctx,
+            Rect::from_min_size(Pos2::ZERO, screen),
+            BOTTOM_BAR_H + 28.0,
+            y_off,
+            shell_chrome::ToastSpec {
+                text: &toast.text,
+                color: toast.color,
+                icon: toast.icon,
+                fade,
+                dismissible: toast.dismissible,
+                font_size: 12.0,
+                strong_font: true,
+                layer_salt: "shell-toast",
+            },
+        );
+        if dismissed {
+            self.toast = None;
+            self.cache.dirty = true;
+        }
+    }
+}

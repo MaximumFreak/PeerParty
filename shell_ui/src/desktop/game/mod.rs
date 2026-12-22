@@ -3,6 +3,7 @@
 
 mod advanced;
 mod details;
+mod details_join;
 mod devices;
 mod players;
 mod widgets;

@@ -3,25 +3,19 @@ use std::time::Instant;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use super::inputs::{PaneChip, effective_profiles};
+use super::inputs_stage_chips::{collect_pane_chips, compute_chip_layout};
 use super::{
-    DragPhase, INPUT_DRAG_PICKUP_SECS, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS,
-    INPUT_SNAP_BACK_SECS, InputDrag, ShellAction, ShellSessionView, ShellUi, SnapBack,
-    map_slot_to_stage,
+    DragPhase, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS, InputDrag,
+    ShellAction, ShellSessionView, ShellUi, SnapBack, map_slot_to_stage,
 };
-use peerparty_input::input_hub::KbmKind;
 use peerparty_input::stage::StageDevice;
 use peerparty_layout::{PLAYER_COLORS, StudioInfo, slot_monitor};
-use peerparty_rt::launch_types::{
-    InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding,
-};
+use peerparty_rt::launch_types::{InstanceInputMode, InstanceInputs};
 use peerparty_rt::t;
-use peerparty_ui_kit::icons::Icon;
-use peerparty_ui_kit::input_stage::{
-    draw_dashed_pill, draw_drag_ghost_card, kbm_info_for, layout_pane_chips, owner_of_device,
-};
+use peerparty_ui_kit::input_stage::{draw_dashed_pill, owner_of_device};
 use peerparty_ui_kit::theme::{self, ACCENT_HI, CARD_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
 
-struct StagePointer {
+pub(super) struct StagePointer {
     cursor: Pos2,
     pointer_down: bool,
     pressed_now: bool,
@@ -29,18 +23,18 @@ struct StagePointer {
     pointer_free: bool,
 }
 
-struct StageDrawCtx<'a> {
-    stage_rect: Rect,
-    ease: f32,
-    pulse_wave: f32,
-    view: &'a ShellSessionView,
-    profiles: &'a [InstanceInputs],
-    pointer: StagePointer,
-    has_active_drag: bool,
-    is_targeting: bool,
-    hovered_drag_pane: Option<usize>,
-    hovered_select_pane: Option<usize>,
-    drag_dev: Option<StageDevice>,
+pub(super) struct StageDrawCtx<'a> {
+    pub(super) stage_rect: Rect,
+    pub(super) ease: f32,
+    pub(super) pulse_wave: f32,
+    pub(super) view: &'a ShellSessionView,
+    pub(super) profiles: &'a [InstanceInputs],
+    pub(super) pointer: StagePointer,
+    pub(super) has_active_drag: bool,
+    pub(super) is_targeting: bool,
+    pub(super) hovered_drag_pane: Option<usize>,
+    pub(super) hovered_select_pane: Option<usize>,
+    pub(super) drag_dev: Option<StageDevice>,
 }
 
 struct PaneLayout {
@@ -665,55 +659,21 @@ impl ShellUi {
             return false;
         }
 
-        // Dynamically scale chip typography, icon, and padding to the live pane size,
-        // laying chips out in centered horizontal wrapped rows when 2+ fit comfortably
-        // side-by-side (`avail_w >= 320`) or falling back to a centered vertical stack.
-        let size_basis = avail_w.min(avail_h * 1.6);
-        let scale = ((size_basis - 180.0) / 360.0).clamp(0.0, 1.0);
-        let mut chip_font = 11.5 + 5.5 * scale;
-        let mut chip_icon = 13.0 + 7.0 * scale;
-        let mut chip_h = 28.0 + 16.0 * scale;
-        let mut chip_pad_x = 10.0 + 6.0 * scale;
-        let mut chip_gap = 6.0 + 4.0 * scale;
-
-        let measure_widths = |font_sz: f32, icon_sz: f32, pad_x: f32| -> Vec<(f32, f32)> {
-            chips
-                .iter()
-                .map(|chip| {
-                    let removable = chip.pinned_dev.is_some();
-                    let dot_w = if chip.active { icon_sz * 0.65 } else { 0.0 };
-                    let x_w = if removable { icon_sz * 1.15 + 4.0 } else { 0.0 };
-                    let extra_w = pad_x * 2.0 + icon_sz + 8.0 + dot_w + x_w;
-                    let nat_w = clip
-                        .layout_no_wrap(chip.label.clone(), theme::strong(font_sz), TEXT)
-                        .size()
-                        .x;
-                    ((nat_w + extra_w).min(avail_w), extra_w)
-                })
-                .collect()
-        };
-
-        let mut measured = measure_widths(chip_font, chip_icon, chip_pad_x);
-        let ideal_ws: Vec<f32> = measured.iter().map(|(w, _)| *w).collect();
-        let mut rows = layout_pane_chips(&ideal_ws, avail_w, chip_gap);
+        // Dynamically scale chip typography, icon, and padding to the live pane size.
+        let layout = compute_chip_layout(clip, chips, avail_w, avail_h, pane.is_auto);
+        let (chip_font, chip_icon, chip_h, chip_pad_x, chip_gap) = (
+            layout.chip_font,
+            layout.chip_icon,
+            layout.chip_h,
+            layout.chip_pad_x,
+            layout.chip_gap,
+        );
+        let measured = &layout.measured;
+        let rows = &layout.rows;
         let auto_hint_h = if pane.is_auto { 20.0 } else { 0.0 };
         let rows_h = |n: usize, ch: f32, gap: f32| -> f32 {
             n as f32 * ch + (n.saturating_sub(1)) as f32 * gap
         };
-        let needed_h = rows_h(rows.len(), chip_h, chip_gap) + auto_hint_h;
-        if needed_h > avail_h && chip_h > 26.0 {
-            let shrink = ((avail_h - auto_hint_h).max(26.0)
-                / rows_h(rows.len(), chip_h, chip_gap).max(1.0))
-            .clamp(0.55, 1.0);
-            chip_h = (chip_h * shrink).max(26.0);
-            chip_font = (chip_font * shrink).max(11.0);
-            chip_icon = (chip_icon * shrink).max(12.5);
-            chip_pad_x = (chip_pad_x * shrink).max(9.0);
-            chip_gap = (chip_gap * shrink).max(5.0);
-            measured = measure_widths(chip_font, chip_icon, chip_pad_x);
-            let ws2: Vec<f32> = measured.iter().map(|(w, _)| *w).collect();
-            rows = layout_pane_chips(&ws2, avail_w, chip_gap);
-        }
 
         let total_block_h = rows_h(rows.len(), chip_h, chip_gap) + auto_hint_h;
         let mut cy = (chips_top + (avail_h - total_block_h).max(0.0) * 0.5).max(chips_top);
@@ -721,7 +681,7 @@ impl ShellUi {
         let dot_r = (chip_icon * 0.21).clamp(2.6, 4.0);
         let x_btn_w = (chip_icon * 1.15).clamp(17.0, 24.0);
 
-        for row in &rows {
+        for row in rows {
             if cy + chip_h > chips_bottom + 2.0 {
                 break;
             }
@@ -859,214 +819,4 @@ impl ShellUi {
         }
         interactive_hit
     }
-
-    fn paint_stage_fx(&self, ctx: &egui::Context, stage: &StageDrawCtx<'_>) {
-        let fx_layer =
-            egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shell-inputs-fx"));
-        let fx_p = ctx.layer_painter(fx_layer);
-
-        for rip in &self.inputs_tab.drop_ripples {
-            let t =
-                (rip.started_at.elapsed().as_secs_f32() / INPUT_DROP_RIPPLE_SECS).clamp(0.0, 1.0);
-            let rease = 1.0 - (1.0 - t).powi(3);
-            let radius = 14.0 + 72.0 * rease;
-            let alpha = (1.0 - t).powi(2) * stage.ease;
-            fx_p.circle_stroke(
-                rip.center,
-                radius,
-                Stroke::new(2.5 * (1.0 - t * 0.5), rip.color.gamma_multiply(alpha)),
-            );
-            fx_p.circle_filled(
-                rip.center,
-                radius * 0.45,
-                rip.color.gamma_multiply(0.16 * alpha),
-            );
-        }
-
-        for sb in &self.inputs_tab.snap_backs {
-            let t = (sb.started_at.elapsed().as_secs_f32() / INPUT_SNAP_BACK_SECS).clamp(0.0, 1.0);
-            let sease = 1.0 - (1.0 - t).powi(3);
-            let pos = pos2(
-                sb.from.x + (sb.to.x - sb.from.x) * sease,
-                sb.from.y + (sb.to.y - sb.from.y) * sease,
-            );
-            let fade = (1.0 - t) * stage.ease;
-            draw_drag_ghost_card(&fx_p, pos, &sb.device, None, false, 1.0 - 0.08 * t, fade);
-        }
-
-        if let Some(drag) = self
-            .inputs_tab
-            .input_drag
-            .as_ref()
-            .filter(|d| d.is_active())
-        {
-            let pick_t = if self.animations {
-                drag.picked_at().map_or(1.0, |at| {
-                    (at.elapsed().as_secs_f32() / INPUT_DRAG_PICKUP_SECS).clamp(0.0, 1.0)
-                })
-            } else {
-                1.0
-            };
-            let pick_scale = 0.92 + 0.08 * (1.0 - (1.0 - pick_t).powi(3));
-            let is_move = drag.from_pane.is_some()
-                || stage.hovered_drag_pane.is_some_and(|h| {
-                    owner_of_device(stage.profiles, &drag.device).is_some_and(|(o, _)| o != h)
-                });
-            let badge = match stage.hovered_drag_pane {
-                Some(h) if drag.from_pane != Some(h) => {
-                    let prefix = if is_move { "⇄" } else { "→" };
-                    Some((
-                        format!("{prefix} P{}", h + 1),
-                        PLAYER_COLORS[h % PLAYER_COLORS.len()],
-                    ))
-                }
-                None if drag.from_pane.is_some() => {
-                    Some((t!("shell.inputs_unassign").to_string(), WARN))
-                }
-                _ => None,
-            };
-            draw_drag_ghost_card(
-                &fx_p,
-                drag.ghost_pos,
-                &drag.device,
-                badge.as_ref().map(|(s, c)| (s.as_str(), *c)),
-                true,
-                pick_scale,
-                stage.ease,
-            );
-        }
-    }
-}
-
-fn collect_pane_chips(
-    view: &ShellSessionView,
-    pane_idx: usize,
-    prof: &InstanceInputs,
-    col: Color32,
-) -> Vec<PaneChip> {
-    let mut chips: Vec<PaneChip> = Vec::new();
-    if prof.mode == InstanceInputMode::WatchOnly {
-        return chips;
-    }
-    // Keyboard chip
-    match prof.keyboard {
-        KbmDeviceBinding::Pinned(key) => {
-            let (lbl, active) = kbm_info_for(key, KbmKind::Keyboard, &view.input.kbm_devices);
-            chips.push(PaneChip {
-                icon: Icon::Keyboard,
-                label: lbl.clone(),
-                active,
-                accent: col,
-                pinned_dev: Some(StageDevice::Keyboard { key, label: lbl }),
-            });
-        }
-        KbmDeviceBinding::Shared
-            if !view.input.kbm_off && view.input.kbm_player == Some(pane_idx) =>
-        {
-            chips.push(PaneChip {
-                icon: Icon::Keyboard,
-                label: t!("input_stage.kb_shared").to_string(),
-                active: view
-                    .input
-                    .kbm_devices
-                    .iter()
-                    .any(|d| d.kind == KbmKind::Keyboard && d.active),
-                accent: TEXT2,
-                pinned_dev: None,
-            });
-        }
-        _ => {}
-    }
-    // Mouse chip
-    match prof.mouse {
-        KbmDeviceBinding::Pinned(key) => {
-            let (lbl, active) = kbm_info_for(key, KbmKind::Mouse, &view.input.kbm_devices);
-            chips.push(PaneChip {
-                icon: Icon::Mouse,
-                label: lbl.clone(),
-                active,
-                accent: col,
-                pinned_dev: Some(StageDevice::Mouse { key, label: lbl }),
-            });
-        }
-        KbmDeviceBinding::Shared
-            if !view.input.kbm_off && view.input.kbm_player == Some(pane_idx) =>
-        {
-            chips.push(PaneChip {
-                icon: Icon::Mouse,
-                label: t!("input_stage.mouse_shared").to_string(),
-                active: view
-                    .input
-                    .kbm_devices
-                    .iter()
-                    .any(|d| d.kind == KbmKind::Mouse && d.active),
-                accent: TEXT2,
-                pinned_dev: None,
-            });
-        }
-        _ => {}
-    }
-    // Controller chip(s)
-    let multi_pad = prof.pads.len() > 1;
-    let pad_pressed = view
-        .session
-        .players
-        .get(pane_idx)
-        .is_some_and(|pl| pl.pad_pressed);
-    for (port_idx, binding) in prof.pads.iter().enumerate() {
-        match binding {
-            PadPortBinding::Pinned(pin) => {
-                let tok = pin.to_token();
-                let (raw_lbl, active) = match view.input.pad_devices.iter().find(|d| d.id == tok) {
-                    Some(dev) => (dev.label.clone(), dev.active || pad_pressed),
-                    None => (tok.clone(), pad_pressed),
-                };
-                let lbl = if multi_pad {
-                    format!("{} · {raw_lbl}", t!("input_stage.port", n = port_idx + 1))
-                } else {
-                    raw_lbl.clone()
-                };
-                chips.push(PaneChip {
-                    icon: Icon::Gamepad,
-                    label: lbl,
-                    active,
-                    accent: col,
-                    pinned_dev: Some(StageDevice::Pad {
-                        pin: *pin,
-                        token: tok,
-                        label: raw_lbl,
-                    }),
-                });
-            }
-            PadPortBinding::Auto | PadPortBinding::AnyPad => {
-                if let Some(name) = view
-                    .input
-                    .seated_pads
-                    .get(pane_idx)
-                    .and_then(|v| v.get(port_idx))
-                    .filter(|s| !s.is_empty())
-                {
-                    let lbl = if multi_pad {
-                        format!("{} · {name}", t!("input_stage.port", n = port_idx + 1))
-                    } else {
-                        name.clone()
-                    };
-                    let dev_active = view
-                        .input
-                        .pad_devices
-                        .iter()
-                        .find(|d| d.label == *name)
-                        .is_some_and(|d| d.active);
-                    chips.push(PaneChip {
-                        icon: Icon::Gamepad,
-                        label: lbl,
-                        active: dev_active || pad_pressed,
-                        accent: GOOD,
-                        pinned_dev: None,
-                    });
-                }
-            }
-        }
-    }
-    chips
 }

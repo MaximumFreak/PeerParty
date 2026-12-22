@@ -5,6 +5,7 @@
 pub use peerparty_ui_kit::{fx, icons, nav, shared, shell_chrome, theme, widgets};
 
 mod actions;
+mod actions_helpers;
 mod bars;
 mod chrome;
 mod controller;
@@ -15,16 +16,19 @@ mod library;
 mod saves;
 mod session_mgr;
 mod settings;
+mod settings_help;
 mod settings_sync;
 mod state;
 mod system_checks;
 #[cfg(test)]
 mod tests;
 mod together;
+mod together_cards;
 mod updates;
 mod welcome;
+mod welcome_steps;
 
-pub(crate) use actions::{brand_mark, file_uri, source_name};
+pub(crate) use actions_helpers::{brand_mark, file_uri, source_name};
 pub(crate) use chrome::{first_focus, hover_in};
 pub(crate) use icon_loader::*;
 pub(crate) use library::state::*;
@@ -489,95 +493,52 @@ impl DesktopState {
         let mut outcome = LibraryPanelOutcome::default();
         let ctx = ui.ctx().clone();
 
-        // Compact "Now Playing" live session strip at the top of the embedded Library.
-        let live_out = ui
-            .push_id("embedded-now-playing", |ui| {
-                nav::scope(ui, "shell-library", |ui| {
-                    egui::Frame::new()
-                        .fill(theme::CARD)
-                        .stroke(egui::Stroke::new(1.0, theme::line()))
-                        .corner_radius(egui::CornerRadius::same(theme::R_MD))
-                        .inner_margin(Margin::symmetric(14, 9))
-                        .show(ui, |ui| {
-                            widgets::action_row(
-                                ui,
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if shell_chrome::resume_button(ui, t!("shell.return_to_game"))
-                                        .clicked()
-                                    {
-                                        outcome.resume = true;
-                                    }
-                                    let close_lbl = if *confirm_close {
-                                        t!("shell.confirm_close_all")
-                                    } else {
-                                        t!("shell.close_session")
-                                    };
-                                    let mut armed_now = false;
-                                    if shell_chrome::danger_button(ui, close_lbl, *confirm_close) {
-                                        if *confirm_close {
-                                            outcome.close_session = true;
-                                            *confirm_close = false;
-                                        } else {
-                                            *confirm_close = true;
-                                            armed_now = widgets::nav_mode();
-                                        }
-                                    }
-                                    if *confirm_close {
-                                        ui.push_id("embedded-close-cancel", |ui| {
-                                            let cancel = shell_chrome::pill_button_resp(
-                                                ui,
-                                                t!("common.cancel"),
-                                                false,
-                                            );
-                                            if armed_now {
-                                                cancel.request_focus();
-                                            }
-                                            if cancel.clicked() {
-                                                *confirm_close = false;
-                                            }
-                                        });
-                                    }
-                                },
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 10.0;
-                                    let (dr, _) =
-                                        ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
-                                    fx::dot(ui.painter(), dr.center(), 4.2, theme::GOOD);
-                                    let stat = if live_fps >= 1.0 {
-                                        format!("{live_players}P · {:.0} FPS", live_fps)
-                                    } else {
-                                        format!("{live_players}P")
-                                    };
-                                    shell_chrome::status_pill(ui, &stat, Some(theme::GOOD), false);
-                                    let title = if live_game_name.is_empty() {
-                                        t!("shell.live_session")
-                                    } else {
-                                        live_game_name
-                                    };
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(t!("shell.is_live", game = title))
-                                                .font(theme::strong(13.5))
-                                                .color(TEXT),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                            );
-                        })
-                })
-            })
-            .inner;
-        let lr = live_out.response.rect;
-        let lhi = Rect::from_min_size(
-            lr.min + vec2(theme::R_MD as f32, 1.0),
-            vec2((lr.width() - 2.0 * theme::R_MD as f32).max(0.0), 1.0),
+        embedded_now_playing_bar(
+            ui,
+            live_game_name,
+            live_players,
+            live_fps,
+            confirm_close,
+            &mut outcome,
         );
-        ui.painter()
-            .rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
+        self.embedded_switch_confirm_bar(ui, live_game_name, &mut outcome);
+        ui.add_space(6.0);
 
-        // Inline Switch Game confirmation bar when the player clicked Play on another game.
+        let had_stage = self.modals.input_stage.is_some();
+        self.embedded_details_drawer(ui, &ctx);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(Margin {
+                        left: 0,
+                        right: 16,
+                        top: 0,
+                        bottom: 0,
+                    }),
+            )
+            .show(ui, |ui| {
+                let p = ui.painter();
+                let full = ui.clip_rect();
+                fx::light(
+                    p,
+                    pos2(full.left() + full.width() * 0.3, full.top() - 40.0),
+                    vec2(full.width() * 0.6, 260.0),
+                    ACCENT.gamma_multiply(0.06),
+                );
+                nav::scope(ui, "shell-library", |ui| self.library(ui));
+            });
+        nav::bridge_down(&ctx, "shell-top-bar", "shell-library");
+        self.embedded_input_stage_modal(&ctx, had_stage, live_pads, live_kbm);
+        outcome
+    }
+
+    fn embedded_switch_confirm_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        live_game_name: &str,
+        outcome: &mut LibraryPanelOutcome,
+    ) {
         ui.push_id("embedded-switch-confirm", |ui| {
             if let Some(req) = self.modals.pending_switch_game.clone() {
                 ui.add_space(8.0);
@@ -628,14 +589,12 @@ impl DesktopState {
                     .rect_filled(shi, 0.5, Color32::from_white_alpha(24));
             }
         });
+    }
 
-        ui.add_space(6.0);
-
-        // Full Library grid + elevated right-side Game Details card matching the other tabs.
-        let had_stage = self.modals.input_stage.is_some();
+    fn embedded_details_drawer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if let Some(key) = self.lib.selected.clone() {
-            nav::bridge_horizontal(&ctx, "shell-library", "shell-details");
-            let (det_ease, det_slide) = self.details_anim(&ctx);
+            nav::bridge_horizontal(ctx, "shell-library", "shell-details");
+            let (det_ease, det_slide) = self.details_anim(ctx);
             let wide = ui.available_width() >= 1120.0;
             egui::Panel::right("embedded-game-details")
                 .resizable(false)
@@ -686,30 +645,15 @@ impl DesktopState {
             self.lib.details_rect = None;
             self.views.details_anim_at = None;
         }
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin {
-                        left: 0,
-                        right: 16,
-                        top: 0,
-                        bottom: 0,
-                    }),
-            )
-            .show(ui, |ui| {
-                let p = ui.painter();
-                let full = ui.clip_rect();
-                fx::light(
-                    p,
-                    pos2(full.left() + full.width() * 0.3, full.top() - 40.0),
-                    vec2(full.width() * 0.6, 260.0),
-                    ACCENT.gamma_multiply(0.06),
-                );
-                nav::scope(ui, "shell-library", |ui| self.library(ui));
-            });
-        nav::bridge_down(&ctx, "shell-top-bar", "shell-library");
+    }
 
+    fn embedded_input_stage_modal(
+        &mut self,
+        ctx: &egui::Context,
+        had_stage: bool,
+        live_pads: &[DeviceInfo],
+        live_kbm: &[KbmDeviceInfo],
+    ) {
         if let Some(mut stage) = self.modals.input_stage.take() {
             if !had_stage && live_pads.is_empty() && live_kbm.is_empty() {
                 // Defer painting by 1 frame so SessionHost sees `input_stage_open() == true`
@@ -727,7 +671,7 @@ impl DesktopState {
                 let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
                 let active_pad = live_pads.iter().find(|d| d.active);
                 let (closed, changed) = input_stage::show_modal(
-                    &ctx, &mut stage, &mut o, &names, live_pads, active_pad, live_kbm,
+                    ctx, &mut stage, &mut o, &names, live_pads, active_pad, live_kbm,
                 );
                 if changed {
                     self.settings.games.insert(key, o);
@@ -743,7 +687,6 @@ impl DesktopState {
                 }
             }
         }
-        outcome
     }
 
     pub fn draw_together_embedded_sections(&mut self, ui: &mut egui::Ui) -> Option<(Prefs, Prefs)> {
@@ -952,4 +895,100 @@ impl DesktopState {
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     }
+}
+
+fn embedded_now_playing_bar(
+    ui: &mut egui::Ui,
+    live_game_name: &str,
+    live_players: usize,
+    live_fps: f32,
+    confirm_close: &mut bool,
+    outcome: &mut LibraryPanelOutcome,
+) {
+    let live_out = ui
+        .push_id("embedded-now-playing", |ui| {
+            nav::scope(ui, "shell-library", |ui| {
+                egui::Frame::new()
+                    .fill(theme::CARD)
+                    .stroke(egui::Stroke::new(1.0, theme::line()))
+                    .corner_radius(egui::CornerRadius::same(theme::R_MD))
+                    .inner_margin(Margin::symmetric(14, 9))
+                    .show(ui, |ui| {
+                        widgets::action_row(
+                            ui,
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if shell_chrome::resume_button(ui, t!("shell.return_to_game"))
+                                    .clicked()
+                                {
+                                    outcome.resume = true;
+                                }
+                                let close_lbl = if *confirm_close {
+                                    t!("shell.confirm_close_all")
+                                } else {
+                                    t!("shell.close_session")
+                                };
+                                let mut armed_now = false;
+                                if shell_chrome::danger_button(ui, close_lbl, *confirm_close) {
+                                    if *confirm_close {
+                                        outcome.close_session = true;
+                                        *confirm_close = false;
+                                    } else {
+                                        *confirm_close = true;
+                                        armed_now = widgets::nav_mode();
+                                    }
+                                }
+                                if *confirm_close {
+                                    ui.push_id("embedded-close-cancel", |ui| {
+                                        let cancel = shell_chrome::pill_button_resp(
+                                            ui,
+                                            t!("common.cancel"),
+                                            false,
+                                        );
+                                        if armed_now {
+                                            cancel.request_focus();
+                                        }
+                                        if cancel.clicked() {
+                                            *confirm_close = false;
+                                        }
+                                    });
+                                }
+                            },
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let (dr, _) =
+                                    ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
+                                fx::dot(ui.painter(), dr.center(), 4.2, theme::GOOD);
+                                let stat = if live_fps >= 1.0 {
+                                    format!("{live_players}P · {:.0} FPS", live_fps)
+                                } else {
+                                    format!("{live_players}P")
+                                };
+                                shell_chrome::status_pill(ui, &stat, Some(theme::GOOD), false);
+                                let title = if live_game_name.is_empty() {
+                                    t!("shell.live_session")
+                                } else {
+                                    live_game_name
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(t!("shell.is_live", game = title))
+                                            .font(theme::strong(13.5))
+                                            .color(TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                    })
+            })
+        })
+        .inner;
+    let lr = live_out.response.rect;
+    let lhi = Rect::from_min_size(
+        lr.min + vec2(theme::R_MD as f32, 1.0),
+        vec2((lr.width() - 2.0 * theme::R_MD as f32).max(0.0), 1.0),
+    );
+    ui.painter()
+        .rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
 }
