@@ -157,8 +157,11 @@ pub(super) fn save_window_placement_if_needed(hwnd: HWND, st: &ShellState) {
         if let Some(wp) = win_dwm::window_placement(hwnd) {
             *wp_guard = Some(wp);
         }
+        // SAFETY: `IsZoomed` and `IsIconic` only query window state for `hwnd`.
         if unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 } {
+            // SAFETY: `RECT` is a plain-old-data Win32 struct safe to zero-initialize.
             let mut wr: RECT = unsafe { std::mem::zeroed() };
+            // SAFETY: `wr` is valid for writes by `GetWindowRect`.
             if unsafe { GetWindowRect(hwnd, &mut wr) } != 0 {
                 *st.saved_screen_rect.lock() = Some(wr);
             }
@@ -177,14 +180,18 @@ pub(super) fn already_at_fullscreen_bounds(
     if !snap.is_couch() && !snap.is_fullscreen_morphed() {
         return false;
     }
+    // SAFETY: `IsIconic` and `IsWindowVisible` only query window state for `hwnd`.
     if unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 } {
         return false;
     }
+    // SAFETY: `GetWindowLongPtrW` queries the style bits of `hwnd`.
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     if style & WS_CAPTION != 0 {
         return false;
     }
+    // SAFETY: `RECT` is a plain-old-data Win32 struct safe to zero-initialize.
     let mut wr: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: `wr` is valid for writes by `GetWindowRect`.
     if unsafe { GetWindowRect(hwnd, &mut wr) } == 0 {
         return false;
     }
@@ -198,7 +205,10 @@ pub(super) fn already_at_fullscreen_bounds(
 /// Morphs the single persistent `hwnd` in-place from windowed/maximized Idle mode to
 /// borderless fullscreen Session mode (zero non-client border, game title/icon, live `Gpu`
 /// handoff). Runs synchronously on `hwnd`'s owning thread via `WM_APP_MORPH_TO_SESSION`.
+/// # Safety
+/// Must be called on `hwnd`'s owning thread with valid `st` and `params` pointers.
 pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams) {
+    // SAFETY: `GetCapture` and `ReleaseCapture` run on the window's owning thread.
     unsafe {
         if GetCapture() == hwnd {
             ReleaseCapture();
@@ -221,7 +231,9 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
     }
 
     if !already_fullscreen {
+        // SAFETY: `IsIconic` only queries window state for `hwnd`.
         if unsafe { IsIconic(hwnd) } != 0 {
+            // SAFETY: Restores minimized `hwnd` on its owning thread.
             unsafe { ShowWindow(hwnd, SW_RESTORE) };
         }
         set_dwm_transitions_disabled(hwnd, true);
@@ -231,10 +243,12 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
         } else {
             COMPOSITOR_STYLE
         };
+        // SAFETY: Updates window style bits of `hwnd` on its owning thread.
         unsafe {
             SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
         }
     }
+    // SAFETY: `params.title` is non-empty and null-terminated UTF-16.
     unsafe {
         if !params.title.is_empty() {
             SetWindowTextW(hwnd, params.title.as_ptr());
@@ -253,6 +267,7 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
     } else {
         pp_small as HICON
     };
+    // SAFETY: Sends icon handles to valid `hwnd` on its owning thread.
     unsafe {
         if !new_big.is_null() {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, new_big as LPARAM);
@@ -267,6 +282,7 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
         *gi = (params.icon_big as usize, params.icon_small as usize);
         old
     };
+    // SAFETY: Destroys previous owned game icon handles that are no longer assigned.
     unsafe {
         if old_big != 0 && old_big != params.icon_big as usize {
             DestroyIcon(old_big as HICON);
@@ -290,6 +306,7 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
             i32::try_from(b.width).unwrap_or(i32::MAX),
             i32::try_from(b.height).unwrap_or(i32::MAX),
         );
+        // SAFETY: Repositions valid `hwnd` on its owning thread.
         unsafe {
             if params.hidden {
                 SetWindowPos(
@@ -320,7 +337,9 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
         // Clear extended frame margin AFTER WS_CAPTION is removed so DWM never sees
         // an overlapped window with zero margins mid-morph.
         extend_frame_for_shadow(hwnd, 0);
+    // SAFETY: `GetForegroundWindow` queries the current foreground window.
     } else if unsafe { GetForegroundWindow() != hwnd } {
+        // SAFETY: Brings `hwnd` to the foreground on its owning thread.
         unsafe { SetForegroundWindow(hwnd) };
     }
     let dpi = win_dwm::window_dpi(hwnd);
@@ -341,6 +360,8 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
 /// or after painting the Library frame and gliding smoothly from fullscreen). Callers keep
 /// `DWMWA_TRANSITIONS_FORCEDISABLED` active until after the restored frame presents and
 /// `dwm_flush()` completes.
+/// # Safety
+/// Must be called on `hwnd`'s owning thread with a valid `ShellState`.
 pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
     st.lifecycle
         .transition(LifecycleEvent::FinishGeometryRestore);
@@ -367,10 +388,12 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             // and skip the same-monitor SetWindowPos so `SetWindowPlacement` transitions
             // straight to SW_SHOWMAXIMIZED on the destination monitor (DWM transitions are
             // already disabled by callers).
+            // SAFETY: `MONITORINFO` is a plain-old-data Win32 struct safe to zero-initialize.
             let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO =
                 unsafe { std::mem::zeroed() };
             mi.cbSize =
                 std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
+            // SAFETY: `MonitorFromWindow` queries the monitor containing `hwnd`.
             let hmon = unsafe {
                 windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(
                     hwnd,
@@ -378,12 +401,14 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
                 )
             };
             let target_rect = workspace_rect_to_screen(wp.rcNormalPosition);
+            // SAFETY: `target_rect` is a valid stack `RECT`.
             let target_hmon = unsafe {
                 windows_sys::Win32::Graphics::Gdi::MonitorFromRect(
                     &target_rect,
                     windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
                 )
             };
+            // SAFETY: `hmon` is non-null and `mi` has `cbSize` initialized.
             let got_mi = !hmon.is_null()
                 && hmon == target_hmon
                 && unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi) }
@@ -393,6 +418,7 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             } else {
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE
             };
+            // SAFETY: Updates window style bits of `hwnd` on its owning thread.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             }
@@ -402,6 +428,7 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             if got_mi {
                 let (fx, fy) = win_dwm::maximized_frame_padding(hwnd);
                 let wr = mi.rcWork;
+                // SAFETY: Positions valid `hwnd` to the monitor work area on its owning thread.
                 unsafe {
                     SetWindowPos(
                         hwnd,
@@ -416,6 +443,7 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             }
             // Restore rcNormalPosition in-place while already maximized (zero un-maximize flash).
             wp.showCmd = SW_SHOWMAXIMIZED as u32;
+            // SAFETY: `wp` is a valid `WINDOWPLACEMENT` and `hwnd` is owned by this thread.
             unsafe {
                 SetWindowPlacement(hwnd, &wp);
                 SetWindowPos(
@@ -430,12 +458,14 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
                 SetForegroundWindow(hwnd);
             }
         } else {
+            // SAFETY: Updates window style bits of `hwnd` on its owning thread.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
             }
             if !couch {
                 extend_frame_for_shadow(hwnd, 1);
             }
+            // SAFETY: `wp` is a valid `WINDOWPLACEMENT` and `hwnd` is owned by this thread.
             unsafe {
                 SetWindowPlacement(hwnd, &wp);
                 SetWindowPos(
@@ -451,12 +481,14 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             }
         }
     } else {
+        // SAFETY: Updates window style bits of `hwnd` on its owning thread.
         unsafe {
             SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
         }
         if !couch {
             extend_frame_for_shadow(hwnd, 1);
         }
+        // SAFETY: Refreshes valid `hwnd` frame and brings it to foreground.
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -485,6 +517,9 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
 /// Restores the single persistent `hwnd` from borderless Session mode back to idle
 /// Idle mode, reclaiming the live `Gpu` and restoring title and icons. When
 /// `defer_geometry` is false, also restores desktop style and `WINDOWPLACEMENT` immediately.
+///
+/// # Safety
+/// Must be called on `hwnd`'s owning thread with a valid `ShellState`.
 pub(super) unsafe fn restore_to_shell(
     hwnd: HWND,
     st: &ShellState,
@@ -506,6 +541,7 @@ pub(super) unsafe fn restore_to_shell(
 
     let title = wide("PeerParty");
     let (pp_big, pp_small) = *st.peerparty_icons.lock();
+    // SAFETY: `title` is null-terminated UTF-16 and `pp_big`/`pp_small` are owned shell icons.
     unsafe {
         SetWindowTextW(hwnd, title.as_ptr());
         if pp_big != 0 {
@@ -521,6 +557,7 @@ pub(super) unsafe fn restore_to_shell(
         *gi = (0, 0);
         old
     };
+    // SAFETY: Destroys previous owned game icon handles and restores the standard arrow cursor.
     unsafe {
         if old_big != 0 {
             DestroyIcon(old_big as HICON);
@@ -535,6 +572,7 @@ pub(super) unsafe fn restore_to_shell(
     let couch = st.lifecycle.snapshot().is_couch();
     if !keep_fullscreen && !defer_geometry && !couch {
         set_dwm_transitions_disabled(hwnd, true);
+        // SAFETY: Called on `hwnd`'s owning thread with valid `st`.
         unsafe { finish_window_restore(hwnd, st) };
         set_dwm_transitions_disabled(hwnd, false);
     } else if keep_fullscreen || couch {
@@ -544,6 +582,7 @@ pub(super) unsafe fn restore_to_shell(
     st.launching_ppp_bits.store(0, Ordering::Release);
     let dpi = win_dwm::window_dpi(hwnd);
     st.dpi.store(dpi, Ordering::Release);
+    // SAFETY: `GetForegroundWindow` only queries the active foreground window.
     let fg = unsafe { GetForegroundWindow() == hwnd };
     st.focused.store(fg, Ordering::Release);
     {

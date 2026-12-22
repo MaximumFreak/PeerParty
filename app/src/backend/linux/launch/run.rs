@@ -359,6 +359,8 @@ pub fn start(
 pub(super) fn apply_cpu_affinity(pid: u32, slot: u32, count: u32) {
     let aff = peerparty_host::perf::apply_cpu_affinity_pid(pid, slot as usize, count as usize);
     let nice_ok = if peerparty_steamos::is_steamos() && count >= 2 {
+        // SAFETY: `setpriority` takes plain scalar arguments (`PRIO_PROCESS`, a spawned
+        // child PID, and nice value `-5`) with no pointers or aliasing invariants.
         Some(unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, -5) } == 0)
     } else {
         None
@@ -428,6 +430,7 @@ pub(super) fn kill_descendants(root_pid: u32, sig: libc::c_int) {
         }
     }
     for k in super::collect_descendants(root_pid, self_pid, &children) {
+        // SAFETY: `k` is a positive descendant PID (> 1, != `self_pid`) discovered under `/proc`.
         unsafe { libc::kill(k as libc::pid_t, sig) };
     }
 }
@@ -444,6 +447,7 @@ pub(super) fn stop_and_wait_copies(pids: &[(u32, Arc<AtomicBool>)], waiters: Vec
     for (pid, ended) in pids {
         if !ended.load(Ordering::SeqCst) {
             kill_descendants(*pid, libc::SIGKILL);
+            // SAFETY: `*pid` is a child spawned in its own process group; negating it signals only that group.
             unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGKILL) };
         }
     }
@@ -483,6 +487,7 @@ impl host::StopCopy for GroupStop {
         // Signal descendants (`pv-adverb` / Proton / Wine inside `bwrap --new-session`)
         // alongside the process group so `pv-adverb` performs graceful subreaper teardown.
         kill_descendants(self.pid, libc::SIGTERM);
+        // SAFETY: `self.pid` is a child spawned in its own process group; negating it signals only that group.
         unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGTERM) };
         1
     }
@@ -492,6 +497,7 @@ impl host::StopCopy for GroupStop {
             // Collect and signal `/proc` descendants before killing `bwrap` so
             // `pv-adverb` is not reparented away before the PPID walk completes.
             kill_descendants(self.pid, libc::SIGKILL);
+            // SAFETY: `self.pid` is a child spawned in its own process group; negating it signals only that group.
             unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
         }
     }
@@ -503,6 +509,7 @@ fn close_group(pid: u32, ended: Arc<AtomicBool>) {
     }
     let group = -(pid as libc::pid_t);
     kill_descendants(pid, libc::SIGTERM);
+    // SAFETY: `group` is the negated PID of a child spawned with `process_group(0)`.
     unsafe { libc::kill(group, libc::SIGTERM) };
     std::thread::spawn(move || {
         for _ in 0..50 {
@@ -513,6 +520,7 @@ fn close_group(pid: u32, ended: Arc<AtomicBool>) {
         }
         if !ended.load(Ordering::SeqCst) {
             kill_descendants(pid, libc::SIGKILL);
+            // SAFETY: `group` is the negated PID of a child spawned with `process_group(0)`.
             unsafe { libc::kill(group, libc::SIGKILL) };
         }
     });

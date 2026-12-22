@@ -101,6 +101,7 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
     let state = Arc::new(ShellState::default());
     let class = wide("peerparty-shell-test");
     let title = wide("PeerParty");
+    // SAFETY: Null module name queries the current process executable handle.
     let module = unsafe { GetModuleHandleW(std::ptr::null()) };
     static REG: std::sync::Once = std::sync::Once::new();
     REG.call_once(|| {
@@ -108,10 +109,13 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
             lpfnWndProc: Some(wnd_proc),
             hInstance: module,
             lpszClassName: class.as_ptr(),
+            // SAFETY: WNDCLASSW is a plain Win32 struct for which all-zeroes is valid.
             ..unsafe { std::mem::zeroed() }
         };
+        // SAFETY: `wc` is initialized with valid static `wnd_proc`, module handle, and NUL-terminated class name.
         unsafe { RegisterClassW(&wc) };
     });
+    // SAFETY: Class is registered above; `class`/`title` are NUL-terminated and `state` outlives the window.
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_APPWINDOW,
@@ -147,6 +151,7 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
         out_gpu: None,
         accepted: false,
     };
+    // SAFETY: `hwnd` is valid on this thread and `morph` stays alive for the synchronous SendMessageW call.
     unsafe {
         SendMessageW(
             hwnd,
@@ -157,6 +162,7 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
     }
     assert!(morph.accepted);
     assert_eq!(state.mode(), ShellMode::Session);
+    // SAFETY: `hwnd` is a valid window owned by this thread.
     let style_in_session = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     assert_eq!(
         style_in_session & WS_CAPTION,
@@ -164,11 +170,13 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
         "borderless session style strips caption"
     );
     let mut buf = [0u16; 64];
+    // SAFETY: `hwnd` is valid and `buf` has capacity `buf.len()` UTF-16 code units.
     let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) } as usize;
     assert_eq!(String::from_utf16_lossy(&buf[..n]), "Co-op Adventure");
 
     // WM_CLOSE in Session mode routes to WindowData (ending only the game session),
     // NOT to ShellState::close_requested (which would exit PeerParty).
+    // SAFETY: `hwnd` is valid and WM_CLOSE takes no pointer arguments.
     unsafe { SendMessageW(hwnd, WM_CLOSE, 0, 0) };
     assert!(!state.close_requested.load(Ordering::Acquire));
 
@@ -177,6 +185,8 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
         keep_fullscreen: false,
         defer_geometry: false,
     };
+    // SAFETY: `restore` outlives the synchronous SendMessageW call; restoring detaches `wdata`,
+    // which was allocated with Box::into_raw above, so reclaiming it here is uniquely owned.
     unsafe {
         SendMessageW(
             hwnd,
@@ -187,15 +197,18 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
         drop(Box::from_raw(wdata));
     }
     assert_eq!(state.mode(), ShellMode::Idle);
+    // SAFETY: `hwnd` is a valid window owned by this thread.
     let style_restored = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     assert_ne!(
         style_restored & WS_CAPTION,
         0,
         "launcher style restores caption"
     );
+    // SAFETY: `hwnd` is valid and `buf` has capacity `buf.len()` UTF-16 code units.
     let n2 = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) } as usize;
     assert_eq!(String::from_utf16_lossy(&buf[..n2]), "PeerParty");
 
+    // SAFETY: Clearing GWLP_USERDATA prevents `wnd_proc` from accessing `state` after destruction.
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);

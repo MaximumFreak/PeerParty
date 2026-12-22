@@ -23,8 +23,11 @@ pub use peerparty_rt::os::windows::{Guid, os_error, wide, wide_bytes};
 /// Calls method `slot` of a COM object (its address as a usize).
 macro_rules! vcall {
     ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)*) => {{
+        // SAFETY: Caller supplies a live COM interface pointer whose first word is its vtable.
         let vt = unsafe { *($obj as *const *const usize) };
+        // SAFETY: Caller guarantees `$slot` is within the interface vtable and matches the fn signature.
         let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
+        // SAFETY: Caller upholds the COM method's preconditions, argument validity, and threading rules.
         unsafe { f($obj $(, $arg)*) }
     }};
 }

@@ -33,7 +33,10 @@ fn signal_named(event: &str, ack: &str, wait_ms: u32) -> Result<bool, String> {
     use windows_sys::Win32::System::Threading::{
         CreateEventW, ResetEvent, SetEvent, WaitForSingleObject,
     };
+    // SAFETY: `wide(name)` yields a NUL-terminated UTF-16 string alive for the duration of `CreateEventW`,
+    // and the security attributes pointer is null (default descriptor).
     let open = |name: &str| unsafe { CreateEventW(ptr::null(), 1, 0, wide(name).as_ptr()) };
+    // SAFETY: Handles returned by `open` are checked for null before use and closed exactly once.
     unsafe {
         let (event, ack) = (open(event), open(ack));
         if event.is_null() || ack.is_null() {
@@ -67,6 +70,8 @@ pub fn close_event(pid: u32) -> Vec<u16> {
 /// Whether it was asked (it has the event while its game runs).
 pub fn close_game(pid: u32) -> bool {
     use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    // SAFETY: `close_event(pid)` is a live NUL-terminated UTF-16 buffer; `ev` is null-checked
+    // before `SetEvent`/`CloseHandle` and closed once.
     unsafe {
         let ev = OpenEventW(EVENT_MODIFY_STATE, 0, close_event(pid).as_ptr());
         if ev.is_null() {
@@ -108,25 +113,30 @@ mod tests {
             format!("Local\\peerparty.test.invite.ack.{id}"),
         );
         let open = |name: &str| {
+            // SAFETY: `wide(name)` is a live NUL-terminated UTF-16 string and lpEventAttributes is null.
             let h = unsafe { CreateEventW(ptr::null(), 1, 0, wide(name).as_ptr()) };
             assert!(!h.is_null());
             h as usize
         };
         let (ev, ak) = (open(&event), open(&ack));
         // Nobody listening, and an old answer still set.
+        // SAFETY: `ak` is a valid event handle created above and not yet closed.
         unsafe { SetEvent(ak as _) };
         let start = std::time::Instant::now();
         assert_eq!(signal_named(&event, &ack, 300), Ok(false));
         assert!(start.elapsed() >= std::time::Duration::from_millis(250));
         assert_eq!(
+            // SAFETY: `ev` is a valid event handle created above and not yet closed.
             unsafe { WaitForSingleObject(ev as _, 0) },
             WAIT_TIMEOUT,
             "the event was left set"
         );
         // A game that answers, the way hook/src/invite.rs does.
         let game = std::thread::spawn(move || {
+            // SAFETY: `ev` remains open until after `game.join()` below.
             let woke = unsafe { WaitForSingleObject(ev as _, 5000) } == WAIT_OBJECT_0;
             if woke {
+                // SAFETY: `ak` remains open until after `game.join()` below.
                 unsafe { SetEvent(ak as _) };
             }
             woke
@@ -134,15 +144,18 @@ mod tests {
         assert_eq!(signal_named(&event, &ack, 5000), Ok(true));
         assert!(game.join().unwrap());
         assert_eq!(
+            // SAFETY: `ev` is still valid until closed at the end of this test.
             unsafe { WaitForSingleObject(ev as _, 0) },
             WAIT_TIMEOUT,
             "the event was left set"
         );
         assert_eq!(
+            // SAFETY: `ak` is still valid until closed at the end of this test.
             unsafe { WaitForSingleObject(ak as _, 0) },
             WAIT_TIMEOUT,
             "the answer was left set"
         );
+        // SAFETY: Both handles were created by `open` and are closed once after `game.join()`.
         unsafe {
             CloseHandle(ev as _);
             CloseHandle(ak as _);

@@ -77,7 +77,13 @@ fn pe32_table_entry_rva(
     (end <= image_size).then_some(rva)
 }
 
+/// Injects `dll` into a newly created, suspended 32-bit (WOW64) process described by `pi`.
+///
+/// # Safety
+/// `pi.hProcess` and `pi.hThread` must be valid, open handles to a suspended WOW64 process
+/// and its main thread with full memory, thread-context, and process-query access rights.
 pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> Result<(), String> {
+    // SAFETY: Caller guarantees `pi` holds valid suspended WOW64 process/thread handles.
     unsafe {
         let h = pi.hProcess;
         // A new thread's ebx holds the PEB; PEB32.ImageBaseAddress is at +8.
@@ -192,11 +198,15 @@ enum Start {
 /// The stub sets a flag before it spins: a thread that hasn't run yet reads back the
 /// eip it was given, so with the stub at eip, eip alone said "parked" before the loader
 /// had run.
+/// # Safety
+/// `pi` must hold valid suspended WOW64 process/thread handles and `ctx` must be the thread's
+/// current WOW64 context.
 unsafe fn park_on_stub(
     pi: &PROCESS_INFORMATION,
     ctx: &mut WOW64_CONTEXT,
     start: Start,
 ) -> Result<(), String> {
+    // SAFETY: Caller guarantees `pi` and `ctx` are valid for a suspended WOW64 process/thread.
     unsafe {
         let h = pi.hProcess;
         let flag_ptr = VirtualAllocEx(h, ptr::null(), 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -258,7 +268,12 @@ unsafe fn park_on_stub(
 
 /// Patches the entry point with `jmp $`, parks the main thread there, and puts the
 /// entry bytes back (strict W^X: never writable and executable at the same time).
+///
+/// # Safety
+/// `pi` must hold valid suspended WOW64 process/thread handles and `entry` must be the mapped
+/// image's executable entry point address.
 unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), String> {
+    // SAFETY: Caller guarantees `pi` is valid and `entry` points into the target's executable image.
     unsafe {
         let h = pi.hProcess;
         let saved = read_bytes::<2>(h, entry)?;
@@ -288,7 +303,11 @@ unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Stri
 
 /// Resumes the main thread and suspends it again once it spins on the `jmp $` at `at`
 /// (and has set `flag`, when given).
+///
+/// # Safety
+/// `pi` must hold valid WOW64 process/thread handles and `at` must be a reachable `jmp $` stub.
 unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(), String> {
+    // SAFETY: Caller guarantees `pi` holds valid handles and `at` (and optional `flag`) are valid.
     unsafe {
         let started = Instant::now();
         if ResumeThread(pi.hThread) == u32::MAX {
@@ -344,7 +363,11 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
 }
 
 /// `LoadLibraryW` in the game's 32-bit kernel32, or kernelbase if kernel32 forwards it.
+///
+/// # Safety
+/// `h` must be a valid process handle with module-enumeration and memory-read access to a WOW64 process.
 unsafe fn find_load_library(h: HANDLE) -> Result<u32, String> {
+    // SAFETY: Caller guarantees `h` is a valid WOW64 process handle with read/query access.
     unsafe {
         let mut modules = vec![ptr::null_mut::<c_void>() as HMODULE; 1024];
         let mut needed = 0u32;
@@ -379,7 +402,11 @@ unsafe fn find_load_library(h: HANDLE) -> Result<u32, String> {
 
 /// Address of a code export of a PE32 image mapped in the game, or `None` for a
 /// forwarder or a missing name.
+///
+/// # Safety
+/// `h` must be a valid process handle with read access, and `base` must point to a mapped PE32 image.
 unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, String> {
+    // SAFETY: Caller guarantees `h` is valid and `base` is a mapped PE32 image in that process.
     unsafe {
         let lfanew = read_u32(h, base + 0x3c)?;
         let coff = base
@@ -464,8 +491,12 @@ unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Stri
     }
 }
 
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_VM_READ` access.
 unsafe fn read_bytes<const N: usize>(h: HANDLE, addr: u32) -> Result<[u8; N], String> {
     let mut buf = [0u8; N];
+    // SAFETY: `buf` is valid for writes of `N` bytes, and `h` is a valid process handle
+    // per the caller's contract.
     let ok = unsafe {
         ReadProcessMemory(
             h,
@@ -481,18 +512,27 @@ unsafe fn read_bytes<const N: usize>(h: HANDLE, addr: u32) -> Result<[u8; N], St
     Ok(buf)
 }
 
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_VM_READ` access.
 unsafe fn read_u32(h: HANDLE, addr: u32) -> Result<u32, String> {
+    // SAFETY: Caller guarantees `h` is valid for `PROCESS_VM_READ`.
     unsafe { read_bytes::<4>(h, addr).map(u32::from_le_bytes) }
 }
 
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_VM_READ` access.
 unsafe fn read_u16(h: HANDLE, addr: u32) -> Result<u16, String> {
+    // SAFETY: Caller guarantees `h` is valid for `PROCESS_VM_READ`.
     unsafe { read_bytes::<2>(h, addr).map(u16::from_le_bytes) }
 }
 
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_VM_READ` access.
 unsafe fn read_cstr(h: HANDLE, addr: u32) -> Result<String, String> {
     let mut out = Vec::with_capacity(32);
     for i in 0..260u32 {
         let Some(p) = addr.checked_add(i) else { break };
+        // SAFETY: Caller guarantees `h` is valid for `PROCESS_VM_READ`.
         let b = unsafe { read_bytes::<1>(h, p)? }[0];
         if b == 0 {
             break;
@@ -510,12 +550,20 @@ struct HiddenImport {
 
 /// Temporarily splices `dll_name` out of the suspended PE32 image's import descriptor
 /// array (shifting later descriptors down) so Windows' loader skips it.
+///
+/// # Safety
+/// `h` must be a valid handle to a suspended process with `PROCESS_VM_READ`,
+/// `PROCESS_VM_WRITE`, and `PROCESS_VM_OPERATION` access. `base` and `lfanew` must
+/// describe the mapped PE32 image header in `h`.
 unsafe fn hide_import(
     h: HANDLE,
     base: u32,
     lfanew: u32,
     dll_name: &str,
 ) -> Result<Option<HiddenImport>, String> {
+    // SAFETY: Caller guarantees `h` is a valid suspended process handle with VM read/write/op
+    // access and `base`/`lfanew` point to its PE32 headers; `saved` is sized to `len` and
+    // page protections are restored after each write.
     unsafe {
         let coff = base
             .checked_add(lfanew)
@@ -624,7 +672,13 @@ unsafe fn hide_import(
 }
 
 /// Restores the import descriptor array (and bound import directory) saved by `hide_import`.
+///
+/// # Safety
+/// `h` must be a valid handle to the same suspended process passed to `hide_import` with
+/// `PROCESS_VM_WRITE` and `PROCESS_VM_OPERATION` access.
 unsafe fn restore_import(h: HANDLE, hidden: &HiddenImport) -> Result<(), String> {
+    // SAFETY: Caller guarantees `h` is the same process handle with VM write/op access and
+    // `hidden` contains the original addresses and byte slices from `hide_import`.
     unsafe {
         if let Some((b_addr, b_bytes)) = hidden.bound_dir {
             let mut b_old = 0u32;
@@ -665,7 +719,12 @@ unsafe fn restore_import(h: HANDLE, hidden: &HiddenImport) -> Result<(), String>
     }
 }
 
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_VM_WRITE` access, and `addr` must be
+/// writable in the target process for `bytes.len()` bytes.
 unsafe fn write_raw(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
+    // SAFETY: `bytes` is valid for reads of `bytes.len()` bytes and caller guarantees `h`
+    // and `addr` are valid for remote writes.
     unsafe {
         if WriteProcessMemory(
             h,
@@ -681,7 +740,12 @@ unsafe fn write_raw(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_VM_WRITE` and `PROCESS_VM_OPERATION`
+/// access, and `addr` must be writable/executable in the target process for `bytes.len()` bytes.
 unsafe fn write_code(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
+    // SAFETY: `bytes` is valid for reads of `bytes.len()` bytes and caller guarantees `h`
+    // and `addr` are valid for remote writes and instruction cache flushing.
     unsafe {
         let p = addr as usize as *const c_void;
         if WriteProcessMemory(

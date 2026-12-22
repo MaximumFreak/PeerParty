@@ -60,11 +60,13 @@ pub struct FallbackAttach {
     pub dll: PathBuf,
 }
 
+// SAFETY: Win32 event `HANDLE`s have no thread affinity and may be waited on or closed from any thread.
 unsafe impl Send for FallbackAttach {}
 
 impl Drop for FallbackAttach {
     fn drop(&mut self) {
         if !self.starter_loaded.is_null() {
+            // SAFETY: `starter_loaded` is owned by `FallbackAttach` and closed once on drop.
             unsafe { CloseHandle(self.starter_loaded) };
         }
     }
@@ -73,6 +75,7 @@ impl Drop for FallbackAttach {
 /// Whether `starter_loaded` has not been signaled yet (meaning the starter exited before
 /// the hook loaded and its `CreateProcess` child-following hooks never ran).
 fn starter_unhooked(starter_loaded: HANDLE) -> bool {
+    // SAFETY: Caller keeps `starter_loaded` open for this non-blocking wait check.
     !starter_loaded.is_null() && unsafe { WaitForSingleObject(starter_loaded, 0) } != WAIT_OBJECT_0
 }
 
@@ -86,12 +89,15 @@ pub struct Tree {
 }
 
 // The job handle is only used by the waiting thread once it has it.
+// SAFETY: Win32 job `HANDLE`s have no thread affinity and are moved exclusively to the watcher thread.
 unsafe impl Send for Tree {}
 
 impl Tree {
     /// A job for the game started from `root` (its folder; `None` with `follow_all =
     /// false`: wait for the first program only).
     pub fn new(root: Option<&Path>, follow_all: bool) -> Option<Tree> {
+        // SAFETY: `job` is null-checked before configuring limits with a properly sized
+        // zero-initialized `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` struct.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job.is_null() {
@@ -115,6 +121,7 @@ impl Tree {
 
     /// Puts a (still suspended) process in the job.
     pub fn add(&self, process: HANDLE) -> bool {
+        // SAFETY: `self.job` is a valid job handle and `process` is a valid process handle.
         unsafe { AssignProcessToJobObject(self.job, process) != 0 }
     }
 
@@ -127,6 +134,7 @@ impl Tree {
         exe: PathBuf,
         fallback: Option<FallbackAttach>,
     ) -> Option<(HANDLE, Arc<Mutex<Option<Ended>>>)> {
+        // SAFETY: All pointers are null, creating an unnamed manual-reset event.
         let done = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         if done.is_null() {
             return None;
@@ -136,6 +144,7 @@ impl Tree {
         let first_dup = duplicate(first);
         let done_dup = duplicate(done);
         if first_dup.is_null() || done_dup.is_null() {
+            // SAFETY: Each non-null handle was created or duplicated here and is closed once.
             unsafe {
                 if !first_dup.is_null() {
                     CloseHandle(first_dup);
@@ -152,6 +161,7 @@ impl Tree {
         std::thread::spawn(move || {
             let ended = self.wait(first_raw as HANDLE, pid, exe, fallback);
             *out.lock() = Some(ended);
+            // SAFETY: `ev_raw` and `first_raw` are duplicated handles owned exclusively by this thread.
             unsafe {
                 SetEvent(ev_raw as HANDLE);
                 CloseHandle(ev_raw as HANDLE);
@@ -168,6 +178,7 @@ impl Tree {
         exe: PathBuf,
         fallback: Option<FallbackAttach>,
     ) -> Ended {
+        // SAFETY: `first` is a duplicated process handle owned by this watcher thread.
         let mut ended = unsafe {
             WaitForSingleObject(first, INFINITE);
             Ended {
@@ -206,6 +217,7 @@ impl Tree {
                 );
                 if let Some(dll) = &fallback_dll {
                     for (child_pid, child_exe, _) in &left {
+                        // SAFETY: `child_pid` is a live process in the job and `dll` is a valid path.
                         match unsafe { super::launch::inject_running_x64(*child_pid, dll) } {
                             Ok(true) => eprintln!(
                                 "peerparty: {} ended before peerparty loaded; attached to {} (pid {child_pid})",
@@ -227,18 +239,22 @@ impl Tree {
             // which one ended would never be seen. The rest are watched on later looks.
             let handles: Vec<HANDLE> = left.iter().take(64).map(|l| l.2).collect();
             // A program started meanwhile shows up on the next look.
+            // SAFETY: `handles` contains 1..=64 live process handles valid until closed below.
             let r =
                 unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 2000) };
             if r != WAIT_FAILED && (r as usize) < WAIT_OBJECT_0 as usize + handles.len() {
                 let (p, e, h) = &left[(r - WAIT_OBJECT_0) as usize];
                 ended.pid = *p;
                 ended.exe = e.clone();
+                // SAFETY: `*h` is a valid process handle from `left` not yet closed.
                 ended.code = unsafe { exit_code(*h) };
+                // SAFETY: `*h` is a valid process handle from `left` not yet closed.
                 ended.ran = unsafe { super::launch::run_time(*h) };
             } else if r == WAIT_FAILED {
                 std::thread::sleep(Duration::from_millis(500));
             }
             for (_, _, h) in left {
+                // SAFETY: Each handle in `left` was opened by `waitable` and is closed once.
                 unsafe { CloseHandle(h) };
             }
         }
@@ -269,6 +285,7 @@ pub struct Closer {
 }
 
 // Its handles are only used by the one thread that closes.
+// SAFETY: Win32 job and process `HANDLE`s have no thread affinity and are accessed only via `&self`.
 unsafe impl Send for Closer {}
 
 const CLOSE_WAIT: Duration = Duration::from_secs(6);
@@ -322,11 +339,13 @@ impl Closer {
         };
         left > 0
             || (!self.first.is_null()
+                // SAFETY: `self.first` is a non-null owned process handle alive for `&self`.
                 && unsafe { WaitForSingleObject(self.first, 0) } != WAIT_OBJECT_0)
     }
 
     /// Ends every program of the game now, with exit code 1 (ended, not finished).
     pub fn force(&self) {
+        // SAFETY: Any non-null `self.job` / `self.first` handle is owned by `Closer`.
         unsafe {
             if !self.job.is_null() {
                 TerminateJobObject(self.job, 1);
@@ -350,6 +369,7 @@ impl peerparty_host::StopCopy for Closer {
 
 impl Drop for Closer {
     fn drop(&mut self) {
+        // SAFETY: Both non-null handles are exclusively owned by `Closer` and closed once.
         unsafe {
             for h in [self.job, self.first] {
                 if !h.is_null() {
@@ -362,6 +382,7 @@ impl Drop for Closer {
 
 fn duplicate(h: HANDLE) -> HANDLE {
     let mut out = std::ptr::null_mut();
+    // SAFETY: `me` is the current process pseudo-handle and `out` is a valid writable out-param.
     unsafe {
         let me = GetCurrentProcess();
         if h.is_null() || DuplicateHandle(me, h, me, &mut out, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
@@ -381,6 +402,7 @@ fn ask_windows_to_close(pids: &[u32], first: HANDLE, known: u64) -> usize {
     };
     let mut want: Vec<u32> = pids.to_vec();
     if !first.is_null() {
+        // SAFETY: `first` is a non-null process handle supplied by caller.
         let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(first) };
         if pid != 0 && !want.contains(&pid) {
             want.push(pid);
@@ -392,6 +414,7 @@ fn ask_windows_to_close(pids: &[u32], first: HANDLE, known: u64) -> usize {
         asked: usize,
     }
     unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> i32 {
+        // SAFETY: `EnumWindows` synchronously passes `&mut ctx as *mut Ctx as LPARAM`.
         unsafe {
             let ctx = &mut *(lp as *mut Ctx);
             let mut pid = 0u32;
@@ -409,6 +432,7 @@ fn ask_windows_to_close(pids: &[u32], first: HANDLE, known: u64) -> usize {
         known,
         asked: 0,
     };
+    // SAFETY: `each` expects `&mut Ctx` valid for the synchronous `EnumWindows` call.
     unsafe { EnumWindows(Some(each), &mut ctx as *mut Ctx as LPARAM) };
     ctx.asked
 }
@@ -419,6 +443,7 @@ fn members(job: HANDLE) -> Vec<u32> {
     const MAX: usize = 1024;
     let w = std::mem::size_of::<usize>();
     let mut buf = vec![0usize; 8 / w + MAX];
+    // SAFETY: `buf` is writable for `buf.len() * w` bytes, matching `JobObjectBasicProcessIdList`.
     let ok = unsafe {
         QueryInformationJobObject(
             job,
@@ -431,6 +456,7 @@ fn members(job: HANDLE) -> Vec<u32> {
     if ok == 0 {
         return Vec::new();
     }
+    // SAFETY: `buf` is initialized zeroed memory of length `buf.len() * w` bytes.
     let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len() * w) };
     let listed = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     buf[8 / w..8 / w + listed.min(MAX)]
@@ -471,6 +497,8 @@ impl Tree {
     /// A running program of the job worth waiting for: inside the game's folder (or
     /// anywhere when `PEERPARTY_FOLLOW=1`), and not a crash reporter or console host.
     fn waitable(&self, pid: u32, root: Option<&str>) -> Option<(u32, PathBuf, HANDLE)> {
+        // SAFETY: `h` is null-checked before calling `image`/`WaitForSingleObject`, and closed
+        // if not returned to the caller.
         unsafe {
             let h = OpenProcess(
                 PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -496,6 +524,7 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
+        // SAFETY: `self.job` is a valid job handle owned exclusively by `Tree`.
         unsafe { CloseHandle(self.job) };
     }
 }
@@ -506,14 +535,24 @@ fn lower(s: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Queries the exit code of process handle `h`.
+///
+/// # Safety
+/// `h` must be a valid process handle with query-information rights.
 unsafe fn exit_code(h: HANDLE) -> Option<u32> {
     let mut code = 0u32;
+    // SAFETY: Caller guarantees `h` is valid; `code` is a valid writable `u32`.
     (unsafe { GetExitCodeProcess(h, &mut code) } != 0).then_some(code)
 }
 
+/// Queries the full Win32 executable path of process handle `h`.
+///
+/// # Safety
+/// `h` must be a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
 unsafe fn image(h: HANDLE) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
+    // SAFETY: Caller guarantees `h` is valid; `buf` has capacity `len` UTF-16 code units.
     if unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } == 0
     {
         return None;
@@ -586,11 +625,14 @@ mod tests {
 
     #[test]
     fn starter_loaded_event_gates_fallback() {
+        // SAFETY: All pointers are null, creating an unnamed manual-reset event.
         let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         assert!(!ev.is_null());
         assert!(starter_unhooked(ev));
+        // SAFETY: `ev` is a valid event handle created above.
         unsafe { SetEvent(ev) };
         assert!(!starter_unhooked(ev));
+        // SAFETY: `ev` is owned by this test and closed once.
         unsafe { CloseHandle(ev) };
     }
 
@@ -598,11 +640,14 @@ mod tests {
     fn inject_running_x64_skips_already_loaded() {
         let pid = std::process::id();
         let name = super::super::launch::loaded_event(pid);
+        // SAFETY: `name` is a live NUL-terminated UTF-16 buffer; security attributes pointer is null.
         let ev = unsafe { CreateEventW(std::ptr::null(), 1, 1, name.as_ptr()) };
         assert!(!ev.is_null());
+        // SAFETY: Because the loaded event is already signaled, `inject_running_x64` returns early without injecting.
         let res = unsafe {
             super::super::launch::inject_running_x64(pid, Path::new("nonexistent-hook.dll"))
         };
+        // SAFETY: `ev` is owned by this test and closed once.
         unsafe { CloseHandle(ev) };
         assert_eq!(res, Ok(false));
     }

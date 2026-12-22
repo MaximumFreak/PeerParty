@@ -14,29 +14,44 @@
 //!   entry point.
 
 use std::env;
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-use std::{fs, mem, ptr};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 use peerparty_protocol::env as penv;
 use peerparty_protocol::session::{InstanceId, InstanceSpec};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
-};
-use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, QueueUserAPC, ResumeThread, STARTUPINFOW,
-    TerminateProcess, WaitForSingleObject,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_FAILED};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 
-use super::{cpu, os_error, packaged, tree, wide, wide_bytes, wow64, wrapper};
+use super::{cpu, packaged, tree, wrapper};
 use crate::launch::{self, ChildEnv, Exited, LaunchError, SplitScreen};
 use crate::ui::store::Prefs;
 use peerparty_host::{self as host, SessionLaunch};
+
+mod inject;
+mod session;
+#[cfg(test)]
+use inject::listen_for_close_named;
+#[cfg(test)]
+pub use inject::loaded_event;
+pub use inject::{inject_running_x64, inject_x64, write_remote};
+use inject::{
+    listen_for_close, listen_for_close_with, pe_machine, quote, same_path, seed_compositor_hwnd,
+    start_injected, strip_verbatim, working_dir,
+};
+#[cfg(test)]
+use session::remaining_wait_ms;
+pub use session::run_time;
+use session::{
+    SESSION_EXIT_WAIT_TIMEOUT, SessionCopy, is_unified_launch_canceled, run_packaged, session_exit,
+    should_hide_xlive,
+};
+
+#[cfg(test)]
+mod tests;
 
 /// The game the command line names, worked out before anything starts.
 pub struct Target {
@@ -211,6 +226,9 @@ pub fn start(
 
     let tree = tree::Tree::new(root, follow_all_env(&env));
 
+    // SAFETY: `exe`, `cmdline`, `cwd`, and `dll` are valid paths for the target whose
+    // machine type matches `x86`; `tree` (if any) owns an open job handle. Returned
+    // handles are closed before `start` returns.
     let (pi, loaded) = unsafe {
         start_injected(
             &exe,
@@ -256,6 +274,9 @@ pub fn start(
             crate::ui::backend(),
         );
     }
+    // SAFETY: `done` is either `pi.hProcess` or the watcher event handle from `watch`;
+    // all handles (`pi.hThread`, `pi.hProcess`, and `watch.0` if present) are valid and
+    // closed once after waiting finishes.
     unsafe {
         let waited = WaitForSingleObject(done, INFINITE) != WAIT_FAILED;
         drop(close_listener);
@@ -403,27 +424,7 @@ pub fn start_session(
 
     // Fair-share CPU core partitioning (soft Windows CPU Sets + reported logical core cap)
     // and GPU VRAM budget sharing, unless turned off in settings.
-    let cpu_sets = if !split.no_cpu_balance && count >= 2 {
-        let all = cpu::query_cpu_sets();
-        let parts = cpu::partition_cpu_sets(&all, count as usize);
-        if !parts.is_empty() {
-            eprintln!(
-                "peerparty: split screen: balancing CPU cores across {count} copies ({} logical processors partitioned)",
-                all.len()
-            );
-        }
-        parts
-    } else {
-        Vec::new()
-    };
-    let cpu_cores = if !split.no_cpu_balance && count >= 2 {
-        let total = std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(0);
-        cpu::recommended_worker_cores(total, count)
-    } else {
-        None
-    };
+    let (cpu_sets, cpu_cores) = compute_cpu_balance(split.no_cpu_balance, count);
 
     let ctx = SpawnCtx {
         exe: exe.clone(),
@@ -463,16 +464,7 @@ pub fn start_session(
 
     for slot in 0..initial_count {
         if is_unified_launch_canceled() {
-            for l in &launches {
-                if let Some(stop) = &l.stop {
-                    stop.force();
-                }
-            }
-            let started: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
-            let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
-            for c in started {
-                unsafe { c.wait_until(log_dir, &exe, deadline) };
-            }
+            abort_started_copies(&launches, &copies, log_dir, &exe);
             return Ok(Exited(Some(0)));
         }
         let b = slot_bounds(slot as usize);
@@ -509,16 +501,7 @@ pub fn start_session(
             Err(e) => {
                 // The copies started already go: every program of each (a starter may
                 // have started its game by now).
-                for l in &launches {
-                    if let Some(stop) = &l.stop {
-                        stop.force();
-                    }
-                }
-                let started: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
-                let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
-                for c in started {
-                    unsafe { c.wait_until(log_dir, &exe, deadline) };
-                }
+                abort_started_copies(&launches, &copies, log_dir, &exe);
                 return Err(e);
             }
         }
@@ -575,6 +558,8 @@ pub fn start_session(
     let mut exits = Vec::with_capacity(copies.len());
     let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
     for (i, c) in copies.into_iter().enumerate() {
+        // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
+        // `wait_until` consumes and closes them exactly once.
         let exited = unsafe { c.wait_until(log_dir, &exe, deadline) };
         if exited.0 != Some(0) {
             eprintln!(
@@ -588,6 +573,44 @@ pub fn start_session(
         exits.push(exited);
     }
     Ok(session_exit(exits))
+}
+
+fn compute_cpu_balance(no_cpu_balance: bool, count: u32) -> (Vec<Vec<u32>>, Option<u32>) {
+    if no_cpu_balance || count < 2 {
+        return (Vec::new(), None);
+    }
+    let all = cpu::query_cpu_sets();
+    let parts = cpu::partition_cpu_sets(&all, count as usize);
+    if !parts.is_empty() {
+        eprintln!(
+            "peerparty: split screen: balancing CPU cores across {count} copies ({} logical processors partitioned)",
+            all.len()
+        );
+    }
+    let total = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(0);
+    (parts, cpu::recommended_worker_cores(total, count))
+}
+
+fn abort_started_copies(
+    launches: &[SessionLaunch],
+    copies: &std::rc::Rc<std::cell::RefCell<Vec<SessionCopy>>>,
+    log_dir: &Path,
+    exe: &Path,
+) {
+    for l in launches {
+        if let Some(stop) = &l.stop {
+            stop.force();
+        }
+    }
+    let started: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
+    let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
+    for c in started {
+        // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
+        // `wait_until` consumes and closes them exactly once.
+        unsafe { c.wait_until(log_dir, exe, deadline) };
+    }
 }
 
 /// Owned launch context so split-screen copies 2..N can be started on demand by
@@ -729,6 +752,9 @@ impl SpawnCtx {
         // window (in Windows Terminal, on Windows 11) over the session's window, where it
         // only hides the panes, and closing it ends that player's game. Its console stays;
         // only the window goes.
+        // SAFETY: `self.exe`, `line`, `self.cwd`, and `self.dll` are valid paths for the
+        // target whose machine type matches `self.x86`; `tree` (if any) owns an open job
+        // handle. Returned handles are transferred to `SessionCopy` and closed in `wait_until`.
         let (pi, loaded) = unsafe {
             start_injected(
                 &self.exe,
@@ -780,996 +806,5 @@ impl SpawnCtx {
         };
         let copy = SessionCopy { pi, watch };
         Ok((launch, copy))
-    }
-}
-
-/// What a split-screen session ends with: the first player's exit, unless another
-/// player's game ended with an error.
-fn session_exit(exits: Vec<Exited>) -> Exited {
-    let first = exits.first().map_or(Exited(Some(0)), |e| Exited(e.0));
-    if first.0 != Some(0) {
-        return first;
-    }
-    exits.into_iter().find(|e| e.0 != Some(0)).unwrap_or(first)
-}
-
-/// Shared budget for waiting on game process handles after `host::run_session` returns
-/// (or after a mid-launch abort/cancel). Prevents a wedged process from hanging the
-/// unified-shell session thread permanently once `SessionHost` has already detached it.
-const SESSION_EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
-
-fn remaining_wait_ms(deadline: Instant, now: Instant) -> u32 {
-    let rem = deadline.saturating_duration_since(now);
-    rem.as_millis().min(u128::from(u32::MAX - 1)) as u32
-}
-
-fn is_unified_launch_canceled() -> bool {
-    peerparty_rt::shell_state::is_unified_shell_mode()
-        && peerparty_rt::shell_state::take_close_asked()
-}
-
-/// One copy of a split-screen session: the program started, and the wait for all of its
-/// programs (tree.rs; none if it couldn't be put in a job).
-struct SessionCopy {
-    pi: PROCESS_INFORMATION,
-    watch: Option<(
-        HANDLE,
-        std::sync::Arc<peerparty_core::sync::Mutex<Option<tree::Ended>>>,
-    )>,
-}
-
-impl SessionCopy {
-    /// Waits up to `deadline` for every program of this copy to end, says how it ended in
-    /// its log, and releases its handles. If the process is still alive past `deadline`,
-    /// issues a final `TerminateProcess` and detaches so the session thread cannot hang.
-    unsafe fn wait_until(self, log_dir: &Path, exe: &Path, deadline: Instant) -> Exited {
-        let pi = self.pi;
-        let done = self.watch.as_ref().map_or(pi.hProcess, |w| w.0);
-        unsafe {
-            let wait_ms = remaining_wait_ms(deadline, Instant::now());
-            let wait_res = WaitForSingleObject(done, wait_ms);
-            let timed_out = wait_res == WAIT_TIMEOUT;
-            if timed_out {
-                let _ = TerminateProcess(pi.hProcess, 1);
-                launch::shell_note(&format!(
-                    "peerparty: player process {} (pid {}) did not exit within {}s after session close; detaching",
-                    exe.display(),
-                    pi.dwProcessId,
-                    SESSION_EXIT_WAIT_TIMEOUT.as_secs(),
-                ));
-            }
-            let waited = !timed_out && wait_res != WAIT_FAILED;
-            let ended = self
-                .watch
-                .as_ref()
-                .and_then(|w| w.1.lock().take())
-                .unwrap_or_else(|| {
-                    let mut code = 0u32;
-                    let known = waited && GetExitCodeProcess(pi.hProcess, &mut code) != 0;
-                    tree::Ended {
-                        pid: pi.dwProcessId,
-                        exe: exe.to_path_buf(),
-                        code: known.then_some(code),
-                        ran: run_time(pi.hProcess),
-                        starter: None,
-                    }
-                });
-            if let Some((pid, starter, code)) = &ended.starter {
-                let code = code
-                    .map(|c| format!(" with exit code {c}"))
-                    .unwrap_or_default();
-                let line = format!(
-                    "{} ended{code}; the game went on in {} (pid {})",
-                    starter.display(),
-                    ended.exe.display(),
-                    ended.pid
-                );
-                launch::log_exit(log_dir, starter, *pid, &line);
-            }
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            if let Some(w) = &self.watch {
-                CloseHandle(w.0);
-            }
-            launch::report_exit(log_dir, &ended.exe, ended.pid, ended.code, ended.ran)
-        }
-    }
-}
-
-/// A Microsoft Store (GDK) game: started through Windows' packaged-app activation with
-/// PeerParty attached (packaged.rs), then hosted and waited for like any other.
-fn run_packaged(
-    pkg: &packaged::Package,
-    exe: &Path,
-    game_args: &[OsString],
-    env: &ChildEnv,
-    pipe: Option<host::pipe::Pipe>,
-    prefs: Prefs,
-    log_dir: &Path,
-) -> Result<Exited, LaunchError> {
-    let peerparty = env::current_exe().map_err(|e| LaunchError::Other(e.to_string()))?;
-    let vars = env.peerparty_vars();
-    let args: Vec<String> = game_args
-        .iter()
-        .map(|a| quote(a).to_string_lossy().into_owned())
-        .collect();
-    let helper =
-        packaged::start(pkg, &peerparty, &args.join(" "), &vars).map_err(LaunchError::Other)?;
-    launch::remember(exe);
-    eprintln!(
-        "peerparty: started {} (package {}, helper pid {helper}), logs in {}",
-        pkg.aumid,
-        pkg.full_name,
-        log_dir.display()
-    );
-    let (process, pid) = packaged::wait_for_game(pkg, helper)
-        .ok_or_else(|| LaunchError::Other("the game's process never appeared".into()))?;
-    let close_listener = listen_for_close(tree::Closer::process(process));
-    if let Some(pipe) = pipe {
-        host::run(
-            process,
-            pid,
-            pipe,
-            &pkg.game,
-            prefs,
-            true,
-            crate::ui::backend(),
-        );
-    }
-    unsafe {
-        let mut code = 0u32;
-        let known = WaitForSingleObject(process, INFINITE) != WAIT_FAILED
-            && GetExitCodeProcess(process, &mut code) != 0;
-        drop(close_listener);
-        let ran = run_time(process);
-        CloseHandle(process);
-        Ok(launch::report_exit(
-            log_dir,
-            &pkg.game,
-            pid,
-            known.then_some(code),
-            ran,
-        ))
-    }
-}
-
-/// How long the game process ran, from its creation and exit times.
-pub unsafe fn run_time(process: HANDLE) -> Option<std::time::Duration> {
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Threading::GetProcessTimes;
-    let zero = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-    if unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
-        return None;
-    }
-    let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
-    let ticks = t(exited).checked_sub(t(created))?;
-    Some(std::time::Duration::from_nanos(ticks * 100))
-}
-
-fn xlive_on_disk(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
-    if exe.parent().is_some_and(|d| d.join("xlive.dll").is_file())
-        || cwd.join("xlive.dll").is_file()
-    {
-        return true;
-    }
-    let sys_root = env
-        .get("SystemRoot")
-        .unwrap_or_else(|| OsString::from(r"C:\Windows"));
-    let sys_root = Path::new(&sys_root);
-    if sys_root.join(r"SysWOW64\xlive.dll").is_file()
-        || sys_root.join(r"System32\xlive.dll").is_file()
-    {
-        return true;
-    }
-    env.get("PATH")
-        .is_some_and(|p| env::split_paths(&p).any(|d| d.join("xlive.dll").is_file()))
-}
-
-fn should_hide_xlive(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
-    let active = env.is_set(penv::ACTIVE);
-    let official = env
-        .get(penv::NETWORK)
-        .is_some_and(|v| v.to_string_lossy().trim().eq_ignore_ascii_case("official"));
-    let skipped = env.get(penv::SKIP).is_some_and(|v| {
-        v.to_string_lossy()
-            .split([',', ';'])
-            .any(|s| s.trim().eq_ignore_ascii_case("gfwl"))
-    });
-    active && !official && !skipped && !xlive_on_disk(exe, cwd, env)
-}
-
-unsafe fn start_injected(
-    exe: &Path,
-    cmdline: &OsStr,
-    cwd: &Path,
-    env: &ChildEnv,
-    dll: &Path,
-    x86: bool,
-    no_console_window: bool,
-    tree: Option<&tree::Tree>,
-    cpu_sets: Option<&[u32]>,
-    opt_out_bg_throttling: bool,
-) -> Result<(PROCESS_INFORMATION, Option<HANDLE>), LaunchError> {
-    unsafe {
-        let app = wide(exe);
-        let mut cmd = wide(cmdline);
-        let dir = wide(cwd);
-        let env_block = env.block();
-        let mut si: STARTUPINFOW = mem::zeroed();
-        si.cb = mem::size_of::<STARTUPINFOW>() as u32;
-        let mut pi: PROCESS_INFORMATION = mem::zeroed();
-        if CreateProcessW(
-            app.as_ptr(),
-            cmd.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            0,
-            CREATE_SUSPENDED
-                | CREATE_UNICODE_ENVIRONMENT
-                | if no_console_window {
-                    CREATE_NO_WINDOW
-                } else {
-                    0
-                },
-            env_block.as_ptr().cast(),
-            dir.as_ptr(),
-            &si,
-            &mut pi,
-        ) == 0
-        {
-            let e = std::io::Error::last_os_error();
-            return Err(LaunchError::os(format!("CreateProcess failed: {e}"), &e));
-        }
-
-        let fail = |err: LaunchError| {
-            TerminateProcess(pi.hProcess, 1);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            err
-        };
-
-        let injected = if x86 {
-            wow64::inject(&pi, dll, should_hide_xlive(exe, cwd, env))
-        } else {
-            inject_x64(&pi, dll)
-        };
-        if let Err(what) = injected {
-            return Err(fail(LaunchError::Inject(what)));
-        }
-        // Before it runs, so every program it starts is in the job too.
-        if tree.is_some_and(|t| !t.add(pi.hProcess)) {
-            eprintln!(
-                "peerparty: can't watch the programs the game starts ({}); waiting for this one only",
-                std::io::Error::last_os_error()
-            );
-        }
-        if let Some(ids) = cpu_sets {
-            let _ = cpu::apply_cpu_sets(pi.hProcess, ids);
-        }
-        if opt_out_bg_throttling {
-            let _ = peerparty_perf::disable_background_throttling(pi.hProcess);
-        }
-        // An x64 game's hook loads once it runs (the APC): it says so on this event, and
-        // a game it never loads in is reported (a 32-bit one's load was waited for).
-        let loaded = if !x86 { watch_hook_load(&pi) } else { None };
-        if ResumeThread(pi.hThread) == u32::MAX {
-            if let Some(ev) = loaded {
-                CloseHandle(ev);
-            }
-            return Err(fail(LaunchError::Other(format!(
-                "ResumeThread failed: {}",
-                std::io::Error::last_os_error()
-            ))));
-        }
-        Ok((pi, loaded))
-    }
-}
-
-/// Guard for the background `Close all` listener thread. Dropping it signals the thread
-/// to stop, joins it, and closes its handles so in-process sessions do not leak threads
-/// or leave `Local\peerparty-close-<pid>` open/signaled across consecutive sessions.
-struct CloseListener {
-    stop: HANDLE,
-    join: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for CloseListener {
-    fn drop(&mut self) {
-        use windows_sys::Win32::System::Threading::SetEvent;
-        unsafe { SetEvent(self.stop) };
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-        unsafe { CloseHandle(self.stop) };
-    }
-}
-
-/// Waits on a thread of its own for the window's Close all, then closes the game. The
-/// wait for the game to end goes on as usual and reports how it ended.
-fn listen_for_close(closer: tree::Closer) -> Option<CloseListener> {
-    listen_for_close_with(move || closer.close())
-}
-
-/// Waits on a thread of its own for the window's Close all, then runs `close`.
-fn listen_for_close_with(close: impl FnOnce() + Send + 'static) -> Option<CloseListener> {
-    listen_for_close_named(super::invite::close_event(std::process::id()), close)
-}
-
-fn listen_for_close_named(
-    name: Vec<u16>,
-    close: impl FnOnce() + Send + 'static,
-) -> Option<CloseListener> {
-    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcess, ResetEvent, WaitForMultipleObjects,
-    };
-    let event = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
-    if event.is_null() {
-        return None;
-    }
-    // Clear any stale signal left by a previous session or external signaller.
-    unsafe { ResetEvent(event) };
-
-    let stop = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
-    if stop.is_null() {
-        unsafe { CloseHandle(event) };
-        return None;
-    }
-    let me = unsafe { GetCurrentProcess() };
-    let mut stop_dup = ptr::null_mut();
-    if unsafe { DuplicateHandle(me, stop, me, &mut stop_dup, 0, 0, DUPLICATE_SAME_ACCESS) } == 0 {
-        unsafe {
-            CloseHandle(stop);
-            CloseHandle(event);
-        }
-        return None;
-    }
-
-    let (event_addr, stop_dup_addr) = (event as usize, stop_dup as usize);
-    let spawned = std::thread::Builder::new()
-        .name("peerparty-close-listen".into())
-        .spawn(move || unsafe {
-            let handles = [stop_dup_addr as HANDLE, event_addr as HANDLE];
-            let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
-            // Index 0 (`stop`) wins if both are signaled simultaneously; only invoke
-            // `close` when the close event itself fired while the session is still active.
-            if r == WAIT_OBJECT_0 + 1 {
-                ResetEvent(event_addr as HANDLE);
-                close();
-            }
-            CloseHandle(event_addr as HANDLE);
-            CloseHandle(stop_dup_addr as HANDLE);
-        });
-    match spawned {
-        Ok(join) => Some(CloseListener {
-            stop,
-            join: Some(join),
-        }),
-        Err(_) => {
-            unsafe {
-                CloseHandle(stop_dup);
-                CloseHandle(stop);
-                CloseHandle(event);
-            }
-            None
-        }
-    }
-}
-
-/// The event the hook sets once it has loaded in process `pid` (hook/src/lib.rs).
-pub fn loaded_event(pid: u32) -> Vec<u16> {
-    wide(format!("Local\\peerparty-loaded-{pid}"))
-}
-
-/// Made before the game runs: a thread waits for the hook's word that it loaded, and
-/// says so in PeerParty's output when it hasn't within LOAD_WAIT while the game still
-/// runs (security software can stop a DLL from loading without a word to us).
-/// Returns a duplicate of the manual-reset loaded event so `tree::Tree` can tell if the
-/// starter exited before the hook ever ran (e.g. a static import's `DllMain` or TLS
-/// callback relaunched the game before `NtTestAlert` delivered the early-bird APC).
-unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) -> Option<HANDLE> {
-    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcess, WaitForMultipleObjects,
-    };
-    const LOAD_WAIT: u32 = 20_000;
-    unsafe {
-        let event = CreateEventW(ptr::null(), 1, 0, loaded_event(pi.dwProcessId).as_ptr());
-        if event.is_null() {
-            return None;
-        }
-        let me = GetCurrentProcess();
-        let mut process = ptr::null_mut();
-        if DuplicateHandle(
-            me,
-            pi.hProcess,
-            me,
-            &mut process,
-            0,
-            0,
-            DUPLICATE_SAME_ACCESS,
-        ) == 0
-        {
-            CloseHandle(event);
-            return None;
-        }
-        let mut caller_event = ptr::null_mut();
-        let _ = DuplicateHandle(
-            me,
-            event,
-            me,
-            &mut caller_event,
-            0,
-            0,
-            DUPLICATE_SAME_ACCESS,
-        );
-        let (event, process, pid) = (event as usize, process as usize, pi.dwProcessId);
-        std::thread::spawn(move || {
-            let handles = [event as _, process as _];
-            let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, LOAD_WAIT);
-            // Loaded (WAIT_OBJECT_0), or the game ended first: nothing to say.
-            if r == WAIT_TIMEOUT {
-                eprintln!(
-                    "peerparty: the game (pid {pid}) runs without peerparty: its hook hasn't loaded after {} s (security software may have stopped it)",
-                    LOAD_WAIT / 1000
-                );
-            }
-            CloseHandle(event as _);
-            CloseHandle(process as _);
-        });
-        (!caller_event.is_null()).then_some(caller_event)
-    }
-}
-
-/// Copies `bytes` into a new read-write region of `process`.
-unsafe fn write_remote_process(process: HANDLE, bytes: &[u8]) -> Result<usize, String> {
-    unsafe {
-        let remote = VirtualAllocEx(
-            process,
-            ptr::null(),
-            bytes.len(),
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-        );
-        if remote.is_null() {
-            return Err(os_error("VirtualAllocEx"));
-        }
-        if WriteProcessMemory(
-            process,
-            remote,
-            bytes.as_ptr() as *const c_void,
-            bytes.len(),
-            ptr::null_mut(),
-        ) == 0
-        {
-            let err = os_error("WriteProcessMemory");
-            VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-            return Err(err);
-        }
-        Ok(remote as usize)
-    }
-}
-
-/// Copies `bytes` into a new read-write region of the game process.
-pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usize, String> {
-    unsafe { write_remote_process(pi.hProcess, bytes) }
-}
-
-/// Early bird: the APC runs on the main thread after the loader maps static imports.
-/// kernel32 sits at the same address in every x64 process for this boot, so our own
-/// `LoadLibraryW` is valid in the game.
-pub unsafe fn inject_x64(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), String> {
-    unsafe {
-        let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
-        let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
-            .ok_or_else(|| os_error("GetProcAddress(LoadLibraryW)"))?;
-        let remote = write_remote(pi, &wide_bytes(dll.as_os_str()))?;
-        let apc: unsafe extern "system" fn(usize) = mem::transmute(load_library);
-        if QueueUserAPC(Some(apc), pi.hThread, remote) == 0 {
-            let err = os_error("QueueUserAPC");
-            VirtualFreeEx(pi.hProcess, remote as *mut c_void, 0, MEM_RELEASE);
-            return Err(err);
-        }
-        Ok(())
-    }
-}
-
-/// Fallback injection into an already-running x64 child process when its starter exited
-/// before early-bird APC injection could run (so `hook`'s `CreateProcess` child-following
-/// hooks never installed in the starter). Returns `Ok(true)` if a remote `LoadLibraryW`
-/// thread was started, `Ok(false)` if the hook had already signaled its loaded event.
-pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, String> {
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::System::Threading::{
-        CreateRemoteThread, IsWow64Process2, OpenEventW, OpenProcess, PROCESS_CREATE_THREAD,
-        PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_VM_OPERATION, PROCESS_VM_READ,
-        PROCESS_VM_WRITE,
-    };
-    unsafe {
-        let ev = OpenEventW(PROCESS_SYNCHRONIZE, 0, loaded_event(pid).as_ptr());
-        if !ev.is_null() {
-            let already = WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
-            CloseHandle(ev);
-            if already {
-                return Ok(false);
-            }
-        }
-        let h = OpenProcess(
-            PROCESS_CREATE_THREAD
-                | PROCESS_QUERY_INFORMATION
-                | PROCESS_VM_OPERATION
-                | PROCESS_VM_WRITE
-                | PROCESS_VM_READ,
-            0,
-            pid,
-        );
-        if h.is_null() {
-            return Err(os_error("OpenProcess"));
-        }
-        let res = (|| -> Result<bool, String> {
-            let (mut machine, mut native) = (0u16, 0u16);
-            if IsWow64Process2(h, &mut machine, &mut native) == 0 {
-                return Err(os_error("IsWow64Process2"));
-            }
-            if machine != 0 {
-                return Err(format!("child process is 32-bit (machine {machine:#x})"));
-            }
-            let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
-            let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
-                .ok_or_else(|| os_error("GetProcAddress(LoadLibraryW)"))?;
-            let remote = write_remote_process(h, &wide_bytes(dll.as_os_str()))?;
-            let start: unsafe extern "system" fn(*mut c_void) -> u32 = mem::transmute(load_library);
-            let thread = CreateRemoteThread(
-                h,
-                ptr::null(),
-                0,
-                Some(start),
-                remote as *const c_void,
-                0,
-                ptr::null_mut(),
-            );
-            if thread.is_null() {
-                let err = os_error("CreateRemoteThread");
-                VirtualFreeEx(h, remote as *mut c_void, 0, MEM_RELEASE);
-                return Err(err);
-            }
-            CloseHandle(thread);
-            Ok(true)
-        })();
-        CloseHandle(h);
-        res
-    }
-}
-
-/// IMAGE_FILE_HEADER.Machine of a PE file, and whether it's a console program (its
-/// optional header's Subsystem is IMAGE_SUBSYSTEM_WINDOWS_CUI).
-fn pe_machine(exe: &Path) -> Result<(u16, bool), LaunchError> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = fs::File::open(exe).map_err(|e| LaunchError::missing(exe, &e))?;
-    let mut dos = [0u8; 64];
-    let not_pe = || LaunchError::NotProgram(exe.to_path_buf());
-    if f.read_exact(&mut dos).is_err() || u16::from_le_bytes([dos[0], dos[1]]) != 0x5a4d {
-        return Err(not_pe());
-    }
-    let nt = u32::from_le_bytes([dos[0x3c], dos[0x3d], dos[0x3e], dos[0x3f]]) as u64;
-    if f.seek(SeekFrom::Start(nt)).is_err() {
-        return Err(not_pe());
-    }
-    let mut hdr = [0u8; 94];
-    let mut read = 0usize;
-    while read < hdr.len() {
-        match f.read(&mut hdr[read..]) {
-            Ok(0) => break,
-            Ok(n) => read += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(LaunchError::missing(exe, &e)),
-        }
-    }
-    let rd16 = |o: usize| {
-        hdr.get(..read)
-            .and_then(|b| b.get(o..o + 2))
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-    };
-    let rd32 = |o: usize| {
-        hdr.get(..read)
-            .and_then(|b| b.get(o..o + 4))
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    if rd32(0) != Some(0x4550) {
-        return Err(not_pe());
-    }
-    let machine = rd16(4).ok_or_else(|| LaunchError::Other("truncated PE header".into()))?;
-    // Subsystem sits at the same offset in PE32 and PE32+ optional headers.
-    Ok((machine, rd16(24 + 68) == Some(3)))
-}
-
-/// `fs::canonicalize` returns `\\?\C:\…`; games don't expect that in argv[0].
-fn strip_verbatim(p: &Path) -> PathBuf {
-    let s = p.as_os_str().to_string_lossy();
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
-        _ => p.to_path_buf(),
-    }
-}
-
-fn norm_path(p: &Path) -> String {
-    let s = strip_verbatim(p).to_string_lossy().replace('/', "\\");
-    let trimmed = s.trim_end_matches('\\');
-    if trimmed.len() == 2 && trimmed.ends_with(':') {
-        format!("{trimmed}\\").to_ascii_lowercase()
-    } else {
-        trimmed.to_ascii_lowercase()
-    }
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    norm_path(a) == norm_path(b)
-}
-
-fn under_or_eq(dir: &Path, root: &Path) -> bool {
-    let (d, r) = (norm_path(dir), norm_path(root));
-    d == r
-        || d.starts_with(&if r.ends_with('\\') {
-            r
-        } else {
-            format!("{r}\\")
-        })
-}
-
-/// The working folder the game starts in, and why when it isn't the program's own folder:
-/// 1. A wrapper script's explicit `cd` / `start /d`.
-/// 2. The caller's working folder when it is already inside the game's install folder
-///    (Steam launch options and store launchers set it to the game's root or configured
-///    working directory), unless it is just the program's own folder.
-/// 3. An ancestor folder (up to `root`) that holds an executable with the same filename:
-///    games that ship an x64 or compatibility build in a subfolder beside a root binary
-///    resolve their relative data folders from that ancestor.
-/// 4. Otherwise, the program's own folder.
-fn working_dir(
-    exe: &Path,
-    explicit: Option<&Path>,
-    root: Option<&Path>,
-    inherited: Option<&Path>,
-) -> (PathBuf, Option<&'static str>) {
-    if let Some(d) = explicit {
-        return (d.to_path_buf(), Some("from the wrapper script"));
-    }
-    let exe_dir = exe.parent().unwrap_or(Path::new("."));
-    if let Some(root) = root {
-        if let Some(cur) = inherited
-            && under_or_eq(cur, root)
-            && !same_path(cur, exe_dir)
-            && cur.is_dir()
-        {
-            return (
-                cur.to_path_buf(),
-                Some("kept from the caller, inside the game's folder"),
-            );
-        }
-        if let Some(name) = exe.file_name()
-            && under_or_eq(exe_dir, root)
-            && !same_path(exe_dir, root)
-        {
-            let mut cur = exe_dir.parent();
-            while let Some(anc) = cur {
-                if !under_or_eq(anc, root) {
-                    break;
-                }
-                if anc.join(name).is_file() {
-                    return (
-                        anc.to_path_buf(),
-                        Some("same-named program sits in that folder; this build shares its data"),
-                    );
-                }
-                if same_path(anc, root) {
-                    break;
-                }
-                cur = anc.parent();
-            }
-        }
-    }
-    (exe_dir.to_path_buf(), None)
-}
-
-/// Quotes one argument by the MSVC CRT rules (CommandLineToArgvW).
-fn quote(arg: &OsStr) -> OsString {
-    let s = arg.to_string_lossy();
-    if !s.is_empty() && !s.contains([' ', '\t', '"']) {
-        return arg.to_os_string();
-    }
-    launch::crt_quote(&s).into()
-}
-
-/// Seeds `pane.compositor_hwnd` from the persistent shell window when not already
-/// populated, so Copy 0 knows the compositor HWND from process start before
-/// `host::run_session` publishes session profiles.
-fn seed_compositor_hwnd(
-    snap: &mut peerparty_protocol::input_shm::InputSnapshot,
-    shell_hwnd: usize,
-) {
-    if snap.pane.compositor_hwnd == 0 && shell_hwnd != 0 {
-        snap.pane.compositor_hwnd = shell_hwnd as u64;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A console program's copies are started without a console window: it's told from
-    /// a windowed one by its header.
-    #[test]
-    fn a_console_game_is_told_from_a_windowed_one() {
-        let windir = env::var_os("WINDIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        assert_eq!(
-            pe_machine(&windir.join(r"System32\cmd.exe")).unwrap(),
-            (0x8664, true)
-        );
-        assert!(
-            !pe_machine(&windir.join("explorer.exe")).unwrap().1,
-            "a windowed program"
-        );
-        // PeerParty itself is a windowed one (main.rs), as this test binary is.
-        assert!(!pe_machine(&env::current_exe().unwrap()).unwrap().1);
-    }
-
-    /// A session ends with its first player's exit code, unless another player's game
-    /// crashed.
-    #[test]
-    fn a_session_ends_with_its_worst_copy() {
-        let ex = |v: &[Option<u32>]| session_exit(v.iter().map(|&c| Exited(c)).collect()).0;
-        assert_eq!(ex(&[Some(0), Some(0)]), Some(0));
-        assert_eq!(ex(&[Some(0), Some(0xC000_0005)]), Some(0xC000_0005));
-        assert_eq!(ex(&[Some(3), Some(0xC000_0005)]), Some(3));
-        assert_eq!(ex(&[Some(0), None]), None);
-        assert_eq!(ex(&[]), Some(0));
-    }
-
-    #[test]
-    fn a_unity_copy_gets_its_own_log() {
-        let dir = env::temp_dir().join(format!("peerparty-unitylog-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("Game_Data")).unwrap();
-        let exe = dir.join("Game.exe");
-        let logs = Path::new(r"C:\logs");
-        let got = unity_log_for(&exe, &[], logs, "20261123-204051", 2);
-        assert_eq!(
-            got,
-            Some(logs.join("Game-20261123-204051-player2.unity.log"))
-        );
-        // The game's own arguments win; a game that isn't Unity gets none.
-        assert_eq!(
-            unity_log_for(&exe, &["-logFile".into(), "x.log".into()], logs, "s", 1),
-            None
-        );
-        assert_eq!(
-            unity_log_for(&dir.join("Other.exe"), &[], logs, "s", 1),
-            None
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn working_dir_handles_wrapper_caller_and_subdir_builds() {
-        let base = env::temp_dir().join(format!("peerparty-cwd-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let root = base.join("Some Game");
-        let sub = root.join("compat");
-        let x64 = root.join("x64");
-        let bin = root.join("bin");
-        let outside = base.join("Launcher");
-        for d in [&sub, &x64, &bin, &outside] {
-            fs::create_dir_all(d).unwrap();
-        }
-        let root_exe = root.join("SomeGame.exe");
-        let sub_exe = sub.join("SomeGame.exe");
-        let x64_exe = x64.join("SomeGame.exe");
-        let bin_exe = bin.join("DifferentName.exe");
-        for f in [&root_exe, &sub_exe, &x64_exe, &bin_exe] {
-            fs::write(f, b"MZ").unwrap();
-        }
-
-        // Subdir build with same-named exe in root -> uses root even from an unrelated cwd or subdir cwd.
-        assert_eq!(
-            working_dir(&sub_exe, None, Some(&root), Some(&outside)).0,
-            root
-        );
-        assert_eq!(working_dir(&sub_exe, None, Some(&root), Some(&sub)).0, root);
-        assert_eq!(working_dir(&x64_exe, None, Some(&root), None).0, root);
-
-        // Subdir exe without a same-named ancestor stays in its own folder unless caller set cwd inside root.
-        assert_eq!(
-            working_dir(&bin_exe, None, Some(&root), Some(&outside)).0,
-            bin
-        );
-        assert_eq!(
-            working_dir(&bin_exe, None, Some(&root), Some(&root)).0,
-            root
-        );
-
-        // Wrapper script's explicit cwd always wins.
-        assert_eq!(
-            working_dir(&sub_exe, Some(&sub), Some(&root), Some(&root)).0,
-            sub
-        );
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn seed_compositor_hwnd_populates_only_when_unset_and_nonzero() {
-        let mut snap = peerparty_protocol::input_shm::InputSnapshot::default();
-        seed_compositor_hwnd(&mut snap, 0);
-        assert_eq!(snap.pane.compositor_hwnd, 0);
-        seed_compositor_hwnd(&mut snap, 0x1234);
-        assert_eq!(snap.pane.compositor_hwnd, 0x1234);
-        // Existing non-zero compositor HWND is preserved.
-        seed_compositor_hwnd(&mut snap, 0x5678);
-        assert_eq!(snap.pane.compositor_hwnd, 0x1234);
-    }
-
-    #[test]
-    fn follow_all_env_parses_boolean_values() {
-        let mut env = ChildEnv::default();
-        env.set(penv::FOLLOW, "1");
-        assert!(follow_all_env(&env));
-        env.set(penv::FOLLOW, "true");
-        assert!(follow_all_env(&env));
-        env.set(penv::FOLLOW, "0");
-        assert!(!follow_all_env(&env));
-        env.set(penv::FOLLOW, "off");
-        assert!(!follow_all_env(&env));
-    }
-
-    #[test]
-    fn is_fake_epic_launcher_stub_matches_case_insensitively() {
-        assert!(is_fake_epic_launcher_stub(Path::new(
-            r"C:\Users\player\AppData\Roaming\heroic\tools\EpicGamesLauncher.exe"
-        )));
-        assert!(is_fake_epic_launcher_stub(Path::new(
-            r"D:\Stubs\epicgameslauncher.EXE"
-        )));
-        assert!(!is_fake_epic_launcher_stub(Path::new(
-            r"C:\Games\Lantern\Lantern.exe"
-        )));
-        assert!(!is_fake_epic_launcher_stub(Path::new(
-            r"C:\Games\EpicGamesLauncher.exe\Game.exe"
-        )));
-    }
-
-    #[test]
-    fn resolve_player_name_follows_split_and_env_precedence() {
-        let mut env = ChildEnv::default();
-        env.set(penv::NAME, "Alex");
-        env.set(penv::OTHER_NAME, "Sam");
-
-        assert_eq!(resolve_player_name(&env, None, 0), "Alex");
-        assert_eq!(resolve_player_name(&env, None, 1), "Sam");
-        assert_eq!(resolve_player_name(&env, None, 2), "Alex (3)");
-
-        let split = SplitScreen {
-            names: vec!["P1".into(), "".into(), "P3".into()],
-            ..SplitScreen::default()
-        };
-        assert_eq!(resolve_player_name(&env, Some(&split), 0), "P1");
-        assert_eq!(resolve_player_name(&env, Some(&split), 1), "Sam");
-        assert_eq!(resolve_player_name(&env, Some(&split), 2), "P3");
-
-        // Single-player `--player N` and `--hosted` split-screen pass per-player names
-        // via `PEERPARTY_INSTANCE.identity_override` with `split = None`.
-        let mut spec = InstanceSpec::solo(InstanceId(0), 2);
-        spec.identity_override = Some(" Robin ".into());
-        env.set(penv::INSTANCE, spec.to_json().to_string());
-        assert_eq!(resolve_player_name(&env, None, 2), "Robin");
-        assert_eq!(resolve_player_slot(&env), 2);
-
-        // Explicit `PEERPARTY_PLAYER_SLOT` still takes precedence over `PEERPARTY_INSTANCE.slot`.
-        env.set(penv::PLAYER_SLOT, "3");
-        assert_eq!(resolve_player_slot(&env), 3);
-    }
-
-    #[test]
-    fn close_listener_stops_on_drop_and_resets_across_sessions() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::mpsc;
-        use std::time::Duration;
-        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
-        use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
-
-        let name = wide(format!(
-            "Local\\peerparty.test.close_listener.{}",
-            std::process::id()
-        ));
-        let ev = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
-        assert!(!ev.is_null());
-
-        // Pre-signal the event to simulate a stale signal before a session starts.
-        unsafe { SetEvent(ev) };
-        let calls = Arc::new(AtomicUsize::new(0));
-        {
-            let calls = Arc::clone(&calls);
-            let listener = listen_for_close_named(name.clone(), move || {
-                calls.fetch_add(1, Ordering::SeqCst);
-            });
-            assert!(listener.is_some());
-            assert_eq!(
-                unsafe { WaitForSingleObject(ev, 0) },
-                WAIT_TIMEOUT,
-                "listener should clear stale close signal on startup"
-            );
-            // Dropping without signaling should stop the thread without invoking `close`.
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-        // Signaling while a listener is active invokes `close` once and resets the event.
-        let (tx, rx) = mpsc::channel();
-        {
-            let calls = Arc::clone(&calls);
-            let listener = listen_for_close_named(name.clone(), move || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                let _ = tx.send(());
-            });
-            assert!(listener.is_some());
-            unsafe { SetEvent(ev) };
-            rx.recv_timeout(Duration::from_secs(5))
-                .expect("close callback should run when event is signaled");
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            unsafe { WaitForSingleObject(ev, 0) },
-            WAIT_TIMEOUT,
-            "close event should be reset after firing"
-        );
-
-        // A subsequent session on the same event name must not spuriously trigger.
-        {
-            let calls = Arc::clone(&calls);
-            let listener = listen_for_close_named(name, move || {
-                calls.fetch_add(1, Ordering::SeqCst);
-            });
-            assert!(listener.is_some());
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-        unsafe { CloseHandle(ev) };
-    }
-
-    #[test]
-    fn remaining_wait_ms_bounds_and_saturates() {
-        let now = Instant::now();
-        assert_eq!(remaining_wait_ms(now, now), 0);
-        assert_eq!(
-            remaining_wait_ms(now + Duration::from_millis(1250), now),
-            1250
-        );
-        assert_eq!(remaining_wait_ms(now, now + Duration::from_millis(50)), 0);
-        // Never collapses to `INFINITE` (`u32::MAX`).
-        let far = now + Duration::from_secs(u64::from(u32::MAX));
-        assert_eq!(remaining_wait_ms(far, now), u32::MAX - 1);
-        assert_ne!(remaining_wait_ms(far, now), INFINITE);
-    }
-
-    #[test]
-    fn unified_launch_cancel_consumes_close_asked() {
-        use peerparty_rt::shell_state;
-        shell_state::set_unified_shell_mode(true);
-        shell_state::reset_close_asked();
-        assert!(!is_unified_launch_canceled());
-
-        shell_state::close_session();
-        assert!(is_unified_launch_canceled());
-        // Subsequent launch must not see a stale cancel from the prior session.
-        assert!(!is_unified_launch_canceled());
-        assert!(!shell_state::is_close_asked());
-
-        shell_state::set_unified_shell_mode(false);
-        shell_state::reset_close_asked();
     }
 }

@@ -76,6 +76,10 @@ pub fn launching_is_staggered(args: &[String], player_count: usize) -> bool {
 /// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
 /// Returns `(cancelled, chrome_action, drag_rect)`.
 #[cfg(windows)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches ShellUi launching frame inputs"
+)]
 pub fn draw_launching_shell(
     ui: &mut egui::Ui,
     screen: egui::Vec2,
@@ -87,9 +91,6 @@ pub fn draw_launching_shell(
     maximized: bool,
     show_window_controls: bool,
 ) -> (bool, Option<WindowChromeAction>, Option<Rect>) {
-    let mut cancelled = false;
-    let mut chrome_action = None;
-    let mut titlebar_drag_rect = None;
     let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
     bg_p.rect_filled(
         Rect::from_min_size(egui::Pos2::ZERO, screen),
@@ -97,8 +98,54 @@ pub fn draw_launching_shell(
         theme::BG,
     );
 
-    // 1. Identical 52px unified top bar with Library / Players / Settings pinned
-    // on the left in their exact idle positions and live session tabs to their right.
+    let (chrome_action, titlebar_drag_rect) = draw_launching_top_bar(
+        ui,
+        screen,
+        game_name,
+        player_count,
+        lib_count,
+        maximized,
+        show_window_controls,
+    );
+    draw_launching_stage(&bg_p, screen, game_name, player_count, slots, staggered);
+    let cancelled = draw_launching_side_panel(ui, screen, player_count);
+
+    // Identical 34px bottom hint bar.
+    egui::Area::new(egui::Id::unique("launching-bottom-bar"))
+        .order(egui::Order::Foreground)
+        .fade_in(false)
+        .fixed_pos(pos2(0.0, screen.y - BOTTOM_BAR_H))
+        .show(ui.ctx(), |ui| {
+            ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
+            ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
+            let hints = [
+                (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                (None, "Shift+Tab", t!("shell.hint_resume")),
+                (None, "Esc", t!("shell.hint_resume")),
+            ];
+            bottom_hint_bar(
+                ui,
+                &hints,
+                Style::Xbox,
+                &format!("PeerParty {}", crate::update::current_version_tag()),
+            );
+        });
+
+    (cancelled, chrome_action, titlebar_drag_rect)
+}
+
+#[cfg(windows)]
+fn draw_launching_top_bar(
+    ui: &mut egui::Ui,
+    screen: egui::Vec2,
+    game_name: &str,
+    player_count: usize,
+    lib_count: usize,
+    maximized: bool,
+    show_window_controls: bool,
+) -> (Option<WindowChromeAction>, Option<Rect>) {
+    let mut chrome_action = None;
+    let mut titlebar_drag_rect = None;
     let lib_badge = (lib_count > 0).then(|| lib_count.to_string());
     egui::Area::new(egui::Id::unique("launching-top-bar"))
         .order(egui::Order::Foreground)
@@ -179,9 +226,18 @@ pub fn draw_launching_shell(
                     });
                 });
         });
+    (chrome_action, titlebar_drag_rect)
+}
 
-    // 2. Framed Live Stage preview on the left (exact `compute_stage_rect` + dark split-screen
-    // placeholder panes + bottom status pill matching `ShellUi`'s `Players` tab).
+#[cfg(windows)]
+fn draw_launching_stage(
+    bg_p: &egui::Painter,
+    screen: egui::Vec2,
+    game_name: &str,
+    player_count: usize,
+    slots: &[peerparty_protocol::session::PaneSlot],
+    staggered: bool,
+) {
     let stage =
         peerparty_shell_ui::compute_stage_rect(screen, peerparty_shell_ui::ShellTab::Players, 1.0);
     let count = player_count.max(1);
@@ -207,10 +263,10 @@ pub fn draw_launching_shell(
             } else {
                 (t!("shell.pane_starting", n = i + 1), TEXT2)
             };
-            peerparty_shell_ui::paint_stage_placeholder_card(&bg_p, mapped, lbl, col, 1.0);
+            peerparty_shell_ui::paint_stage_placeholder_card(bg_p, mapped, lbl, col, 1.0);
         }
     }
-    peerparty_shell_ui::paint_stage_bezel(&bg_p, stage, 1.0);
+    peerparty_shell_ui::paint_stage_bezel(bg_p, stage, 1.0);
     if stage.width() > 180.0 {
         let lbl = t!(
             "shell.starting_players",
@@ -218,11 +274,14 @@ pub fn draw_launching_shell(
             live = 0,
             total = count
         );
-        peerparty_shell_ui::paint_stage_status_pill(&bg_p, stage, lbl, ACCENT, 1.2, 1.0);
+        peerparty_shell_ui::paint_stage_status_pill(bg_p, stage, lbl, ACCENT, 1.2, 1.0);
     }
+}
 
-    // 3. Matching right-side Players panel (identical width, outer ScrollArea, spacing,
-    // player rows, and bottom action row as `ShellUi::draw_players_panel`).
+#[cfg(windows)]
+fn draw_launching_side_panel(ui: &mut egui::Ui, screen: egui::Vec2, player_count: usize) -> bool {
+    let mut cancelled = false;
+    let count = player_count.max(1);
     let pad = (screen.x * 0.022).clamp(16.0, 32.0);
     let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
     let panel_rect = Rect::from_min_max(
@@ -357,29 +416,7 @@ pub fn draw_launching_shell(
                         });
                 });
         });
-
-    // 4. Identical 34px bottom hint bar.
-    egui::Area::new(egui::Id::unique("launching-bottom-bar"))
-        .order(egui::Order::Foreground)
-        .fade_in(false)
-        .fixed_pos(pos2(0.0, screen.y - BOTTOM_BAR_H))
-        .show(ui.ctx(), |ui| {
-            ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
-            ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
-            let hints = [
-                (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
-                (None, "Shift+Tab", t!("shell.hint_resume")),
-                (None, "Esc", t!("shell.hint_resume")),
-            ];
-            bottom_hint_bar(
-                ui,
-                &hints,
-                Style::Xbox,
-                &format!("PeerParty {}", crate::update::current_version_tag()),
-            );
-        });
-
-    (cancelled, chrome_action, titlebar_drag_rect)
+    cancelled
 }
 
 #[cfg(test)]
