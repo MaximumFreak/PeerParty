@@ -105,6 +105,7 @@ vmethod! {
         {
             return false;
         }
+        // SAFETY: `data` was checked non-null, readable, and `len <= MESSAGE_MAX` above when `len > 0`.
         let Some(body) = (unsafe { crate::sys::ffi::bounded_bytes(data, len, MESSAGE_MAX) }) else {
             return false;
         };
@@ -138,6 +139,7 @@ pub(super) fn hand_out(
 ) -> bool {
     let Some((who, data)) = p else { return false };
     let n = data.len().min(cap as usize);
+    // SAFETY: caller provides writable `dest` (capacity `cap`), `size`, and `from` pointers when non-null; `data` is a valid slice of length >= `n`.
     unsafe {
         if !dest.is_null() && n > 0 {
             std::ptr::copy_nonoverlapping(data.as_ptr(), dest, n);
@@ -171,6 +173,7 @@ vmethod! {
         ours();
         let Some((_, data)) = front(channel, false) else { return false };
         if !size.is_null() {
+            // SAFETY: caller provides a writable `u32` out-pointer when non-null.
             unsafe { *size = data.len() as u32 };
         }
         true
@@ -562,6 +565,7 @@ pub(super) static PROCESS: DetourSlot<VoidFn> = DetourSlot::new();
 pub(super) static GET_ERROR: DetourSlot<ErrorFn> = DetourSlot::new();
 
 pub(super) fn accessor(slot: &DetourSlot<AccessorFn>, iface: Iface) -> usize {
+    // SAFETY: invokes the hooked original Galaxy accessor trampoline stored in `slot`.
     let real = slot.call_or(0, |h| unsafe { h.call() });
     if real == 0 {
         return 0;
@@ -605,6 +609,7 @@ galaxy_accessors! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_process() {
+        // SAFETY: invokes the hooked original Galaxy `ProcessData` trampoline stored in `PROCESS`.
         PROCESS.call_or((), |h| unsafe { h.call() });
         let _err = LastErrorGuard::new();
         let _ = std::panic::catch_unwind(pump);
@@ -616,11 +621,13 @@ crate::sys::ffi::ffi_fn! {
         if OURS_LAST.with(|c| c.replace(false)) {
             return 0;
         }
+        // SAFETY: invokes the hooked original Galaxy `GetError` trampoline stored in `GET_ERROR`.
         let err = GET_ERROR.call_or(0, |h| unsafe { h.call() });
         if err != 0 && SIGNED_IN.load(Ordering::Relaxed) {
             let _err = LastErrorGuard::new();
             // A call PeerParty left to Galaxy failed: IError's GetMsg (slot 2)
             // names it ("RequestUserData: not logged on").
+            // SAFETY: `err` is a non-null `IError` returned by Galaxy's `GetError`, whose vtable slot 2 is `GetMsg`.
             let f = unsafe { *(*(err as *const *const usize)).add(2) };
             let msg = s(call_vmethod!(f, err, fn() -> *const c_char));
             crate::log::gap("galaxy", &format!("{msg} (left to Galaxy, which failed)"));

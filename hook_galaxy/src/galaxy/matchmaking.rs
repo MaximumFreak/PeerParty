@@ -365,6 +365,7 @@ vmethod! {
         ours();
         let id = crate::galaxy::lock_sdk(&S, "galaxy.s").results.get(index as usize).copied().unwrap_or(0);
         if !ret.is_null() {
+            // SAFETY: caller provides a writable `GalaxyID` out-pointer when non-null.
             unsafe { *ret = id };
         }
         ret
@@ -466,6 +467,7 @@ vmethod! {
         ours();
         let id = view(gid(lobby)).and_then(|l| l.members.get(index as usize).map(|m| galaxy_id(m.id))).unwrap_or(0);
         if !ret.is_null() {
+            // SAFETY: caller provides a writable `GalaxyID` out-pointer when non-null.
             unsafe { *ret = id };
         }
         ret
@@ -729,6 +731,7 @@ vmethod! {
         ours();
         let id = view(gid(lobby)).map_or(0, |l| galaxy_id(l.owner));
         if !ret.is_null() {
+            // SAFETY: caller provides a writable `GalaxyID` out-pointer when non-null.
             unsafe { *ret = id };
         }
         ret
@@ -751,6 +754,7 @@ vmethod! {
             if !crate::sys::read::readable(data as usize, len) {
                 return false;
             }
+            // SAFETY: `data` was checked non-null, readable, and `len <= MESSAGE_MAX` above.
             match unsafe { crate::sys::ffi::bounded_bytes(data, len, MESSAGE_MAX) } {
                 Some(slice) => slice.to_vec(),
                 None => return false,
@@ -798,6 +802,7 @@ vmethod! {
         let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
         let Some((from, body)) = st.messages.get(gid(lobby), msg) else { return 0 };
         if !sender.is_null() {
+            // SAFETY: caller provides a writable `GalaxyID` out-pointer when non-null.
             unsafe { *sender = *from };
         }
         if buf.is_null() || len == 0 {
@@ -805,6 +810,7 @@ vmethod! {
         }
         let n = body.len().min(len as usize);
         if n > 0 {
+            // SAFETY: `buf` is non-null with caller-guaranteed capacity `len >= n`; `body` is a valid slice held under `st`.
             unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), buf as *mut u8, n) };
         }
         n as u32
@@ -836,17 +842,93 @@ pub(super) fn matchmaking_old_shape(base: &str, args: usize) -> Option<usize> {
 // Older IMatchmaking and IFriends shapes: the same calls without listeners. Those that
 // returned bool say it worked.
 // SDKs before lobby topologies: the owner's leaving has always moved the lobby on here.
-vmethod! { fn create_lobby_2(this: usize, kind: u32, max: u32) { unsafe { create_lobby(this, kind, max, true, TOPOLOGY_HOST_MIGRATION, 0, 0) } } }
-vmethod! { fn create_lobby_4(this: usize, kind: u32, max: u32, joinable: bool, topology: u32) { unsafe { create_lobby(this, kind, max, joinable, topology, 0, 0) } } }
-vmethod! { fn request_lobby_list_0(this: usize) { unsafe { request_lobby_list(this, false, 0) } } }
-vmethod! { fn request_lobby_list_1(this: usize, allow_full: bool) { unsafe { request_lobby_list(this, allow_full, 0) } } }
-vmethod! { fn join_lobby_1(this: usize, lobby: Gid) { unsafe { join_lobby(this, lobby, 0) } } }
-vmethod! { fn leave_lobby_1(this: usize, lobby: Gid) { unsafe { leave_lobby(this, lobby, 0) } } }
-vmethod! { fn set_max_members_2(this: usize, lobby: Gid, max: u32) -> bool { unsafe { set_max_members(this, lobby, max, 0) }; true } }
-vmethod! { fn set_lobby_type_2(this: usize, lobby: Gid, kind: u32) -> bool { unsafe { set_lobby_type(this, lobby, kind, 0) }; true } }
-vmethod! { fn set_lobby_joinable_2(this: usize, lobby: Gid, joinable: bool) -> bool { unsafe { set_lobby_joinable(this, lobby, joinable, 0) }; true } }
-vmethod! { fn request_lobby_data_1(this: usize, lobby: Gid) -> bool { unsafe { request_lobby_data(this, lobby, 0) }; true } }
-vmethod! { fn set_lobby_data_3(this: usize, lobby: Gid, key: *const c_char, value: *const c_char) -> bool { unsafe { set_lobby_data(this, lobby, key, value, 0) }; true } }
-vmethod! { fn delete_lobby_data_2(this: usize, lobby: Gid, key: *const c_char) -> bool { unsafe { delete_lobby_data(this, lobby, key, 0) }; true } }
-vmethod! { fn set_member_data_3(this: usize, lobby: Gid, key: *const c_char, value: *const c_char) { unsafe { set_member_data(this, lobby, key, value, 0) } } }
-vmethod! { fn delete_member_data_2(this: usize, lobby: Gid, key: *const c_char) { unsafe { delete_member_data(this, lobby, key, 0) } } }
+vmethod! {
+    fn create_lobby_2(this: usize, kind: u32, max: u32) {
+        // SAFETY: forwards caller arguments to `create_lobby` with default joinable/topology and no listeners.
+        unsafe { create_lobby(this, kind, max, true, TOPOLOGY_HOST_MIGRATION, 0, 0) }
+    }
+}
+vmethod! {
+    fn create_lobby_4(this: usize, kind: u32, max: u32, joinable: bool, topology: u32) {
+        // SAFETY: forwards caller arguments to `create_lobby` with no listeners.
+        unsafe { create_lobby(this, kind, max, joinable, topology, 0, 0) }
+    }
+}
+vmethod! {
+    fn request_lobby_list_0(this: usize) {
+        // SAFETY: forwards `this` to `request_lobby_list` with default `allow_full` and global listener 0.
+        unsafe { request_lobby_list(this, false, 0) }
+    }
+}
+vmethod! {
+    fn request_lobby_list_1(this: usize, allow_full: bool) {
+        // SAFETY: forwards `this` and `allow_full` to `request_lobby_list` with global listener 0.
+        unsafe { request_lobby_list(this, allow_full, 0) }
+    }
+}
+vmethod! {
+    fn join_lobby_1(this: usize, lobby: Gid) {
+        // SAFETY: forwards `this` and `lobby` to `join_lobby` with global listener 0.
+        unsafe { join_lobby(this, lobby, 0) }
+    }
+}
+vmethod! {
+    fn leave_lobby_1(this: usize, lobby: Gid) {
+        // SAFETY: forwards `this` and `lobby` to `leave_lobby` with global listener 0.
+        unsafe { leave_lobby(this, lobby, 0) }
+    }
+}
+vmethod! {
+    fn set_max_members_2(this: usize, lobby: Gid, max: u32) -> bool {
+        // SAFETY: forwards caller arguments to `set_max_members` with global listener 0.
+        unsafe { set_max_members(this, lobby, max, 0) };
+        true
+    }
+}
+vmethod! {
+    fn set_lobby_type_2(this: usize, lobby: Gid, kind: u32) -> bool {
+        // SAFETY: forwards caller arguments to `set_lobby_type` with global listener 0.
+        unsafe { set_lobby_type(this, lobby, kind, 0) };
+        true
+    }
+}
+vmethod! {
+    fn set_lobby_joinable_2(this: usize, lobby: Gid, joinable: bool) -> bool {
+        // SAFETY: forwards caller arguments to `set_lobby_joinable` with global listener 0.
+        unsafe { set_lobby_joinable(this, lobby, joinable, 0) };
+        true
+    }
+}
+vmethod! {
+    fn request_lobby_data_1(this: usize, lobby: Gid) -> bool {
+        // SAFETY: forwards caller arguments to `request_lobby_data` with global listener 0.
+        unsafe { request_lobby_data(this, lobby, 0) };
+        true
+    }
+}
+vmethod! {
+    fn set_lobby_data_3(this: usize, lobby: Gid, key: *const c_char, value: *const c_char) -> bool {
+        // SAFETY: `key` and `value` are passed directly from the caller's ABI call; listener 0 means global.
+        unsafe { set_lobby_data(this, lobby, key, value, 0) };
+        true
+    }
+}
+vmethod! {
+    fn delete_lobby_data_2(this: usize, lobby: Gid, key: *const c_char) -> bool {
+        // SAFETY: `key` is passed directly from the caller's ABI call; listener 0 means global.
+        unsafe { delete_lobby_data(this, lobby, key, 0) };
+        true
+    }
+}
+vmethod! {
+    fn set_member_data_3(this: usize, lobby: Gid, key: *const c_char, value: *const c_char) {
+        // SAFETY: `key` and `value` are passed directly from the caller's ABI call; listener 0 means global.
+        unsafe { set_member_data(this, lobby, key, value, 0) }
+    }
+}
+vmethod! {
+    fn delete_member_data_2(this: usize, lobby: Gid, key: *const c_char) {
+        // SAFETY: `key` is passed directly from the caller's ABI call; listener 0 means global.
+        unsafe { delete_member_data(this, lobby, key, 0) }
+    }
+}

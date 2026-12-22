@@ -71,6 +71,7 @@ fn gid(g: Gid) -> u64 {
         if g.is_null() {
             0
         } else {
+            // SAFETY: On x64 MSVC passes `GalaxyID` by value via pointer to a caller-owned copy.
             unsafe { std::ptr::read_unaligned(g) }
         }
     }
@@ -203,6 +204,7 @@ static ROW: OnceLock<Option<usize>> = OnceLock::new();
 
 /// Reads and validates a mapped PE header, returning `(opt_off, count, opt_size, image_size)`.
 fn pe_header(base: usize) -> Option<(usize, usize, usize, usize)> {
+    // SAFETY: `base` is the mapped Galaxy DLL base address recorded by `attach`; header offsets are bounds-checked before reading.
     unsafe {
         if base == 0 || (base as *const u16).read_unaligned() != 0x5a4d {
             return None;
@@ -241,6 +243,7 @@ fn image(base: usize) -> &'static [u8] {
     let Some((_, _, _, image_size)) = pe_header(base) else {
         return &[];
     };
+    // SAFETY: `pe_header` verified the mapped PE image spans `[base, base + image_size)`.
     unsafe { std::slice::from_raw_parts(base as *const u8, image_size) }
 }
 
@@ -264,6 +267,7 @@ fn sections(base: usize) -> Vec<(usize, usize, u32)> {
     let Some(first) = base.checked_add(sec_off) else {
         return Vec::new();
     };
+    // SAFETY: `sec_off + count * 40 <= image_size` ensures all section header reads stay inside the mapped PE image.
     unsafe {
         (0..count)
             .map(|i| {
@@ -565,7 +569,9 @@ fn wrap(real: usize, iface: Iface) -> usize {
 fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
     let (real, iface) = *crate::sys::lock(&REALS).get(&this)?;
     let i = slot_of(iface, name)?;
+    // SAFETY: `real` is a live Galaxy C++ interface object whose first pointer is its vtable.
     let vt = unsafe { *(real as *const *const usize) };
+    // SAFETY: `i` was validated against the interface layout and RTTI slot count.
     Some((real, unsafe { *vt.add(i) }))
 }
 
@@ -573,11 +579,16 @@ fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
 macro_rules! call_vmethod {
     ($f:expr, $this:expr, fn($($t:ty),* $(,)?) $(-> $r:ty)? $(, $arg:expr)* $(,)?) => {{
         #[cfg(target_arch = "x86")]
-        let f: unsafe extern "thiscall" fn(usize $(, $t)*) $(-> $r)? =
-            unsafe { std::mem::transmute($f) };
+        let f: unsafe extern "thiscall" fn(usize $(, $t)*) $(-> $r)? = {
+            // SAFETY: `f` is a valid Galaxy vtable method pointer matching this MSVC `thiscall` signature.
+            unsafe { std::mem::transmute($f) }
+        };
         #[cfg(not(target_arch = "x86"))]
-        let f: unsafe extern "C" fn(usize $(, $t)*) $(-> $r)? =
-            unsafe { std::mem::transmute($f) };
+        let f: unsafe extern "C" fn(usize $(, $t)*) $(-> $r)? = {
+            // SAFETY: `f` is a valid Galaxy vtable method pointer matching this x64 C ABI signature.
+            unsafe { std::mem::transmute($f) }
+        };
+        // SAFETY: Caller supplies a live C++ object `this` and ABI-compatible arguments.
         unsafe { f($this $(, $arg)*) }
     }};
 }
@@ -599,6 +610,7 @@ macro_rules! virt {
     ($obj:expr, $slot:expr, fn($($t:ty),*) $(, $arg:expr)*) => {{
         let obj: usize = $obj;
         if !$crate::galaxy::listener_gone(obj) {
+            // SAFETY: `obj` is a registered listener object still live; its vtable contains `$slot`.
             let f = unsafe { *(*(obj as *const *const usize)).add($slot) };
             call_vmethod!(f, obj, fn($($t),*) $(, $arg)*)
         }
@@ -726,6 +738,7 @@ fn c_str(text: &str) -> *const c_char {
 }
 
 fn copy_out(text: &str, buf: *mut c_char, len: u32) {
+    // SAFETY: Caller passes the game's writable output buffer of `len` bytes (or null, handled by `copy_cstr`).
     unsafe { crate::sys::ffi::copy_cstr(buf.cast::<u8>(), len as usize, text) };
 }
 

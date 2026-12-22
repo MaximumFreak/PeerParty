@@ -135,6 +135,7 @@ fn key(h: *const SecHandle) -> Option<Handle> {
     if h.is_null() {
         return None;
     }
+    // SAFETY: Caller passes a non-null SSPI `SecHandle` pointer from the hook boundary or tests.
     let h = unsafe { std::ptr::read_unaligned(h) };
     (h.dwLower != 0 || h.dwUpper != 0).then_some((h.dwLower, h.dwUpper))
 }
@@ -219,15 +220,18 @@ fn twin_cred(use_: u32, auth: *const c_void) -> Option<TwinAuth> {
     if use_ & SECPKG_CRED_OUTBOUND == 0 || auth.is_null() || !is_target_active() {
         return None;
     }
+    // SAFETY: `auth` is non-null and points to an outbound SChannel credential struct starting with `dwVersion`.
     let version = unsafe { std::ptr::read_unaligned(auth as *const u32) };
     match version {
         SCHANNEL_CRED_VERSION => {
+            // SAFETY: `version == SCHANNEL_CRED_VERSION` (4) guarantees the struct is `SCHANNEL_CRED`.
             let mut sc: SCHANNEL_CRED =
                 unsafe { std::ptr::read_unaligned(auth as *const SCHANNEL_CRED) };
             sc.dwFlags = twin_flags(sc.dwFlags)?;
             Some(TwinAuth::V4(sc))
         }
         SCH_CREDENTIALS_VERSION => {
+            // SAFETY: `version == SCH_CREDENTIALS_VERSION` (5) guarantees the struct is `SchCredentials`.
             let mut sc: SchCredentials =
                 unsafe { std::ptr::read_unaligned(auth as *const SchCredentials) };
             sc.dw_flags = twin_flags(sc.dw_flags)?;
@@ -246,10 +250,13 @@ fn remember_twin(real: *const SecHandle, twin: SecHandle) {
     if let Some(mut old) = displaced
         && let Some(orig) = FREE_CRED.get()
     {
+        // SAFETY: `orig` is the real `FreeCredentialsHandle` and `old` is an owned displaced twin handle.
         unsafe { orig.call(&mut old) };
     }
 }
 
+/// # Safety
+/// `p` must be null or point to a readable NUL-terminated ASCII/UTF-8 C string.
 unsafe fn c_text(p: *const i8) -> String {
     if p.is_null() {
         return String::new();
@@ -257,12 +264,15 @@ unsafe fn c_text(p: *const i8) -> String {
     crate::sys::read::utf8(p as usize, 4096).unwrap_or_default()
 }
 
+/// # Safety
+/// `p` must be null or point to a readable NUL-terminated UTF-16 string (up to 4096 code units).
 unsafe fn w_text(p: *const u16) -> String {
     if p.is_null() {
         return String::new();
     }
     let mut units = Vec::new();
     while units.len() < 4096 {
+        // SAFETY: Caller guarantees `p` is valid up to the NUL terminator or 4096 UTF-16 code units.
         let u = unsafe { p.add(units.len()).read_unaligned() };
         if u == 0 {
             break;
@@ -287,26 +297,30 @@ crate::sys::ffi::ffi_fn! {
         let Some(orig) = ACQ_A.get() else {
             return -1;
         };
+        // SAFETY: Forwards the caller's exact `AcquireCredentialsHandleA` arguments to the real sspicli export.
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
         if r == 0 {
             let _err = LastErrorGuard::new();
+            // SAFETY: `package` is a readable NUL-terminated ANSI string (or null) passed to `AcquireCredentialsHandleA`.
             if is_schannel(&unsafe { c_text(package) })
                 && let Some(sc) = twin_cred(use_, auth)
             {
-            let mut twin: SecHandle = unsafe { std::mem::zeroed() };
-            let ok = unsafe {
-                orig.call(
-                    principal,
-                    package,
-                    use_,
-                    logon,
-                    sc.as_ptr(),
-                    get_key,
-                    arg,
-                    &mut twin,
-                    std::ptr::null_mut(),
-                )
-            };
+                // SAFETY: `SecHandle` is plain integer fields; zero is a valid uninitialized handle.
+                let mut twin: SecHandle = unsafe { std::mem::zeroed() };
+                // SAFETY: Invokes the real `AcquireCredentialsHandleA` with our manual-validation `sc` copy.
+                let ok = unsafe {
+                    orig.call(
+                        principal,
+                        package,
+                        use_,
+                        logon,
+                        sc.as_ptr(),
+                        get_key,
+                        arg,
+                        &mut twin,
+                        std::ptr::null_mut(),
+                    )
+                };
                 if ok == 0 {
                     remember_twin(cred, twin);
                 }
@@ -331,26 +345,30 @@ crate::sys::ffi::ffi_fn! {
         let Some(orig) = ACQ_W.get() else {
             return -1;
         };
+        // SAFETY: Forwards the caller's exact `AcquireCredentialsHandleW` arguments to the real sspicli export.
         let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
         if r == 0 {
             let _err = LastErrorGuard::new();
+            // SAFETY: `package` is a readable NUL-terminated UTF-16 string (or null) passed to `AcquireCredentialsHandleW`.
             if is_schannel(&unsafe { w_text(package) })
                 && let Some(sc) = twin_cred(use_, auth)
             {
-            let mut twin: SecHandle = unsafe { std::mem::zeroed() };
-            let ok = unsafe {
-                orig.call(
-                    principal,
-                    package,
-                    use_,
-                    logon,
-                    sc.as_ptr(),
-                    get_key,
-                    arg,
-                    &mut twin,
-                    std::ptr::null_mut(),
-                )
-            };
+                // SAFETY: `SecHandle` is plain integer fields; zero is a valid uninitialized handle.
+                let mut twin: SecHandle = unsafe { std::mem::zeroed() };
+                // SAFETY: Invokes the real `AcquireCredentialsHandleW` with our manual-validation `sc` copy.
+                let ok = unsafe {
+                    orig.call(
+                        principal,
+                        package,
+                        use_,
+                        logon,
+                        sc.as_ptr(),
+                        get_key,
+                        arg,
+                        &mut twin,
+                        std::ptr::null_mut(),
+                    )
+                };
                 if ok == 0 {
                     remember_twin(cred, twin);
                 }
@@ -397,9 +415,11 @@ crate::sys::ffi::ffi_fn! {
             let _err = LastErrorGuard::new();
             let twin = key(cred).and_then(|k| super::state().schannel.take_twin(k));
             if let Some(mut twin) = twin {
+                // SAFETY: `orig` is the real `FreeCredentialsHandle` and `twin` is the owned twin handle removed from the map.
                 unsafe { orig.call(&mut twin) };
             }
         }
+        // SAFETY: Forwards the caller's exact `SecHandle` pointer to the real `FreeCredentialsHandle`.
         unsafe { orig.call(cred) }
     }
 }
@@ -413,6 +433,7 @@ crate::sys::ffi::ffi_fn! {
                 super::state().schannel.remove_context(k);
             }
         }
+        // SAFETY: Forwards the caller's exact `SecHandle` pointer to the real `DeleteSecurityContext`.
         DELETE_CTX.call_or(-1, |orig| unsafe { orig.call(ctx) })
     }
 }
@@ -440,10 +461,12 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let mut twin_handle = {
             let _err = LastErrorGuard::new();
+            // SAFETY: `target` is a readable NUL-terminated ANSI string (or null) passed to `InitializeSecurityContextA`.
             credential_for(cred, ctx, &unsafe { c_text(target) })
         };
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
+        // SAFETY: Forwards the caller's `InitializeSecurityContextA` arguments, substituting our stack-local twin handle copy if active.
         let r = ISC_A.call_or(-1, |orig| unsafe {
             orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry)
         });
@@ -472,10 +495,12 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let mut twin_handle = {
             let _err = LastErrorGuard::new();
+            // SAFETY: `target` is a readable NUL-terminated UTF-16 string (or null) passed to `InitializeSecurityContextW`.
             credential_for(cred, ctx, &unsafe { w_text(target) })
         };
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
+        // SAFETY: Forwards the caller's `InitializeSecurityContextW` arguments, substituting our stack-local twin handle copy if active.
         let r = ISC_W.call_or(-1, |orig| unsafe {
             orig.call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry)
         });
@@ -573,6 +598,7 @@ mod tests {
         let wide: Vec<u16> = "Schannel\0".encode_utf16().collect();
         let mut backing = vec![0u16; wide.len() + 1];
         let raw = backing.as_mut_ptr().cast::<u8>();
+        // SAFETY: `backing` has `wide.len() + 1` u16s so writing at byte offset 1 stays in bounds.
         unsafe {
             std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), raw.add(1), wide.len() * 2);
             assert_eq!(w_text(raw.add(1).cast::<u16>()), "Schannel");
@@ -581,6 +607,7 @@ mod tests {
             assert_eq!(w_text(std::ptr::null()), "");
         }
         let long = vec![u16::from(b'a'); 5000];
+        // SAFETY: `long` holds 5000 initialized UTF-16 code units, exceeding the 4096-unit cap in `w_text`.
         assert_eq!(unsafe { w_text(long.as_ptr()) }.len(), 4096);
     }
 
@@ -592,6 +619,7 @@ mod tests {
         assert!(twin_cred(SECPKG_CRED_OUTBOUND, (&raw const version).cast()).is_none());
 
         // SCH_CREDENTIALS (version 5) with auto validation produces a manual-validation v5 twin.
+        // SAFETY: `SchCredentials` is a plain C struct of integers and pointers; zeroing is valid.
         let mut v5: SchCredentials = unsafe { std::mem::zeroed() };
         v5.dw_version = SCH_CREDENTIALS_VERSION;
         v5.dw_flags = SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_REVOCATION_CHECK_CHAIN;

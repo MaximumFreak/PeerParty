@@ -115,19 +115,51 @@ pub(super) fn user() -> Vec<(&'static str, usize)> {
 
 // IUser's older shapes: the same calls without a listener (results go to the global
 // listeners, as those SDKs had only those) or without a user (this player).
-vmethod! { fn request_user_data_0(this: usize) { unsafe { request_user_data(this, by_value(&my_id()), 0) } } }
-vmethod! { fn request_user_data_1(this: usize, user: Gid) { unsafe { request_user_data(this, user, 0) } } }
-vmethod! { fn set_user_data_2(this: usize, key: *const c_char, value: *const c_char) { unsafe { set_user_data(this, key, value, 0) } } }
-vmethod! { fn delete_user_data_1(this: usize, key: *const c_char) { unsafe { delete_user_data(this, key, 0) } } }
-vmethod! { fn get_user_data_1(this: usize, key: *const c_char) -> *const c_char { unsafe { get_user_data(this, key, by_value(&0)) } } }
+vmethod! {
+    fn request_user_data_0(this: usize) {
+        // SAFETY: forwards `this` from the caller's ABI call for the local player and global listener 0.
+        unsafe { request_user_data(this, by_value(&my_id()), 0) }
+    }
+}
+vmethod! {
+    fn request_user_data_1(this: usize, user: Gid) {
+        // SAFETY: forwards `this` and `user` from the caller's ABI call with global listener 0.
+        unsafe { request_user_data(this, user, 0) }
+    }
+}
+vmethod! {
+    fn set_user_data_2(this: usize, key: *const c_char, value: *const c_char) {
+        // SAFETY: `key` and `value` are passed directly from the caller's ABI call; listener 0 means global.
+        unsafe { set_user_data(this, key, value, 0) }
+    }
+}
+vmethod! {
+    fn delete_user_data_1(this: usize, key: *const c_char) {
+        // SAFETY: `key` is passed directly from the caller's ABI call; listener 0 means global.
+        unsafe { delete_user_data(this, key, 0) }
+    }
+}
+vmethod! {
+    fn get_user_data_1(this: usize, key: *const c_char) -> *const c_char {
+        // SAFETY: `key` is passed directly from the caller's ABI call; user 0 means the local player.
+        unsafe { get_user_data(this, key, by_value(&0)) }
+    }
+}
 vmethod! {
     fn get_user_data_copy_3(this: usize, key: *const c_char, buf: *mut c_char, len: u32) {
+        // SAFETY: `key`, `buf`, and `len` are passed directly from the caller's ABI call; user 0 means the local player.
         unsafe { get_user_data_copy(this, key, buf, len, by_value(&0)) }
     }
 }
-vmethod! { fn get_user_data_count_0(this: usize) -> u32 { unsafe { get_user_data_count(this, by_value(&0)) } } }
+vmethod! {
+    fn get_user_data_count_0(this: usize) -> u32 {
+        // SAFETY: forwards `this` from the caller's ABI call; user 0 means the local player.
+        unsafe { get_user_data_count(this, by_value(&0)) }
+    }
+}
 vmethod! {
     fn get_user_data_by_index_5(this: usize, index: u32, key: *mut c_char, klen: u32, value: *mut c_char, vlen: u32) -> bool {
+        // SAFETY: all output buffer pointers and lengths are forwarded from the caller's ABI call; user 0 means the local player.
         unsafe { get_user_data_by_index(this, index, key, klen, value, vlen, by_value(&0)) != 0 }
     }
 }
@@ -167,6 +199,7 @@ vmethod! {
     fn get_galaxy_id(_this: usize, ret: *mut u64) -> *mut u64 {
         ours();
         if !ret.is_null() {
+            // SAFETY: caller provides a writable `GalaxyID` out-pointer when non-null.
             unsafe { *ret = my_id() };
         }
         ret
