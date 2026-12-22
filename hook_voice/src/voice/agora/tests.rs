@@ -81,7 +81,10 @@ fn call_iris_api_lifecycle_and_events() {
 
     let (rc, res, _) = handle_call(&mut st, 0x1234, "RtcEngine_getNativeHandle", "{}", &[], &[]);
     assert_eq!(rc, 0);
-    assert_eq!(Json::parse(&res).expect("json").get_u64("result"), Some(0x1234));
+    assert_eq!(
+        Json::parse(&res).expect("json").get_u64("result"),
+        Some(0x1234)
+    );
 
     let (rc, _, _) = handle_call(
         &mut st,
@@ -105,8 +108,14 @@ fn call_iris_api_lifecycle_and_events() {
     );
     assert_eq!(rc, 0);
     assert!(st.channels.contains_key("lobby-1"));
-    assert!(evs.iter().any(|e| e.name == events::ON_JOIN_CHANNEL_SUCCESS));
-    assert!(evs.iter().any(|e| e.name == events::ON_CONNECTION_STATE_CHANGED));
+    assert!(
+        evs.iter()
+            .any(|e| e.name == events::ON_JOIN_CHANNEL_SUCCESS)
+    );
+    assert!(
+        evs.iter()
+            .any(|e| e.name == events::ON_CONNECTION_STATE_CHANGED)
+    );
 
     let (rc, res, _) = handle_call(
         &mut st,
@@ -117,7 +126,10 @@ fn call_iris_api_lifecycle_and_events() {
         &[],
     );
     assert_eq!(rc, 0);
-    assert_eq!(Json::parse(&res).expect("json").get("result").as_i64(), Some(3));
+    assert_eq!(
+        Json::parse(&res).expect("json").get("result").as_i64(),
+        Some(3)
+    );
 
     let (rc, res, _) = handle_call(
         &mut st,
@@ -128,7 +140,10 @@ fn call_iris_api_lifecycle_and_events() {
         &[],
     );
     assert_eq!(rc, 0);
-    assert_eq!(Json::parse(&res).expect("json").get("streamId").as_i64(), Some(1));
+    assert_eq!(
+        Json::parse(&res).expect("json").get("streamId").as_i64(),
+        Some(1)
+    );
 
     let (rc, _, evs) = handle_call(&mut st, 0x1234, "RtcEngine_leaveChannel", "{}", &[], &[]);
     assert_eq!(rc, 0);

@@ -21,7 +21,8 @@ pub const MAX_DATA_STREAMS: i32 = 5;
 
 /// Iris event names with Terra-generated 7-hex signature hashes matching Agora RTC 4.x.
 pub mod events {
-    pub const ON_LOCAL_USER_REGISTERED: &str = "RtcEngineEventHandler_onLocalUserRegistered_1922dd1";
+    pub const ON_LOCAL_USER_REGISTERED: &str =
+        "RtcEngineEventHandler_onLocalUserRegistered_1922dd1";
     pub const ON_USER_INFO_UPDATED: &str = "RtcEngineEventHandler_onUserInfoUpdated_2120245";
     pub const ON_JOIN_CHANNEL_SUCCESS: &str = "RtcEngineEventHandler_onJoinChannelSuccess_263e4cd";
     pub const ON_LEAVE_CHANNEL: &str = "RtcEngineEventHandler_onLeaveChannel_c8e730d";
@@ -348,7 +349,11 @@ impl Default for AgoraState {
 
 impl AgoraState {
     pub fn reset(&mut self) {
-        let rooms: Vec<String> = self.channels.values().map(|c| c.room_name.clone()).collect();
+        let rooms: Vec<String> = self
+            .channels
+            .values()
+            .map(|c| c.room_name.clone())
+            .collect();
         if let Some(lan) = crate::net::lan() {
             for room in rooms {
                 voice::leave(lan, &room);
@@ -385,7 +390,10 @@ impl AgoraState {
         let receiving = self.effective_remote_receiving(ch);
         voice::set_sending(&ch.room_name, sending);
         voice::set_receiving(&ch.room_name, None, receiving);
-        voice::set_sending_volume(&ch.room_name, (self.recording_volume as f32 * 0.5).clamp(0.0, 100.0));
+        voice::set_sending_volume(
+            &ch.room_name,
+            (self.recording_volume as f32 * 0.5).clamp(0.0, 100.0),
+        );
         let base_out = (self.playback_volume as f32 * 0.5).clamp(0.0, 100.0);
         voice::set_volume(&ch.room_name, None, base_out);
 
@@ -396,12 +404,25 @@ impl AgoraState {
             if self.spatial.enabled
                 && let Some(&rpos) = self.spatial.remote_pos.get(&uid)
             {
-                let atten = self.spatial.remote_attenuation.get(&uid).copied().unwrap_or(0.5);
+                let atten = self
+                    .spatial
+                    .remote_attenuation
+                    .get(&uid)
+                    .copied()
+                    .unwrap_or(0.5);
                 let (gain, pan) = self.spatial.compute_gain_pan(rpos, atten);
-                voice::set_volume(&ch.room_name, Some(peer), (user_vol * gain * 50.0).clamp(0.0, 100.0));
+                voice::set_volume(
+                    &ch.room_name,
+                    Some(peer),
+                    (user_vol * gain * 50.0).clamp(0.0, 100.0),
+                );
                 voice::set_pan(&ch.room_name, peer, pan);
             } else {
-                voice::set_volume(&ch.room_name, Some(peer), (user_vol * 50.0).clamp(0.0, 100.0));
+                voice::set_volume(
+                    &ch.room_name,
+                    Some(peer),
+                    (user_vol * 50.0).clamp(0.0, 100.0),
+                );
                 voice::set_pan(&ch.room_name, peer, 0.0);
             }
         }
@@ -501,7 +522,7 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                             data: Json::obj(vec![
                                 ("connection", conn),
                                 ("remoteUid", Json::u64(u64::from(uid))),
-                                ("state", Json::int(2)), // DECODING
+                                ("state", Json::int(2)),  // DECODING
                                 ("reason", Json::int(6)), // REMOTE_UNMUTED
                                 ("elapsed", Json::int(1)),
                             ])
@@ -523,7 +544,7 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                             data: Json::obj(vec![
                                 ("connection", conn.clone()),
                                 ("remoteUid", Json::u64(u64::from(uid))),
-                                ("state", Json::int(0)), // STOPPED
+                                ("state", Json::int(0)),  // STOPPED
                                 ("reason", Json::int(7)), // REMOTE_OFFLINE
                                 ("elapsed", Json::int(1)),
                             ])
@@ -548,7 +569,10 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                             let uid = if announced_uid != 0 {
                                 announced_uid
                             } else {
-                                ch.peers.get(&peer).copied().unwrap_or_else(|| peer_uid(peer))
+                                ch.peers
+                                    .get(&peer)
+                                    .copied()
+                                    .unwrap_or_else(|| peer_uid(peer))
                             };
                             if let Some(old_uid) = ch.peers.insert(peer, uid)
                                 && old_uid != uid
@@ -636,7 +660,8 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
 
     // Periodic audio volume indication if enabled.
     if st.volume_indication_ms > 0
-        && st.last_volume_indication.elapsed() >= Duration::from_millis(st.volume_indication_ms as u64)
+        && st.last_volume_indication.elapsed()
+            >= Duration::from_millis(st.volume_indication_ms as u64)
     {
         st.last_volume_indication = Instant::now();
         for ch in st.channels.values() {

@@ -118,12 +118,14 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn createIrisRtcEngine(engine: *mut c_void) -> *mut c_void {
+        // SAFETY: Delegates directly to our own `CreateIrisApiEngine` export.
         unsafe { CreateIrisApiEngine(engine) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn destroyIrisRtcEngine(engine_ptr: *mut c_void) {
+        // SAFETY: Delegates directly to our own `DestroyIrisApiEngine` export.
         unsafe { DestroyIrisApiEngine(engine_ptr) }
     }
 }
@@ -357,6 +359,7 @@ crate::sys::ffi::ffi_fn! {
         _channel_id: *const c_char,
         _local_uid: u32,
     ) -> c_int {
+        // SAFETY: Delegates directly to our own `ILocalSpatialAudioEngine_UpdateSelfPosition` export.
         unsafe {
             ILocalSpatialAudioEngine_UpdateSelfPosition(
                 engine, pos_x, pos_y, pos_z, fwd_x, fwd_y, fwd_z, right_x, right_y, right_z, up_x,
@@ -453,6 +456,7 @@ crate::sys::ffi::ffi_fn! {
         _channel_id: *const c_char,
         _local_uid: u32,
     ) -> c_int {
+        // SAFETY: Delegates directly to our own `ILocalSpatialAudioEngine_UpdateRemotePosition` export.
         unsafe {
             ILocalSpatialAudioEngine_UpdateRemotePosition(
                 engine, uid, pos_x, pos_y, pos_z, fwd_x, fwd_y, fwd_z,
@@ -480,6 +484,7 @@ crate::sys::ffi::ffi_fn! {
         _channel_id: *const c_char,
         _local_uid: u32,
     ) -> c_int {
+        // SAFETY: Delegates directly to our own `ILocalSpatialAudioEngine_RemoveRemotePosition` export.
         unsafe { ILocalSpatialAudioEngine_RemoveRemotePosition(engine, uid) }
     }
 }
@@ -499,6 +504,7 @@ crate::sys::ffi::ffi_fn! {
         _channel_id: *const c_char,
         _local_uid: u32,
     ) -> c_int {
+        // SAFETY: Delegates directly to our own `ILocalSpatialAudioEngine_ClearRemotePositions` export.
         unsafe { ILocalSpatialAudioEngine_ClearRemotePositions(engine) }
     }
 }
