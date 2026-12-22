@@ -59,11 +59,14 @@ thread_local! {
 pub fn enumerator() -> Option<usize> {
     COM_INITIALIZED.with(|init| {
         if !init.get() {
+            // SAFETY: Calling CoInitializeEx with COINIT_MULTITHREADED (0) and null reserved pointer
+            // initializes COM on the calling thread once; S_FALSE is safe if already initialized.
             unsafe { CoInitializeEx(std::ptr::null(), 0) }; // COINIT_MULTITHREADED; S_FALSE if already
             init.set(true);
         }
     });
     let mut e = 0usize;
+    // SAFETY: CLSID/IID constants are valid static GUIDs, outer is null, and `e` is a valid out-pointer.
     let hr = unsafe {
         CoCreateInstance(
             &CLSID_MM_ENUMERATOR,
@@ -82,10 +85,13 @@ pub fn take_wide(p: *mut u16) -> Option<String> {
         return None;
     }
     let mut n = 0;
+    // SAFETY: `p` is a non-null NUL-terminated UTF-16 string allocated by COM.
     while unsafe { *p.add(n) } != 0 {
         n += 1;
     }
+    // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator.
     let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    // SAFETY: `p` was allocated by COM task memory and is freed exactly once here.
     unsafe { CoTaskMemFree(p as *const c_void) };
     Some(s)
 }
@@ -134,9 +140,11 @@ pub fn device_name(dev: usize) -> Option<String> {
         let p = v.value[0] as usize as *const u16;
         if !p.is_null() {
             let mut n = 0;
+            // SAFETY: `v.vt == VT_LPWSTR` and `p` is a non-null NUL-terminated UTF-16 string owned by `v`.
             while unsafe { *p.add(n) } != 0 {
                 n += 1;
             }
+            // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator.
             Some(String::from_utf16_lossy(unsafe {
                 std::slice::from_raw_parts(p, n)
             }))
@@ -146,6 +154,7 @@ pub fn device_name(dev: usize) -> Option<String> {
     } else {
         None
     };
+    // SAFETY: `v` was initialized as a valid `PropVariant` and populated by `IPropertyStore::GetValue`.
     unsafe { PropVariantClear(&mut v) };
     name
 }

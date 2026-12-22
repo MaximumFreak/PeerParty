@@ -150,11 +150,5 @@
   "hook_video/src/video/vulkan/gfx.rs": 59,
   "hook_video/src/video/vulkan/hooks.rs": 153,
   "hook_video/src/video/vulkan/mod.rs": 8,
-  "hook_video/src/video/vulkan/virtual_swapchain.rs": 23,
-  "hook_voice/src/voice/aec.rs": 12,
-  "hook_voice/src/voice/com.rs": 8,
-  "hook_voice/src/voice/devices.rs": 24,
-  "hook_voice/src/voice/odin/abi_v1.rs": 43,
-  "hook_voice/src/voice/odin/abi_v2.rs": 123,
-  "hook_voice/src/voice/vivox/x64.rs": 60
+  "hook_video/src/video/vulkan/virtual_swapchain.rs": 23
 }

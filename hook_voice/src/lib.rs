@@ -1,6 +1,8 @@
 //! Shared voice chat engine (WASAPI capture/playback, AEC, Opus codec, device watcher)
 //! and Vivox SDK interception layer for PeerParty.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_input as input;
 #[cfg_attr(
     not(target_arch = "x86_64"),

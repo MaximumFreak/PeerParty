@@ -153,17 +153,21 @@ crate::sys::ffi::ffi_fn! {
             return 0x8000_4003_u32 as i32; // E_POINTER
         }
         if this.is_null() || iid.is_null() {
+            // SAFETY: `out` was verified non-null above and points to the caller's out-parameter.
             unsafe { *out = 0 };
             return 0x8000_4003_u32 as i32; // E_POINTER
         }
+        // SAFETY: `iid` was verified non-null above and COM callers pass a valid `REFIID`.
         let iid = unsafe { &*iid };
         if iid.same(&IID_MEDIA_BUFFER) || iid.same(&IID_UNKNOWN) {
+            // SAFETY: `this` and `out` were verified non-null above and `this` points to a live `Buffer`.
             unsafe {
                 (*this).refs.fetch_add(1, Ordering::AcqRel);
                 *out = this as usize;
             }
             0
         } else {
+            // SAFETY: `out` was verified non-null above and points to the caller's out-parameter.
             unsafe { *out = 0 };
             0x8000_4002_u32 as i32 // E_NOINTERFACE
         }
@@ -175,6 +179,7 @@ crate::sys::ffi::ffi_fn! {
         if this.is_null() {
             return 0;
         }
+        // SAFETY: `this` was verified non-null above and points to a live `Buffer`.
         unsafe { (*this).refs.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
     }
 }
@@ -185,6 +190,7 @@ crate::sys::ffi::ffi_fn! {
         if this.is_null() {
             return 0;
         }
+        // SAFETY: `this` was verified non-null above and points to a live `Buffer`.
         let refs = unsafe { &(*this).refs };
         let mut cur = refs.load(Ordering::Acquire);
         loop {
@@ -205,6 +211,7 @@ crate::sys::ffi::ffi_fn! {
         if this.is_null() {
             return 0x8000_4003_u32 as i32; // E_POINTER
         }
+        // SAFETY: `this` was verified non-null above; the DSP calls `IMediaBuffer` methods exclusively on `Capture`'s buffer.
         let b = unsafe { &mut *this };
         if len as usize > b.data.len() {
             return 0x8007_0057_u32 as i32; // E_INVALIDARG
@@ -219,6 +226,7 @@ crate::sys::ffi::ffi_fn! {
         if this.is_null() || out.is_null() {
             return 0x8000_4003_u32 as i32; // E_POINTER
         }
+        // SAFETY: `this` and `out` were verified non-null above and point to a live `Buffer` and caller out-parameter.
         unsafe { *out = (*this).data.len() as u32 };
         0
     }
@@ -229,7 +237,9 @@ crate::sys::ffi::ffi_fn! {
         if this.is_null() {
             return 0x8000_4003_u32 as i32; // E_POINTER
         }
+        // SAFETY: `this` was verified non-null above and points to a live `Buffer`.
         let b = unsafe { &mut *this };
+        // SAFETY: Each out-parameter pointer is checked for null before writing.
         unsafe {
             if !data.is_null() {
                 *data = b.data.as_mut_ptr();
@@ -318,6 +328,7 @@ impl Silence {
                 std::ptr::null()
             ) >= 0;
         if !format.is_null() {
+            // SAFETY: `format` was allocated by `IAudioClient::GetMixFormat` via COM task memory.
             unsafe { com::CoTaskMemFree(format) };
         }
         let mut render = 0usize;
@@ -394,6 +405,7 @@ pub struct Capture {
     silence: Option<Silence>,
 }
 
+// SAFETY: `Capture` owns its COM pointers and buffer exclusively and only uses them from `&mut self` (and `Drop`).
 unsafe impl Send for Capture {}
 
 impl Capture {
@@ -416,6 +428,7 @@ impl Capture {
         release(enumerator);
         let mic = mic?;
         let mut dmo = 0usize;
+        // SAFETY: `CLSID_AEC` and `IID_MEDIA_OBJECT` are valid static GUIDs, outer is null, and `dmo` is a valid out-pointer.
         let hr = unsafe {
             com::CoCreateInstance(&CLSID_AEC, std::ptr::null(), 1, &IID_MEDIA_OBJECT, &mut dmo)
         };
@@ -558,35 +571,42 @@ mod tests {
         });
         let e_pointer = 0x8000_4003_u32 as i32;
         assert_eq!(
+            // SAFETY: Testing `buf_qi` with a valid `buf`/`iid` and null `out` parameter.
             unsafe { buf_qi(&mut *buf, &IID_MEDIA_BUFFER, std::ptr::null_mut()) },
             e_pointer
         );
         let mut out = 0xdeadusize;
         assert_eq!(
+            // SAFETY: Testing `buf_qi` with a valid `buf`/`out` and null `iid` parameter.
             unsafe { buf_qi(&mut *buf, std::ptr::null(), &mut out) },
             e_pointer
         );
         assert_eq!(out, 0);
         out = 0xdeadusize;
         assert_eq!(
+            // SAFETY: Testing `buf_qi` with a null `this` pointer and valid `iid`/`out`.
             unsafe { buf_qi(std::ptr::null_mut(), &IID_MEDIA_BUFFER, &mut out) },
             e_pointer
         );
         assert_eq!(out, 0);
         assert_eq!(
+            // SAFETY: Testing `buf_max_length` with a valid `buf` and null `out` parameter.
             unsafe { buf_max_length(&mut *buf, std::ptr::null_mut()) },
             e_pointer
         );
         let mut max = 0u32;
         assert_eq!(
+            // SAFETY: Testing `buf_max_length` with a null `this` pointer and valid `out`.
             unsafe { buf_max_length(std::ptr::null_mut(), &mut max) },
             e_pointer
         );
         assert_eq!(
+            // SAFETY: Testing `buf_set_length` with a null `this` pointer.
             unsafe { buf_set_length(std::ptr::null_mut(), 0) },
             e_pointer
         );
         assert_eq!(
+            // SAFETY: Testing `buf_get` with null `this`, `data`, and `len` pointers.
             unsafe {
                 buf_get(
                     std::ptr::null_mut(),
@@ -596,11 +616,17 @@ mod tests {
             },
             e_pointer
         );
+        // SAFETY: Testing `buf_add_ref` with a null `this` pointer.
         assert_eq!(unsafe { buf_add_ref(std::ptr::null_mut()) }, 0);
+        // SAFETY: Testing `buf_release` with a null `this` pointer.
         assert_eq!(unsafe { buf_release(std::ptr::null_mut()) }, 0);
+        // SAFETY: `buf` is a live boxed `Buffer` for the remaining refcount checks.
         assert_eq!(unsafe { buf_add_ref(&mut *buf) }, 2);
+        // SAFETY: `buf` is a live boxed `Buffer` with refcount 2.
         assert_eq!(unsafe { buf_release(&mut *buf) }, 1);
+        // SAFETY: `buf` is a live boxed `Buffer` with refcount 1.
         assert_eq!(unsafe { buf_release(&mut *buf) }, 0);
+        // SAFETY: `buf` is a live boxed `Buffer` with refcount 0 (saturating release).
         assert_eq!(unsafe { buf_release(&mut *buf) }, 0);
     }
 
