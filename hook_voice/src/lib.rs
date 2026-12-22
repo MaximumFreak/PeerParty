@@ -59,5 +59,9 @@ pub mod odin {
     pub use crate::voice::odin::{attach, looked_up};
 }
 
+pub mod agora {
+    pub use crate::voice::agora::{attach, looked_up};
+}
+
 #[cfg(feature = "test-util")]
 pub use crate::voice::{AUDIO, OPUS, Opus, decode_audio};

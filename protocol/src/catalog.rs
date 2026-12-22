@@ -507,6 +507,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("agora", false)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("hydra", true)
     },
     LayerEntry {
@@ -772,6 +776,12 @@ pub const FRONTS: &[FrontEntry] = &[
         name: "Odin",
         label: "ODIN Voice",
         layer: "odin",
+        invite_carrier: false,
+    },
+    FrontEntry {
+        name: "Agora",
+        label: "Agora RTC",
+        layer: "agora",
         invite_carrier: false,
     },
     FrontEntry {

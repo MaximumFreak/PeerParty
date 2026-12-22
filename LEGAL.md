@@ -121,6 +121,9 @@ players on one PC, directly with friends, and after its online services have clo
   - ODIN Voice (`odin.dll`, v1.x and v2.x C APIs) rooms, proximity audio, peer/room user
     data, peer messages, and sockets run locally over PeerParty's LAN voice rooms using
     PeerParty's own local tokens; no 4Players gateway or server is contacted.
+  - Agora RTC (`AgoraRtcWrapper.dll`, Iris C API) channels, voice streams, local spatial
+    audio, user accounts, audio device enumeration, and data stream messages run locally
+    over PeerParty's LAN voice rooms without contacting Agora cloud servers.
 - **No piracy.** PeerParty is for games you're licensed to run. Issues and pull requests
   about running unlicensed copies are closed.
 - **No cheating.** PeerParty stops a game in which EasyAntiCheat or BattlEye loads, or
@@ -225,6 +228,7 @@ compatible with.
 - WB Games and Hydra are trademarks of Warner Bros. Entertainment Inc.
 - brainCloud is a trademark of bitHeads Inc.
 - ODIN and 4Players are trademarks of 4Players GmbH.
+- Agora is a trademark of Agora, Inc.
 - All other trademarks, game names and game artwork are the property of their owners.
   Screenshots and the trailer show games running through PeerParty only to show what it
   does.

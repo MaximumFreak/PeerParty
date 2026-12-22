@@ -218,6 +218,7 @@ pub const GAMESPY: &str = "PEERPARTY_GAMESPY";
 pub const GAMESPY_TRACE: &str = "PEERPARTY_GAMESPY_TRACE";
 pub const VIVOX: &str = "PEERPARTY_VIVOX";
 pub const ODIN: &str = "PEERPARTY_ODIN";
+pub const AGORA: &str = "PEERPARTY_AGORA";
 pub const XBL: &str = "PEERPARTY_XBL";
 pub const XBL_REAL: &str = "PEERPARTY_XBL_REAL";
 pub const XBL_TRACE: &str = "PEERPARTY_XBL_TRACE";

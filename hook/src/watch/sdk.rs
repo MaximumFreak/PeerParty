@@ -17,6 +17,8 @@ pub enum Sdk {
     Vivox,
     /// 4Players ODIN Voice native C SDK (odin.dll).
     Odin,
+    /// Agora RTC Iris C API wrapper (AgoraRtcWrapper.dll).
+    Agora,
     /// Gearbox SHiFT / Bifrost client SDK (bifrost.dll).
     Shift,
     /// Discord Game SDK (discord_game_sdk.dll).
@@ -37,6 +39,7 @@ pub fn label(sdk: Sdk) -> &'static str {
         Sdk::Galaxy => "gog-galaxy",
         Sdk::Vivox => "vivox",
         Sdk::Odin => "odin",
+        Sdk::Agora => "agora",
         Sdk::Shift => "shift",
         Sdk::Discord => "discord",
         Sdk::DiscordSocial => "discord-social",
@@ -56,6 +59,8 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     let mut vivox = false;
     let mut odin_room = false;
     let mut odin_init = false;
+    let mut agora_call = false;
+    let mut agora_create = false;
     let mut shift = false;
     let mut discord = false;
     let mut discord_social_run = false;
@@ -81,6 +86,8 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
             "vx_initialize3" => vivox = true,
             "odin_room_create" => odin_room = true,
             "odin_startup" | "odin_initialize" => odin_init = true,
+            "CallIrisApi" => agora_call = true,
+            "CreateIrisApiEngine" | "createIrisRtcEngine" => agora_create = true,
             "bifrost_session_loginLegacy" | "bifrost_messaging_isInitialized" => shift = true,
             "DiscordCreate" => discord = true,
             "Discord_RunCallbacks" => discord_social_run = true,
@@ -119,6 +126,9 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Sdk> {
     }
     if odin_room && odin_init {
         return Some(Sdk::Odin);
+    }
+    if agora_call && agora_create {
+        return Some(Sdk::Agora);
     }
     if shift {
         return Some(Sdk::Shift);
@@ -233,6 +243,15 @@ mod tests {
             Some(Sdk::Odin)
         );
         assert_eq!(label(Sdk::Odin), "odin");
+        assert_eq!(
+            identify(["CreateIrisApiEngine", "CallIrisApi"]),
+            Some(Sdk::Agora)
+        );
+        assert_eq!(
+            identify(["createIrisRtcEngine", "CallIrisApi"]),
+            Some(Sdk::Agora)
+        );
+        assert_eq!(label(Sdk::Agora), "agora");
         assert_eq!(identify(["GetProcAddress"]), None);
     }
 
