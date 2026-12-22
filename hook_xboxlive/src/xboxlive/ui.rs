@@ -164,6 +164,10 @@ pub(crate) struct UiState {
     sec_info: Mutex<HashSet<usize>>,
     /// Async blocks for `XUserGetTokenAndSignature*` answered by PeerParty (`true` = UTF-16).
     token_sig: Mutex<HashMap<usize, bool>>,
+    /// Boxed `XNetworkingRegisterConnectivityHintChanged` wrappers keyed by registration token.
+    /// `Some(ptr)` when unique; `None` if a runtime reused the same token across registrations
+    /// (kept alive until process exit to avoid freeing a still-active callback).
+    hint_regs: Mutex<HashMap<u64, Option<usize>>>,
 }
 
 impl UiState {
@@ -173,6 +177,7 @@ impl UiState {
             ours: Mutex::new("xboxlive.ui.ours", HashSet::new()),
             sec_info: Mutex::new("xboxlive.ui.sec_info", HashSet::new()),
             token_sig: Mutex::new("xboxlive.ui.token_sig", HashMap::new()),
+            hint_regs: Mutex::new("xboxlive.ui.hint_regs", HashMap::new()),
         }
     }
 
@@ -228,6 +233,24 @@ impl UiState {
 
     pub(crate) fn take_token_sig(&self, async_block: usize) -> Option<bool> {
         super::lock_sdk(&self.token_sig, "xboxlive.ui.token_sig").remove(&async_block)
+    }
+
+    pub(crate) fn insert_hint_reg(&self, token: u64, ptr: usize) {
+        let mut regs = super::lock_sdk(&self.hint_regs, "xboxlive.ui.hint_regs");
+        regs.entry(token)
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(ptr));
+    }
+
+    pub(crate) fn take_hint_reg(&self, token: u64) -> Option<usize> {
+        let mut regs = super::lock_sdk(&self.hint_regs, "xboxlive.ui.hint_regs");
+        match regs.get(&token).copied() {
+            Some(Some(ptr)) => {
+                regs.remove(&token);
+                Some(ptr)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -328,12 +351,12 @@ crate::sys::ffi::ffi_fn! {
             }
             if clsid_val == CLSID_XUSER
                 && obj != 0
-                && !super::gdk_net::xuser_armed()
+                && !super::gdk_user::xuser_armed()
                 && (iid_val == CLSID_XUSER || IID_XUSER_EXT.contains(&iid_val))
                 && crate::xboxlive::wanted()
             {
                 // SAFETY: `obj` is a valid `IXUserImpl*` interface returned by `QueryApiImpl`.
-                unsafe { super::gdk_net::hook_xuser(obj) };
+                unsafe { super::gdk_user::hook_xuser(obj) };
             }
         }
         hr

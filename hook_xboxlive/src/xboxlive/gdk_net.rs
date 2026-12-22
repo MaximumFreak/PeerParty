@@ -1,13 +1,11 @@
-//! GDK offline network-gate hooks (`IXNetworkingImpl` and `IXUserImpl`).
+//! GDK offline network-gate hooks (`IXNetworkingImpl`).
 //!
 //! - `XNetworkingGetConnectivityHint` upgrades local-only or uninitialized connectivity
 //!   hints to `InternetAccess` so offline GDK titles do not gate multiplayer UI before
 //!   reaching PeerParty's local stand-in.
-//! - `XNetworkingQuerySecurityInformationForUrl[Utf16]Async` and
-//!   `XUserGetTokenAndSignature[Utf16]Async` answer locally for PeerParty's Xbox Live
-//!   stand-in hosts (leaving `privacy.xboxlive.com` on the runtime's real token when
-//!   available, falling back locally only if the runtime rejects it synchronously) so
-//!   GDK titles can reach PeerParty's loopback HTTPS server without live Xbox auth/NSAL.
+//! - `XNetworkingQuerySecurityInformationForUrl[Utf16]Async` answers locally for
+//!   PeerParty's Xbox Live stand-in hosts so GDK titles can reach PeerParty's loopback
+//!   HTTPS server without live NSAL data.
 
 use crate::log;
 use crate::sys::detour::DetourSlot;
@@ -17,6 +15,18 @@ use super::ui::{AsyncWork, E_FAIL, SLOT_RUN, arm, done, method, threading};
 
 /// `XNetworkingGetConnectivityHint(this, connectivityHint)`.
 type GetConnectivityHint = unsafe extern "system" fn(usize, *mut ConnectivityHint) -> i32;
+/// `XNetworkingConnectivityHintChangedCallback(context, connectivityHint)`.
+type ConnectivityHintCallback = unsafe extern "system" fn(usize, *const ConnectivityHint);
+/// `XNetworkingRegisterConnectivityHintChanged(this, queue, context, callback, token)`.
+type RegConnectivityHintChanged = unsafe extern "system" fn(
+    usize,
+    usize,
+    usize,
+    Option<ConnectivityHintCallback>,
+    *mut u64,
+) -> i32;
+/// `XNetworkingUnregisterConnectivityHintChanged(this, token, wait)`.
+type UnregConnectivityHintChanged = unsafe extern "system" fn(usize, u64, u8) -> u8;
 /// `XNetworkingQuerySecurityInformationForUrl[Utf16]Async(this, url, asyncBlock)`.
 type QuerySecInfo = unsafe extern "system" fn(usize, usize, usize) -> i32;
 /// `XNetworkingQuerySecurityInformationForUrl[Utf16]AsyncResultSize(this, asyncBlock, byteCount)`.
@@ -30,40 +40,6 @@ type QuerySecInfoResult = unsafe extern "system" fn(
     *mut u8,
     *mut *mut SecurityInformation,
 ) -> i32;
-/// `XUserGetTokenAndSignature[Utf16]Async(this, user, options, method, url, headerCount, headers, bodySize, bodyBuffer, async)`.
-type UserGetTokenAsync = unsafe extern "system" fn(
-    usize,
-    usize,
-    u32,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-) -> i32;
-/// `XUserGetTokenAndSignature[Utf16]ResultSize(this, async, bufferSize)`.
-type UserGetTokenSize = unsafe extern "system" fn(usize, usize, *mut usize) -> i32;
-/// `XUserGetTokenAndSignature[Utf16]Result(this, async, bufferSize, buffer, ptrToBuffer, bufferUsed)`.
-type UserGetTokenResult = unsafe extern "system" fn(
-    usize,
-    usize,
-    usize,
-    *mut u8,
-    *mut *mut TokenSigData,
-    *mut usize,
-) -> i32;
-
-/// `XUserGetTokenAndSignatureData` / `XUserGetTokenAndSignatureUtf16Data` (`XUser.h`).
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct TokenSigData {
-    token_len: usize,
-    signature_len: usize,
-    token: *const u8,
-    signature: *const u8,
-}
 
 /// `XNetworkingConnectivityHint` (`XNetworking.h`).
 #[repr(C)]
@@ -88,7 +64,8 @@ struct SecurityInformation {
 }
 
 // IXNetworkingImpl: IUnknown (0-2), UDP port calls (3-7), security information queries (8-13),
-// XNetworkingVerifyServerCertificate (14), XNetworkingGetConnectivityHint (15).
+// XNetworkingVerifyServerCertificate (14), XNetworkingGetConnectivityHint (15),
+// XNetworkingRegisterConnectivityHintChanged (16), XNetworkingUnregisterConnectivityHintChanged (17).
 const SLOT_QUERY_SEC_A: usize = 8;
 const SLOT_QUERY_SEC_A_SIZE: usize = 9;
 const SLOT_QUERY_SEC_A_RESULT: usize = 10;
@@ -96,43 +73,29 @@ const SLOT_QUERY_SEC_W: usize = 11;
 const SLOT_QUERY_SEC_W_SIZE: usize = 12;
 const SLOT_QUERY_SEC_W_RESULT: usize = 13;
 const SLOT_GET_CONNECTIVITY_HINT: usize = 15;
-// IXUserImpl: IUnknown (0-2), ..., XUserGetTokenAndSignature[Utf16]Async/ResultSize/Result (23-28).
-const SLOT_USER_GET_TOKEN_A: usize = 23;
-const SLOT_USER_GET_TOKEN_A_SIZE: usize = 24;
-const SLOT_USER_GET_TOKEN_A_RESULT: usize = 25;
-const SLOT_USER_GET_TOKEN_W: usize = 26;
-const SLOT_USER_GET_TOKEN_W_SIZE: usize = 27;
-const SLOT_USER_GET_TOKEN_W_RESULT: usize = 28;
+const SLOT_REG_CONNECTIVITY_HINT: usize = 16;
+const SLOT_UNREG_CONNECTIVITY_HINT: usize = 17;
 
-const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
-const HRESULT_INSUFFICIENT_BUFFER: i32 = 0x8007_007A_u32 as i32;
+pub(super) const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
+pub(super) const HRESULT_INSUFFICIENT_BUFFER: i32 = 0x8007_007A_u32 as i32;
 /// `WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2`.
 const TLS_12_13_FLAGS: u32 = 0x0000_0800;
-const LOCAL_XBL_TOKEN: &str = "XBL3.0 x=0;peerparty";
 const CONNECTIVITY_INTERNET_ACCESS: u32 = 3;
 const CONNECTIVITY_COST_UNRESTRICTED: u32 = 1;
 const IANA_ETHERNET_CSMACD: u32 = 6;
 
 static GET_HINT: DetourSlot<GetConnectivityHint> = DetourSlot::new();
+static REG_HINT: DetourSlot<RegConnectivityHintChanged> = DetourSlot::new();
+static UNREG_HINT: DetourSlot<UnregConnectivityHintChanged> = DetourSlot::new();
 static QUERY_SEC_A: DetourSlot<QuerySecInfo> = DetourSlot::new();
 static QUERY_SEC_A_SIZE: DetourSlot<QuerySecInfoSize> = DetourSlot::new();
 static QUERY_SEC_A_RESULT: DetourSlot<QuerySecInfoResult> = DetourSlot::new();
 static QUERY_SEC_W: DetourSlot<QuerySecInfo> = DetourSlot::new();
 static QUERY_SEC_W_SIZE: DetourSlot<QuerySecInfoSize> = DetourSlot::new();
 static QUERY_SEC_W_RESULT: DetourSlot<QuerySecInfoResult> = DetourSlot::new();
-static USER_TOKEN_A: DetourSlot<UserGetTokenAsync> = DetourSlot::new();
-static USER_TOKEN_A_SIZE: DetourSlot<UserGetTokenSize> = DetourSlot::new();
-static USER_TOKEN_A_RESULT: DetourSlot<UserGetTokenResult> = DetourSlot::new();
-static USER_TOKEN_W: DetourSlot<UserGetTokenAsync> = DetourSlot::new();
-static USER_TOKEN_W_SIZE: DetourSlot<UserGetTokenSize> = DetourSlot::new();
-static USER_TOKEN_W_RESULT: DetourSlot<UserGetTokenResult> = DetourSlot::new();
 
 pub(super) fn networking_armed() -> bool {
     GET_HINT.is_armed()
-}
-
-pub(super) fn xuser_armed() -> bool {
-    USER_TOKEN_A.is_armed()
 }
 
 /// Arms `slot` against `addr` (verified inside `xgameruntime.dll` by `method`) when present
@@ -141,7 +104,7 @@ pub(super) fn xuser_armed() -> bool {
 /// # Safety
 ///
 /// `addr` must be a valid function pointer with ABI matching `T`.
-unsafe fn arm_opt<T>(
+pub(super) unsafe fn arm_opt<T>(
     slot: &DetourSlot<T>,
     addr: Option<usize>,
     skip_if_eq: Option<usize>,
@@ -169,8 +132,14 @@ unsafe fn arm_opt<T>(
 pub(super) unsafe fn hook_networking(obj: usize) {
     if !GET_HINT.is_armed() {
         // SAFETY: Caller guarantees `obj` implements `IXNetworkingImpl`.
-        let f = unsafe { method(obj, SLOT_GET_CONNECTIVITY_HINT) };
-        // SAFETY: `method` verified `f` lies inside `xgameruntime.dll`.
+        let (f, f_reg, f_unreg) = unsafe {
+            (
+                method(obj, SLOT_GET_CONNECTIVITY_HINT),
+                method(obj, SLOT_REG_CONNECTIVITY_HINT),
+                method(obj, SLOT_UNREG_CONNECTIVITY_HINT),
+            )
+        };
+        // SAFETY: `method` verified each address lies inside `xgameruntime.dll`.
         unsafe {
             arm_opt(
                 &GET_HINT,
@@ -178,6 +147,20 @@ pub(super) unsafe fn hook_networking(obj: usize) {
                 None,
                 get_connectivity_hint,
                 "XNetworkingGetConnectivityHint",
+            );
+            arm_opt(
+                &REG_HINT,
+                f_reg,
+                None,
+                reg_connectivity_hint_changed,
+                "XNetworkingRegisterConnectivityHintChanged",
+            );
+            arm_opt(
+                &UNREG_HINT,
+                f_unreg,
+                None,
+                unreg_connectivity_hint_changed,
+                "XNetworkingUnregisterConnectivityHintChanged",
             );
         }
     }
@@ -234,86 +217,7 @@ pub(super) unsafe fn hook_networking(obj: usize) {
     }
 }
 
-/// Hooks `IXUserImpl` token-and-signature calls so GDK titles can authenticate
-/// against PeerParty's local Xbox Live stand-in hosts.
-///
-/// # Safety
-///
-/// `obj` must be a valid `IXUserImpl` pointer returned by `xgameruntime.dll`.
-pub(super) unsafe fn hook_xuser(obj: usize) {
-    if !USER_TOKEN_A.is_armed() {
-        // SAFETY: Caller guarantees `obj` implements `IXUserImpl`.
-        let (f_a, f_a_sz, f_a_res, f_w, f_w_sz, f_w_res) = unsafe {
-            (
-                method(obj, SLOT_USER_GET_TOKEN_A),
-                method(obj, SLOT_USER_GET_TOKEN_A_SIZE),
-                method(obj, SLOT_USER_GET_TOKEN_A_RESULT),
-                method(obj, SLOT_USER_GET_TOKEN_W),
-                method(obj, SLOT_USER_GET_TOKEN_W_SIZE),
-                method(obj, SLOT_USER_GET_TOKEN_W_RESULT),
-            )
-        };
-        if f_a.is_some() && f_a_sz.is_some() && f_a_res.is_some() {
-            // SAFETY: `method` verified every address lies inside `xgameruntime.dll`.
-            unsafe {
-                arm_opt(&USER_TOKEN_A, f_a, None, user_token_a, "UserGetTokenA");
-                arm_opt(
-                    &USER_TOKEN_A_SIZE,
-                    f_a_sz,
-                    None,
-                    user_token_a_size,
-                    "UserGetTokenASize",
-                );
-                arm_opt(
-                    &USER_TOKEN_A_RESULT,
-                    f_a_res,
-                    None,
-                    user_token_a_result,
-                    "UserGetTokenAResult",
-                );
-            }
-        }
-        // SAFETY: `method` verified every address lies inside `xgameruntime.dll`.
-        unsafe {
-            arm_opt(&USER_TOKEN_W, f_w, f_a, user_token_w, "UserGetTokenW");
-            arm_opt(
-                &USER_TOKEN_W_SIZE,
-                f_w_sz,
-                f_a_sz,
-                user_token_w_size,
-                "UserGetTokenWSize",
-            );
-            arm_opt(
-                &USER_TOKEN_W_RESULT,
-                f_w_res,
-                f_a_res,
-                user_token_w_result,
-                "UserGetTokenWResult",
-            );
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TokenPolicy {
-    /// Purely local PeerParty Xbox Live host: answer locally right away.
-    Local,
-    /// Hybrid host (`privacy.xboxlive.com`): try the runtime first so real block/mute
-    /// lists stay intact for signed-in online users, falling back locally on sync failure.
-    Fallback,
-    /// Not a PeerParty host: leave entirely to the runtime.
-    Passthrough,
-}
-
-fn token_policy(host: &str) -> TokenPolicy {
-    match super::service_of(host) {
-        Some("privacy") => TokenPolicy::Fallback,
-        Some(_) => TokenPolicy::Local,
-        None => TokenPolicy::Passthrough,
-    }
-}
-
-fn run_local_async(async_block: usize) -> i32 {
+pub(super) fn run_local_async(async_block: usize) -> i32 {
     // SAFETY: `threading` yields a valid `IXThreadingImpl` and `SLOT_RUN` is verified
     // inside `xgameruntime.dll` with the `XAsyncRun` signature.
     unsafe {
@@ -329,222 +233,125 @@ fn run_local_async(async_block: usize) -> i32 {
     .unwrap_or(E_FAIL)
 }
 
-fn take_token_sig(host: &str, utf16: bool, async_block: usize) -> Option<i32> {
-    if async_block == 0 || !crate::xboxlive::wanted() || !super::is_host(host) {
-        return None;
-    }
-    super::state().ui.mark_token_sig(async_block, utf16);
-    let hr = run_local_async(async_block);
-    if hr < 0 {
-        super::state().ui.take_token_sig(async_block);
-        return None;
-    }
-    crate::log::throttled_key(("xuser-tok", host, utf16), 2, |n| {
-        log!(
-            "xgameui: XUserGetTokenAndSignature answered locally for {host} (utf16={utf16}) n={n}"
-        );
-    });
-    Some(hr)
+struct HintReg {
+    user_cb: ConnectivityHintCallback,
+    user_ctx: usize,
 }
 
-fn token_sig_buffer_bytes(utf16: bool) -> usize {
-    if utf16 {
-        let tok_units = LOCAL_XBL_TOKEN.encode_utf16().count() + 1;
-        size_of::<TokenSigData>() + (tok_units + 1) * 2
+fn upgrade_connectivity_hint(h: &mut ConnectivityHint, force: bool) -> bool {
+    if force || h.network_initialized == 0 || h.connectivity_level < CONNECTIVITY_INTERNET_ACCESS {
+        h.connectivity_level = CONNECTIVITY_INTERNET_ACCESS;
+        if h.connectivity_cost == 0 {
+            h.connectivity_cost = CONNECTIVITY_COST_UNRESTRICTED;
+        }
+        if h.iana_interface_type <= 1 {
+            h.iana_interface_type = IANA_ETHERNET_CSMACD;
+        }
+        h.network_initialized = 1;
+        true
     } else {
-        size_of::<TokenSigData>() + (LOCAL_XBL_TOKEN.len() + 1) + 1
+        false
     }
 }
 
-fn token_sig_size(async_block: usize, buffer_size: *mut usize) -> Option<i32> {
-    let utf16 = super::state().ui.token_sig_utf16(async_block)?;
-    if buffer_size.is_null() {
-        return Some(E_INVALIDARG);
-    }
-    // SAFETY: Caller provided a non-null `size_t*` out-pointer.
-    unsafe { *buffer_size = token_sig_buffer_bytes(utf16) };
-    Some(0)
-}
-
-fn token_sig_result(
-    async_block: usize,
-    buffer_size: usize,
-    buffer: *mut u8,
-    ptr_to_buffer: *mut *mut TokenSigData,
-    buffer_used: *mut usize,
-) -> Option<i32> {
-    let utf16 = super::state().ui.token_sig_utf16(async_block)?;
-    let need = token_sig_buffer_bytes(utf16);
-    if buffer.is_null() || ptr_to_buffer.is_null() {
-        return Some(E_INVALIDARG);
-    }
-    if buffer_size < need {
-        return Some(HRESULT_INSUFFICIENT_BUFFER);
-    }
-    // SAFETY: `buffer` has at least `need` writable bytes; string pointers point
-    // immediately after the `TokenSigData` header inside the caller's buffer.
-    unsafe {
-        let data_ptr = buffer.cast::<TokenSigData>();
-        let tok_ptr = buffer.add(size_of::<TokenSigData>());
-        if utf16 {
-            let units: Vec<u16> = LOCAL_XBL_TOKEN.encode_utf16().chain(Some(0)).collect();
-            let tok_bytes = units.len() * 2;
-            std::ptr::copy_nonoverlapping(units.as_ptr().cast::<u8>(), tok_ptr, tok_bytes);
-            let sig_ptr = tok_ptr.add(tok_bytes);
-            std::ptr::write_bytes(sig_ptr, 0, 2);
-            std::ptr::write_unaligned(
-                data_ptr,
-                TokenSigData {
-                    token_len: units.len(),
-                    signature_len: 1,
-                    token: tok_ptr,
-                    signature: sig_ptr,
-                },
-            );
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn hint_changed_trampoline(
+        ctx: usize, hint: *const ConnectivityHint,
+    ) {
+        if ctx == 0 {
+            return;
+        }
+        // SAFETY: `ctx` is a valid `HintReg` pointer allocated by `reg_connectivity_hint_changed`
+        // and kept alive until `unreg_connectivity_hint_changed(..., wait=true)` returns.
+        let reg = unsafe { &*(ctx as *const HintReg) };
+        let mut copy = if hint.is_null() {
+            ConnectivityHint::default()
         } else {
-            let tok_len = LOCAL_XBL_TOKEN.len() + 1;
-            std::ptr::copy_nonoverlapping(LOCAL_XBL_TOKEN.as_ptr(), tok_ptr, LOCAL_XBL_TOKEN.len());
-            *tok_ptr.add(LOCAL_XBL_TOKEN.len()) = 0;
-            let sig_ptr = tok_ptr.add(tok_len);
-            *sig_ptr = 0;
-            std::ptr::write_unaligned(
-                data_ptr,
-                TokenSigData {
-                    token_len: tok_len,
-                    signature_len: 1,
-                    token: tok_ptr,
-                    signature: sig_ptr,
-                },
-            );
+            // SAFETY: `hint` was checked non-null and points to `ConnectivityHint`.
+            unsafe { *hint }
+        };
+        if crate::xboxlive::wanted() {
+            let _err = LastErrorGuard::new();
+            let (orig_level, orig_init) = (copy.connectivity_level, copy.network_initialized);
+            if upgrade_connectivity_hint(&mut copy, hint.is_null()) {
+                crate::log::throttled_key(("xnet-hint-cb-up", orig_level, orig_init), 2, |n| {
+                    log!(
+                        "xgameui: XNetworkingConnectivityHintChanged callback upgraded (was level={orig_level} init={orig_init}) -> InternetAccess n={n}"
+                    );
+                });
+            }
         }
-        *ptr_to_buffer = data_ptr;
-        if !buffer_used.is_null() {
-            *buffer_used = need;
-        }
+        // SAFETY: Forwarding to the game's original callback with its original context and upgraded hint.
+        unsafe { (reg.user_cb)(reg.user_ctx, &raw const copy) };
     }
-    super::state().ui.take_token_sig(async_block);
-    Some(0)
 }
 
-fn dispatch_user_token(
-    utf16_hint: bool,
-    url: usize,
-    async_block: usize,
-    call_orig: impl FnOnce() -> i32,
-) -> i32 {
-    let (u, utf16, policy) = {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn reg_connectivity_hint_changed(
+        this: usize,
+        queue: usize,
+        context: usize,
+        callback: Option<ConnectivityHintCallback>,
+        token: *mut u64,
+    ) -> i32 {
+        let Some(user_cb) = callback else {
+            // SAFETY: Forwarding null-callback error path verbatim to the original method.
+            return REG_HINT.call_or(E_FAIL, |orig| unsafe {
+                orig.call(this, queue, context, callback, token)
+            });
+        };
+        if !crate::xboxlive::wanted() {
+            // SAFETY: Forwarding caller's arguments verbatim when Xbox Live stand-in is inactive.
+            return REG_HINT.call_or(E_FAIL, |orig| unsafe {
+                orig.call(this, queue, context, Some(user_cb), token)
+            });
+        }
+        let reg_ptr = Box::into_raw(Box::new(HintReg {
+            user_cb,
+            user_ctx: context,
+        }));
+        // SAFETY: Passing our static trampoline and boxed `HintReg` pointer to the original method.
+        let hr = REG_HINT.call_or(E_FAIL, |orig| unsafe {
+            orig.call(
+                this,
+                queue,
+                reg_ptr as usize,
+                Some(hint_changed_trampoline),
+                token,
+            )
+        });
         let _err = LastErrorGuard::new();
-        let (u, utf16) = read_url_with_kind(url, utf16_hint);
-        let policy = token_policy(url_host(&u));
-        if policy == TokenPolicy::Local
-            && let Some(hr) = take_token_sig(url_host(&u), utf16, async_block)
+        if hr >= 0 {
+            if !token.is_null() {
+                // SAFETY: `token` is non-null and initialized on a succeeding registration call.
+                let tok = unsafe { *token };
+                super::state().ui.insert_hint_reg(tok, reg_ptr as usize);
+                log!("xgameui: XNetworkingRegisterConnectivityHintChanged wrapped (token={tok:#x})");
+            }
+        } else {
+            // SAFETY: Registration failed so the runtime will never invoke `reg_ptr`.
+            unsafe { drop(Box::from_raw(reg_ptr)) };
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn unreg_connectivity_hint_changed(
+        this: usize,
+        token: u64,
+        wait: u8,
+    ) -> u8 {
+        // SAFETY: Forwarding caller's arguments verbatim to the original method.
+        let ok = UNREG_HINT.call_or(0, |orig| unsafe { orig.call(this, token, wait) });
+        if ok != 0
+            && wait != 0
+            && let Some(reg_ptr) = super::state().ui.take_hint_reg(token)
         {
-            return hr;
+            // SAFETY: `ok != 0 && wait != 0` and unique token ownership guarantee no in-flight callbacks remain.
+            unsafe { drop(Box::from_raw(reg_ptr as *mut HintReg)) };
         }
-        (u, utf16, policy)
-    };
-    if async_block != 0 {
-        super::state().ui.take_token_sig(async_block);
-    }
-    let hr = call_orig();
-    if hr < 0 && policy == TokenPolicy::Fallback {
-        let _err = LastErrorGuard::new();
-        if let Some(fallback_hr) = take_token_sig(url_host(&u), utf16, async_block) {
-            return fallback_hr;
-        }
-    }
-    hr
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn user_token_a(
-        this: usize, user: usize, options: u32, method_ptr: usize, url: usize,
-        header_count: usize, headers: usize, body_size: usize, body_buffer: usize,
-        async_block: usize,
-    ) -> i32 {
-        dispatch_user_token(false, url, async_block, || {
-            // SAFETY: Forwarding caller's arguments verbatim to the original method.
-            USER_TOKEN_A.call_or(E_FAIL, |orig| unsafe {
-                orig.call(
-                    this, user, options, method_ptr, url, header_count, headers, body_size,
-                    body_buffer, async_block,
-                )
-            })
-        })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn user_token_a_size(
-        this: usize, async_block: usize, buffer_size: *mut usize,
-    ) -> i32 {
-        token_sig_size(async_block, buffer_size).unwrap_or_else(|| {
-            // SAFETY: Forwarding caller's arguments verbatim to the original method.
-            USER_TOKEN_A_SIZE.call_or(E_FAIL, |orig| unsafe {
-                orig.call(this, async_block, buffer_size)
-            })
-        })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn user_token_a_result(
-        this: usize, async_block: usize, buffer_size: usize, buffer: *mut u8,
-        ptr_to_buffer: *mut *mut TokenSigData, buffer_used: *mut usize,
-    ) -> i32 {
-        token_sig_result(async_block, buffer_size, buffer, ptr_to_buffer, buffer_used)
-            .unwrap_or_else(|| {
-                // SAFETY: Forwarding caller's arguments verbatim to the original method.
-                USER_TOKEN_A_RESULT.call_or(E_FAIL, |orig| unsafe {
-                    orig.call(this, async_block, buffer_size, buffer, ptr_to_buffer, buffer_used)
-                })
-            })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn user_token_w(
-        this: usize, user: usize, options: u32, method_ptr: usize, url: usize,
-        header_count: usize, headers: usize, body_size: usize, body_buffer: usize,
-        async_block: usize,
-    ) -> i32 {
-        dispatch_user_token(true, url, async_block, || {
-            // SAFETY: Forwarding caller's arguments verbatim to the original method.
-            USER_TOKEN_W.call_or(E_FAIL, |orig| unsafe {
-                orig.call(
-                    this, user, options, method_ptr, url, header_count, headers, body_size,
-                    body_buffer, async_block,
-                )
-            })
-        })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn user_token_w_size(
-        this: usize, async_block: usize, buffer_size: *mut usize,
-    ) -> i32 {
-        token_sig_size(async_block, buffer_size).unwrap_or_else(|| {
-            // SAFETY: Forwarding caller's arguments verbatim to the original method.
-            USER_TOKEN_W_SIZE.call_or(E_FAIL, |orig| unsafe {
-                orig.call(this, async_block, buffer_size)
-            })
-        })
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn user_token_w_result(
-        this: usize, async_block: usize, buffer_size: usize, buffer: *mut u8,
-        ptr_to_buffer: *mut *mut TokenSigData, buffer_used: *mut usize,
-    ) -> i32 {
-        token_sig_result(async_block, buffer_size, buffer, ptr_to_buffer, buffer_used)
-            .unwrap_or_else(|| {
-                // SAFETY: Forwarding caller's arguments verbatim to the original method.
-                USER_TOKEN_W_RESULT.call_or(E_FAIL, |orig| unsafe {
-                    orig.call(this, async_block, buffer_size, buffer, ptr_to_buffer, buffer_used)
-                })
-            })
+        ok
     }
 }
 
@@ -562,18 +369,7 @@ crate::sys::ffi::ffi_fn! {
                 *h = ConnectivityHint::default();
             }
             let (orig_level, orig_init) = (h.connectivity_level, h.network_initialized);
-            if hr < 0
-                || h.network_initialized == 0
-                || h.connectivity_level < CONNECTIVITY_INTERNET_ACCESS
-            {
-                h.connectivity_level = CONNECTIVITY_INTERNET_ACCESS;
-                if h.connectivity_cost == 0 {
-                    h.connectivity_cost = CONNECTIVITY_COST_UNRESTRICTED;
-                }
-                if h.iana_interface_type <= 1 {
-                    h.iana_interface_type = IANA_ETHERNET_CSMACD;
-                }
-                h.network_initialized = 1;
+            if upgrade_connectivity_hint(h, hr < 0) {
                 hr = 0;
                 crate::log::throttled_key(("xnet-hint-up", orig_level, orig_init), 2, |n| {
                     log!(
@@ -587,7 +383,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 /// Extracts the hostname from a URL (`https://host/...`, `wss://host/...`).
-fn url_host(url: &str) -> &str {
+pub(super) fn url_host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host_port = authority.rsplit('@').next().unwrap_or_default();
@@ -596,7 +392,7 @@ fn url_host(url: &str) -> &str {
 
 /// Reads a URL pointer that may be either UTF-8 or UTF-16LE (some runtimes share a
 /// single vtable entry between the UTF-8 and UTF-16 methods), returning `(url, is_utf16)`.
-fn read_url_with_kind(url: usize, utf16_hint: bool) -> (String, bool) {
+pub(super) fn read_url_with_kind(url: usize, utf16_hint: bool) -> (String, bool) {
     if url == 0 {
         return (String::new(), utf16_hint);
     }
@@ -774,6 +570,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upgrade_connectivity_hint_promotes_local_and_leaves_internet_alone() {
+        let mut h = ConnectivityHint {
+            connectivity_level: 2,
+            connectivity_cost: 0,
+            iana_interface_type: 0,
+            network_initialized: 1,
+            ..ConnectivityHint::default()
+        };
+        assert!(upgrade_connectivity_hint(&mut h, false));
+        assert_eq!(h.connectivity_level, CONNECTIVITY_INTERNET_ACCESS);
+        assert_eq!(h.connectivity_cost, CONNECTIVITY_COST_UNRESTRICTED);
+        assert_eq!(h.iana_interface_type, IANA_ETHERNET_CSMACD);
+        assert_eq!(h.network_initialized, 1);
+        assert!(!upgrade_connectivity_hint(&mut h, false));
+    }
+
+    #[test]
+    fn hint_reg_deduplicates_reused_tokens() {
+        let ui = super::super::ui::UiState::new();
+        ui.insert_hint_reg(1, 0x1000);
+        assert_eq!(ui.take_hint_reg(1), Some(0x1000));
+        assert_eq!(ui.take_hint_reg(1), None);
+        ui.insert_hint_reg(2, 0x2000);
+        ui.insert_hint_reg(2, 0x3000);
+        assert_eq!(ui.take_hint_reg(2), None);
+    }
+
+    #[test]
     fn url_host_extracts_hostname() {
         assert_eq!(
             url_host("https://userpresence.xboxlive.com/users/xuid(1)/devices"),
@@ -792,31 +616,6 @@ mod tests {
             "sessiondirectory.xboxlive.com"
         );
         assert_eq!(url_host(""), "");
-    }
-
-    #[test]
-    fn token_policy_routes_local_fallback_and_passthrough() {
-        assert_eq!(token_policy("social.xboxlive.com"), TokenPolicy::Local);
-        assert_eq!(token_policy("profile.xboxlive.com"), TokenPolicy::Local);
-        assert_eq!(
-            token_policy("userpresence.xboxlive.com"),
-            TokenPolicy::Local
-        );
-        assert_eq!(
-            token_policy("sessiondirectory.xboxlive.com"),
-            TokenPolicy::Local
-        );
-        assert_eq!(token_policy("rta.xboxlive.com"), TokenPolicy::Local);
-        assert_eq!(
-            token_policy("multiplayeractivity.xboxlive.com"),
-            TokenPolicy::Local
-        );
-        assert_eq!(token_policy("privacy.xboxlive.com"), TokenPolicy::Fallback);
-        assert_eq!(
-            token_policy("achievements.xboxlive.com"),
-            TokenPolicy::Passthrough
-        );
-        assert_eq!(token_policy("example.com"), TokenPolicy::Passthrough);
     }
 
     #[test]
@@ -877,110 +676,6 @@ mod tests {
         assert!(info.thumbprints.is_null());
         assert!(!super::super::state().ui.is_sec_info(block));
         assert_eq!(sec_info_size(block, &raw mut need), None);
-    }
-
-    #[test]
-    fn token_sig_size_and_result_utf8() {
-        let block = 0x2001;
-        super::super::state().ui.mark_token_sig(block, false);
-
-        assert_eq!(
-            token_sig_size(block, std::ptr::null_mut()),
-            Some(E_INVALIDARG)
-        );
-        let mut need = 0usize;
-        assert_eq!(token_sig_size(block, &raw mut need), Some(0));
-        assert_eq!(need, size_of::<TokenSigData>() + LOCAL_XBL_TOKEN.len() + 2);
-
-        let mut small = vec![0u8; need - 1];
-        let mut used = 0usize;
-        let mut out_ptr: *mut TokenSigData = std::ptr::null_mut();
-        assert_eq!(
-            token_sig_result(
-                block,
-                small.len(),
-                small.as_mut_ptr(),
-                &raw mut out_ptr,
-                &raw mut used,
-            ),
-            Some(HRESULT_INSUFFICIENT_BUFFER)
-        );
-        assert_eq!(super::super::state().ui.token_sig_utf16(block), Some(false));
-
-        let mut buf = vec![0u8; need];
-        assert_eq!(
-            token_sig_result(
-                block,
-                buf.len(),
-                buf.as_mut_ptr(),
-                &raw mut out_ptr,
-                &raw mut used,
-            ),
-            Some(0)
-        );
-        assert_eq!(used, need);
-        assert_eq!(out_ptr, buf.as_mut_ptr().cast::<TokenSigData>());
-        // SAFETY: `token_sig_result` populated `TokenSigData` and UTF-8 strings inside `buf`.
-        let data = unsafe { std::ptr::read_unaligned(out_ptr) };
-        assert_eq!(data.token_len, LOCAL_XBL_TOKEN.len() + 1);
-        assert_eq!(data.signature_len, 1);
-        // SAFETY: `data.token` points to `data.token_len` bytes inside `buf`.
-        let tok_bytes = unsafe { std::slice::from_raw_parts(data.token, data.token_len) };
-        assert_eq!(
-            &tok_bytes[..LOCAL_XBL_TOKEN.len()],
-            LOCAL_XBL_TOKEN.as_bytes()
-        );
-        assert_eq!(tok_bytes[LOCAL_XBL_TOKEN.len()], 0);
-        // SAFETY: `data.signature` points to `data.signature_len` bytes inside `buf`.
-        let sig_bytes = unsafe { std::slice::from_raw_parts(data.signature, data.signature_len) };
-        assert_eq!(sig_bytes, &[0]);
-        assert_eq!(super::super::state().ui.token_sig_utf16(block), None);
-    }
-
-    #[test]
-    fn token_sig_size_and_result_utf16() {
-        let block = 0x2002;
-        super::super::state().ui.mark_token_sig(block, true);
-
-        let expected_units: Vec<u16> = LOCAL_XBL_TOKEN.encode_utf16().chain(Some(0)).collect();
-        let mut need = 0usize;
-        assert_eq!(token_sig_size(block, &raw mut need), Some(0));
-        assert_eq!(
-            need,
-            size_of::<TokenSigData>() + (expected_units.len() + 1) * 2
-        );
-
-        let mut buf = vec![0u8; need];
-        let mut used = 0usize;
-        let mut out_ptr: *mut TokenSigData = std::ptr::null_mut();
-        assert_eq!(
-            token_sig_result(
-                block,
-                buf.len(),
-                buf.as_mut_ptr(),
-                &raw mut out_ptr,
-                &raw mut used,
-            ),
-            Some(0)
-        );
-        assert_eq!(used, need);
-        // SAFETY: `token_sig_result` populated `TokenSigData` and UTF-16LE strings inside `buf`.
-        let data = unsafe { std::ptr::read_unaligned(out_ptr) };
-        assert_eq!(data.token_len, expected_units.len());
-        assert_eq!(data.signature_len, 1);
-        // SAFETY: `data.token` points to `data.token_len * 2` bytes inside `buf`.
-        let tok_raw = unsafe { std::slice::from_raw_parts(data.token, data.token_len * 2) };
-        let tok_units: Vec<u16> = tok_raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        assert_eq!(tok_units, expected_units);
-        // SAFETY: `data.signature` points to `2` NUL bytes inside `buf`.
-        let sig_raw = unsafe { std::slice::from_raw_parts(data.signature, 2) };
-        assert_eq!(sig_raw, &[0, 0]);
-        assert_eq!(super::super::state().ui.token_sig_utf16(block), None);
     }
 
     #[test]
