@@ -14,7 +14,23 @@ pub(crate) use peerparty_hook_rt::host::swap;
     not(target_arch = "x86_64"),
     allow(unused_imports, reason = "used only on x86_64 targets")
 )]
-pub(crate) use peerparty_hook_rt::host::{ipc, net, ugs};
+pub(crate) use peerparty_hook_rt::host::{ipc, net};
+
+/// Cross-SDK bridge wired by `peerparty_hook` for UGS activation checks.
+#[derive(Clone, Copy)]
+pub struct UgsBridge {
+    pub wanted: fn() -> bool,
+}
+
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "used only on x86_64 targets")
+)]
+pub(crate) mod ugs {
+    pub fn wanted() -> bool {
+        peerparty_hook_rt::host::bridge::<super::UgsBridge>().is_some_and(|b| (b.wanted)())
+    }
+}
 #[cfg_attr(
     not(target_arch = "x86_64"),
     allow(unused_imports, reason = "used only on x86_64 targets")

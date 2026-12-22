@@ -3,9 +3,27 @@
 pub use peerparty_hook_rt::host::{
     HostServices as SteamHost, InviteDecision, Request, Waits, set_host,
 };
-pub(crate) use peerparty_hook_rt::host::{
-    demonware, https, invite, ipc, modes, net, overlay, swap,
-};
+pub(crate) use peerparty_hook_rt::host::{https, invite, ipc, modes, net, overlay, swap};
+
+/// Cross-SDK bridge wired by `peerparty_hook` for Demonware auth ticket calls.
+#[derive(Clone, Copy)]
+pub struct DemonwareBridge {
+    pub active: fn() -> bool,
+    pub app_ticket: fn(u64, &[u8]) -> Vec<u8>,
+}
+
+pub(crate) mod demonware {
+    pub fn active() -> bool {
+        peerparty_hook_rt::host::bridge::<super::DemonwareBridge>().is_some_and(|b| (b.active)())
+    }
+
+    pub mod auth {
+        pub fn app_ticket(steam_id: u64, included: &[u8]) -> Vec<u8> {
+            peerparty_hook_rt::host::bridge::<super::super::DemonwareBridge>()
+                .map_or_else(Vec::new, |b| (b.app_ticket)(steam_id, included))
+        }
+    }
+}
 pub(crate) use peerparty_hook_window as window;
 
 pub(crate) mod saves {

@@ -3,7 +3,24 @@
 
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
-pub(crate) use peerparty_hook_rt::host::{curl, https, invite, ipc, net, overlay};
+pub(crate) use peerparty_hook_rt::host::{https, invite, ipc, net, overlay};
+
+/// Cross-SDK bridge wired by `peerparty_hook` for HTTP trace state.
+#[derive(Clone, Copy)]
+pub struct CurlBridge {
+    pub trace: fn() -> bool,
+    pub xcurl_traced: fn() -> bool,
+}
+
+pub(crate) mod curl {
+    pub fn trace() -> bool {
+        peerparty_hook_rt::host::bridge::<super::CurlBridge>().is_some_and(|b| (b.trace)())
+    }
+
+    pub fn xcurl_traced() -> bool {
+        peerparty_hook_rt::host::bridge::<super::CurlBridge>().is_some_and(|b| (b.xcurl_traced)())
+    }
+}
 
 mod xboxlive;
 

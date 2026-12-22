@@ -268,47 +268,16 @@ impl ProcessHost for StubHost {
     }
 }
 
+struct SampleBridge {
+    value: u32,
+}
+
+static SAMPLE_BRIDGE: SampleBridge = SampleBridge { value: 7 };
+
 impl BridgeHost for StubHost {
-    fn curl_trace(&self) -> bool {
-        false
-    }
-    fn curl_xcurl_traced(&self) -> bool {
-        false
-    }
-    fn demonware_active(&self) -> bool {
-        false
-    }
-    fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
-        Vec::new()
-    }
-    fn demonware_harvest_wanted(&self) -> bool {
-        false
-    }
-    fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
-    fn eos_product_user_id(&self, peer: PeerId) -> String {
-        peer.hex()
-    }
-    fn gfwl_active(&self) -> bool {
-        false
-    }
-    fn gfwl_peer_xuid(&self, _: PeerId) -> u64 {
-        0
-    }
-    fn playfab_entity_of(&self, _: PeerId) -> String {
-        String::new()
-    }
-    fn steam_lan_steam_id(&self, _: PeerId) -> u64 {
-        0
-    }
-    fn ugs_wanted(&self) -> bool {
-        false
-    }
-    fn xboxlive_learn(&self, _: u64) {}
-    fn xboxlive_my_xuid(&self) -> Option<u64> {
-        None
-    }
-    fn xboxlive_peer_of(&self, _: u64) -> Option<PeerId> {
-        None
+    fn bridge(&self, key: std::any::TypeId) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        (key == std::any::TypeId::of::<SampleBridge>())
+            .then_some(&SAMPLE_BRIDGE as &(dyn std::any::Any + Send + Sync))
     }
 }
 
@@ -567,49 +536,7 @@ impl ProcessHost for AltHost {
     }
 }
 
-impl BridgeHost for AltHost {
-    fn curl_trace(&self) -> bool {
-        false
-    }
-    fn curl_xcurl_traced(&self) -> bool {
-        false
-    }
-    fn demonware_active(&self) -> bool {
-        false
-    }
-    fn demonware_app_ticket(&self, _: u64, _: &[u8]) -> Vec<u8> {
-        Vec::new()
-    }
-    fn demonware_harvest_wanted(&self) -> bool {
-        false
-    }
-    fn demonware_note_lpc_write(&self, _: &str, _: bool) {}
-    fn eos_product_user_id(&self, peer: PeerId) -> String {
-        peer.hex()
-    }
-    fn gfwl_active(&self) -> bool {
-        false
-    }
-    fn gfwl_peer_xuid(&self, _: PeerId) -> u64 {
-        0
-    }
-    fn playfab_entity_of(&self, _: PeerId) -> String {
-        String::new()
-    }
-    fn steam_lan_steam_id(&self, _: PeerId) -> u64 {
-        0
-    }
-    fn ugs_wanted(&self) -> bool {
-        false
-    }
-    fn xboxlive_learn(&self, _: u64) {}
-    fn xboxlive_my_xuid(&self) -> Option<u64> {
-        None
-    }
-    fn xboxlive_peer_of(&self, _: u64) -> Option<PeerId> {
-        None
-    }
-}
+impl BridgeHost for AltHost {}
 
 #[test]
 fn invite_decision_flags() {
@@ -775,31 +702,29 @@ fn noop_host_dispatches_safely_through_scoped_guard() {
 }
 
 #[test]
-fn without_test_host_isolates_xboxlive_fallback_xuid() {
-    let _outer = without_test_host();
-    assert_eq!(xboxlive::my_xuid(), None);
-    xboxlive::learn(1001);
-    assert_eq!(xboxlive::my_xuid(), Some(1001));
-
-    // Isolated from other threads.
-    let other_thread = std::thread::spawn(|| {
-        let _g = without_test_host();
-        assert_eq!(xboxlive::my_xuid(), None);
-        xboxlive::learn(2002);
-        xboxlive::my_xuid()
-    })
-    .join()
-    .expect("spawned thread should not panic");
-    assert_eq!(other_thread, Some(2002));
-    assert_eq!(xboxlive::my_xuid(), Some(1001));
+fn typed_bridge_extension_dispatches_through_scoped_host() {
+    assert!(bridge::<SampleBridge>().is_none());
 
     {
-        let _inner = without_test_host();
-        assert_eq!(xboxlive::my_xuid(), None);
-        xboxlive::learn(3003);
-        assert_eq!(xboxlive::my_xuid(), Some(3003));
+        let _outer = with_test_host(&StubHost);
+        assert_eq!(bridge::<SampleBridge>().map(|b| b.value), Some(7));
+        assert!(bridge::<u64>().is_none());
+
+        {
+            let _inner = with_test_host(&AltHost);
+            assert!(bridge::<SampleBridge>().is_none());
+        }
+
+        assert_eq!(bridge::<SampleBridge>().map(|b| b.value), Some(7));
+
+        {
+            let _cleared = without_test_host();
+            assert!(bridge::<SampleBridge>().is_none());
+        }
+
+        assert_eq!(bridge::<SampleBridge>().map(|b| b.value), Some(7));
     }
 
-    // Outer guard's fallback XUID is restored after inner guard drops.
-    assert_eq!(xboxlive::my_xuid(), Some(1001));
+    let _noop = with_test_host(&NoopHost);
+    assert!(bridge::<SampleBridge>().is_none());
 }

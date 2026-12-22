@@ -1,5 +1,6 @@
 //! Domain-scoped host capability traits implemented by `peerparty_hook`.
 
+use std::any::{Any, TypeId};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -159,23 +160,16 @@ pub trait ProcessHost: Send + Sync {
     fn watch_stop(&self, what: &str) -> !;
 }
 
-/// Cross-SDK bridge capability shared between hook crates.
+/// Generic typed-extension lookup for cross-SDK bridges wired by the host crate.
+///
+/// Consumer crates define their own narrow bridge struct and look it up via
+/// [`super::bridge`], keeping `hook_rt` decoupled from individual SDK names.
 pub trait BridgeHost: Send + Sync {
-    fn curl_trace(&self) -> bool;
-    fn curl_xcurl_traced(&self) -> bool;
-    fn demonware_active(&self) -> bool;
-    fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8>;
-    fn demonware_harvest_wanted(&self) -> bool;
-    fn demonware_note_lpc_write(&self, path: &str, finalized: bool);
-    fn eos_product_user_id(&self, peer: PeerId) -> String;
-    fn gfwl_active(&self) -> bool;
-    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64;
-    fn playfab_entity_of(&self, peer: PeerId) -> String;
-    fn steam_lan_steam_id(&self, peer: PeerId) -> u64;
-    fn ugs_wanted(&self) -> bool;
-    fn xboxlive_learn(&self, xuid: u64);
-    fn xboxlive_my_xuid(&self) -> Option<u64>;
-    fn xboxlive_peer_of(&self, xuid: u64) -> Option<PeerId>;
+    /// Returns a type-erased reference to the extension registered for `key`, if any.
+    fn bridge(&self, key: TypeId) -> Option<&(dyn Any + Send + Sync)> {
+        let _ = key;
+        None
+    }
 }
 
 /// Unified host capability trait composed from the domain-scoped host traits.
