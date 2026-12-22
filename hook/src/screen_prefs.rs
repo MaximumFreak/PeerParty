@@ -172,6 +172,7 @@ fn name_w(p: *const u16) -> Option<String> {
     }
     let mut v = Vec::with_capacity(64);
     for i in 0..256 {
+        // SAFETY: `p` is a non-null NUL-terminated UTF-16 registry value name from the caller.
         let c = unsafe { *p.add(i) };
         if c == 0 {
             return Some(String::from_utf16_lossy(&v));
@@ -187,6 +188,7 @@ fn name_a(p: *const u8) -> Option<String> {
     }
     let mut v = Vec::with_capacity(64);
     for i in 0..256 {
+        // SAFETY: `p` is a non-null NUL-terminated ANSI registry value name from the caller.
         let c = unsafe { *p.add(i) };
         if c == 0 {
             return Some(String::from_utf8_lossy(&v).into_owned());
@@ -229,12 +231,16 @@ fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32)
     let Some(v) = pane_value(which) else { return };
     if data.is_null()
         || len.is_null()
+        // SAFETY: `len` was just checked non-null and points to the Win32 output byte count.
         || unsafe { *len } < 4
+        // SAFETY: `kind` is checked non-null and points to the Win32 output value type.
         || (!kind.is_null() && unsafe { *kind } != REG_DWORD)
     {
         return;
     }
+    // SAFETY: `data` is non-null with `*len >= 4` and type `REG_DWORD`.
     let saved = unsafe { (data as *const u32).read_unaligned() };
+    // SAFETY: `data` is non-null and writable for at least 4 bytes.
     unsafe { (data as *mut u32).write_unaligned(v) };
     if saved != v {
         match which {
@@ -301,12 +307,15 @@ fn missing_with(
         return rc;
     };
     if !kind.is_null() {
+        // SAFETY: `kind` was just checked non-null and is a Win32 output pointer.
         unsafe { *kind = REG_DWORD };
     }
     if len.is_null() {
         return if data.is_null() { ERROR_SUCCESS } else { rc };
     }
+    // SAFETY: `len` was just checked non-null and points to the caller's buffer size.
     let room = unsafe { *len };
+    // SAFETY: `len` was just checked non-null and receives the required byte size.
     unsafe { *len = 4 };
     if data.is_null() {
         return ERROR_SUCCESS;
@@ -314,6 +323,7 @@ fn missing_with(
     if room < 4 {
         return ERROR_MORE_DATA;
     }
+    // SAFETY: `data` is non-null and `room >= 4` bytes are available for writing.
     unsafe { (data as *mut u32).write_unaligned(v) };
     // Each value once: which ones the engine asks for tells how it picks its size.
     let name = name.unwrap_or_default();
@@ -342,10 +352,12 @@ fn missing(name: Option<String>, kind: *mut u32, data: *mut u8, len: *mut u32, r
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query_w(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        // SAFETY: Forwarding caller arguments to the original `RegQueryValueExW`.
         let rc = HOOKS.query_w.call_or(2, |real| unsafe { real.call(key, name, reserved, kind, data, len) });
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
+            // SAFETY: Pointers come from the succeeded `RegQueryValueExW` call.
             unsafe {
                 crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
             }
@@ -356,10 +368,12 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query_a(key: isize, name: *const u8, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        // SAFETY: Forwarding caller arguments to the original `RegQueryValueExA`.
         let rc = HOOKS.query_a.call_or(2, |real| unsafe { real.call(key, name, reserved, kind, data, len) });
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_a(name), kind, data, len);
+            // SAFETY: Pointers come from the succeeded `RegQueryValueExA` call.
             unsafe {
                 crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
             }
@@ -373,12 +387,14 @@ crate::sys::ffi::ffi_fn! {
         // Route to the player's own key (with read-through fallback for unowned
         // installer keys that player 1 never wrote) via saves/registry.rs.
         let (rc, eff_key, eff_sub) = crate::saves::registry::get_value_w_with(key, sub, |k, s| {
+            // SAFETY: Forwarding caller/redirected arguments to the original `RegGetValueW`.
             HOOKS.get_w.call_or(2, |real| unsafe { real.call(k, s, name, flags, kind, data, len) })
         });
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             let sub_ptr = eff_sub.as_ref().map_or(sub, Vec::as_ptr);
             patch(name_w(name), kind, data, len);
+            // SAFETY: Pointers come from the succeeded `RegGetValueW` call.
             unsafe {
                 crate::saves::screen_learn::reg_read(
                     eff_key,
@@ -401,10 +417,12 @@ pub fn get_value_hooked() -> bool {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_w(key: isize, i: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        // SAFETY: Forwarding caller arguments to the original `RegEnumValueW`.
         let rc = HOOKS.enum_w.call_or(259, |real| unsafe { real.call(key, i, name, name_len, reserved, kind, data, len) });
         let _err = LastErrorGuard::new();
         if rc == ERROR_SUCCESS && !data.is_null() {
             patch(name_w(name), kind, data, len);
+            // SAFETY: Pointers come from the succeeded `RegEnumValueW` call.
             unsafe {
                 crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
             }
@@ -422,6 +440,7 @@ crate::sys::ffi::ffi_fn! {
         if skip {
             return ERROR_SUCCESS;
         }
+        // SAFETY: Forwarding caller arguments to the original `RegSetValueExW`.
         HOOKS.set_w.call_or(5, |real| unsafe { real.call(key, name, reserved, kind, data, len) })
     }
 }
@@ -435,6 +454,7 @@ crate::sys::ffi::ffi_fn! {
         if skip {
             return ERROR_SUCCESS;
         }
+        // SAFETY: Forwarding caller arguments to the original `RegSetValueExA`.
         HOOKS.set_a.call_or(5, |real| unsafe { real.call(key, name, reserved, kind, data, len) })
     }
 }
@@ -448,6 +468,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "screen", "RegQueryValueExW", |a| {
         HOOKS.query_w.arm(
+            // SAFETY: `RegQueryValueExW` export matches the `QueryW` signature.
             unsafe { std::mem::transmute::<*const (), QueryW>(a) },
             query_w,
             "screen",
@@ -456,6 +477,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegQueryValueExA", |a| {
         HOOKS.query_a.arm(
+            // SAFETY: `RegQueryValueExA` export matches the `QueryA` signature.
             unsafe { std::mem::transmute::<*const (), QueryA>(a) },
             query_a,
             "screen",
@@ -464,6 +486,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegGetValueW", |a| {
         HOOKS.get_w.arm(
+            // SAFETY: `RegGetValueW` export matches the `GetValueW` signature.
             unsafe { std::mem::transmute::<*const (), GetValueW>(a) },
             get_w,
             "screen",
@@ -472,6 +495,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegEnumValueW", |a| {
         HOOKS.enum_w.arm(
+            // SAFETY: `RegEnumValueW` export matches the `EnumW` signature.
             unsafe { std::mem::transmute::<*const (), EnumW>(a) },
             enum_w,
             "screen",
@@ -480,6 +504,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegSetValueExW", |a| {
         HOOKS.set_w.arm(
+            // SAFETY: `RegSetValueExW` export matches the `SetW` signature.
             unsafe { std::mem::transmute::<*const (), SetW>(a) },
             set_w,
             "screen",
@@ -488,6 +513,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "screen", "RegSetValueExA", |a| {
         HOOKS.set_a.arm(
+            // SAFETY: `RegSetValueExA` export matches the `SetA` signature.
             unsafe { std::mem::transmute::<*const (), SetA>(a) },
             set_a,
             "screen",
@@ -586,6 +612,13 @@ fn note_real(slot: &AtomicUsize, addr: usize, ours: &[usize]) -> (usize, bool) {
     (ours[0], prev == 0)
 }
 
+/// Wraps `Screen.SetResolution` when registered through `il2cpp_add_internal_call` or
+/// `mono_add_internal_call` and forwards to the real registration function.
+///
+/// # Safety
+///
+/// `name` must be null or a valid NUL-terminated ASCII string pointer, and any non-zero `real`
+/// must be a valid `AddInternalCall` function pointer.
 unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
     if real == 0 {
         return;
@@ -608,18 +641,22 @@ unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
     {
         return;
     }
+    // SAFETY: Caller guarantees non-zero `real` is a valid `AddInternalCall` pointer.
     let real: AddInternalCall = unsafe { std::mem::transmute(real) };
+    // SAFETY: Forwarding `name` and `f` to the real registration function.
     unsafe { real(name, f) };
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn add_il2cpp(name: *const u8, f: usize) {
+        // SAFETY: `real_add_il2cpp` was captured from the runtime's export lookup.
         unsafe { register_call(STATE.real_add_il2cpp.load(Ordering::Acquire), name, f) };
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn add_mono(name: *const u8, f: usize) {
+        // SAFETY: `real_add_mono` was captured from the runtime's export lookup.
         unsafe { register_call(STATE.real_add_mono.load(Ordering::Acquire), name, f) };
     }
 }
@@ -637,333 +674,13 @@ crate::sys::ffi::ffi_fn! {
                 log!("window: the game asks for {w}x{h} (mode {m}): its pane's {rw}x{rh} instead (call {n})");
             });
         }
+        // SAFETY: `real` was captured from the engine's `Screen.SetResolution` registration.
         let real: SetResolution = unsafe { std::mem::transmute(real) };
+        // SAFETY: Forwarding `(rw, rh, mode, rate)` to the real `Screen.SetResolution`.
         unsafe { real(rw, rh, mode, rate) };
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_registration_call_looked_up_through_another_modules_redirect_reaches_the_runtime() {
-        // A loader DLL beside the game redirected the engine's GetProcAddress before
-        // PeerParty did, and its redirect asks GetProcAddress itself, which comes to
-        // PeerParty again: one lookup is answered twice, inner pass first.
-        static CALLS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn runtime_add(_name: *const u8, f: usize) {
-            assert_eq!(f, 0x5678);
-            CALLS.fetch_add(1, Ordering::AcqRel);
-        }
-        fn real_get_proc(_name: *const u8) -> usize {
-            runtime_add as AddInternalCall as usize
-        }
-        fn peerparty_get_proc(name: *const u8, next: fn(*const u8) -> usize) -> usize {
-            wrap_lookup(name, next(name))
-        }
-        fn loader_redirect(name: *const u8) -> usize {
-            peerparty_get_proc(name, real_get_proc)
-        }
-        let name: *const u8 = c"mono_add_internal_call".as_ptr().cast();
-        let got = peerparty_get_proc(name, loader_redirect);
-        assert_eq!(
-            got, add_mono as AddInternalCall as usize,
-            "the engine gets the wrapper"
-        );
-        // Checked before calling: noting the wrapper as the real call makes it call
-        // itself until the stack runs out.
-        assert_eq!(
-            STATE.real_add_mono.load(Ordering::Acquire),
-            runtime_add as AddInternalCall as usize
-        );
-        let add: AddInternalCall = unsafe { std::mem::transmute(got) };
-        unsafe { add(c"UnityEngine.Object::GetName".as_ptr().cast(), 0x5678) };
-        assert_eq!(
-            CALLS.load(Ordering::Acquire),
-            1,
-            "registered with the runtime once"
-        );
-        // A plain lookup later (no redirect) answers the same and keeps the real call.
-        assert_eq!(peerparty_get_proc(name, real_get_proc), got);
-        assert_eq!(peerparty_get_proc(name, loader_redirect), got);
-        assert_eq!(
-            STATE.real_add_mono.load(Ordering::Acquire),
-            runtime_add as AddInternalCall as usize
-        );
-        // Other names pass through untouched.
-        let other: *const u8 = c"mono_jit_init_version".as_ptr().cast();
-        assert_eq!(
-            peerparty_get_proc(other, loader_redirect),
-            real_get_proc(other)
-        );
-    }
-
-    #[test]
-    fn a_lookup_that_comes_through_twice_keeps_the_real_call() {
-        let slot = AtomicUsize::new(0);
-        let (real, wrapper, other) = (0x1000usize, 0x2000usize, 0x3000usize);
-        let ours = [wrapper, other];
-        // The inner pass (another module's redirect asking GetProcAddress) sees the real one.
-        assert_eq!(note_real(&slot, real, &ours), (wrapper, true));
-        // The outer pass gets the wrapper back: the real one stays noted.
-        assert_eq!(note_real(&slot, wrapper, &ours), (wrapper, false));
-        assert_eq!(
-            note_real(&slot, other, &ours),
-            (wrapper, false),
-            "any of ours"
-        );
-        assert_eq!(slot.load(Ordering::Acquire), real);
-        // A later plain lookup notes the real one again, not as the first.
-        assert_eq!(note_real(&slot, real, &ours), (wrapper, false));
-        assert_eq!(slot.load(Ordering::Acquire), real);
-    }
-
-    #[test]
-    fn the_wrappers_are_never_noted_as_the_real_calls() {
-        let (mono, il2cpp) = (
-            add_mono as AddInternalCall as usize,
-            add_il2cpp as AddInternalCall as usize,
-        );
-        let slot = AtomicUsize::new(0);
-        assert_eq!(note_real(&slot, mono, &[mono, il2cpp, mono]), (mono, false));
-        assert_eq!(slot.load(Ordering::Acquire), 0);
-        let res = set_resolution as SetResolution as usize;
-        let slot = AtomicUsize::new(0x4000);
-        assert_eq!(
-            note_real(&slot, res, &[res]),
-            (res, false),
-            "an engine function already wrapped"
-        );
-        assert_eq!(slot.load(Ordering::Acquire), 0x4000);
-    }
-
-    #[test]
-    fn the_engines_screen_values_are_told_apart() {
-        assert_eq!(
-            screen_value("Screenmanager Resolution Width_h182942802"),
-            Some(Screen::Width)
-        );
-        assert_eq!(
-            screen_value("Screenmanager Resolution Height_h2627697771"),
-            Some(Screen::Height)
-        );
-        assert_eq!(
-            screen_value("Screenmanager Resolution Window Width_h2524650974"),
-            Some(Screen::Width),
-            "the windowed size"
-        );
-        assert_eq!(
-            screen_value("Screenmanager Resolution Window Height_h1684712807"),
-            Some(Screen::Height)
-        );
-        assert_eq!(
-            screen_value("Screenmanager Resolution Use Native_h1405027254"),
-            Some(Screen::UseNative)
-        );
-        assert_eq!(
-            screen_value("Screenmanager Resolution Width Default_h680557497"),
-            Some(Screen::Default),
-            "the build's default"
-        );
-        assert_eq!(
-            screen_value("Screenmanager Resolution Use Native Default_h1405981789"),
-            Some(Screen::Default)
-        );
-        assert_eq!(
-            screen_value("Screenmanager Fullscreen mode_h3630240806"),
-            Some(Screen::FullscreenMode)
-        );
-        assert_eq!(
-            screen_value("Screenmanager Is Fullscreen mode_h3981298716"),
-            Some(Screen::IsFullscreen)
-        );
-        assert_eq!(
-            screen_value("Screenmanager Fullscreen mode Default_h401710285"),
-            Some(Screen::Default),
-            "the build's default"
-        );
-        assert_eq!(
-            screen_value("Screenmanager Window Position X_h4088080503"),
-            Some(Screen::Other)
-        );
-        assert_eq!(
-            screen_value("VSyncSetting_h1635279426"),
-            None,
-            "the game's own"
-        );
-    }
-
-    #[test]
-    fn missing_screen_values_answer_probes_and_reads() {
-        const NOT_FOUND: i32 = 2;
-        const MORE_DATA: i32 = 234;
-        let pane = Some((3440, 720));
-
-        // HasKey-style existence probe: both data and len are null.
-        assert_eq!(
-            missing_with(
-                Some("Screenmanager Resolution Window Width_h2524650974".into()),
-                pane,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                NOT_FOUND
-            ),
-            ERROR_SUCCESS
-        );
-        assert_eq!(
-            missing_with(
-                Some("Screenmanager Resolution Use Native_h1405027254".into()),
-                pane,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                NOT_FOUND
-            ),
-            ERROR_SUCCESS
-        );
-        assert_eq!(
-            missing_with(
-                Some("Screenmanager Window Position X_h4088080503".into()),
-                pane,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                NOT_FOUND
-            ),
-            NOT_FOUND,
-            "unhandled screen values stay missing"
-        );
-
-        // Size query: data null, len non-null.
-        let (mut kind, mut len) = (0u32, 0u32);
-        assert_eq!(
-            missing_with(
-                Some("Screenmanager Resolution Width_h182942802".into()),
-                pane,
-                &mut kind,
-                std::ptr::null_mut(),
-                &mut len,
-                NOT_FOUND
-            ),
-            ERROR_SUCCESS
-        );
-        assert_eq!((kind, len), (REG_DWORD, 4));
-
-        // Buffer too small returns ERROR_MORE_DATA and reports needed size.
-        let mut small = [0u8; 2];
-        let mut small_len = 2u32;
-        assert_eq!(
-            missing_with(
-                Some("Screenmanager Resolution Height_h2627697771".into()),
-                pane,
-                std::ptr::null_mut(),
-                small.as_mut_ptr(),
-                &mut small_len,
-                NOT_FOUND
-            ),
-            MORE_DATA
-        );
-        assert_eq!(small_len, 4);
-
-        // Full value reads answer width, height, use-native=0, fullscreen=3.
-        for (name, expected) in [
-            ("Screenmanager Resolution Window Width_h2524650974", 3440u32),
-            ("Screenmanager Resolution Window Height_h1684712807", 720u32),
-            ("Screenmanager Resolution Use Native_h1405027254", 0u32),
-            ("Screenmanager Fullscreen mode_h3630240806", 3u32),
-        ] {
-            let (mut kind, mut val, mut len) = (0u32, u32::MAX, 4u32);
-            assert_eq!(
-                missing_with(
-                    Some(name.into()),
-                    pane,
-                    &mut kind,
-                    (&mut val as *mut u32).cast(),
-                    &mut len,
-                    NOT_FOUND
-                ),
-                ERROR_SUCCESS,
-                "{name}"
-            );
-            assert_eq!((kind, val, len), (REG_DWORD, expected, 4), "{name}");
-        }
-    }
-
-    #[test]
-    fn the_engines_set_resolution_is_found_and_sized_to_the_pane() {
-        assert!(is_set_resolution(
-            "UnityEngine.Screen::SetResolution_Injected"
-        ));
-        assert!(is_set_resolution("UnityEngine.Screen::SetResolution"));
-        assert!(is_set_resolution(
-            "UnityEngine.Screen::SetResolution(int,int,bool,int)"
-        ));
-        assert!(!is_set_resolution("UnityEngine.Screen::set_fullScreenMode"));
-        assert!(!is_set_resolution("UnityEngine.Screen::SetResolutionX"));
-
-        assert_eq!(
-            pane_resolution(1280, 720, Some((3440, 720))),
-            (3440, 720),
-            "fresh save's smaller default promoted to pane"
-        );
-        assert_eq!(
-            pane_resolution(3840, 2160, Some((3440, 720))),
-            (3440, 720),
-            "larger saved size matches pane"
-        );
-        assert_eq!(
-            pane_resolution(1280, 720, Some((1720, 1440))),
-            (1720, 1440),
-            "tall side-by-side pane"
-        );
-        assert_eq!(
-            pane_resolution(1280, 720, Some((1152, 720))),
-            (1152, 720),
-            "custom ratio pane"
-        );
-        assert_eq!(pane_resolution(1280, 720, None), (1280, 720), "no pane");
-        assert_eq!(
-            pane_resolution(0, 0, Some((3440, 720))),
-            (0, 0),
-            "invalid size untouched"
-        );
-    }
-
-    #[test]
-    fn only_set_resolution_is_registered_through_the_wrapper() {
-        static SEEN: peerparty_core::sync::Mutex<Vec<(String, usize)>> =
-            peerparty_core::sync::Mutex::new(Vec::new());
-        static ASKED: peerparty_core::sync::Mutex<Vec<(i32, i32, usize, usize)>> =
-            peerparty_core::sync::Mutex::new(Vec::new());
-        unsafe extern "C" fn runtime_add(name: *const u8, f: usize) {
-            let n = unsafe { std::ffi::CStr::from_ptr(name.cast()) }
-                .to_string_lossy()
-                .into_owned();
-            SEEN.lock().push((n, f));
-        }
-        unsafe extern "C" fn engine_set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
-            ASKED.lock().push((w, h, mode, rate));
-        }
-        STATE
-            .real_add_il2cpp
-            .store(runtime_add as AddInternalCall as usize, Ordering::Release);
-        let engine = engine_set_resolution as SetResolution as usize;
-        unsafe {
-            add_il2cpp(c"UnityEngine.Screen::get_width".as_ptr().cast(), 0x1234);
-            add_il2cpp(
-                c"UnityEngine.Screen::SetResolution_Injected"
-                    .as_ptr()
-                    .cast(),
-                engine,
-            );
-        }
-        let seen = SEEN.lock().clone();
-        assert_eq!(seen[0], ("UnityEngine.Screen::get_width".into(), 0x1234));
-        assert_eq!(seen[1].1, set_resolution as SetResolution as usize);
-        // No pane active in tests: passes size and mode straight through.
-        unsafe { set_resolution(1280, 720, 3, 0xdead) };
-        assert_eq!(ASKED.lock().as_slice(), &[(1280, 720, 3, 0xdead)]);
-    }
-}
+#[path = "screen_prefs_tests.rs"]
+mod tests;

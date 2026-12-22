@@ -82,8 +82,10 @@ pub(super) fn public_key_info(cert: &Cert) -> Option<Vec<u8>> {
     if info.is_null() {
         return None;
     }
+    // SAFETY: `info` was verified non-null and belongs to `cert.context`.
     let spki = unsafe { &raw const (*info).SubjectPublicKeyInfo };
     let mut len = 0u32;
+    // SAFETY: `spki` is valid for encoding; first call queries required length, second writes into `der` of size `len`.
     unsafe {
         if CryptEncodeObjectEx(
             X509_ASN_ENCODING,
@@ -119,10 +121,12 @@ pub(super) fn is_ours(context: *const CERT_CONTEXT) -> Option<isize> {
     if context.is_null() {
         return None;
     }
+    // SAFETY: `context` was verified non-null and comes from crypt32's `CertGetCertificateChain`.
     let c = unsafe { &*context };
     if c.cbCertEncoded == 0 || c.pbCertEncoded.is_null() {
         return None;
     }
+    // SAFETY: `c.pbCertEncoded` points to `c.cbCertEncoded` initialized DER bytes owned by `context`.
     let bytes = unsafe { std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize) };
     if let Some(Some(ca)) = STATE.ca.get()
         && ca.encoded.as_slice() == bytes
@@ -155,6 +159,7 @@ crate::sys::ffi::ffi_fn! {
                 None => engine,
             }
         };
+        // SAFETY: Forwards caller-provided `CertGetCertificateChain` arguments (with `engine` possibly replaced by our trusted engine) to the original function.
         STATE.get_chain.call_or(0, |hook| unsafe {
             hook.call(engine, context, time, store, para, flags, reserved, out)
         })

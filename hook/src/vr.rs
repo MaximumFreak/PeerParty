@@ -269,6 +269,7 @@ fn told(flag: &AtomicBool, call: &str) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn hmd_present() -> bool {
         if !blocked() {
+            // SAFETY: Forwarding to the original `VR_IsHmdPresent` detour target.
             return HOOKS.hmd_present.get().is_some_and(|h| unsafe { h.call() });
         }
         told(&STATE.told_openvr, "VR_IsHmdPresent");
@@ -282,6 +283,7 @@ crate::sys::ffi::ffi_fn! {
             return HOOKS
                 .runtime_installed
                 .get()
+                // SAFETY: Forwarding to the original `VR_IsRuntimeInstalled` detour target.
                 .is_some_and(|h| unsafe { h.call() });
         }
         told(&STATE.told_openvr, "VR_IsRuntimeInstalled");
@@ -295,6 +297,7 @@ crate::sys::ffi::ffi_fn! {
             return HOOKS
                 .ovr_detect
                 .get()
+                // SAFETY: Forwarding `timeout_ms` to the original `ovr_Detect` detour target.
                 .map_or(0, |h| unsafe { h.call(timeout_ms) });
         }
         told(&STATE.told_ovr, "ovr_Detect");
@@ -303,8 +306,14 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Writes `VR_INIT_HMD_NOT_FOUND` to `error` when non-null.
+///
+/// # Safety
+///
+/// If `error` is non-null, it must be valid for writes of a single `i32`.
 unsafe fn no_headset(error: *mut i32) {
     if !error.is_null() {
+        // SAFETY: Caller guarantees non-null `error` is valid for an `i32` write.
         unsafe { error.write(VR_INIT_HMD_NOT_FOUND) };
     }
 }
@@ -315,9 +324,11 @@ crate::sys::ffi::ffi_fn! {
             return HOOKS
                 .init
                 .get()
+                // SAFETY: Forwarding caller arguments to the original `VR_InitInternal`.
                 .map_or(0, |h| unsafe { h.call(error, app) });
         }
         told(&STATE.told_openvr, "VR_InitInternal");
+        // SAFETY: `error` comes from the OpenVR caller contract.
         unsafe { no_headset(error) };
         0
     }
@@ -329,9 +340,11 @@ crate::sys::ffi::ffi_fn! {
             return HOOKS
                 .init2
                 .get()
+                // SAFETY: Forwarding caller arguments to the original `VR_InitInternal2`.
                 .map_or(0, |h| unsafe { h.call(error, app, info) });
         }
         told(&STATE.told_openvr, "VR_InitInternal2");
+        // SAFETY: `error` comes from the OpenVR caller contract.
         unsafe { no_headset(error) };
         0
     }
@@ -343,9 +356,11 @@ crate::sys::ffi::ffi_fn! {
             return HOOKS
                 .get_interface
                 .get()
+                // SAFETY: Forwarding caller arguments to the original `VR_GetGenericInterface`.
                 .map_or(0, |h| unsafe { h.call(version, error) });
         }
         told(&STATE.told_openvr, "VR_GetGenericInterface");
+        // SAFETY: `error` comes from the OpenVR caller contract.
         unsafe { no_headset(error) };
         0
     }
@@ -357,6 +372,7 @@ crate::sys::ffi::ffi_fn! {
             return HOOKS
                 .xr_create
                 .get()
+                // SAFETY: Forwarding caller arguments to the original `xrCreateInstance`.
                 .map_or(XR_ERROR_RUNTIME_UNAVAILABLE, |h| unsafe {
                     h.call(info, instance)
                 });
@@ -372,12 +388,14 @@ crate::sys::ffi::ffi_fn! {
             return HOOKS
                 .xr_extensions
                 .get()
+                // SAFETY: Forwarding caller arguments to `xrEnumerateInstanceExtensionProperties`.
                 .map_or(XR_ERROR_RUNTIME_UNAVAILABLE, |h| unsafe {
                     h.call(layer, capacity, count, props)
                 });
         }
         told(&STATE.told_openxr, "xrEnumerateInstanceExtensionProperties");
         if !count.is_null() {
+            // SAFETY: Non-null `count` is an output pointer supplied by the OpenXR caller.
             unsafe { count.write(0) };
         }
         XR_ERROR_RUNTIME_UNAVAILABLE
@@ -395,6 +413,7 @@ crate::sys::ffi::ffi_fn! {
                 _ => None,
             };
             if let Some(f) = ours {
+                // SAFETY: Non-null `out` is an output pointer supplied by the OpenXR caller.
                 unsafe { out.write(f) };
                 return XR_SUCCESS;
             }
@@ -402,6 +421,7 @@ crate::sys::ffi::ffi_fn! {
         HOOKS
             .xr_get_proc
             .get()
+            // SAFETY: Forwarding caller arguments to the original `xrGetInstanceProcAddr`.
             .map_or(XR_ERROR_RUNTIME_UNAVAILABLE, |h| unsafe {
                 h.call(instance, name, out)
             })

@@ -24,9 +24,11 @@ struct SslPolicy {
 /// .NET's SslStream asks: build the chain with the default engine, then check it.
 fn verdict(host: &str) -> u32 {
     let cert = cert().unwrap();
+    // SAFETY: `CERT_CHAIN_PARA` is a C struct where all-zero is a valid initial state.
     let mut para: CERT_CHAIN_PARA = unsafe { std::mem::zeroed() };
     para.cbSize = std::mem::size_of::<CERT_CHAIN_PARA>() as u32;
     let mut chain = ptr::null_mut();
+    // SAFETY: `cert.context` is valid and `para`/`chain` are valid stack pointers for the call.
     let built = unsafe {
         CertGetCertificateChain(
             ptr::null_mut(),
@@ -52,9 +54,12 @@ fn verdict(host: &str) -> u32 {
         dwFlags: 0,
         pvExtraPolicyPara: &mut ssl as *mut _ as *mut _,
     };
+    // SAFETY: `CERT_CHAIN_POLICY_STATUS` is a C struct where all-zero is a valid initial state.
     let mut status: CERT_CHAIN_POLICY_STATUS = unsafe { std::mem::zeroed() };
     status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
+    // SAFETY: `chain` was built successfully above; `policy` and `status` are valid stack pointers.
     let ok = unsafe { CertVerifyCertificateChainPolicy(4 as _, chain, &policy, &mut status) };
+    // SAFETY: `chain` is freed exactly once here.
     unsafe { CertFreeCertificateChain(chain) };
     assert_ne!(ok, 0);
     status.dwError
@@ -66,9 +71,11 @@ fn curls_pin_is_the_certificates_key() {
     use windows_sys::Win32::Security::Cryptography::CryptHashPublicKeyInfo;
     const CALG_SHA_256: u32 = 0x800c;
     let cert = cert().expect("certificate");
+    // SAFETY: `cert.context` and its `pCertInfo` are valid for the lifetime of `cert`.
     let spki = unsafe { &raw const (*(*cert.context).pCertInfo).SubjectPublicKeyInfo };
     let mut hash = [0u8; 32];
     let mut len = hash.len() as u32;
+    // SAFETY: `spki`, `hash`, and `len` are valid pointers for the duration of the call.
     let ok = unsafe {
         CryptHashPublicKeyInfo(
             0,
@@ -101,6 +108,7 @@ fn makes_a_certificate_that_only_the_hook_trusts() {
         .into_iter()
         .find(|(_, n)| n.eq_ignore_ascii_case("crypt32.dll"))
         .expect("crypt32 loaded");
+    // SAFETY: `crypt32.0` is a loaded module base address from `watch::modules`.
     let table = unsafe { crate::sys::pe::exports(crypt32.0 as *const u8).unwrap() };
     assert!(note_crypt32(&table.code));
     assert_eq!(arm_crypt32(), 1);
@@ -173,6 +181,7 @@ fn makes_a_certificate_that_only_the_hook_trusts() {
     let count_ours = |store: *mut core::ffi::c_void| {
         let (mut n, mut ours, mut prev) = (0, 0, ptr::null_mut::<CERT_CONTEXT>());
         loop {
+            // SAFETY: `store` is a valid open cert store handle and `prev` is null or prior result.
             prev = unsafe { CertEnumCertificatesInStore(store, prev) };
             if prev.is_null() {
                 break;
@@ -182,6 +191,7 @@ fn makes_a_certificate_that_only_the_hook_trusts() {
                 ours += 1;
             }
         }
+        // SAFETY: `store` is closed exactly once after enumeration completes.
         unsafe { CertCloseStore(store, 0) };
         (n, ours)
     };
@@ -194,6 +204,7 @@ fn makes_a_certificate_that_only_the_hook_trusts() {
             w.as_ptr() as *const _
         };
         // CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG, as a reader would.
+        // SAFETY: `para` points to a NUL-terminated store name matching `provider`.
         let s = unsafe { CertOpenStore(provider as _, 0, 0, 0x0001_0000 | 0x8000, para) };
         assert!(!s.is_null(), "{name}: {}", io::Error::last_os_error());
         s
@@ -218,6 +229,7 @@ fn makes_a_certificate_that_only_the_hook_trusts() {
     );
     assert_eq!(count_ours(open("CA", CERT_STORE_PROV_SYSTEM_W)).1, 0);
     // (Its physical stores open through the detour too, so as crypt32's own nested opens.)
+    // SAFETY: `STATE.open_store` holds the original `CertOpenStore` detour and `w` is NUL-terminated.
     let real = unsafe {
         let w = wide("ROOT");
         MAKING.with(|m| m.set(true));
@@ -396,9 +408,11 @@ fn parses_tls_client_hello_sni_safely() {
 fn dynamic_sni_leaf_cert_is_trusted_by_root_ca_chain_engine() {
     let leaf = cert_for_host("nk.offline-probe.test").expect("dynamic leaf cert");
     assert_eq!(is_ours(leaf.context), Some(leaf.engine));
+    // SAFETY: `CERT_CHAIN_PARA` is a C struct where all-zero is a valid initial state.
     let mut para: CERT_CHAIN_PARA = unsafe { std::mem::zeroed() };
     para.cbSize = std::mem::size_of::<CERT_CHAIN_PARA>() as u32;
     let mut chain = ptr::null_mut();
+    // SAFETY: `leaf.engine` and `leaf.context` are valid for the lifetime of `leaf`.
     let built = unsafe {
         CertGetCertificateChain(
             leaf.engine as _,
@@ -425,14 +439,17 @@ fn dynamic_sni_leaf_cert_is_trusted_by_root_ca_chain_engine() {
             dwFlags: 0,
             pvExtraPolicyPara: &mut ssl as *mut _ as *mut _,
         };
+        // SAFETY: `CERT_CHAIN_POLICY_STATUS` is a C struct where all-zero is a valid initial state.
         let mut status: CERT_CHAIN_POLICY_STATUS = unsafe { std::mem::zeroed() };
         status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
+        // SAFETY: `chain` was built successfully above; `policy` and `status` are valid stack pointers.
         let ok = unsafe { CertVerifyCertificateChainPolicy(4 as _, chain, &policy, &mut status) };
         assert_ne!(ok, 0);
         status.dwError
     };
     assert_eq!(check_host("nk.offline-probe.test"), 0);
     assert_eq!(check_host("other.example.test"), 0x800B_010F);
+    // SAFETY: `chain` is freed exactly once here.
     unsafe { CertFreeCertificateChain(chain) };
 }
 
@@ -502,16 +519,20 @@ fn root_ca_exports_pem_bundle_and_sets_env_vars() {
 #[test]
 fn root_ca_includes_critical_key_usage_extension() {
     let ca = root_ca().expect("session Root CA");
+    // SAFETY: `ca.context` and its `pCertInfo` are valid for the lifetime of `ca`.
     let info = unsafe { &*(*ca.context).pCertInfo };
+    // SAFETY: `info.rgExtension` has `info.cExtension` initialized entries.
     let exts = unsafe { std::slice::from_raw_parts(info.rgExtension, info.cExtension as usize) };
     let ku = exts
         .iter()
         .find(|e| {
+            // SAFETY: `e.pszObjId` is a valid NUL-terminated ASCII OID string from crypt32.
             let oid = unsafe { std::ffi::CStr::from_ptr(e.pszObjId as *const std::ffi::c_char) };
             oid.to_str().ok() == Some("2.5.29.15")
         })
         .expect("Root CA must include KeyUsage (2.5.29.15) extension");
     assert_ne!(ku.fCritical, 0, "KeyUsage must be marked critical");
+    // SAFETY: `ku.Value.pbData` is valid for `ku.Value.cbData` readable bytes.
     let val = unsafe { std::slice::from_raw_parts(ku.Value.pbData, ku.Value.cbData as usize) };
     assert_eq!(val, &[0x03, 0x02, 0x01, 0x06]);
 }

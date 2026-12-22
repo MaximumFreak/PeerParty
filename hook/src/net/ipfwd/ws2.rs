@@ -18,12 +18,19 @@ pub(super) struct WsaBuf {
 
 /// Gathers up to `max` bytes from a WSABUF array before an overlapped send can hand
 /// the buffers back to the game's completion thread.
+///
+/// # Safety
+/// If `bufs` is non-null and `1 <= count <= 64`, `bufs` must point to `count` readable `WsaBuf` entries whose non-null `buf` pointers are readable for `len` bytes.
 pub(super) unsafe fn gather_wsabufs(bufs: *const u8, count: u32, max: usize) -> Option<Vec<u8>> {
+    // SAFETY: Caller guarantees `bufs` and its referenced buffers satisfy `gather_wsabufs_any`'s contract.
     let out = unsafe { gather_wsabufs_any(bufs, count, max) }?;
     (!out.is_empty()).then_some(out)
 }
 
 /// Like `gather_wsabufs`, but also allows a 0-byte datagram.
+///
+/// # Safety
+/// If `bufs` is non-null and `1 <= count <= 64`, `bufs` must point to `count` readable `WsaBuf` entries whose non-null `buf` pointers are readable for `len` bytes.
 pub(super) unsafe fn gather_wsabufs_any(
     bufs: *const u8,
     count: u32,
@@ -34,6 +41,7 @@ pub(super) unsafe fn gather_wsabufs_any(
     }
     let mut total = 0usize;
     for i in 0..count as usize {
+        // SAFETY: Caller guarantees `bufs` points to `count` readable `WsaBuf` entries.
         let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>().add(i)) };
         total = total.checked_add(b.len as usize)?;
         if total > max {
@@ -42,6 +50,7 @@ pub(super) unsafe fn gather_wsabufs_any(
     }
     let mut out = Vec::with_capacity(total);
     for i in 0..count as usize {
+        // SAFETY: Caller guarantees `bufs` points to `count` readable `WsaBuf` entries.
         let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>().add(i)) };
         if b.len == 0 {
             continue;
@@ -49,18 +58,23 @@ pub(super) unsafe fn gather_wsabufs_any(
         if b.buf.is_null() {
             return None;
         }
+        // SAFETY: Checked `b.buf` is non-null and caller guarantees it is readable for `b.len` bytes.
         out.extend_from_slice(unsafe { std::slice::from_raw_parts(b.buf, b.len as usize) });
     }
     Some(out)
 }
 
 /// Total byte length of a WSABUF array without copying its contents.
+///
+/// # Safety
+/// If `bufs` is non-null and `count > 0`, `bufs` must point to at least `count.min(1024)` readable `WsaBuf` entries.
 pub(super) unsafe fn wsabufs_total_len(bufs: *const u8, count: u32) -> u32 {
     if bufs.is_null() || count == 0 {
         return 0;
     }
     let mut total = 0u32;
     for i in 0..(count as usize).min(1024) {
+        // SAFETY: Caller guarantees `bufs` points to at least `count.min(1024)` readable `WsaBuf` entries.
         let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>().add(i)) };
         total = total.saturating_add(b.len);
     }
@@ -102,6 +116,9 @@ pub(super) fn resolve_udp_own_in_detour(s: usize, to: *const u8) -> bool {
 }
 
 /// Shared UDP VLAN/forwarder/broadcast dispatch for `WSASendMsg`, `sendto`, and `WSASendTo`.
+///
+/// # Safety
+/// `s` must be a valid Winsock socket handle; `to` (when non-null with `len >= 16`) must be readable for `len.min(28)` bytes; `UdpSendKind::Wsa` pointers must be valid for the duration of the call.
 pub(super) unsafe fn dispatch_udp_send(
     s: usize,
     to: *const u8,
@@ -121,9 +138,11 @@ pub(super) unsafe fn dispatch_udp_send(
         UdpSendKind::Wsa { sent, ov, done, .. } => (sent, ov, done),
     };
     if !own_udp && crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
+        // SAFETY: Caller guarantees `s`, `to`, and `len` are valid Winsock send parameters.
         match unsafe { crate::net::vlan::plan_udp_send(s, to, len) } {
             crate::net::vlan::UdpSendAction::Pass => {}
             crate::net::vlan::UdpSendAction::Refuse(err) => {
+                // SAFETY: `WSASetLastError` sets the calling thread's Winsock error code.
                 unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
                 return -1;
             }
@@ -152,6 +171,7 @@ pub(super) unsafe fn dispatch_udp_send(
                     UdpSendKind::Sync { len: sync_len } => {
                         let mut sent = sync_len;
                         for t in targets {
+                            // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
                             let buf = unsafe { rewritten(to, len, t, v6) };
                             let r = send_to(
                                 buf.as_ptr(),
@@ -176,6 +196,7 @@ pub(super) unsafe fn dispatch_udp_send(
                         let mut last_rc = 0;
                         let mut dummy_sent = 0u32;
                         for (i, t) in targets.iter().enumerate() {
+                            // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
                             let buf = unsafe { rewritten(to, len, *t, v6) };
                             let (t_sent, t_ov, t_done) = if i + 1 == targets.len() {
                                 (sent, ov, done)
@@ -193,10 +214,12 @@ pub(super) unsafe fn dispatch_udp_send(
                             if (!ov.is_null() || !done.is_null())
                                 && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
                             {
+                                // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
                                 let buf = unsafe { rewritten(to, len, sink, v6) };
                                 return send_to(buf.as_ptr(), len.min(ADDR_MAX), sent, ov, done);
                             }
                             if !sent.is_null() {
+                                // SAFETY: `sent` is non-null and caller guarantees `bufs`/`count` are valid WSABUFs.
                                 unsafe { *sent = wsabufs_total_len(bufs, count) };
                             }
                         }
@@ -213,6 +236,7 @@ pub(super) unsafe fn dispatch_udp_send(
                                 if (!ov.is_null() || !done.is_null())
                                     && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
                                 {
+                                    // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
                                     let buf = unsafe { rewritten(to, len, sink, v6) };
                                     return send_to(
                                         buf.as_ptr(),
@@ -223,12 +247,14 @@ pub(super) unsafe fn dispatch_udp_send(
                                     );
                                 }
                                 if !sent.is_null() {
+                                    // SAFETY: `sent` is non-null and writable for a `u32`.
                                     unsafe { *sent = n as u32 };
                                 }
                                 0
                             }
                         },
                         Err(e) => {
+                            // SAFETY: `WSASetLastError` sets the calling thread's Winsock error code.
                             unsafe {
                                 windows_sys::Win32::Networking::WinSock::WSASetLastError(
                                     e.raw_os_error().unwrap_or(10051),
@@ -241,6 +267,7 @@ pub(super) unsafe fn dispatch_udp_send(
             }
         }
     }
+    // SAFETY: Caller guarantees `s`, `to`, and `len` are valid.
     if let Some(buf) = unsafe { udp_target(s, to, len) } {
         return send_to(buf.as_ptr(), len.min(ADDR_MAX), wsa_sent, wsa_ov, wsa_done);
     }
@@ -249,6 +276,7 @@ pub(super) unsafe fn dispatch_udp_send(
             let r = send_orig();
             if r > 0 && (r as usize) <= fwd::MAX_BROADCAST_PAYLOAD {
                 let _err = LastErrorGuard::new();
+                // SAFETY: Caller guarantees `s`, `to`, and `len` are valid.
                 if let Some((f, local, dest)) = unsafe { broadcast_target(s, to, len) }
                     && let Some(payload) = gather(r as usize, false)
                 {
@@ -259,6 +287,7 @@ pub(super) unsafe fn dispatch_udp_send(
             r
         }
         UdpSendKind::Wsa { .. } => {
+            // SAFETY: Caller guarantees `s`, `to`, and `len` are valid.
             let bcast = unsafe { broadcast_target(s, to, len) }.and_then(|(f, local, dest)| {
                 gather(fwd::MAX_BROADCAST_PAYLOAD, false).map(|p| (f, local, dest, p))
             });
@@ -286,6 +315,9 @@ pub(super) enum ConnectPlan {
 /// LAN forwarding. PeerParty's own callers skip `vlan` rewriting (and mark their socket
 /// as own) but still fall through to `ipfwd` so internal bridges such as the Photon
 /// `wss://` proxy can dial `198.18.0.0/15` stand-ins in split-screen mode.
+///
+/// # Safety
+/// `s` must be a valid Winsock socket handle and `name` (when non-null with `len >= 16`) must be readable for `len.min(28)` bytes.
 pub(super) unsafe fn plan_connect_with(
     s: usize,
     name: *const u8,
@@ -299,7 +331,9 @@ pub(super) unsafe fn plan_connect_with(
         if peerparty_caller {
             crate::net::vlan::note_own_socket(s);
         } else {
+            // SAFETY: Caller guarantees `s` is a valid Winsock socket handle.
             let is_udp = !tcp_only && unsafe { is_datagram(s) };
+            // SAFETY: Caller guarantees `s`, `name`, and `len` are valid.
             match unsafe { crate::net::vlan::rewrite_connect(s, name, len, is_udp) } {
                 crate::net::vlan::ConnectAction::Pass => {}
                 crate::net::vlan::ConnectAction::Rewrite(buf) => return ConnectPlan::Rewrite(buf),
@@ -315,6 +349,9 @@ pub(super) unsafe fn plan_connect_with(
 
 /// Logs stand-in / Photon connect fallthroughs or unexpected failures while preserving
 /// the thread's Winsock last error.
+///
+/// # Safety
+/// `s` must be a valid Winsock socket handle and `name` (when non-null) must be readable for `len.min(28)` bytes.
 unsafe fn log_connect_diag(
     api: &str,
     s: usize,
@@ -326,11 +363,13 @@ unsafe fn log_connect_diag(
     err: i32,
 ) {
     let failed = rc != 0 && err != 10035 && err != WSA_IO_PENDING;
+    // SAFETY: Caller guarantees `name` is readable for `len.min(28)` bytes when non-null.
     if let Some((dest, v6)) = unsafe { parse(name, len) } {
         let ip = *dest.ip();
         let routable = fwd::is_routable(ip);
         let photon = crate::photon::gave(ip);
         if (routable && plan != "rewrite") || ((routable || photon) && failed) {
+            // SAFETY: Caller guarantees `s` is a valid Winsock socket handle.
             let is_udp = unsafe { is_datagram(s) };
             let fwd_on = STATE.fwd().is_some();
             let show_ip = ip.is_loopback() || ip.is_private() || routable;
@@ -351,7 +390,9 @@ unsafe fn log_connect_diag(
             );
         }
     } else if !name.is_null() && len >= 4 && failed {
+        // SAFETY: Caller guarantees `s` is a valid Winsock socket handle.
         let is_udp = unsafe { is_datagram(s) };
+        // SAFETY: Checked `name` is non-null and `len >= 4`.
         let b = unsafe { std::slice::from_raw_parts(name, (len as usize).min(28)) };
         let family = u16::from_le_bytes([b[0], b[1]]);
         let port = u16::from_be_bytes([b[2], b[3]]);
@@ -366,6 +407,7 @@ unsafe fn log_connect_diag(
         );
     }
     if rc != 0 {
+        // SAFETY: `WSASetLastError` restores the calling thread's Winsock error code.
         unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
     }
 }
@@ -378,12 +420,15 @@ crate::sys::ffi::ffi_fn! {
         };
         let vlan_active = crate::net::vlan::active();
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
+        // SAFETY: Forwarding the caller's socket and address buffer from `connect`.
         let (plan_tag, rc, err) = match unsafe {
             plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
         } {
             ConnectPlan::Pass => {
+                // SAFETY: Forwarding original `connect` arguments to the hooked real function.
                 let rc = unsafe { real.call(s, name, len) };
                 let err = if rc != 0 {
+                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
                     unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
                 } else {
                     0
@@ -391,8 +436,10 @@ crate::sys::ffi::ffi_fn! {
                 ("pass", rc, err)
             }
             ConnectPlan::Rewrite(buf) => {
+                // SAFETY: `buf` is a 28-byte local sockaddr and length is clamped to `ADDR_MAX`.
                 let rc = unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) };
                 let err = if rc != 0 {
+                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
                     unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
                 } else {
                     0
@@ -401,6 +448,7 @@ crate::sys::ffi::ffi_fn! {
             }
             ConnectPlan::Refuse(err) => ("refuse", -1, err),
         };
+        // SAFETY: `s`, `name`, and `len` are the caller's `connect` arguments.
         unsafe { log_connect_diag("connect", s, name, len, own, plan_tag, rc, err) };
         rc
     }
@@ -422,12 +470,15 @@ crate::sys::ffi::ffi_fn! {
         };
         let vlan_active = crate::net::vlan::active();
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
+        // SAFETY: Forwarding the caller's socket and address buffer from `WSAConnect`.
         let (plan_tag, rc, err) = match unsafe {
             plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
         } {
             ConnectPlan::Pass => {
+                // SAFETY: Forwarding original `WSAConnect` arguments to the hooked real function.
                 let rc = unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
                 let err = if rc != 0 {
+                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
                     unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
                 } else {
                     0
@@ -435,10 +486,12 @@ crate::sys::ffi::ffi_fn! {
                 ("pass", rc, err)
             }
             ConnectPlan::Rewrite(buf) => {
+                // SAFETY: `buf` is a 28-byte local sockaddr and length is clamped to `ADDR_MAX`.
                 let rc = unsafe {
                     real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos)
                 };
                 let err = if rc != 0 {
+                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
                     unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
                 } else {
                     0
@@ -447,6 +500,7 @@ crate::sys::ffi::ffi_fn! {
             }
             ConnectPlan::Refuse(err) => ("refuse", -1, err),
         };
+        // SAFETY: `s`, `name`, and `len` are the caller's `WSAConnect` arguments.
         unsafe { log_connect_diag("WSAConnect", s, name, len, own, plan_tag, rc, err) };
         rc
     }
@@ -466,6 +520,7 @@ crate::sys::ffi::ffi_fn! {
             return -1;
         };
         let own_udp = resolve_udp_own_in_detour(s, to);
+        // SAFETY: Forwarding caller's `sendto` pointers and buffer length through `dispatch_udp_send`.
         unsafe {
             dispatch_udp_send(
                 s,
@@ -512,6 +567,7 @@ crate::sys::ffi::ffi_fn! {
         };
         PENDING.overlapped_reused(ov as usize);
         let own_udp = resolve_udp_own_in_detour(s, to);
+        // SAFETY: Forwarding caller's `WSASendTo` pointers and WSABUFs through `dispatch_udp_send`.
         unsafe {
             dispatch_udp_send(
                 s,
@@ -553,9 +609,11 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.recvfrom.get() else {
             return -1;
         };
+        // SAFETY: Forwarding original `recvfrom` arguments to the hooked real function.
         let r = unsafe { real.call(s, data, n, flags, from, fromlen) };
         if r >= 0 {
             let _err = LastErrorGuard::new();
+            // SAFETY: `real.call` succeeded so `from` and `fromlen` hold the peer address when non-null.
             unsafe { fix_from(s, from, fromlen) };
         }
         r
@@ -587,8 +645,10 @@ crate::sys::ffi::ffi_fn! {
             && (STATE.fwd().is_some() || crate::net::vlan::active());
         let mut routine = done;
         if track {
+            // SAFETY: Checked `fromlen` is non-null.
             let cap = unsafe { *fromlen };
             let orig = (!done.is_null())
+                // SAFETY: Non-null `done` is the caller's `LPWSAOVERLAPPED_COMPLETION_ROUTINE`.
                 .then(|| unsafe { std::mem::transmute::<*mut u8, Completion>(done) });
             PENDING.note_pending(
                 ov as usize,
@@ -597,6 +657,7 @@ crate::sys::ffi::ffi_fn! {
                     from: from as usize,
                     cap,
                     routine: orig,
+                    // SAFETY: `ov` is non-null and `ov_event` checks readability before reading.
                     event: unsafe { ov_event(ov) },
                 },
             );
@@ -607,6 +668,7 @@ crate::sys::ffi::ffi_fn! {
         } else {
             PENDING.overlapped_reused(ov as usize);
         }
+        // SAFETY: Forwarding `WSARecvFrom` arguments with our optional completion routine shim.
         let r = unsafe { real.call(s, bufs, count, got, flags, from, fromlen, ov, routine) };
         let err = LastErrorGuard::new();
         // 0: it completed now and `from` is filled in (even when overlapped). For a
@@ -614,6 +676,7 @@ crate::sys::ffi::ffi_fn! {
         // an IOCP thread that already completed it and returned `from` to the game.
         if r == 0 {
             if !track || PENDING.take_pending(ov as usize).is_some() {
+                // SAFETY: `from` and `fromlen` hold the completed `WSARecvFrom` sender address.
                 unsafe { fix_from(s, from, fromlen) };
             }
         } else if track && err.saved() != WSA_IO_PENDING as u32 {
@@ -636,9 +699,11 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.accept.get() else {
             return INVALID_SOCKET;
         };
+        // SAFETY: Forwarding original `accept` arguments to the hooked real function.
         let r = unsafe { real.call(s, addr, addrlen) };
         if r != INVALID_SOCKET {
             let _err = LastErrorGuard::new();
+            // SAFETY: `real.call` succeeded so `addr` and `addrlen` hold the accepted peer address when non-null.
             unsafe { fix_accepted_peer(r, addr, addrlen) };
         }
         r
@@ -656,9 +721,11 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.wsaaccept.get() else {
             return INVALID_SOCKET;
         };
+        // SAFETY: Forwarding original `WSAAccept` arguments to the hooked real function.
         let r = unsafe { real.call(s, addr, addrlen, cond, data) };
         if r != INVALID_SOCKET {
             let _err = LastErrorGuard::new();
+            // SAFETY: `real.call` succeeded so `addr` and `addrlen` hold the accepted peer address when non-null.
             unsafe { fix_accepted_peer(r, addr, addrlen) };
         }
         r
@@ -674,9 +741,11 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.getpeername.get() else {
             return -1;
         };
+        // SAFETY: Forwarding original `getpeername` arguments to the hooked real function.
         let r = unsafe { real.call(s, name, namelen) };
         if r == 0 {
             let _err = LastErrorGuard::new();
+            // SAFETY: `real.call` succeeded so `name` and `namelen` hold the peer address.
             unsafe { fix_peer_name(s, name, namelen) };
         }
         r
@@ -688,6 +757,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.closesocket.get() else {
             return -1;
         };
+        // SAFETY: Forwarding original `closesocket` argument to the hooked real function.
         let rc = unsafe { real.call(s) };
         let _err = LastErrorGuard::new();
         STATE.forget_local_port(s);

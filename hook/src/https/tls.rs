@@ -127,7 +127,9 @@ pub(super) struct RootCa {
     pub(super) engine: isize,
 }
 
+// SAFETY: Read-only after creation; crypt32 certificate contexts and engine handles are thread-safe.
 unsafe impl Send for RootCa {}
+// SAFETY: Read-only after creation; crypt32 certificate contexts and engine handles are thread-safe.
 unsafe impl Sync for RootCa {}
 
 pub(super) struct Cert {
@@ -139,13 +141,15 @@ pub(super) struct Cert {
     pub(super) credentials: SecHandle,
 }
 
-// Read-only after creation; SChannel and crypt32 handles are usable from any thread.
+// SAFETY: Read-only after creation; SChannel and crypt32 handles are usable from any thread.
 unsafe impl Send for Cert {}
+// SAFETY: Read-only after creation; SChannel and crypt32 handles are usable from any thread.
 unsafe impl Sync for Cert {}
 
 impl Drop for Cert {
     fn drop(&mut self) {
         if !self.context.is_null() {
+            // SAFETY: `self.credentials` and `self.context` are owned by this `Cert` and released once on drop.
             unsafe {
                 FreeCredentialsHandle(&self.credentials);
                 CertFreeCertificateContext(self.context);
@@ -382,6 +386,7 @@ struct KeyContainerLock(HANDLE);
 impl KeyContainerLock {
     fn acquire() -> Result<Option<Self>, String> {
         let name = wide(CONTAINER_MUTEX);
+        // SAFETY: `name` is a NUL-terminated UTF-16 mutex name.
         let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             log!(
@@ -390,6 +395,7 @@ impl KeyContainerLock {
             );
             return Ok(None);
         }
+        // SAFETY: `handle` is a valid non-null mutex handle.
         let wait = unsafe { WaitForSingleObject(handle, CONTAINER_MUTEX_TIMEOUT_MS) };
         if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
             if wait == WAIT_ABANDONED {
@@ -397,12 +403,14 @@ impl KeyContainerLock {
             }
             Ok(Some(Self(handle)))
         } else if wait == WAIT_TIMEOUT {
+            // SAFETY: `handle` is an owned mutex handle closed once on timeout.
             unsafe { CloseHandle(handle) };
             Err(format!(
                 "WaitForSingleObject({CONTAINER_MUTEX}) timed out after {CONTAINER_MUTEX_TIMEOUT_MS}ms"
             ))
         } else {
             let err = io::Error::last_os_error();
+            // SAFETY: `handle` is an owned mutex handle closed once on failure.
             unsafe { CloseHandle(handle) };
             Err(format!(
                 "WaitForSingleObject({CONTAINER_MUTEX}) failed ({wait:#x}): {err}"
@@ -413,6 +421,7 @@ impl KeyContainerLock {
 
 impl Drop for KeyContainerLock {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an owned acquired mutex handle released and closed once on drop.
         unsafe {
             ReleaseMutex(self.0);
             CloseHandle(self.0);
@@ -423,6 +432,7 @@ impl Drop for KeyContainerLock {
 struct Prov(usize);
 impl Drop for Prov {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an owned crypto provider handle released once on drop.
         unsafe { CryptReleaseContext(self.0, 0) };
     }
 }
@@ -430,6 +440,7 @@ impl Drop for Prov {
 fn acquire_key_provider() -> Result<Prov, String> {
     let container = wide(CONTAINER);
     let mut prov = 0usize;
+    // SAFETY: `container` and `MS_ENH_RSA_AES_PROV_W` are NUL-terminated UTF-16; `prov` and `key` are valid writable locals; `key` is destroyed before return.
     unsafe {
         let open = |prov: &mut usize, flags: u32| {
             CryptAcquireContextW(
@@ -465,6 +476,7 @@ fn acquire_key_provider() -> Result<Prov, String> {
 fn encode_x500_name(subject_str: &str) -> Result<Vec<u8>, String> {
     let subject = wide(subject_str);
     let mut name_len = 0u32;
+    // SAFETY: `subject` is NUL-terminated UTF-16; first call queries required length, second writes into `name`.
     unsafe {
         if CertStrToNameW(
             X509_ASN_ENCODING,
@@ -512,6 +524,7 @@ fn encode_san_extension(dns_names: &[String]) -> Result<Vec<u8>, String> {
         rgAltEntry: entries.as_mut_ptr(),
     };
     let mut alt_len = 0u32;
+    // SAFETY: `alt`, `entries`, and `dns` live across both calls; first queries length, second writes into `alt_der`.
     unsafe {
         if CryptEncodeObjectEx(
             X509_ASN_ENCODING,
@@ -562,6 +575,8 @@ fn make_root_ca() -> Result<RootCa, String> {
     };
     let mut bc_len = 0u32;
     let mut bc_der;
+    // SAFETY: `bc` is initialized for the duration of both calls, `bc_der` is sized to the
+    // returned `bc_len`, and `bc_len` is valid for writing.
     unsafe {
         if CryptEncodeObjectEx(
             X509_ASN_ENCODING,
@@ -634,6 +649,8 @@ fn make_root_ca() -> Result<RootCa, String> {
             pbData: ptr::null_mut(),
         },
     };
+    // SAFETY: `prov.0` is an open provider handle, and `name_blob`, `key_info`, `alg`, and
+    // `exts` point to live local buffers for the duration of the call.
     let context = unsafe {
         CertCreateSelfSignCertificate(
             prov.0,
@@ -649,43 +666,53 @@ fn make_root_ca() -> Result<RootCa, String> {
     if context.is_null() {
         return Err(os_error("CertCreateSelfSignCertificate(RootCA)"));
     }
+    // SAFETY: `context` was just checked to be non-null and is owned by this function.
     if unsafe {
         (*context).pbCertEncoded.is_null()
             || (*context).cbCertEncoded == 0
             || (*context).pCertInfo.is_null()
     } {
+        // SAFETY: `context` is valid and owned by this function; we return immediately after.
         unsafe { CertFreeCertificateContext(context) };
         return Err("CertCreateSelfSignCertificate(RootCA) made an empty certificate".into());
     }
+    // SAFETY: `pbCertEncoded` was just checked non-null and `cbCertEncoded` non-zero.
     let encoded = unsafe {
         std::slice::from_raw_parts((*context).pbCertEncoded, (*context).cbCertEncoded as usize)
             .to_vec()
     };
 
     // A chain engine whose sole trusted root is this session Root CA.
+    // SAFETY: Opening an in-memory certificate store requires no extra parameters.
     let store = unsafe { CertOpenStore(CERT_STORE_PROV_MEMORY as _, 0, 0, 0, ptr::null()) };
     if store.is_null() {
         let err = os_error("CertOpenStore");
+        // SAFETY: `context` is valid and owned by this function; we return immediately after.
         unsafe { CertFreeCertificateContext(context) };
         return Err(err);
     }
+    // SAFETY: Both `store` and `context` are valid non-null handles.
     if unsafe {
         CertAddCertificateContextToStore(store, context, CERT_STORE_ADD_ALWAYS, ptr::null_mut())
     } == 0
     {
         let err = os_error("CertAddCertificateContextToStore");
+        // SAFETY: `store` and `context` are valid and owned by this function on error.
         unsafe {
             CertCloseStore(store, 0);
             CertFreeCertificateContext(context);
         }
         return Err(err);
     }
+    // SAFETY: `CERT_CHAIN_ENGINE_CONFIG` is a plain Win32 struct valid when zero-initialized.
     let mut config: CERT_CHAIN_ENGINE_CONFIG = unsafe { std::mem::zeroed() };
     config.cbSize = std::mem::size_of::<CERT_CHAIN_ENGINE_CONFIG>() as u32;
     config.hExclusiveRoot = store;
     let mut engine = ptr::null_mut();
+    // SAFETY: `config` is initialized with `cbSize` and a valid `store` handle; `engine` is out.
     if unsafe { CertCreateCertificateChainEngine(&config, &mut engine) } == 0 {
         let err = os_error("CertCreateCertificateChainEngine");
+        // SAFETY: `store` and `context` are valid and owned by this function on error.
         unsafe {
             CertCloseStore(store, 0);
             CertFreeCertificateContext(context);
@@ -730,7 +757,10 @@ pub(super) fn make_leaf_cert(
         },
     };
 
+    // SAFETY: `ca.context` is a valid root certificate context whose `pCertInfo` was verified
+    // non-null when `RootCa` was constructed, and `ca` outlives this call.
     let ca_info = unsafe { &*(*ca.context).pCertInfo };
+    // SAFETY: `CERT_INFO` is a plain Win32 struct valid when zero-initialized.
     let mut cert_info: CERT_INFO = unsafe { std::mem::zeroed() };
     cert_info.dwVersion = CERT_V3;
     cert_info.SerialNumber = CRYPT_INTEGER_BLOB {
@@ -751,6 +781,8 @@ pub(super) fn make_leaf_cert(
 
     let mut encoded_len = 0u32;
     let mut encoded;
+    // SAFETY: `prov.0` is an open provider handle, `cert_info` and `alg` reference live local
+    // buffers, and `encoded` is allocated to the returned `encoded_len`.
     unsafe {
         if CryptSignAndEncodeCertificate(
             prov.0,
@@ -784,6 +816,7 @@ pub(super) fn make_leaf_cert(
         encoded.truncate(encoded_len as usize);
     }
 
+    // SAFETY: `encoded` contains a valid DER-encoded X.509 certificate of length `encoded.len()`.
     let context = unsafe {
         CertCreateCertificateContext(X509_ASN_ENCODING, encoded.as_ptr(), encoded.len() as u32)
     };
@@ -802,6 +835,7 @@ pub(super) fn make_leaf_cert(
         rgProvParam: ptr::null_mut(),
         dwKeySpec: AT_KEYEXCHANGE,
     };
+    // SAFETY: `context` is valid and non-null, and `key_info` points to live local buffers.
     if unsafe {
         CertSetCertificateContextProperty(
             context,
@@ -812,12 +846,14 @@ pub(super) fn make_leaf_cert(
     } == 0
     {
         let err = os_error("CertSetCertificateContextProperty");
+        // SAFETY: `context` is valid and owned by this function on error.
         unsafe { CertFreeCertificateContext(context) };
         return Err(err);
     }
 
     // SChannel server credentials.
     let mut creds_cert = context;
+    // SAFETY: `SCHANNEL_CRED` is a plain Win32 struct valid when zero-initialized.
     let mut sc: SCHANNEL_CRED = unsafe { std::mem::zeroed() };
     sc.dwVersion = 4;
     sc.cCreds = 1;
@@ -827,6 +863,8 @@ pub(super) fn make_leaf_cert(
         dwLower: 0,
         dwUpper: 0,
     };
+    // SAFETY: `UNISP_NAME_W` is a static wide string, `sc` and `creds_cert` live for the call,
+    // and `credentials` is a valid out-parameter.
     let rc = unsafe {
         AcquireCredentialsHandleW(
             ptr::null(),
@@ -841,6 +879,7 @@ pub(super) fn make_leaf_cert(
         )
     };
     if rc != SEC_E_OK {
+        // SAFETY: `context` is valid and owned by this function on error.
         unsafe { CertFreeCertificateContext(context) };
         return Err(format!("AcquireCredentialsHandle {rc:#x}"));
     }

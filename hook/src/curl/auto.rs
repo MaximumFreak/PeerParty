@@ -137,6 +137,8 @@ impl ConnectGuard {
                 *count += 1;
                 Some(slot_addr)
             } else {
+                // SAFETY: `slot_addr` is aligned and verified readable for `size_of::<usize>()`
+                // bytes, and points to an `SSL_CTX` callback pointer slot.
                 let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
                 let cur = slot.load(Ordering::Acquire);
                 if cur == expected_cb {
@@ -177,6 +179,8 @@ impl Drop for ConnectGuard {
             if let Some(saved_cb) = restore
                 && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
             {
+                // SAFETY: `slot_addr` was validated as aligned and readable in `enter`, and
+                // holds the saved callback pointer slot we temporarily cleared.
                 let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
                 slot.store(saved_cb, Ordering::Release);
             }
@@ -293,6 +297,7 @@ fn zero_word_mask(ctx: usize) -> Option<u64> {
     if ctx == 0 || !crate::sys::read::readable(ctx, bytes) {
         return None;
     }
+    // SAFETY: `ctx` is non-zero and verified readable for `CTX_SCAN_WORDS` words.
     let words = unsafe { std::slice::from_raw_parts(ctx as *const usize, CTX_SCAN_WORDS) };
     let mut mask = 0u64;
     for (i, &w) in words.iter().enumerate() {
@@ -313,6 +318,7 @@ fn find_new_ctx_code_cb(
     if ctx == 0 || zero_mask == 0 || !crate::sys::read::readable(ctx, bytes) {
         return None;
     }
+    // SAFETY: `ctx` is non-zero and verified readable for `CTX_SCAN_WORDS` words.
     let words = unsafe { std::slice::from_raw_parts(ctx as *const usize, CTX_SCAN_WORDS) };
     let our_cb = detour_verify_cb as *const () as usize;
     for (i, &w) in words.iter().enumerate() {
@@ -338,7 +344,9 @@ crate::sys::ffi::ffi_fn! {
             return preverify_ok;
         }
         if game_cb != 0 {
+            // SAFETY: `game_cb` was captured from the game's `SSL_CTX_set_verify` call.
             let cb: VerifyCbFn = unsafe { std::mem::transmute(game_cb) };
+            // SAFETY: Forwarding OpenSSL's callback arguments to the game's callback.
             unsafe { cb(preverify_ok, x509_ctx) }
         } else {
             preverify_ok
@@ -372,6 +380,7 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
             }
         }
     }
+    // SAFETY: Forwarding `ctx`, `mode`, and `effective_cb` to the original `SSL_CTX_set_verify`.
     unsafe { orig.call(ctx, mode, effective_cb) };
 }
 
@@ -379,6 +388,7 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
     let Some(orig) = OSSL.copies[index].ssl_new.get() else {
         return 0;
     };
+    // SAFETY: Forwarding `ctx` to the original `SSL_new`.
     let ssl = unsafe { orig.call(ctx) };
     if ssl != 0 && ctx != 0 {
         let mut t = crate::sys::lock(&OSSL.tracked);
@@ -420,6 +430,7 @@ fn handle_ssl_ctrl(index: usize, ssl: usize, cmd: i32, larg: isize, parg: usize)
     let Some(orig) = OSSL.copies[index].ssl_ctrl.get() else {
         return 0;
     };
+    // SAFETY: Forwarding caller arguments to the original `SSL_ctrl`.
     unsafe { orig.call(ssl, cmd, larg, parg) }
 }
 
@@ -436,6 +447,7 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
         )
     };
     let _guard = ConnectGuard::enter(is_peerparty, game_cb, app_verify);
+    // SAFETY: Forwarding `ssl` to the original `SSL_connect`.
     let rc = unsafe { orig.call(ssl) };
     if rc == 1 {
         let mut t = crate::sys::lock(&OSSL.tracked);
@@ -466,7 +478,9 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
     let Some(pem_path) = crate::https::tls::session_ca_pem_path() else {
         return;
     };
+    // SAFETY: `load_addr` is the discovered `SSL_CTX_load_verify_locations` address.
     let load_fn: LoadVerifyLocationsFn = unsafe { std::mem::transmute(load_addr) };
+    // SAFETY: `ctx` is the `SSL_CTX` recorded for `ssl`, and `pem_path` is a live C string.
     let rc = unsafe { load_fn(ctx, pem_path.as_ptr(), std::ptr::null()) };
     if rc == 1 {
         let mut t = crate::sys::lock(&OSSL.tracked);
@@ -506,6 +520,7 @@ struct Pinned(windows_sys::Win32::Foundation::HMODULE);
 impl Drop for Pinned {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: `self.0` is an `HMODULE` acquired by `GetModuleHandleExW` and owned here.
             unsafe { windows_sys::Win32::Foundation::FreeLibrary(self.0) };
         }
     }
@@ -522,6 +537,7 @@ fn pin_if_outside_loader(base: usize) -> Option<Option<Pinned>> {
         return crate::sys::read::readable(base, 64).then_some(None);
     }
     let mut h = std::ptr::null_mut();
+    // SAFETY: With `FROM_ADDRESS`, `base` is treated as a module address and `h` is out.
     if unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -561,6 +577,7 @@ fn find_all_bytes(hay: &[u8], needle: &[u8]) -> Vec<usize> {
 
 fn find_all_in_data(base: usize, needle: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
+    // SAFETY: `base` is a pinned loaded PE module base.
     let Ok(ranges) = (unsafe { pe::data_ranges(base as *const u8) }) else {
         return out;
     };
@@ -568,6 +585,7 @@ fn find_all_in_data(base: usize, needle: &[u8]) -> Vec<usize> {
         if len > MAX_DATA_SECTION_SCAN || !crate::sys::read::readable(at, len) {
             continue;
         }
+        // SAFETY: `at..at+len` was verified readable and belongs to the pinned module.
         let hay = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
         for off in find_all_bytes(hay, needle) {
             out.push(at + off);
@@ -587,10 +605,12 @@ pub fn has_static_ossl_curl(base: usize) -> bool {
 #[cfg(target_arch = "x86_64")]
 fn function_bounds(base: usize, pc: usize) -> Option<(usize, usize)> {
     let mut img_base = 0u64;
+    // SAFETY: `img_base` is a valid out-parameter and `history_table` is null.
     let rf = unsafe { RtlLookupFunctionEntry(pc as u64, &mut img_base, std::ptr::null_mut()) };
     if rf.is_null() || img_base as usize != base {
         return None;
     }
+    // SAFETY: `rf` is non-null and points into the pinned module's `.pdata` section.
     let rf = unsafe { &*rf };
     let start = base.checked_add(rf.begin_address as usize)?;
     let end = base.checked_add(rf.end_address as usize)?;
@@ -638,6 +658,7 @@ fn last_call_before(
     if len < 5 || !crate::sys::read::readable(scan_start, len) {
         return None;
     }
+    // SAFETY: `scan_start..scan_start+len` was verified readable inside the pinned module.
     let code = unsafe { std::slice::from_raw_parts(scan_start as *const u8, len) };
     let mut found = None;
     for i in 0..=code.len() - 5 {
@@ -668,6 +689,7 @@ fn find_ssl_connect_before(
     if scan_len < 12 || !crate::sys::read::readable(scan_start, scan_len) {
         return None;
     }
+    // SAFETY: `scan_start..scan_start+scan_len` was verified readable inside the pinned module.
     let code = unsafe { std::slice::from_raw_parts(scan_start as *const u8, scan_len) };
     let mut found = None;
     for i in 0..=code.len() - 8 {
@@ -706,6 +728,7 @@ pub fn find_ossl_targets(base: usize) -> Option<OsslTargets> {
     if sni_addrs.is_empty() {
         return None;
     }
+    // SAFETY: `base` is a pinned loaded PE module base.
     let code_ranges = unsafe { pe::code_ranges(base as *const u8).ok()? };
 
     let mut sni_lea_va = None;
@@ -713,6 +736,7 @@ pub fn find_ossl_targets(base: usize) -> Option<OsslTargets> {
         if len < 7 || !crate::sys::read::readable(at, len) {
             continue;
         }
+        // SAFETY: `at..at+len` was verified readable inside the pinned module.
         let code = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
         if let Some(lea) = find_lea_in_slice(at, code, &sni_addrs) {
             sni_lea_va = Some(lea);
@@ -725,6 +749,7 @@ pub fn find_ossl_targets(base: usize) -> Option<OsslTargets> {
     if func_len > 64 * 1024 || !crate::sys::read::readable(func_start, func_len) {
         return None;
     }
+    // SAFETY: `func_start..func_end` was verified readable inside the pinned module.
     let func_code = unsafe { std::slice::from_raw_parts(func_start as *const u8, func_len) };
 
     let ssl_new_addrs = find_all_in_data(base, SSL_NEW_ERR_ANCHOR);
@@ -753,6 +778,7 @@ pub fn find_ossl_targets(base: usize) -> Option<OsslTargets> {
                 if len < 7 || !crate::sys::read::readable(at, len) {
                     continue;
                 }
+                // SAFETY: `at..at+len` was verified readable inside the pinned module.
                 let code = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
                 if let Some(lea) = find_lea_in_slice(at, code, &[addr]) {
                     return find_ssl_connect_before(at, lea, &code_ranges);
@@ -801,6 +827,7 @@ pub fn install_ossl(base: usize, module: &str, late: bool) -> bool {
     };
     let copy = &OSSL.copies[i];
     let _ = copy.module.set(module.to_string());
+    // SAFETY: `base` is a loaded PE module base whose targets were just discovered.
     if let Ok(ranges) = unsafe { pe::code_ranges(base as *const u8) } {
         let _ = copy.code_ranges.set(ranges);
     }
@@ -847,138 +874,5 @@ pub fn install_ossl(base: usize, module: &str, late: bool) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn find_all_bytes_finds_multiple_and_overlapping() {
-        assert_eq!(find_all_bytes(b"ababa", b"aba"), vec![0, 2]);
-        assert_eq!(find_all_bytes(b"hello", b"world"), Vec::<usize>::new());
-        assert_eq!(find_all_bytes(b"hi", b""), Vec::<usize>::new());
-        assert_eq!(find_all_bytes(b"a", b"ab"), Vec::<usize>::new());
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn find_lea_in_slice_matches_rip_relative_targets() {
-        // 48 8D 0D <disp32>: lea rcx, [rip + disp32]
-        // At va = 0x1000, next RIP = 0x1007. Target = 0x2000 => disp = 0x0FF9.
-        let disp: i32 = 0x0FF9;
-        let mut code = vec![0x90, 0x90];
-        code.extend_from_slice(&[0x48, 0x8D, 0x0D]);
-        code.extend_from_slice(&disp.to_le_bytes());
-        code.push(0xC3);
-
-        // Slice starts at 0x0FFE so the LEA is at 0x1000.
-        assert_eq!(find_lea_in_slice(0x0FFE, &code, &[0x2000]), Some(0x1000));
-        assert_eq!(find_lea_in_slice(0x0FFE, &code, &[0x3000]), None);
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn last_call_before_picks_last_external_call_in_window() {
-        let mut buf = [0x90u8; 64];
-        let base = buf.as_ptr() as usize;
-        let func_start = base;
-        let func_end = base + 32;
-        let ext_target = base + 48;
-        let int_target = base + 4;
-
-        // First call at +8 -> external target (base + 48)
-        let disp1 = (ext_target as isize - (base + 8 + 5) as isize) as i32;
-        buf[8] = 0xE8;
-        buf[9..13].copy_from_slice(&disp1.to_le_bytes());
-
-        // Second call at +16 -> internal target (inside func_start..func_end), must be ignored
-        let disp2 = (int_target as isize - (base + 16 + 5) as isize) as i32;
-        buf[16] = 0xE8;
-        buf[17..21].copy_from_slice(&disp2.to_le_bytes());
-
-        let lea_va = base + 24;
-        let ranges = [(base, buf.len())];
-        assert_eq!(
-            last_call_before(func_start, func_end, lea_va, 32, &ranges),
-            Some(ext_target)
-        );
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn find_ssl_connect_before_finds_call_before_cmp_eax_1() {
-        let mut buf = [0x90u8; 96];
-        let base = buf.as_ptr() as usize;
-        let target_fn = base + 80;
-
-        // Place CALL target_fn at +16 followed by `cmp eax, 1` (83 f8 01) at +24
-        let disp = (target_fn as isize - (base + 16 + 5) as isize) as i32;
-        buf[16] = 0xE8;
-        buf[17..21].copy_from_slice(&disp.to_le_bytes());
-        buf[24..27].copy_from_slice(&[0x83, 0xF8, 0x01]);
-
-        let lea_va = base + 48;
-        let ranges = [(base, buf.len())];
-        assert_eq!(
-            find_ssl_connect_before(base, lea_va, &ranges),
-            Some(target_fn)
-        );
-    }
-
-    #[test]
-    fn zero_word_mask_and_find_new_ctx_code_cb_detect_installed_callback() {
-        let mut ctx_mem = [0usize; CTX_SCAN_WORDS];
-        ctx_mem[2] = 0x1111; // pre-existing non-zero word
-        let ctx_addr = ctx_mem.as_ptr() as usize;
-        let mask = zero_word_mask(ctx_addr).expect("readable ctx");
-        assert_eq!(mask & (1u64 << 2), 0);
-        assert_ne!(mask & (1u64 << 18), 0);
-
-        // Simulate CURLOPT_SSL_CTX_FUNCTION installing app_verify_callback at word 18.
-        let fake_code_base = 0x4000_0000usize;
-        let fake_cb = fake_code_base + 0x1234;
-        ctx_mem[18] = fake_cb;
-        let ranges = [(fake_code_base, 0x10_0000)];
-
-        let found = find_new_ctx_code_cb(ctx_addr, mask, &ranges);
-        assert_eq!(
-            found,
-            Some((ctx_addr + 18 * std::mem::size_of::<usize>(), fake_cb))
-        );
-
-        // Non-code pointer should not match.
-        ctx_mem[18] = 0x9999;
-        assert_eq!(
-            find_new_ctx_code_cb(ctx_mem.as_ptr() as usize, mask, &ranges),
-            None
-        );
-    }
-
-    #[test]
-    fn connect_guard_clears_and_restores_app_verify_and_handles_reentrancy() {
-        let mut slot: usize = 0xDEAD_BEEF;
-        let slot_addr = (&raw mut slot) as usize;
-
-        // Non-PeerParty connection must not clear slot.
-        {
-            let _g = ConnectGuard::enter(false, 0x1234, Some((slot_addr, 0xDEAD_BEEF)));
-            assert_eq!(slot, 0xDEAD_BEEF);
-            assert_eq!(CONNECT_CTX.get(), (false, 0x1234));
-        }
-        assert_eq!(slot, 0xDEAD_BEEF);
-        assert_eq!(CONNECT_CTX.get(), (false, 0));
-
-        // PeerParty connection clears slot, nested re-entrant call leaves it 0 and
-        // does not restore early, outer drop restores original callback.
-        {
-            let _outer = ConnectGuard::enter(true, 0x5678, Some((slot_addr, 0xDEAD_BEEF)));
-            assert_eq!(slot, 0);
-            assert_eq!(CONNECT_CTX.get(), (true, 0x5678));
-            {
-                let _inner = ConnectGuard::enter(true, 0x5678, Some((slot_addr, 0xDEAD_BEEF)));
-                assert_eq!(slot, 0);
-            }
-            assert_eq!(slot, 0, "inner drop must not prematurely restore slot");
-        }
-        assert_eq!(slot, 0xDEAD_BEEF, "outer drop must restore callback");
-        assert_eq!(CONNECT_CTX.get(), (false, 0));
-    }
-}
+#[path = "auto_tests.rs"]
+mod tests;

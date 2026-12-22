@@ -115,14 +115,15 @@ fn a_child_left_alone_gets_no_peerparty_variables() {
     let block: Vec<u16> = "A=1\0peerparty_room=PP1-x\0PEERPARTY_PIPE=p\0B=2\0\0"
         .encode_utf16()
         .collect();
+    // SAFETY: `block` is a double-NUL-terminated UTF-16 environment block.
     let out = unsafe { filter_block(block.as_ptr()) }.expect("ours were in it");
     assert_eq!(String::from_utf16(&out).unwrap(), "A=1\0B=2\0\0");
     let ansi = b"A=1\0B=2\0\0";
-    assert!(
-        unsafe { filter_block(ansi.as_ptr()) }.is_none(),
-        "nothing to take out"
-    );
+    // SAFETY: `ansi` is a double-NUL-terminated ANSI environment block.
+    let filtered = unsafe { filter_block(ansi.as_ptr()) };
+    assert!(filtered.is_none(), "nothing to take out");
     let only = b"PEERPARTY_ROOM=x\0\0";
+    // SAFETY: `only` is a double-NUL-terminated ANSI environment block.
     assert_eq!(unsafe { filter_block(only.as_ptr()) }.unwrap(), b"\0\0");
 }
 
@@ -556,6 +557,7 @@ fn companion_env_strips_ui_and_injects_server_vars() {
         ("PEERPARTY_GAME", "terraria".to_string()),
         ("PEERPARTY_COMPANION_OF", "a1b2c3".to_string()),
     ];
+    // SAFETY: `wide` is a double-NUL-terminated UTF-16 environment block.
     let out = unsafe { companion_block(wide.as_ptr(), &extras, |s, o| o.extend(s.encode_utf16())) };
     let text = String::from_utf16_lossy(&out);
     let entries: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
@@ -603,9 +605,11 @@ fn companion_env_strips_ui_and_injects_server_vars() {
     // ANSI block + empty-result double-NUL termination.
     let ansi = b"PEERPARTY_PIPE=x\0KEEP=1\0\0";
     let out_ansi =
+        // SAFETY: `ansi` is a double-NUL-terminated ANSI environment block.
         unsafe { companion_block(ansi.as_ptr(), &[], |s, o| o.extend_from_slice(s.as_bytes())) };
     assert_eq!(out_ansi, b"KEEP=1\0\0");
     let all_stripped = b"PEERPARTY_PIPE=x\0\0";
+    // SAFETY: `all_stripped` is a double-NUL-terminated ANSI environment block.
     let out_empty = unsafe {
         companion_block(all_stripped.as_ptr(), &[], |s, o| {
             o.extend_from_slice(s.as_bytes())
@@ -946,10 +950,8 @@ fn dir_has_sdk_dll_detects_known_sdks() {
     let exe = base.join("helper.exe");
     fs::write(&exe, b"").unwrap();
     assert!(!dir_has_sdk_dll(&exe.to_string_lossy()));
-
     fs::write(base.join("custom_audio.dll"), b"").unwrap();
     assert!(!dir_has_sdk_dll(&exe.to_string_lossy()));
-
     for dll in [
         "discord_partner_sdk.dll",
         "discord_game_sdk.dll",
@@ -977,7 +979,6 @@ fn external_launcher_hands_over_to_in_tree_game_even_after_sdk() {
     let pkgs = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
     let pkg_game = norm_path(r"C:\XboxGames\Some Game\Content\game.exe");
     let v = |p, me, pk: &[String], rt, col| verdict(p, "", Some(me), false, pk, rt, &[], true, col);
-
     assert_eq!(v(&game, &ext, &[], r, true), Ok(Follow::HandOver));
     assert_eq!(v(&game, &ext, &[], r, false), Ok(Follow::HandOver));
     assert_eq!(v(&pkg_game, &ext, &pkgs, None, true), Ok(Follow::HandOver));

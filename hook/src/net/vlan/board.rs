@@ -22,11 +22,13 @@ pub(super) fn open_board(game_key: &str) -> Option<BoardMapping> {
     let tag = fnv1a_hex(game_key);
     let shm_name = wide(&format!("Local\\peerparty-vlan-{tag}"));
     let mtx_name = wide(&format!("Local\\peerparty-vlan-mtx-{tag}"));
+    // SAFETY: `mtx_name` is a NUL-terminated UTF-16 string valid for the call.
     let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mtx_name.as_ptr()) };
     if mutex.is_null() || mutex == INVALID_HANDLE_VALUE {
         return None;
     }
     let size = size_of::<VlanBoardShm>() as u32;
+    // SAFETY: `shm_name` is a NUL-terminated UTF-16 string and `size` fits in `u32`.
     let mapping = unsafe {
         CreateFileMappingW(
             INVALID_HANDLE_VALUE,
@@ -38,11 +40,14 @@ pub(super) fn open_board(game_key: &str) -> Option<BoardMapping> {
         )
     };
     if mapping.is_null() || mapping == INVALID_HANDLE_VALUE {
+        // SAFETY: `mutex` is a valid non-null handle owned by this function on failure.
         unsafe { CloseHandle(mutex) };
         return None;
     }
+    // SAFETY: `mapping` is a valid file mapping of at least `size` bytes.
     let view = unsafe { MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size as usize) };
     if view.Value.is_null() {
+        // SAFETY: `mapping` and `mutex` are valid handles owned by this function on failure.
         unsafe {
             CloseHandle(mapping);
             CloseHandle(mutex);
@@ -56,6 +61,7 @@ pub(super) fn open_board(game_key: &str) -> Option<BoardMapping> {
     };
     with_board(&b, |shm| {
         if shm.magic != BOARD_MAGIC || shm.version != BOARD_VERSION {
+            // SAFETY: Holding `b.mutex`; `shm` points to a mapped `VlanBoardShm` region.
             unsafe { std::ptr::write_bytes(shm as *mut VlanBoardShm, 0, 1) };
             shm.magic = BOARD_MAGIC;
             shm.version = BOARD_VERSION;
@@ -68,16 +74,19 @@ struct BoardMutexGuard(HANDLE);
 
 impl Drop for BoardMutexGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is the mutex acquired by `WaitForSingleObject` in `with_board`.
         unsafe { ReleaseMutex(self.0) };
     }
 }
 
 pub(super) fn with_board<R>(b: &BoardMapping, f: impl FnOnce(&mut VlanBoardShm) -> R) -> Option<R> {
+    // SAFETY: `b.mutex` is a valid mutex handle kept alive for the lifetime of `b`.
     let w = unsafe { WaitForSingleObject(b.mutex, 200) };
     if w != WAIT_OBJECT_0 && w != WAIT_ABANDONED {
         return None;
     }
     let _guard = BoardMutexGuard(b.mutex);
+    // SAFETY: `b.mutex` provides cross-process exclusive access to the mapped `VlanBoardShm`.
     Some(f(unsafe { &mut *b.ptr }))
 }
 
@@ -85,15 +94,19 @@ pub(super) fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
+    // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
     if pid == unsafe { GetCurrentProcessId() } {
         return true;
     }
+    // SAFETY: `OpenProcess` is safe to call with any non-zero PID.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return false;
     }
     let mut code = 0u32;
+    // SAFETY: `h` is a valid process handle and `code` is a writable `u32`.
     let ok = unsafe { GetExitCodeProcess(h, &mut code) } != 0 && code == STILL_ACTIVE as u32;
+    // SAFETY: `h` is a valid handle owned by this function.
     unsafe { CloseHandle(h) };
     ok
 }
@@ -135,6 +148,7 @@ pub(super) fn claim_slot(
         let Some(b) = board else {
             return fallback;
         };
+        // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
         let pid = unsafe { GetCurrentProcessId() };
         return with_board(b, |shm| {
             for (i, s) in shm.slots.iter_mut().enumerate().rev() {
@@ -151,6 +165,7 @@ pub(super) fn claim_slot(
         if let Some(b) = board
             && (s as usize) < MAX_SLOTS
         {
+            // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
             let pid = unsafe { GetCurrentProcessId() };
             with_board(b, |shm| {
                 let entry = &mut shm.slots[s as usize];
@@ -165,6 +180,7 @@ pub(super) fn claim_slot(
         return s;
     }
     let Some(b) = board else { return 0 };
+    // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
     let pid = unsafe { GetCurrentProcessId() };
     with_board(b, |shm| {
         for (i, s) in shm.slots.iter_mut().enumerate() {
@@ -185,6 +201,7 @@ pub(super) fn register_in_board(
     virtual_ip: Ipv4Addr,
     backing_ip: Ipv4Addr,
 ) {
+    // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
     let pid = unsafe { GetCurrentProcessId() };
     with_board(b, |shm| {
         let s = &mut shm.slots[slot];
@@ -201,6 +218,7 @@ pub(super) fn register_in_board(
 }
 
 pub(super) fn unregister_from_board(b: &BoardMapping, slot: usize) {
+    // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
     let pid = unsafe { GetCurrentProcessId() };
     with_board(b, |shm| {
         let s = &mut shm.slots[slot];

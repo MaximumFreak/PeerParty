@@ -8,6 +8,7 @@ use crate::sys::detour::{Armed, DetourSlot};
 use crate::sys::win::{LastErrorGuard, proc_addr, wide};
 
 fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
+    // SAFETY: `wide(name)` is a NUL-terminated UTF-16 string alive for the duration of the call.
     let m =
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide(name).as_ptr()) };
     (!m.is_null()).then_some(m)
@@ -72,11 +73,13 @@ pub fn install() -> usize {
 fn dispatch(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
     let _err = LastErrorGuard::new();
     crate::net::ipfwd::overlapped_result(ol as usize, ok);
+    // SAFETY: Forwards caller-provided overlapped completion pointers from `GetOverlappedResult{,Ex}` to HID dispatch.
     unsafe { crate::input::hid::on_overlapped_result(h, ol, n, ok) };
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_result(h: usize, ol: *mut Overlapped, n: *mut u32, wait: i32) -> i32 {
+        // SAFETY: Forwards caller-provided `GetOverlappedResult` arguments unchanged to the original function.
         let ok = HOOKS.result.call_or(0, |hook| unsafe { hook.call(h, ol, n, wait) });
         dispatch(h, ol, n, ok != 0);
         ok
@@ -85,6 +88,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_result_ex(h: usize, ol: *mut Overlapped, n: *mut u32, ms: u32, alertable: i32) -> i32 {
+        // SAFETY: Forwards caller-provided `GetOverlappedResultEx` arguments unchanged to the original function.
         let ok = HOOKS.result_ex.call_or(0, |hook| unsafe { hook.call(h, ol, n, ms, alertable) });
         dispatch(h, ol, n, ok != 0);
         ok

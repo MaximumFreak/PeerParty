@@ -19,6 +19,7 @@ fn grant_event(pid: u32) -> Vec<u16> {
 /// In the parent, before the child `pid` runs: the event it signals once it is the game
 /// (and its grant, `grant_event`, made with it).
 pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
+    // SAFETY: `grant_event(pid)` is a NUL-terminated UTF-16 string live for the call.
     let grant = unsafe {
         windows_sys::Win32::System::Threading::CreateEventW(
             std::ptr::null(),
@@ -35,6 +36,7 @@ pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
         return None;
     }
     STATE.push_grant(pid, grant as usize);
+    // SAFETY: `follow_event(pid)` is a NUL-terminated UTF-16 string live for the call.
     let event = unsafe {
         windows_sys::Win32::System::Threading::CreateEventW(
             std::ptr::null(),
@@ -51,6 +53,7 @@ pub(super) fn make_follow_event(pid: u32) -> Option<usize> {
         // Nothing will hand over to this child, so nothing would ever take its grant
         // back: left listed, a starter would look pending for the whole run.
         STATE.retain_grants_without(pid);
+        // SAFETY: `grant` was just created and is non-null; we do not use it again.
         unsafe { windows_sys::Win32::Foundation::CloseHandle(grant) };
         return None;
     }
@@ -68,7 +71,10 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
     };
     // Our own handle to the child: the caller may close the one CreateProcess gave it.
     let mut child: HANDLE = std::ptr::null_mut();
+    // SAFETY: `GetCurrentProcess` returns the pseudo-handle for the current process.
     let me = unsafe { GetCurrentProcess() };
+    // SAFETY: `me` and `process` are handles from the current process / `CreateProcess`, and
+    // `child` is a valid out-parameter.
     let dup = unsafe {
         DuplicateHandle(
             me,
@@ -90,6 +96,7 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
                 .filter(|&h| h != 0)
                 .map(|h| h as HANDLE)
                 .collect();
+            // SAFETY: `handles` contains only valid open event/process handles live for the wait.
             let claimed = unsafe {
                 WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE)
             } == 0;
@@ -112,11 +119,13 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
                     }
                     crate::ipc::hand_over();
                     if let Some(g) = grant {
+                        // SAFETY: `g` is a valid event handle removed from `STATE`.
                         unsafe { windows_sys::Win32::System::Threading::SetEvent(g as _) };
                     }
                 }
             }
             for h in handles.into_iter().chain(grant.map(|g| g as HANDLE)) {
+                // SAFETY: Each handle is owned exclusively by this waiter thread and closed once.
                 unsafe { CloseHandle(h) };
             }
         })
@@ -129,6 +138,7 @@ pub(super) fn hand_over_when_claimed(event: usize, process: usize, pid: u32, ima
             .chain(grant)
             .map(|h| h as HANDLE)
         {
+            // SAFETY: Thread spawn failed, so this function owns each handle and closes it once.
             unsafe { CloseHandle(h) };
         }
     }
@@ -170,11 +180,17 @@ fn parent_process() -> Option<usize> {
         pid: usize,
         parent: usize,
     }
+    // SAFETY: `ntdll.dll` is a static NUL-terminated UTF-16 module name live for the call.
     let ntdll = unsafe { GetModuleHandleW(wide("ntdll.dll").as_ptr()) };
+    // SAFETY: `ntdll` is the loaded `ntdll.dll` handle and the symbol name is a static C string.
     let f = unsafe { GetProcAddress(ntdll, c"NtQueryInformationProcess".as_ptr().cast()) }?;
+    // SAFETY: `NtQueryInformationProcess` matches this `extern "system"` signature for class 0.
     let query: unsafe extern "system" fn(isize, u32, *mut BasicInfo, u32, *mut u32) -> i32 =
         unsafe { std::mem::transmute(f) };
+    // SAFETY: `BasicInfo` is a `repr(C)` struct of integer fields valid when zero-initialized.
     let mut info: BasicInfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `GetCurrentProcess` returns the pseudo-handle for this process and `info` is a
+    // writable `BasicInfo` buffer of exact size `size_of::<BasicInfo>()`.
     if unsafe {
         query(
             GetCurrentProcess() as isize,
@@ -190,6 +206,7 @@ fn parent_process() -> Option<usize> {
     // Query rights too: `claim_later` asks the handle for the parent's id, and
     // GetProcessId answers 0 on a handle that can only be waited on.
     use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+    // SAFETY: `info.parent` is the parent PID returned by `NtQueryInformationProcess`.
     let mut h = unsafe {
         OpenProcess(
             PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -198,6 +215,7 @@ fn parent_process() -> Option<usize> {
         )
     };
     if h.is_null() {
+        // SAFETY: `info.parent` is the parent PID returned by `NtQueryInformationProcess`.
         h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, info.parent as u32) };
     }
     (!h.is_null()).then_some(h as usize)
@@ -222,9 +240,13 @@ fn game_window() -> bool {
         found: bool,
     }
     unsafe extern "system" fn each(w: HWND, look: LPARAM) -> i32 {
+        // SAFETY: `EnumWindows` passes back `&mut look` from `game_window` synchronously on this
+        // thread.
         let look = unsafe { &mut *(look as *mut Look) };
         let mut pid = 0u32;
+        // SAFETY: `w` is a window handle from `EnumWindows` and `pid` is a valid out-parameter.
         unsafe { GetWindowThreadProcessId(w, &mut pid) };
+        // SAFETY: `w` is a window handle provided by `EnumWindows`.
         if pid != std::process::id() || unsafe { IsWindowVisible(w) } == 0 {
             return 1;
         }
@@ -234,6 +256,7 @@ fn game_window() -> bool {
             right: 0,
             bottom: 0,
         };
+        // SAFETY: `w` is a window handle from `EnumWindows` and `r` is a valid out-parameter.
         if unsafe { GetWindowRect(w, &mut r) } != 0
             && r.right - r.left >= look.min.0
             && r.bottom - r.top >= look.min.1
@@ -247,6 +270,7 @@ fn game_window() -> bool {
         min: game_window_min(crate::window::virtual_size()),
         found: false,
     };
+    // SAFETY: `each` is our `extern "system"` callback and `look` outlives the synchronous call.
     unsafe { EnumWindows(Some(each), &mut look as *mut Look as LPARAM) };
     look.found
 }
@@ -268,12 +292,15 @@ pub(super) fn signal_parent_handover() {
         return;
     }
     let pid = std::process::id();
+    // SAFETY: `follow_event(pid)` is a NUL-terminated UTF-16 string live for the call.
     let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, follow_event(pid).as_ptr()) };
     if event.is_null() {
         return;
     }
+    // SAFETY: `grant_event(pid)` is a NUL-terminated UTF-16 string live for the call.
     let grant = unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(pid).as_ptr()) };
     let parent = parent_process();
+    // SAFETY: `event` is a valid open handle owned by this function and closed once.
     unsafe {
         SetEvent(event);
         CloseHandle(event);
@@ -283,12 +310,14 @@ pub(super) fn signal_parent_handover() {
         if let Some(p) = parent {
             handles.push(p as _);
         }
+        // SAFETY: `handles` contains valid open handles live for the wait; `grant` is closed once.
         unsafe {
             WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, 5_000);
             CloseHandle(grant);
         }
     }
     if let Some(p) = parent {
+        // SAFETY: `p` is a valid open process handle owned by this function and closed once.
         unsafe { CloseHandle(p as _) };
     }
 }
@@ -302,6 +331,7 @@ pub fn claim_later() -> bool {
         EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
     };
     const SYNCHRONIZE: u32 = 0x0010_0000;
+    // SAFETY: `follow_event(...)` is a NUL-terminated UTF-16 string live for the call.
     let event = unsafe {
         OpenEventW(
             EVENT_MODIFY_STATE,
@@ -317,6 +347,7 @@ pub fn claim_later() -> bool {
     let parent = parent_process();
     // A slot the starter holds is ours once this is the game (`give_up_lan` there).
     if let Some(p) = parent {
+        // SAFETY: `p` is a valid open process handle returned by `parent_process()`.
         let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(p as _) };
         if pid != 0 {
             peerparty_core::take_slot_from(pid);
@@ -331,6 +362,7 @@ pub fn claim_later() -> bool {
             let why = loop {
                 // A program this one started took the pipe first: nothing to claim.
                 if crate::ipc::handed_over() {
+                    // SAFETY: `event` and `parent` are owned by this thread and closed once.
                     unsafe {
                         CloseHandle(event as _);
                         if let Some(p) = parent {
@@ -345,6 +377,7 @@ pub fn claim_later() -> bool {
                 if game_window() {
                     break "it shows a game-sized window";
                 }
+                // SAFETY: `p` is a valid open process handle owned by this thread.
                 if parent.is_none_or(|p| unsafe { WaitForSingleObject(p as _, 0) } == 0) {
                     break "the program that started it has ended";
                 }
@@ -353,8 +386,10 @@ pub fn claim_later() -> bool {
             log!("child: this is the game ({why}): asking for the launcher's pipe");
             // The parent's answer: its grant (no other program took the overlay first), or
             // its end (then nothing else holds the pipe).
+            // SAFETY: `grant_event(...)` is a NUL-terminated UTF-16 string live for the call.
             let grant =
                 unsafe { OpenEventW(SYNCHRONIZE, 0, grant_event(std::process::id()).as_ptr()) };
+            // SAFETY: `event` is a valid open event handle owned by this thread and closed once.
             unsafe {
                 SetEvent(event as _);
                 CloseHandle(event as _);
@@ -363,10 +398,12 @@ pub fn claim_later() -> bool {
                 (true, _) | (_, None) => true,
                 (false, Some(p)) => {
                     let handles = [grant, p as _];
+                    // SAFETY: `grant` and `p` are both valid open handles for the wait.
                     let r = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 10_000) };
                     r == 0 || r == 1
                 }
             };
+            // SAFETY: `grant` (if non-null) and `parent` (if Some) are owned here and closed once.
             unsafe {
                 if !grant.is_null() {
                     CloseHandle(grant);
@@ -383,6 +420,7 @@ pub fn claim_later() -> bool {
         })
     {
         log!("child: could not start claim waiter: {e}; connecting IPC directly");
+        // SAFETY: Thread spawn failed, so this function owns `event` and `parent` and closes them.
         unsafe {
             CloseHandle(event as _);
             if let Some(p) = parent {

@@ -122,6 +122,7 @@ pub(super) fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi
         if !crate::sys::win::readable(addr, unit_size) {
             return false;
         }
+        // SAFETY: `readable(addr, unit_size)` verified the memory is mapped and readable for `unit_size` bytes.
         let c = unsafe {
             if wide_name {
                 std::ptr::read_unaligned(addr as *const u16)
@@ -141,6 +142,7 @@ pub(super) fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi
 /// collection store; the real store itself if anything fails.
 fn with_our_root(real: *mut core::ffi::c_void, ca: &RootCa) -> *mut core::ffi::c_void {
     use windows_sys::Win32::Security::Cryptography::CertAddStoreToCollection;
+    // SAFETY: `real` is a valid open store handle and `ca.context` is a valid long-lived Root CA cert context; handles are closed along every path.
     unsafe {
         let mem = CertOpenStore(CERT_STORE_PROV_MEMORY as _, 0, 0, 0, ptr::null());
         if mem.is_null() {
@@ -187,6 +189,7 @@ crate::sys::ffi::ffi_fn! {
         // A system store opens its physical stores (.Default, .LocalMachine, .GroupPolicy and
         // so on) through CertOpenStore again: only the outermost call is the game's.
         let (_guard, nested) = enter_making_guard();
+        // SAFETY: Forwards caller-provided `CertOpenStore` arguments unchanged to the original function.
         let store = STATE.open_store.call_or(ptr::null_mut(), |hook| unsafe {
             hook.call(provider, encoding, prov, flags, para)
         });

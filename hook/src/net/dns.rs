@@ -246,6 +246,7 @@ fn a_record(
         reserved: 0,
         ip: u32::from_ne_bytes(ip.octets()),
     };
+    // SAFETY: `copy` is `dnsapi!DnsRecordCopyEx` and `rec` is a valid initialized `DnsRecord` for the call duration.
     let made = unsafe { copy(&rec, charset, charset) };
     (!made.is_null()).then_some(made)
 }
@@ -253,22 +254,27 @@ fn a_record(
 pub fn attach_winsock(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "getaddrinfo", |addr| {
+        // SAFETY: `addr` is the `getaddrinfo` export matching `GetAddrInfoA`'s signature.
         let target: GetAddrInfoA = unsafe { std::mem::transmute(addr) };
         arm(&HOOKS.gai, target, detour_gai, "getaddrinfo")
     });
     n += hook_one(exports, "GetAddrInfoW", |addr| {
+        // SAFETY: `addr` is the `GetAddrInfoW` export matching `GetAddrInfoW`'s signature.
         let target: GetAddrInfoW = unsafe { std::mem::transmute(addr) };
         arm(&HOOKS.gaiw, target, detour_gaiw, "GetAddrInfoW")
     });
     n += hook_one(exports, "GetAddrInfoExW", |addr| {
+        // SAFETY: `addr` is the `GetAddrInfoExW` export matching `GetAddrInfoExW`'s signature.
         let target: GetAddrInfoExW = unsafe { std::mem::transmute(addr) };
         arm(&HOOKS.gaiexw, target, detour_gaiexw, "GetAddrInfoExW")
     });
     n += hook_one(exports, "GetAddrInfoExA", |addr| {
+        // SAFETY: `addr` is the `GetAddrInfoExA` export matching `GetAddrInfoExA`'s signature.
         let target: GetAddrInfoExA = unsafe { std::mem::transmute(addr) };
         arm(&HOOKS.gaiexa, target, detour_gaiexa, "GetAddrInfoExA")
     });
     n += hook_one(exports, "gethostbyname", |addr| {
+        // SAFETY: `addr` is the `gethostbyname` export matching `GetHostByName`'s signature.
         let target: GetHostByName = unsafe { std::mem::transmute(addr) };
         arm(&HOOKS.ghbn, target, detour_ghbn, "gethostbyname")
     });
@@ -278,21 +284,25 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
 pub fn attach_dnsapi(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "DnsQuery_A", |addr| {
+        // SAFETY: `addr` is the `DnsQuery_A` export matching `DnsQueryA`'s signature.
         let target: DnsQueryA = unsafe { std::mem::transmute(addr) };
         arm(&HOOKS.dnsa, target, detour_dnsa, "DnsQuery_A")
     });
     n += hook_one(exports, "DnsQuery_W", |addr| {
+        // SAFETY: `addr` is the `DnsQuery_W` export matching `DnsQueryW`'s signature.
         let target: DnsQueryW = unsafe { std::mem::transmute(addr) };
         arm(&HOOKS.dnsw, target, detour_dnsw, "DnsQuery_W")
     });
     if let Some(e) = exports.iter().find(|e| e.name == "DnsRecordCopyEx") {
         let _ = HOOKS
             .record_copy
+            // SAFETY: `e.addr` is the `DnsRecordCopyEx` export matching `RecordCopyEx`'s signature.
             .set(unsafe { std::mem::transmute::<*const (), RecordCopyEx>(e.addr) });
     }
     // Windows 8 and later.
     if exports.iter().any(|e| e.name == "DnsQueryEx") {
         n += hook_one(exports, "DnsQueryEx", |addr| {
+            // SAFETY: `addr` is the `DnsQueryEx` export matching `DnsQueryEx`'s signature.
             let target: DnsQueryEx = unsafe { std::mem::transmute(addr) };
             arm(&HOOKS.dnsex, target, detour_dnsex, "DnsQueryEx")
         });
@@ -358,6 +368,7 @@ fn extract_dns_record_v4s(head: *const DnsRecord) -> Vec<std::net::Ipv4Addr> {
         if cur.is_null() || !read::readable(cur as usize, std::mem::size_of::<DnsRecord>()) {
             break;
         }
+        // SAFETY: `read::readable` verified at least `size_of::<DnsRecord>()` readable bytes at `cur`.
         let rec = unsafe { cur.read_unaligned() };
         if rec.ty == DNS_TYPE_A && rec.data_len == 4 {
             let ip = std::net::Ipv4Addr::from(rec.ip.to_ne_bytes());
@@ -388,20 +399,24 @@ fn extract_hostent_v4s(he: *const u8) -> Vec<std::net::Ipv4Addr> {
     if he.is_null() || !read::readable(he as usize, std::mem::size_of::<HostEnt>()) {
         return Vec::new();
     }
+    // SAFETY: `read::readable` verified at least `size_of::<HostEnt>()` readable bytes at `he`.
     let ent = unsafe { he.cast::<HostEnt>().read_unaligned() };
     if ent.addrtype != AF_INET || ent.length != 4 || ent.addr_list.is_null() {
         return Vec::new();
     }
     let mut ips = Vec::new();
     for i in 0..16usize {
+        // SAFETY: Pointer arithmetic stays within the `h_addr_list` array terminated by a null pointer and guarded by `read::readable`.
         let slot = unsafe { ent.addr_list.add(i) };
         if !read::readable(slot as usize, std::mem::size_of::<*const u8>()) {
             break;
         }
+        // SAFETY: `read::readable` verified pointer-sized readability at `slot`.
         let addr_ptr = unsafe { slot.read_unaligned() };
         if addr_ptr.is_null() || !read::readable(addr_ptr as usize, 4) {
             break;
         }
+        // SAFETY: `read::readable` verified 4 readable bytes at `addr_ptr`.
         let octets = unsafe { addr_ptr.cast::<[u8; 4]>().read_unaligned() };
         let ip = std::net::Ipv4Addr::from(octets);
         if !ip.is_loopback() && !ip.is_unspecified() {
@@ -545,6 +560,10 @@ impl DnsChar for u16 {
     }
 }
 
+/// # Safety
+///
+/// `node`, `service`, and `result` (when non-null) must be valid pointers for the
+/// lifetime of the underlying `getaddrinfo`/`GetAddrInfoW` call.
 unsafe fn gai_impl<C: DnsChar>(
     label: &'static str,
     node: *const C,
@@ -569,6 +588,7 @@ unsafe fn gai_impl<C: DnsChar>(
     }
     let _err = LastErrorGuard::new();
     let addrs = if rc == 0 && !result.is_null() {
+        // SAFETY: `result` is non-null and `call` succeeded, initializing `*result`.
         read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
     } else {
         String::new()
@@ -580,6 +600,10 @@ unsafe fn gai_impl<C: DnsChar>(
     rc
 }
 
+/// # Safety
+///
+/// `name`, `service`, `result`, and `overlapped` (when non-null) must be valid pointers
+/// for the lifetime of the underlying `GetAddrInfoEx*` call.
 unsafe fn gaiex_impl<C: DnsChar>(
     label: &'static str,
     name: *const C,
@@ -607,6 +631,7 @@ unsafe fn gaiex_impl<C: DnsChar>(
     let _err = LastErrorGuard::new();
     // Overlapped lookups complete later; the addresses aren't filled in yet.
     let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
+        // SAFETY: `result` is non-null and synchronous `call` succeeded, initializing `*result`.
         read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFOEX_NEXT)
     } else {
         String::new()
@@ -618,6 +643,10 @@ unsafe fn gaiex_impl<C: DnsChar>(
     rc
 }
 
+/// # Safety
+///
+/// `name` and `results` (when non-null) must be valid pointers for the underlying
+/// `DnsQuery_*` call; `results` must be writable when non-null.
 unsafe fn dns_query_impl<C: DnsChar>(
     label: &'static str,
     name: *const C,
@@ -633,10 +662,12 @@ unsafe fn dns_query_impl<C: DnsChar>(
         log!("{label} host={host} type={ty} -> answered here");
         return match answer {
             Ok(r) => {
+                // SAFETY: Caller guarantees `results` is a valid writable out-pointer.
                 unsafe { *results = r.cast() };
                 0
             }
             Err(code) => {
+                // SAFETY: Caller guarantees `results` is a valid writable out-pointer.
                 unsafe { *results = std::ptr::null_mut() };
                 code
             }
@@ -651,16 +682,19 @@ unsafe fn dns_query_impl<C: DnsChar>(
     {
         return match answer {
             Ok(r) => {
+                // SAFETY: Caller guarantees `results` is a valid writable out-pointer.
                 unsafe { *results = r.cast() };
                 0
             }
             Err(code) => {
+                // SAFETY: Caller guarantees `results` is a valid writable out-pointer.
                 unsafe { *results = std::ptr::null_mut() };
                 code
             }
         };
     }
     if rc == 0 && !results.is_null() {
+        // SAFETY: `results` is non-null and `call` succeeded, initializing `*results`.
         note_dns_records(unsafe { *results }.cast());
     }
     log::throttled_key((label, &host, &ty), 4, |n| {
@@ -677,6 +711,7 @@ crate::sys::ffi::ffi_fn! {
         result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = HOOKS.gai.get() else { return 11001 };
+        // SAFETY: Forwards caller-provided Winsock arguments directly to the real `getaddrinfo`.
         unsafe { gai_impl("dns getaddrinfo", node, service, result, |n| hook.call(n, service, hints, result)) }
     }
 }
@@ -689,6 +724,7 @@ crate::sys::ffi::ffi_fn! {
         result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiw.get() else { return 11001 };
+        // SAFETY: Forwards caller-provided Winsock arguments directly to the real `GetAddrInfoW`.
         unsafe { gai_impl("dns GetAddrInfoW", node, service, result, |n| hook.call(n, service, hints, result)) }
     }
 }
@@ -707,6 +743,7 @@ crate::sys::ffi::ffi_fn! {
         handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiexw.get() else { return 11001 };
+        // SAFETY: Forwards caller-provided Winsock arguments directly to the real `GetAddrInfoExW`.
         unsafe {
             gaiex_impl("dns GetAddrInfoExW", name, service, result, overlapped, |n| {
                 hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
@@ -725,6 +762,7 @@ crate::sys::ffi::ffi_fn! {
         reserved: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = HOOKS.dnsa.get() else { return 9003 };
+        // SAFETY: Forwards caller-provided `dnsapi` arguments directly to the real `DnsQuery_A`.
         unsafe { dns_query_impl("dns DnsQuery_A", name, ty, results, || hook.call(name, ty, options, extra, results, reserved)) }
     }
 }
@@ -739,6 +777,7 @@ crate::sys::ffi::ffi_fn! {
         reserved: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = HOOKS.dnsw.get() else { return 9003 };
+        // SAFETY: Forwards caller-provided `dnsapi` arguments directly to the real `DnsQuery_W`.
         unsafe { dns_query_impl("dns DnsQuery_W", name, ty, results, || hook.call(name, ty, options, extra, results, reserved)) }
     }
 }
@@ -757,6 +796,7 @@ crate::sys::ffi::ffi_fn! {
         handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiexa.get() else { return 11001 };
+        // SAFETY: Forwards caller-provided Winsock arguments directly to the real `GetAddrInfoExA`.
         unsafe {
             gaiex_impl("dns GetAddrInfoExA", name, service, result, overlapped, |n| {
                 hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
@@ -778,12 +818,14 @@ crate::sys::ffi::ffi_fn! {
         let host = host_a(name);
         // gethostbyname takes a dotted address too; NULL and "" both resolve the local host.
         let redirected = redirect_a(ghbn_lookup_host(name, &host));
+        // SAFETY: Forwards `redirected` (static interned C string) or caller's `name` to real `gethostbyname`.
         let mut r = unsafe { hook.call(redirected.unwrap_or(name)) };
         if r.is_null()
             && redirected.is_none()
             && !name.is_null()
             && let Some(probe) = probe_a(&host)
         {
+            // SAFETY: `probe` is a static interned C string.
             r = unsafe { hook.call(probe) };
         }
         let _err = LastErrorGuard::new();
@@ -801,6 +843,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_dnsex(req: *const DnsQueryRequest, res: *mut DnsQueryResult, cancel: *mut core::ffi::c_void) -> i32 {
         let Some(hook) = HOOKS.dnsex.get() else { return 9003 };
         if !req.is_null() && !res.is_null() {
+            // SAFETY: `req` is non-null and points to a valid `DnsQueryRequest` per `DnsQueryEx` contract.
             let (name, ty) = unsafe { ((*req).name, (*req).ty) };
             let host = host_w(name);
             if !name.is_null()
@@ -812,6 +855,7 @@ crate::sys::ffi::ffi_fn! {
                     Ok(r) => (0, r),
                     Err(code) => (code, std::ptr::null_mut()),
                 };
+                // SAFETY: `res` is non-null and writable per `DnsQueryEx` contract.
                 unsafe {
                     (*res).status = status;
                     (*res).records = records;
@@ -819,13 +863,16 @@ crate::sys::ffi::ffi_fn! {
                 return status;
             }
         }
+        // SAFETY: Forwards caller-provided `DnsQueryEx` arguments directly to the real function.
         let rc = unsafe { hook.call(req, res, cancel) };
         let _err = LastErrorGuard::new();
         if rc != 0
             && !req.is_null()
             && !res.is_null()
+            // SAFETY: `req` is non-null and points to a valid `DnsQueryRequest`.
             && unsafe { (*req).callback.is_null() }
         {
+            // SAFETY: `req` is non-null and points to a valid `DnsQueryRequest`.
             let (name, ty) = unsafe { ((*req).name, (*req).ty) };
             let host = host_w(name);
             if !name.is_null()
@@ -835,6 +882,7 @@ crate::sys::ffi::ffi_fn! {
                     Ok(r) => (0, r),
                     Err(code) => (code, std::ptr::null_mut()),
                 };
+                // SAFETY: `res` is non-null and writable per `DnsQueryEx` contract.
                 unsafe {
                     (*res).status = status;
                     (*res).records = records;
@@ -843,6 +891,7 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         if rc == 0 && !res.is_null() {
+            // SAFETY: `res` is non-null and `hook.call` succeeded, initializing `(*res).records`.
             note_dns_records(unsafe { (*res).records });
         }
         rc
@@ -850,164 +899,5 @@ crate::sys::ffi::ffi_fn! {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The record dnsapi makes from ours reads back as an A record for the name and
-    /// address, and frees as any DnsQuery answer does.
-    #[test]
-    fn an_answer_is_a_record_dnsapi_made() {
-        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-        let lib: Vec<u16> = "dnsapi.dll".encode_utf16().chain(Some(0)).collect();
-        let m = unsafe { LoadLibraryW(lib.as_ptr()) };
-        assert!(!m.is_null());
-        let copy: RecordCopyEx = unsafe {
-            std::mem::transmute(GetProcAddress(m, c"DnsRecordCopyEx".as_ptr().cast()).unwrap())
-        };
-        let free: unsafe extern "system" fn(*mut core::ffi::c_void, u32) =
-            unsafe { std::mem::transmute(GetProcAddress(m, c"DnsFree".as_ptr().cast()).unwrap()) };
-        let name: Vec<u16> = "titleid.playfabapi.com"
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let r = a_record(
-            copy,
-            std::net::Ipv4Addr::new(127, 80, 1, 2),
-            name.as_ptr().cast(),
-            CHARSET_UNICODE,
-        )
-        .expect("a record");
-        let rec = unsafe { &*r };
-        assert_eq!((rec.ty, rec.data_len), (DNS_TYPE_A, 4));
-        assert_eq!(rec.ip.to_ne_bytes(), [127, 80, 1, 2]);
-        assert_ne!(rec.name, name.as_ptr().cast(), "the name is dnsapi's copy");
-        assert_eq!(
-            read::wstr(rec.name as usize).as_deref(),
-            Some("titleid.playfabapi.com")
-        );
-        // DnsFreeRecordList.
-        unsafe { free(r.cast(), 1) };
-    }
-
-    #[test]
-    fn extract_dns_record_v4s_collects_routable_a_records_and_stops_on_loops() {
-        let mut r3 = DnsRecord {
-            next: std::ptr::null_mut(),
-            name: std::ptr::null(),
-            ty: DNS_TYPE_A,
-            data_len: 4,
-            flags: 0,
-            ttl: 60,
-            reserved: 0,
-            ip: u32::from_ne_bytes([198, 51, 100, 7]),
-        };
-        let mut r2 = DnsRecord {
-            next: &mut r3,
-            name: std::ptr::null(),
-            ty: DNS_TYPE_AAAA,
-            data_len: 16,
-            flags: 0,
-            ttl: 60,
-            reserved: 0,
-            ip: u32::from_ne_bytes([1, 2, 3, 4]),
-        };
-        let r1 = DnsRecord {
-            next: &mut r2,
-            name: std::ptr::null(),
-            ty: DNS_TYPE_A,
-            data_len: 4,
-            flags: 0,
-            ttl: 60,
-            reserved: 0,
-            ip: u32::from_ne_bytes([127, 0, 0, 1]),
-        };
-        assert_eq!(
-            extract_dns_record_v4s(&r1),
-            vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]
-        );
-        assert!(extract_dns_record_v4s(std::ptr::null()).is_empty());
-
-        // Self-referential list terminates cleanly.
-        r3.next = &mut r3;
-        assert_eq!(
-            extract_dns_record_v4s(&r3),
-            vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]
-        );
-    }
-
-    #[test]
-    fn host_readers_distinguish_null_from_empty_string_and_preserve_null_in_gai() {
-        assert_eq!(host_a(std::ptr::null()), "-");
-        assert_eq!(host_a(c"".as_ptr()), "");
-        assert_eq!(host_w(std::ptr::null()), "-");
-        let empty_w: [u16; 1] = [0];
-        assert_eq!(host_w(empty_w.as_ptr()), "");
-
-        // `getaddrinfo(NULL, ...)` (e.g. AI_PASSIVE wildcard bind) must always forward NULL.
-        let mut saw_null = false;
-        let rc = unsafe {
-            gai_impl(
-                "test gai",
-                std::ptr::null::<i8>(),
-                c"8080".as_ptr(),
-                std::ptr::null_mut(),
-                |n| {
-                    saw_null = n.is_null();
-                    0
-                },
-            )
-        };
-        assert_eq!(rc, 0);
-        assert!(saw_null);
-
-        // WinSock `gethostbyname(NULL)` resolves the local host (same as `""`), so map NULL to `""`.
-        assert_eq!(ghbn_lookup_host(std::ptr::null(), "-"), "");
-        assert_eq!(ghbn_lookup_host(c"".as_ptr(), ""), "");
-        assert_eq!(
-            ghbn_lookup_host(c"example.com".as_ptr(), "example.com"),
-            "example.com"
-        );
-    }
-
-    #[test]
-    fn extract_hostent_v4s_filters_loopback_unspecified_and_non_v4() {
-        let a_lo: [u8; 4] = [127, 0, 0, 1];
-        let a_zero: [u8; 4] = [0, 0, 0, 0];
-        let a_pub: [u8; 4] = [198, 51, 100, 42];
-        let list: [*const u8; 4] = [
-            a_lo.as_ptr(),
-            a_zero.as_ptr(),
-            a_pub.as_ptr(),
-            std::ptr::null(),
-        ];
-        let he = HostEnt {
-            name: std::ptr::null(),
-            aliases: std::ptr::null(),
-            addrtype: AF_INET,
-            length: 4,
-            addr_list: list.as_ptr(),
-        };
-        assert_eq!(
-            extract_hostent_v4s((&he as *const HostEnt).cast()),
-            vec![std::net::Ipv4Addr::new(198, 51, 100, 42)]
-        );
-        assert!(extract_hostent_v4s(std::ptr::null()).is_empty());
-
-        let he_v6 = HostEnt {
-            addrtype: 23,
-            length: 16,
-            ..he
-        };
-        assert!(extract_hostent_v4s((&he_v6 as *const HostEnt).cast()).is_empty());
-    }
-
-    #[test]
-    fn interned_rejects_interior_nul_and_deduplicates_valid_ips() {
-        assert!(interned("127.0.0.1\0bad".into()).is_none());
-        let (a1, w1) = interned("127.80.1.9".into()).expect("valid ip");
-        let (a2, w2) = interned("127.80.1.9".into()).expect("cached ip");
-        assert_eq!(a1.as_ptr(), a2.as_ptr());
-        assert_eq!(w1.as_ptr(), w2.as_ptr());
-        assert_eq!(a1.to_str().unwrap(), "127.80.1.9");
-    }
-}
+#[path = "dns_tests.rs"]
+mod tests;

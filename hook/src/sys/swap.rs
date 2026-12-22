@@ -218,6 +218,7 @@ pub fn patch_get_proc_imports() {
         if system || file.starts_with("peerparty_hook") || file.starts_with("rtsshooks") {
             continue;
         }
+        // SAFETY: `base` is a loaded module base returned by `watch::modules_full()`.
         let imports = unsafe { crate::sys::pe::imports(base as *const u8) };
         let mut n = 0;
         let mut chained = Vec::new();
@@ -226,6 +227,7 @@ pub fn patch_get_proc_imports() {
             .iter()
             .filter(|i| i.name == "GetProcAddress" && loader_dll(&i.dll))
         {
+            // SAFETY: `imp.slot` points to an initialized IAT entry within the loaded module.
             let now = unsafe { imp.slot.read() };
             // An unbound slot still holds its ILT value; a bound one an address in a DLL.
             if now == imp.unbound || now < 0x1_0000 {
@@ -255,6 +257,8 @@ pub fn patch_get_proc_imports() {
                     }
                 }
             };
+            // SAFETY: `imp.slot` is a valid IAT slot in the loaded module and `ours` is a
+            // matching `GetProcAddressFn` detour pointer.
             if unsafe { crate::sys::pe::write_slot(imp.slot, ours) } {
                 n += 1;
             }
@@ -357,6 +361,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
     }
     let mut n = 0;
     if let Some(e) = exports.iter().find(|e| e.name == "GetProcAddress") {
+        // SAFETY: `GetProcAddress` matches the `GetProcAddressFn` signature.
         let target: GetProcAddressFn = unsafe { std::mem::transmute(e.addr) };
         n += usize::from(arm(
             &STATE.get_proc,
@@ -366,6 +371,7 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
         ));
     }
     if let Some(e) = exports.iter().find(|e| e.name == "GetProcAddressForCaller") {
+        // SAFETY: `GetProcAddressForCaller` matches the `GetProcAddressForCallerFn` signature.
         let target: GetProcAddressForCallerFn = unsafe { std::mem::transmute(e.addr) };
         n += usize::from(arm(
             &STATE.get_proc_for_caller,
@@ -383,6 +389,8 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
 /// Refcounted under `hook_lock` so nested packed DLLs (`DllMain` loading another
 /// packed DLL) keep detours disabled until the outermost packed module finishes.
 pub fn pause(paused: bool) {
+    // SAFETY: Serialized under `hook_lock`, and detours are only toggled when the refcount
+    // transitions between 0 and 1.
     with_lock(|| unsafe {
         if paused {
             if STATE.pause_depth.fetch_add(1, Ordering::AcqRel) > 0 {
@@ -461,6 +469,7 @@ pub fn registered(base: usize) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_get_proc(module: usize, name: *const u8) -> usize {
+        // SAFETY: Forwarding the caller's `module` and `name` arguments to `get_proc`.
         unsafe { get_proc(module, name, 0) }
     }
 }
@@ -469,6 +478,7 @@ unsafe extern "system" fn chained_get_proc<const N: usize>(
     module: usize,
     name: *const u8,
 ) -> usize {
+    // SAFETY: Forwarding the caller's `module` and `name` arguments along with the chained target.
     crate::sys::ffi::catch_ffi(0, || unsafe {
         get_proc(module, name, STATE.chain_next[N].load(Ordering::Acquire))
     })
@@ -477,10 +487,23 @@ unsafe extern "system" fn chained_get_proc<const N: usize>(
 /// GetProcAddress as the game sees it: PeerParty's swaps, else `next` (another
 /// module's redirect this slot held before; 0 for none), else the real one. A copy in a
 /// pane also gets Unity's scripting registration call wrapped (screen_prefs.rs).
+///
+/// # Safety
+///
+/// `name` must be either a valid NUL-terminated ASCII string pointer or an ordinal value
+/// (`<= 0xffff`), matching the Windows `GetProcAddress` contract. If `next` is non-zero, it
+/// must be a valid `GetProcAddressFn` address.
 unsafe fn get_proc(module: usize, name: *const u8, next: usize) -> usize {
+    // SAFETY: Preconditions are forwarded from `get_proc`.
     crate::screen_prefs::swap_lookup(name, unsafe { lookup(module, name, next) })
 }
 
+/// Performs the inner `GetProcAddress` lookup for `get_proc`.
+///
+/// # Safety
+///
+/// Same preconditions as `get_proc`: `name` must be a valid NUL-terminated ASCII string or
+/// ordinal, and any non-zero `next` must be a valid `GetProcAddressFn` pointer.
 unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
     {
         let _err = LastErrorGuard::new();
@@ -499,10 +522,13 @@ unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
         return f;
     }
     if let Some(hook) = STATE.get_proc.get() {
+        // SAFETY: Forwarding `module` and `name` to the original `GetProcAddress`.
         return unsafe { hook.call(module, name) };
     }
     if next != 0 {
+        // SAFETY: Caller guarantees non-zero `next` is a valid `GetProcAddressFn` address.
         let next: GetProcAddressFn = unsafe { std::mem::transmute(next) };
+        // SAFETY: Forwarding `module` and `name` to the chained `GetProcAddress` redirect.
         return unsafe { next(module, name) };
     }
     // Import-table mode: someone asking for GetProcAddress itself gets this one.
@@ -516,13 +542,16 @@ unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
     if real == 0 {
         return 0;
     }
+    // SAFETY: `real` was loaded from `kernelbase`'s `GetProcAddress` export.
     let real: GetProcAddressFn = unsafe { std::mem::transmute(real) };
+    // SAFETY: Forwarding `module` and `name` to the real `GetProcAddress`.
     unsafe { real(module, name) }
 }
 
 /// GetProcAddress's answer for a name it doesn't find.
 fn not_found() -> usize {
     // ERROR_PROC_NOT_FOUND.
+    // SAFETY: Setting the calling thread's last-error code is always valid.
     unsafe { windows_sys::Win32::Foundation::SetLastError(127) };
     0
 }
@@ -552,6 +581,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(hook) = STATE.get_proc_for_caller.get() else {
             return 0;
         };
+        // SAFETY: Forwarding `module`, `name`, and `caller` to the original `GetProcAddressForCaller`.
         crate::screen_prefs::swap_lookup(name, unsafe { hook.call(module, name, caller) })
     }
 }
@@ -597,12 +627,14 @@ pub fn patch_imports() {
             }
             let mut cache: HashMap<String, Option<usize>> = HashMap::new();
             let mut n = 0;
+            // SAFETY: `module` is a loaded module base returned by `watch::modules()`.
             let imports = unsafe { crate::sys::pe::imports(module as *const u8) };
             let theirs: Vec<_> = imports
                 .iter()
                 .filter(|i| i.dll.eq_ignore_ascii_case(sdk))
                 .collect();
             if theirs.iter().any(|i| {
+                // SAFETY: `i.slot` points to an initialized IAT entry within the loaded module.
                 let now = unsafe { i.slot.read() };
                 now == i.unbound || now < 0x1_0000
             }) {
@@ -612,9 +644,10 @@ pub fn patch_imports() {
             // Only patch imports bound to this loaded instance of `sdk`, so a second
             // module with the same file name never overwrites slots bound to the first.
             if !theirs.is_empty()
-                && !theirs
-                    .iter()
-                    .any(|i| module_of(unsafe { i.slot.read() }) == *base)
+                && !theirs.iter().any(|i| {
+                    // SAFETY: `i.slot` points to a bound IAT entry within the loaded module.
+                    module_of(unsafe { i.slot.read() }) == *base
+                })
             {
                 if !insert_if_generation(&STATE.patched, (module, *base), generation) {
                     pending = true;
@@ -626,6 +659,7 @@ pub fn patch_imports() {
                     .entry(imp.name.clone())
                     .or_insert_with(|| answer(*base, *resolve, &imp.name));
                 if let Some(f) = f
+                    // SAFETY: `imp.slot` is a valid IAT slot and `f` is the matching replacement fn.
                     && unsafe { crate::sys::pe::write_slot(imp.slot, f) }
                 {
                     n += 1;
@@ -670,7 +704,9 @@ mod tests {
         assert!(is_ours(a) && is_ours(b) && is_ours(detour_get_proc as *const () as usize));
         let name = c"il2cpp_init";
         for (f, want) in [(a, 0xa11), (b, 0xb22)] {
+            // SAFETY: `f` is a detour returned by `chain` with the `GetProcAddressFn` signature.
             let f: GetProcAddressFn = unsafe { std::mem::transmute(f) };
+            // SAFETY: `name` is a valid NUL-terminated C string and `f` targets our test stub.
             assert_eq!(unsafe { f(0x1234_0000, name.as_ptr().cast()) }, want);
         }
     }

@@ -84,6 +84,7 @@ fn read_windows_root_store_ders() -> Vec<Vec<u8>> {
     let (_guard, _) = enter_making_guard();
 
     let store_name = wide("ROOT");
+    // SAFETY: `store_name` is a NUL-terminated UTF-16 system store name.
     let store = unsafe {
         CertOpenStore(
             CERT_STORE_PROV_SYSTEM_W as _,
@@ -99,18 +100,22 @@ fn read_windows_root_store_ders() -> Vec<Vec<u8>> {
     let mut ders = Vec::new();
     let mut prev: *mut CERT_CONTEXT = ptr::null_mut();
     loop {
+        // SAFETY: `store` is a valid open cert store and `prev` is either null or the context returned by the prior call.
         prev = unsafe { CertEnumCertificatesInStore(store, prev) };
         if prev.is_null() {
             break;
         }
+        // SAFETY: `prev` was verified non-null and stays valid until the next `CertEnumCertificatesInStore` call.
         let ctx = unsafe { &*prev };
         if !ctx.pbCertEncoded.is_null() && ctx.cbCertEncoded > 0 {
+            // SAFETY: `ctx.pbCertEncoded` points to `ctx.cbCertEncoded` initialized DER bytes owned by `prev`.
             let bytes = unsafe {
                 std::slice::from_raw_parts(ctx.pbCertEncoded, ctx.cbCertEncoded as usize)
             };
             ders.push(bytes.to_vec());
         }
     }
+    // SAFETY: `store` is an owned store handle closed once here.
     unsafe { CertCloseStore(store, 0) };
     ders
 }
@@ -124,6 +129,7 @@ fn set_process_env(name: &str, value: &str) {
 
     let name_w = wide(name);
     let value_w = wide(value);
+    // SAFETY: `name_w`, `value_w`, and `ucrt_name` are NUL-terminated UTF-16; `_wputenv_s` matches `extern "C" fn(*const u16, *const u16) -> i32`.
     unsafe {
         SetEnvironmentVariableW(name_w.as_ptr(), value_w.as_ptr());
         let ucrt_name = wide("ucrtbase.dll");

@@ -353,6 +353,7 @@ mod tests {
         let v = Value::Text(Some(pin()));
         let p = v.arg() as *const std::ffi::c_char;
         assert_eq!(
+            // SAFETY: `p` comes from `Value::Text(Some(pin()))`, a valid NUL-terminated C string.
             unsafe { CStr::from_ptr(p) }.to_str().unwrap(),
             "sha256//AAAA"
         );
