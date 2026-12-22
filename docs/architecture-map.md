@@ -11,8 +11,8 @@ Zero-layer wire types, primitives, and shared constants.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `base` | `peerparty_base` | `documented` | `protocol` | 12 | — |
-| `protocol` | `peerparty_protocol` | `documented` | — | 40 | — |
+| `base` | `peerparty_base` | `documented` | `protocol` | 11 | — |
+| `protocol` | `peerparty_protocol` | `documented` | — | 38 | — |
 | `vk_proto` | `peerparty_vk_proto` | `documented` | `protocol` | 3 | — |
 
 ## Tier 1 — Shared Core & Runtime
@@ -40,7 +40,7 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 | `layout` | `peerparty_layout` | `forbid` | `display`, `gfx`, `input`, `protocol`, `rt`, `ui_kit` | 5 | — |
 | `scan` | `peerparty_scan` | `documented` | `core`, `protocol`, `rt`, `sys`, `ui_kit` | 1 | — |
 | `perf` | `peerparty_perf` | `documented` | `gfx`, `layout`, `protocol`, `rt`, `sys`, `ui_kit` | 3 | — |
-| `overlay` | `peerparty_overlay` | `forbid` | `base`, `input`, `layout`, `protocol`, `rt`, `ui_kit` | 2 | — |
+| `overlay` | `peerparty_overlay` | `forbid` | `input`, `layout`, `protocol`, `rt`, `ui_kit` | 1 | — |
 | `steamos` | `peerparty_steamos` | `deny` | `base`, `display`, `protocol`, `rt`, `sys` | 2 | — |
 
 ## Tier 2b — Extracted Hook Layers
@@ -55,8 +55,8 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `hook_braincloud` | `peerparty_hook_braincloud` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_coherence` | `peerparty_hook_coherence` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_colyseus` | `peerparty_hook_colyseus` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
-| `hook_demonware` | `peerparty_hook_demonware` | `documented` | `base`, `hook_rt`, `protocol` | 1 | — |
-| `hook_discord` | `peerparty_hook_discord` | `documented` | `core`, `hook_rt`, `protocol` | 1 | — |
+| `hook_demonware` | `peerparty_hook_demonware` | `documented` | `base`, `hook_rt` | 1 | — |
+| `hook_discord` | `peerparty_hook_discord` | `documented` | `core`, `hook_rt` | 1 | — |
 | `hook_eos` | `peerparty_hook_eos` | `documented` | `core`, `hook_rt`, `hook_voice` | 1 | — |
 | `hook_galaxy` | `peerparty_hook_galaxy` | `documented` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_gamespy` | `peerparty_hook_gamespy` | `forbid` | `core`, `hook_rt` | 1 | — |
@@ -90,4 +90,4 @@ Top-level session host, unified shell, injected DLL, and binary.
 | `host` | `peerparty_host` | `documented` | `core`, `display`, `gfx`, `input`, `layout`, `overlay`, `perf`, `protocol`, `rt`, `shell_ui`, `steamos`, `sys`, `ui_kit` | 1 | `host/AGENTS.md` |
 | `shell_ui` | `peerparty_shell_ui` | `forbid (prod)` | `display`, `gfx`, `input`, `layout`, `perf`, `protocol`, `rt`, `sys`, `ui_kit` | 2 | `shell_ui/AGENTS.md` |
 | `hook` | `peerparty_hook` | `documented` | `core`, `hook_accelbyte`, `hook_beamable`, `hook_blaze`, `hook_braincloud`, `hook_coherence`, `hook_colyseus`, `hook_demonware`, `hook_discord`, `hook_eos`, `hook_galaxy`, `hook_gamespy`, `hook_gfwl`, `hook_hydra`, `hook_input`, `hook_lootlocker`, `hook_nakama`, `hook_normcore`, `hook_photon`, `hook_playfab`, `hook_pragma`, `hook_pros`, `hook_rallyhere`, `hook_rt`, `hook_saves`, `hook_shift`, `hook_steam`, `hook_ubisoft`, `hook_ugs`, `hook_video`, `hook_voice`, `hook_window`, `hook_xboxlive`, `protocol` | 0 | `hook/AGENTS.md` |
-| `app` | `peerparty` | `documented` | `core`, `display`, `gfx`, `host`, `input`, `layout`, `overlay`, `perf`, `protocol`, `rt`, `scan`, `shell_ui`, `steamos`, `sys`, `ui_kit` | 0 | — |
+| `app` | `peerparty` | `documented` | `core`, `display`, `gfx`, `host`, `input`, `layout`, `perf`, `protocol`, `rt`, `scan`, `shell_ui`, `steamos`, `sys`, `ui_kit` | 0 | — |

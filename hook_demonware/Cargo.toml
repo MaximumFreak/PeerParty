@@ -13,8 +13,6 @@ test-util = []
 [dependencies]
 peerparty_base = { path = "../base" }
 peerparty_hook_rt = { path = "../hook_rt" }
-peerparty_protocol = { path = "../protocol" }
-retour = { workspace = true }
 windows-sys = { workspace = true }
 
 [dev-dependencies]
@@ -22,7 +20,3 @@ peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
 
 [lints]
 workspace = true
-
-# Flagged by cargo-machete; deferred for removal on Windows when Cargo.lock can be updated.
-[package.metadata.cargo-machete]
-ignored = ["peerparty_protocol", "retour"]
