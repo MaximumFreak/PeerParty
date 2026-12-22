@@ -1,0 +1,498 @@
+//! Binary `shortcuts.vdf` parser, writer, and Non-Steam shortcut helpers.
+
+use std::fs;
+use std::path::Path;
+
+#[cfg(unix)]
+use super::unique_tmp_path;
+use super::{find_steam_root, steam_user_dirs};
+
+/// Maximum nesting depth for binary VDF maps (guards against malformed input).
+pub(crate) const MAX_VDF_DEPTH: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VdfValue {
+    Map(Vec<VdfEntry>),
+    Str(String),
+    U32(u32),
+    /// Preserves less-common 4-byte binary VDF types (0x03 float, 0x04 ptr, 0x06 color).
+    Raw4(u8, [u8; 4]),
+    /// Preserves 8-byte binary VDF types (0x07 uint64).
+    Raw8(u8, [u8; 8]),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VdfEntry {
+    pub key: String,
+    pub value: VdfValue,
+}
+
+fn read_cstr(data: &[u8], pos: &mut usize) -> Result<String, String> {
+    let rest = data
+        .get(*pos..)
+        .ok_or_else(|| "unexpected end of binary VDF".to_string())?;
+    let rel = rest
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| "unterminated string in binary VDF".to_string())?;
+    let s = String::from_utf8_lossy(&rest[..rel]).into_owned();
+    *pos += rel + 1;
+    Ok(s)
+}
+
+pub fn parse_vdf_map(data: &[u8], pos: &mut usize, depth: usize) -> Result<Vec<VdfEntry>, String> {
+    if depth > MAX_VDF_DEPTH {
+        return Err("binary VDF nesting exceeds maximum depth".into());
+    }
+    let mut items = Vec::new();
+    while *pos < data.len() {
+        let kind = data[*pos];
+        *pos += 1;
+        if kind == 0x08 {
+            return Ok(items);
+        }
+        let key = read_cstr(data, pos)?;
+        let value = match kind {
+            0x00 => VdfValue::Map(parse_vdf_map(data, pos, depth + 1)?),
+            0x01 => VdfValue::Str(read_cstr(data, pos)?),
+            0x02 => {
+                let bytes = data
+                    .get(*pos..*pos + 4)
+                    .ok_or_else(|| format!("truncated u32 for key {key:?}"))?;
+                *pos += 4;
+                VdfValue::U32(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            }
+            0x03 | 0x04 | 0x06 => {
+                let bytes = data
+                    .get(*pos..*pos + 4)
+                    .ok_or_else(|| format!("truncated 4-byte value for key {key:?}"))?;
+                *pos += 4;
+                VdfValue::Raw4(kind, [bytes[0], bytes[1], bytes[2], bytes[3]])
+            }
+            0x07 => {
+                let bytes = data
+                    .get(*pos..*pos + 8)
+                    .ok_or_else(|| format!("truncated 8-byte value for key {key:?}"))?;
+                *pos += 8;
+                VdfValue::Raw8(kind, std::array::from_fn(|i| bytes[i]))
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported binary VDF type 0x{kind:02x} for key {key:?}"
+                ));
+            }
+        };
+        items.push(VdfEntry { key, value });
+    }
+    Err("unterminated binary VDF map (missing 0x08 sentinel)".into())
+}
+
+pub fn write_vdf_map(items: &[VdfEntry], out: &mut Vec<u8>) {
+    for entry in items {
+        match &entry.value {
+            VdfValue::Map(children) => {
+                out.push(0x00);
+                out.extend_from_slice(entry.key.as_bytes());
+                out.push(0);
+                write_vdf_map(children, out);
+            }
+            VdfValue::Str(s) => {
+                out.push(0x01);
+                out.extend_from_slice(entry.key.as_bytes());
+                out.push(0);
+                out.extend_from_slice(s.as_bytes());
+                out.push(0);
+            }
+            VdfValue::U32(n) => {
+                out.push(0x02);
+                out.extend_from_slice(entry.key.as_bytes());
+                out.push(0);
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+            VdfValue::Raw4(kind, bytes) => {
+                out.push(*kind);
+                out.extend_from_slice(entry.key.as_bytes());
+                out.push(0);
+                out.extend_from_slice(bytes);
+            }
+            VdfValue::Raw8(kind, bytes) => {
+                out.push(*kind);
+                out.extend_from_slice(entry.key.as_bytes());
+                out.push(0);
+                out.extend_from_slice(bytes);
+            }
+        }
+    }
+    out.push(0x08);
+}
+
+/// Standard IEEE 802.3 CRC-32 (matching Python's `zlib.crc32`).
+pub(crate) fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// Steam's Non-Steam shortcut appid: `crc32(exe_quoted + app_name) | 0x80000000`.
+pub fn steam_shortcut_appid(exe_quoted: &str, app_name: &str) -> u32 {
+    let mut buf = String::with_capacity(exe_quoted.len() + app_name.len());
+    buf.push_str(exe_quoted);
+    buf.push_str(app_name);
+    crc32_ieee(buf.as_bytes()) | 0x8000_0000
+}
+
+/// Returns true if a shortcut entry map represents PeerParty.
+pub fn is_peerparty_shortcut(entries: &[VdfEntry]) -> bool {
+    for e in entries {
+        if let VdfValue::Str(s) = &e.value {
+            if e.key.eq_ignore_ascii_case("appname") && s.trim().eq_ignore_ascii_case("peerparty") {
+                return true;
+            }
+            if e.key.eq_ignore_ascii_case("exe") && s.to_ascii_lowercase().contains("peerparty") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns true if raw `shortcuts.vdf` bytes already contain a PeerParty shortcut.
+pub fn is_registered_in_vdf(raw: &[u8]) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    let mut pos = 0;
+    let Ok(root) = parse_vdf_map(raw, &mut pos, 0) else {
+        return false;
+    };
+    for entry in &root {
+        if entry.key.eq_ignore_ascii_case("shortcuts")
+            && let VdfValue::Map(shortcuts) = &entry.value
+        {
+            return shortcuts.iter().any(|s| match &s.value {
+                VdfValue::Map(fields) => is_peerparty_shortcut(fields),
+                _ => false,
+            });
+        }
+    }
+    false
+}
+
+/// Returns true if every Steam user profile with a `config/` directory under `steam_root`
+/// has PeerParty registered in `shortcuts.vdf`.
+pub fn is_registered_in_steam_root(steam_root: &Path) -> bool {
+    let profiles: Vec<std::path::PathBuf> = steam_user_dirs(steam_root)
+        .into_iter()
+        .filter(|user_dir| user_dir.join("config").is_dir())
+        .collect();
+    if profiles.is_empty() {
+        return false;
+    }
+    profiles.iter().all(|user_dir| {
+        let vdf = user_dir.join("config").join("shortcuts.vdf");
+        fs::read(&vdf).is_ok_and(|raw| is_registered_in_vdf(&raw))
+    })
+}
+
+/// Returns true if PeerParty is already registered in Steam's `shortcuts.vdf` on this system.
+pub fn is_registered() -> bool {
+    find_steam_root().is_some_and(|root| is_registered_in_steam_root(&root))
+}
+
+fn make_peerparty_shortcut(
+    exe_path: &str,
+    start_dir: &str,
+    icon_path: &str,
+) -> (u32, Vec<VdfEntry>) {
+    let exe_q = format!("\"{exe_path}\"");
+    let dir_q = format!("\"{start_dir}\"");
+    let appid = steam_shortcut_appid(&exe_q, "PeerParty");
+    let s = |k: &str, v: &str| VdfEntry {
+        key: k.into(),
+        value: VdfValue::Str(v.into()),
+    };
+    let u = |k: &str, v: u32| VdfEntry {
+        key: k.into(),
+        value: VdfValue::U32(v),
+    };
+    let fields = vec![
+        u("appid", appid),
+        s("AppName", "PeerParty"),
+        s("Exe", &exe_q),
+        s("StartDir", &dir_q),
+        s("icon", icon_path),
+        s("ShortcutPath", ""),
+        s("LaunchOptions", ""),
+        u("IsHidden", 0),
+        u("AllowDesktopConfig", 0),
+        u("AllowOverlay", 1),
+        u("OpenVR", 0),
+        u("Devkit", 0),
+        s("DevkitGameID", ""),
+        u("DevkitOverrideAppID", 0),
+        u("LastPlayTime", 0),
+        s("FlatpakAppID", ""),
+        VdfEntry {
+            key: "tags".into(),
+            value: VdfValue::Map(Vec::new()),
+        },
+    ];
+    (appid, fields)
+}
+
+/// Inserts or replaces PeerParty in a binary `shortcuts.vdf`, preserving all other shortcuts
+/// verbatim and reindexing entries `0..N`.
+pub fn upsert_shortcuts_vdf(
+    existing: Option<&[u8]>,
+    exe_path: &str,
+    start_dir: &str,
+    icon_path: &str,
+) -> Result<(u32, Vec<u8>), String> {
+    let mut kept: Vec<Vec<VdfEntry>> = Vec::new();
+    if let Some(raw) = existing
+        && !raw.is_empty()
+    {
+        let mut pos = 0;
+        let root = parse_vdf_map(raw, &mut pos, 0)?;
+        for entry in root {
+            if entry.key.eq_ignore_ascii_case("shortcuts")
+                && let VdfValue::Map(shortcuts) = entry.value
+            {
+                for s in shortcuts {
+                    if let VdfValue::Map(fields) = s.value
+                        && !is_peerparty_shortcut(&fields)
+                    {
+                        kept.push(fields);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    let (appid, pp_fields) = make_peerparty_shortcut(exe_path, start_dir, icon_path);
+    kept.push(pp_fields);
+    let reindexed: Vec<VdfEntry> = kept
+        .into_iter()
+        .enumerate()
+        .map(|(i, fields)| VdfEntry {
+            key: i.to_string(),
+            value: VdfValue::Map(fields),
+        })
+        .collect();
+    let root = vec![VdfEntry {
+        key: "shortcuts".into(),
+        value: VdfValue::Map(reindexed),
+    }];
+    let mut out = Vec::new();
+    write_vdf_map(&root, &mut out);
+    Ok((appid, out))
+}
+
+/// Computes Steam's 64-bit `steam://rungameid/<id>` identifier from a Non-Steam
+/// `shortcuts.vdf` 32-bit `appid`.
+pub fn steam_shortcut_rungameid(appid: u32) -> u64 {
+    (u64::from(appid) << 32) | 0x0200_0000
+}
+
+/// Looks up PeerParty's Non-Steam shortcut in raw `shortcuts.vdf` bytes, returning
+/// `(appid, AllowDesktopConfig)`.
+pub fn find_peerparty_shortcut_in_vdf(raw: &[u8]) -> Option<(u32, Option<u32>)> {
+    if raw.is_empty() {
+        return None;
+    }
+    let mut pos = 0;
+    let root = parse_vdf_map(raw, &mut pos, 0).ok()?;
+    for entry in &root {
+        if entry.key.eq_ignore_ascii_case("shortcuts")
+            && let VdfValue::Map(shortcuts) = &entry.value
+        {
+            for s in shortcuts {
+                if let VdfValue::Map(fields) = &s.value
+                    && is_peerparty_shortcut(fields)
+                {
+                    let mut appid: Option<u32> = None;
+                    let mut exe = String::new();
+                    let mut appname = String::new();
+                    let mut allow_desktop: Option<u32> = None;
+                    for f in fields {
+                        if f.key.eq_ignore_ascii_case("appid")
+                            && let VdfValue::U32(v) = f.value
+                        {
+                            appid = Some(v);
+                        } else if f.key.eq_ignore_ascii_case("exe")
+                            && let VdfValue::Str(v) = &f.value
+                        {
+                            exe = v.clone();
+                        } else if f.key.eq_ignore_ascii_case("appname")
+                            && let VdfValue::Str(v) = &f.value
+                        {
+                            appname = v.clone();
+                        } else if f.key.eq_ignore_ascii_case("allowdesktopconfig")
+                            && let VdfValue::U32(v) = f.value
+                        {
+                            allow_desktop = Some(v);
+                        }
+                    }
+                    let id = appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname));
+                    return Some((id, allow_desktop));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Updates `AllowDesktopConfig` on an existing PeerParty entry in `shortcuts.vdf` without
+/// altering any other shortcut or field. Returns `Ok(Some((appid, bytes)))` when changed,
+/// `Ok(None)` if PeerParty is absent or already has the requested value.
+pub fn set_peerparty_allow_desktop_config(
+    raw: &[u8],
+    allow: u32,
+) -> Result<Option<(u32, Vec<u8>)>, String> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let mut pos = 0;
+    let mut root = parse_vdf_map(raw, &mut pos, 0)?;
+    let mut found_appid: Option<u32> = None;
+    let mut changed = false;
+    for entry in &mut root {
+        if entry.key.eq_ignore_ascii_case("shortcuts")
+            && let VdfValue::Map(shortcuts) = &mut entry.value
+        {
+            for s in shortcuts {
+                if let VdfValue::Map(fields) = &mut s.value
+                    && is_peerparty_shortcut(fields)
+                {
+                    let mut appid: Option<u32> = None;
+                    let mut exe = String::new();
+                    let mut appname = String::new();
+                    let mut saw_allow = false;
+                    for f in fields.iter_mut() {
+                        if f.key.eq_ignore_ascii_case("appid")
+                            && let VdfValue::U32(v) = f.value
+                        {
+                            appid = Some(v);
+                        } else if f.key.eq_ignore_ascii_case("exe")
+                            && let VdfValue::Str(v) = &f.value
+                        {
+                            exe = v.clone();
+                        } else if f.key.eq_ignore_ascii_case("appname")
+                            && let VdfValue::Str(v) = &f.value
+                        {
+                            appname = v.clone();
+                        } else if f.key.eq_ignore_ascii_case("allowdesktopconfig") {
+                            saw_allow = true;
+                            if f.value != VdfValue::U32(allow) {
+                                f.value = VdfValue::U32(allow);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if !saw_allow {
+                        fields.push(VdfEntry {
+                            key: "AllowDesktopConfig".into(),
+                            value: VdfValue::U32(allow),
+                        });
+                        changed = true;
+                    }
+                    if found_appid.is_none() {
+                        found_appid =
+                            Some(appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname)));
+                    }
+                }
+            }
+            break;
+        }
+    }
+    if changed && let Some(appid) = found_appid {
+        let mut out = Vec::new();
+        write_vdf_map(&root, &mut out);
+        Ok(Some((appid, out)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Ensures every Steam user profile's PeerParty shortcut has `AllowDesktopConfig = 0` so
+/// launching PeerParty via `steam://rungameid/<id>` in Desktop Mode automatically engages
+/// Steam Input's Gamepad Action Set. Returns the 64-bit `rungameid` if registered,
+/// preferring the most recently active Steam user profile on multi-account systems.
+#[cfg(unix)]
+pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
+    let steam_root = find_steam_root()?;
+    let mut user_dirs = steam_user_dirs(&steam_root);
+    user_dirs.sort_by_key(|dir| {
+        let cfg = dir.join("config");
+        let mtime = fs::metadata(cfg.join("localconfig.vdf"))
+            .or_else(|_| fs::metadata(cfg.join("shortcuts.vdf")))
+            .and_then(|m| m.modified())
+            .ok();
+        std::cmp::Reverse(mtime)
+    });
+    let mut best_appid: Option<u32> = None;
+    for user_dir in user_dirs {
+        let cfg = user_dir.join("config");
+        if !cfg.is_dir() {
+            continue;
+        }
+        let vdf_path = cfg.join("shortcuts.vdf");
+        let Ok(raw) = fs::read(&vdf_path) else {
+            continue;
+        };
+        let Some((appid, allow_desktop)) = find_peerparty_shortcut_in_vdf(&raw) else {
+            continue;
+        };
+        if best_appid.is_none() {
+            best_appid = Some(appid);
+        }
+        match set_peerparty_allow_desktop_config(&raw, 0) {
+            Ok(Some((_, updated))) => {
+                let bak = cfg.join("shortcuts.vdf.peerparty.bak");
+                if !bak.exists() {
+                    let _ = fs::copy(&vdf_path, &bak);
+                }
+                let tmp = unique_tmp_path(&vdf_path);
+                if fs::write(&tmp, &updated).is_ok() && fs::rename(&tmp, &vdf_path).is_ok() {
+                    peerparty_rt::logging::shell_note(&format!(
+                        "steamos: updated {} AllowDesktopConfig={allow_desktop:?}->0 (appid={appid})",
+                        vdf_path.display()
+                    ));
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                    peerparty_rt::logging::shell_note(&format!(
+                        "steamos: failed writing AllowDesktopConfig=0 to {}",
+                        vdf_path.display()
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                peerparty_rt::logging::shell_note(&format!(
+                    "steamos: failed parsing {} for AllowDesktopConfig update: {e}",
+                    vdf_path.display()
+                ));
+            }
+        }
+    }
+    let Some(appid) = best_appid else {
+        peerparty_rt::logging::shell_note(
+            "steamos: no PeerParty Non-Steam shortcut found in shortcuts.vdf",
+        );
+        return None;
+    };
+    let rungameid = steam_shortcut_rungameid(appid);
+    peerparty_rt::logging::shell_note(&format!(
+        "steamos: resolved PeerParty shortcut appid={appid} rungameid={rungameid}"
+    ));
+    Some(rungameid)
+}

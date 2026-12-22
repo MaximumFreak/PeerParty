@@ -259,7 +259,13 @@ fn post_auth_services() -> Json {
     let stun_port = super::xmpp::stun_port()
         .map(|p| p.to_string())
         .unwrap_or_else(|| "3478".to_string());
-    Json::Arr(vec![
+    let mut services = post_auth_core_services(&xmpp_port, &stun_port);
+    services.extend(post_auth_aux_services());
+    Json::Arr(services)
+}
+
+fn post_auth_core_services(xmpp_port: &str, stun_port: &str) -> Vec<Json> {
+    vec![
         service_config(
             "Verify",
             vec![
@@ -352,7 +358,7 @@ fn post_auth_services() -> Json {
             "Chat",
             vec![
                 ("EndpointUrl", "chat.services.gearboxsoftware.com"),
-                ("EndpointPort", &xmpp_port),
+                ("EndpointPort", xmpp_port),
                 ("BaseRetrySeconds", "2"),
                 ("MaxRetryAttempts", "2"),
                 ("RetryMultiplier", "1"),
@@ -379,9 +385,14 @@ fn post_auth_services() -> Json {
             vec![
                 ("DefaultRegionCode", "global"),
                 ("GlobalXirsysEndpoint", "stun.services.gearboxsoftware.com"),
-                ("GlobalXirsysPort", &stun_port),
+                ("GlobalXirsysPort", stun_port),
             ],
         ),
+    ]
+}
+
+fn post_auth_aux_services() -> Vec<Json> {
+    vec![
         service_config(
             "Portunus",
             vec![
@@ -505,7 +516,7 @@ fn post_auth_services() -> Json {
                 ("SupportsCompression", "false"),
             ],
         ),
-    ])
+    ]
 }
 
 fn discovery_body(route: Option<&ClientRoute>) -> String {
