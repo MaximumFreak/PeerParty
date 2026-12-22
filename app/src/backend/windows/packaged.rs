@@ -59,11 +59,28 @@ pub fn find(exe: &Path) -> Option<Package> {
     let config = read_config(&content).unwrap_or_default();
     let (game, app_id) = pick(exe, &content, &config, &manifest)?;
     let (full_name, family) = names(&name, &publisher, &version, &arch, &resource)?;
+    if !is_installed(&full_name) {
+        return None;
+    }
     Some(Package {
         full_name,
         aumid: format!("{family}!{app_id}"),
         game,
     })
+}
+
+/// Whether `full_name` is actually registered as an installed MSIX/AppX package for this
+/// user. Unpackaged WinGDK copies may still carry an `appxmanifest.xml` on disk without
+/// being registered with Windows and must launch as regular Win32 executables.
+fn is_installed(full_name: &str) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+    use windows_sys::Win32::Storage::Packaging::Appx::GetPackagePathByFullName;
+    let w = wide(full_name);
+    let mut len: u32 = 0;
+    // SAFETY: `w` is a null-terminated UTF-16 string; passing `len = 0` and a null
+    // output buffer queries package registration without writing to memory.
+    let rc = unsafe { GetPackagePathByFullName(w.as_ptr(), &mut len, std::ptr::null_mut()) };
+    rc == ERROR_SUCCESS || rc == ERROR_INSUFFICIENT_BUFFER
 }
 
 /// The program a launch of `exe` runs and the Application that starts it. A package can
@@ -565,5 +582,31 @@ mod tests {
                 assert!(p.full_name.contains('_'), "{}", p.full_name);
             }
         }
+    }
+
+    #[test]
+    fn unregistered_manifest_is_not_treated_as_packaged() {
+        assert!(!is_installed(
+            "Contoso.NotInstalled_1.0.0.0_x64__h91ms92gdsmmt"
+        ));
+        let tmp =
+            std::env::temp_dir().join(format!("peerparty-packaged-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join("appxmanifest.xml"),
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<Package>
+  <Identity Name="Contoso.NotInstalled" Publisher="CN=Contoso" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Applications>
+    <Application Id="Game" Executable="GameLaunchHelper.exe" />
+  </Applications>
+</Package>"#,
+        )
+        .unwrap();
+        let exe = tmp.join("game.exe");
+        std::fs::write(&exe, b"").unwrap();
+        assert!(find(&exe).is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
