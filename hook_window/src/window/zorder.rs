@@ -7,13 +7,14 @@ thread_local! {
 
 pub(super) fn live_compositor_hwnd() -> isize {
     let comp = crate::input::compositor_hwnd() as usize as isize;
-    if comp != 0
-        && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) } != 0
-    {
-        comp
-    } else {
-        0
+    if comp != 0 {
+        // SAFETY: IsWindow safely validates whether comp refers to a live window.
+        let live = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) };
+        if live != 0 {
+            return comp;
+        }
     }
+    0
 }
 
 /// Places `h` strictly behind the fullscreen compositor window synchronously (bypassing
@@ -36,8 +37,10 @@ pub(super) fn place_behind_compositor(h: isize, extra_flags: u32) -> bool {
     let flags =
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG | extra_flags;
     let ok = if let Some(swp) = SET_WINDOW_POS.get() {
+        // SAFETY: Forwarding HWND and live compositor HWND to the original SetWindowPos trampoline.
         unsafe { swp.call(h, comp, 0, 0, 0, 0, flags) }
     } else {
+        // SAFETY: Calling Win32 SetWindowPos with validated HWND and live compositor insert-after HWND.
         unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
                 h as HWND,
@@ -72,10 +75,13 @@ pub(super) fn is_sinkable_helper_window(h: isize) -> bool {
     }
     let hw = h as HWND;
     let mut pid = 0u32;
+    // SAFETY: pid is a valid local output pointer; Win32 validates hw.
     unsafe { GetWindowThreadProcessId(hw, &mut pid) };
+    // SAFETY: GetCurrentProcessId takes no arguments and always succeeds.
     if pid != unsafe { GetCurrentProcessId() } {
         return false;
     }
+    // SAFETY: GetWindow validates hw and returns null on failure.
     let owner = unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetWindow(
             hw,
@@ -85,6 +91,7 @@ pub(super) fn is_sinkable_helper_window(h: isize) -> bool {
     if !owner.is_null() && is_dialog(owner) {
         return false;
     }
+    // SAFETY: GetWindowLongW validates hw and reads GWL_STYLE.
     let style = unsafe { GetWindowLongW(hw, GWL_STYLE) } as u32;
     should_sink_helper_window(false, is_dialog(hw), style, true, true)
 }
@@ -121,7 +128,9 @@ fn notify_clamped_maximize_size(h: isize) {
         return;
     }
     let _err = LastErrorGuard::new();
+    // SAFETY: RECT is plain old data where all zeroes is a valid value.
     let mut r: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: r is a valid local output RECT; Win32 validates h.
     if unsafe { GetClientRect(h as HWND, &mut r) } == 0 {
         return;
     }
@@ -141,6 +150,7 @@ fn notify_clamped_maximize_size(h: isize) {
     if !due {
         return;
     }
+    // SAFETY: PostMessageW validates h; WM_SIZE carries only integer width/height.
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
             h as HWND,
@@ -186,6 +196,7 @@ crate::sys::ffi::ffi_fn! {
         } else {
             (h, lprc_update, hrgn_update)
         };
+        // SAFETY: Forwarding validated/scoped arguments to the detoured RedrawWindow.
         unsafe { hook.call(target, lprc, hrgn, flags) }
     }
 }
@@ -221,7 +232,9 @@ crate::sys::ffi::ffi_fn! {
         {
             // Atomically show behind the compositor when not minimized so `ShowWindow` never
             // promotes a newly shown window to `HWND_TOP` above the fullscreen compositor.
+            // SAFETY: IsIconic safely validates h.
             if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h as HWND) } == 0 {
+                // SAFETY: IsWindowVisible safely validates h.
                 let was_visible = unsafe { IsWindowVisible(h as HWND) } != 0;
                 if IN_SINK.with(|f| f.get()) {
                     return i32::from(was_visible);
@@ -235,6 +248,7 @@ crate::sys::ffi::ffi_fn! {
             }
             sink_behind_compositor(h);
         }
+        // SAFETY: Forwarding HWND and clamped show command to the detoured ShowWindow.
         let rc = unsafe { hook.call(h, cmd) };
         if (is_contained || sink_helper) && !show_leaves_front(cmd) {
             sink_behind_compositor(h);
@@ -251,6 +265,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(hook) = DESTROY_WINDOW.get() else { return 0 };
         VIRTUAL_CAPTURE.with(|c| if c.get() == h { c.set(0); });
         hand_foreground_on_leaving(h, true);
+        // SAFETY: Forwarding original HWND to the detoured DestroyWindow.
         let rc = unsafe { hook.call(h) };
         if rc != 0 {
             forget_window(h as usize);
@@ -281,7 +296,9 @@ pub(super) fn hand_foreground_on_leaving(h: isize, destroying: bool) {
         return;
     }
     let real = match GET_FOREGROUND.get() {
+        // SAFETY: Calling the detoured GetForegroundWindow trampoline with no arguments.
         Some(f) => unsafe { f.call() },
+        // SAFETY: Calling Win32 GetForegroundWindow with no arguments.
         None => unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize
         },
@@ -289,24 +306,35 @@ pub(super) fn hand_foreground_on_leaving(h: isize, destroying: bool) {
     if real != h {
         return;
     }
-    if destroying
-        && unsafe { GetWindowThreadProcessId(h as HWND, std::ptr::null_mut()) }
-            != unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
-    {
-        return;
+    if destroying {
+        // SAFETY: GetWindowThreadProcessId validates h; GetCurrentThreadId takes no args.
+        let win_tid = unsafe { GetWindowThreadProcessId(h as HWND, std::ptr::null_mut()) };
+        // SAFETY: GetCurrentThreadId takes no arguments and always succeeds.
+        let cur_tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        if win_tid != cur_tid {
+            return;
+        }
     }
     let comp = crate::input::compositor_hwnd() as usize as isize;
-    if comp == 0 || comp == h || unsafe { IsWindow(comp as HWND) } == 0 {
+    if comp == 0 || comp == h {
+        return;
+    }
+    // SAFETY: IsWindow safely validates whether comp refers to a live window.
+    if unsafe { IsWindow(comp as HWND) } == 0 {
         return;
     }
     // The session's window is the launcher's, another program's.
     let mut pid = 0u32;
+    // SAFETY: pid is a valid local output pointer; comp was verified live by IsWindow.
     unsafe { GetWindowThreadProcessId(comp as HWND, &mut pid) };
+    // SAFETY: GetCurrentProcessId takes no arguments and always succeeds.
     if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
         return;
     }
     let ok = match SET_FOREGROUND.get() {
+        // SAFETY: Forwarding live compositor HWND to the detoured SetForegroundWindow trampoline.
         Some(f) => unsafe { f.call(comp) != 0 },
+        // SAFETY: Calling Win32 SetForegroundWindow with the live compositor HWND.
         None => unsafe { SetForegroundWindow(comp as HWND) != 0 },
     };
     if STATE.told_foreground_taken.fetch_add(1, Ordering::Relaxed) < 5 {
@@ -406,10 +434,13 @@ pub(super) fn other_top_window(h: isize) -> Option<OtherWindow> {
     }
     let hw = h as HWND;
     let mut pid = 0u32;
+    // SAFETY: pid is a valid local output pointer; Win32 validates hw.
     unsafe { GetWindowThreadProcessId(hw, &mut pid) };
+    // SAFETY: GetCurrentProcessId takes no arguments and always succeeds.
     if pid != unsafe { GetCurrentProcessId() } {
         return None;
     }
+    // SAFETY: GetWindowLongW validates hw and reads GWL_STYLE.
     let style = unsafe { GetWindowLongW(hw, GWL_STYLE) } as u32;
     if style & WS_CHILD != 0 {
         return None;
@@ -417,6 +448,7 @@ pub(super) fn other_top_window(h: isize) -> Option<OtherWindow> {
     if is_dialog(hw) {
         return Some(OtherWindow::Dialog);
     }
+    // SAFETY: GetWindow validates hw and returns null if unowned or invalid.
     unsafe { GetWindow(hw, GW_OWNER) }
         .is_null()
         .then_some(OtherWindow::Top)
@@ -443,7 +475,9 @@ pub(super) fn other_window_place(
         OtherWindow::Dialog => screen_for_caller().unwrap_or((p.width, p.height)),
     };
     let (w, ht) = if size_kept {
+        // SAFETY: RECT is plain old data where all zeroes is a valid value.
         let mut r: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: r is a valid local output RECT; Win32 validates h.
         if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(h as HWND, &mut r) }
             == 0
         {
@@ -464,10 +498,16 @@ pub(super) fn other_window_place(
 /// `(from, to, is_dialog)` when it should move over its own pane.
 pub(super) fn current_other_window_place(h: isize) -> Option<((i32, i32), (i32, i32), bool)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
-    if h == 0 || unsafe { IsIconic(h as HWND) } != 0 {
+    if h == 0 {
         return None;
     }
+    // SAFETY: IsIconic safely validates h.
+    if unsafe { IsIconic(h as HWND) } != 0 {
+        return None;
+    }
+    // SAFETY: RECT is plain old data where all zeroes is a valid value.
     let mut r: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: r is a valid local output RECT; Win32 validates h.
     if unsafe { GetWindowRect(h as HWND, &mut r) } == 0 {
         return None;
     }
@@ -486,7 +526,9 @@ pub(super) fn place_other_window_now(h: isize) {
     };
     let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
     match SET_WINDOW_POS.get() {
+        // SAFETY: Forwarding HWND and computed pane position to the detoured SetWindowPos trampoline.
         Some(f) => unsafe { f.call(h, 0, to.0, to.1, 0, 0, flags) },
+        // SAFETY: Calling Win32 SetWindowPos with validated HWND and computed pane position.
         None => unsafe { SetWindowPos(h as HWND, std::ptr::null_mut(), to.0, to.1, 0, 0, flags) },
     };
     told_other_placed(h, from, to, is_dlg);
@@ -503,6 +545,7 @@ macro_rules! dialog_detour {
                 init_param: isize,
             ) -> isize {
                 let Some(hook) = $cell.get() else { return 0 };
+                // SAFETY: Forwarding original dialog-creation arguments to the detoured trampoline.
                 let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
                 if hwnd != 0 {
                     place_other_window_now(hwnd);

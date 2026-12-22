@@ -271,6 +271,7 @@ pub fn convert(
         y: i32::from((l >> 16) as u16 as i16),
     };
     if !matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+        // SAFETY: pt is a valid local POINT; ClientToScreen validates h.
         unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut pt) };
     }
     STATE.target.store(h as usize, Ordering::Relaxed);
@@ -364,7 +365,10 @@ crate::sys::ffi::ffi_fn! {
             }
             return 1;
         }
-        HOOKS.enable.call_or(0, |h| unsafe { h.call(on) })
+        HOOKS.enable.call_or(0, |h| {
+            // SAFETY: Forwarding original argument to the detoured EnableMouseInPointer.
+            unsafe { h.call(on) }
+        })
     }
 }
 
@@ -373,7 +377,10 @@ crate::sys::ffi::ffi_fn! {
         if crate::window::focus_spoofed() {
             return i32::from(on());
         }
-        HOOKS.is_on.call_or(0, |h| unsafe { h.call() })
+        HOOKS.is_on.call_or(0, |h| {
+            // SAFETY: Forwarding call to the detoured IsMouseInPointerEnabled.
+            unsafe { h.call() }
+        })
     }
 }
 
@@ -381,6 +388,7 @@ crate::sys::ffi::ffi_fn! {
 fn info_now() -> PointerInfo {
     let p = *lock_ordered(&STATE.shown, LockLevel::Input, "pointer.shown");
     let mut count = 0i64;
+    // SAFETY: count is a valid local output pointer.
     unsafe { QueryPerformanceCounter(&mut count) };
     // HIMETRIC: hundredths of a millimetre, at 96 pixels to the inch.
     let himetric = [
@@ -398,6 +406,7 @@ fn info_now() -> PointerInfo {
         himetric,
         pixel_raw: [p.x, p.y],
         himetric_raw: himetric,
+        // SAFETY: GetTickCount takes no arguments and always succeeds.
         time: unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() },
         history: 1,
         input_data: p.wheel,
@@ -409,22 +418,31 @@ fn info_now() -> PointerInfo {
 
 /// A frame or a history of the mouse pointer: one entry, the message's (Windows keeps
 /// no more for a pointer it didn't make). Asked with no room, the count it needs.
+///
+/// # Safety
+/// If non-null, `count` must be valid for reads and writes of a `u32`. If non-null and
+/// `*count >= 1`, `out` must be valid for writing one `PointerInfo`.
 unsafe fn one_entry(count: *mut u32, out: *mut PointerInfo) -> i32 {
     if count.is_null() {
         // ERROR_INVALID_PARAMETER.
+        // SAFETY: SetLastError writes to the calling thread's last-error slot.
         unsafe { windows_sys::Win32::Foundation::SetLastError(87) };
         return 0;
     }
+    // SAFETY: Caller guarantees non-null count is valid for read and write.
     let room = unsafe { *count };
+    // SAFETY: Caller guarantees non-null count is valid for read and write.
     unsafe { *count = 1 };
     if out.is_null() {
         return 1;
     }
     if room < 1 {
         // ERROR_INSUFFICIENT_BUFFER.
+        // SAFETY: SetLastError writes to the calling thread's last-error slot.
         unsafe { windows_sys::Win32::Foundation::SetLastError(122) };
         return 0;
     }
+    // SAFETY: Caller guarantees non-null out has room for at least one PointerInfo when room >= 1.
     unsafe { out.write(info_now()) };
     1
 }
@@ -432,18 +450,26 @@ unsafe fn one_entry(count: *mut u32, out: *mut PointerInfo) -> i32 {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_frame(id: u32, count: *mut u32, out: *mut PointerInfo) -> i32 {
         if on() && id == MOUSE_ID {
+            // SAFETY: Win32 GetPointerFrameInfo caller provides valid count/out pointers per API contract.
             return unsafe { one_entry(count, out) };
         }
-        HOOKS.get_frame.get().map_or(0, |h| unsafe { h.call(id, count, out) })
+        HOOKS.get_frame.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured GetPointerFrameInfo.
+            unsafe { h.call(id, count, out) }
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_history(id: u32, count: *mut u32, out: *mut PointerInfo) -> i32 {
         if on() && id == MOUSE_ID {
+            // SAFETY: Win32 GetPointerInfoHistory caller provides valid count/out pointers per API contract.
             return unsafe { one_entry(count, out) };
         }
-        HOOKS.get_history.get().map_or(0, |h| unsafe { h.call(id, count, out) })
+        HOOKS.get_history.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured GetPointerInfoHistory.
+            unsafe { h.call(id, count, out) }
+        })
     }
 }
 
@@ -451,30 +477,42 @@ crate::sys::ffi::ffi_fn! {
     /// The mouse's cursor: id 0, the system's one.
     unsafe extern "system" fn get_cursor_id(id: u32, out: *mut u32) -> i32 {
         if on() && id == MOUSE_ID && !out.is_null() {
+            // SAFETY: Win32 GetPointerCursorId caller guarantees non-null out is writable.
             unsafe { *out = 0 };
             return 1;
         }
-        HOOKS.get_cursor_id.get().map_or(0, |h| unsafe { h.call(id, out) })
+        HOOKS.get_cursor_id.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured GetPointerCursorId.
+            unsafe { h.call(id, out) }
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_info(id: u32, out: *mut PointerInfo) -> i32 {
         if on() && id == MOUSE_ID && !out.is_null() {
+            // SAFETY: Win32 GetPointerInfo caller guarantees non-null out is writable for PointerInfo.
             unsafe { out.write(info_now()) };
             return 1;
         }
-        HOOKS.get_info.get().map_or(0, |h| unsafe { h.call(id, out) })
+        HOOKS.get_info.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured GetPointerInfo.
+            unsafe { h.call(id, out) }
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_type(id: u32, out: *mut u32) -> i32 {
         if on() && id == MOUSE_ID && !out.is_null() {
+            // SAFETY: Win32 GetPointerType caller guarantees non-null out is writable.
             unsafe { *out = PT_MOUSE };
             return 1;
         }
-        HOOKS.get_type.get().map_or(0, |h| unsafe { h.call(id, out) })
+        HOOKS.get_type.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured GetPointerType.
+            unsafe { h.call(id, out) }
+        })
     }
 }
 
@@ -483,10 +521,14 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_pen(id: u32, out: *mut u8) -> i32 {
         if on() && id == MOUSE_ID {
             // ERROR_NOT_FOUND.
+            // SAFETY: SetLastError writes to the calling thread's last-error slot.
             unsafe { windows_sys::Win32::Foundation::SetLastError(1168) };
             return 0;
         }
-        HOOKS.get_pen.get().map_or(0, |h| unsafe { h.call(id, out) })
+        HOOKS.get_pen.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured GetPointerPenInfo.
+            unsafe { h.call(id, out) }
+        })
     }
 }
 
@@ -494,10 +536,14 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_touch(id: u32, out: *mut u8) -> i32 {
         if on() && id == MOUSE_ID {
             // ERROR_NOT_FOUND.
+            // SAFETY: SetLastError writes to the calling thread's last-error slot.
             unsafe { windows_sys::Win32::Foundation::SetLastError(1168) };
             return 0;
         }
-        HOOKS.get_touch.get().map_or(0, |h| unsafe { h.call(id, out) })
+        HOOKS.get_touch.get().map_or(0, |h| {
+            // SAFETY: Forwarding original arguments to the detoured GetPointerTouchInfo.
+            unsafe { h.call(id, out) }
+        })
     }
 }
 

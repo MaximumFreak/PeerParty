@@ -33,9 +33,11 @@ pub(super) fn keep_focus(hwnd: usize) {
             return;
         }
     }
+    // SAFETY: `IsWindowUnicode` accepts any `HWND` handle safely.
     let unicode = unsafe { IsWindowUnicode(h) } != 0;
     // The procedure is known before the window can call the wrapper.
     let wrap = wrapper();
+    // SAFETY: `h` is a window handle queried with its matching `unicode` flag.
     let old = unsafe { real_proc(h, unicode) };
     if old == 0 || old == wrap {
         return;
@@ -59,6 +61,7 @@ pub(super) fn keep_focus(hwnd: usize) {
             owed_active: false,
         });
     }
+    // SAFETY: `wrap` is `focus_proc`, matching `HWND`'s WndProc ABI and `unicode` charset.
     let was = unsafe { set_real_proc(h, unicode, wrap) };
     {
         let mut w = lock_ordered(&STATE.wrapped, LockLevel::Window, "window.wrapped");
@@ -123,6 +126,7 @@ pub(super) fn tell_active_now_or_once_shown(hwnd: usize) {
 /// now (noted on its wrapped entry).
 pub(super) fn owe_active_until_shown(hwnd: usize) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    // SAFETY: `IsWindowVisible` accepts any `HWND` handle safely.
     if unsafe { IsWindowVisible(hwnd as HWND) } != 0 {
         return false;
     }
@@ -142,6 +146,7 @@ pub(super) fn owe_active_until_shown(hwnd: usize) -> bool {
 /// now is told it (once).
 pub(super) fn tell_active_owed(h: usize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    // SAFETY: `IsWindowVisible` accepts any `HWND` handle safely.
     if unsafe { IsWindowVisible(h as HWND) } == 0 {
         return;
     }
@@ -158,8 +163,14 @@ pub(super) fn tell_active_owed(h: usize) {
 pub(super) fn tell_active_now(hwnd: usize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let front = GET_FOREGROUND.get().map_or_else(
-        || unsafe { GetForegroundWindow() } as isize,
-        |h| unsafe { h.call() },
+        || {
+            // SAFETY: `GetForegroundWindow` takes no arguments and returns an `HWND`.
+            (unsafe { GetForegroundWindow() }) as isize
+        },
+        |h| {
+            // SAFETY: Calls original `GetForegroundWindow` trampoline.
+            unsafe { h.call() }
+        },
     ) as usize;
     let Some(posted) = post_active_unless_front(hwnd, front) else {
         return;
@@ -183,6 +194,7 @@ pub(super) fn post_active_unless_front(hwnd: usize, front: usize) -> Option<bool
         return None;
     }
     let h = hwnd as HWND;
+    // SAFETY: `PostMessageW` validates `h` and all posted focus messages carry scalar payloads.
     Some(unsafe {
         PostMessageW(h, WM_ACTIVATEAPP, 1, 0) != 0
             && PostMessageW(h, WM_NCACTIVATE, 1, 0) != 0
@@ -209,6 +221,11 @@ pub(super) fn wrapper() -> isize {
 }
 
 /// Window `h`'s procedure as Windows has it, past PeerParty's hooks on the calls.
+///
+/// # Safety
+/// `h` must be a valid `HWND` owned by the current process (or an address accepted by
+/// `GetWindowLongPtr*`), and `unicode` should match the window's character set to avoid
+/// receiving a Windows thunk handle.
 pub(super) unsafe fn real_proc(h: HWND, unicode: bool) -> isize {
     match (if unicode {
         &GET_LONG_PTR_W
@@ -217,7 +234,9 @@ pub(super) unsafe fn real_proc(h: HWND, unicode: bool) -> isize {
     })
     .get()
     {
+        // SAFETY: Calls the original `GetWindowLongPtr*` trampoline with `GWLP_WNDPROC`.
         Some(d) => unsafe { d.call(h as isize, GWLP_WNDPROC) },
+        // SAFETY: Reads `GWLP_WNDPROC` from `h` via the matching Win32 charset API.
         None => unsafe {
             (if unicode {
                 get_window_long_ptr_w(h, GWLP_WNDPROC)
@@ -229,6 +248,10 @@ pub(super) unsafe fn real_proc(h: HWND, unicode: bool) -> isize {
 }
 
 /// Sets window `h`'s procedure past PeerParty's hooks on the call; the one it had.
+///
+/// # Safety
+/// `h` must be a valid `HWND` owned by the current process, and `v` must be a valid
+/// `WNDPROC` (or handle returned by `GetWindowLongPtr*`) matching the `unicode` ABI.
 pub(super) unsafe fn set_real_proc(h: HWND, unicode: bool, v: isize) -> isize {
     #[cfg(target_pointer_width = "64")]
     let hook = (if unicode {
@@ -237,17 +260,26 @@ pub(super) unsafe fn set_real_proc(h: HWND, unicode: bool, v: isize) -> isize {
         &SET_LONG_PTR_A
     })
     .get()
-    .map(|d| unsafe { d.call(h as isize, GWLP_WNDPROC, v) });
+    .map(|d| {
+        // SAFETY: Calls original `SetWindowLongPtr*` trampoline with caller-validated `v`.
+        unsafe { d.call(h as isize, GWLP_WNDPROC, v) }
+    });
     #[cfg(target_pointer_width = "32")]
     let hook = (if unicode { &SET_LONG_W } else { &SET_LONG_A })
         .get()
-        .map(|d| unsafe { d.call(h as isize, GWLP_WNDPROC, v as i32) as isize });
-    hook.unwrap_or_else(|| unsafe {
-        (if unicode {
-            set_window_long_ptr_w(h, GWLP_WNDPROC, v as _)
-        } else {
-            set_window_long_ptr_a(h, GWLP_WNDPROC, v as _)
-        }) as isize
+        .map(|d| {
+            // SAFETY: Calls original `SetWindowLong*` trampoline with caller-validated `v`.
+            unsafe { d.call(h as isize, GWLP_WNDPROC, v as i32) as isize }
+        });
+    hook.unwrap_or_else(|| {
+        // SAFETY: Updates `GWLP_WNDPROC` on `h` with caller-validated `v`.
+        unsafe {
+            (if unicode {
+                set_window_long_ptr_w(h, GWLP_WNDPROC, v as _)
+            } else {
+                set_window_long_ptr_a(h, GWLP_WNDPROC, v as _)
+            }) as isize
+        }
     })
 }
 
@@ -264,7 +296,7 @@ pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
         .copied()?;
     if x.unicode != unicode {
         // The other character set's GetWindowLongPtr returns a Windows conversion handle,
-        // not a raw WNDPROC. Keep the focus wrapper in place and let Windows return its
+        // not a raw WndProc. Keep the focus wrapper in place and let Windows return its
         // conversion handle to `focus_proc` rather than unwrapping the window: system
         // libraries (such as DirectInput) read GWLP_WNDPROC through the Unicode API on
         // ANSI game windows without intending to disable focus suppression.
@@ -277,6 +309,7 @@ pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
         });
         return None;
     }
+    // SAFETY: `h` is present in `STATE.wrapped` and `unicode` matches `x.unicode`.
     if unsafe { real_proc(h as HWND, unicode) } != wrapper() {
         return None;
     }
@@ -304,6 +337,7 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
         return None;
     }
     // Something set its procedure past these hooks: the wrapper isn't in front to stay.
+    // SAFETY: `h` is present in `STATE.wrapped` and `unicode` matches `x.unicode`.
     if unsafe { real_proc(h as HWND, unicode) } != wrapper() {
         crate::log_throttled!(1, |_| {
             log!(
@@ -393,6 +427,7 @@ crate::sys::ffi::ffi_fn! {
             crate::log_throttled!(1, |_| {
                 log!("window: window 0x{:x}'s procedure handed message 0x{m:x} back to PeerParty's focus wrapper that gave it; Windows' default answers it (the game's procedure holds the wrapper as its previous one)", h as usize);
             });
+            // SAFETY: Forwards the message to the matching Win32 default window procedure.
             return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
         }
         if should_suppress_focus_loss(m, w, STATE.focus_spoof.load(Ordering::Relaxed)) {
@@ -449,6 +484,7 @@ crate::sys::ffi::ffi_fn! {
                 (old, unicode)
             };
             if cur_old == 0 {
+                // SAFETY: Falls back to matching Win32 default window procedure when unwrapped.
                 return unsafe {
                     if cur_unicode {
                         DefWindowProcW(h, m, w, l)
@@ -457,8 +493,10 @@ crate::sys::ffi::ffi_fn! {
                     }
                 };
             }
+            // SAFETY: `cur_old` is the saved non-zero `WNDPROC` (or conversion handle) for `h`.
             let proc: WNDPROC = unsafe { std::mem::transmute::<usize, WNDPROC>(cur_old) };
             let _guard = ForwardingGuard(FORWARDING.with(|f| f.replace((h as usize, m, w, l))));
+            // SAFETY: `CallWindowProc*` invokes `proc` with the original message arguments.
             unsafe {
                 if cur_unicode {
                     CallWindowProcW(proc, h, m, w, l)
@@ -542,6 +580,7 @@ crate::sys::ffi::ffi_fn! {
             guard.0 = true;
             drop(guard);
             if !called_set_cursor {
+                // SAFETY: `GetCursor` takes no arguments and returns the current thread's `HCURSOR`.
                 let cur = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursor() } as isize;
                 if cur != 0 {
                     crate::input::observe_thread_cursor(cur);
@@ -655,11 +694,14 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
         return;
     };
     type GetRegisteredFn = unsafe extern "system" fn(*mut RawInputDevice, *mut u32, u32) -> u32;
+    // SAFETY: `get_addr` is the `user32.dll!GetRegisteredRawInputDevices` export.
     let get_registered: GetRegisteredFn = unsafe { std::mem::transmute(get_addr) };
     let cb = std::mem::size_of::<RawInputDevice>() as u32;
     let mut count = 0u32;
+    // SAFETY: NULL buffer size query writes required element count into `count`.
     let rc = unsafe { get_registered(std::ptr::null_mut(), &mut count, cb) };
     let last_err = if rc == u32::MAX {
+        // SAFETY: `GetLastError` reads the calling thread's error code safely.
         unsafe { windows_sys::Win32::Foundation::GetLastError() }
     } else {
         0
@@ -676,6 +718,7 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
         };
         count as usize
     ];
+    // SAFETY: `devs` has capacity for `count` `RawInputDevice` elements of size `cb`.
     let got = unsafe { get_registered(devs.as_mut_ptr(), &mut count, cb) };
     if got == u32::MAX || got == 0 {
         return;
@@ -693,9 +736,12 @@ pub(super) fn upgrade_registered_raw_input_sinks(fallback_hwnd: isize) {
         return;
     }
     let ok = if let Some(h) = REGISTER_RAW_INPUT.get() {
+        // SAFETY: `changed` is a valid slice of `RawInputDevice` structs of size `cb`.
         unsafe { h.call(changed.as_ptr(), changed.len() as u32, cb) }
     } else if let Some(reg_addr) = proc_addr(u32_mod, c"RegisterRawInputDevices") {
+        // SAFETY: `reg_addr` is the `user32.dll!RegisterRawInputDevices` export.
         let reg: RegisterRawInputDevicesFn = unsafe { std::mem::transmute(reg_addr) };
+        // SAFETY: `changed` is a valid slice of `RawInputDevice` structs of size `cb`.
         unsafe { reg(changed.as_ptr(), changed.len() as u32, cb) }
     } else {
         0
@@ -780,13 +826,17 @@ pub(super) fn is_our_window(hwnd: isize) -> bool {
         return false;
     }
     let mut pid = 0u32;
+    // SAFETY: `pid` is a valid writable `u32` and `GetWindowThreadProcessId` validates `hwnd`.
     unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) };
+    // SAFETY: `GetCurrentProcessId` takes no arguments and cannot fail.
     pid != 0 && pid == unsafe { GetCurrentProcessId() }
 }
 
 pub(super) fn real_foreground_is_ours() -> bool {
     let real = match GET_FOREGROUND.get() {
+        // SAFETY: Calls original `GetForegroundWindow` trampoline.
         Some(h) => unsafe { h.call() },
+        // SAFETY: `GetForegroundWindow` takes no arguments.
         None => unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize
         },
@@ -805,7 +855,10 @@ pub fn spoof_foreground_call(is_contained: bool, focus_spoof: bool) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_foreground() -> isize {
-        let real = GET_FOREGROUND.get().map_or(0, |h| unsafe { h.call() });
+        let real = GET_FOREGROUND.get().map_or(0, |h| {
+            // SAFETY: Calls original `GetForegroundWindow` trampoline.
+            unsafe { h.call() }
+        });
         let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
         // The game's own window (the usual answer) is ours: no lookups.
         if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
@@ -824,7 +877,10 @@ crate::sys::ffi::ffi_fn! {
             });
             return 1;
         }
-        SET_FOREGROUND.get().map_or(0, |f| unsafe { f.call(h) })
+        SET_FOREGROUND.get().map_or(0, |f| {
+            // SAFETY: Forwards `h` to original `SetForegroundWindow`.
+            unsafe { f.call(h) }
+        })
     }
 }
 
@@ -837,13 +893,19 @@ crate::sys::ffi::ffi_fn! {
             });
             return 1;
         }
-        BRING_TO_TOP.get().map_or(0, |f| unsafe { f.call(h) })
+        BRING_TO_TOP.get().map_or(0, |f| {
+            // SAFETY: Forwards `h` to original `BringWindowToTop`.
+            unsafe { f.call(h) }
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_active() -> isize {
-        let real = GET_ACTIVE.get().map_or(0, |h| unsafe { h.call() });
+        let real = GET_ACTIVE.get().map_or(0, |h| {
+            // SAFETY: Calls original `GetActiveWindow` trampoline.
+            unsafe { h.call() }
+        });
         let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
         // The game's own window (the usual answer) is ours: no lookups.
         if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
@@ -855,7 +917,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_focus() -> isize {
-        let real = GET_FOCUS.get().map_or(0, |h| unsafe { h.call() });
+        let real = GET_FOCUS.get().map_or(0, |h| {
+            // SAFETY: Calls original `GetFocus` trampoline.
+            unsafe { h.call() }
+        });
         let spoof = STATE.focus_spoof.load(Ordering::Relaxed);
         // The game's own window (the usual answer) is ours: no lookups.
         if !spoof || (real != 0 && real as usize == STATE.primary_hwnd.load(Ordering::Relaxed)) {
@@ -879,8 +944,10 @@ crate::sys::ffi::ffi_fn! {
             || count > 64
             || cb_size as usize != std::mem::size_of::<RawInputDevice>()
         {
+            // SAFETY: Forwards caller arguments to original `RegisterRawInputDevices`.
             return unsafe { hook.call(devices, count, cb_size) };
         }
+        // SAFETY: `devices` is non-null, `count <= 64`, and `cb_size == size_of::<RawInputDevice>()`.
         let slice = unsafe { std::slice::from_raw_parts(devices, count as usize) };
         let mut patched: Vec<RawInputDevice> = slice.to_vec();
         let fallback = STATE.primary_hwnd.load(Ordering::Relaxed) as isize;
@@ -891,6 +958,7 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         if upgraded > 0 {
+            // SAFETY: `patched` is a valid slice of `RawInputDevice` structs of size `cb_size`.
             let rc = unsafe { hook.call(patched.as_ptr(), patched.len() as u32, cb_size) };
             if rc != 0 {
                 record_raw_devnotify(&patched, fallback);
@@ -905,6 +973,7 @@ crate::sys::ffi::ffi_fn! {
                 return rc;
             }
         }
+        // SAFETY: Forwards original caller arguments to `RegisterRawInputDevices`.
         let rc = unsafe { hook.call(devices, count, cb_size) };
         if rc != 0 {
             record_raw_devnotify(slice, fallback);

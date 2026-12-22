@@ -339,6 +339,7 @@ fn set_hook(
     let Some(h) = slot.and_then(DetourSlot::get) else {
         return 0;
     };
+    // SAFETY: Forwarding original SetWindowsHookEx arguments to the detoured trampoline.
     let hook = unsafe { h.call(id, proc_, module, thread) };
     if hook != 0 && proc_ != 0 && matches!(id, WH_KEYBOARD | WH_MOUSE) {
         let _err = LastErrorGuard::new();
@@ -375,7 +376,10 @@ crate::sys::ffi::ffi_fn! {
                 return 1;
             }
         }
-        STATE.unhook.call_or(0, |h| unsafe { h.call(hook) })
+        STATE.unhook.call_or(0, |h| {
+            // SAFETY: Forwarding the original HHOOK handle to the detoured UnhookWindowsHookEx.
+            unsafe { h.call(hook) }
+        })
     }
 }
 
@@ -395,6 +399,7 @@ fn call(kind: i32, w: usize, l: isize) -> bool {
     if !STATE.any.load(Ordering::Acquire) {
         return false;
     }
+    // SAFETY: GetCurrentThreadId takes no arguments and always succeeds.
     let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     // Copied out: a hook may unhook itself (or another) while it runs.
     let (procs, n) = procs_for(
@@ -403,7 +408,9 @@ fn call(kind: i32, w: usize, l: isize) -> bool {
         thread,
     );
     for &p in &procs[..n] {
+        // SAFETY: p was recorded from SetWindowsHookEx with HOOKPROC calling convention.
         let f: HookProc = unsafe { std::mem::transmute::<usize, HookProc>(p) };
+        // SAFETY: Invoking the recorded hook procedure with matching HC_ACTION, wParam, and lParam.
         if unsafe { f(HC_ACTION, w, l) } != 0 {
             return true;
         }
@@ -420,6 +427,7 @@ pub fn forwarded_key(m: u32, w: usize, l: isize, include_thread_hooks: bool) -> 
     }
     let mut took = false;
     if STATE.any_ll.load(Ordering::Acquire) && is_key_message(m) {
+        // SAFETY: GetTickCount takes no arguments and always succeeds.
         let time = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
         let mut s = kbd_ll_hook_struct(m, w, l, time);
         took = call(
@@ -467,10 +475,12 @@ pub fn forwarded_mouse(
     let (x, y) = (l as u16 as i16 as i32, (l >> 16) as u16 as i16 as i32);
     let mut pt = POINT { x, y };
     if !screen_point_message(m) {
+        // SAFETY: pt is a valid local POINT; ClientToScreen validates hwnd.
         unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd as _, &mut pt) };
     }
     let mut took = false;
     if let Some(ll_m) = ll_msg {
+        // SAFETY: GetTickCount takes no arguments and always succeeds.
         let time = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
         let mut s = mouse_ll_hook_struct(ll_m, w, (pt.x, pt.y), time);
         took = call(
@@ -681,6 +691,7 @@ mod tests {
             SEEN.store(w, Ordering::SeqCst);
             isize::from(l == 1)
         }
+        // SAFETY: GetCurrentThreadId takes no arguments and always succeeds.
         let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
         note(-7, WH_KEYBOARD, proc_ as HookProc as usize, thread, false);
         let _guard = NotedGuard(-7);
@@ -702,6 +713,7 @@ mod tests {
         unsafe extern "system" fn proc_(code: i32, w: usize, l: isize) -> isize {
             assert_eq!(code, HC_ACTION);
             if w == WM_KEYDOWN as usize {
+                // SAFETY: forwarded_key passes a pointer to a live KbdLlHook for WM_KEYDOWN.
                 let k = unsafe { &*(l as *const KbdLlHook) };
                 SEEN_VK.store(k.vk_code, Ordering::SeqCst);
             }

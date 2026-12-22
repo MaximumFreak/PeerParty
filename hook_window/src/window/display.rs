@@ -87,6 +87,7 @@ pub(super) fn from_graphics_driver() -> bool {
         GetModuleHandleExW,
     };
     let mut frames = [std::ptr::null_mut(); 12];
+    // SAFETY: `frames` is a valid writable stack buffer matching `frames.len()`.
     let n = unsafe {
         windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(
             1,
@@ -99,6 +100,7 @@ pub(super) fn from_graphics_driver() -> bool {
         let mut m = std::ptr::null_mut();
         let flags =
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        // SAFETY: `addr` is queried with `FROM_ADDRESS | UNCHANGED_REFCOUNT` into valid local `m`.
         (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0)
             .then_some(m as usize)
     };
@@ -134,6 +136,7 @@ pub(super) fn caller_kind(m: usize) -> Caller {
         return k;
     }
     let mut buf = [0u16; 520];
+    // SAFETY: `buf` is a writable UTF-16 buffer of length `buf.len()`, and `m` is an `HMODULE`.
     let len = unsafe {
         windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(
             m as _,
@@ -202,6 +205,7 @@ pub(super) fn patch_monitor_info(mon: isize, mi: *mut MonitorInfo) {
     let Some((w, h)) = screen_for_caller() else {
         return;
     };
+    // SAFETY: Caller passed a non-null `LPMONITORINFO` from Win32 `GetMonitorInfo*`.
     let mi = unsafe { &mut *mi };
     if (mi.cb_size as usize) < std::mem::size_of::<MonitorInfo>() {
         return;
@@ -233,6 +237,7 @@ pub(super) fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usiz
     {
         return;
     }
+    // SAFETY: `dm` is non-null and Win32 `DEVMODE*` starts with `dmSize` at `off_size`.
     let dm_size = unsafe { (dm.add(off_size) as *const u16).read_unaligned() } as usize;
     let needed = off_w.max(off_h) + std::mem::size_of::<u32>();
     if dm_size < needed {
@@ -241,6 +246,7 @@ pub(super) fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usiz
     let Some((w, h)) = screen_for_caller() else {
         return;
     };
+    // SAFETY: `dm_size >= needed` ensures `off_w`, `off_h`, and (when checked) `off_pos` are in bounds.
     unsafe {
         (dm.add(off_w) as *mut u32).write_unaligned(w);
         (dm.add(off_h) as *mut u32).write_unaligned(h);
@@ -262,25 +268,37 @@ pub(super) fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usiz
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_change_display_ex_w(device: usize, mode: usize, hwnd: isize, flags: u32, param: usize) -> i32 {
-        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_EX_W.get().map_or(-1, |h| unsafe { h.call(device, mode, hwnd, flags, param) }))
+        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_EX_W.get().map_or(-1, |h| {
+            // SAFETY: Forwards original Win32 arguments to the hooked `ChangeDisplaySettingsExW`.
+            unsafe { h.call(device, mode, hwnd, flags, param) }
+        }))
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_change_display_ex_a(device: usize, mode: usize, hwnd: isize, flags: u32, param: usize) -> i32 {
-        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_EX_A.get().map_or(-1, |h| unsafe { h.call(device, mode, hwnd, flags, param) }))
+        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_EX_A.get().map_or(-1, |h| {
+            // SAFETY: Forwards original Win32 arguments to the hooked `ChangeDisplaySettingsExA`.
+            unsafe { h.call(device, mode, hwnd, flags, param) }
+        }))
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_change_display_w(mode: usize, flags: u32) -> i32 {
-        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_W.get().map_or(-1, |h| unsafe { h.call(mode, flags) }))
+        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_W.get().map_or(-1, |h| {
+            // SAFETY: Forwards original Win32 arguments to the hooked `ChangeDisplaySettingsW`.
+            unsafe { h.call(mode, flags) }
+        }))
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_change_display_a(mode: usize, flags: u32) -> i32 {
-        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_A.get().map_or(-1, |h| unsafe { h.call(mode, flags) }))
+        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_A.get().map_or(-1, |h| {
+            // SAFETY: Forwards original Win32 arguments to the hooked `ChangeDisplaySettingsA`.
+            unsafe { h.call(mode, flags) }
+        }))
     }
 }
 
@@ -297,6 +315,7 @@ fn resolve_system_metric(index: i32, real: i32) -> i32 {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_system_metrics(index: i32) -> i32 {
         let real = match GET_METRICS.get() {
+            // SAFETY: Calls original `GetSystemMetrics` trampoline with the caller's index.
             Some(h) => unsafe { h.call(index) },
             None => 0,
         };
@@ -327,6 +346,7 @@ fn get_monitor_info_impl(
     mi: *mut MonitorInfo,
 ) -> i32 {
     let Some(h) = cell.get() else { return 0 };
+    // SAFETY: Forwards caller's `HMONITOR` and `LPMONITORINFO` to the original `GetMonitorInfo*`.
     let ok = unsafe { h.call(mon, mi) };
     if ok != 0 {
         let _err = LastErrorGuard::new();
@@ -396,6 +416,7 @@ pub(super) fn pane_mode(
             DEVMODEA_FULL,
         )
     };
+    // SAFETY: `dm` is non-null and Win32 `DEVMODE*` holds `dmSize` at `off_size`.
     let dm_size = unsafe { (dm.add(off_size) as *const u16).read_unaligned() } as usize;
     if dm_size < off_h + 4 {
         return None;
@@ -458,6 +479,7 @@ pub(super) fn pane_mode(
     };
     let ok = call(real, dm);
     if ok != 0 {
+        // SAFETY: `dm_size >= off_h + 4` was validated above and `off_w < off_h`.
         unsafe {
             (dm.add(off_w) as *mut u32).write_unaligned(w);
             (dm.add(off_h) as *mut u32).write_unaligned(h);
@@ -494,9 +516,11 @@ impl DisplayChar for u16 {
         };
         let max_len = (end.saturating_sub(dev as usize) / std::mem::size_of::<u16>()).min(64);
         let mut n = 0;
+        // SAFETY: `n < max_len` stays inside the readable region reported by `readable_end`.
         while n < max_len && unsafe { *dev.add(n) } != 0 {
             n += 1;
         }
+        // SAFETY: `dev[..n]` is non-null, aligned, and within the readable region.
         String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
     }
 }
@@ -515,9 +539,11 @@ impl DisplayChar for u8 {
         };
         let max_len = end.saturating_sub(dev as usize).min(64);
         let mut n = 0;
+        // SAFETY: `n < max_len` stays inside the readable region reported by `readable_end`.
         while n < max_len && unsafe { *dev.add(n) } != 0 {
             n += 1;
         }
+        // SAFETY: `dev[..n]` is non-null and within the readable region.
         String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
     }
 }
@@ -548,34 +574,49 @@ fn enum_display_impl<C: DisplayChar>(
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_w(dev: *const u16, mode: u32, dm: *mut u8) -> i32 {
         let Some(h) = ENUM_DISP_W.get() else { return 0 };
-        enum_display_impl(dev, mode, dm, 0, |i, b| unsafe { h.call(dev, i, b) })
+        enum_display_impl(dev, mode, dm, 0, |i, b| {
+            // SAFETY: Forwards `dev` and buffer `b` to original `EnumDisplaySettingsW`.
+            unsafe { h.call(dev, i, b) }
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_a(dev: *const u8, mode: u32, dm: *mut u8) -> i32 {
         let Some(h) = ENUM_DISP_A.get() else { return 0 };
-        enum_display_impl(dev, mode, dm, 0, |i, b| unsafe { h.call(dev, i, b) })
+        enum_display_impl(dev, mode, dm, 0, |i, b| {
+            // SAFETY: Forwards `dev` and buffer `b` to original `EnumDisplaySettingsA`.
+            unsafe { h.call(dev, i, b) }
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_ex_w(dev: *const u16, mode: u32, dm: *mut u8, flags: u32) -> i32 {
         let Some(h) = ENUM_DISP_EX_W.get() else { return 0 };
-        enum_display_impl(dev, mode, dm, flags, |i, b| unsafe { h.call(dev, i, b, flags) })
+        enum_display_impl(dev, mode, dm, flags, |i, b| {
+            // SAFETY: Forwards `dev`, buffer `b`, and `flags` to original `EnumDisplaySettingsExW`.
+            unsafe { h.call(dev, i, b, flags) }
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_ex_a(dev: *const u8, mode: u32, dm: *mut u8, flags: u32) -> i32 {
         let Some(h) = ENUM_DISP_EX_A.get() else { return 0 };
-        enum_display_impl(dev, mode, dm, flags, |i, b| unsafe { h.call(dev, i, b, flags) })
+        enum_display_impl(dev, mode, dm, flags, |i, b| {
+            // SAFETY: Forwards `dev`, buffer `b`, and `flags` to original `EnumDisplaySettingsExA`.
+            unsafe { h.call(dev, i, b, flags) }
+        })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_system_metrics_for_dpi(index: i32, dpi: u32) -> i32 {
-        let real = GET_METRICS_DPI.get().map_or(0, |h| unsafe { h.call(index, dpi) });
+        let real = GET_METRICS_DPI.get().map_or(0, |h| {
+            // SAFETY: Calls original `GetSystemMetricsForDpi` trampoline with caller arguments.
+            unsafe { h.call(index, dpi) }
+        });
         resolve_system_metric(index, real)
     }
 }
@@ -593,7 +634,9 @@ pub fn pane_monitor() -> Option<isize> {
     // MONITOR_DEFAULTTOPRIMARY; call through the original trampoline so hooking
     // MonitorFromPoint cannot recurse back into pane_monitor().
     let mon = match MONITOR_FROM_POINT.get() {
+        // SAFETY: Calls original `MonitorFromPoint` trampoline with pane midpoint.
         Some(h) => unsafe { h.call(at, 1) },
+        // SAFETY: `MonitorFromPoint` takes a `POINT` and flag value by copy.
         None => unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(at, 1) as isize },
     };
     (mon != 0).then_some(mon)
@@ -616,7 +659,10 @@ crate::sys::ffi::ffi_fn! {
         }
         MONITOR_FROM_WINDOW
             .get()
-            .map_or(0, |hook| unsafe { hook.call(h, flags) })
+            .map_or(0, |hook| {
+                // SAFETY: Forwards caller arguments to original `MonitorFromWindow`.
+                unsafe { hook.call(h, flags) }
+            })
     }
 }
 
@@ -629,7 +675,10 @@ crate::sys::ffi::ffi_fn! {
         }
         MONITOR_FROM_RECT
             .get()
-            .map_or(0, |hook| unsafe { hook.call(rect, flags) })
+            .map_or(0, |hook| {
+                // SAFETY: Forwards caller arguments to original `MonitorFromRect`.
+                unsafe { hook.call(rect, flags) }
+            })
     }
 }
 
@@ -640,7 +689,10 @@ crate::sys::ffi::ffi_fn! {
         }
         MONITOR_FROM_POINT
             .get()
-            .map_or(0, |hook| unsafe { hook.call(pt, flags) })
+            .map_or(0, |hook| {
+                // SAFETY: Forwards caller arguments to original `MonitorFromPoint`.
+                unsafe { hook.call(pt, flags) }
+            })
     }
 }
 
@@ -670,7 +722,9 @@ pub fn monitor_device_name(mon: isize) -> Option<[u8; 32]> {
         sz_device: [0u8; 32],
     };
     let ok = match MONITOR_INFO_A.get() {
+        // SAFETY: `info` has `cb_size == size_of::<MonitorInfoExA>()`, valid for `GetMonitorInfoA`.
         Some(h) => unsafe { h.call(mon, &mut info.base) },
+        // SAFETY: `info` has `cb_size == size_of::<MonitorInfoExA>()`, valid for `GetMonitorInfoA`.
         None => unsafe {
             windows_sys::Win32::Graphics::Gdi::GetMonitorInfoA(
                 mon as _,
@@ -693,7 +747,9 @@ pub(super) fn real_monitor_rects_for_pane(h: isize, pane: PaneRect) -> Option<(R
         bottom: pane.y.saturating_add(clamp_i32(pane.height)),
     };
     let mut mon = match MONITOR_FROM_RECT.get() {
+        // SAFETY: `rect` is a valid initialized `RECT` passed to original `MonitorFromRect`.
         Some(hook) => unsafe { hook.call(&rect, MONITOR_DEFAULTTONEAREST) },
+        // SAFETY: `rect` is a valid initialized `RECT` passed to `MonitorFromRect`.
         None => unsafe {
             windows_sys::Win32::Graphics::Gdi::MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)
                 as isize
@@ -701,7 +757,9 @@ pub(super) fn real_monitor_rects_for_pane(h: isize, pane: PaneRect) -> Option<(R
     };
     if mon == 0 && h != 0 {
         mon = match MONITOR_FROM_WINDOW.get() {
+            // SAFETY: Calls original `MonitorFromWindow` trampoline with non-zero HWND `h`.
             Some(hook) => unsafe { hook.call(h, MONITOR_DEFAULTTONEAREST) },
+            // SAFETY: `MonitorFromWindow` accepts any `HWND` value safely.
             None => unsafe {
                 windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(
                     h as HWND,
@@ -730,7 +788,9 @@ pub(super) fn real_monitor_rects_for_pane(h: isize, pane: PaneRect) -> Option<(R
         dw_flags: 0,
     };
     let ok = match MONITOR_INFO_W.get() {
+        // SAFETY: `info` has `cb_size == size_of::<MonitorInfo>()`, valid for `GetMonitorInfoW`.
         Some(hook) => unsafe { hook.call(mon, &mut info) },
+        // SAFETY: `info` has `cb_size == size_of::<MonitorInfo>()`, valid for `GetMonitorInfoW`.
         None => unsafe {
             windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(
                 mon as _,
@@ -778,13 +838,17 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_monitors(hdc: isize, clip: *const RECT, f: Option<MonitorEnumProc>, data: isize) -> i32 {
         let Some(hook) = ENUM_MONITORS.get() else { return 0 };
         let (Some(mon), Some((w, h)), Some(f)) = (pane_monitor(), screen_for_caller(), f) else {
+            // SAFETY: Forwards caller arguments to the original `EnumDisplayMonitors`.
             return unsafe { hook.call(hdc, clip, f, data) };
         };
         if hdc != 0 {
+            // SAFETY: Forwards caller arguments to the original `EnumDisplayMonitors`.
             return unsafe { hook.call(hdc, clip, Some(f), data) };
         }
+        // SAFETY: `clip` is checked non-null and points to a caller-supplied `RECT`.
         let clip_rect = (!clip.is_null()).then(|| unsafe { *clip });
         if let Some(mut r) = clipped_pane_monitor_rect(w, h, clip_rect) {
+            // SAFETY: Invokes the caller-supplied `MONITORENUMPROC` with valid local `&mut r`.
             unsafe { f(mon, 0, &mut r, data) };
         }
         1
@@ -844,8 +908,10 @@ fn system_parameters_info_impl(
         unsafe { (pv_param as *mut RECT).write_unaligned(r) };
         return 1;
     }
-    cell.get()
-        .map_or(0, |h| unsafe { h.call(action, param, pv_param, win_ini) })
+    cell.get().map_or(0, |h| {
+        // SAFETY: Forwards caller arguments to original `SystemParametersInfo*`.
+        unsafe { h.call(action, param, pv_param, win_ini) }
+    })
 }
 
 crate::sys::ffi::ffi_fn! {
