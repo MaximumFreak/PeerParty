@@ -90,6 +90,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
                 let real_fn: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
                     unsafe { std::mem::transmute(f) };
+                // SAFETY: Forwarding unchanged `engine` pointer to the real DLL export.
                 return unsafe { real_fn(engine) };
             }
             return std::ptr::null_mut();
@@ -106,6 +107,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
                 let real_fn: unsafe extern "C" fn(*mut c_void) =
                     unsafe { std::mem::transmute(f) };
+                // SAFETY: Forwarding unchanged `engine_ptr` to the real DLL export.
                 unsafe { real_fn(engine_ptr) };
             }
             return;
@@ -138,6 +140,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
                 let real_fn: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
                     unsafe { std::mem::transmute(f) };
+                // SAFETY: Forwarding unchanged `handler_marshal` pointer to the real DLL export.
                 return unsafe { real_fn(handler_marshal) };
             }
             return std::ptr::null_mut();
@@ -163,6 +166,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
                 let real_fn: unsafe extern "C" fn(*mut c_void) =
                     unsafe { std::mem::transmute(f) };
+                // SAFETY: Forwarding unchanged `handle` to the real DLL export.
                 unsafe { real_fn(handle) };
             }
             return;
@@ -186,6 +190,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
                 let real_fn: unsafe extern "C" fn(*mut c_void, *mut IrisRtcCApiParam) -> c_int =
                     unsafe { std::mem::transmute(f) };
+                // SAFETY: Forwarding unchanged `engine_ptr` and `api_param` to the real DLL export.
                 return unsafe { real_fn(engine_ptr, api_param) };
             }
             return -1;

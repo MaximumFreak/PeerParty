@@ -1,0 +1,728 @@
+//! Runtime lifecycle, error, and room exports for ODIN Voice 2.x.
+
+use std::collections::HashMap;
+use std::ffi::c_char;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use peerparty_core::PeerId;
+use peerparty_hook_rt::util::json;
+
+use crate::log;
+use crate::net::{self, Front};
+use crate::voice;
+
+use super::super::state::{
+    MAX_DATAGRAM_LEN, MAX_MSG_LEN, MAX_USER_DATA, encode_hello, encode_position, encode_tagged,
+    encode_v2_datagram, parse_auth, parse_user_data_json, peer_id_u32, voice_room_name, wire,
+};
+use super::super::x64::{active, real};
+use super::types::{
+    DeferredFree, LAST_ERROR, OdinCipher, OdinConnectionStats, OdinError, OdinRoom, OdinRoomEvents,
+    PendingV2Call, RoomCallbacks, RoomV2, clear_last_error, err, unpack_v2_audio_datagram,
+};
+use super::{
+    DISPATCH_LOCK, IN_DISPATCH, STATE, dispatch_calls, free_v2_resources, read_cstr,
+    rpc_notification, start_pump_thread, to_cstring, write_u32_c_string,
+};
+
+// ---- Runtime & Errors (4 exports) ----
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_initialize(version: *const c_char) -> OdinError {
+        if !active() {
+            fwd!(odin_initialize, unsafe extern "C" fn(*const c_char) -> OdinError, version);
+            return OdinError::InitializationFailed;
+        }
+        // SAFETY: `version` is a host-provided C string or null; `read_cstr` checks null and bounds.
+        let Some(_ver) = (unsafe { read_cstr(version) }) else {
+            return err(OdinError::ArgumentNull, "version is null");
+        };
+        clear_last_error();
+        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        if !s.initialized {
+            s.initialized = true;
+            net::subscribe(Front::Odin);
+            let stop = Arc::new(AtomicBool::new(false));
+            s.pump_stop = Some(stop.clone());
+            s.pump_thread = start_pump_thread(stop);
+            log!("odin(v2): runtime initialized");
+        }
+        OdinError::Success
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_shutdown() {
+        if !active() {
+            fwd!(odin_shutdown, unsafe extern "C" fn(), );
+            return;
+        }
+        let rooms_to_leave: Vec<String>;
+        let ciphers_to_free: Vec<usize>;
+        let sockets_to_free: Vec<usize>;
+        let deferred: Vec<DeferredFree>;
+        let pump_thread: Option<std::thread::JoinHandle<()>>;
+        {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            if !s.initialized {
+                return;
+            }
+            s.initialized = false;
+            if let Some(stop) = s.pump_stop.take() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            pump_thread = s.pump_thread.take();
+            rooms_to_leave = s
+                .rooms
+                .values()
+                .filter(|r| !r.closed)
+                .map(|r| r.voice_room.clone())
+                .collect();
+            ciphers_to_free = s
+                .rooms
+                .values()
+                .filter_map(|r| (r.cipher_ptr != 0).then_some(r.cipher_ptr))
+                .collect();
+            sockets_to_free = s.sockets.values().map(|sk| sk.ptr).collect();
+            deferred = std::mem::take(&mut s.deferred_frees);
+            s.rooms.clear();
+            s.sockets.clear();
+            s.inbound_sockets.clear();
+        }
+        if let Some(handle) = pump_thread
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
+        if !IN_DISPATCH.get() {
+            let _drain = crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch");
+        }
+        if let Some(lan) = net::lan() {
+            for vr in rooms_to_leave {
+                voice::leave(lan, &vr);
+            }
+        }
+        for c in ciphers_to_free {
+            free_v2_resources(c, Vec::new(), 0);
+        }
+        free_v2_resources(0, sockets_to_free, 0);
+        for item in deferred {
+            free_v2_resources(item.cipher_ptr, item.sockets, item.room_ptr);
+        }
+        log!("odin(v2): runtime shut down");
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_error_get_last_error() -> *const c_char {
+        if !active() {
+            fwd!(odin_error_get_last_error, unsafe extern "C" fn() -> *const c_char, );
+            return c"".as_ptr();
+        }
+        LAST_ERROR.with(|cell| cell.borrow().as_ptr())
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_error_reset_last_error() {
+        if !active() {
+            fwd!(odin_error_reset_last_error, unsafe extern "C" fn(), );
+            return;
+        }
+        clear_last_error();
+    }
+}
+
+// ---- Room (10 exports) ----
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_create(
+        gateway: *const c_char,
+        authentication: *const c_char,
+        events: *mut OdinRoomEvents,
+        cipher: *mut OdinCipher,
+        out_room: *mut *mut OdinRoom,
+    ) -> OdinError {
+        if !active() {
+            fwd!(
+                odin_room_create,
+                unsafe extern "C" fn(*const c_char, *const c_char, *mut OdinRoomEvents, *mut OdinCipher, *mut *mut OdinRoom) -> OdinError,
+                gateway,
+                authentication,
+                events,
+                cipher,
+                out_room
+            );
+            return OdinError::InitializationFailed;
+        }
+        if out_room.is_null() || authentication.is_null() {
+            return err(OdinError::ArgumentNull, "authentication or out_room is null");
+        }
+        // SAFETY: `gateway` is a host-provided C string or null; `read_cstr` checks null and bounds.
+        let _gw = unsafe { read_cstr(gateway) };
+        // SAFETY: `authentication` was verified non-null above; `read_cstr` bounds the read.
+        let Some(auth_str) = (unsafe { read_cstr(authentication) }) else {
+            return err(OdinError::ArgumentInvalidString, "invalid authentication UTF-8");
+        };
+        let fallback_user = net::lan()
+            .map_or_else(|| "player".to_string(), |l| format!("peer-{}", peer_id_u32(l.me())));
+        let parsed = parse_auth(&auth_str, &fallback_user);
+        let vr = voice_room_name(&parsed.room_id);
+        let own_peer_id = net::lan().map_or(1, |l| peer_id_u32(l.me()));
+
+        let callbacks = if events.is_null() {
+            RoomCallbacks {
+                on_datagram: None,
+                on_rpc: None,
+                on_socket: None,
+                user_data: 0,
+            }
+        } else {
+            // SAFETY: `events` was verified non-null above and points to a caller-provided `OdinRoomEvents`.
+            let e = unsafe { &*events };
+            RoomCallbacks {
+                on_datagram: e.on_datagram,
+                on_rpc: e.on_rpc,
+                on_socket: e.on_socket,
+                user_data: e.user_data as usize,
+            }
+        };
+
+        let (room_ptr, hello_msg, initial_calls) = {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            if !s.initialized {
+                return err(OdinError::UnexpectedState, "ODIN runtime not initialized");
+            }
+            let id = s.alloc_id();
+            let conn_id = s.next_conn_id;
+            s.next_conn_id = s.next_conn_id.wrapping_add(1).max(1);
+            let raw_room = Box::into_raw(Box::new(OdinRoom { id }));
+            let ptr = raw_room as usize;
+            let ud = parsed.initial_user_data.unwrap_or_default();
+            let pos = parsed.initial_position.unwrap_or([0.0, 0.0, 0.0]);
+            let hello = encode_hello(own_peer_id, &parsed.user_id, &ud, parsed.initial_position);
+            s.rooms.insert(
+                id,
+                RoomV2 {
+                    ptr,
+                    closed: false,
+                    room_name: parsed.room_id.clone(),
+                    voice_room: vr.clone(),
+                    connection_id: conn_id,
+                    own_peer_id,
+                    own_user_id: parsed.user_id.clone(),
+                    own_user_data: ud,
+                    room_user_data: Vec::new(),
+                    own_pos: pos,
+                    callbacks,
+                    cipher_ptr: cipher as usize,
+                    peers: HashMap::new(),
+                    stats: OdinConnectionStats {
+                        rtt: 1.0,
+                        packet_loss: 0.0,
+                        ..OdinConnectionStats::default()
+                    },
+                    ssrc_id: conn_id,
+                },
+            );
+            let mut evs = Vec::new();
+            if let Some(on_rpc) = callbacks.on_rpc {
+                evs.push(PendingV2Call::Rpc {
+                    room_ptr: ptr,
+                    cb: on_rpc,
+                    user_data: callbacks.user_data,
+                    json: rpc_notification(
+                        "RoomConnectionStateChanged",
+                        json::Json::obj(vec![
+                            ("state", json::Json::str("connected")),
+                            ("reason", json::Json::str("client_requested")),
+                        ]),
+                    ),
+                });
+                evs.push(PendingV2Call::Rpc {
+                    room_ptr: ptr,
+                    cb: on_rpc,
+                    user_data: callbacks.user_data,
+                    json: rpc_notification(
+                        "RoomJoined",
+                        json::Json::obj(vec![
+                            ("room_id", json::Json::str(parsed.room_id.clone())),
+                            ("own_peer_id", json::Json::u64(u64::from(own_peer_id))),
+                            ("own_user_id", json::Json::str(parsed.user_id.clone())),
+                            ("room_user_data", json::Json::str("")),
+                            ("peers", json::Json::Arr(Vec::new())),
+                        ]),
+                    ),
+                });
+            }
+            (raw_room, hello, evs)
+        };
+
+        if !cipher.is_null() {
+            // SAFETY: `cipher` is non-null and its `init` callback matches `OdinCipher`.
+            if let Some(init_fn) = unsafe { (*cipher).init } {
+                // SAFETY: `cipher` and `room_ptr` are valid live pointers.
+                let _ = unsafe { init_fn(cipher, room_ptr) };
+            }
+        }
+        // SAFETY: `out_room` was verified non-null above.
+        unsafe { out_room.write(room_ptr) };
+        if let Some(lan) = net::lan() {
+            voice::join(lan, &vr, false, false);
+            voice::send_data(lan, &vr, &hello_msg);
+        }
+        log!("odin(v2): created/joined room '{}' as '{}'", parsed.room_id, parsed.user_id);
+        dispatch_calls(initial_calls);
+        OdinError::Success
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_close(room: *mut OdinRoom) {
+        if !active() {
+            fwd!(odin_room_close, unsafe extern "C" fn(*mut OdinRoom), room);
+            return;
+        }
+        if room.is_null() {
+            return;
+        }
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let (vr, calls) = {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            let Some(r) = s.rooms.get_mut(&id) else {
+                return;
+            };
+            if r.closed {
+                return;
+            }
+            r.closed = true;
+            let mut evs = Vec::new();
+            if let Some(on_rpc) = r.callbacks.on_rpc {
+                evs.push(PendingV2Call::Rpc {
+                    room_ptr: r.ptr,
+                    cb: on_rpc,
+                    user_data: r.callbacks.user_data,
+                    json: rpc_notification(
+                        "RoomConnectionStateChanged",
+                        json::Json::obj(vec![
+                            ("state", json::Json::str("disconnected")),
+                            ("reason", json::Json::str("client_requested")),
+                        ]),
+                    ),
+                });
+            }
+            let vr = r.voice_room.clone();
+            for sk in s.sockets.values_mut() {
+                if sk.room_id == id {
+                    sk.send_closed = true;
+                }
+            }
+            (vr, evs)
+        };
+        if let Some(lan) = net::lan() {
+            voice::leave(lan, &vr);
+        }
+        dispatch_calls(calls);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_get_name(
+        room: *mut OdinRoom,
+        out_value: *mut c_char,
+        out_value_length: *mut u32,
+    ) -> OdinError {
+        if !active() {
+            fwd!(odin_room_get_name, unsafe extern "C" fn(*mut OdinRoom, *mut c_char, *mut u32) -> OdinError, room, out_value, out_value_length);
+            return OdinError::InitializationFailed;
+        }
+        if room.is_null() {
+            return err(OdinError::ArgumentNull, "room is null");
+        }
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let name = {
+            let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            let Some(r) = s.rooms.get(&id) else {
+                return err(OdinError::ArgumentInvalidHandle, "invalid room handle");
+            };
+            r.room_name.clone()
+        };
+        write_u32_c_string(&name, out_value, out_value_length)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_get_connection_id(room: *mut OdinRoom) -> u32 {
+        if !active() {
+            fwd!(odin_room_get_connection_id, unsafe extern "C" fn(*mut OdinRoom) -> u32, room);
+            return 0;
+        }
+        if room.is_null() {
+            return 0;
+        }
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        s.rooms.get(&id).filter(|r| !r.closed).map_or(0, |r| r.connection_id)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_get_connection_stats(
+        room: *mut OdinRoom,
+        out_stats: *mut OdinConnectionStats,
+    ) -> OdinError {
+        if !active() {
+            fwd!(odin_room_get_connection_stats, unsafe extern "C" fn(*mut OdinRoom, *mut OdinConnectionStats) -> OdinError, room, out_stats);
+            return OdinError::InitializationFailed;
+        }
+        if room.is_null() || out_stats.is_null() {
+            return err(OdinError::ArgumentNull, "room or out_stats is null");
+        }
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+        let Some(r) = s.rooms.get(&id) else {
+            return err(OdinError::ArgumentInvalidHandle, "invalid room handle");
+        };
+        // SAFETY: `out_stats` was verified non-null above and points to caller storage.
+        unsafe { out_stats.write(r.stats) };
+        OdinError::Success
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_resend_user_data(room: *mut OdinRoom) -> OdinError {
+        if !active() {
+            fwd!(odin_room_resend_user_data, unsafe extern "C" fn(*mut OdinRoom) -> OdinError, room);
+            return OdinError::InitializationFailed;
+        }
+        if room.is_null() {
+            return err(OdinError::ArgumentNull, "room is null");
+        }
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let to_send = {
+            let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            let Some(r) = s.rooms.get(&id) else {
+                return err(OdinError::ArgumentInvalidHandle, "invalid room handle");
+            };
+            if r.closed {
+                return err(OdinError::Closed, "room is closed");
+            }
+            (
+                r.voice_room.clone(),
+                encode_tagged(wire::PEER_USER_DATA, &r.own_user_data, MAX_USER_DATA),
+            )
+        };
+        if let Some(lan) = net::lan() {
+            voice::send_data(lan, &to_send.0, &to_send.1);
+        }
+        OdinError::Success
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_send_rpc(room: *mut OdinRoom, json_ptr: *const c_char) -> OdinError {
+        if !active() {
+            fwd!(odin_room_send_rpc, unsafe extern "C" fn(*mut OdinRoom, *const c_char) -> OdinError, room, json_ptr);
+            return OdinError::InitializationFailed;
+        }
+        if room.is_null() || json_ptr.is_null() {
+            return err(OdinError::ArgumentNull, "room or json is null");
+        }
+        // SAFETY: `json_ptr` was verified non-null above; `read_cstr` bounds the read.
+        let Some(raw) = (unsafe { read_cstr(json_ptr) }) else {
+            return err(OdinError::ArgumentInvalidString, "invalid UTF-8 in RPC json");
+        };
+        let Some(val) = json::Json::parse(&raw) else {
+            return err(OdinError::ArgumentInvalidJson, "invalid RPC JSON");
+        };
+
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let method = val.get("method").as_str().unwrap_or("");
+        let params = val.get("params");
+        let rpc_id = val.get("id").clone();
+
+        let mut lan_broadcast: Option<(String, Option<Vec<PeerId>>, Vec<u8>)> = None;
+        let mut reply_calls: Vec<PendingV2Call> = Vec::new();
+
+        {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            let Some(r) = s.rooms.get_mut(&id) else {
+                return err(OdinError::ArgumentInvalidHandle, "invalid room handle");
+            };
+            if r.closed {
+                return err(OdinError::Closed, "room is closed");
+            }
+            match method {
+                "UpdatePeer" | "UpdatePeerUserData" => {
+                    if let Some(ud) = parse_user_data_json(params.get("user_data")) {
+                        r.own_user_data = ud.clone();
+                        lan_broadcast = Some((
+                            r.voice_room.clone(),
+                            None,
+                            encode_tagged(wire::PEER_USER_DATA, &ud, MAX_USER_DATA),
+                        ));
+                    }
+                }
+                "UpdateRoomUserData" => {
+                    if let Some(ud) = parse_user_data_json(params.get("user_data")) {
+                        r.room_user_data = ud.clone();
+                        lan_broadcast = Some((
+                            r.voice_room.clone(),
+                            None,
+                            encode_tagged(wire::ROOM_USER_DATA, &ud, MAX_USER_DATA),
+                        ));
+                    }
+                }
+                "UpdatePosition" => {
+                    let x = params.get("x").as_f64().unwrap_or(0.0) as f32;
+                    let y = params.get("y").as_f64().unwrap_or(0.0) as f32;
+                    let z = params.get("z").as_f64().unwrap_or(0.0) as f32;
+                    if x.is_finite() && y.is_finite() && z.is_finite() {
+                        r.own_pos = [x, y, z];
+                        lan_broadcast = Some((r.voice_room.clone(), None, encode_position([x, y, z])));
+                    }
+                }
+                "SendMessage" => {
+                    let payload = parse_user_data_json(params.get("message"))
+                        .or_else(|| parse_user_data_json(params.get("data")))
+                        .unwrap_or_default();
+                    let targets = params.get("target_peer_ids").as_arr();
+                    let peer_filter = if targets.is_empty() {
+                        None
+                    } else {
+                        let ids: Vec<u32> = targets
+                            .iter()
+                            .filter_map(|v| v.as_u64().map(|n| n as u32))
+                            .collect();
+                        Some(
+                            r.peers
+                                .values()
+                                .filter(|rp| ids.contains(&rp.odin_id))
+                                .map(|rp| rp.lan_peer)
+                                .collect::<Vec<_>>(),
+                        )
+                    };
+                    lan_broadcast = Some((
+                        r.voice_room.clone(),
+                        peer_filter,
+                        encode_tagged(wire::MESSAGE, &payload, MAX_MSG_LEN),
+                    ));
+                }
+                _ => {
+                    if !method.is_empty() {
+                        lan_broadcast = Some((
+                            r.voice_room.clone(),
+                            None,
+                            encode_tagged(wire::V2_RPC, raw.as_bytes(), MAX_MSG_LEN),
+                        ));
+                    }
+                }
+            }
+            if !matches!(rpc_id, json::Json::Null)
+                && let Some(on_rpc) = r.callbacks.on_rpc
+            {
+                let resp = json::Json::obj(vec![
+                    ("jsonrpc", json::Json::str("2.0")),
+                    ("id", rpc_id),
+                    ("result", json::Json::obj(Vec::new())),
+                ])
+                .to_string();
+                reply_calls.push(PendingV2Call::Rpc {
+                    room_ptr: r.ptr,
+                    cb: on_rpc,
+                    user_data: r.callbacks.user_data,
+                    json: to_cstring(&resp),
+                });
+            }
+        }
+
+        if let (Some(lan), Some((vr, filter, pkt))) = (net::lan(), lan_broadcast) {
+            match filter {
+                Some(peers) if !peers.is_empty() => {
+                    voice::send_data_to(lan, &vr, &peers, &pkt);
+                }
+                Some(_) => {}
+                None => {
+                    voice::send_data(lan, &vr, &pkt);
+                }
+            }
+        }
+        dispatch_calls(reply_calls);
+        OdinError::Success
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_send_loopback_rpc(room: *mut OdinRoom, json_ptr: *const c_char) -> OdinError {
+        if !active() {
+            fwd!(odin_room_send_loopback_rpc, unsafe extern "C" fn(*mut OdinRoom, *const c_char) -> OdinError, room, json_ptr);
+            return OdinError::InitializationFailed;
+        }
+        if room.is_null() || json_ptr.is_null() {
+            return err(OdinError::ArgumentNull, "room or json is null");
+        }
+        // SAFETY: `json_ptr` was verified non-null above; `read_cstr` bounds the read.
+        let Some(raw) = (unsafe { read_cstr(json_ptr) }) else {
+            return err(OdinError::ArgumentInvalidString, "invalid UTF-8");
+        };
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let call = {
+            let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            let Some(r) = s.rooms.get(&id) else {
+                return err(OdinError::ArgumentInvalidHandle, "invalid room handle");
+            };
+            r.callbacks.on_rpc.map(|cb| PendingV2Call::Rpc {
+                room_ptr: r.ptr,
+                cb,
+                user_data: r.callbacks.user_data,
+                json: to_cstring(&raw),
+            })
+        };
+        if let Some(c) = call {
+            dispatch_calls(vec![c]);
+        }
+        OdinError::Success
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_send_datagram(
+        room: *mut OdinRoom,
+        bytes: *const u8,
+        bytes_length: u32,
+    ) -> OdinError {
+        if !active() {
+            fwd!(odin_room_send_datagram, unsafe extern "C" fn(*mut OdinRoom, *const u8, u32) -> OdinError, room, bytes, bytes_length);
+            return OdinError::InitializationFailed;
+        }
+        if room.is_null() || (bytes_length > 0 && bytes.is_null()) {
+            return err(OdinError::ArgumentNull, "room or bytes is null");
+        }
+        let len = bytes_length as usize;
+        if len > MAX_DATAGRAM_LEN {
+            return err(OdinError::ArgumentTooLarge, "datagram exceeds maximum length");
+        }
+        let raw_payload = if len == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: `bytes` is non-null and `len <= MAX_DATAGRAM_LEN` from the caller's buffer.
+            unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec()
+        };
+        let channel_mask = unpack_v2_audio_datagram(&raw_payload).map_or(1, |d| d.channel_mask);
+
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let (vr, ssrc_id, cipher_ptr) = {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            let Some(r) = s.rooms.get_mut(&id) else {
+                return err(OdinError::ArgumentInvalidHandle, "invalid room handle");
+            };
+            if r.closed {
+                return err(OdinError::Closed, "room is closed");
+            }
+            r.stats.udp_tx_datagrams = r.stats.udp_tx_datagrams.saturating_add(1);
+            r.stats.udp_tx_bytes = r.stats.udp_tx_bytes.saturating_add(len as u64);
+            (r.voice_room.clone(), r.ssrc_id, r.cipher_ptr)
+        };
+
+        let wire_payload = if cipher_ptr != 0 {
+            let cp = cipher_ptr as *mut OdinCipher;
+            // SAFETY: `cp` is the live host-registered cipher attached to this room.
+            if let Some(enc) = unsafe { (*cp).encrypt_datagram } {
+                // SAFETY: `cp` is the live host-registered cipher attached to this room.
+                let extra = unsafe { (*cp).additional_capacity_datagram } as usize;
+                let max_cap = MAX_DATAGRAM_LEN.saturating_add(4096);
+                let Some(cap) = raw_payload.len().checked_add(extra) else {
+                    return err(OdinError::ArgumentInvalidCipher, "cipher capacity overflow");
+                };
+                if cap > max_cap || u32::try_from(cap).is_err() {
+                    return err(
+                        OdinError::ArgumentInvalidCipher,
+                        "cipher additional capacity exceeds limit",
+                    );
+                }
+                let mut out = vec![0u8; cap.max(1)];
+                // SAFETY: `cp`, `raw_payload`, and `out` are valid for the call and lengths match their capacities.
+                let n = unsafe {
+                    enc(
+                        cp,
+                        raw_payload.as_ptr(),
+                        raw_payload.len() as u32,
+                        out.as_mut_ptr(),
+                        out.len() as u32,
+                    )
+                };
+                if n < 0 || (n as usize) > out.len() {
+                    return err(OdinError::ArgumentInvalidCipher, "cipher encryption failed");
+                }
+                out.truncate(n as usize);
+                out
+            } else {
+                raw_payload
+            }
+        } else {
+            raw_payload
+        };
+
+        if let Some(lan) = net::lan() {
+            let pkt = encode_v2_datagram(channel_mask, ssrc_id, &wire_payload);
+            voice::send_data(lan, &vr, &pkt);
+        }
+        OdinError::Success
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn odin_room_free(room: *mut OdinRoom) {
+        if !active() {
+            fwd!(odin_room_free, unsafe extern "C" fn(*mut OdinRoom), room);
+            return;
+        }
+        if room.is_null() {
+            return;
+        }
+        // SAFETY: Forwarding non-null `room` to `odin_room_close` before freeing its resources.
+        unsafe { odin_room_close(room) };
+        // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
+        let id = unsafe { (*room).id };
+        let (cipher_ptr, sockets_to_free, deferred) = {
+            let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+            let cp = s.rooms.remove(&id).map_or(0, |r| r.cipher_ptr);
+            let sock_ids: Vec<usize> = s
+                .sockets
+                .iter()
+                .filter_map(|(&sid, sk)| (sk.room_id == id).then_some(sid))
+                .collect();
+            let mut ptrs = Vec::new();
+            for sid in sock_ids {
+                if let Some(sk) = s.sockets.remove(&sid) {
+                    ptrs.push(sk.ptr);
+                }
+            }
+            s.inbound_sockets.retain(|&(rid, _, _), _| rid != id);
+            if IN_DISPATCH.get() {
+                s.deferred_frees.push(DeferredFree {
+                    cipher_ptr: cp,
+                    sockets: ptrs,
+                    room_ptr: room as usize,
+                });
+                (0, Vec::new(), true)
+            } else {
+                (cp, ptrs, false)
+            }
+        };
+        if !deferred {
+            let _drain = crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch");
+            drop(_drain);
+            free_v2_resources(cipher_ptr, sockets_to_free, room as usize);
+        }
+    }
+}

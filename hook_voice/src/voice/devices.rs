@@ -69,11 +69,14 @@ unsafe extern "system" {
 pub(super) fn wave_index(output: bool, id: &str) -> Option<u32> {
     const QUERY_ID: u32 = 0x0800 + 17;
     const QUERY_ID_SIZE: u32 = 0x0800 + 18;
-    let message = |dev: u32, msg: u32, a: usize, b: usize| unsafe {
-        if output {
-            waveOutMessage(dev as usize, msg, a, b)
-        } else {
-            waveInMessage(dev as usize, msg, a, b)
+    let message = |dev: u32, msg: u32, a: usize, b: usize| {
+        // SAFETY: `waveInMessage`/`waveOutMessage` are called with a valid device index and caller-owned buffer/size pointers.
+        unsafe {
+            if output {
+                waveOutMessage(dev as usize, msg, a, b)
+            } else {
+                waveInMessage(dev as usize, msg, a, b)
+            }
         }
     };
     let count = if output {
@@ -135,18 +138,22 @@ fn communications(output: bool) -> u32 {
         &mut status as *mut u32 as usize,
     );
     let r = if output {
+        // SAFETY: `a` and `b` point to valid local `u32` variables for `DRVM_MAPPER_CONSOLEVOICECOM_GET`.
         unsafe { waveOutMessage(WAVE_MAPPER as usize, DRVM_MAPPER_CONSOLEVOICECOM_GET, a, b) }
     } else {
+        // SAFETY: `a` and `b` point to valid local `u32` variables for `DRVM_MAPPER_CONSOLEVOICECOM_GET`.
         unsafe { waveInMessage(WAVE_MAPPER as usize, DRVM_MAPPER_CONSOLEVOICECOM_GET, a, b) }
     };
     if r == 0 { id } else { WAVE_MAPPER }
 }
 
 pub(super) fn input_count() -> u32 {
+    // SAFETY: `waveInGetNumDevs` takes no arguments and is safe to call on Windows.
     unsafe { waveInGetNumDevs() }
 }
 
 pub(super) fn output_count() -> u32 {
+    // SAFETY: `waveOutGetNumDevs` takes no arguments and is safe to call on Windows.
     unsafe { waveOutGetNumDevs() }
 }
 
@@ -162,6 +169,7 @@ struct EventHandle(windows_sys::Win32::Foundation::HANDLE);
 
 impl EventHandle {
     fn new() -> Option<Self> {
+        // SAFETY: Creates an unnamed auto-reset event with default security attributes.
         let h = unsafe {
             windows_sys::Win32::System::Threading::CreateEventW(
                 std::ptr::null(),
@@ -179,6 +187,7 @@ impl EventHandle {
 
     fn wait(&self, timeout: Duration) {
         let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        // SAFETY: `self.0` is a valid live Win32 event handle owned by `self`.
         unsafe {
             windows_sys::Win32::System::Threading::WaitForSingleObject(self.0, ms);
         }
@@ -187,6 +196,7 @@ impl EventHandle {
 
 impl Drop for EventHandle {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is a valid Win32 handle owned exclusively by `self` and closed once on drop.
         unsafe {
             windows_sys::Win32::Foundation::CloseHandle(self.0);
         }
@@ -422,6 +432,7 @@ fn capture_loop() {
         let ev = EventHandle::new();
         let (cb, cb_flags) = ev.as_ref().map_or((0, 0), |e| (e.raw(), CALLBACK_EVENT));
         let mut h = 0usize;
+        // SAFETY: Opens the waveIn device with a valid output handle pointer, static-layout PCM format, and live event handle (or null).
         let r = unsafe {
             waveInOpen(
                 &mut h,
@@ -445,12 +456,14 @@ fn capture_loop() {
         let mut prepared = 0usize;
         let mut setup_err = 0u32;
         for hdr in b.hdrs.iter_mut() {
+            // SAFETY: `h` is an open waveIn handle and `hdr` points to a live pinned-by-Box `WaveHdr` of size `HDR`.
             let pr = unsafe { waveInPrepareHeader(h, hdr, HDR) };
             if pr != 0 {
                 setup_err = pr;
                 break;
             }
             prepared += 1;
+            // SAFETY: `hdr` was just prepared on open handle `h`.
             let ar = unsafe { waveInAddBuffer(h, hdr, HDR) };
             if ar != 0 {
                 setup_err = ar;
@@ -458,10 +471,12 @@ fn capture_loop() {
             }
         }
         if setup_err == 0 {
+            // SAFETY: `h` is an open waveIn handle with all buffers queued.
             setup_err = unsafe { waveInStart(h) };
         }
         if setup_err != 0 {
             log!("voice: microphone failed to start ({setup_err}); sending nothing");
+            // SAFETY: Resets `h`, unprepares only the `prepared` headers, and closes `h` while `b` is still live.
             unsafe {
                 waveInReset(h);
                 for hdr in b.hdrs[..prepared].iter_mut() {
@@ -484,11 +499,14 @@ fn capture_loop() {
                 }
             }
             for hdr in b.hdrs.iter_mut() {
+                // SAFETY: `hdr.flags` is written asynchronously by the multimedia driver; volatile read observes `WHDR_DONE`.
                 let flags = unsafe { std::ptr::read_volatile(&hdr.flags) };
                 if flags & WHDR_DONE != 0 {
                     // Never past the buffer, whatever the driver says it recorded.
+                    // SAFETY: `hdr.bytes_recorded` is written by the driver before setting `WHDR_DONE`.
                     let recorded = unsafe { std::ptr::read_volatile(&hdr.bytes_recorded) };
                     let n = (recorded.min(hdr.buffer_length) as usize / 2).min(FRAME);
+                    // SAFETY: `hdr.data` owns `FRAME` `i16` elements and `n <= FRAME`; `samples` is a distinct stack array.
                     unsafe {
                         std::ptr::copy_nonoverlapping(
                             hdr.data as *const i16,
@@ -496,6 +514,7 @@ fn capture_loop() {
                             n,
                         );
                     }
+                    // SAFETY: `hdr` is prepared and completed (`WHDR_DONE`), ready to be re-queued on open handle `h`.
                     let ar = unsafe { waveInAddBuffer(h, hdr, HDR) };
                     if ar != 0 {
                         log!("voice: microphone read stopped (waveInAddBuffer {ar})");
@@ -516,6 +535,7 @@ fn capture_loop() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+        // SAFETY: Resets `h`, unprepares all prepared headers while `b` is live, and closes `h` before dropping `ev`.
         unsafe {
             waveInReset(h);
             for hdr in b.hdrs.iter_mut() {
@@ -541,6 +561,7 @@ fn playback_loop() {
         let ev = EventHandle::new();
         let (cb, cb_flags) = ev.as_ref().map_or((0, 0), |e| (e.raw(), CALLBACK_EVENT));
         let mut h = 0usize;
+        // SAFETY: Opens the waveOut device with a valid output handle pointer, static-layout PCM format, and live event handle (or null).
         let r = unsafe {
             waveOutOpen(
                 &mut h,
@@ -565,6 +586,7 @@ fn playback_loop() {
         let mut prepared = 0usize;
         let mut setup_err = 0u32;
         for hdr in b.hdrs.iter_mut() {
+            // SAFETY: `h` is an open waveOut handle and `hdr` points to a live boxed `WaveHdr` of size `HDR`.
             let pr = unsafe { waveOutPrepareHeader(h, hdr, HDR) };
             if pr != 0 {
                 setup_err = pr;
@@ -575,6 +597,7 @@ fn playback_loop() {
         }
         if setup_err != 0 {
             log!("voice: speakers failed to prepare ({setup_err}); voices aren't played");
+            // SAFETY: Resets `h`, unprepares only the `prepared` headers while `b` is live, and closes `h`.
             unsafe {
                 waveOutReset(h);
                 for hdr in b.hdrs[..prepared].iter_mut() {
@@ -597,9 +620,11 @@ fn playback_loop() {
                 }
             }
             for hdr in b.hdrs.iter_mut() {
+                // SAFETY: `hdr.flags` is written asynchronously by the multimedia driver; volatile read observes `WHDR_DONE`.
                 let flags = unsafe { std::ptr::read_volatile(&hdr.flags) };
                 if flags & WHDR_DONE != 0 {
                     mix_into(&mut frame);
+                    // SAFETY: `hdr.data` owns `FRAME * 2` `i16` elements, `hdr` is prepared and idle (`WHDR_DONE`), and `h` is open.
                     let wr = unsafe {
                         std::ptr::copy_nonoverlapping(
                             frame.as_ptr(),
@@ -625,6 +650,7 @@ fn playback_loop() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+        // SAFETY: Resets `h`, unprepares all prepared headers while `b` is live, and closes `h` before dropping `ev`.
         unsafe {
             waveOutReset(h);
             for hdr in b.hdrs.iter_mut() {
