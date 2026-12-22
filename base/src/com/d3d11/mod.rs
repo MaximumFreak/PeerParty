@@ -15,16 +15,27 @@ use super::{ComIid, ComInterface, ComPtr, Guid};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Texture2dDesc {
+    /// Texture width in texels.
     pub width: u32,
+    /// Texture height in texels.
     pub height: u32,
+    /// Maximum number of mipmap levels.
     pub mip_levels: u32,
+    /// Number of textures in the texture array.
     pub array_size: u32,
+    /// `DXGI_FORMAT` value.
     pub format: u32,
+    /// Multisample count per pixel.
     pub sample_count: u32,
+    /// Multisample quality level.
     pub sample_quality: u32,
+    /// `D3D11_USAGE` value.
     pub usage: u32,
+    /// `D3D11_BIND_FLAG` bitmask.
     pub bind_flags: u32,
+    /// `D3D11_CPU_ACCESS_FLAG` bitmask.
     pub cpu_access: u32,
+    /// `D3D11_RESOURCE_MISC_FLAG` bitmask.
     pub misc: u32,
 }
 
@@ -32,8 +43,11 @@ pub struct Texture2dDesc {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SubresourceData {
+    /// Pointer to initialization data.
     pub mem: *const c_void,
+    /// Byte distance between consecutive rows.
     pub pitch: u32,
+    /// Byte distance between consecutive depth slices.
     pub slice_pitch: u32,
 }
 
@@ -41,8 +55,11 @@ pub struct SubresourceData {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MappedSubresource {
+    /// Pointer to mapped subresource memory.
     pub data: *mut u8,
+    /// Row pitch in bytes.
     pub row_pitch: u32,
+    /// Depth pitch in bytes.
     pub depth_pitch: u32,
 }
 
@@ -50,36 +67,59 @@ pub struct MappedSubresource {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct InputElementDesc {
+    /// HLSL semantic name (null-terminated C string).
     pub semantic_name: *const i8,
+    /// Semantic index for elements sharing a name.
     pub semantic_index: u32,
+    /// `DXGI_FORMAT` value.
     pub format: u32,
+    /// Input-assembler slot index.
     pub input_slot: u32,
+    /// Byte offset from the start of the vertex.
     pub aligned_byte_offset: u32,
+    /// `D3D11_INPUT_CLASSIFICATION` value.
     pub input_slot_class: u32,
+    /// Instances to draw using the same per-instance data before advancing.
     pub instance_data_step_rate: u32,
 }
 
 // --- Interface marker types ---
 
+/// `ID3D11Device` COM interface marker.
 pub struct ID3D11Device;
+/// `ID3D11Device1` COM interface marker.
 pub struct ID3D11Device1;
+/// `ID3D11Device5` COM interface marker.
 pub struct ID3D11Device5;
 /// Single-threaded immediate/deferred device context (`Send`, `!Sync`).
 pub struct ID3D11DeviceContext(PhantomData<Cell<()>>);
 /// Single-threaded `ID3D11DeviceContext4` (`Send`, `!Sync`).
 pub struct ID3D11DeviceContext4(PhantomData<Cell<()>>);
+/// `ID3D11Texture2D` COM interface marker.
 pub struct ID3D11Texture2D;
+/// `ID3D11ShaderResourceView` COM interface marker.
 pub struct ID3D11ShaderResourceView;
+/// `ID3D11RenderTargetView` COM interface marker.
 pub struct ID3D11RenderTargetView;
+/// `ID3D11Buffer` COM interface marker.
 pub struct ID3D11Buffer;
+/// `ID3D11BlendState` COM interface marker.
 pub struct ID3D11BlendState;
+/// `ID3D11RasterizerState` COM interface marker.
 pub struct ID3D11RasterizerState;
+/// `ID3D11DepthStencilState` COM interface marker.
 pub struct ID3D11DepthStencilState;
+/// `ID3D11SamplerState` COM interface marker.
 pub struct ID3D11SamplerState;
+/// `ID3D11InputLayout` COM interface marker.
 pub struct ID3D11InputLayout;
+/// `ID3D11VertexShader` COM interface marker.
 pub struct ID3D11VertexShader;
+/// `ID3D11PixelShader` COM interface marker.
 pub struct ID3D11PixelShader;
+/// `ID3D11Fence` COM interface marker.
 pub struct ID3D11Fence;
+/// `ID3DBlob` COM interface marker.
 pub struct ID3DBlob;
 
 // SAFETY: `ID3D11Device` is a Windows COM interface whose vtable inherits from `IUnknown`.

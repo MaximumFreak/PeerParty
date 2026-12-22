@@ -37,6 +37,7 @@ pub unsafe trait ComInterface {}
 /// # Safety
 /// `IID` must be the exact Windows interface identifier for `Self`.
 pub unsafe trait ComIid: ComInterface {
+    /// Interface identifier passed to `IUnknown::QueryInterface`.
     const IID: Guid;
 }
 

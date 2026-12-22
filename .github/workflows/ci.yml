@@ -172,6 +172,16 @@ jobs:
           if ($coreArgs.Count -eq 0) { throw "No core/shared workspace crates discovered" }
           cargo nextest run --profile ci --test-threads 6 --locked @coreArgs
           if ($LASTEXITCODE -ne 0) { throw "core/shared nextest failed" }
+          $docTestArgs = @()
+          foreach ($pkg in ($env:CORE_PKGS -split '\s+' | Where-Object { $_ })) {
+            if ($pkg -in @("peerparty_base", "peerparty_protocol", "peerparty_vk_proto")) {
+              $docTestArgs += @("-p", $pkg)
+            }
+          }
+          if ($docTestArgs.Count -gt 0) {
+            cargo test --doc --locked @docTestArgs
+            if ($LASTEXITCODE -ne 0) { throw "Tier 0 doctests failed" }
+          }
 
       - name: Show sccache stats
         if: always()
@@ -661,6 +671,17 @@ jobs:
           fi
           if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
             cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
+          fi
+          DOCTEST_ARGS=()
+          for pkg in $CORE_PKGS $LINUX_PKGS; do
+            case "$pkg" in
+              peerparty_base|peerparty_protocol|peerparty_vk_proto)
+                DOCTEST_ARGS+=(-p "$pkg")
+                ;;
+            esac
+          done
+          if [ "${#DOCTEST_ARGS[@]}" -gt 0 ]; then
+            cargo test --doc --locked "${DOCTEST_ARGS[@]}"
           fi
           if [ "${#LINUX_ARGS[@]}" -gt 0 ]; then
             cargo nextest run --profile ci --locked "${LINUX_ARGS[@]}"

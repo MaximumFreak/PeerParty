@@ -24,30 +24,37 @@ pub struct CursorFeedback {
 }
 
 impl CursorFeedback {
+    /// Returns the normalized clip rect if [`CURSOR_HAS_CLIP_RECT`] is set.
     pub fn clip_norm(&self) -> Option<[f32; 4]> {
         (self.flags & CURSOR_HAS_CLIP_RECT != 0).then(|| self.clip_bits.map(f32::from_bits))
     }
 
+    /// Returns `true` if [`CURSOR_HAS_SHAPE`] is set.
     pub fn has_shape(&self) -> bool {
         self.flags & CURSOR_HAS_SHAPE != 0
     }
 
+    /// Returns `true` if [`CURSOR_HIDDEN_SHOW`] is set.
     pub fn hidden_show(&self) -> bool {
         self.flags & CURSOR_HIDDEN_SHOW != 0
     }
 
+    /// Returns `true` if [`CURSOR_HIDDEN_SHAPE`] is set.
     pub fn hidden_shape(&self) -> bool {
         self.flags & CURSOR_HIDDEN_SHAPE != 0
     }
 
+    /// Returns `true` if [`CURSOR_CLIPPED`] is set.
     pub fn clipped(&self) -> bool {
         self.flags & CURSOR_CLIPPED != 0
     }
 
+    /// Returns `true` if [`CURSOR_RECENTERING`] is set.
     pub fn recentering(&self) -> bool {
         self.flags & CURSOR_RECENTERING != 0
     }
 
+    /// Returns `true` if [`CURSOR_COALESCING`] is set.
     pub fn coalescing(&self) -> bool {
         self.flags & CURSOR_COALESCING != 0
     }
@@ -59,18 +66,28 @@ impl CursorFeedback {
 #[repr(C)]
 pub struct CursorChannel {
     // --- Cache line 0 (offset 256..320): Host writes, Hook reads ---
+    /// Sequence number incremented by the host on each coalesced move.
     pub move_seq: AtomicU32,
+    /// `WPARAM` associated with the coalesced `WM_MOUSEMOVE`.
     pub move_wparam: AtomicU32,
+    /// Client X coordinate of the latest move (`i32` bits).
     pub move_client_x: AtomicU32,
+    /// Client Y coordinate of the latest move (`i32` bits).
     pub move_client_y: AtomicU32,
+    /// Cache-line padding after host-written fields.
     pub _host_pad: [AtomicU32; 12],
     // --- Cache line 1 (offset 320..384): Hook writes, Host reads ---
+    /// Last `move_seq` acknowledged by the hook.
     pub move_acked: AtomicU32,
     /// Odd while hook is writing `cursor_*` fields, even when stable (seqlock).
     pub cursor_seq: AtomicU32,
+    /// Low 32 bits of the current `HCURSOR` handle.
     pub cursor_handle_lo: AtomicU32,
+    /// High 32 bits of the current `HCURSOR` handle.
     pub cursor_handle_hi: AtomicU32,
+    /// `CURSOR_*` flags.
     pub cursor_flags: AtomicU32,
+    /// Normalized clip rect `[left, top, right, bottom]` (`f32::to_bits`).
     pub clip_bits: [AtomicU32; 4],
     /// Monotonic generation bumped when `SetCursor` sets a new shape (even if handle
     /// value was reused after `DestroyCursor`).
@@ -78,6 +95,7 @@ pub struct CursorChannel {
     /// Separate atomic bit set once `focus_proc` starts acknowledging coalesced moves
     /// (written without touching `cursor_seq`).
     pub coalescing: AtomicU32,
+    /// Cache-line padding after hook-written fields.
     pub _hook_pad: [AtomicU32; 5],
 }
 
@@ -192,15 +210,22 @@ impl Default for CursorChannel {
 /// Metadata for a captured RGBA/BGRA game cursor bitmap in `CursorBitmapSlot`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct CursorBitmapMeta {
+    /// Monotonic shape generation matching [`CursorChannel::shape_gen`].
     pub shape_gen: u32,
+    /// Bitmap width in pixels (`1..=CURSOR_BITMAP_MAX_DIM`).
     pub width: u32,
+    /// Bitmap height in pixels (`1..=CURSOR_BITMAP_MAX_DIM`).
     pub height: u32,
+    /// Cursor hotspot X coordinate in pixels.
     pub hotspot_x: i32,
+    /// Cursor hotspot Y coordinate in pixels.
     pub hotspot_y: i32,
+    /// `CURSOR_BMP_*` flag bits.
     pub flags: u32,
 }
 
 impl CursorBitmapMeta {
+    /// Returns `true` if `CURSOR_BMP_VALID` is set and dimensions are in bounds.
     pub fn valid(&self) -> bool {
         self.flags & CURSOR_BMP_VALID != 0
             && self.width > 0
@@ -219,12 +244,19 @@ impl CursorBitmapMeta {
 pub struct CursorBitmapSlot {
     /// Odd while the hook is writing pixels, even when stable (seqlock).
     pub bmp_seq: AtomicU32,
+    /// Monotonic shape generation matching [`CursorChannel::shape_gen`].
     pub shape_gen: AtomicU32,
+    /// Bitmap width in pixels.
     pub width: AtomicU32,
+    /// Bitmap height in pixels.
     pub height: AtomicU32,
+    /// Cursor hotspot X coordinate (`i32` bits).
     pub hotspot_x: AtomicU32,
+    /// Cursor hotspot Y coordinate (`i32` bits).
     pub hotspot_y: AtomicU32,
+    /// `CURSOR_BMP_*` flag bits.
     pub flags: AtomicU32,
+    /// Header padding to 64 bytes.
     pub _pad: [AtomicU32; 9],
     /// Up to `64 * 64` straight-alpha BGRA8 pixels (`B, G, R, A` in little-endian bytes).
     pub pixels: [AtomicU32; CURSOR_BITMAP_PIXELS],

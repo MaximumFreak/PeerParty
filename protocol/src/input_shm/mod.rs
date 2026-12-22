@@ -53,6 +53,7 @@ pub use snapshot::{
     VirtualWheel, hid_instance, hid_instance_key, hid_key, kbm_device_key, wgi_stable_id,
 };
 
+/// Magic word identifying an input shared-memory header (`b"PPIN"`).
 pub const INPUT_MAGIC: u32 = u32::from_le_bytes(*b"PPIN");
 /// The core header block's size in bytes.
 pub const INPUT_BLOCK_SIZE: usize = 256;
@@ -64,37 +65,48 @@ pub const MAX_PADS_PER_INSTANCE: usize = 8;
 /// `FastKeyboardBlock` (448..512), `MultiPadsBlock` (512..1024), `CursorBitmapSlot`
 /// (1024..17472), and reserved tail.
 pub const INPUT_SHM_SIZE: usize = 32 * 1024;
-/// Offset and size of lock-free `FastMouseBlock` (own 64-byte cache line, zero seqlock spin).
+/// Byte offset of lock-free `FastMouseBlock` (own 64-byte cache line, zero seqlock spin).
 pub const FAST_MOUSE_OFFSET: usize = 384;
+/// Byte size of `FastMouseBlock`.
 pub const FAST_MOUSE_SIZE: usize = 64;
-/// Offset and size of lock-free `FastKeyboardBlock` (own 64-byte cache line, zero seqlock spin).
+/// Byte offset of lock-free `FastKeyboardBlock` (own 64-byte cache line, zero seqlock spin).
 pub const FAST_KB_OFFSET: usize = 448;
+/// Byte size of `FastKeyboardBlock`.
 pub const FAST_KB_SIZE: usize = 64;
-/// Offset and size of `MultiPadsBlock` (up to 8 controllers per instance with own seqlock).
+/// Byte offset of `MultiPadsBlock` (up to 8 controllers per instance with own seqlock).
 pub const MULTI_PADS_OFFSET: usize = 512;
+/// Byte size of `MultiPadsBlock`.
 pub const MULTI_PADS_SIZE: usize = 512;
-/// `FastMouseBlock::flags` bits.
+/// `FastMouseBlock::flags` bit: mouse input is active.
 pub const MOUSE_FLAG_ACTIVE: u32 = 1 << 0;
 /// This pane renders a virtual GPU cursor (≥2 physical mice active in the session).
 pub const MOUSE_FLAG_VIRTUAL_CURSOR: u32 = 1 << 1;
-/// `FastKeyboardBlock::flags` bits.
+/// `FastKeyboardBlock::flags` bit: keyboard input is active.
 pub const KB_FLAG_ACTIVE: u32 = 1 << 0;
-/// Offset and dimensions of `CursorBitmapSlot` inside the 32 KiB mapping.
+/// Byte offset of `CursorBitmapSlot` inside the 32 KiB mapping.
 pub const CURSOR_BITMAP_OFFSET: usize = 1024;
+/// Maximum cursor bitmap width or height in pixels.
 pub const CURSOR_BITMAP_MAX_DIM: usize = 64;
+/// Maximum pixel count in a `CursorBitmapSlot`.
 pub const CURSOR_BITMAP_PIXELS: usize = CURSOR_BITMAP_MAX_DIM * CURSOR_BITMAP_MAX_DIM;
+/// Maximum BGRA8 byte size of a cursor bitmap payload.
 pub const CURSOR_BITMAP_BYTES: usize = CURSOR_BITMAP_PIXELS * 4;
+/// Total byte size of `CursorBitmapSlot` including its 64-byte header.
 pub const CURSOR_BITMAP_SLOT_SIZE: usize = 64 + CURSOR_BITMAP_BYTES;
-/// `CursorBitmapSlot::flags` bits.
+/// `CursorBitmapSlot::flags` bit: bitmap payload is valid.
 pub const CURSOR_BMP_VALID: u32 = 1 << 0;
 /// The keyboard's keys: one bit per Win32 virtual-key code.
 pub const KEY_WORDS: usize = 8;
 
-/// The mouse's buttons (`VirtualMouse::buttons`).
+/// Mouse button bit: left button (`VirtualMouse::buttons`).
 pub const MOUSE_LEFT: u32 = 1 << 0;
+/// Mouse button bit: right button.
 pub const MOUSE_RIGHT: u32 = 1 << 1;
+/// Mouse button bit: middle button.
 pub const MOUSE_MIDDLE: u32 = 1 << 2;
+/// Mouse button bit: side button X1.
 pub const MOUSE_X1: u32 = 1 << 3;
+/// Mouse button bit: side button X2.
 pub const MOUSE_X2: u32 = 1 << 4;
 
 /// `InputHeader::flags` / `InputSnapshot::flags`: this seat was just claimed by an
@@ -118,13 +130,15 @@ pub const POINTER_LIVE_OS: u32 = 1 << 0;
 /// foreground (no overlay or Layout Studio open), so a one-shot visible `SetCursorPos`
 /// from the game may move the real pointer into its pane.
 pub const POINTER_COMPOSITOR_FRONT: u32 = 1 << 1;
-/// `PaneProjection::flags`: 2-bit clockwise quarter-turn rotation (`0..=3` for 0°/90°/180°/270°).
+/// `PaneProjection::flags`: bit shift for 2-bit clockwise quarter-turn rotation (`0..=3` for 0°/90°/180°/270°).
 pub const POINTER_ROTATION_SHIFT: u32 = 2;
+/// `PaneProjection::flags`: bit mask for the 2-bit clockwise quarter-turn rotation field.
 pub const POINTER_ROTATION_MASK: u32 = 0b11 << POINTER_ROTATION_SHIFT;
 
-/// Offset and size of the bidirectional `CursorChannel` inside the mapped 4 KiB page,
+/// Byte offset of the bidirectional `CursorChannel` inside the mapped 4 KiB page,
 /// past `InputHeader` (256 bytes).
 pub const CURSOR_CHANNEL_OFFSET: usize = 256;
+/// Byte size of `CursorChannel`.
 pub const CURSOR_CHANNEL_SIZE: usize = 128;
 
 /// Window message (`WM_APP + 0x43`) posted by the hook to `PaneProjection::compositor_hwnd`
@@ -132,92 +146,144 @@ pub const CURSOR_CHANNEL_SIZE: usize = 128;
 /// once instead of waiting for the next host tick.
 pub const WM_APP_CURSOR: u32 = 0x8043;
 
-/// `CursorFeedback::flags` bits.
+/// `CursorFeedback::flags` bit: cursor shape handle is present.
 pub const CURSOR_HAS_SHAPE: u32 = 1 << 0;
+/// `CursorFeedback::flags` bit: cursor hidden via `ShowCursor`.
 pub const CURSOR_HIDDEN_SHOW: u32 = 1 << 1;
+/// `CursorFeedback::flags` bit: cursor hidden via `SetCursor(NULL)`.
 pub const CURSOR_HIDDEN_SHAPE: u32 = 1 << 2;
+/// `CursorFeedback::flags` bit: cursor is clipped by the game.
 pub const CURSOR_CLIPPED: u32 = 1 << 3;
+/// `CursorFeedback::flags` bit: game is recentering the cursor (relative look mode).
 pub const CURSOR_RECENTERING: u32 = 1 << 4;
+/// `CursorFeedback::flags` bit: normalized clip rectangle is populated.
 pub const CURSOR_HAS_CLIP_RECT: u32 = 1 << 5;
+/// `CursorFeedback::flags` bit: hook is coalescing `WM_MOUSEMOVE` via `CursorChannel`.
 pub const CURSOR_COALESCING: u32 = 1 << 6;
 
 /// The pad's words, at 16.
 #[repr(C)]
 pub struct PadWords {
+    /// Non-zero when connected.
     pub connected: AtomicU32,
+    /// Button bitmask (XInput low 16 bits, extended high 16 bits).
     pub buttons: AtomicU32,
+    /// Left trigger axis (`0..=255`).
     pub left_trigger: AtomicU32,
+    /// Right trigger axis (`0..=255`).
     pub right_trigger: AtomicU32,
+    /// Left stick X (`i16` stored in low bits as `i32`).
     pub thumb_lx: AtomicU32,
+    /// Left stick Y (`i16` stored in low bits as `i32`).
     pub thumb_ly: AtomicU32,
+    /// Right stick X (`i16` stored in low bits as `i32`).
     pub thumb_rx: AtomicU32,
+    /// Right stick Y (`i16` stored in low bits as `i32`).
     pub thumb_ry: AtomicU32,
+    /// XInput `dwPacketNumber`.
     pub packet_number: AtomicU32,
     /// `xinput_slot + 1`, 0 for none.
     pub xinput_slot: AtomicU32,
+    /// Low 32 bits of the HID device key.
     pub hid_key_lo: AtomicU32,
+    /// High 32 bits of the HID device key.
     pub hid_key_hi: AtomicU32,
 }
 
 /// The mouse's words, at 64.
 #[repr(C)]
 pub struct MouseWords {
+    /// Non-zero when virtual mouse input is active.
     pub active: AtomicU32,
+    /// Cursor X position in client pixels (`i32` bits).
     pub cursor_x: AtomicU32,
+    /// Cursor Y position in client pixels (`i32` bits).
     pub cursor_y: AtomicU32,
+    /// Wrapping cumulative X delta (`i32` bits).
     pub delta_x: AtomicU32,
+    /// Wrapping cumulative Y delta (`i32` bits).
     pub delta_y: AtomicU32,
+    /// Wrapping cumulative wheel delta (`i32` bits).
     pub wheel_delta: AtomicU32,
+    /// `MOUSE_*` button bitmask.
     pub buttons: AtomicU32,
+    /// Reserved alignment padding.
     pub reserved: [AtomicU32; 1],
 }
 
 /// The keyboard's words, at 96.
 #[repr(C)]
 pub struct KeyboardWords {
+    /// Non-zero when virtual keyboard input is active.
     pub active: AtomicU32,
+    /// Bitmask of pressed Win32 virtual-key codes.
     pub keys: [AtomicU32; KEY_WORDS],
+    /// Reserved alignment padding.
     pub reserved: [AtomicU32; 3],
 }
 
 /// The wheel's words, at 144.
 #[repr(C)]
 pub struct WheelWords {
+    /// Non-zero when connected.
     pub connected: AtomicU32,
+    /// Steering axis (`i32` bits; left negative, right positive).
     pub steer: AtomicU32,
+    /// Throttle pedal (`0..=u16::MAX`).
     pub throttle: AtomicU32,
+    /// Brake pedal (`0..=u16::MAX`).
     pub brake: AtomicU32,
+    /// Clutch pedal (`0..=u16::MAX`).
     pub clutch: AtomicU32,
+    /// Wheel button bitmask.
     pub buttons: AtomicU32,
+    /// Reserved alignment padding.
     pub reserved: [AtomicU32; 2],
 }
 
 /// The pane projection's words, at 176 (44 bytes).
 #[repr(C)]
 pub struct PaneWords {
+    /// Pane left coordinate in compositor pixels (`i32` bits).
     pub dest_x: AtomicU32,
+    /// Pane top coordinate in compositor pixels (`i32` bits).
     pub dest_y: AtomicU32,
+    /// Pane width in compositor pixels.
     pub dest_w: AtomicU32,
+    /// Pane height in compositor pixels.
     pub dest_h: AtomicU32,
+    /// Source UV crop `[u0, v0, u1, v1]` encoded as `f32::to_bits`.
     pub uv_bits: [AtomicU32; 4],
+    /// Low 32 bits of compositor `HWND`.
     pub compositor_hwnd_lo: AtomicU32,
+    /// High 32 bits of compositor `HWND`.
     pub compositor_hwnd_hi: AtomicU32,
+    /// `POINTER_*` flags.
     pub flags: AtomicU32,
 }
 
 /// The whole block, as both sides see it.
 #[repr(C)]
 pub struct InputHeader {
+    /// Magic word ([`INPUT_MAGIC`]).
     pub magic: AtomicU32,
+    /// Sequence lock counter (odd while writing, even when stable).
     pub seq: AtomicU32,
     /// An `InputMode`.
     pub mode: AtomicU32,
+    /// `INPUT_FLAG_*` bits.
     pub flags: AtomicU32,
+    /// Primary controller state.
     pub pad: PadWords,
+    /// Mouse state.
     pub mouse: MouseWords,
+    /// Keyboard state.
     pub keyboard: KeyboardWords,
+    /// Racing wheel state.
     pub wheel: WheelWords,
+    /// Compositor pane projection metadata.
     pub pane: PaneWords,
+    /// Reserved words, zero-initialized.
     pub reserved: [AtomicU32; 9],
 }
 
@@ -314,6 +380,7 @@ impl InputHeader {
         self.magic.store(INPUT_MAGIC, Ordering::Release);
     }
 
+    /// Whether `magic` matches [`INPUT_MAGIC`].
     pub fn valid_magic(&self) -> bool {
         self.magic.load(Ordering::Acquire) == INPUT_MAGIC
     }

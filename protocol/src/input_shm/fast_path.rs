@@ -29,16 +29,23 @@ fn bump_generation(counter: &AtomicU32) {
 pub struct FastMouseBlock {
     /// Packed `(cursor_x as u32) | ((cursor_y as u32) << 32)` — single 64-bit atomic load/store.
     pub cursor_packed: AtomicU64,
+    /// Cumulative relative X delta (wrapping).
     pub delta_x: AtomicI32,
+    /// Cumulative relative Y delta (wrapping).
     pub delta_y: AtomicI32,
+    /// Cumulative wheel delta (wrapping).
     pub wheel_delta: AtomicI32,
+    /// `MOUSE_*` button bitmask.
     pub buttons: AtomicU32,
     /// `MOUSE_FLAG_*` bits.
     pub flags: AtomicU32,
+    /// Low 32 bits of the pinned mouse device key.
     pub device_key_lo: AtomicU32,
+    /// High 32 bits of the pinned mouse device key.
     pub device_key_hi: AtomicU32,
     /// Monotonic generation bumped on every write (`0` means legacy header-only writer).
     pub generation: AtomicU32,
+    /// Cache-line padding to 64 bytes.
     pub _pad: [AtomicU32; 6],
 }
 
@@ -55,22 +62,27 @@ impl FastMouseBlock {
         unsafe { map_at(base, len, FAST_MOUSE_OFFSET) }
     }
 
+    /// Packs signed `(x, y)` coordinates into a single `u64`.
     pub fn pack_xy(x: i32, y: i32) -> u64 {
         u64::from(x as u32) | (u64::from(y as u32) << 32)
     }
 
+    /// Unpacks a `u64` created by [`Self::pack_xy`] into `(x, y)`.
     pub fn unpack_xy(packed: u64) -> (i32, i32) {
         (packed as u32 as i32, (packed >> 32) as u32 as i32)
     }
 
+    /// Reads the current cursor position `(x, y)`.
     pub fn cursor_xy(&self) -> (i32, i32) {
         Self::unpack_xy(self.cursor_packed.load(Ordering::Acquire))
     }
 
+    /// Returns the monotonic write generation (`0` if never written).
     pub fn generation(&self) -> u32 {
         self.generation.load(Ordering::Acquire)
     }
 
+    /// Returns `true` when both `MOUSE_FLAG_ACTIVE` and `MOUSE_FLAG_VIRTUAL_CURSOR` are set.
     pub fn is_virtual_cursor(&self) -> bool {
         let f = self.flags.load(Ordering::Acquire);
         f & (MOUSE_FLAG_ACTIVE | MOUSE_FLAG_VIRTUAL_CURSOR)
@@ -203,11 +215,15 @@ impl FastMouseBlock {
 pub struct FastKeyboardBlock {
     /// `KB_FLAG_*` bits.
     pub flags: AtomicU32,
+    /// Pressed Win32 virtual-key bitmask.
     pub keys: [AtomicU32; KEY_WORDS],
+    /// Low 32 bits of the pinned keyboard device key.
     pub device_key_lo: AtomicU32,
+    /// High 32 bits of the pinned keyboard device key.
     pub device_key_hi: AtomicU32,
     /// Monotonic generation bumped on every write (`0` means legacy header-only writer).
     pub generation: AtomicU32,
+    /// Cache-line padding to 64 bytes.
     pub _pad: [AtomicU32; 4],
 }
 
@@ -224,6 +240,7 @@ impl FastKeyboardBlock {
         unsafe { map_at(base, len, FAST_KB_OFFSET) }
     }
 
+    /// Publishes a full [`VirtualKeyboard`] lock-free.
     pub fn write(&self, k: &VirtualKeyboard) {
         for (dst, &src) in self.keys.iter().zip(&k.keys) {
             dst.store(src, Ordering::Release);
@@ -269,6 +286,7 @@ impl FastKeyboardBlock {
         bump_generation(&self.generation);
     }
 
+    /// Reads the current keyboard state, or `None` if never written (`generation == 0`).
     pub fn read(&self) -> Option<VirtualKeyboard> {
         if self.generation.load(Ordering::Acquire) == 0 {
             return None;
@@ -291,8 +309,11 @@ impl FastKeyboardBlock {
 /// One controller port inside `MultiPadsBlock` (56 bytes, includes `wgi_id` for >4 Xbox/GIP).
 #[repr(C)]
 pub struct MultiPadWords {
+    /// Core controller state words.
     pub base: PadWords,
+    /// Low 32 bits of the stable `Windows.Gaming.Input` device identifier.
     pub wgi_id_lo: AtomicU32,
+    /// High 32 bits of the stable `Windows.Gaming.Input` device identifier.
     pub wgi_id_hi: AtomicU32,
 }
 
@@ -306,11 +327,15 @@ const _: () = assert!(std::mem::offset_of!(MultiPadWords, wgi_id_lo) == 48);
 pub struct MultiPadsBlock {
     /// Odd while writing, even when stable (`0` = never written; fall back to `InputHeader.pad`).
     pub pad_seq: AtomicU32,
+    /// Number of populated entries in `pads`.
     pub pad_count: AtomicU32,
     /// Bit `port` is set when port `port` carries a first-use claim press.
     pub claim_mask: AtomicU32,
+    /// Header alignment padding.
     pub _hdr_pad: AtomicU32,
+    /// Per-port controller state slots.
     pub pads: [MultiPadWords; MAX_PADS_PER_INSTANCE],
+    /// Tail padding to 512 bytes.
     pub _tail_pad: [AtomicU32; 12],
 }
 
@@ -327,6 +352,7 @@ impl MultiPadsBlock {
         unsafe { map_at(base, len, MULTI_PADS_OFFSET) }
     }
 
+    /// Publishes up to [`MAX_PADS_PER_INSTANCE`] controller snapshots under the seqlock.
     pub fn publish(&self, pads: &[VirtualPad], claim_mask: u32) {
         let n = pads.len().min(MAX_PADS_PER_INSTANCE);
         SeqLock(&self.pad_seq).write(|| {

@@ -26,17 +26,23 @@ pub struct InstanceId(pub u32);
 /// A pane of the screen, in screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PaneRect {
+    /// Left edge in screen pixels.
     pub x: i32,
+    /// Top edge in screen pixels.
     pub y: i32,
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
 }
 
 impl PaneRect {
+    /// Serializes this rectangle as JSON.
     pub fn to_json(&self) -> Json {
         json_obj! { "x" => self.x, "y" => self.y, "width" => self.width, "height" => self.height }
     }
 
+    /// Parses a [`PaneRect`] from JSON.
     pub fn from_json(v: &Json) -> Option<PaneRect> {
         Some(PaneRect {
             x: v.get_i32("x")?,
@@ -57,13 +63,18 @@ pub const NORM_MIN: u16 = 1_000;
 /// and scale seamlessly across 1080p, 1440p, 4K, and ultrawide displays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NormRect {
+    /// Left edge in basis points (`0..=NORM_SCALE`).
     pub x: u16,
+    /// Top edge in basis points (`0..=NORM_SCALE`).
     pub y: u16,
+    /// Width in basis points (`NORM_MIN..=NORM_SCALE`).
     pub w: u16,
+    /// Height in basis points (`NORM_MIN..=NORM_SCALE`).
     pub h: u16,
 }
 
 impl NormRect {
+    /// Full-monitor rectangle covering `0..=NORM_SCALE` on both axes.
     pub const FULL: NormRect = NormRect {
         x: 0,
         y: 0,
@@ -90,10 +101,12 @@ impl NormRect {
         Self::clamped(x0, y0, x1 - x0, y1 - y0)
     }
 
+    /// Right edge (`x + w`) clamped to `NORM_SCALE`.
     pub fn right(self) -> u16 {
         self.x.saturating_add(self.w).min(NORM_SCALE)
     }
 
+    /// Bottom edge (`y + h`) clamped to `NORM_SCALE`.
     pub fn bottom(self) -> u16 {
         self.y.saturating_add(self.h).min(NORM_SCALE)
     }
@@ -117,10 +130,12 @@ impl NormRect {
         }
     }
 
+    /// Serializes this normalized rectangle as JSON.
     pub fn to_json(&self) -> Json {
         json_obj! { "x" => self.x, "y" => self.y, "w" => self.w, "h" => self.h }
     }
 
+    /// Parses and clamps a [`NormRect`] from JSON.
     pub fn from_json(v: &Json) -> Option<NormRect> {
         Some(Self::clamped(
             v.get_u16("x")?,
@@ -144,6 +159,7 @@ pub enum PaneFit {
 }
 
 impl PaneFit {
+    /// Wire name for this fit mode.
     pub fn as_str(self) -> &'static str {
         match self {
             PaneFit::Fit => "fit",
@@ -152,6 +168,7 @@ impl PaneFit {
         }
     }
 
+    /// Parses a fit mode name (`fit`, `fill`/`crop`, `stretch`).
     pub fn parse(s: &str) -> Option<PaneFit> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
             "fit" => PaneFit::Fit,
@@ -161,6 +178,7 @@ impl PaneFit {
         })
     }
 
+    /// Cycles to the next fit mode (`Fit -> Fill -> Stretch -> Fit`).
     pub fn next(self) -> PaneFit {
         match self {
             PaneFit::Fit => PaneFit::Fill,
@@ -178,7 +196,12 @@ pub enum VirtualAspect {
     MatchPane,
     /// Lock the game's virtual screen to a fixed aspect ratio inside the pane so games
     /// with fixed-aspect HUDs stay legible in tall or narrow panes.
-    Ratio { num: u16, den: u16 },
+    Ratio {
+        /// Horizontal aspect ratio component.
+        num: u16,
+        /// Vertical aspect ratio component.
+        den: u16,
+    },
 }
 
 impl VirtualAspect {
@@ -191,6 +214,7 @@ impl VirtualAspect {
         VirtualAspect::Ratio { num: 21, den: 9 },
     ];
 
+    /// Display/wire label (`"match"` or `"num:den"`).
     pub fn label(self) -> String {
         match self {
             VirtualAspect::MatchPane => "match".into(),
@@ -198,6 +222,7 @@ impl VirtualAspect {
         }
     }
 
+    /// Parses an aspect ratio label (`"match"`, `"auto"`, empty, or `"num:den"`).
     pub fn parse(s: &str) -> Option<VirtualAspect> {
         let s = s.trim();
         if s.eq_ignore_ascii_case("match") || s.eq_ignore_ascii_case("auto") || s.is_empty() {
@@ -210,6 +235,7 @@ impl VirtualAspect {
             .then_some(VirtualAspect::Ratio { num, den })
     }
 
+    /// Cycles to the next preset in [`VirtualAspect::PRESETS`].
     pub fn next(self) -> VirtualAspect {
         let i = Self::PRESETS
             .iter()
@@ -386,8 +412,11 @@ pub fn scale_dimensions(width: u32, height: u32, scale_pct: u8) -> (u32, u32) {
 /// One pane in a resolution-independent custom layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PaneSlot {
+    /// Normalized rectangle within the output monitor.
     pub rect: NormRect,
+    /// How game frames fit within `rect`.
     pub fit: PaneFit,
+    /// Virtual aspect ratio reported to the game.
     pub aspect: VirtualAspect,
     /// Draw & hit-test order for overlapping Picture-in-Picture panes (higher is on top).
     pub z: u8,
@@ -405,6 +434,7 @@ pub struct PaneSlot {
 }
 
 impl PaneSlot {
+    /// Creates a default [`PaneSlot`] for `rect` on monitor 0.
     pub fn new(rect: NormRect) -> PaneSlot {
         PaneSlot {
             rect,
@@ -485,6 +515,7 @@ impl PaneSlot {
         }
     }
 
+    /// Serializes this slot as JSON.
     pub fn to_json(&self) -> Json {
         let mut fields = vec![
             ("rect", self.rect.to_json()),
@@ -504,6 +535,7 @@ impl PaneSlot {
         Json::obj(fields)
     }
 
+    /// Parses a [`PaneSlot`] from JSON.
     pub fn from_json(v: &Json) -> Option<PaneSlot> {
         Some(PaneSlot {
             rect: NormRect::from_json(v.get("rect"))?,
@@ -550,6 +582,7 @@ impl PaneSlot {
         s
     }
 
+    /// Parses a compact wire-encoded [`PaneSlot`] string.
     pub fn decode(s: &str) -> Option<PaneSlot> {
         let parts: Vec<&str> = s.split(',').collect();
         if parts.len() < 4 || parts.len() > 10 {

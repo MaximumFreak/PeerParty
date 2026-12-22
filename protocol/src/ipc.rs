@@ -106,6 +106,7 @@ pub enum InviteBlock {
 }
 
 impl InviteBlock {
+    /// Wire code identifying this block reason.
     pub fn code(&self) -> &'static str {
         match self {
             InviteBlock::Official(_) => "official",
@@ -138,6 +139,7 @@ impl InviteBlock {
         }
     }
 
+    /// Serializes this block reason as JSON.
     pub fn to_json(&self) -> Json {
         match self {
             InviteBlock::Official(items)
@@ -152,6 +154,7 @@ impl InviteBlock {
         }
     }
 
+    /// Parses an [`InviteBlock`] from JSON.
     pub fn from_json(v: &Json) -> Option<InviteBlock> {
         Some(match v.get("code").as_str()? {
             "official" => InviteBlock::Official(texts(v, "items")),
@@ -193,6 +196,7 @@ pub enum NoticeCode {
 }
 
 impl NoticeCode {
+    /// All supported notice codes.
     pub const ALL: [NoticeCode; 10] = [
         NoticeCode::InviteSent,
         NoticeCode::CantInvite,
@@ -206,6 +210,7 @@ impl NoticeCode {
         NoticeCode::Text,
     ];
 
+    /// Wire name for this notice code.
     pub fn as_str(self) -> &'static str {
         match self {
             NoticeCode::InviteSent => "invite_sent",
@@ -221,6 +226,7 @@ impl NoticeCode {
         }
     }
 
+    /// Parses a wire name into a [`NoticeCode`].
     pub fn parse(s: &str) -> Option<NoticeCode> {
         NoticeCode::ALL.into_iter().find(|c| c.as_str() == s)
     }
@@ -230,6 +236,7 @@ impl NoticeCode {
 /// or a notification while the overlay is closed. Build one with its constructor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
+    /// Semantic code for this notice.
     pub code: NoticeCode,
     /// A player's name (an invite to one, Join's answers) or an achievement's.
     pub name: Option<String>,
@@ -237,8 +244,9 @@ pub struct Notice {
     pub count: Option<u64>,
     /// Why nothing could be invited to.
     pub reason: Option<InviteBlock>,
-    /// The English, for `Text` (and what a reader shows for a code it doesn't know).
+    /// The English title, for `Text` (and what a reader shows for a code it doesn't know).
     pub fallback_title: Option<String>,
+    /// The English detail, for `Text` (and what a reader shows for a code it doesn't know).
     pub fallback_detail: Option<String>,
 }
 
@@ -264,6 +272,7 @@ impl Notice {
         n
     }
 
+    /// Builds a [`NoticeCode::CantInvite`] notice with `reason`.
     pub fn cant_invite(reason: InviteBlock) -> Notice {
         Notice {
             reason: Some(reason),
@@ -271,10 +280,12 @@ impl Notice {
         }
     }
 
+    /// Builds a [`NoticeCode::NobodyToInvite`] notice.
     pub fn nobody_to_invite() -> Notice {
         Notice::new(NoticeCode::NobodyToInvite)
     }
 
+    /// Builds a [`NoticeCode::JoinAsked`] notice with `reason`.
     pub fn join_asked(reason: InviteBlock) -> Notice {
         Notice {
             reason: Some(reason),
@@ -282,6 +293,7 @@ impl Notice {
         }
     }
 
+    /// Builds a [`NoticeCode::AlreadyTogether`] notice for `name`.
     pub fn already_together(name: &str) -> Notice {
         Notice {
             name: Some(name.into()),
@@ -289,6 +301,7 @@ impl Notice {
         }
     }
 
+    /// Builds a [`NoticeCode::CantJoin`] notice for `name`.
     pub fn cant_join(name: &str) -> Notice {
         Notice {
             name: Some(name.into()),
@@ -296,6 +309,7 @@ impl Notice {
         }
     }
 
+    /// Builds a [`NoticeCode::JoinInBrowser`] notice for `name`.
     pub fn join_in_browser(name: &str) -> Notice {
         Notice {
             name: Some(name.into()),
@@ -303,10 +317,12 @@ impl Notice {
         }
     }
 
+    /// Builds a [`NoticeCode::NoCodeToPaste`] notice.
     pub fn no_code_to_paste() -> Notice {
         Notice::new(NoticeCode::NoCodeToPaste)
     }
 
+    /// Builds a [`NoticeCode::Achievement`] notice for `name`.
     pub fn achievement(name: &str) -> Notice {
         Notice {
             name: Some(name.into()),
@@ -314,6 +330,7 @@ impl Notice {
         }
     }
 
+    /// Builds a free-text [`NoticeCode::Text`] notice.
     pub fn text(title: &str, detail: &str) -> Notice {
         Notice {
             fallback_title: Some(title.into()),

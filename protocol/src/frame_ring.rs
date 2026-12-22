@@ -50,9 +50,13 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+/// Number of shared texture slots in the frame ring.
 pub const SLOTS: usize = 3;
+/// Byte size of [`RingHeader`].
 pub const BLOCK_SIZE: usize = 256;
+/// Magic word identifying a frame-ring header (`b"PPFR"`).
 pub const MAGIC: u32 = u32::from_le_bytes(*b"PPFR");
+/// Frame-ring wire layout version.
 pub const VERSION: u32 = 3;
 /// `reading` when the compositor samples nothing.
 pub const NONE: u64 = u64::MAX;
@@ -113,34 +117,52 @@ pub fn pixels_size(stride: u32, height: u32) -> Option<usize> {
 #[repr(C)]
 pub struct RingHeader {
     // --- Cache line 0 (0..64): static header + hook hot writes ---
+    /// Magic word ([`MAGIC`]).
     pub magic: AtomicU32,
+    /// Layout version ([`VERSION`]).
     pub version: AtomicU32,
+    /// Latest published frame `(generation << 32 | sequence << 8 | slot)`.
     pub published: AtomicU64,
+    /// Per-slot content-fence target values (`0` when ready on publish).
     pub ready: [AtomicU64; 4],
+    /// Padding separating cache-line 0 fields.
     pub _pad_hook0: [AtomicU64; 2],
     // --- Cache line 1 (64..128): hook slot frame metadata ---
+    /// Per-slot packed `(generation << 32 | sequence << 8 | slot)` entries.
     pub slot_frame: [AtomicU64; 4],
     /// Packed hook-side frame-time telemetry summary (updated at ~4 Hz on cache line 1):
     /// bits 0..16 = avg (0.1 ms), bits 16..32 = p99 (0.1 ms, for 1% low FPS),
     /// bits 32..48 = max spike (0.1 ms), bits 48..64 = pacing jitter stddev (0.1 ms).
     /// Zero when not yet populated (e.g. older hook or before first frame window).
     pub perf_summary: AtomicU64,
+    /// Padding separating cache-line 1 fields.
     pub _pad_hook1: [AtomicU64; 3],
     // --- Cache line 2 (128..192): compositor hot writes ---
+    /// Slot currently sampled by the compositor (`generation << 32 | slot`, or [`NONE`]).
     pub reading: AtomicU64,
+    /// Per-slot compositor release-fence values.
     pub released: [AtomicU64; 4],
+    /// Total frames presented by the compositor.
     pub presents: AtomicU64,
     /// Monotonic cross-process futex wake sequence incremented on Linux whenever the
     /// compositor presents a frame or changes pacing/visibility/live state.
     pub pace_seq: AtomicU32,
+    /// Alignment padding for `pace_seq`.
     pub _pad_comp0_u32: AtomicU32,
+    /// Padding completing cache line 2.
     pub _pad_comp0: AtomicU64,
     // --- Cache line 3 (192..256): compositor generations & pacing flags ---
+    /// Generation corresponding to each entry in `released` (`0` for none).
     pub released_gen: [AtomicU32; 4],
+    /// Compositor pacing and capture flag bits (`FLAG_*`).
     pub flags: AtomicU32,
+    /// Minimum target frame interval in microseconds (`0`: uncapped).
     pub pace_us: AtomicU32,
+    /// Compositor VSync divisor (`0` or `1`: full refresh, `2`: 1/2, `3`: 1/3).
     pub sync_divisor: AtomicU32,
+    /// Alignment padding.
     pub _pad: AtomicU32,
+    /// Reserved words, zero-initialized.
     pub reserved: [AtomicU64; 4],
 }
 
@@ -161,9 +183,13 @@ const _: () = assert!(std::mem::offset_of!(RingHeader, sync_divisor) == 216);
 /// wrapping), and the content-fence value it is finished at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Published {
+    /// Texture generation identifier.
     pub generation: u32,
+    /// 24-bit wrapping frame sequence number.
     pub seq: u32,
+    /// Ring slot index (`0..SLOTS`).
     pub slot: usize,
+    /// Content-fence value at which the frame is complete (`0` if immediate).
     pub ready: u64,
 }
 
@@ -171,13 +197,18 @@ pub struct Published {
 /// into `RingHeader::perf_summary` at ~4 Hz with zero per-frame host/game contention.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RingPerfSummary {
+    /// Average frame time in milliseconds.
     pub avg_ms: f32,
+    /// 99th-percentile frame time in milliseconds.
     pub p99_ms: f32,
+    /// Maximum frame-time spike in milliseconds.
     pub max_ms: f32,
+    /// Frame-pacing jitter standard deviation in milliseconds.
     pub jitter_ms: f32,
 }
 
 impl RingPerfSummary {
+    /// Packs microsecond telemetry metrics into a single 0.1 ms-resolution `u64`.
     pub fn pack_us(avg_us: u32, p99_us: u32, max_us: u32, jitter_us: u32) -> u64 {
         let to_tenth_ms =
             |us: u32| -> u64 { u64::from(((us.saturating_add(50)) / 100).min(0xffff)) };
@@ -188,6 +219,7 @@ impl RingPerfSummary {
         avg | (p99 << 16) | (max << 32) | (jit << 48)
     }
 
+    /// Unpacks a `RingHeader::perf_summary` word, returning `None` if zero.
     pub fn unpack(raw: u64) -> Option<Self> {
         if raw == 0 {
             return None;
@@ -316,6 +348,7 @@ impl RingHeader {
         self.sync_active() || self.hidden() || self.pace_us() > 0
     }
 
+    /// Whether `magic` and `version` match [`MAGIC`] and [`VERSION`].
     pub fn valid(&self) -> bool {
         self.magic.load(Ordering::SeqCst) == MAGIC && self.version.load(Ordering::SeqCst) == VERSION
     }
@@ -524,6 +557,7 @@ impl RingHeader {
         (best.map(|(_, seq, slot, _)| (slot, seq)), earliest_pending)
     }
 
+    /// Atomically claims the newest published slot of `generation` for sampling.
     pub fn take(&self, generation: u32) -> Option<Published> {
         self.take_ready(generation, |_| true)
     }

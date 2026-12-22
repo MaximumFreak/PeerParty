@@ -9,73 +9,96 @@ use super::{MAX_TEXT, Notice, flag, msg_type, text};
 pub enum HostMsg {
     /// Invite one player (their peer id, hex) or, with None, everyone on this network.
     Invite {
+        /// Target peer id (hex), or `None` to invite everyone on this network.
         to: Option<String>,
     },
     /// Answer a waiting invite.
     Accept {
+        /// Invite identifier.
         id: u64,
     },
+    /// Decline a waiting invite.
     Decline {
+        /// Invite identifier.
         id: u64,
     },
     /// Type the clipboard's room code into the game (the overlay is closing).
     Paste,
     /// Put a room code on the clipboard.
     Copy {
+        /// Room code text to copy.
         text: String,
     },
     /// Ask a player to invite us.
     Join {
+        /// Target peer id (hex).
         peer: String,
     },
     /// Block a public player, or undo that (in this run).
     Block {
+        /// Target peer id (hex).
         peer: String,
     },
+    /// Unblock a previously blocked public player.
     Unblock {
+        /// Target peer id (hex).
         peer: String,
     },
     /// The overlay's voice switches: the microphone, one player.
     Mic {
+        /// Whether the microphone is enabled.
         on: bool,
     },
+    /// Mute or unmute one remote player.
     Mute {
+        /// Target peer id (hex).
         peer: String,
+        /// Whether the player is muted.
         on: bool,
     },
     /// A setting changed (`auto_accept`, `internet`, ...).
     Set {
+        /// Setting key.
         key: String,
+        /// Setting value.
         value: String,
     },
     /// The overlay showed (with what opened it) or hid (with whether controller buttons
     /// are still held down from it).
     Overlay {
+        /// Whether the overlay is visible.
         visible: bool,
+        /// Optional reason describing what opened the overlay.
         why: Option<String>,
+        /// Whether controller buttons remain held from the overlay interaction.
         pads_held: bool,
     },
     /// Whether the buttons down when the overlay closed are still down.
     PadsHeld {
+        /// Whether buttons remain held.
         on: bool,
     },
     /// Virtual-key codes PeerParty claims with Shift for its overlay (e.g. `VK_TAB`,
     /// `VK_F3`), so the hook masks those chords from the game and any in-process overlay.
     Hotkeys {
+        /// Virtual-key codes reserved with Shift.
         vks: Vec<u32>,
     },
     /// A line for the game's log.
     Note {
+        /// Log message text.
         text: String,
     },
     /// The overlay frame's block (a mapping name, or a `ShmBacking` string).
     Frame {
+        /// Mapping name or `ShmBacking` string.
         name: String,
     },
     /// This copy's place changed: its pane, virtual screen, focus spoofing or input.
     Instance(crate::session::InstanceSpec),
     /// This copy's virtual input block (`input_shm`), a `ShmBacking` string.
     InputShm {
+        /// `ShmBacking` string for the input shared memory block.
         name: String,
     },
     /// Share this copy's frames with the compositor (textures reported in a `surface`,
@@ -86,10 +109,15 @@ pub enum HostMsg {
     /// to the ring's (`SurfaceMsg::pixels`) instead: what a game under Wine can share with
     /// a native Linux window, which can't open Windows' shared textures.
     Capture {
+        /// Whether capture is enabled.
         enabled: bool,
+        /// Mapping name or `ShmBacking` string for the `frame_ring` header.
         ring: Option<String>,
+        /// Event name signaled after publishing a frame.
         event: Option<String>,
+        /// Optional compositor pacing event name.
         pace: Option<String>,
+        /// Read back frames into a pixel file instead of sharing GPU textures.
         pixels: bool,
     },
     /// This copy's assigned controller arrived, changed, or went away: tell its windows
@@ -104,31 +132,50 @@ pub enum HostMsg {
 /// game window's Win32 message queue (`PostMessageW` in `hook`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WinInput {
+    /// Mouse pointer movement in client coordinates.
     MouseMove {
+        /// Client X coordinate.
         x: i32,
+        /// Client Y coordinate.
         y: i32,
+        /// Held button bitmask.
         buttons: u32,
     },
+    /// Mouse button press or release.
     MouseButton {
+        /// Client X coordinate.
         x: i32,
+        /// Client Y coordinate.
         y: i32,
+        /// Button bit that changed.
         bit: u32,
+        /// Whether the button is pressed.
         down: bool,
+        /// Held button bitmask.
         buttons: u32,
     },
+    /// Mouse wheel scroll event.
     MouseWheel {
+        /// Client X coordinate.
         x: i32,
+        /// Client Y coordinate.
         y: i32,
+        /// Wheel delta in Win32 units.
         delta: i32,
+        /// Held button bitmask.
         buttons: u32,
     },
+    /// Keyboard key press or release.
     Key {
+        /// Win32 virtual-key code.
         vk: u8,
+        /// Whether the key is pressed.
         down: bool,
     },
 }
 
 impl WinInput {
+    /// Serializes this event as JSON.
     pub fn to_json(&self) -> Json {
         match *self {
             WinInput::MouseMove { x, y, buttons } => {
@@ -153,6 +200,7 @@ impl WinInput {
         }
     }
 
+    /// Parses a [`WinInput`] event from JSON.
     pub fn from_json(v: &Json) -> Option<WinInput> {
         match v.get_str("kind")? {
             "mm" => Some(WinInput::MouseMove {
@@ -183,6 +231,7 @@ impl WinInput {
 }
 
 impl HostMsg {
+    /// Serializes this command as JSON.
     pub fn to_json(&self) -> Json {
         match self {
             HostMsg::Invite { to } => json_obj! { "t" => "invite", "to" => to },
@@ -292,6 +341,7 @@ impl HostMsg {
         self.to_json().to_string()
     }
 
+    /// Parses a [`HostMsg`] from a single JSON line.
     pub fn from_line(line: &str) -> Option<HostMsg> {
         HostMsg::from_json(&Json::parse(line)?)
     }
@@ -300,17 +350,23 @@ impl HostMsg {
 /// What a `surface` carries (`HookMsg::Surface`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SurfaceMsg {
+    /// Process ID owning the shared handles.
     pub pid: u32,
     /// Counts up from 1 with each new set of textures.
     pub generation: u32,
     /// `frame_ring::SLOTS` of them (none when the frames come as `pixels`).
     pub textures: Vec<u64>,
+    /// Shared content-fence handle.
     pub content: u64,
+    /// Shared release-fence handle.
     pub release: u64,
+    /// Frame width in pixels.
     pub width: u32,
+    /// Frame height in pixels.
     pub height: u32,
     /// A `DXGI_FORMAT` (typeless for textures, typed for pixels).
     pub format: u32,
+    /// Graphics API producing the frames (`d3d11`, `d3d12`, `vulkan`, ...).
     pub api: String,
     /// How the frames' values are encoded: a `DXGI_COLOR_SPACE_TYPE`
     /// (`frame_ring::COLOR_SPACE_*`), sRGB unless the game said otherwise.
@@ -381,32 +437,55 @@ pub enum HookMsg {
     /// What the overlay shows (hook/src/ipc.rs `state`): the whole object, its `t` aside.
     State(Json),
     /// The game asked for an overlay page (`friends`, `invite`, `profile` with a peer id).
-    Open { page: String, peer: Option<String> },
+    Open {
+        /// Requested overlay page name.
+        page: String,
+        /// Optional peer ID for profile pages.
+        peer: Option<String>,
+    },
     /// A result to show the player.
     Note(Notice),
     /// A service's cloud saves stay on this PC, in `path`.
-    LocalSaves { service: String, path: String },
+    LocalSaves {
+        /// Service identifier.
+        service: String,
+        /// Local directory holding saves.
+        path: String,
+    },
     /// The game closed its overlay page.
     Close,
     /// A split-screen copy's game locked its cursor to its window (`ClipCursor`), or let
     /// it go: the session keeps the real mouse in its pane meanwhile.
-    CursorLock { on: bool },
+    CursorLock {
+        /// Whether the cursor is locked.
+        on: bool,
+    },
     /// A split-screen copy's game hid its cursor (`ShowCursor(FALSE)`), or showed it
     /// again: the session hides the real pointer over the window while its pane has focus.
-    CursorHide { hidden: bool },
+    CursorHide {
+        /// Whether the cursor is hidden.
+        hidden: bool,
+    },
     /// A split-screen copy's game set its cursor (`SetCursor`): the cursor's handle (a
     /// cursor any process on the desktop can show), 0 for none (the game hides the
     /// pointer that way, and draws its own if any). The session's real pointer takes it
     /// over the window while its pane has focus, so a hardware cursor stays one.
-    CursorShape { handle: u64 },
+    CursorShape {
+        /// OS cursor handle, or `0` for none.
+        handle: u64,
+    },
     /// A line for the launcher's log.
     Log(String),
     /// The game's frames: their size in pixels, its window (0: none known) and the
     /// graphics API drawing them (`d3d11`, `d3d12`, `vulkan`, `opengl`, ...).
     Viewport {
+        /// Frame width in pixels.
         width: u32,
+        /// Frame height in pixels.
         height: u32,
+        /// Game window handle (`0` if unknown).
         hwnd: u64,
+        /// Graphics API drawing the frames.
         api: String,
     },
     /// One generation of the textures the game's frames are copied into (`frame_ring`):
@@ -420,6 +499,7 @@ pub enum HookMsg {
 }
 
 impl HookMsg {
+    /// Serializes this message as JSON.
     pub fn to_json(&self) -> Json {
         match self {
             HookMsg::State(v) => {
@@ -514,6 +594,7 @@ impl HookMsg {
         self.to_json().to_string()
     }
 
+    /// Parses a [`HookMsg`] from a single JSON line.
     pub fn from_line(line: &str) -> Option<HookMsg> {
         HookMsg::from_json(&Json::parse(line)?)
     }

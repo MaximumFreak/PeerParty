@@ -5,8 +5,11 @@ use windows_sys::Win32::Foundation::HWND;
 use super::dxgi::IDXGISwapChain1;
 use super::{ComIid, ComInterface, ComPtr, Guid};
 
+/// `IDCompositionDevice` COM interface marker.
 pub struct IDCompositionDevice;
+/// `IDCompositionTarget` COM interface marker.
 pub struct IDCompositionTarget;
+/// `IDCompositionVisual` COM interface marker.
 pub struct IDCompositionVisual;
 
 // SAFETY: `IDCompositionDevice` is a Windows COM interface whose vtable inherits from `IUnknown`.

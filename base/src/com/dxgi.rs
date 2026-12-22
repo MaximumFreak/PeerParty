@@ -11,7 +11,9 @@ use super::{ComIid, ComInterface, ComPtr, Guid};
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Luid {
+    /// Low 32 bits (`LowPart`).
     pub low: u32,
+    /// High 32 bits (`HighPart`).
     pub high: i32,
 }
 
@@ -19,15 +21,25 @@ pub struct Luid {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AdapterDesc {
+    /// UTF-16 adapter description string.
     pub description: [u16; 128],
+    /// PCI vendor ID.
     pub vendor: u32,
+    /// PCI device ID.
     pub device: u32,
+    /// PCI subsystem ID.
     pub subsys: u32,
+    /// PCI revision number.
     pub revision: u32,
+    /// Dedicated video memory in bytes.
     pub video_memory: usize,
+    /// Dedicated system memory in bytes.
     pub system_memory: usize,
+    /// Shared system memory in bytes.
     pub shared_memory: usize,
+    /// Low 32 bits of the adapter `LUID`.
     pub luid_low: u32,
+    /// High 32 bits of the adapter `LUID`.
     pub luid_high: i32,
 }
 
@@ -35,7 +47,9 @@ pub struct AdapterDesc {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AdapterDesc1 {
+    /// Base `DXGI_ADAPTER_DESC` fields.
     pub base: AdapterDesc,
+    /// `DXGI_ADAPTER_FLAG` bitmask.
     pub flags: u32,
 }
 
@@ -43,33 +57,57 @@ pub struct AdapterDesc1 {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct OutputDesc1 {
+    /// UTF-16 output device name.
     pub device_name: [u16; 32],
+    /// Desktop coordinates `(left, top, right, bottom)`.
     pub desktop: [i32; 4],
+    /// Non-zero when the output is attached to the desktop.
     pub attached: i32,
+    /// `DXGI_MODE_ROTATION` value.
     pub rotation: u32,
+    /// Win32 `HMONITOR` handle stored as `usize`.
     pub monitor: usize,
+    /// Bits per color channel.
     pub bits_per_color: u32,
+    /// `DXGI_COLOR_SPACE_TYPE` value.
     pub color_space: u32,
+    /// Display color primaries `(Rx, Ry, Gx, Gy, Bx, By, Wx, Wy)`.
     pub primaries: [f32; 8],
+    /// Minimum luminance in nits.
     pub min_luminance: f32,
+    /// Maximum luminance in nits.
     pub max_luminance: f32,
+    /// Maximum full-frame luminance in nits.
     pub max_full_frame_luminance: f32,
 }
 
 // --- Interface marker types ---
 
+/// `IDXGIResource1` COM interface marker.
 pub struct IDXGIResource1;
+/// `IDXGIFactory1` COM interface marker.
 pub struct IDXGIFactory1;
+/// `IDXGIFactory2` COM interface marker.
 pub struct IDXGIFactory2;
+/// `IDXGIFactory4` COM interface marker.
 pub struct IDXGIFactory4;
+/// `IDXGIFactory5` COM interface marker.
 pub struct IDXGIFactory5;
+/// `IDXGIAdapter` COM interface marker.
 pub struct IDXGIAdapter;
+/// `IDXGIAdapter1` COM interface marker.
 pub struct IDXGIAdapter1;
+/// `IDXGIOutput` COM interface marker.
 pub struct IDXGIOutput;
+/// `IDXGIOutput6` COM interface marker.
 pub struct IDXGIOutput6;
+/// `IDXGISwapChain1` COM interface marker.
 pub struct IDXGISwapChain1;
+/// `IDXGISwapChain2` COM interface marker.
 pub struct IDXGISwapChain2;
+/// `IDXGISwapChain3` COM interface marker.
 pub struct IDXGISwapChain3;
+/// `IDXGIDevice` COM interface marker.
 pub struct IDXGIDevice;
 
 // SAFETY: `IDXGIResource1` is a Windows COM interface whose vtable inherits from `IUnknown`.

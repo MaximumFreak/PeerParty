@@ -24,39 +24,67 @@ pub const GAME_ROOT: &str = "PEERPARTY_GAME_ROOT";
 pub const FOLLOW: &str = "PEERPARTY_FOLLOW";
 /// Which players meet: copies with the same game key.
 pub const GAME: &str = "PEERPARTY_GAME";
-/// The player's name, and the second copy's on the same PC.
+/// The first player's name.
 pub const NAME: &str = "PEERPARTY_NAME";
+/// The second copy's player name on the same PC.
 pub const OTHER_NAME: &str = "PEERPARTY_OTHER_NAME";
 /// Layers turned off for the game, a list (`parse_list`) of `catalog::LAYERS` ids.
 pub const SKIP: &str = "PEERPARTY_SKIP";
 /// Each service's mode: `PEERPARTY_MODE_<SDK>` (`mode_env_key`).
 pub const MODE_PREFIX: &str = "PEERPARTY_MODE_";
+/// Mode override for Photon.
 pub const MODE_PHOTON: &str = "PEERPARTY_MODE_PHOTON";
+/// Mode override for Epic Online Services.
 pub const MODE_EOS: &str = "PEERPARTY_MODE_EOS";
+/// Mode override for Unity Gaming Services.
 pub const MODE_UGS: &str = "PEERPARTY_MODE_UGS";
+/// Mode override for PlayFab.
 pub const MODE_PLAYFAB: &str = "PEERPARTY_MODE_PLAYFAB";
+/// Mode override for RallyHere.
 pub const MODE_RALLYHERE: &str = "PEERPARTY_MODE_RALLYHERE";
+/// Mode override for Nakama.
 pub const MODE_NAKAMA: &str = "PEERPARTY_MODE_NAKAMA";
+/// Mode override for AccelByte.
 pub const MODE_ACCELBYTE: &str = "PEERPARTY_MODE_ACCELBYTE";
+/// Mode override for PROS.
 pub const MODE_PROS: &str = "PEERPARTY_MODE_PROS";
+/// Mode override for coherence.
 pub const MODE_COHERENCE: &str = "PEERPARTY_MODE_COHERENCE";
+/// Mode override for LootLocker.
 pub const MODE_LOOTLOCKER: &str = "PEERPARTY_MODE_LOOTLOCKER";
+/// Mode override for Beamable.
 pub const MODE_BEAMABLE: &str = "PEERPARTY_MODE_BEAMABLE";
+/// Mode override for Normcore.
 pub const MODE_NORMCORE: &str = "PEERPARTY_MODE_NORMCORE";
+/// Mode override for Colyseus.
 pub const MODE_COLYSEUS: &str = "PEERPARTY_MODE_COLYSEUS";
+/// Mode override for Pragma Engine.
 pub const MODE_PRAGMA: &str = "PEERPARTY_MODE_PRAGMA";
+/// Mode override for brainCloud.
 pub const MODE_BRAINCLOUD: &str = "PEERPARTY_MODE_BRAINCLOUD";
+/// Mode override for WB Games Hydra.
 pub const MODE_HYDRA: &str = "PEERPARTY_MODE_HYDRA";
+/// Mode override for Bethesda.net.
 pub const MODE_BETHESDA: &str = "PEERPARTY_MODE_BETHESDA";
+/// Mode override for Demonware.
 pub const MODE_DEMONWARE: &str = "PEERPARTY_MODE_DEMONWARE";
+/// Mode override for SHiFT.
 pub const MODE_SHIFT: &str = "PEERPARTY_MODE_SHIFT";
+/// Mode override for EA Blaze.
 pub const MODE_BLAZE: &str = "PEERPARTY_MODE_BLAZE";
+/// Mode override for Ubisoft Connect.
 pub const MODE_UBISOFT: &str = "PEERPARTY_MODE_UBISOFT";
+/// Mode override for GameSpy.
 pub const MODE_GAMESPY: &str = "PEERPARTY_MODE_GAMESPY";
+/// Mode override for Steamworks.
 pub const MODE_STEAM: &str = "PEERPARTY_MODE_STEAM";
+/// Mode override for GOG Galaxy.
 pub const MODE_GALAXY: &str = "PEERPARTY_MODE_GALAXY";
+/// Mode override for Discord.
 pub const MODE_DISCORD: &str = "PEERPARTY_MODE_DISCORD";
+/// Mode override for Xbox Live.
 pub const MODE_XBOXLIVE: &str = "PEERPARTY_MODE_XBOXLIVE";
+/// Mode override for Steam player ID handling.
 pub const MODE_STEAMID: &str = "PEERPARTY_MODE_STEAMID";
 /// The game's network for the run: `official` (Official Servers: every networking layer
 /// off and every service on its own servers, only PeerParty's local features left, such as
@@ -149,78 +177,127 @@ pub const COMPANION_OF: &str = "PEERPARTY_COMPANION_OF";
 /// `inline`: the `swap` layer hooks the loader's lookup inline.
 pub const SWAP: &str = "PEERPARTY_SWAP";
 
-/// Per-service switches and folders of the hook's stand-ins.
+/// Per-service switch for the Photon stand-in.
 pub const PHOTON: &str = "PEERPARTY_PHOTON";
+/// Enables Photon protocol trace logging.
 pub const PHOTON_TRACE: &str = "PEERPARTY_PHOTON_TRACE";
 /// The loopback address (127.x.y.z) this copy's Photon servers listen on and Photon's
 /// names resolve to, instead of 127.0.0.1: tests give each run one of its own, so runs
 /// side by side don't meet on Photon's fixed ports.
 pub const PHOTON_IP: &str = "PEERPARTY_PHOTON_IP";
+/// Per-service switch for the PlayFab stand-in.
 pub const PLAYFAB: &str = "PEERPARTY_PLAYFAB";
+/// Directory override for PlayFab stand-in storage.
 pub const PLAYFAB_DIR: &str = "PEERPARTY_PLAYFAB_DIR";
+/// Per-service switch for the Unity Gaming Services stand-in.
 pub const UGS: &str = "PEERPARTY_UGS";
+/// Directory override for UGS stand-in storage.
 pub const UGS_DIR: &str = "PEERPARTY_UGS_DIR";
+/// Per-service switch for the RallyHere stand-in.
 pub const RALLYHERE: &str = "PEERPARTY_RALLYHERE";
 /// The hosts of the game's RallyHere API, comma separated: in place of the config file's.
 pub const RALLYHERE_HOSTS: &str = "PEERPARTY_RALLYHERE_HOSTS";
+/// Directory override for RallyHere stand-in storage.
 pub const RALLYHERE_DIR: &str = "PEERPARTY_RALLYHERE_DIR";
+/// Per-service switch for the Nakama stand-in.
 pub const NAKAMA: &str = "PEERPARTY_NAKAMA";
 /// Custom Nakama API/WebSocket hosts, comma separated, in addition to the config file's.
 pub const NAKAMA_HOSTS: &str = "PEERPARTY_NAKAMA_HOSTS";
+/// Directory override for Nakama stand-in storage.
 pub const NAKAMA_DIR: &str = "PEERPARTY_NAKAMA_DIR";
+/// Per-service switch for the AccelByte stand-in.
 pub const ACCELBYTE: &str = "PEERPARTY_ACCELBYTE";
 /// Custom AccelByte Gaming Services API/WebSocket hosts, comma separated, in addition to the config file's.
 pub const ACCELBYTE_HOSTS: &str = "PEERPARTY_ACCELBYTE_HOSTS";
+/// Directory override for AccelByte stand-in storage.
 pub const ACCELBYTE_DIR: &str = "PEERPARTY_ACCELBYTE_DIR";
+/// Per-service switch for the PROS stand-in.
 pub const PROS: &str = "PEERPARTY_PROS";
 /// Custom Prism Ray Online Services (PROS) hosts, comma separated, in addition to the config file's.
 pub const PROS_HOSTS: &str = "PEERPARTY_PROS_HOSTS";
+/// Directory override for PROS stand-in storage.
 pub const PROS_DIR: &str = "PEERPARTY_PROS_DIR";
+/// Per-service switch for the coherence stand-in.
 pub const COHERENCE: &str = "PEERPARTY_COHERENCE";
 /// Custom coherence Cloud hosts, comma separated, in addition to the config file's.
 pub const COHERENCE_HOSTS: &str = "PEERPARTY_COHERENCE_HOSTS";
+/// Directory override for coherence stand-in storage.
 pub const COHERENCE_DIR: &str = "PEERPARTY_COHERENCE_DIR";
+/// Per-service switch for the LootLocker stand-in.
 pub const LOOTLOCKER: &str = "PEERPARTY_LOOTLOCKER";
 /// Custom LootLocker Game API hosts, comma separated, in addition to the config file's.
 pub const LOOTLOCKER_HOSTS: &str = "PEERPARTY_LOOTLOCKER_HOSTS";
+/// Directory override for LootLocker stand-in storage.
 pub const LOOTLOCKER_DIR: &str = "PEERPARTY_LOOTLOCKER_DIR";
+/// Per-service switch for the Beamable stand-in.
 pub const BEAMABLE: &str = "PEERPARTY_BEAMABLE";
 /// Custom Beamable hosts, comma separated, in addition to the config file's.
 pub const BEAMABLE_HOSTS: &str = "PEERPARTY_BEAMABLE_HOSTS";
+/// Directory override for Beamable stand-in storage.
 pub const BEAMABLE_DIR: &str = "PEERPARTY_BEAMABLE_DIR";
+/// Per-service switch for the Normcore stand-in.
 pub const NORMCORE: &str = "PEERPARTY_NORMCORE";
 /// Custom Normcore matcher hosts, comma separated, in addition to the config file's.
 pub const NORMCORE_HOSTS: &str = "PEERPARTY_NORMCORE_HOSTS";
+/// Directory override for Normcore stand-in storage.
 pub const NORMCORE_DIR: &str = "PEERPARTY_NORMCORE_DIR";
+/// Per-service switch for the Colyseus stand-in.
 pub const COLYSEUS: &str = "PEERPARTY_COLYSEUS";
 /// Custom Colyseus matchmaking/WebSocket hosts, comma separated, in addition to the config file's.
 pub const COLYSEUS_HOSTS: &str = "PEERPARTY_COLYSEUS_HOSTS";
+/// Directory override for Colyseus stand-in storage.
 pub const COLYSEUS_DIR: &str = "PEERPARTY_COLYSEUS_DIR";
+/// Per-service switch for the Pragma Engine stand-in.
 pub const PRAGMA: &str = "PEERPARTY_PRAGMA";
+/// Custom Pragma Engine hosts, comma separated, in addition to the config file's.
 pub const PRAGMA_HOSTS: &str = "PEERPARTY_PRAGMA_HOSTS";
+/// Directory override for Pragma Engine stand-in storage.
 pub const PRAGMA_DIR: &str = "PEERPARTY_PRAGMA_DIR";
+/// Per-service switch for the brainCloud stand-in.
 pub const BRAINCLOUD: &str = "PEERPARTY_BRAINCLOUD";
+/// Custom brainCloud hosts, comma separated, in addition to the config file's.
 pub const BRAINCLOUD_HOSTS: &str = "PEERPARTY_BRAINCLOUD_HOSTS";
+/// Directory override for brainCloud stand-in storage.
 pub const BRAINCLOUD_DIR: &str = "PEERPARTY_BRAINCLOUD_DIR";
+/// Per-service switch for the WB Games Hydra stand-in.
 pub const HYDRA: &str = "PEERPARTY_HYDRA";
+/// Custom WB Games Hydra hosts, comma separated, in addition to the config file's.
 pub const HYDRA_HOSTS: &str = "PEERPARTY_HYDRA_HOSTS";
+/// Directory override for Hydra stand-in storage.
 pub const HYDRA_DIR: &str = "PEERPARTY_HYDRA_DIR";
+/// Directory override for GOG Galaxy stand-in storage.
 pub const GALAXY_DIR: &str = "PEERPARTY_GALAXY_DIR";
+/// Per-service switch for the Demonware stand-in.
 pub const DEMONWARE: &str = "PEERPARTY_DEMONWARE";
+/// Directory override for Demonware stand-in storage.
 pub const DEMONWARE_DIR: &str = "PEERPARTY_DEMONWARE_DIR";
+/// Per-service switch for the SHiFT stand-in.
 pub const SHIFT: &str = "PEERPARTY_SHIFT";
+/// Enables SHiFT trace logging.
 pub const SHIFT_TRACE: &str = "PEERPARTY_SHIFT_TRACE";
+/// Per-service switch for the EA Blaze stand-in.
 pub const BLAZE: &str = "PEERPARTY_BLAZE";
+/// Enables EA Blaze trace logging.
 pub const BLAZE_TRACE: &str = "PEERPARTY_BLAZE_TRACE";
+/// Per-service switch for the Ubisoft Connect stand-in.
 pub const UBISOFT: &str = "PEERPARTY_UBISOFT";
+/// Enables Ubisoft Connect trace logging.
 pub const UBISOFT_TRACE: &str = "PEERPARTY_UBISOFT_TRACE";
+/// Per-service switch for the GameSpy stand-in.
 pub const GAMESPY: &str = "PEERPARTY_GAMESPY";
+/// Enables GameSpy trace logging.
 pub const GAMESPY_TRACE: &str = "PEERPARTY_GAMESPY_TRACE";
+/// Per-service switch for the Vivox voice stand-in.
 pub const VIVOX: &str = "PEERPARTY_VIVOX";
+/// Per-service switch for the ODIN voice stand-in.
 pub const ODIN: &str = "PEERPARTY_ODIN";
+/// Per-service switch for the Agora voice stand-in.
 pub const AGORA: &str = "PEERPARTY_AGORA";
+/// Per-service switch for the Xbox Live stand-in.
 pub const XBL: &str = "PEERPARTY_XBL";
+/// Uses real Xbox Live instead of the stand-in when set.
 pub const XBL_REAL: &str = "PEERPARTY_XBL_REAL";
+/// Enables Xbox Live HTTP/API trace logging.
 pub const XBL_TRACE: &str = "PEERPARTY_XBL_TRACE";
 /// `1`: log the game's HTTP calls to the services PeerParty knows, with their bodies
 /// (hook/src/curl/), through any curl it uses, XCurl or WinHTTP. `PEERPARTY_XBL_TRACE`
@@ -229,7 +306,9 @@ pub const HTTP_TRACE: &str = "PEERPARTY_HTTP_TRACE";
 /// The folder of hooks files (`<module>.json`, hook/src/config/hooks.rs) instead of
 /// `%LOCALAPPDATA%\peerparty\patterns`.
 pub const PATTERNS_DIR: &str = "PEERPARTY_PATTERNS_DIR";
+/// Override for Steam account selection.
 pub const STEAM_ACCOUNTS: &str = "PEERPARTY_STEAM_ACCOUNTS";
+/// Enables dumping Steam API state/traffic for diagnostics.
 pub const STEAM_DUMP: &str = "PEERPARTY_STEAM_DUMP";
 /// `0`: Steam's Web API host goes to Steam as it is; `1`: PeerParty answers it in any
 /// game (by default, in Unity games; hook/src/steam/web.rs).
@@ -259,9 +338,11 @@ pub const ROOM: &str = "PEERPARTY_ROOM";
 pub const PUBLIC: &str = "PEERPARTY_PUBLIC";
 /// `1` / `on`: restrict a public session to friends only.
 pub const PUBLIC_FRIENDS_ONLY: &str = "PEERPARTY_PUBLIC_FRIENDS_ONLY";
+/// Display name for a public session.
 pub const PUBLIC_NAME: &str = "PEERPARTY_PUBLIC_NAME";
 /// UDP port override for public session hosting.
 pub const PUBLIC_PORT: &str = "PEERPARTY_PUBLIC_PORT";
+/// Enables voice chat in a public session.
 pub const PUBLIC_VOICE: &str = "PEERPARTY_PUBLIC_VOICE";
 /// `0`: disable the public DHT for internet play.
 pub const INET_DHT: &str = "PEERPARTY_INET_DHT";
@@ -325,8 +406,9 @@ pub const SESSION_HIDDEN: &str = "PEERPARTY_SESSION_HIDDEN";
 
 /// `x64`: only the 64-bit hook is built; `none`: no hook is built (empty stand-ins).
 pub const HOOKS: &str = "PEERPARTY_HOOKS";
-/// The embedded hooks' paths, for `include_bytes!`.
+/// The embedded 64-bit hook's path, for `include_bytes!`.
 pub const HOOK64: &str = "PEERPARTY_HOOK64";
+/// The embedded 32-bit hook's path, for `include_bytes!`.
 pub const HOOK32: &str = "PEERPARTY_HOOK32";
 
 // --- Not read by anything yet: the transports and instance layouts to come ---------------

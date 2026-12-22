@@ -14,6 +14,7 @@ pub struct FrontEntry {
     pub invite_carrier: bool,
 }
 
+/// All hook front ends in canonical declaration order.
 pub const FRONTS: &[FrontEntry] = &[
     FrontEntry {
         name: "Eos",
@@ -205,7 +206,9 @@ pub fn front(name: &str) -> Option<&'static FrontEntry> {
 /// How an anti-cheat file name is recognized (lowercased).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NamePattern {
+    /// Matches when the lowercased filename contains the substring.
     Contains(&'static str),
+    /// Matches when the lowercased filename starts with the prefix.
     StartsWith(&'static str),
 }
 
