@@ -220,6 +220,273 @@ where
     }
 }
 
+#[cfg(unix)]
+fn handle_missing_ticket(rt_dir: Option<&Path>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    use std::time::Duration;
+
+    if let Some(rt) = rt_dir {
+        let sentinel = rt.join(APPLIANCE_SENTINEL_FILENAME);
+        if sentinel.exists() {
+            match wait_for_handoff_sentinel_state(
+                &sentinel,
+                std::process::id(),
+                Duration::from_millis(500),
+                Duration::from_millis(25),
+                |pid| proc_live_start_time(pid).is_some(),
+            ) {
+                DuplicateSentinelState::ActiveOwner(owner_pid) => {
+                    handoff_log(&format!(
+                        "handoff: duplicate --resume-handoff detected while owner pid={owner_pid} is active; exiting without touching appliance"
+                    ));
+                    return ExitCode::SUCCESS;
+                }
+                DuplicateSentinelState::Cleared => {
+                    handoff_log(
+                        "handoff: duplicate --resume-handoff saw sentinel cleared by active owner; exiting",
+                    );
+                    return ExitCode::SUCCESS;
+                }
+                DuplicateSentinelState::Stale => {
+                    handoff_log(
+                        "handoff: no valid pending multi-display handoff ticket with stale sentinel; restoring desktop",
+                    );
+                    cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
+                    restore_plasmashell_fallback();
+                    return ExitCode::SUCCESS;
+                }
+            }
+        }
+    }
+    handoff_log("handoff: no valid pending multi-display handoff ticket; exiting");
+    ExitCode::SUCCESS
+}
+
+#[cfg(unix)]
+fn discover_display_sockets(rt_dir: Option<&Path>, have_wl_init: bool, have_x11_init: bool) {
+    use std::time::{Duration, Instant};
+
+    let mut have_wl = have_wl_init;
+    let mut have_x11 = have_x11_init;
+    if have_wl && have_x11 {
+        return;
+    }
+    let wait_start = Instant::now();
+    let mut wl_found_at: Option<Instant> = have_wl.then(Instant::now);
+    while wait_start.elapsed() < Duration::from_secs(6) && (!have_wl || !have_x11) {
+        if !have_wl {
+            let found_wl = rt_dir.and_then(|dir| {
+                fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    (name.starts_with("wayland-")
+                        && !name.ends_with(".lock")
+                        && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
+                    .then_some(name)
+                })
+            });
+            if let Some(wl) = found_wl {
+                handoff_log(&format!(
+                    "handoff: discovered live Wayland socket {wl:?} in {}ms",
+                    wait_start.elapsed().as_millis()
+                ));
+                #[expect(
+                    unsafe_code,
+                    reason = "single-threaded startup env update before spawning threads"
+                )]
+                // SAFETY: `run_resume_handoff` runs single-threaded at startup before spawning threads.
+                unsafe {
+                    std::env::set_var("WAYLAND_DISPLAY", &wl)
+                };
+                have_wl = true;
+                wl_found_at = Some(Instant::now());
+            }
+        }
+        if !have_x11 {
+            let found_x11 = fs::read_dir("/tmp/.X11-unix").ok().and_then(|rd| {
+                rd.flatten().find_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let num = name.strip_prefix('X')?;
+                    (!num.is_empty()
+                        && num.bytes().all(|b| b.is_ascii_digit())
+                        && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
+                    .then(|| format!(":{num}"))
+                })
+            });
+            if let Some(x11) = found_x11 {
+                handoff_log(&format!(
+                    "handoff: discovered live X11 display {x11:?} in {}ms",
+                    wait_start.elapsed().as_millis()
+                ));
+                #[expect(
+                    unsafe_code,
+                    reason = "single-threaded startup env update before spawning threads"
+                )]
+                // SAFETY: `run_resume_handoff` runs single-threaded at startup before spawning threads.
+                unsafe {
+                    std::env::set_var("DISPLAY", &x11)
+                };
+                have_x11 = true;
+            }
+        }
+        if have_wl && have_x11 {
+            break;
+        }
+        if let Some(t_wl) = wl_found_at
+            && t_wl.elapsed() >= Duration::from_secs(2)
+        {
+            handoff_log("handoff: Wayland ready without X11 socket after 2s; proceeding");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(unix)]
+fn apply_kscreen_layout(connectors: &[ConnectorTarget]) {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let Some(kscreen) = find_executable("kscreen-doctor") else {
+        return;
+    };
+    let mode_overrides = Command::new(&kscreen)
+        .arg("-o")
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            select_preferred_60hz_modes(&text, connectors)
+        })
+        .unwrap_or_default();
+    for ov in &mode_overrides {
+        handoff_log(&format!(
+            "handoff: upgrading 30Hz external display {} to {} (mode id {}) for lower scanout latency",
+            ov.connector, ov.label, ov.mode_id
+        ));
+    }
+    let kscreen_args = build_kscreen_doctor_args_with_modes(connectors, &mode_overrides);
+    if kscreen_args.is_empty() {
+        return;
+    }
+    handoff_log(&format!(
+        "handoff: applying display layout via kscreen-doctor: {}",
+        kscreen_args.join(" ")
+    ));
+    let run_kscreen = |attempt: u8| {
+        let t0 = Instant::now();
+        let res = Command::new(&kscreen)
+            .args(&kscreen_args)
+            .stdin(Stdio::null())
+            .output();
+        match &res {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                handoff_log(&format!(
+                    "handoff: kscreen-doctor attempt {attempt} -> {} in {}ms (stdout={:?}, stderr={:?})",
+                    out.status,
+                    t0.elapsed().as_millis(),
+                    stdout.trim(),
+                    stderr.trim(),
+                ));
+            }
+            Err(e) => {
+                handoff_log(&format!(
+                    "handoff: kscreen-doctor attempt {attempt} spawn error after {}ms: {e}",
+                    t0.elapsed().as_millis()
+                ));
+            }
+        }
+        res.map(|o| o.status)
+    };
+    let mut ks_status = run_kscreen(1);
+    if !ks_status.as_ref().is_ok_and(|s| s.success()) {
+        std::thread::sleep(Duration::from_millis(400));
+        ks_status = run_kscreen(2);
+    }
+    let _ = ks_status;
+    // Wait up to 4s for KWin/KScreen to publish >= 2 active outputs.
+    let settle = Instant::now();
+    while settle.elapsed() < Duration::from_secs(4) {
+        if peerparty_rt::linux_display::enumerate_monitors().len() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    handoff_log(&format!(
+        "handoff: active monitors after kscreen-doctor: {} (settled in {}ms)",
+        peerparty_rt::linux_display::enumerate_monitors().len(),
+        settle.elapsed().as_millis(),
+    ));
+}
+
+#[cfg(unix)]
+fn run_handoff_session(ticket: &HandoffTicket, exe: &Path, rt_dir: Option<&Path>) -> bool {
+    use std::process::Command;
+
+    let steam_result = if ticket.requires_steam_client {
+        try_launch_via_steam_rungameid(&ticket.args, rt_dir)
+    } else {
+        None
+    };
+    match steam_result {
+        Some(ok) => ok,
+        None => {
+            #[cfg(target_os = "linux")]
+            if ticket.requires_steam_client && !steam_ipc_pipe_ready() {
+                ensure_steam_client_ready_for_direct_launch();
+            }
+            let mut cmd = Command::new(exe);
+            cmd.args(&ticket.args)
+                .env(peerparty_protocol::env::COUCH, "1");
+            match cmd.status() {
+                Ok(s) => {
+                    handoff_log(&format!("handoff: session process exited with {s}"));
+                    s.success()
+                }
+                Err(e) => {
+                    handoff_log(&format!("handoff: failed to spawn session: {e}"));
+                    false
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn finish_return_to_gaming_mode(
+    return_curtain: &mut Option<peerparty_display::wayland_curtain::WaylandCurtain>,
+) {
+    use std::time::Duration;
+
+    // Keep the return curtain alive until KWin tears down the Wayland connection (or the
+    // 5s safety cap elapses) so the desktop stays dark through the switch to Gaming Mode.
+    let mut compositor_exited = return_curtain.as_mut().is_some_and(|c| c.wait());
+    handoff_log(&format!(
+        "handoff: post-switch return curtain wait done (compositor_exited={compositor_exited})"
+    ));
+    if !compositor_exited {
+        handoff_log(
+            "handoff: compositor still alive 5s after switch_session(false); trying KDE logout fallback",
+        );
+        kde_logout_fallback();
+        compositor_exited = peerparty_display::wayland_curtain::WaylandCurtain::start(
+            None,
+            Duration::from_secs(3),
+            "return-fallback",
+        )
+        .is_none_or(|mut c| c.wait());
+    }
+    if !compositor_exited {
+        handoff_log(
+            "handoff: compositor still alive after logout fallback; restoring plasmashell so desktop is not empty",
+        );
+        restore_plasmashell_fallback();
+    }
+}
+
 /// Entrypoint for `peerparty --resume-handoff` invoked by `peerparty-handoff.service`
 /// (or Plasma XDG autostart fallback):
 /// 1. Immediately deletes the autostart entry, transient service, and consumes the ticket.
@@ -229,49 +496,15 @@ where
 /// 5. Cleans up tmpfs Bare KWin Appliance drop-ins and returns seamlessly to Gaming Mode.
 #[cfg(unix)]
 pub fn run_resume_handoff() -> std::process::ExitCode {
-    use std::process::{Command, ExitCode, Stdio};
-    use std::time::{Duration, Instant};
+    use std::process::ExitCode;
+    use std::time::Duration;
 
     let rt_dir = runtime_dir();
     let t_path = ticket_path();
     let a_path =
         autostart_path().unwrap_or_else(|| PathBuf::from("/tmp/peerparty-handoff.desktop"));
     let Some(ticket) = consume_handoff_files(&t_path, &a_path, now_unix_secs()) else {
-        if let Some(rt) = rt_dir.as_deref() {
-            let sentinel = rt.join(APPLIANCE_SENTINEL_FILENAME);
-            if sentinel.exists() {
-                match wait_for_handoff_sentinel_state(
-                    &sentinel,
-                    std::process::id(),
-                    Duration::from_millis(500),
-                    Duration::from_millis(25),
-                    |pid| proc_live_start_time(pid).is_some(),
-                ) {
-                    DuplicateSentinelState::ActiveOwner(owner_pid) => {
-                        handoff_log(&format!(
-                            "handoff: duplicate --resume-handoff detected while owner pid={owner_pid} is active; exiting without touching appliance"
-                        ));
-                        return ExitCode::SUCCESS;
-                    }
-                    DuplicateSentinelState::Cleared => {
-                        handoff_log(
-                            "handoff: duplicate --resume-handoff saw sentinel cleared by active owner; exiting",
-                        );
-                        return ExitCode::SUCCESS;
-                    }
-                    DuplicateSentinelState::Stale => {
-                        handoff_log(
-                            "handoff: no valid pending multi-display handoff ticket with stale sentinel; restoring desktop",
-                        );
-                        cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
-                        restore_plasmashell_fallback();
-                        return ExitCode::SUCCESS;
-                    }
-                }
-            }
-        }
-        handoff_log("handoff: no valid pending multi-display handoff ticket; exiting");
-        return ExitCode::SUCCESS;
+        return handle_missing_ticket(rt_dir.as_deref());
     };
     if let Some(rt) = rt_dir.as_deref() {
         let _ = write_running_sentinel_atomic(rt, std::process::id());
@@ -344,78 +577,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     // unit environment, probe live Wayland and X11 sockets independently and export both so
     // the curtain, kscreen-doctor, enumerate_monitors(), XWayland focus checks, and Proton/Wine
     // games all inherit valid display sockets.
-    let mut have_wl = !wl_disp.is_empty();
-    let mut have_x11 = !x_disp.is_empty();
-    if !have_wl || !have_x11 {
-        let wait_start = Instant::now();
-        let mut wl_found_at: Option<Instant> = have_wl.then(Instant::now);
-        while wait_start.elapsed() < Duration::from_secs(6) && (!have_wl || !have_x11) {
-            if !have_wl {
-                let found_wl = rt_dir.as_deref().and_then(|dir| {
-                    fs::read_dir(dir).ok()?.flatten().find_map(|e| {
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        (name.starts_with("wayland-")
-                            && !name.ends_with(".lock")
-                            && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
-                        .then_some(name)
-                    })
-                });
-                if let Some(wl) = found_wl {
-                    handoff_log(&format!(
-                        "handoff: discovered live Wayland socket {wl:?} in {}ms",
-                        wait_start.elapsed().as_millis()
-                    ));
-                    #[expect(
-                        unsafe_code,
-                        reason = "single-threaded startup env update before spawning threads"
-                    )]
-                    // SAFETY: `run_resume_handoff` runs single-threaded at startup before spawning threads.
-                    unsafe {
-                        std::env::set_var("WAYLAND_DISPLAY", &wl)
-                    };
-                    have_wl = true;
-                    wl_found_at = Some(Instant::now());
-                }
-            }
-            if !have_x11 {
-                let found_x11 = fs::read_dir("/tmp/.X11-unix").ok().and_then(|rd| {
-                    rd.flatten().find_map(|e| {
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        let num = name.strip_prefix('X')?;
-                        (!num.is_empty()
-                            && num.bytes().all(|b| b.is_ascii_digit())
-                            && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
-                        .then(|| format!(":{num}"))
-                    })
-                });
-                if let Some(x11) = found_x11 {
-                    handoff_log(&format!(
-                        "handoff: discovered live X11 display {x11:?} in {}ms",
-                        wait_start.elapsed().as_millis()
-                    ));
-                    #[expect(
-                        unsafe_code,
-                        reason = "single-threaded startup env update before spawning threads"
-                    )]
-                    // SAFETY: `run_resume_handoff` runs single-threaded at startup before spawning threads.
-                    unsafe {
-                        std::env::set_var("DISPLAY", &x11)
-                    };
-                    have_x11 = true;
-                }
-            }
-            if have_wl && have_x11 {
-                break;
-            }
-            if let Some(t_wl) = wl_found_at
-                && t_wl.elapsed() >= Duration::from_secs(2)
-            {
-                handoff_log("handoff: Wayland ready without X11 socket after 2s; proceeding");
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
+    discover_display_sockets(rt_dir.as_deref(), !wl_disp.is_empty(), !x_disp.is_empty());
 
     // Raise the native Wayland Launching Curtain IMMEDIATELY before kscreen-doctor touches
     // outputs so the screen stays dark and branded from frame 0 through mode-setting.
@@ -436,79 +598,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     // user never has to open KDE Display Configuration. When an external 4K+ TV defaults
     // to <=30 Hz (common on USB-C HDMI 1.4 docks), switch it to 1920x1080@60Hz to halve
     // display scanout latency (33 ms -> 16.6 ms).
-    if let Some(kscreen) = find_executable("kscreen-doctor") {
-        let mode_overrides = Command::new(&kscreen)
-            .arg("-o")
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| {
-                let text = String::from_utf8_lossy(&o.stdout);
-                select_preferred_60hz_modes(&text, &ticket.connectors)
-            })
-            .unwrap_or_default();
-        for ov in &mode_overrides {
-            handoff_log(&format!(
-                "handoff: upgrading 30Hz external display {} to {} (mode id {}) for lower scanout latency",
-                ov.connector, ov.label, ov.mode_id
-            ));
-        }
-        let kscreen_args =
-            build_kscreen_doctor_args_with_modes(&ticket.connectors, &mode_overrides);
-        if !kscreen_args.is_empty() {
-            handoff_log(&format!(
-                "handoff: applying display layout via kscreen-doctor: {}",
-                kscreen_args.join(" ")
-            ));
-            let run_kscreen = |attempt: u8| {
-                let t0 = Instant::now();
-                let res = Command::new(&kscreen)
-                    .args(&kscreen_args)
-                    .stdin(Stdio::null())
-                    .output();
-                match &res {
-                    Ok(out) => {
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        let stderr = String::from_utf8_lossy(&out.stderr);
-                        handoff_log(&format!(
-                            "handoff: kscreen-doctor attempt {attempt} -> {} in {}ms (stdout={:?}, stderr={:?})",
-                            out.status,
-                            t0.elapsed().as_millis(),
-                            stdout.trim(),
-                            stderr.trim(),
-                        ));
-                    }
-                    Err(e) => {
-                        handoff_log(&format!(
-                            "handoff: kscreen-doctor attempt {attempt} spawn error after {}ms: {e}",
-                            t0.elapsed().as_millis()
-                        ));
-                    }
-                }
-                res.map(|o| o.status)
-            };
-            let mut ks_status = run_kscreen(1);
-            if !ks_status.as_ref().is_ok_and(|s| s.success()) {
-                std::thread::sleep(Duration::from_millis(400));
-                ks_status = run_kscreen(2);
-            }
-            let _ = ks_status;
-            // Wait up to 4s for KWin/KScreen to publish >= 2 active outputs.
-            let settle = Instant::now();
-            while settle.elapsed() < Duration::from_secs(4) {
-                if peerparty_rt::linux_display::enumerate_monitors().len() >= 2 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            handoff_log(&format!(
-                "handoff: active monitors after kscreen-doctor: {} (settled in {}ms)",
-                peerparty_rt::linux_display::enumerate_monitors().len(),
-                settle.elapsed().as_millis(),
-            ));
-        }
-    }
+    apply_kscreen_layout(&ticket.connectors);
 
     let appimage = std::env::var_os("APPIMAGE")
         .map(PathBuf::from)
@@ -527,33 +617,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         ticket.args.len(),
         ticket.requires_steam_client
     ));
-    let steam_result = if ticket.requires_steam_client {
-        try_launch_via_steam_rungameid(&ticket.args, rt_dir.as_deref())
-    } else {
-        None
-    };
-    let exit_ok = match steam_result {
-        Some(ok) => ok,
-        None => {
-            #[cfg(target_os = "linux")]
-            if ticket.requires_steam_client && !steam_ipc_pipe_ready() {
-                ensure_steam_client_ready_for_direct_launch();
-            }
-            let mut cmd = Command::new(&exe);
-            cmd.args(&ticket.args)
-                .env(peerparty_protocol::env::COUCH, "1");
-            match cmd.status() {
-                Ok(s) => {
-                    handoff_log(&format!("handoff: session process exited with {s}"));
-                    s.success()
-                }
-                Err(e) => {
-                    handoff_log(&format!("handoff: failed to spawn session: {e}"));
-                    false
-                }
-            }
-        }
-    };
+    let exit_ok = run_handoff_session(&ticket, &exe, rt_dir.as_deref());
     if let Some(c) = launch_curtain.as_mut() {
         c.dismiss();
     }
@@ -581,30 +645,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         }
     }
     if returned_to_gaming_mode {
-        // Keep the return curtain alive until KWin tears down the Wayland connection (or the
-        // 5s safety cap elapses) so the desktop stays dark through the switch to Gaming Mode.
-        let mut compositor_exited = return_curtain.as_mut().is_some_and(|c| c.wait());
-        handoff_log(&format!(
-            "handoff: post-switch return curtain wait done (compositor_exited={compositor_exited})"
-        ));
-        if !compositor_exited {
-            handoff_log(
-                "handoff: compositor still alive 5s after switch_session(false); trying KDE logout fallback",
-            );
-            kde_logout_fallback();
-            compositor_exited = peerparty_display::wayland_curtain::WaylandCurtain::start(
-                None,
-                Duration::from_secs(3),
-                "return-fallback",
-            )
-            .is_none_or(|mut c| c.wait());
-        }
-        if !compositor_exited {
-            handoff_log(
-                "handoff: compositor still alive after logout fallback; restoring plasmashell so desktop is not empty",
-            );
-            restore_plasmashell_fallback();
-        }
+        finish_return_to_gaming_mode(&mut return_curtain);
     } else {
         if let Some(c) = return_curtain.as_mut() {
             c.dismiss();

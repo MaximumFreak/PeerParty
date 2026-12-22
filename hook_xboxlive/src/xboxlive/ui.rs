@@ -11,18 +11,22 @@
 //! invite methods behind that object's vtable are hooked too. The async calls are
 //! finished with the runtime's own `XAsyncRun` (IXThreadingImpl).
 //!
-//! The same hook hands PeerParty the XNetworking object, whose
-//! `XNetworkingVerifyServerCertificate` (the GDK's certificate pin check, which XCurl
-//! and libHttpClient call for each HTTPS request) passes for PeerParty's own certificate
-//! only, so the Xbox Live friends hosts it answers (xboxlive/) are accepted; every other
-//! server's certificate is checked by the runtime as before.
+//! The same hook hands PeerParty the XNetworking and XUser objects:
+//! - `XNetworkingVerifyServerCertificate` (the GDK's certificate pin check, which XCurl
+//!   and libHttpClient call for each HTTPS request) passes for PeerParty's own certificate
+//!   only, so the Xbox Live hosts it answers (`xboxlive/`) are accepted; every other
+//!   server's certificate is checked by the runtime as before.
+//! - `gdk_net.rs` hooks `XNetworkingGetConnectivityHint`,
+//!   `XNetworkingQuerySecurityInformationForUrl[Utf16]Async`, and
+//!   `XUserGetTokenAndSignature[Utf16]Async` so offline GDK titles reach PeerParty's
+//!   local Xbox Live stand-in hosts.
 //!
-//! Layouts: the interface ids and slot numbers of the XGameUI, XAsyncProvider and
-//! XNetworking objects are listed below; every hooked slot is checked to point inside
-//! xgameruntime.dll before it is hooked.
+//! Layouts: the interface ids and slot numbers of the XGameUI, XAsyncProvider,
+//! XNetworking, and XUser objects are listed below; every hooked slot is checked to
+//! point inside xgameruntime.dll before it is hooked.
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::sys::detour::DetourSlot;
@@ -40,7 +44,7 @@ type SendInvite =
     unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> i32;
 /// The matching `...Result(this, async)`.
 type InviteResult = unsafe extern "system" fn(usize, usize) -> i32;
-type AsyncWork = unsafe extern "system" fn(usize) -> i32;
+pub(super) type AsyncWork = unsafe extern "system" fn(usize) -> i32;
 /// `XNetworkingVerifyServerCertificate(this, requestHandle, securityInformation)`.
 type VerifyCert = unsafe extern "system" fn(usize, usize, usize) -> i32;
 
@@ -105,6 +109,27 @@ const THREADING: [u8; 16] = guid(
     0x4030,
     [0x94, 0xbe, 0xe3, 0xc9, 0xeb, 0x62, 0x34, 0x28],
 );
+/// XUserImpl's class and base interface share one GUID; newer IXUserImpl interfaces extend it.
+const CLSID_XUSER: [u8; 16] = guid(
+    0x01acd177,
+    0x91f9,
+    0x4763,
+    [0xa3, 0x8e, 0xcc, 0xbb, 0x55, 0xce, 0x32, 0xe0],
+);
+const IID_XUSER_EXT: [[u8; 16]; 2] = [
+    guid(
+        0x26f3c674,
+        0xa2fe,
+        0x44fa,
+        [0xb6, 0xc4, 0xa3, 0x23, 0xbc, 0x94, 0xff, 0x53],
+    ),
+    guid(
+        0xcef4fac0,
+        0x7676,
+        0x4a94,
+        [0xa1, 0x19, 0x4c, 0x43, 0xf9, 0xeb, 0x5b, 0x74],
+    ),
+];
 
 // IXGameUiImpl: IUnknown's 3, then ShowMessageDialog Async/Result (3, 4), ShowSendGameInvite
 // Async/Result (5, 6), ... 27 methods in all; IXGameUiImpl2 starts at 30.
@@ -117,9 +142,10 @@ const SLOT_ACTIVITY_RESULT: usize = 31;
 // queries (8-13), then XNetworkingVerifyServerCertificate.
 const SLOT_VERIFY_CERT: usize = 14;
 const SLOT_GET_STATUS: usize = 3;
-const SLOT_RUN: usize = 6;
-const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+pub(super) const SLOT_RUN: usize = 6;
+pub(super) const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 const E_PENDING: i32 = 0x8000_000A_u32 as i32;
+const SEC_INFO_KEEP: usize = 4096;
 
 static QUERY: DetourSlot<QueryApi> = DetourSlot::new();
 static SEND: DetourSlot<SendInvite> = DetourSlot::new();
@@ -134,6 +160,10 @@ pub(crate) struct UiState {
     module: OnceLock<usize>,
     /// The async blocks PeerParty finished, until the game asks for their result.
     ours: Mutex<HashSet<usize>>,
+    /// Async blocks for `XNetworkingQuerySecurityInformationForUrl*` answered by PeerParty.
+    sec_info: Mutex<HashSet<usize>>,
+    /// Async blocks for `XUserGetTokenAndSignature*` answered by PeerParty (`true` = UTF-16).
+    token_sig: Mutex<HashMap<usize, bool>>,
 }
 
 impl UiState {
@@ -141,6 +171,8 @@ impl UiState {
         Self {
             module: OnceLock::new(),
             ours: Mutex::new("xboxlive.ui.ours", HashSet::new()),
+            sec_info: Mutex::new("xboxlive.ui.sec_info", HashSet::new()),
+            token_sig: Mutex::new("xboxlive.ui.token_sig", HashMap::new()),
         }
     }
 
@@ -163,6 +195,40 @@ impl UiState {
     pub(crate) fn take_ours(&self, async_block: usize) -> bool {
         super::lock_sdk(&self.ours, "xboxlive.ui.ours").remove(&async_block)
     }
+
+    pub(crate) fn mark_sec_info(&self, async_block: usize) {
+        let mut s = super::lock_sdk(&self.sec_info, "xboxlive.ui.sec_info");
+        if s.len() >= SEC_INFO_KEEP {
+            s.clear();
+        }
+        s.insert(async_block);
+    }
+
+    pub(crate) fn is_sec_info(&self, async_block: usize) -> bool {
+        super::lock_sdk(&self.sec_info, "xboxlive.ui.sec_info").contains(&async_block)
+    }
+
+    pub(crate) fn take_sec_info(&self, async_block: usize) -> bool {
+        super::lock_sdk(&self.sec_info, "xboxlive.ui.sec_info").remove(&async_block)
+    }
+
+    pub(crate) fn mark_token_sig(&self, async_block: usize, utf16: bool) {
+        let mut s = super::lock_sdk(&self.token_sig, "xboxlive.ui.token_sig");
+        if s.len() >= SEC_INFO_KEEP {
+            s.clear();
+        }
+        s.insert(async_block, utf16);
+    }
+
+    pub(crate) fn token_sig_utf16(&self, async_block: usize) -> Option<bool> {
+        super::lock_sdk(&self.token_sig, "xboxlive.ui.token_sig")
+            .get(&async_block)
+            .copied()
+    }
+
+    pub(crate) fn take_token_sig(&self, async_block: usize) -> Option<bool> {
+        super::lock_sdk(&self.token_sig, "xboxlive.ui.token_sig").remove(&async_block)
+    }
 }
 
 /// xgameruntime.dll loaded (watch.rs).
@@ -178,7 +244,7 @@ pub fn attach(exports: &[Export]) -> usize {
     usize::from(arm(&QUERY, target, query as QueryApi, "QueryApiImpl"))
 }
 
-fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
+pub(super) fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
@@ -205,7 +271,7 @@ unsafe fn slot(obj: usize, i: usize) -> usize {
 ///
 /// `obj` must be a valid pointer to a COM-style interface pointer whose vtable has at
 /// least `i + 1` entries.
-unsafe fn method(obj: usize, i: usize) -> Option<usize> {
+pub(super) unsafe fn method(obj: usize, i: usize) -> Option<usize> {
     // SAFETY: Caller guarantees `obj` and slot `i` satisfy `slot`'s contract.
     let f = unsafe { slot(obj, i) };
     (f != 0
@@ -250,6 +316,24 @@ crate::sys::ffi::ffi_fn! {
                 )
             {
                 log!("xgameui: the GDK's certificate pin check hooked (PeerParty's Xbox Live hosts pass it)");
+            }
+            if clsid_val == XNETWORKING
+                && obj != 0
+                && !super::gdk_net::networking_armed()
+                && (iid_val == XNETWORKING || iid_val == IID_XNETWORKING_2)
+                && crate::xboxlive::wanted()
+            {
+                // SAFETY: `obj` is a valid `IXNetworkingImpl*` interface returned by `QueryApiImpl`.
+                unsafe { super::gdk_net::hook_networking(obj) };
+            }
+            if clsid_val == CLSID_XUSER
+                && obj != 0
+                && !super::gdk_net::xuser_armed()
+                && (iid_val == CLSID_XUSER || IID_XUSER_EXT.contains(&iid_val))
+                && crate::xboxlive::wanted()
+            {
+                // SAFETY: `obj` is a valid `IXUserImpl*` interface returned by `QueryApiImpl`.
+                unsafe { super::gdk_net::hook_xuser(obj) };
             }
         }
         hr
@@ -383,7 +467,7 @@ unsafe fn hook_methods(obj: usize, extended: bool) {
 ///
 /// Must be called after `QUERY` is armed; `f` receives a valid `IXThreadingImpl` pointer
 /// that is released before returning.
-unsafe fn threading<R>(f: impl FnOnce(usize) -> R) -> Option<R> {
+pub(super) unsafe fn threading<R>(f: impl FnOnce(usize) -> R) -> Option<R> {
     let mut obj = 0usize;
     // SAFETY: `THREADING` GUID pointers and `&mut obj` are valid for `QueryApiImpl`.
     let hr = unsafe { QUERY.get()?.call(&THREADING, &THREADING, &mut obj) };
@@ -403,7 +487,7 @@ unsafe fn threading<R>(f: impl FnOnce(usize) -> R) -> Option<R> {
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn done(_async: usize) -> i32 {
+    pub(super) unsafe extern "system" fn done(_async: usize) -> i32 {
         0
     }
 }

@@ -400,6 +400,173 @@ pub fn handle_auth(
     }
 }
 
+fn search_accounts_response(
+    st: crate::sys::lock_order::OrderedGuard<
+        peerparty_core::sync::traced::MutexGuard<'_, AuthState>,
+    >,
+    tag: i64,
+    default_name: &str,
+) -> (u16, String) {
+    let mut accounts = vec![account_view_json(&st, tag, default_name)];
+    drop(st);
+    if let Some(lan) = crate::net::lan_if_started() {
+        for (peer_id, peer_name) in lan.peers() {
+            let pt = gamer_tag_of(peer_id);
+            if pt != tag {
+                accounts.push(Json::obj(vec![
+                    ("id", Json::int(pt)),
+                    ("alias", Json::str(&peer_name)),
+                    ("deviceIds", Json::Arr(Vec::new())),
+                    ("scopes", Json::Arr(vec![Json::str("player")])),
+                    ("thirdPartyAppAssociations", Json::Arr(Vec::new())),
+                ]));
+            }
+        }
+    }
+    (
+        200,
+        Json::obj(vec![("accounts", Json::Arr(accounts))]).to_string(),
+    )
+}
+
+fn update_account_profile_fields(st: &mut AuthState, obj: &Json) {
+    if let Some(lang) = obj.get_str("language")
+        && !lang.trim().is_empty()
+    {
+        st.language = clamp_str(lang);
+    }
+    if let Some(country) = obj.get_str("country")
+        && !country.trim().is_empty()
+    {
+        st.country = clamp_str(country);
+    }
+    if let Some(u) = obj.get_str("userName")
+        && !u.trim().is_empty()
+    {
+        st.alias = clamp_str(u);
+    }
+}
+
+fn update_account_me(st: &mut AuthState, obj: &Json) {
+    update_account_profile_fields(st, obj);
+    if let Some(dev) = obj.get_str("deviceId")
+        && !dev.trim().is_empty()
+        && st.device_ids.len() < MAX_ASSOC
+    {
+        st.device_ids.insert(clamp_str(dev));
+    }
+    if let Some(tp) = obj.get_str("thirdParty")
+        && !tp.trim().is_empty()
+        && st.third_party.len() < MAX_ASSOC
+    {
+        st.third_party.insert(clamp_str(tp));
+    }
+    for ext in obj.get("external").as_arr() {
+        if let (Some(svc), Some(uid)) = (ext.get_str("providerService"), ext.get_str("userId"))
+            && st.external.len() < MAX_ASSOC
+        {
+            let ns = ext.get_str("providerNamespace").unwrap_or("");
+            let entry = (clamp_str(svc), clamp_str(uid), clamp_str(ns));
+            if !st.external.contains(&entry) {
+                st.external.push(entry);
+            }
+        }
+    }
+}
+
+fn attach_external_identity(st: &mut AuthState, obj: &Json, tag: i64) {
+    if let Some(svc) = obj
+        .get_str("provider_service")
+        .or_else(|| obj.get_str("providerService"))
+        && !svc.trim().is_empty()
+        && st.external.len() < MAX_ASSOC
+    {
+        let ns = obj
+            .get_str("provider_namespace")
+            .or_else(|| obj.get_str("providerNamespace"))
+            .unwrap_or("");
+        let uid = obj
+            .get_str("user_id")
+            .or_else(|| obj.get_str("userId"))
+            .filter(|s| !s.trim().is_empty())
+            .map(clamp_str)
+            .unwrap_or_else(|| tag.to_string());
+        let entry = (clamp_str(svc), uid, clamp_str(ns));
+        if !st.external.contains(&entry) {
+            st.external.push(entry);
+        }
+    }
+}
+
+fn detach_external_identity(st: &mut AuthState, obj: &Json) {
+    let svc = obj
+        .get_str("provider_service")
+        .or_else(|| obj.get_str("providerService"))
+        .map(clamp_str);
+    let uid = obj
+        .get_str("user_id")
+        .or_else(|| obj.get_str("userId"))
+        .map(clamp_str);
+    let ns = obj
+        .get_str("provider_namespace")
+        .or_else(|| obj.get_str("providerNamespace"))
+        .map(clamp_str);
+    let has_filter = svc.as_deref().is_some_and(|s| !s.is_empty())
+        || uid.as_deref().is_some_and(|s| !s.is_empty())
+        || ns.as_deref().is_some_and(|s| !s.is_empty());
+    if has_filter {
+        st.external.retain(|(es, eu, en)| {
+            if let Some(s) = svc.as_deref()
+                && es != s
+            {
+                return true;
+            }
+            if let Some(u) = uid.as_deref()
+                && eu != u
+            {
+                return true;
+            }
+            if let Some(n) = ns.as_deref()
+                && !n.is_empty()
+                && en != n
+            {
+                return true;
+            }
+            false
+        });
+    }
+}
+
+fn handle_object_accounts(
+    method: &str,
+    rest: &[&str],
+    parsed: Option<&Json>,
+    mut st: crate::sys::lock_order::OrderedGuard<
+        peerparty_core::sync::traced::MutexGuard<'_, AuthState>,
+    >,
+    tag: i64,
+    default_name: &str,
+) -> (u16, String) {
+    match (method, rest) {
+        ("GET", [] | ["me"]) => (200, account_view_json(&st, tag, default_name).to_string()),
+        ("PUT", [] | ["me"]) => {
+            if let Some(obj) = parsed {
+                update_account_profile_fields(&mut st, obj);
+            }
+            (200, account_view_json(&st, tag, default_name).to_string())
+        }
+        ("GET", ["available", ..]) => (
+            200,
+            Json::obj(vec![("available", Json::Bool(true))]).to_string(),
+        ),
+        ("GET", ["search" | "find"]) => search_accounts_response(st, tag, default_name),
+        _ => (
+            404,
+            error_json(404, "ERR_NOT_FOUND", "account endpoint not found"),
+        ),
+    }
+}
+
 /// Handles `/basic/accounts/*` and `/object/accounts/{objectId}/*` endpoints.
 pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
     let (tag, default_name) = local_identity();
@@ -413,59 +580,7 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
     }
 
     if let ["object", "accounts", _, rest @ ..] = segs.as_slice() {
-        return match (method, rest) {
-            ("GET", [] | ["me"]) => (200, account_view_json(&st, tag, &default_name).to_string()),
-            ("PUT", [] | ["me"]) => {
-                if let Some(obj) = parsed.as_ref() {
-                    if let Some(lang) = obj.get_str("language")
-                        && !lang.trim().is_empty()
-                    {
-                        st.language = clamp_str(lang);
-                    }
-                    if let Some(country) = obj.get_str("country")
-                        && !country.trim().is_empty()
-                    {
-                        st.country = clamp_str(country);
-                    }
-                    if let Some(u) = obj.get_str("userName")
-                        && !u.trim().is_empty()
-                    {
-                        st.alias = clamp_str(u);
-                    }
-                }
-                (200, account_view_json(&st, tag, &default_name).to_string())
-            }
-            ("GET", ["available", ..]) => (
-                200,
-                Json::obj(vec![("available", Json::Bool(true))]).to_string(),
-            ),
-            ("GET", ["search" | "find"]) => {
-                let mut accounts = vec![account_view_json(&st, tag, &default_name)];
-                drop(st);
-                if let Some(lan) = crate::net::lan_if_started() {
-                    for (peer_id, peer_name) in lan.peers() {
-                        let pt = gamer_tag_of(peer_id);
-                        if pt != tag {
-                            accounts.push(Json::obj(vec![
-                                ("id", Json::int(pt)),
-                                ("alias", Json::str(&peer_name)),
-                                ("deviceIds", Json::Arr(Vec::new())),
-                                ("scopes", Json::Arr(vec![Json::str("player")])),
-                                ("thirdPartyAppAssociations", Json::Arr(Vec::new())),
-                            ]));
-                        }
-                    }
-                }
-                (
-                    200,
-                    Json::obj(vec![("accounts", Json::Arr(accounts))]).to_string(),
-                )
-            }
-            _ => (
-                404,
-                error_json(404, "ERR_NOT_FOUND", "account endpoint not found"),
-            ),
-        };
+        return handle_object_accounts(method, rest, parsed.as_ref(), st, tag, &default_name);
     }
 
     match (method, clean) {
@@ -474,45 +589,7 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
         }
         ("PUT", "/basic/accounts/me") => {
             if let Some(obj) = parsed.as_ref() {
-                if let Some(lang) = obj.get_str("language")
-                    && !lang.trim().is_empty()
-                {
-                    st.language = clamp_str(lang);
-                }
-                if let Some(country) = obj.get_str("country")
-                    && !country.trim().is_empty()
-                {
-                    st.country = clamp_str(country);
-                }
-                if let Some(u) = obj.get_str("userName")
-                    && !u.trim().is_empty()
-                {
-                    st.alias = clamp_str(u);
-                }
-                if let Some(dev) = obj.get_str("deviceId")
-                    && !dev.trim().is_empty()
-                    && st.device_ids.len() < MAX_ASSOC
-                {
-                    st.device_ids.insert(clamp_str(dev));
-                }
-                if let Some(tp) = obj.get_str("thirdParty")
-                    && !tp.trim().is_empty()
-                    && st.third_party.len() < MAX_ASSOC
-                {
-                    st.third_party.insert(clamp_str(tp));
-                }
-                for ext in obj.get("external").as_arr() {
-                    if let (Some(svc), Some(uid)) =
-                        (ext.get_str("providerService"), ext.get_str("userId"))
-                        && st.external.len() < MAX_ASSOC
-                    {
-                        let ns = ext.get_str("providerNamespace").unwrap_or("");
-                        let entry = (clamp_str(svc), clamp_str(uid), clamp_str(ns));
-                        if !st.external.contains(&entry) {
-                            st.external.push(entry);
-                        }
-                    }
-                }
+                update_account_me(&mut st, obj);
             }
             (200, account_view_json(&st, tag, &default_name).to_string())
         }
@@ -540,27 +617,8 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
             (200, account_view_json(&st, tag, &default_name).to_string())
         }
         ("POST", "/basic/accounts/external_identity") => {
-            if let Some(obj) = parsed.as_ref()
-                && let Some(svc) = obj
-                    .get_str("provider_service")
-                    .or_else(|| obj.get_str("providerService"))
-                && !svc.trim().is_empty()
-                && st.external.len() < MAX_ASSOC
-            {
-                let ns = obj
-                    .get_str("provider_namespace")
-                    .or_else(|| obj.get_str("providerNamespace"))
-                    .unwrap_or("");
-                let uid = obj
-                    .get_str("user_id")
-                    .or_else(|| obj.get_str("userId"))
-                    .filter(|s| !s.trim().is_empty())
-                    .map(clamp_str)
-                    .unwrap_or_else(|| tag.to_string());
-                let entry = (clamp_str(svc), uid, clamp_str(ns));
-                if !st.external.contains(&entry) {
-                    st.external.push(entry);
-                }
+            if let Some(obj) = parsed.as_ref() {
+                attach_external_identity(&mut st, obj, tag);
             }
             (
                 200,
@@ -569,42 +627,7 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
         }
         ("DELETE", "/basic/accounts/external_identity") => {
             if let Some(obj) = parsed.as_ref() {
-                let svc = obj
-                    .get_str("provider_service")
-                    .or_else(|| obj.get_str("providerService"))
-                    .map(clamp_str);
-                let uid = obj
-                    .get_str("user_id")
-                    .or_else(|| obj.get_str("userId"))
-                    .map(clamp_str);
-                let ns = obj
-                    .get_str("provider_namespace")
-                    .or_else(|| obj.get_str("providerNamespace"))
-                    .map(clamp_str);
-                let has_filter = svc.as_deref().is_some_and(|s| !s.is_empty())
-                    || uid.as_deref().is_some_and(|s| !s.is_empty())
-                    || ns.as_deref().is_some_and(|s| !s.is_empty());
-                if has_filter {
-                    st.external.retain(|(es, eu, en)| {
-                        if let Some(s) = svc.as_deref()
-                            && es != s
-                        {
-                            return true;
-                        }
-                        if let Some(u) = uid.as_deref()
-                            && eu != u
-                        {
-                            return true;
-                        }
-                        if let Some(n) = ns.as_deref()
-                            && !n.is_empty()
-                            && en != n
-                        {
-                            return true;
-                        }
-                        false
-                    });
-                }
+                detach_external_identity(&mut st, obj);
             }
             (200, account_view_json(&st, tag, &default_name).to_string())
         }
@@ -619,26 +642,7 @@ pub fn handle_accounts(method: &str, path: &str, body: &str) -> (u16, String) {
             Json::obj(vec![("available", Json::Bool(true))]).to_string(),
         ),
         ("GET", "/basic/accounts/search" | "/basic/accounts/find") => {
-            let mut accounts = vec![account_view_json(&st, tag, &default_name)];
-            drop(st);
-            if let Some(lan) = crate::net::lan_if_started() {
-                for (peer_id, peer_name) in lan.peers() {
-                    let pt = gamer_tag_of(peer_id);
-                    if pt != tag {
-                        accounts.push(Json::obj(vec![
-                            ("id", Json::int(pt)),
-                            ("alias", Json::str(&peer_name)),
-                            ("deviceIds", Json::Arr(Vec::new())),
-                            ("scopes", Json::Arr(vec![Json::str("player")])),
-                            ("thirdPartyAppAssociations", Json::Arr(Vec::new())),
-                        ]));
-                    }
-                }
-            }
-            (
-                200,
-                Json::obj(vec![("accounts", Json::Arr(accounts))]).to_string(),
-            )
+            search_accounts_response(st, tag, &default_name)
         }
         (
             "POST",
@@ -828,171 +832,5 @@ pub fn handle_notification(method: &str, path: &str, body: &str) -> (u16, String
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn guest_and_basic_token_login_succeed() {
-        let (c1, b1) = handle_auth(
-            "POST",
-            "/api/auth/tokens/guest",
-            "{}",
-            Some("12345.DE_TEST"),
-        );
-        assert_eq!(c1, 200);
-        let j1 = Json::parse(&b1).expect("json");
-        assert!(
-            j1.get_str("accessToken")
-                .is_some_and(|t| t.starts_with("pp-beam-at-"))
-        );
-
-        let (c2, b2) = handle_auth(
-            "POST",
-            "/basic/auth/token",
-            r#"{"grant_type":"guest","device_id":"dev-1"}"#,
-            None,
-        );
-        assert_eq!(c2, 200);
-        let j2 = Json::parse(&b2).expect("json");
-        assert_eq!(j2.get_str("token_type"), Some("Bearer"));
-    }
-
-    #[test]
-    fn commerce_and_payment_paths_are_refused() {
-        assert!(is_commerce_or_payment_path(
-            "/basic/payments/steam/purchase/begin"
-        ));
-        assert!(is_commerce_or_payment_path("/basic/payments"));
-        assert!(is_commerce_or_payment_path("/basic/commerce"));
-        assert!(is_commerce_or_payment_path("/basic/commerce/catalog"));
-        assert!(is_commerce_or_payment_path("/object/commerce/123/purchase"));
-        assert!(is_commerce_or_payment_path("/api/store/items"));
-        assert!(is_commerce_or_payment_path("/api/store"));
-        assert!(is_commerce_or_payment_path("/api/stores"));
-        assert!(!is_commerce_or_payment_path("/api/lobbies"));
-        assert!(!is_commerce_or_payment_path("/basic/cloudsaving/"));
-    }
-
-    #[test]
-    fn realm_defaults_advertise_beamable_websocket() {
-        let (code, body) = handle_realm_defaults("api.beamable.com:443");
-        assert_eq!(code, 200);
-        let j = Json::parse(&body).expect("json");
-        assert_eq!(
-            j.get("websocketConfig").get_str("provider"),
-            Some("beamable")
-        );
-        assert_eq!(
-            j.get("websocketConfig").get_str("uri"),
-            Some("wss://api.beamable.com/connect")
-        );
-    }
-
-    #[test]
-    fn iso_utc_formats_epoch_and_known_date() {
-        assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(iso_utc(1_700_000_000), "2023-11-14T22:13:20Z");
-    }
-
-    #[test]
-    fn object_accounts_endpoints_return_account_and_availability() {
-        let (c1, b1) = handle_accounts("GET", "/object/accounts/12345/", "");
-        assert_eq!(c1, 200);
-        assert!(Json::parse(&b1).expect("json").get("id").as_i64().is_some());
-
-        let (c2, b2) = handle_accounts(
-            "PUT",
-            "/object/accounts/12345/me",
-            r#"{"userName":"AuditPlayer","language":"en"}"#,
-        );
-        assert_eq!(c2, 200);
-        assert_eq!(
-            Json::parse(&b2).expect("json").get_str("alias"),
-            Some("AuditPlayer")
-        );
-
-        let (c3, b3) = handle_accounts("GET", "/object/accounts/12345/available/device-id", "");
-        assert_eq!(c3, 200);
-        assert_eq!(
-            Json::parse(&b3).expect("json").get_bool("available"),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn external_identity_attach_and_detach_round_trips() {
-        let (c1, b1) = handle_accounts(
-            "POST",
-            "/basic/accounts/external_identity",
-            r#"{"provider_service":"test_service","provider_namespace":"ns1","external_token":"tok"}"#,
-        );
-        assert_eq!(c1, 200);
-        assert_eq!(
-            Json::parse(&b1).expect("json").get_str("result"),
-            Some("ok")
-        );
-
-        let (c2, b2) = handle_accounts("GET", "/basic/accounts/me", "");
-        assert_eq!(c2, 200);
-        let j2 = Json::parse(&b2).expect("json");
-        assert!(
-            j2.get("external")
-                .as_arr()
-                .iter()
-                .any(|e| e.get_str("providerService") == Some("test_service")
-                    && e.get_str("providerNamespace") == Some("ns1"))
-        );
-
-        let (c3, b3) = handle_accounts(
-            "DELETE",
-            "/basic/accounts/external_identity",
-            r#"{"provider_service":"test_service","provider_namespace":"ns1"}"#,
-        );
-        assert_eq!(c3, 200);
-        let j3 = Json::parse(&b3).expect("json");
-        assert!(
-            !j3.get("external")
-                .as_arr()
-                .iter()
-                .any(|e| e.get_str("providerService") == Some("test_service"))
-        );
-    }
-
-    #[test]
-    fn external_identity_delete_ignores_empty_filters_and_clamps_long_fields() {
-        let long_svc = "s".repeat(MAX_FIELD_LEN + 32);
-        let clamped_svc = clamp_str(&long_svc);
-        let post_body =
-            format!(r#"{{"provider_service":"{long_svc}","provider_namespace":"ns_guard"}}"#);
-        let (c1, _) = handle_accounts("POST", "/basic/accounts/external_identity", &post_body);
-        assert_eq!(c1, 200);
-
-        for empty_body in ["{}", r#"{"provider_namespace":""}"#] {
-            let (cd, bd) =
-                handle_accounts("DELETE", "/basic/accounts/external_identity", empty_body);
-            assert_eq!(cd, 200);
-            let jd = Json::parse(&bd).expect("json");
-            assert!(
-                jd.get("external")
-                    .as_arr()
-                    .iter()
-                    .any(
-                        |e| e.get_str("providerService") == Some(clamped_svc.as_str())
-                            && e.get_str("providerNamespace") == Some("ns_guard")
-                    )
-            );
-        }
-
-        let del_body =
-            format!(r#"{{"provider_service":"{long_svc}","provider_namespace":"ns_guard"}}"#);
-        let (c2, b2) = handle_accounts("DELETE", "/basic/accounts/external_identity", &del_body);
-        assert_eq!(c2, 200);
-        let j2 = Json::parse(&b2).expect("json");
-        assert!(
-            !j2.get("external")
-                .as_arr()
-                .iter()
-                .any(|e| e.get_str("providerService") == Some(clamped_svc.as_str()))
-        );
-    }
-}
+#[path = "auth_tests.rs"]
+mod tests;

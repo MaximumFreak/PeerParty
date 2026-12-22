@@ -226,6 +226,8 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertEqual(wg.detect_unsafe_policy(g.root, "steamos"), "deny")
         for m in ("base", "protocol", "vk_proto", "core", "rt", "hook_rt", "scan", "hook"):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "documented")
+        confined = [m for m in g.members if wg.detect_unsafe_policy(g.root, m) == "confined"]
+        self.assertEqual(confined, [], f"Workspace crates with `confined` unsafe policy: {confined}")
 
         map_path = g.root / wg.ARCHITECTURE_MAP_REL
         self.assertTrue(map_path.is_file(), f"Missing {wg.ARCHITECTURE_MAP_REL}")
