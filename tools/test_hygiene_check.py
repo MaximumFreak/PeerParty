@@ -619,9 +619,14 @@ class HygieneCheckTests(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
+            (root / "docs").mkdir()
+            (root / "docs" / "design.md").write_text(
+                "## Front ends\n\n### Alpha (`hook_alpha/`)\n\n### Beta (`hook_beta/`)\n",
+                encoding="utf-8",
+            )
             self.assertEqual(hc.check_catalog_sync(root), [])
 
-            # Introduce drift in hub and detect.
+            # Introduce drift in hub, detect, and docs/design.md.
             (root / "hook" / "src" / "hub" / "mod.rs").write_text(
                 "pub static DNS: &[&DnsService] = &[\n    &crate::ghost::DNS,\n];\n"
                 "pub static HTTPS: &[&HttpsService] = &[];\n"
@@ -629,11 +634,18 @@ class HygieneCheckTests(unittest.TestCase):
                 "pub static INVITES: &[&InviteCarrier] = &[];\n",
                 encoding="utf-8",
             )
+            (root / "docs" / "design.md").write_text(
+                "## Front ends\n\n### Alpha (`hook_alpha/`)\n",
+                encoding="utf-8",
+            )
             errs = hc.check_catalog_sync(root)
             self.assertTrue(any("HTTPS missing" in e and "alpha" in e for e in errs), errs)
             self.assertTrue(any("DNS has unknown" in e and "ghost" in e for e in errs), errs)
             self.assertTrue(any("SCHANNEL has `alpha`" in e for e in errs), errs)
             self.assertTrue(any("INVITES missing" in e and "beta" in e for e in errs), errs)
+            self.assertTrue(
+                any("docs/design.md" in e and "beta" in e for e in errs), errs
+            )
 
     def test_check_catalog_sync_ignores_commented_out_fields_and_braces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -687,6 +699,11 @@ class HygieneCheckTests(unittest.TestCase):
                 "pub fn is_anticheat(path: &str) -> bool {\n"
                 "    peerparty_protocol::catalog::is_anticheat_name(path)\n"
                 "}\n",
+                encoding="utf-8",
+            )
+            (root / "docs").mkdir()
+            (root / "docs" / "design.md").write_text(
+                "## Front ends\n\n### Alpha (`hook_alpha/`)\n",
                 encoding="utf-8",
             )
             self.assertEqual(hc.check_catalog_sync(root), [])
