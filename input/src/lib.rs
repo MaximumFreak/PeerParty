@@ -1,6 +1,8 @@
 //! Controller polling, HID/WGI/evdev/Steam Deck hidraw drivers, Windows low-level
 //! keyboard/mouse hooks, and multi-instance Raw Input / SHM routing modularized from `app`.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 #[cfg(windows)]
 pub mod input;
 pub mod input_hub;

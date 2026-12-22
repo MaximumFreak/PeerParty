@@ -223,6 +223,7 @@ mod win {
     impl ComBase {
         fn load() -> Option<ComBase> {
             let wide: Vec<u16> = "combase.dll".encode_utf16().chain(Some(0)).collect();
+            // SAFETY: `wide` is NUL-terminated UTF-16 and restricts lookup to System32.
             let m = unsafe {
                 LoadLibraryExW(
                     wide.as_ptr(),
@@ -233,25 +234,42 @@ mod win {
             if m.is_null() {
                 return None;
             }
+            // SAFETY: `m` is a valid module handle from `LoadLibraryExW` and `name` is NUL-terminated.
             let sym = |name: &std::ffi::CStr| unsafe { GetProcAddress(m, name.as_ptr().cast()) };
+            let init_p = sym(c"RoInitialize")?;
+            let uninit_p = sym(c"RoUninitialize")?;
+            let create_p = sym(c"WindowsCreateString")?;
+            let delete_p = sym(c"WindowsDeleteString")?;
+            let raw_buf_p = sym(c"WindowsGetStringRawBuffer")?;
+            let factory_p = sym(c"RoGetActivationFactory")?;
             Some(ComBase {
-                init: unsafe { std::mem::transmute(sym(c"RoInitialize")?) },
-                uninit: unsafe { std::mem::transmute(sym(c"RoUninitialize")?) },
-                create_string: unsafe { std::mem::transmute(sym(c"WindowsCreateString")?) },
-                delete_string: unsafe { std::mem::transmute(sym(c"WindowsDeleteString")?) },
-                raw_buffer: unsafe { std::mem::transmute(sym(c"WindowsGetStringRawBuffer")?) },
-                factory: unsafe { std::mem::transmute(sym(c"RoGetActivationFactory")?) },
+                // SAFETY: `RoInitialize` matches the `RoInit` ABI.
+                init: unsafe { std::mem::transmute::<_, RoInit>(init_p) },
+                // SAFETY: `RoUninitialize` matches the `RoUninit` ABI.
+                uninit: unsafe { std::mem::transmute::<_, RoUninit>(uninit_p) },
+                // SAFETY: `WindowsCreateString` matches the `WinCreateString` ABI.
+                create_string: unsafe { std::mem::transmute::<_, WinCreateString>(create_p) },
+                // SAFETY: `WindowsDeleteString` matches the `WinDeleteString` ABI.
+                delete_string: unsafe { std::mem::transmute::<_, WinDeleteString>(delete_p) },
+                // SAFETY: `WindowsGetStringRawBuffer` matches the `WinGetStringRawBuffer` ABI.
+                raw_buffer: unsafe { std::mem::transmute::<_, WinGetStringRawBuffer>(raw_buf_p) },
+                // SAFETY: `RoGetActivationFactory` matches the `RoGetFactory` ABI.
+                factory: unsafe { std::mem::transmute::<_, RoGetFactory>(factory_p) },
             })
         }
 
         unsafe fn statics(&self, class: &str, iid: &[u8; 16]) -> usize {
             let wide: Vec<u16> = class.encode_utf16().collect();
             let mut hs = 0usize;
-            if unsafe { (self.create_string)(wide.as_ptr(), wide.len() as u32, &mut hs) } < 0 {
+            // SAFETY: `wide` has `wide.len()` UTF-16 code units and `hs` is a valid out-pointer.
+            let cr = unsafe { (self.create_string)(wide.as_ptr(), wide.len() as u32, &mut hs) };
+            if cr < 0 {
                 return 0;
             }
             let mut out = 0usize;
+            // SAFETY: `hs` is a valid HSTRING created above, `iid` points to 16 bytes, `out` is valid.
             let hr = unsafe { (self.factory)(hs, iid, &mut out) };
+            // SAFETY: `hs` is owned by this function and released exactly once.
             unsafe { (self.delete_string)(hs) };
             if hr < 0 { 0 } else { out }
         }
@@ -261,25 +279,32 @@ mod win {
                 return String::new();
             }
             let mut len = 0u32;
+            // SAFETY: `hs` is a valid HSTRING and `len` is a valid out-pointer.
             let ptr = unsafe { (self.raw_buffer)(hs, &mut len) };
             let s = if !ptr.is_null() && len > 0 {
-                String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len as usize) })
+                // SAFETY: `WindowsGetStringRawBuffer` guarantees `ptr` is valid for `len` u16 elements while `hs` is alive.
+                let slice = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+                String::from_utf16_lossy(slice)
             } else {
                 String::new()
             };
+            // SAFETY: Caller transfers ownership of `hs` to `take_hstring`.
             unsafe { (self.delete_string)(hs) };
             s
         }
     }
 
     unsafe fn slot(obj: usize, i: usize) -> usize {
+        // SAFETY: Caller guarantees `obj` is a live COM interface pointer with vtable index `i` in bounds.
         unsafe { *(*(obj as *const *const usize)).add(i) }
     }
 
     unsafe fn release(obj: usize) {
         if obj != 0 {
+            // SAFETY: `IUnknown::Release` is vtable slot 2 for every COM interface.
             let f: unsafe extern "system" fn(usize) -> u32 =
                 unsafe { std::mem::transmute(slot(obj, 2)) };
+            // SAFETY: Caller transfers one refcount of `obj` to `release`.
             unsafe { f(obj) };
         }
     }
@@ -288,14 +313,13 @@ mod win {
         if obj == 0 {
             return 0;
         }
+        // SAFETY: `IUnknown::QueryInterface` is vtable slot 0 for every COM interface.
         let qi: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
             unsafe { std::mem::transmute(slot(obj, 0)) };
         let mut out = 0usize;
-        if unsafe { qi(obj, iid, &mut out) } >= 0 {
-            out
-        } else {
-            0
-        }
+        // SAFETY: `obj` is a valid COM pointer, `iid` is 16 bytes, `out` is a valid out-pointer.
+        let hr = unsafe { qi(obj, iid, &mut out) };
+        if hr >= 0 { out } else { 0 }
     }
 
     /// Reads `(vid, pid, non_roamable_id, display_name)` for a `Gamepad` via
@@ -308,44 +332,63 @@ mod win {
         if raw_statics == 0 || gamepad == 0 {
             return (0, 0, String::new(), String::new());
         }
+        // SAFETY: `gamepad` is a live `IGamepad` COM object.
         let gc = unsafe { query_interface(gamepad, &IID_IGAME_CONTROLLER) };
         if gc == 0 {
             return (0, 0, String::new(), String::new());
         }
         // IRawGameControllerStatics::FromGameController is vtable slot 11.
+        // SAFETY: `raw_statics` is a live `IRawGameControllerStatics` COM object.
         let from_gc: unsafe extern "system" fn(usize, usize, *mut usize) -> i32 =
             unsafe { std::mem::transmute(slot(raw_statics, 11)) };
         let mut raw = 0usize;
+        // SAFETY: `raw_statics` and `gc` are live COM pointers and `raw` is a valid out-pointer.
         let hr = unsafe { from_gc(raw_statics, gc, &mut raw) };
+        // SAFETY: `gc` was returned by `query_interface` and is released once here.
         unsafe { release(gc) };
         if hr < 0 || raw == 0 {
             return (0, 0, String::new(), String::new());
         }
+        // SAFETY: `IRawGameController::get_HardwareProductId` is vtable slot 9.
         let get_pid: unsafe extern "system" fn(usize, *mut u16) -> i32 =
             unsafe { std::mem::transmute(slot(raw, 9)) };
+        // SAFETY: `IRawGameController::get_HardwareVendorId` is vtable slot 10.
         let get_vid: unsafe extern "system" fn(usize, *mut u16) -> i32 =
             unsafe { std::mem::transmute(slot(raw, 10)) };
         let (mut vid, mut pid) = (0u16, 0u16);
+        // SAFETY: `raw` is live and `vid`/`pid` are valid out-pointers.
         let _ = unsafe { get_vid(raw, &mut vid) };
+        // SAFETY: `raw` is live and `pid` is a valid out-pointer.
         let _ = unsafe { get_pid(raw, &mut pid) };
         let mut non_roamable = String::new();
         let mut display = String::new();
+        // SAFETY: `raw` is a live `IRawGameController` COM object.
         let raw2 = unsafe { query_interface(raw, &IID_IRAW_GAME_CONTROLLER2) };
         if raw2 != 0 {
+            // SAFETY: `IRawGameController2::get_NonRoamableId` is vtable slot 7.
             let get_id: unsafe extern "system" fn(usize, *mut usize) -> i32 =
                 unsafe { std::mem::transmute(slot(raw2, 7)) };
+            // SAFETY: `IRawGameController2::get_DisplayName` is vtable slot 8.
             let get_name: unsafe extern "system" fn(usize, *mut usize) -> i32 =
                 unsafe { std::mem::transmute(slot(raw2, 8)) };
             let mut hs = 0usize;
-            if unsafe { get_id(raw2, &mut hs) } >= 0 {
+            // SAFETY: `raw2` is live and `hs` is a valid out-pointer.
+            let hr_id = unsafe { get_id(raw2, &mut hs) };
+            if hr_id >= 0 {
+                // SAFETY: `get_id` succeeded and transferred ownership of `hs` to caller.
                 non_roamable = unsafe { com.take_hstring(hs) };
             }
             let mut hs_name = 0usize;
-            if unsafe { get_name(raw2, &mut hs_name) } >= 0 {
+            // SAFETY: `raw2` is live and `hs_name` is a valid out-pointer.
+            let hr_name = unsafe { get_name(raw2, &mut hs_name) };
+            if hr_name >= 0 {
+                // SAFETY: `get_name` succeeded and transferred ownership of `hs_name` to caller.
                 display = unsafe { com.take_hstring(hs_name) };
             }
+            // SAFETY: `raw2` was returned by `query_interface` and is released once here.
             unsafe { release(raw2) };
         }
+        // SAFETY: `raw` was returned by `from_gc` and is released once here.
         unsafe { release(raw) };
         (vid, pid, non_roamable, display.trim().to_string())
     }
@@ -353,13 +396,17 @@ mod win {
     pub(super) fn run(list: Arc<Mutex<Vec<WgiPad>>>, stop: Arc<AtomicBool>) {
         let Some(com) = ComBase::load() else { return };
         // RO_INIT_MULTITHREADED (1).
+        // SAFETY: Initializes WinRT MTA on this dedicated thread; matched by `com.uninit` below.
         let inited = unsafe { (com.init)(1) } >= 0;
+        // SAFETY: `com` is initialized and IIDs match the requested WinRT activation factories.
         let gp_statics =
             unsafe { com.statics("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS) };
+        // SAFETY: `com` is initialized and IIDs match the requested WinRT activation factories.
         let raw_statics =
             unsafe { com.statics("Windows.Gaming.Input.RawGameController", &IID_RAW_STATICS) };
         if gp_statics != 0 {
             // IGamepadStatics::get_Gamepads is slot 10.
+            // SAFETY: `gp_statics` is a live `IGamepadStatics` COM object.
             let get_gamepads: unsafe extern "system" fn(usize, *mut usize) -> i32 =
                 unsafe { std::mem::transmute(slot(gp_statics, 10)) };
             // Cache `(vid, pid, non_roamable_id, product)` per COM identity pointer so we
@@ -371,28 +418,40 @@ mod win {
                 let mut out = Vec::new();
                 seen_ptrs.clear();
                 let mut view = 0usize;
-                if unsafe { get_gamepads(gp_statics, &mut view) } >= 0 && view != 0 {
+                // SAFETY: `gp_statics` is live and `view` is a valid out-pointer.
+                let hr_view = unsafe { get_gamepads(gp_statics, &mut view) };
+                if hr_view >= 0 && view != 0 {
+                    // SAFETY: `IVectorView::get_Size` is vtable slot 7.
                     let get_size: unsafe extern "system" fn(usize, *mut u32) -> i32 =
                         unsafe { std::mem::transmute(slot(view, 7)) };
+                    // SAFETY: `IVectorView::GetAt` is vtable slot 6.
                     let get_at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
                         unsafe { std::mem::transmute(slot(view, 6)) };
                     let mut n = 0u32;
-                    if unsafe { get_size(view, &mut n) } >= 0 {
+                    // SAFETY: `view` is live and `n` is a valid out-pointer.
+                    let hr_size = unsafe { get_size(view, &mut n) };
+                    if hr_size >= 0 {
                         let count = (n as usize).min(MAX_WGI_PADS);
                         for idx in 0..count {
                             let mut gp = 0usize;
-                            if unsafe { get_at(view, idx as u32, &mut gp) } < 0 || gp == 0 {
+                            // SAFETY: `view` is live, `idx < n`, and `gp` is a valid out-pointer.
+                            let hr_at = unsafe { get_at(view, idx as u32, &mut gp) };
+                            if hr_at < 0 || gp == 0 {
                                 continue;
                             }
                             seen_ptrs.push(gp);
+                            // SAFETY: `IGamepad::GetCurrentReading` is vtable slot 8.
                             let read_fn: unsafe extern "system" fn(usize, *mut [u8; 64]) -> i32 =
                                 unsafe { std::mem::transmute(slot(gp, 8)) };
                             let mut buf = [0u8; 64];
-                            if unsafe { read_fn(gp, &mut buf) } >= 0 {
+                            // SAFETY: `gp` is live and `buf` matches the 64-byte `GamepadReading` layout.
+                            let hr_read = unsafe { read_fn(gp, &mut buf) };
+                            if hr_read >= 0 {
                                 let (vid, pid, id, product) =
                                     if let Some((v, p, id, prod)) = meta_cache.get(&gp) {
                                         (*v, *p, *id, prod.clone())
                                     } else {
+                                        // SAFETY: `raw_statics` is either 0 or live, and `gp` is live.
                                         let (v, p, nrid, prod) =
                                             unsafe { raw_meta(&com, raw_statics, gp) };
                                         let id = stable_id(&nrid, v, p, idx);
@@ -409,9 +468,11 @@ mod win {
                                     state: parse_reading(&buf),
                                 });
                             }
+                            // SAFETY: `gp` was returned by `get_at` and is released once here.
                             unsafe { release(gp) };
                         }
                     }
+                    // SAFETY: `view` was returned by `get_gamepads` and is released once here.
                     unsafe { release(view) };
                 }
                 meta_cache.retain(|k, _| seen_ptrs.contains(k));
@@ -429,6 +490,8 @@ mod win {
                 std::thread::sleep(Duration::from_millis(sleep_ms));
             }
         }
+        // SAFETY: `raw_statics` and `gp_statics` are 0 or live factories owned by this thread,
+        // and `uninit` is called only if `com.init` succeeded.
         unsafe {
             release(raw_statics);
             release(gp_statics);

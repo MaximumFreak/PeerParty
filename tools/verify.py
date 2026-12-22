@@ -40,6 +40,7 @@ DOC_CRATES_WIN = frozenset({
     "peerparty_overlay",
     "peerparty_steamos",
     "peerparty_perf",
+    "peerparty_input",
 })
 DOC_CRATES_LINUX = frozenset({
     "peerparty_base",
@@ -55,6 +56,7 @@ DOC_CRATES_LINUX = frozenset({
     "peerparty_overlay",
     "peerparty_steamos",
     "peerparty_perf",
+    "peerparty_input",
 })
 
 

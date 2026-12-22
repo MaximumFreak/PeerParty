@@ -22,6 +22,8 @@ pub struct InputMapping {
 // SAFETY: `view` stays mapped for the entire lifetime of `InputMapping` and is only
 // accessed through atomic operations (`InputHeader`, `CursorChannel`, `CursorBitmapSlot`).
 unsafe impl Send for InputMapping {}
+// SAFETY: `view` stays mapped for the entire lifetime of `InputMapping` and is only
+// accessed through atomic operations (`InputHeader`, `CursorChannel`, `CursorBitmapSlot`).
 unsafe impl Sync for InputMapping {}
 
 impl InputMapping {
@@ -33,22 +35,27 @@ impl InputMapping {
     }
 
     pub fn cursor_channel(&self) -> Option<&CursorChannel> {
+        // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { CursorChannel::from_mapping(self.view, MAPPED) }
     }
 
     pub fn fast_mouse(&self) -> Option<&FastMouseBlock> {
+        // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { FastMouseBlock::from_mapping(self.view, MAPPED) }
     }
 
     pub fn fast_keyboard(&self) -> Option<&FastKeyboardBlock> {
+        // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { FastKeyboardBlock::from_mapping(self.view, MAPPED) }
     }
 
     pub fn multi_pads(&self) -> Option<&MultiPadsBlock> {
+        // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { MultiPadsBlock::from_mapping(self.view, MAPPED) }
     }
 
     pub fn cursor_bitmap(&self) -> Option<&CursorBitmapSlot> {
+        // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { CursorBitmapSlot::from_mapping(self.view, MAPPED) }
     }
 }
@@ -56,6 +63,8 @@ impl InputMapping {
 impl Drop for InputMapping {
     fn drop(&mut self) {
         #[cfg(windows)]
+        // SAFETY: `self.view` and `self.map` were returned by `MapViewOfFile` / `CreateFileMappingW`
+        // and are released once when the last `Arc<InputMapping>` drops.
         unsafe {
             use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
@@ -120,6 +129,7 @@ impl InputBlock {
             token_from_bytes(&peerparty_base::random_array::<8>())
         );
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `wide` is NUL-terminated UTF-16 and `MAPPED` fits in `u32`.
         let map = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
@@ -134,7 +144,10 @@ impl InputBlock {
             return None;
         }
         // ERROR_ALREADY_EXISTS: someone else's block of that name.
-        if unsafe { GetLastError() } == 183 {
+        // SAFETY: Queries the thread-local last-error code set by `CreateFileMappingW`.
+        let last_err = unsafe { GetLastError() };
+        if last_err == 183 {
+            // SAFETY: `map` is a valid non-null handle owned by this function.
             unsafe { CloseHandle(map) };
             return None;
         }
@@ -162,6 +175,7 @@ impl InputBlock {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
         let file = FileShm::create(&block_path_tagged(dir, tag), MAPPED as u64).ok()?;
+        // SAFETY: `file.file` is an open handle sized to `MAPPED` bytes for the duration of this call.
         let map = unsafe {
             CreateFileMappingW(
                 file.file.as_raw_handle(),
@@ -191,8 +205,10 @@ impl InputBlock {
     ) -> Option<InputBlock> {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Memory::{FILE_MAP_ALL_ACCESS, MapViewOfFile};
+        // SAFETY: `map` is a valid non-null file-mapping handle backed by at least `MAPPED` bytes.
         let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, MAPPED) };
         if view.Value.is_null() {
+            // SAFETY: `map` is valid and ownership has not been transferred to `InputMapping`.
             unsafe { CloseHandle(map) };
             if let Some(f) = file {
                 let _ = f.remove();
