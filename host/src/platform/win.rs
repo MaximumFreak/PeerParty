@@ -178,10 +178,12 @@ impl PipePair {
 impl Drop for PipePair {
     fn drop(&mut self) {
         if self.up != 0 {
+            // SAFETY: `self.up` is an owned non-zero pipe handle not yet closed or moved out.
             unsafe { CloseHandle(self.up as _) };
             self.up = 0;
         }
         if self.down != 0 {
+            // SAFETY: `self.down` is an owned non-zero pipe handle not yet closed or moved out.
             unsafe { CloseHandle(self.down as _) };
             self.down = 0;
         }
@@ -191,6 +193,7 @@ impl Drop for PipePair {
 fn make_pair(name: &str, first: bool) -> Option<PipePair> {
     let up = make(&format!("{name}-up"), PIPE_ACCESS_INBOUND, first)?;
     let Some(down) = make(&format!("{name}-down"), PIPE_ACCESS_OUTBOUND, first) else {
+        // SAFETY: `up` is an owned pipe handle just created by `make` and not wrapped in `PipePair`.
         unsafe { CloseHandle(up as _) };
         return None;
     };
@@ -227,6 +230,8 @@ fn make(name: &str, access: u32, first: bool) -> Option<usize> {
     let mode = PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
     let sd = owner_only()?;
     let sa = sd.attributes();
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `sa` points to a valid `SECURITY_ATTRIBUTES`
+    // whose security descriptor `sd` stays alive for the duration of the call.
     let h = unsafe {
         CreateNamedPipeW(
             wide.as_ptr(),
@@ -244,12 +249,15 @@ fn make(name: &str, access: u32, first: bool) -> Option<usize> {
 
 fn connect(h: usize) -> std::fs::File {
     // Fails with ERROR_PIPE_CONNECTED when the client was quicker; that's connected too.
+    // SAFETY: `h` is a valid owned named-pipe server handle created by `make`.
     unsafe { ConnectNamedPipe(h as _, std::ptr::null_mut()) };
+    // SAFETY: Transfers unique ownership of the valid handle `h` into `std::fs::File`.
     unsafe { std::fs::File::from_raw_handle(h as _) }
 }
 
 fn poke_named_pipe(name: &str, access: u32) {
     let wide = peerparty_rt::os::windows::wide(name);
+    // SAFETY: `wide` is NUL-terminated UTF-16; optional pointer arguments are null.
     let h = unsafe {
         CreateFileW(
             wide.as_ptr(),
@@ -262,6 +270,7 @@ fn poke_named_pipe(name: &str, access: u32) {
         )
     };
     if h != INVALID_HANDLE_VALUE {
+        // SAFETY: `h` is a valid handle just returned by `CreateFileW`.
         unsafe { CloseHandle(h) };
     }
 }
@@ -286,6 +295,7 @@ fn listen(
         // The hook opens -up, then -down.
         let up = connect(up);
         if shutdown.load(Ordering::SeqCst) {
+            // SAFETY: `down` is an owned pipe handle extracted via `into_raw` and not yet wrapped.
             unsafe { CloseHandle(down as _) };
             return;
         }
@@ -388,6 +398,7 @@ pub(crate) fn create_input_block_for_slot(endpoint: &IpcEndpoint, slot: u32) -> 
 /// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
 pub(crate) fn current_cursor_rel_to(_mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32)> {
     let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: `&mut p` is a valid writable `POINT` for the duration of `GetCursorPos`.
     if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) } != 0 {
         return Some((p.x - mon.x, p.y - mon.y));
     }
@@ -403,6 +414,7 @@ pub(crate) fn shell_dpi_scale(
 ) -> f32 {
     let hwnd = compositor.map_or(0usize, |c| c.hwnd_for_monitor(mon_idx) as usize);
     let dpi = if hwnd != 0 {
+        // SAFETY: `hwnd` is a non-zero compositor window handle returned by `CompositorWindow`.
         let d = unsafe {
             windows_sys::Win32::UI::HiDpi::GetDpiForWindow(
                 hwnd as windows_sys::Win32::Foundation::HWND,
@@ -799,6 +811,7 @@ mod tests {
             pipe_name(std::process::id(), &random()),
             "two runs, two names"
         );
+        // SAFETY: Test helper closes handles returned by `make` above.
         let close = |h: usize| unsafe { windows_sys::Win32::Foundation::CloseHandle(h as _) };
         let up = format!("{name}-up");
         let a = make(&up, PIPE_ACCESS_INBOUND, true).expect("the first instance");

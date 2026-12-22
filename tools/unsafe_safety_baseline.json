@@ -210,12 +210,5 @@
   "hook_window/src/window/placement.rs": 36,
   "hook_window/src/window/zorder.rs": 36,
   "hook_xboxlive/src/xboxlive/ui.rs": 32,
-  "hook_xboxlive/src/xboxlive/winhttp.rs": 9,
-  "host/src/compositor/win/cursor.rs": 26,
-  "host/src/compositor/win/dwm.rs": 25,
-  "host/src/compositor/win/input.rs": 33,
-  "host/src/compositor/win/maintain.rs": 30,
-  "host/src/compositor/win/mod.rs": 33,
-  "host/src/gamebar.rs": 1,
-  "host/src/platform/win.rs": 11
+  "hook_xboxlive/src/xboxlive/winhttp.rs": 9
 }

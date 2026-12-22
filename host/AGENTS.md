@@ -3,11 +3,11 @@
 Split-screen session host, per-monitor compositor coordination, IPC pipe handling, and unified overlay bridge.
 
 ## Key Modules
-- `host/src/lib.rs`: `SessionHost` state and lifecycle.
-- `host/src/compositor/`: per-monitor rendering threads, layer stacking, DWM fallback, and `input_sync.rs`.
-- `host/src/session_loop/`: focus tracking, pacing, stagger launches, and session ticks.
+- `host/src/lib.rs`: `SessionHost` state, lifecycle, and module wiring (`session_host.rs`, `session_host_ui.rs`, `session_util.rs`).
+- `host/src/compositor/`: per-monitor rendering threads, layer stacking, DWM fallback, monitor reconciliation (`monitors.rs`), and `input_sync.rs`.
+- `host/src/session_loop/`: focus tracking, pacing, stagger launches, and session ticks (`tick_helpers.rs`).
 - `host/src/session_overlay/`: overlay lifecycle, input routing, toasts, render hooks, and hot-reloaded preferences.
-- `host/src/session_ipc.rs`, `host/src/pipe.rs`, `host/src/session_input.rs`, `host/src/session_launch.rs`, `host/src/session_shell.rs`: IPC dispatch, input hub coordination, launch sequencing, and shell actions.
+- `host/src/session_ipc.rs`, `host/src/pipe.rs`, `host/src/session_input.rs` (`session_input_seats.rs`), `host/src/session_launch.rs`, `host/src/session_shell.rs` (`session_shell_frame.rs`): IPC dispatch, input hub coordination, launch sequencing, and shell actions.
 - `host/src/platform/`: OS boundary (`win.rs`, `unix.rs`).
 
 ## Invariants

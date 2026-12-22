@@ -128,6 +128,7 @@ impl ShellCursor {
             ShellCursor::Crosshair => IDC_CROSS,
             ShellCursor::None | ShellCursor::Arrow => IDC_ARROW,
         };
+        // SAFETY: `id` is a valid system cursor resource identifier (`IDC_*`) with a null module handle.
         unsafe { LoadCursorW(std::ptr::null_mut(), id) }
     }
 }
@@ -159,6 +160,7 @@ pub(super) fn has_borrowed_window() -> bool {
 pub(super) fn post_borrowed_cursor_update() {
     let bh = BORROWED_HWND.load(Ordering::Acquire);
     if bh != 0 {
+        // SAFETY: `bh` is a registered non-zero `shell_win` HWND; `PostMessageW` safely ignores invalid handles.
         unsafe { PostMessageW(bh as HWND, crate::shell_bridge::WM_APP_UPDATE_CURSOR, 0, 0) };
     }
 }
@@ -166,12 +168,14 @@ pub(super) fn post_borrowed_cursor_update() {
 /// The pointer over the focused pane when visible: the game's cursor, else the arrow.
 fn shown_cursor() -> HCURSOR {
     match GAME_CURSOR.load(Ordering::Acquire) {
+        // SAFETY: `IDC_ARROW` is a built-in system cursor loaded with a null module handle.
         0 => unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
         c => c as HCURSOR,
     }
 }
 
 fn arrow_cursor() -> HCURSOR {
+    // SAFETY: `IDC_ARROW` is a built-in system cursor loaded with a null module handle.
     unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) }
 }
 
@@ -191,6 +195,7 @@ pub(super) fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool 
         return true;
     }
     let mut pt = POINT { x: 0, y: 0 };
+    // SAFETY: `&mut pt` is a valid writable `POINT` and `hwnd` is a live compositor window handle.
     unsafe {
         GetCursorPos(&mut pt);
         ScreenToClient(hwnd, &mut pt);
@@ -247,6 +252,7 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
         return 0;
     };
     let (w, h) = (meta.width as i32, meta.height as i32);
+    // SAFETY: `BITMAPINFO` is plain-old-data where all zeroes is a valid initial value.
     let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
     bi.bmiHeader = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -255,9 +261,11 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
         biPlanes: 1,
         biBitCount: 32,
         biCompression: BI_RGB,
+        // SAFETY: `BITMAPINFOHEADER` is plain-old-data where all zeroes is a valid initial value.
         ..unsafe { std::mem::zeroed() }
     };
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: `bi` is initialized for a top-down 32-bit DIB and `&mut bits` is a valid out-pointer.
     let color = unsafe {
         CreateDIBSection(
             std::ptr::null_mut(),
@@ -270,16 +278,20 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
     };
     if color.is_null() || bits.is_null() {
         if !color.is_null() {
+            // SAFETY: `color` is a non-null owned GDI bitmap handle returned by `CreateDIBSection`.
             unsafe { DeleteObject(color) };
         }
         return 0;
     }
+    // SAFETY: `CreateDIBSection` allocated `w * h * 4` bytes matching `pixels.len()` from `CursorBitmapSlot`.
     unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len()) };
     // All-zero 1-bit mask lets Windows use the 32-bit DIB's alpha channel directly.
     let mask_stride = ((w as usize).div_ceil(16) * 2).max(2);
     let mask_bytes = vec![0u8; mask_stride * h as usize];
+    // SAFETY: `mask_bytes` is properly sized for a `w x h` 1-bit monochrome bitmap.
     let mask = unsafe { CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr().cast()) };
     if mask.is_null() {
+        // SAFETY: `color` is a non-null owned GDI bitmap handle.
         unsafe { DeleteObject(color) };
         return 0;
     }
@@ -290,7 +302,9 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
         hbmMask: mask,
         hbmColor: color,
     };
+    // SAFETY: `info` references valid live `mask` and `color` GDI bitmaps.
     let hcur = unsafe { CreateIconIndirect(&info) } as usize;
+    // SAFETY: `CreateIconIndirect` copies the bitmaps, so we must delete our owned handles.
     unsafe {
         DeleteObject(mask);
         DeleteObject(color);
@@ -316,9 +330,11 @@ pub(super) fn take_game_cursor(
     let mut copy = if shape == 0 {
         0
     } else {
+        // SAFETY: `shape` is a non-zero cursor handle reported by the hook; `CopyIcon` returns null on failure.
         (unsafe { CopyIcon(shape as usize as HICON) }) as usize
     };
     if shape != 0 && copy == 0 {
+        // SAFETY: `GetLastError` takes no arguments and reads this thread's last Win32 error.
         let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
         if let Some(slot) = cursor_bmp {
             copy = cursor_from_bitmap(slot);
@@ -341,6 +357,7 @@ pub(super) fn take_game_cursor(
 
 pub(super) fn drop_game_cursor(old: usize) {
     if old != 0 {
+        // SAFETY: `old` is an owned non-zero cursor copy returned by `CopyIcon` or `CreateIconIndirect`.
         unsafe { DestroyIcon(old as HICON) };
     }
 }
@@ -465,6 +482,7 @@ impl HostWindow {
         };
         let mut tl = POINT { x: d.x, y: d.y };
         let mut at = POINT { x: 0, y: 0 };
+        // SAFETY: `self.hwnd` is a live compositor window handle and `&mut tl`/`&mut at` are valid `POINT`s.
         unsafe {
             ClientToScreen(self.hwnd, &mut tl);
             GetCursorPos(&mut at);
@@ -475,6 +493,7 @@ impl HostWindow {
         {
             return false;
         }
+        // SAFETY: `SetCursorPos` takes integer screen coordinates with no preconditions.
         unsafe { SetCursorPos(tl.x.saturating_add(w / 2), tl.y.saturating_add(h / 2)) };
         true
     }
@@ -490,6 +509,7 @@ impl HostWindow {
                 x: (w / 2) as i32,
                 y: (h / 2) as i32,
             };
+            // SAFETY: `src` is a tracked game window handle and `&mut pt` is a valid `POINT`.
             unsafe { ClientToScreen(src, &mut pt) };
             (pt.x, pt.y)
         }))
@@ -511,6 +531,7 @@ impl HostWindow {
             };
         }
         let mut tl = POINT { x: d.x, y: d.y };
+        // SAFETY: `self.hwnd` is a live compositor window handle and `&mut tl` is a valid `POINT`.
         unsafe { ClientToScreen(self.hwnd, &mut tl) };
         let flags = if live_os { POINTER_LIVE_OS } else { 0 }
             | if front { POINTER_COMPOSITOR_FRONT } else { 0 }
@@ -568,6 +589,7 @@ impl HostWindow {
         if let Some(s) = confine_shown {
             let d = s.dest;
             let mut tl = POINT { x: d.x, y: d.y };
+            // SAFETY: `self.hwnd` is a live compositor window handle and `&mut tl` is a valid `POINT`.
             unsafe { ClientToScreen(self.hwnd, &mut tl) };
             let full = RECT {
                 left: tl.x,
@@ -597,11 +619,13 @@ impl HostWindow {
                 });
             // Again every tick: Windows lets a clip go when another window takes the
             // foreground for a moment.
+            // SAFETY: `&r` is a valid `RECT` on the stack for the duration of `ClipCursor`.
             unsafe { ClipCursor(&r) };
         }
         let confine_changed = i != self.confined;
         if confine_changed {
             if confine_shown.is_none() {
+                // SAFETY: Passing null to `ClipCursor` releases any active cursor confinement.
                 unsafe { ClipCursor(std::ptr::null()) };
             }
             self.confined = i;
@@ -661,6 +685,7 @@ impl HostWindow {
         if self.borrowed {
             // `SetCursor` has Win32 thread affinity: post to the owning main thread
             // so cursor changes take effect immediately without waiting for mouse move.
+            // SAFETY: `self.hwnd` is a live borrowed compositor HWND.
             unsafe {
                 PostMessageW(self.hwnd, crate::shell_bridge::WM_APP_UPDATE_CURSOR, 0, 0);
             }
@@ -674,6 +699,7 @@ impl HostWindow {
                 right: 0,
                 bottom: 0,
             };
+            // SAFETY: `&mut pt` and `&mut rc` are valid writable structs and `self.hwnd` is a live HWND.
             unsafe {
                 if GetCursorPos(&mut pt) != 0
                     && ScreenToClient(self.hwnd, &mut pt) != 0

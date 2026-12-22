@@ -105,6 +105,8 @@ fn covered(r: RECT, names: &mut HashMap<u32, bool>) -> bool {
     let mut hits = 0;
     for (i, (x, y)) in points(r).into_iter().enumerate() {
         let mut pid = 0u32;
+        // SAFETY: `POINT` is a plain value struct; `hwnd` is checked non-null before
+        // passing it to `GetWindowThreadProcessId` with a valid local `&mut pid`.
         unsafe {
             let hwnd = WindowFromPoint(POINT { x, y });
             if !hwnd.is_null() {

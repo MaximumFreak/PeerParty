@@ -40,6 +40,7 @@ fn compositor_style_has_zero_border() {
         bottom: 1440,
     };
     assert_ne!(
+        // SAFETY: `r` is a valid mutable `RECT` initialized on the stack for the duration of the call.
         unsafe { AdjustWindowRectEx(&mut r, COMPOSITOR_STYLE, 0, WS_EX_APPWINDOW) },
         0
     );

@@ -152,6 +152,7 @@ pub(super) fn is_session_chord_vk(vk: usize) -> bool {
 }
 
 pub(super) fn is_session_chord(vk: usize) -> bool {
+    // SAFETY: `GetKeyState` accepts any virtual-key code with no preconditions.
     crate::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0) && is_session_chord_vk(vk)
 }
 
@@ -159,6 +160,7 @@ pub(super) fn is_session_chord(vk: usize) -> bool {
 /// mapping its hardware scan code (bits 16..23 of `lparam`) back to a virtual-key code,
 /// instead of comparing the UTF-16 character code in `wparam` against VK constants.
 fn is_session_chord_char(l: LPARAM) -> bool {
+    // SAFETY: `GetKeyState` accepts any virtual-key code with no preconditions.
     if !crate::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0) {
         return false;
     }
@@ -167,6 +169,7 @@ fn is_session_chord_char(l: LPARAM) -> bool {
         return false;
     }
     // `MAPVK_VSC_TO_VK` (1)
+    // SAFETY: `MapVirtualKeyW` accepts any integer scan code and map type.
     let vk = unsafe { MapVirtualKeyW(scan as u32, 1) } as usize;
     is_session_chord_vk(vk)
 }
@@ -189,10 +192,235 @@ pub(super) fn resolve_wheel_target(
 }
 
 pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: Called by Win32 as the window procedure for `h` on its owning thread; `window_data(h)`
+    // returns `Some` only while `GWLP_USERDATA` points to a live `WindowData`.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         handle_session_msg(h, m, w, l, window_data(h))
     }))
+    // SAFETY: Default window procedure for any message if the handler panicked.
     .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, w, l) })
+}
+
+/// Handles mouse button and move messages for `handle_session_msg`.
+///
+/// # Safety
+/// `h` must be a valid Win32 window handle processing a window message on its owning thread.
+unsafe fn handle_mouse_msg(
+    h: HWND,
+    m: u32,
+    w: WPARAM,
+    l: LPARAM,
+    wd: Option<&WindowData>,
+) -> LRESULT {
+    let (x, y) = (
+        i32::from(l as u16 as i16),
+        i32::from((l >> 16) as u16 as i16),
+    );
+    let is_button_down = matches!(
+        m,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+    );
+    if m == WM_MOUSEMOVE
+        && let Some(d) = wd
+        && !moved(&d.last_move, x, y)
+    {
+        STILL_MOVES.fetch_add(1, Ordering::Relaxed);
+        return 0;
+    }
+    if m == WM_MOUSEMOVE || is_button_down {
+        LAST_MOUSE_MS.store(mono_ms(), Ordering::Relaxed);
+        if let Some(d) = wd
+            && !d.overlay_owns_pointer.load(Ordering::Relaxed)
+            && (!HIDE_POINTER.load(Ordering::Relaxed) || !pointer_over_focused(h, wd))
+            && d.idle_hide_pointer.swap(false, Ordering::Relaxed)
+        {
+            set_pointer_change(PointerChange::Showed);
+            let cur = desired_cursor_at(h, wd);
+            // SAFETY: `cur` is a valid cursor handle (or null to hide) returned by `desired_cursor_at`.
+            unsafe { SetCursor(cur) };
+            super::cursor::drain_deferred_cursors_except(cur as usize);
+        }
+    }
+    let monitor = wd.map_or(0, |d| d.monitor);
+    if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
+        let mut pt = POINT { x, y };
+        // SAFETY: `h` is a valid HWND and `&mut pt` is a valid writable `POINT`.
+        unsafe { ClientToScreen(h, &mut pt) };
+        crate::input::push_local(crate::input::Input::Pos { x: pt.x, y: pt.y });
+        match m {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                // SAFETY: `h` is a valid HWND on the current thread.
+                unsafe { SetCapture(h) };
+                crate::input::push_local_button(true, true);
+            }
+            WM_LBUTTONUP => {
+                crate::input::push_local_button(true, false);
+                // SAFETY: `GetCapture` and `ReleaseCapture` have no unsafe preconditions.
+                if !crate::input::local_buttons_held() && unsafe { GetCapture() } == h {
+                    // SAFETY: `h` currently holds capture as verified above.
+                    unsafe { ReleaseCapture() };
+                }
+            }
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
+                // SAFETY: `h` is a valid HWND on the current thread.
+                unsafe { SetCapture(h) };
+                crate::input::push_local_button(false, true);
+            }
+            WM_RBUTTONUP => {
+                crate::input::push_local_button(false, false);
+                // SAFETY: `GetCapture` and `ReleaseCapture` have no unsafe preconditions.
+                if !crate::input::local_buttons_held() && unsafe { GetCapture() } == h {
+                    // SAFETY: `h` currently holds capture as verified above.
+                    unsafe { ReleaseCapture() };
+                }
+            }
+            _ => {}
+        }
+        return 0;
+    }
+    if m == WM_LBUTTONDOWN
+        && let Some(d) = wd
+    {
+        d.click.store(pack(x, y), Ordering::Release);
+    }
+    push_input(ForwardedInput::Mouse {
+        monitor,
+        msg: m,
+        w,
+        cx: x,
+        cy: y,
+        is_wheel: false,
+        is_button_down,
+    });
+    0
+}
+
+/// Handles mouse wheel messages for `handle_session_msg`.
+///
+/// # Safety
+/// `h` must be a valid Win32 window handle processing a window message on its owning thread.
+unsafe fn handle_wheel_msg(
+    h: HWND,
+    m: u32,
+    w: WPARAM,
+    l: LPARAM,
+    wd: Option<&WindowData>,
+) -> LRESULT {
+    let screen_pt = POINT {
+        x: i32::from(l as u16 as i16),
+        y: i32::from((l >> 16) as u16 as i16),
+    };
+    // SAFETY: `POINT` is a plain value struct; `WindowFromPoint` may return null.
+    let under = unsafe { WindowFromPoint(screen_pt) };
+    let under_mon = (!under.is_null() && under != h)
+        .then(|| compositor_monitor(under as usize))
+        .flatten();
+    let (target_hwnd, wheel_mon) = resolve_wheel_target(h, wd.map(|d| d.monitor), under, under_mon);
+    if wheel_mon.is_some() && crate::input::local_fallback_monitor() == wheel_mon {
+        if m == WM_MOUSEWHEEL {
+            let delta = (w >> 16) as u16 as i16;
+            crate::input::push_local(crate::input::Input::Wheel(delta as f32 / 120.0));
+        }
+        return 0;
+    }
+    let mut pt = screen_pt;
+    // SAFETY: `target_hwnd` is either `h` or a live peer compositor HWND; `&mut pt` is valid.
+    unsafe { ScreenToClient(target_hwnd, &mut pt) };
+    let monitor = wheel_mon.unwrap_or(0);
+    push_input(ForwardedInput::Mouse {
+        monitor,
+        msg: m,
+        w,
+        cx: pt.x,
+        cy: pt.y,
+        is_wheel: true,
+        is_button_down: false,
+    });
+    0
+}
+
+/// Handles keyboard and char messages; returns `Some(LRESULT)` when handled or `None`
+/// to fall through to `DefWindowProcW` (e.g. `Alt+F4`).
+fn handle_key_msg(m: u32, w: WPARAM, l: LPARAM, wd: Option<&WindowData>) -> Option<LRESULT> {
+    let local_fallback =
+        wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor));
+    match m {
+        WM_KEYDOWN => {
+            if local_fallback {
+                if !is_session_chord(w) {
+                    crate::input::push_local_key(w as u32, true);
+                }
+                return Some(0);
+            }
+            if !is_session_chord(w) {
+                push_input(ForwardedInput::Key {
+                    msg: m,
+                    w,
+                    l,
+                    only_if_held: false,
+                });
+            }
+            Some(0)
+        }
+        WM_KEYUP => {
+            if local_fallback {
+                crate::input::push_local_key(w as u32, false);
+                return Some(0);
+            }
+            push_input(ForwardedInput::Key {
+                msg: m,
+                w,
+                l,
+                only_if_held: is_session_chord(w),
+            });
+            Some(0)
+        }
+        WM_CHAR => {
+            if local_fallback {
+                return Some(0);
+            }
+            if !is_session_chord_char(l) {
+                push_input(ForwardedInput::Key {
+                    msg: m,
+                    w,
+                    l,
+                    only_if_held: false,
+                });
+            }
+            Some(0)
+        }
+        WM_SYSKEYDOWN if w != usize::from(VK_F4) => {
+            if local_fallback {
+                if !is_session_chord(w) {
+                    crate::input::push_local_key(w as u32, true);
+                }
+                return Some(0);
+            }
+            if !is_session_chord(w) {
+                push_input(ForwardedInput::Key {
+                    msg: m,
+                    w,
+                    l,
+                    only_if_held: false,
+                });
+            }
+            Some(0)
+        }
+        WM_SYSKEYUP if w != usize::from(VK_F4) => {
+            if local_fallback {
+                crate::input::push_local_key(w as u32, false);
+                return Some(0);
+            }
+            push_input(ForwardedInput::Key {
+                msg: m,
+                w,
+                l,
+                only_if_held: is_session_chord(w),
+            });
+            Some(0)
+        }
+        _ => None,
+    }
 }
 
 /// Handles a compositor session Win32 message for either a standalone `HostWindow` or
@@ -258,6 +486,7 @@ pub unsafe fn handle_session_msg(
         }
         WM_SETCURSOR if (l & 0xffff) as u32 == HTCLIENT => {
             let cur = desired_cursor_at(h, wd);
+            // SAFETY: `cur` is a valid cursor handle (or null to hide) returned by `desired_cursor_at`.
             unsafe { SetCursor(cur) };
             super::cursor::drain_deferred_cursors_except(cur as usize);
             return 1;
@@ -265,194 +494,22 @@ pub unsafe fn handle_session_msg(
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN
         | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK
         | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK => {
-            let (x, y) = (
-                i32::from(l as u16 as i16),
-                i32::from((l >> 16) as u16 as i16),
-            );
-            let is_button_down = matches!(
-                m,
-                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-            );
-            if m == WM_MOUSEMOVE
-                && let Some(d) = wd
-                && !moved(&d.last_move, x, y)
-            {
-                STILL_MOVES.fetch_add(1, Ordering::Relaxed);
-                return 0;
-            }
-            if m == WM_MOUSEMOVE || is_button_down {
-                LAST_MOUSE_MS.store(mono_ms(), Ordering::Relaxed);
-                if let Some(d) = wd
-                    && !d.overlay_owns_pointer.load(Ordering::Relaxed)
-                    && (!HIDE_POINTER.load(Ordering::Relaxed) || !pointer_over_focused(h, wd))
-                    && d.idle_hide_pointer.swap(false, Ordering::Relaxed)
-                {
-                    set_pointer_change(PointerChange::Showed);
-                    let cur = desired_cursor_at(h, wd);
-                    unsafe { SetCursor(cur) };
-                    super::cursor::drain_deferred_cursors_except(cur as usize);
-                }
-            }
-            let monitor = wd.map_or(0, |d| d.monitor);
-            if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
-                let mut pt = POINT { x, y };
-                unsafe { ClientToScreen(h, &mut pt) };
-                crate::input::push_local(crate::input::Input::Pos { x: pt.x, y: pt.y });
-                match m {
-                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-                        unsafe { SetCapture(h) };
-                        crate::input::push_local_button(true, true);
-                    }
-                    WM_LBUTTONUP => {
-                        crate::input::push_local_button(true, false);
-                        if !crate::input::local_buttons_held() && unsafe { GetCapture() } == h {
-                            unsafe { ReleaseCapture() };
-                        }
-                    }
-                    WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
-                        unsafe { SetCapture(h) };
-                        crate::input::push_local_button(false, true);
-                    }
-                    WM_RBUTTONUP => {
-                        crate::input::push_local_button(false, false);
-                        if !crate::input::local_buttons_held() && unsafe { GetCapture() } == h {
-                            unsafe { ReleaseCapture() };
-                        }
-                    }
-                    _ => {}
-                }
-                return 0;
-            }
-            if m == WM_LBUTTONDOWN
-                && let Some(d) = wd
-            {
-                d.click.store(pack(x, y), Ordering::Release);
-            }
-            push_input(ForwardedInput::Mouse {
-                monitor,
-                msg: m,
-                w,
-                cx: x,
-                cy: y,
-                is_wheel: false,
-                is_button_down,
-            });
-            return 0;
+            // SAFETY: Caller guarantees `h` is a valid HWND processing a message on its thread.
+            return unsafe { handle_mouse_msg(h, m, w, l, wd) };
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            let screen_pt = POINT {
-                x: i32::from(l as u16 as i16),
-                y: i32::from((l >> 16) as u16 as i16),
-            };
-            let under = unsafe { WindowFromPoint(screen_pt) };
-            let under_mon = (!under.is_null() && under != h)
-                .then(|| compositor_monitor(under as usize))
-                .flatten();
-            let (target_hwnd, wheel_mon) =
-                resolve_wheel_target(h, wd.map(|d| d.monitor), under, under_mon);
-            if wheel_mon.is_some() && crate::input::local_fallback_monitor() == wheel_mon {
-                if m == WM_MOUSEWHEEL {
-                    let delta = (w >> 16) as u16 as i16;
-                    crate::input::push_local(crate::input::Input::Wheel(delta as f32 / 120.0));
-                }
-                return 0;
-            }
-            let mut pt = screen_pt;
-            unsafe { ScreenToClient(target_hwnd, &mut pt) };
-            let monitor = wheel_mon.unwrap_or(0);
-            push_input(ForwardedInput::Mouse {
-                monitor,
-                msg: m,
-                w,
-                cx: pt.x,
-                cy: pt.y,
-                is_wheel: true,
-                is_button_down: false,
-            });
-            return 0;
+            // SAFETY: Caller guarantees `h` is a valid HWND processing a message on its thread.
+            return unsafe { handle_wheel_msg(h, m, w, l, wd) };
         }
-        WM_KEYDOWN => {
-            if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
-                if !is_session_chord(w) {
-                    crate::input::push_local_key(w as u32, true);
-                }
-                return 0;
-            }
-            if !is_session_chord(w) {
-                push_input(ForwardedInput::Key {
-                    msg: m,
-                    w,
-                    l,
-                    only_if_held: false,
-                });
-            }
-            return 0;
-        }
-        WM_KEYUP => {
-            if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
-                crate::input::push_local_key(w as u32, false);
-                return 0;
-            }
-            push_input(ForwardedInput::Key {
-                msg: m,
-                w,
-                l,
-                only_if_held: is_session_chord(w),
-            });
-            return 0;
-        }
-        WM_CHAR => {
-            if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
-                return 0;
-            }
-            if !is_session_chord_char(l) {
-                push_input(ForwardedInput::Key {
-                    msg: m,
-                    w,
-                    l,
-                    only_if_held: false,
-                });
-            }
-            return 0;
-        }
-        WM_SYSKEYDOWN => {
-            // Keep Alt+F4 working through DefWindowProcW so it triggers WM_CLOSE.
-            if w != usize::from(VK_F4) {
-                if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
-                    if !is_session_chord(w) {
-                        crate::input::push_local_key(w as u32, true);
-                    }
-                    return 0;
-                }
-                if !is_session_chord(w) {
-                    push_input(ForwardedInput::Key {
-                        msg: m,
-                        w,
-                        l,
-                        only_if_held: false,
-                    });
-                }
-                return 0;
-            }
-        }
-        WM_SYSKEYUP => {
-            if w != usize::from(VK_F4) {
-                if wd.is_some_and(|d| crate::input::local_fallback_monitor() == Some(d.monitor)) {
-                    crate::input::push_local_key(w as u32, false);
-                    return 0;
-                }
-                push_input(ForwardedInput::Key {
-                    msg: m,
-                    w,
-                    l,
-                    only_if_held: is_session_chord(w),
-                });
-                return 0;
+        WM_KEYDOWN | WM_KEYUP | WM_CHAR | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            if let Some(res) = handle_key_msg(m, w, l, wd) {
+                return res;
             }
         }
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
             if wd.is_some_and(|d| d.stage_active.load(Ordering::Acquire)) {
+                // SAFETY: `h` is a valid HWND; null rect validates the entire client area.
                 unsafe { windows_sys::Win32::Graphics::Gdi::ValidateRect(h, std::ptr::null()) };
             } else {
                 paint_labels(h, wd);
@@ -468,6 +525,7 @@ pub unsafe fn handle_session_msg(
         }
         _ => {}
     }
+    // SAFETY: Caller guarantees `h` is a valid HWND processing a window message.
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
@@ -478,17 +536,22 @@ pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
         DrawTextW, EndPaint, FillRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor,
         TRANSPARENT,
     };
+    // SAFETY: `PAINTSTRUCT` is plain-old-data where all zeroes is a valid initial value.
     let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+    // SAFETY: `h` is a valid HWND handling `WM_PAINT` and `&mut ps` is valid.
     let dc = unsafe { BeginPaint(h, &mut ps) };
     if dc.is_null() {
         return;
     }
+    // SAFETY: `dc` is a valid paint DC and `BLACK_BRUSH` is a stock GDI brush.
     unsafe { FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH) as HBRUSH) };
     if wd.is_some_and(|d| d.stage_active.load(Ordering::Acquire)) {
+        // SAFETY: Pairs with the successful `BeginPaint` call above.
         unsafe { EndPaint(h, &ps) };
         return;
     }
     let labels = wd.map(|d| d.labels.lock().clone()).unwrap_or_default();
+    // SAFETY: `dc` is a valid paint DC.
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, 0x00a0_a0a0);
@@ -496,8 +559,10 @@ pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
     let face: Vec<u16> = "Segoe UI".encode_utf16().chain(Some(0)).collect();
     for (_, p, text) in labels {
         let height = (p.height / 24).clamp(14, 40) as i32;
+        // SAFETY: `face` is a NUL-terminated UTF-16 font family name.
         let font =
             unsafe { CreateFontW(-height, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) };
+        // SAFETY: `dc` is a valid paint DC and `font` is owned by this loop iteration.
         let old = unsafe { SelectObject(dc, font) };
         let mut r = RECT {
             left: p.x,
@@ -506,6 +571,8 @@ pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
             bottom: p.y + p.height as i32,
         };
         let mut w: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: `w` is a valid UTF-16 buffer of length `w.len()`, `&mut r` is valid, and
+        // `old` is restored before deleting `font`.
         unsafe {
             DrawTextW(
                 dc,
@@ -518,6 +585,7 @@ pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
             DeleteObject(font);
         }
     }
+    // SAFETY: Pairs with the successful `BeginPaint` call above.
     unsafe { EndPaint(h, &ps) };
 }
 
@@ -529,6 +597,7 @@ impl HostWindow {
         }
         for (held, hwnd, lp) in self.pressed.drain(..) {
             let (msg, w, l) = release_of(held, lp);
+            // SAFETY: `PostMessageW` safely rejects invalid window handles.
             unsafe { PostMessageW(hwnd as HWND, msg, w, l) };
         }
     }
@@ -548,6 +617,7 @@ impl HostWindow {
             if matches {
                 let (held, hwnd, lp) = self.pressed.swap_remove(i);
                 let (msg, w, l) = release_of(held, lp);
+                // SAFETY: `PostMessageW` safely rejects invalid window handles.
                 unsafe { PostMessageW(hwnd as HWND, msg, w, l) };
             } else {
                 i += 1;
@@ -594,6 +664,7 @@ impl HostWindow {
             }
             ForwardedInput::ReleaseAll => return,
         };
+        // SAFETY: `PostMessageW` safely rejects invalid window handles.
         unsafe { PostMessageW(hwnd as HWND, msg, w, lp) };
     }
 
@@ -645,6 +716,7 @@ impl HostWindow {
                     let (cw, ch) = client_size(src);
                     let (gx, gy) = map_point_to_source_uv_rotated(cx, cy, dest, uv, cw, ch, rot)?;
                     let mut screen_pt = POINT { x: gx, y: gy };
+                    // SAFETY: `src` is a tracked game window handle and `&mut screen_pt` is valid.
                     unsafe { ClientToScreen(src, &mut screen_pt) };
                     Some((gx, gy, screen_pt.x, screen_pt.y))
                 }) else {
@@ -688,6 +760,7 @@ impl HostWindow {
                     self.last_move_posted[focus] = seq;
                     self.last_move_at[focus] = Instant::now();
                 }
+                // SAFETY: `PostMessageW` safely rejects invalid window handles.
                 unsafe { PostMessageW(src, msg, w, lp) };
             }
             ForwardedInput::Key { msg, w, l, .. } => {
@@ -706,6 +779,7 @@ impl HostWindow {
                 if let Some(held) = pressed(&ev) {
                     self.press(held, src, l);
                 }
+                // SAFETY: `PostMessageW` safely rejects invalid window handles.
                 unsafe { PostMessageW(src as HWND, msg, w, l) };
             }
             ForwardedInput::ReleaseAll => return false,

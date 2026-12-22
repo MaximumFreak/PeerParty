@@ -51,6 +51,7 @@ fn is_orphaned_foreground(fg: HWND, instances: &[InstanceConn]) -> (bool, bool) 
         return (true, false);
     }
     let mut pid = 0u32;
+    // SAFETY: `fg` was checked non-null and `&mut pid` is a valid writable `u32`.
     unsafe { GetWindowThreadProcessId(fg, &mut pid) };
     if pid != 0
         && instances
@@ -60,6 +61,7 @@ fn is_orphaned_foreground(fg: HWND, instances: &[InstanceConn]) -> (bool, bool) 
         return (true, true);
     }
     let mut cls = [0u16; 64];
+    // SAFETY: `cls` is a valid writable UTF-16 buffer of length `cls.len()`.
     let n = unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(
             fg,
@@ -84,6 +86,8 @@ pub(super) fn restore_dialog_focus(target: HWND, fg: HWND, own_game: bool) {
     if target.is_null() {
         return;
     }
+    // SAFETY: `target` is checked non-null and `fg` is checked non-null before querying its thread;
+    // `AttachThreadInput` is paired with a matching detach call on success.
     unsafe {
         if SetForegroundWindow(target) != 0 {
             return;
@@ -103,19 +107,24 @@ pub(super) fn restore_dialog_focus(target: HWND, fg: HWND, own_game: bool) {
 /// enabled and can be activated (not a tool window, as the games' windows in their
 /// panes are), at most 256 looked at.
 fn next_activated_below(fg: HWND) -> HWND {
+    // SAFETY: `GetWindow` accepts any HWND and returns null at the end of the Z-order chain.
     let mut cur = unsafe { GetWindow(fg, GW_HWNDNEXT) };
     for _ in 0..256 {
         if cur.is_null() {
             break;
         }
+        // SAFETY: `cur` is a non-null HWND returned by `GetWindow`.
         let style = unsafe { GetWindowLongW(cur, GWL_STYLE) } as u32;
+        // SAFETY: `cur` is a non-null HWND returned by `GetWindow`.
         let ex = unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } as u32;
+        // SAFETY: `cur` is a non-null HWND returned by `GetWindow`.
         if unsafe { IsWindowVisible(cur) } != 0
             && style & WS_DISABLED == 0
             && ex & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) == 0
         {
             return cur;
         }
+        // SAFETY: `cur` is a non-null HWND returned by the previous iteration's `GetWindow`.
         cur = unsafe { GetWindow(cur, GW_HWNDNEXT) };
     }
     std::ptr::null_mut()
@@ -130,6 +139,7 @@ fn user_switching() -> bool {
         VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_MENU, VK_LWIN, VK_RWIN,
     ]
     .iter()
+    // SAFETY: `GetAsyncKeyState` accepts any virtual-key code with no preconditions.
     .any(|&k| unsafe { GetAsyncKeyState(i32::from(k)) } as u16 & 0x8000 != 0)
 }
 
@@ -143,6 +153,7 @@ impl HostWindow {
         instances: &[InstanceConn],
         waiting: &[PaneRect],
     ) {
+        // SAFETY: `self.hwnd` is a live compositor window handle.
         let minimized = unsafe { IsIconic(self.hwnd) } != 0 || self.parent_minimized;
         if minimized != self.hidden_for_minimize {
             self.hidden_for_minimize = minimized;
@@ -152,6 +163,7 @@ impl HostWindow {
                 peerparty_display::lifecycle::LifecycleEvent::RestoreFromMinimize
             });
             if self.is_secondary {
+                // SAFETY: `self.hwnd` is a live compositor window handle.
                 unsafe {
                     ShowWindowAsync(
                         self.hwnd,
@@ -176,6 +188,7 @@ impl HostWindow {
             }
             for s in self.shown.iter().flatten() {
                 if minimized {
+                    // SAFETY: `s.source` is a tracked game window handle; `ShowWindowAsync` ignores invalid handles.
                     unsafe { ShowWindowAsync(s.source as HWND, SW_HIDE) };
                 } else {
                     contain_window(self.hwnd, s.source as HWND, s.layout_pane, bounds, false);
@@ -185,6 +198,7 @@ impl HostWindow {
         if minimized {
             return;
         }
+        // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
         let fg = unsafe { GetForegroundWindow() } as usize;
         let fg_changed = fg != self.last_fg;
         self.last_fg = fg;
@@ -204,6 +218,7 @@ impl HostWindow {
             // us. Put back only while any session compositor window is in front:
             // secondary outputs are WS_EX_TOOLWINDOW created with SWP_NOACTIVATE, so
             // foreground normally stays on Monitor 0.
+            // SAFETY: `IsIconic` and `IsWindowVisible` safely accept any HWND.
             if unsafe { IsIconic(src) != 0 || IsWindowVisible(src) == 0 } {
                 if is_peer_compositor(fg) {
                     contain_window(self.hwnd, src, s.layout_pane, bounds, false);
@@ -212,6 +227,7 @@ impl HostWindow {
             } else if !s.grace_retried && s.adopted_at.elapsed() >= Duration::from_secs(1) {
                 s.grace_retried = true;
                 let (cw, ch) = client_size(src);
+                // SAFETY: `src` is a tracked game window handle; `GetWindowLongW` returns 0 on failure.
                 let ex = unsafe { GetWindowLongW(src, GWL_EXSTYLE) } as u32;
                 let needs_style = (ex & WS_EX_TOOLWINDOW) == 0 || (ex & WS_EX_APPWINDOW) != 0;
                 // Don't stretch a game window away from its own GPU backbuffer (for
@@ -283,6 +299,7 @@ impl HostWindow {
         if self.is_secondary {
             return;
         }
+        // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
         let fg = unsafe { GetForegroundWindow() };
         if is_peer_compositor(fg as usize) {
             self.copy_front = None;
@@ -293,11 +310,13 @@ impl HostWindow {
             return;
         }
         let mut pid = 0u32;
+        // SAFETY: `fg` was checked non-null and `&mut pid` is a valid writable `u32`.
         unsafe { GetWindowThreadProcessId(fg, &mut pid) };
         if let Some(k) = instances.iter().position(|i| !i.is_gone() && i.pid == pid) {
             // A pane's own window is given the foreground back by `keep_behind`, a
             // dialog box is looked after by `place_dialogs`.
             let source = self.shown.iter().flatten().any(|s| s.source as HWND == fg);
+            // SAFETY: `fg` is non-null.
             if source || desktop::is_dialog(fg) || unsafe { IsWindowVisible(fg) } == 0 {
                 self.copy_front = None;
                 return;
@@ -312,9 +331,11 @@ impl HostWindow {
                 self.docked_at = Some(Instant::now());
                 // Put under a topmost window, the session's would be made topmost too:
                 // it goes to the top of the others instead, under every topmost one.
+                // SAFETY: `fg` is non-null.
                 let topmost =
                     unsafe { GetWindowLongW(fg, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
                 let after = if topmost { HWND_TOP } else { fg };
+                // SAFETY: `self.hwnd` is a live compositor window handle and `after` is `HWND_TOP` or non-null `fg`.
                 unsafe {
                     SetWindowPos(
                         self.hwnd,
@@ -345,6 +366,7 @@ impl HostWindow {
             return;
         };
         let h = h as HWND;
+        // SAFETY: `IsWindow`, `IsWindowVisible`, and `IsIconic` safely accept any HWND.
         let went = unsafe { IsWindow(h) == 0 || IsWindowVisible(h) == 0 || IsIconic(h) != 0 };
         if !went
             || seen.elapsed() > Duration::from_millis(1500)
@@ -353,6 +375,7 @@ impl HostWindow {
         {
             return;
         }
+        // SAFETY: `self.hwnd` is a live compositor window handle.
         let ok = unsafe { SetForegroundWindow(self.hwnd) } != 0;
         self.reclaimed += 1;
         if self.reclaimed <= 5 {
@@ -415,7 +438,9 @@ impl HostWindow {
             };
             for &(_, d) in all_dialogs.iter().filter(|(p, _)| *p == inst.pid) {
                 alive.push((i, d as usize));
+                // SAFETY: `RECT` is plain-old-data where all zeroes is a valid initial value.
                 let mut r: RECT = unsafe { std::mem::zeroed() };
+                // SAFETY: `d` is a dialog HWND returned by `dialogs_for_pids` and `&mut r` is valid.
                 if unsafe { GetWindowRect(d, &mut r) } == 0 {
                     continue;
                 }
@@ -424,6 +449,7 @@ impl HostWindow {
                 let (x, y) = (bounds.x.saturating_add(x), bounds.y.saturating_add(y));
                 let above = is_above(d, self.hwnd);
                 if (r.left, r.top) != (x, y) || !above {
+                    // SAFETY: `d` is a dialog HWND; `SetWindowPos` safely ignores closed handles.
                     unsafe {
                         SetWindowPos(
                             d,
@@ -439,7 +465,9 @@ impl HostWindow {
                 // Windows doesn't let another program's window be raised over the
                 // active one (the session's, once a pane is clicked): the session's
                 // window goes just under the dialog instead, still active.
+                // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
                 if !above && is_peer_compositor(unsafe { GetForegroundWindow() } as usize) {
+                    // SAFETY: `self.hwnd` is a live compositor window handle and `d` is a dialog HWND.
                     unsafe {
                         SetWindowPos(
                             self.hwnd,
@@ -463,6 +491,7 @@ impl HostWindow {
                 }
                 if !self.dialogs.contains(&(d as usize)) {
                     let mut title = [0u16; 128];
+                    // SAFETY: `title` is a valid writable UTF-16 buffer of length `title.len()`.
                     let n = unsafe { GetWindowTextW(d, title.as_mut_ptr(), title.len() as i32) }
                         .max(0) as usize;
                     self.notes.push((
@@ -477,6 +506,7 @@ impl HostWindow {
             }
         }
         if !self.dialogs.is_empty() {
+            // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
             let fg = unsafe { GetForegroundWindow() };
             let (fg_orphaned, own_game) = is_orphaned_foreground(fg, instances);
             let focus_hwnd = if self.is_secondary {
@@ -571,6 +601,7 @@ impl HostWindow {
             *held = labels;
         }
         self.notes.extend(new_notes);
+        // SAFETY: `self.hwnd` is a live compositor window handle; null rect invalidates the full client area.
         unsafe {
             windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1)
         };
