@@ -455,61 +455,92 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         p.friends.refresh();
         p.pins.refresh();
     }
-    // Names first, without the lock: DNS can take a while.
-    let resolve_due = sh.disc.lock().next_resolve <= now;
-    if resolve_due {
-        let seeds = if sh.cfg.dht {
-            resolve(&sh.cfg.bootstrap)
-        } else {
-            Vec::new()
-        };
-        let stuns = resolve(&sh.cfg.stun);
-        let statics = resolve_peers(&sh.cfg.peers, sh.sock6.is_some(), sh.cfg.allow_private);
-        let relay_addr = sh.cfg.relay.as_deref().and_then(|r| {
-            resolve(std::slice::from_ref(&r.to_string()))
-                .into_iter()
-                .next()
-        });
-        let mut d = sh.disc.lock();
-        let ok = (seeds.is_empty() == sh.cfg.bootstrap.is_empty() || !sh.cfg.dht)
-            && stuns.is_empty() == sh.cfg.stun.is_empty()
-            && (sh.cfg.relay.is_none() || relay_addr.is_some())
-            && statics.len() >= sh.cfg.peers.len().min(1);
-        d.next_resolve = now
-            + if ok {
-                Duration::from_secs(600)
-            } else {
-                Duration::from_secs(30)
-            };
-        if d.relay.set_addr(relay_addr, now) {
-            d.relay_peers.clear();
-            sh.set_relay_addr(relay_addr);
-        }
-        if !ok {
-            sh.log(&format!(
-                "couldn't look up some names (offline?): {} bootstrap, {} stun; trying again in 30 s",
-                seeds.len(),
-                stuns.len()
-            ));
-        }
-        if let Some(x) = &mut d.dht
-            && !seeds.is_empty()
-        {
-            x.set_seeds(seeds);
-        }
-        if !stuns.is_empty() {
-            d.stun_servers = stuns;
-        }
-        for a in &statics {
-            if !d.statics.contains(a) {
-                d.statics.push(*a);
-            }
-        }
-    }
+    resolve_if_due(sh, now);
     let ended = sh.take_ended();
     let mut d = sh.disc.lock();
     let d = &mut *d;
     let local = sh.sock.local_addr().ok();
+    process_ended_sessions(sh, d, ended, now);
+    poll_stun(sh, d, now);
+    poll_dht(sh, d, now);
+    for a in d.statics.clone() {
+        d.cands.entry(a).or_insert_with(|| Cand::new(false, now));
+    }
+    d.banned.retain(|_, until| *until > now);
+    d.given_up.retain(|_, until| *until > now);
+    if d.next_save <= now {
+        d.next_save = now + Duration::from_secs(300);
+        if let Some(x) = &d.dht {
+            save_nodes(&sh.cfg.node_cache, &x.good_nodes());
+        }
+    }
+    punch_due_candidates(sh, d, local, now);
+    // DHT finds that never answered and no lookup returns any more go.
+    d.cands
+        .retain(|_, c| !c.from_dht || c.answered || now.duration_since(c.seen) < CAND_STALE);
+    poll_relay(sh, d, now);
+}
+
+/// Resolves bootstrap, STUN, static peer, and relay hostnames outside the lock when due.
+fn resolve_if_due(sh: &Arc<Shared>, now: Instant) {
+    if sh.disc.lock().next_resolve > now {
+        return;
+    }
+    let seeds = if sh.cfg.dht {
+        resolve(&sh.cfg.bootstrap)
+    } else {
+        Vec::new()
+    };
+    let stuns = resolve(&sh.cfg.stun);
+    let statics = resolve_peers(&sh.cfg.peers, sh.sock6.is_some(), sh.cfg.allow_private);
+    let relay_addr = sh.cfg.relay.as_deref().and_then(|r| {
+        resolve(std::slice::from_ref(&r.to_string()))
+            .into_iter()
+            .next()
+    });
+    let mut d = sh.disc.lock();
+    let ok = (seeds.is_empty() == sh.cfg.bootstrap.is_empty() || !sh.cfg.dht)
+        && stuns.is_empty() == sh.cfg.stun.is_empty()
+        && (sh.cfg.relay.is_none() || relay_addr.is_some())
+        && statics.len() >= sh.cfg.peers.len().min(1);
+    d.next_resolve = now
+        + if ok {
+            Duration::from_secs(600)
+        } else {
+            Duration::from_secs(30)
+        };
+    if d.relay.set_addr(relay_addr, now) {
+        d.relay_peers.clear();
+        sh.set_relay_addr(relay_addr);
+    }
+    if !ok {
+        sh.log(&format!(
+            "couldn't look up some names (offline?): {} bootstrap, {} stun; trying again in 30 s",
+            seeds.len(),
+            stuns.len()
+        ));
+    }
+    if let Some(x) = &mut d.dht
+        && !seeds.is_empty()
+    {
+        x.set_seeds(seeds);
+    }
+    if !stuns.is_empty() {
+        d.stun_servers = stuns;
+    }
+    for a in &statics {
+        if !d.statics.contains(a) {
+            d.statics.push(*a);
+        }
+    }
+}
+
+fn process_ended_sessions(
+    sh: &Arc<Shared>,
+    d: &mut Disc,
+    ended: Vec<(SocketAddr, bool)>,
+    now: Instant,
+) {
     for (addr, up) in ended {
         let statik = d.statics.contains(&addr);
         let mut give_up = false;
@@ -545,118 +576,116 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             ));
         }
     }
-    // STUN: which public address we have, now and every five minutes.
-    if d.next_stun <= now && !d.stun_servers.is_empty() {
-        d.next_stun = now + Duration::from_secs(300);
-        d.stun_tx.clear();
-        for s in d.stun_servers.clone() {
-            let txid = crypto::random_array::<12>();
-            d.stun_tx.insert(txid, s);
-            let _ = sh.sock.send_to(&stun::request(&txid), s);
-        }
+}
+
+/// Sends STUN binding requests now and every five minutes.
+fn poll_stun(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
+    if d.next_stun > now || d.stun_servers.is_empty() {
+        return;
     }
-    // DHT: announce and look up this hour's topic (and the last hour's, early on).
+    d.next_stun = now + Duration::from_secs(300);
+    d.stun_tx.clear();
+    for s in d.stun_servers.clone() {
+        let txid = crypto::random_array::<12>();
+        d.stun_tx.insert(txid, s);
+        let _ = sh.sock.send_to(&stun::request(&txid), s);
+    }
+}
+
+/// Announces and looks up this hour's DHT topic (and the last hour's, early on).
+fn poll_dht(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
     let connected = {
         let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
         slots
             .iter()
             .any(|slot| slot.inner.lock().handshake.is_confirmed())
     };
-    if let Some(x) = &mut d.dht {
-        let slot = unix_now() / SLOT_SECS;
-        for done in x.tick(now) {
-            let mut extra = String::new();
-            if done.timed_out {
-                extra.push_str(", timed out");
-            }
-            if done.evicted > 0 {
-                extra.push_str(&format!(", evicted {} dead cached node(s)", done.evicted));
-            }
-            if done.seeded {
-                extra.push_str(", queried bootstrap seeds");
-            }
-            sh.log(&format!(
-                "dht lookup {}: {} node(s) answered, {} address(es) found, announced to {} (slot {slot}, topic {:02x}{:02x}{:02x}{:02x}, cache {} node(s){extra})",
-                done.id,
-                done.replied,
-                done.values,
-                done.announced,
-                done.target[0],
-                done.target[1],
-                done.target[2],
-                done.target[3],
-                x.good_nodes().len()
-            ));
+    let Some(x) = &mut d.dht else { return };
+    let slot = unix_now() / SLOT_SECS;
+    for done in x.tick(now) {
+        let mut extra = String::new();
+        if done.timed_out {
+            extra.push_str(", timed out");
         }
-        if d.next_lookup <= now && !x.busy() {
-            let unix = unix_now();
-            let slot = unix / SLOT_SECS;
-            let game = &sh.me.game;
-            x.lookup(sh.cfg.room.topic(game, slot), Some(sh.local_port), now);
-            if unix % SLOT_SECS < 900 && slot > 0 {
-                x.lookup(sh.cfg.room.topic(game, slot - 1), None, now);
-            }
-            let early = now.duration_since(d.started) < Duration::from_secs(120);
-            d.next_lookup = now
-                + if connected {
-                    Duration::from_secs(120)
-                } else if early {
-                    sh.cfg.early_lookup_every
-                } else {
-                    Duration::from_secs(30)
-                };
+        if done.evicted > 0 {
+            extra.push_str(&format!(", evicted {} dead cached node(s)", done.evicted));
         }
-        for (to, q) in x.drain_out() {
-            let _ = sh.sock.send_to(&q, to);
+        if done.seeded {
+            extra.push_str(", queried bootstrap seeds");
         }
-        // A find at our own public IP is another copy behind our router. Routers that
-        // don't loop their own address back ("hairpinning") drop that path, so also try
-        // the same port at our own LAN address: that reaches another copy on this PC
-        // when the router kept the port. (Another PC on this LAN is found by LAN
-        // discovery anyway.)
-        if let Some(e) = x.external {
-            d.selves.insert(e);
+        sh.log(&format!(
+            "dht lookup {}: {} node(s) answered, {} address(es) found, announced to {} (slot {slot}, topic {:02x}{:02x}{:02x}{:02x}, cache {} node(s){extra})",
+            done.id,
+            done.replied,
+            done.values,
+            done.announced,
+            done.target[0],
+            done.target[1],
+            done.target[2],
+            done.target[3],
+            x.good_nodes().len()
+        ));
+    }
+    if d.next_lookup <= now && !x.busy() {
+        let unix = unix_now();
+        let slot = unix / SLOT_SECS;
+        let game = &sh.me.game;
+        x.lookup(sh.cfg.room.topic(game, slot), Some(sh.local_port), now);
+        if unix % SLOT_SECS < 900 && slot > 0 {
+            x.lookup(sh.cfg.room.topic(game, slot - 1), None, now);
         }
-        let lan_ip = lan_ipv4();
-        let this_hour = sh.cfg.room.topic(&sh.me.game, unix_now() / SLOT_SECS);
-        for (topic, addr) in x.drain_found() {
-            let ours = d.selves.iter().any(|s| s.ip() == addr.ip()) && !d.selves.contains(&addr);
-            let mut add = vec![addr];
-            if ours && let Some(ip) = lan_ip {
-                let alt = SocketAddr::new(ip.into(), addr.port());
-                if alt.port() != sh.local_port {
-                    add.push(alt);
-                }
+        let early = now.duration_since(d.started) < Duration::from_secs(120);
+        d.next_lookup = now
+            + if connected {
+                Duration::from_secs(120)
+            } else if early {
+                sh.cfg.early_lookup_every
+            } else {
+                Duration::from_secs(30)
+            };
+    }
+    for (to, q) in x.drain_out() {
+        let _ = sh.sock.send_to(&q, to);
+    }
+    // A find at our own public IP is another copy behind our router. Routers that
+    // don't loop their own address back ("hairpinning") drop that path, so also try
+    // the same port at our own LAN address: that reaches another copy on this PC
+    // when the router kept the port. (Another PC on this LAN is found by LAN
+    // discovery anyway.)
+    if let Some(e) = x.external {
+        d.selves.insert(e);
+    }
+    let lan_ip = lan_ipv4();
+    let this_hour = sh.cfg.room.topic(&sh.me.game, unix_now() / SLOT_SECS);
+    for (topic, addr) in x.drain_found() {
+        let ours = d.selves.iter().any(|s| s.ip() == addr.ip()) && !d.selves.contains(&addr);
+        let mut add = vec![addr];
+        if ours && let Some(ip) = lan_ip {
+            let alt = SocketAddr::new(ip.into(), addr.port());
+            if alt.port() != sh.local_port {
+                add.push(alt);
             }
-            for a in add {
-                if d.selves.contains(&a) {
-                    continue;
-                }
-                if d.given_up.get(&a).is_some_and(|t| *t > now) {
-                    continue;
-                }
-                if d.cands.len() >= MAX_CANDS && !d.cands.contains_key(&a) {
-                    continue;
-                }
-                let c = d.cands.entry(a).or_insert_with(|| Cand::new(true, now));
-                c.seen = now;
-                c.current |= topic == this_hour;
+        }
+        for a in add {
+            if d.selves.contains(&a) {
+                continue;
             }
+            if d.given_up.get(&a).is_some_and(|t| *t > now) {
+                continue;
+            }
+            if d.cands.len() >= MAX_CANDS && !d.cands.contains_key(&a) {
+                continue;
+            }
+            let c = d.cands.entry(a).or_insert_with(|| Cand::new(true, now));
+            c.seen = now;
+            c.current |= topic == this_hour;
         }
     }
-    for a in d.statics.clone() {
-        d.cands.entry(a).or_insert_with(|| Cand::new(false, now));
-    }
-    d.banned.retain(|_, until| *until > now);
-    d.given_up.retain(|_, until| *until > now);
-    if d.next_save <= now {
-        d.next_save = now + Duration::from_secs(300);
-        if let Some(x) = &d.dht {
-            save_nodes(&sh.cfg.node_cache, &x.good_nodes());
-        }
-    }
-    // Punch what's due, best first: a capped number of addresses that haven't
-    // answered at a time, so a peer's real address isn't starved by stale ones.
+}
+
+/// Punches due candidates, best first, capping unanswered punches so stale finds cannot
+/// starve a real peer's address.
+fn punch_due_candidates(sh: &Arc<Shared>, d: &mut Disc, local: Option<SocketAddr>, now: Instant) {
     let mut due: Vec<(SocketAddr, bool)> = {
         let mut v: Vec<(&SocketAddr, &Cand)> = d
             .cands
@@ -715,70 +744,71 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             ));
         }
     }
-    // DHT finds that never answered and no lookup returns any more go.
-    d.cands
-        .retain(|_, c| !c.from_dht || c.answered || now.duration_since(c.seen) < CAND_STALE);
+}
 
-    // Opt-in zero-knowledge UDP relay: register, poll room peers, and open relayed
-    // sessions for peers we haven't already reached directly after RELAY_GRACE.
-    if d.relay.addr().is_some() {
-        if let Some((r_addr, nonce)) = d.relay.poll_reg(now) {
-            let _ = sh
-                .sock
-                .send_to(&relay::encode_challenge_req(&nonce), r_addr);
+/// Registers with the opt-in zero-knowledge UDP relay, polls room peers, and opens
+/// relayed sessions for peers not yet reached directly after `RELAY_GRACE`.
+fn poll_relay(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
+    if d.relay.addr().is_none() {
+        return;
+    }
+    if let Some((r_addr, nonce)) = d.relay.poll_reg(now) {
+        let _ = sh
+            .sock
+            .send_to(&relay::encode_challenge_req(&nonce), r_addr);
+    }
+    if let Some(r_addr) = d.relay.poll_list(now) {
+        let _ = sh.sock.send_to(
+            &relay::encode_list(&sh.relay_room_tag, &sh.relay_token),
+            r_addr,
+        );
+    }
+    let due_tokens: Vec<[u8; 16]> = d
+        .relay_peers
+        .iter()
+        .filter(|(_, first)| now.duration_since(**first) >= RELAY_GRACE)
+        .map(|(t, _)| *t)
+        .collect();
+    if due_tokens.is_empty() {
+        return;
+    }
+    let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
+    let mut direct_tokens = HashSet::new();
+    for slot in &slots {
+        let s = slot.inner.lock();
+        if !s.removed
+            && s.handshake.is_confirmed()
+            && let Some(i) = &s.info
+        {
+            direct_tokens.insert(relay::peer_token(&sh.init_key, &i.id));
         }
-        if let Some(r_addr) = d.relay.poll_list(now) {
-            let _ = sh.sock.send_to(
-                &relay::encode_list(&sh.relay_room_tag, &sh.relay_token),
-                r_addr,
-            );
+    }
+    let mut tx = TxBatch::default();
+    let mut opened = Vec::new();
+    {
+        let mut ss = sh.sessions.write();
+        let mut cx = sh.cx_batched(&mut tx);
+        for token in due_tokens {
+            if direct_tokens.contains(&token) {
+                continue;
+            }
+            let synth = relay::synthetic_addr(&token);
+            if ss.contains_key(&synth) || ss.len() >= sh.max_sessions {
+                continue;
+            }
+            let mut s = Session::new(synth, sh.epoch(), now, false, sh.mode());
+            s.punch_for = PUNCH_FOR;
+            s.set_relay_token(Some(token));
+            s.send_init(&mut cx, now);
+            ss.insert(synth, SessionSlot::new(s));
+            opened.push(synth);
         }
-        let due_tokens: Vec<[u8; 16]> = d
-            .relay_peers
-            .iter()
-            .filter(|(_, first)| now.duration_since(**first) >= RELAY_GRACE)
-            .map(|(t, _)| *t)
-            .collect();
-        if !due_tokens.is_empty() {
-            let slots: Vec<Arc<SessionSlot>> = sh.sessions.read().values().cloned().collect();
-            let mut direct_tokens = HashSet::new();
-            for slot in &slots {
-                let s = slot.inner.lock();
-                if !s.removed
-                    && s.handshake.is_confirmed()
-                    && let Some(i) = &s.info
-                {
-                    direct_tokens.insert(relay::peer_token(&sh.init_key, &i.id));
-                }
-            }
-            let mut tx = TxBatch::default();
-            let mut opened = Vec::new();
-            {
-                let mut ss = sh.sessions.write();
-                let mut cx = sh.cx_batched(&mut tx);
-                for token in due_tokens {
-                    if direct_tokens.contains(&token) {
-                        continue;
-                    }
-                    let synth = relay::synthetic_addr(&token);
-                    if ss.contains_key(&synth) || ss.len() >= sh.max_sessions {
-                        continue;
-                    }
-                    let mut s = Session::new(synth, sh.epoch(), now, false, sh.mode());
-                    s.punch_for = PUNCH_FOR;
-                    s.set_relay_token(Some(token));
-                    s.send_init(&mut cx, now);
-                    ss.insert(synth, SessionSlot::new(s));
-                    opened.push(synth);
-                }
-            }
-            tx.flush(&sh.sock, sh.sock6.as_ref());
-            for synth in opened {
-                sh.log(&format!(
-                    "relay: initiating encrypted tunnel to {}",
-                    redact::addr(synth)
-                ));
-            }
-        }
+    }
+    tx.flush(&sh.sock, sh.sock6.as_ref());
+    for synth in opened {
+        sh.log(&format!(
+            "relay: initiating encrypted tunnel to {}",
+            redact::addr(synth)
+        ));
     }
 }

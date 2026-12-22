@@ -1,9 +1,4 @@
 {
-  "core/src/inet/disc.rs::disc_tick": 336,
-  "core/src/inet/session/registry.rs::on_packet_relayed_into": 357,
-  "core/src/lan/sink.rs::receive_one": 262,
-  "core/src/mesh/mod.rs::start": 258,
-  "core/src/mesh/transport.rs::handshake": 259,
   "hook_beamable/src/beamable/auth.rs::handle_accounts": 262,
   "hook_blaze/src/blaze/session/game_manager.rs::handle_game_manager": 283,
   "hook_photon/src/photon/chat.rs::op": 453,

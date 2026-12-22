@@ -1,0 +1,187 @@
+//! Inbound data-packet frame parsing and stream delivery for `inet::session::state_machine`.
+
+use super::*;
+
+/// Delivers in-order stream bytes directly from a slice (zero intermediate `Vec<u8>` on the
+/// steady-state post-Hello path) into either `early` or the bridge's ring pipe.
+pub(super) fn deliver_bytes(
+    mode: Mode,
+    info: Option<&PeerInfo>,
+    bridge: &BridgeState,
+    early: &mut Vec<u8>,
+    filter: &mut HelloRewriter,
+    data: &[u8],
+) -> Result<(), String> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    let (Some(b), Some(info)) = (bridge.bridge(), info) else {
+        let max = if mode == Mode::Public {
+            PUBLIC_MAX_EARLY
+        } else {
+            MAX_EARLY
+        };
+        if early.len() + data.len() > max {
+            return Err("too much data before the tunnel's mesh connection was up".into());
+        }
+        early.extend_from_slice(data);
+        return Ok(());
+    };
+    let name = (mode == Mode::Public).then_some(info.name.as_str());
+    let rewritten = peer_hello(filter, data, info.id, b.mesh.port(), name)?;
+    let out = rewritten.as_deref().unwrap_or(data);
+    if !out.is_empty() {
+        match b.in_pipe.push_slice(out, crate::mesh::SEND_QUEUE_MAX) {
+            Ok(()) => {}
+            Err(PushError::Full) => {
+                return Err("our mesh stopped taking the peer's data (send queue full)".into());
+            }
+            Err(PushError::Closed) => {
+                // When our mesh already closed gracefully (`eof`), keep draining
+                // outbound stream bytes up to `FINISH_FOR` instead of aborting.
+                if !b.eof.load(Ordering::Relaxed) {
+                    b.closed.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Handles a data packet's frames. `Err` ends the session (an empty one: a goodbye).
+pub(in crate::inet) fn frames(
+    s: &mut Session,
+    cx: &mut Ctx,
+    mut p: &[u8],
+    now: Instant,
+    acts: &mut ActBuf,
+) -> Result<(), String> {
+    // One pong per packet: a packet of nothing but pings would otherwise be thousands
+    // of packets back, sealed and sent one by one under the sessions' lock.
+    let mut ponged = false;
+    while let Some(&f) = p.first() {
+        p = &p[1..];
+        match f {
+            F_SEG => {
+                let Some((seq, rest)) = p.split_first_chunk::<4>() else {
+                    return Err("bad segment".into());
+                };
+                let Some((len, rest)) = rest.split_first_chunk::<2>() else {
+                    return Err("bad segment".into());
+                };
+                let seq = u32::from_le_bytes(*seq);
+                let len = u16::from_le_bytes(*len) as usize;
+                if len > stream::MAX_SEG_IN {
+                    return Err("a segment bigger than any peerparty sends".into());
+                }
+                let data = rest.get(..len).ok_or("bad segment")?;
+                p = &rest[len..];
+                let mode = s.mode;
+                let info = s.info.as_ref();
+                let bridge = &s.bridge;
+                let early = &mut s.early;
+                let filter = &mut s.filter;
+                s.stream.on_segment_with(seq, data, |chunk| {
+                    deliver_bytes(mode, info, bridge, early, filter, chunk)
+                })?;
+            }
+            F_ACK => {
+                let Some((next, rest)) = p.split_first_chunk::<4>() else {
+                    return Err("bad ack".into());
+                };
+                let Some((sack, rest)) = rest.split_first_chunk::<8>() else {
+                    return Err("bad ack".into());
+                };
+                let next = u32::from_le_bytes(*next);
+                let sack = u64::from_le_bytes(*sack);
+                p = rest;
+                s.stream.on_ack(next, sack, now);
+            }
+            F_DGRAM => {
+                let Some((len, rest)) = p.split_first_chunk::<2>() else {
+                    return Err("bad datagram".into());
+                };
+                let len = u16::from_le_bytes(*len) as usize;
+                let data = rest.get(..len).ok_or("bad datagram")?;
+                p = &rest[len..];
+                // A mesh datagram names its sender, and our mesh takes it at its word
+                // for this tunnel connection. Here is where it is known who sent it: the
+                // player this session was proved to be, and no other.
+                if s.info
+                    .as_ref()
+                    .is_none_or(|i| !crate::mesh::datagram_is_from(data, i.id))
+                {
+                    continue;
+                }
+                if let Some(b) = s.bridge.bridge() {
+                    acts.push_dgram(b.mesh, data);
+                }
+            }
+            F_PING => {
+                let Some((t, rest)) = p.split_first_chunk::<8>() else {
+                    return Err("bad ping".into());
+                };
+                p = rest;
+                if !std::mem::replace(&mut ponged, true) {
+                    let mut pong = [0u8; 9];
+                    pong[0] = F_PONG;
+                    pong[1..9].copy_from_slice(t);
+                    s.send_plain(cx, &pong, now);
+                }
+            }
+            F_PONG => {
+                let Some((t, rest)) = p.split_first_chunk::<8>() else {
+                    return Err("bad pong".into());
+                };
+                let t = u64::from_le_bytes(*t);
+                p = rest;
+                let sent = Duration::from_micros(t);
+                s.rtt = now.duration_since(s.created).checked_sub(sent);
+            }
+            F_ADDRS6 => {
+                let n = *p.first().ok_or("bad addresses")? as usize;
+                let body = p.get(1..1 + n * 18).ok_or("bad addresses")?;
+                p = &p[1 + n * 18..];
+                if cx.sock6.is_some() {
+                    let new_alt: Vec<SocketAddr> = body
+                        .as_chunks::<18>()
+                        .0
+                        .iter()
+                        .map(|c| {
+                            let ip = [
+                                c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10],
+                                c[11], c[12], c[13], c[14], c[15],
+                            ];
+                            SocketAddr::from((
+                                Ipv6Addr::from(ip),
+                                u16::from_le_bytes([c[16], c[17]]),
+                            ))
+                        })
+                        .filter(|a| usable_v6(*a, cx.allow_private))
+                        .take(MAX_ALT)
+                        .collect();
+                    if new_alt != s.alt {
+                        s.alt = new_alt;
+                        s.alt_gen = s.alt_gen.wrapping_add(1);
+                    }
+                    if s.path != s.addr && !s.alt.contains(&s.path) {
+                        s.set_path(s.addr);
+                    }
+                    if s.path == s.addr && !s.alt.is_empty() {
+                        s.probe_until = Some(now + PROBE_FOR);
+                        s.next_probe = now;
+                    }
+                }
+            }
+            F_CLOSE => {
+                return Err(if p.first() == Some(&CLOSE_LEAVING) {
+                    LEAVING.into()
+                } else {
+                    String::new()
+                });
+            }
+            _ => return Ok(()), // a newer frame: skip the rest
+        }
+    }
+    Ok(())
+}
