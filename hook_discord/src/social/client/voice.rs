@@ -31,6 +31,7 @@ pub(super) fn start_call_impl(
         c
     };
     if !out.is_null() {
+        // SAFETY: `out` was checked non-null and is valid for writing a `Discord_Call`.
         unsafe {
             (*out).opaque = [
                 box_opaque(CallHandleData(call)),
@@ -88,12 +89,14 @@ ffi_fn! {
                 }
                 st.push_cb(move || {
                     if let Some(f) = boxed.func {
+                        // SAFETY: `f` is the caller-supplied C callback invoked with its paired `user_data`.
                         unsafe { f(boxed.user_data()) };
                     }
                 });
                 removed
             };
         } else if let Some(f) = boxed.func {
+            // SAFETY: `f` is the caller-supplied C callback invoked with its paired `user_data`.
             unsafe { f(boxed.user_data()) };
         }
     }
@@ -116,12 +119,14 @@ ffi_fn! {
                 }
                 st.push_cb(move || {
                     if let Some(f) = boxed.func {
+                        // SAFETY: `f` is the caller-supplied C callback invoked with its paired `user_data`.
                         unsafe { f(boxed.user_data()) };
                     }
                 });
                 removed
             };
         } else if let Some(f) = boxed.func {
+            // SAFETY: `f` is the caller-supplied C callback invoked with its paired `user_data`.
             unsafe { f(boxed.user_data()) };
         }
     }
@@ -141,6 +146,7 @@ ffi_fn! {
             return false;
         };
         if !out.is_null() {
+            // SAFETY: `out` was checked non-null and is valid for writing a `Discord_Call`.
             unsafe {
                 (*out).opaque = [
                     box_opaque(CallHandleData(Arc::clone(call))),
@@ -177,6 +183,7 @@ ffi_fn! {
             })
             .unwrap_or_default();
         let (ptr, size) = alloc_span_raw(&handles);
+        // SAFETY: `out` was checked non-null and is valid for writing a `Discord_CallSpan`.
         unsafe { *out = Discord_CallSpan { ptr, size } };
     }
 }
@@ -193,6 +200,7 @@ pub(super) fn deliver_default_device(
             let dev = Discord_AudioDevice {
                 opaque: box_opaque(AudioDeviceData::default_device()),
             };
+            // SAFETY: `f` is the caller-supplied C callback expecting a valid `Discord_AudioDevice*`.
             unsafe { f(&dev, boxed.user_data()) };
         }
     };
@@ -219,6 +227,7 @@ pub(super) fn deliver_default_devices(
                 ptr: dev.as_mut_ptr(),
                 size: 1,
             };
+            // SAFETY: `f` is the caller-supplied C callback; `dev` lives for the duration of the call.
             unsafe { f(span, boxed.user_data()) };
         }
     };
@@ -392,6 +401,7 @@ ffi_fn! {
                 let mut vs = Discord_VoiceSettings {
                     opaque: box_opaque(settings),
                 };
+                // SAFETY: `f` is the caller-supplied C callback expecting valid result and settings pointers.
                 unsafe { f(&mut res, &mut vs, boxed.user_data()) };
             }
         };
@@ -570,6 +580,7 @@ ffi_fn! {
                 let mut snap = Discord_DiscordClientGuildVoiceSnapshot {
                     opaque: box_opaque(GuildVoiceSnapshotData::default()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback expecting valid result and snapshot pointers.
                 unsafe { f(&mut res, &mut snap, boxed.user_data()) };
             }
         };
@@ -595,6 +606,7 @@ ffi_fn! {
                 let mut res = Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
                 unsafe { f(&mut res, Discord_GuildChannelSpan::default(), boxed.user_data()) };
             }
         };

@@ -41,11 +41,13 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `ActivityManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<ActivityManagerObj>(), |m| m.core) }) else {
             return;
         };
         let data = callback_data as usize;
         let mut st = lock_sdk(&core.state, "discord.activity");
+        // SAFETY: Caller passes a valid activity struct matching `st.version`, or null.
         let parsed = unsafe { ActivityData::from_ptr(activity, st.version) };
         let res = match parsed {
             Some(act) => {
@@ -65,6 +67,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `ActivityManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<ActivityManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -84,6 +87,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `ActivityManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<ActivityManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -121,6 +125,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `ActivityManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<ActivityManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -155,6 +160,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `ActivityManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<ActivityManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -174,6 +180,7 @@ ffi_fn! {
                 && let Some(on_join) = events.and_then(|e| e.on_activity_join)
                 && let Ok(c) = CString::new(sec)
             {
+                // SAFETY: Callback receives valid `event_data` and NUL-terminated secret string.
                 unsafe { on_join(event_data as *mut c_void, c.as_ptr()) };
             }
         });
@@ -199,6 +206,7 @@ ffi_fn! {
         filter_data: *mut c_void,
         filter: RelationshipFilterFn,
     ) {
+        // SAFETY: `mgr` is the `RelationshipManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<RelationshipManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -213,9 +221,11 @@ ffi_fn! {
                 .filter(|r| {
                     if version >= DISCORD_VERSION_3 {
                         let mut c = r.to_v3(app_id);
+                        // SAFETY: `c` matches the v3 layout expected by the filter callback.
                         unsafe { f(filter_data, (&mut c as *mut super::super::abi::DiscordRelationshipV3).cast()) }
                     } else {
                         let mut c = r.to_v2(app_id);
+                        // SAFETY: `c` matches the v2 layout expected by the filter callback.
                         unsafe { f(filter_data, (&mut c as *mut super::super::abi::DiscordRelationshipV2).cast()) }
                     }
                 })
@@ -233,10 +243,12 @@ ffi_fn! {
         if count.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `RelationshipManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<RelationshipManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
         let n = lock_sdk(&core.state, "discord.rel").filtered_relationships.len() as i32;
+        // SAFETY: Non-null `count` is the out-parameter provided by the caller.
         unsafe { *count = n };
         DISCORD_RESULT_OK
     }
@@ -251,6 +263,7 @@ ffi_fn! {
         if relationship.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `RelationshipManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<RelationshipManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -258,6 +271,7 @@ ffi_fn! {
         let Some(r) = st.relationships.iter().find(|r| r.user_id == user_id) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
+        // SAFETY: Non-null `relationship` is the out-parameter matching `st.version`.
         unsafe { r.write_to(relationship, st.version, st.client_id) };
         DISCORD_RESULT_OK
     }
@@ -272,6 +286,7 @@ ffi_fn! {
         if relationship.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `RelationshipManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<RelationshipManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -279,6 +294,7 @@ ffi_fn! {
         let Some(r) = st.filtered_relationships.get(index as usize) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
+        // SAFETY: Non-null `relationship` is the out-parameter matching `st.version`.
         unsafe { r.write_to(relationship, st.version, st.client_id) };
         DISCORD_RESULT_OK
     }
@@ -304,6 +320,7 @@ ffi_fn! {
         if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `txn` points to a live `LobbyTransactionObj` created by this module.
         unsafe { (*txn.cast::<LobbyTransactionObj>()).lobby_type = Some(lobby_type) };
         DISCORD_RESULT_OK
     }
@@ -314,6 +331,7 @@ ffi_fn! {
         if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `txn` points to a live `LobbyTransactionObj` created by this module.
         unsafe { (*txn.cast::<LobbyTransactionObj>()).owner_id = Some(owner_id) };
         DISCORD_RESULT_OK
     }
@@ -324,6 +342,7 @@ ffi_fn! {
         if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `txn` points to a live `LobbyTransactionObj` created by this module.
         unsafe { (*txn.cast::<LobbyTransactionObj>()).capacity = Some(capacity) };
         DISCORD_RESULT_OK
     }
@@ -343,6 +362,7 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         let v = read_cstr(value);
+        // SAFETY: Non-null `txn` points to a live `LobbyTransactionObj` created by this module.
         unsafe { (*txn.cast::<LobbyTransactionObj>()).meta_ops.push(MetaOp::Set(k, v)) };
         DISCORD_RESULT_OK
     }
@@ -360,6 +380,7 @@ ffi_fn! {
         if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `txn` points to a live `LobbyTransactionObj` created by this module.
         unsafe { (*txn.cast::<LobbyTransactionObj>()).meta_ops.push(MetaOp::Delete(k)) };
         DISCORD_RESULT_OK
     }
@@ -370,6 +391,7 @@ ffi_fn! {
         if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `txn` points to a live `LobbyTransactionObj` created by this module.
         unsafe { (*txn.cast::<LobbyTransactionObj>()).locked = Some(locked) };
         DISCORD_RESULT_OK
     }
@@ -396,6 +418,7 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         let v = read_cstr(value);
+        // SAFETY: Non-null `txn` points to a live `LobbyMemberTransactionObj` created by this module.
         unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).meta_ops.push(MetaOp::Set(k, v)) };
         DISCORD_RESULT_OK
     }
@@ -413,6 +436,7 @@ ffi_fn! {
         if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `txn` points to a live `LobbyMemberTransactionObj` created by this module.
         unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).meta_ops.push(MetaOp::Delete(k)) };
         DISCORD_RESULT_OK
     }
@@ -438,6 +462,7 @@ ffi_fn! {
         if q.is_null() || key.is_null() || value.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `q` points to a live `LobbySearchQueryObj` created by this module.
         unsafe {
             (*q.cast::<LobbySearchQueryObj>()).filters.push(SearchFilter {
                 key: read_cstr(key),
@@ -460,6 +485,7 @@ ffi_fn! {
         if q.is_null() || key.is_null() || value.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `q` points to a live `LobbySearchQueryObj` created by this module.
         unsafe {
             (*q.cast::<LobbySearchQueryObj>()).sort = Some(SearchSort {
                 key: read_cstr(key),
@@ -476,6 +502,7 @@ ffi_fn! {
         if q.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `q` points to a live `LobbySearchQueryObj` created by this module.
         unsafe { (*q.cast::<LobbySearchQueryObj>()).limit = Some(limit) };
         DISCORD_RESULT_OK
     }
@@ -486,6 +513,7 @@ ffi_fn! {
         if q.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `q` points to a live `LobbySearchQueryObj` created by this module.
         unsafe { (*q.cast::<LobbySearchQueryObj>()).distance = distance };
         DISCORD_RESULT_OK
     }

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, JoinResult, Lobby, MemberStatus};
+use peerparty_core::{Event, JoinResult, Lobby, MemberStatus, PeerId};
 
 use abi::{
     DISCORD_ACTIVITY_ACTION_JOIN, DISCORD_RESULT_INVALID_PAYLOAD, DISCORD_RESULT_INVALID_VERSION,
@@ -90,10 +90,18 @@ ffi_fn! {
         result: *mut *mut IDiscordCore,
     ) -> i32 {
         let _err = LastErrorGuard::new();
+        // SAFETY: Caller passes the DiscordCreate ABI pointers (`params`, `result`).
         unsafe { create_core(version, params, result) }
     }
 }
 
+/// Creates a local `IDiscordCore` backed by PeerParty's LAN engine.
+///
+/// # Safety
+///
+/// When non-null, `params` must point to a valid `DiscordCreateParams` (and any non-null
+/// event-table pointers inside it must be readable for their respective `IDiscord*Events`
+/// structs), and `result` must be writable and properly aligned for `*mut IDiscordCore`.
 pub(crate) unsafe fn create_core(
     version: DiscordVersion,
     params: *mut DiscordCreateParams,
@@ -106,17 +114,26 @@ pub(crate) unsafe fn create_core(
         log!("discord: unsupported DiscordCreate version {version}");
         return DISCORD_RESULT_INVALID_VERSION;
     }
+    // SAFETY: Non-null `params` is guaranteed readable by the caller contract.
     let p = unsafe { &*params };
     let mut st = State::new(version, p.client_id);
     st.event_data = p.event_data as usize;
+    // SAFETY: Each event-table pointer is checked non-null and copied by value per contract.
     st.user_events = unsafe { (!p.user_events.is_null()).then(|| *p.user_events) };
+    // SAFETY: Non-null `activity_events` is readable per caller contract.
     st.activity_events = unsafe { (!p.activity_events.is_null()).then(|| *p.activity_events) };
+    // SAFETY: Non-null `relationship_events` is readable per caller contract.
     st.relationship_events =
         unsafe { (!p.relationship_events.is_null()).then(|| *p.relationship_events) };
+    // SAFETY: Non-null `lobby_events` is readable per caller contract.
     st.lobby_events = unsafe { (!p.lobby_events.is_null()).then(|| *p.lobby_events) };
+    // SAFETY: Non-null `network_events` is readable per caller contract.
     st.network_events = unsafe { (!p.network_events.is_null()).then(|| *p.network_events) };
+    // SAFETY: Non-null `overlay_events` is readable per caller contract.
     st.overlay_events = unsafe { (!p.overlay_events.is_null()).then(|| *p.overlay_events) };
+    // SAFETY: Non-null `voice_events` is readable per caller contract.
     st.voice_events = unsafe { (!p.voice_events.is_null()).then(|| *p.voice_events) };
+    // SAFETY: Non-null `achievement_events` is readable per caller contract.
     st.achievement_events =
         unsafe { (!p.achievement_events.is_null()).then(|| *p.achievement_events) };
 
@@ -193,6 +210,7 @@ pub(crate) unsafe fn create_core(
     if lan().is_some() {
         lock_sdk(&state, "discord.init").publish_presence();
     }
+    // SAFETY: Non-null `result` is guaranteed writable by the caller contract.
     unsafe { *result = leaked.cast::<IDiscordCore>() };
     log!(
         "discord: created local IDiscordCore (v{version}, client_id={})",
@@ -216,14 +234,17 @@ pub(crate) fn pump_core(core: &CoreObject) {
             let route = my_route_data();
             st.push_cb(move || {
                 if let Some(f) = user_events.and_then(|e| e.on_current_user_update) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
                     unsafe { f(event_data as *mut c_void) };
                 }
                 if let Some(f) = rel_events.and_then(|e| e.on_refresh) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
                     unsafe { f(event_data as *mut c_void) };
                 }
                 if let Some(f) = net_events.and_then(|e| e.on_route_update)
                     && let Ok(c) = CString::new(route)
                 {
+                    // SAFETY: Callback receives valid `event_data` and NUL-terminated route string.
                     unsafe { f(event_data as *mut c_void, c.as_ptr()) };
                 }
             });
@@ -264,6 +285,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     let mut body = pkt.data[8..].to_vec();
                     st.push_cb(move || {
                         if let Some(on_msg) = lobby_events.and_then(|e| e.on_lobby_message) {
+                            // SAFETY: `body` lives for the duration of the callback call.
                             unsafe {
                                 on_msg(
                                     event_data as *mut c_void,
@@ -283,6 +305,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     let mut body = pkt.data[8..].to_vec();
                     st.push_cb(move || {
                         if let Some(on_net) = lobby_events.and_then(|e| e.on_network_message) {
+                            // SAFETY: `body` lives for the duration of the callback call.
                             unsafe {
                                 on_net(
                                     event_data as *mut c_void,
@@ -300,6 +323,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     let mut body = pkt.data;
                     st.push_cb(move || {
                         if let Some(on_msg) = net_events.and_then(|e| e.on_message) {
+                            // SAFETY: `body` lives for the duration of the callback call.
                             unsafe {
                                 on_msg(
                                     event_data as *mut c_void,
@@ -334,114 +358,14 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             let rel_events = st.relationship_events;
             st.push_cb(move || {
                 if let Some(f) = rel_events.and_then(|e| e.on_refresh) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
                     unsafe { f(event_data as *mut c_void) };
                 }
             });
         }
-        Event::PresenceChanged(peer) => {
-            st.refresh_relationships();
-            let uid = discord_user_id(peer);
-            let rel = st.relationships.iter().find(|r| r.user_id == uid).cloned();
-            let rel_events = st.relationship_events;
-            let version = st.version;
-            let app_id = st.client_id;
-            if let Some(rel) = rel {
-                st.push_cb(move || {
-                    if let Some(f) = rel_events.and_then(|e| e.on_relationship_update) {
-                        if version >= DISCORD_VERSION_3 {
-                            let mut c = rel.to_v3(app_id);
-                            unsafe {
-                                f(
-                                    event_data as *mut c_void,
-                                    (&mut c as *mut abi::DiscordRelationshipV3).cast(),
-                                )
-                            };
-                        } else {
-                            let mut c = rel.to_v2(app_id);
-                            unsafe {
-                                f(
-                                    event_data as *mut c_void,
-                                    (&mut c as *mut abi::DiscordRelationshipV2).cast(),
-                                )
-                            };
-                        }
-                    }
-                });
-            }
-        }
-        Event::SearchDone { search, results } => {
-            let Some(pending) = st.pending_searches.remove(&search) else {
-                return;
-            };
-            let lan_ref = lan();
-            let mut locals: Vec<LocalLobby> = results
-                .iter()
-                .filter(|l| l.namespace == NS)
-                .map(|l| LocalLobby::from_lan_lobby(l, false, lan_ref))
-                .filter(|l| lobby_matches_filters(l, &pending.filters))
-                .collect();
-            sort_search_results(&mut locals, pending.sort.as_ref());
-            if let Some(lim) = pending.limit {
-                locals.truncate(lim as usize);
-            }
-            let mut ids = Vec::with_capacity(locals.len());
-            for local in locals {
-                ids.push(local.id);
-                st.lan_to_discord_lobby
-                    .insert(local.lan_id.clone(), local.id);
-                // Preserve `connected: true` if we're already in this lobby.
-                if let Some(existing) = st.lobbies.get(&local.id)
-                    && existing.connected
-                {
-                    continue;
-                }
-                st.lobbies.insert(local.id, local);
-            }
-            st.search_results = ids;
-            let cb_data = pending.callback_data;
-            let cb = pending.callback;
-            st.push_cb(move || {
-                if let Some(f) = cb {
-                    unsafe { f(cb_data as *mut c_void, DISCORD_RESULT_OK) };
-                }
-            });
-        }
-        Event::JoinDone { lobby, result } => {
-            let Some(waiters) = st.pending_joins.remove(&lobby) else {
-                return;
-            };
-            let lan_ref = lan();
-            let (code, c_lobby) = match result {
-                JoinResult::Ok => {
-                    if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
-                        let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
-                        let c = local.to_c();
-                        st.lan_to_discord_lobby
-                            .insert(local.lan_id.clone(), local.id);
-                        st.lobbies.insert(local.id, local);
-                        (DISCORD_RESULT_OK, c)
-                    } else {
-                        (DISCORD_RESULT_NOT_FOUND, DiscordLobby::default())
-                    }
-                }
-                JoinResult::Full => (DISCORD_RESULT_LOBBY_FULL, DiscordLobby::default()),
-                _ => (DISCORD_RESULT_NOT_FOUND, DiscordLobby::default()),
-            };
-            for w in waiters {
-                let cb = w.callback;
-                let data = w.callback_data;
-                let mut out = c_lobby;
-                if code == DISCORD_RESULT_OK && out.id == 0 {
-                    out.id = w.discord_id;
-                }
-                st.push_cb(move || {
-                    if let Some(f) = cb {
-                        let mut l = out;
-                        unsafe { f(data as *mut c_void, code, &mut l) };
-                    }
-                });
-            }
-        }
+        Event::PresenceChanged(peer) => handle_presence_changed(st, peer),
+        Event::SearchDone { search, results } => handle_search_done(st, search, results),
+        Event::JoinDone { lobby, result } => handle_join_done(st, lobby, result),
         Event::LobbyUpdated { lobby } => {
             let lan_ref = lan();
             let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) else {
@@ -457,6 +381,7 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             let lobby_events = st.lobby_events;
             st.push_cb(move || {
                 if let Some(f) = lobby_events.and_then(|e| e.on_lobby_update) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
                     unsafe { f(event_data as *mut c_void, lid) };
                 }
             });
@@ -465,86 +390,7 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             lobby,
             member,
             status,
-        } => {
-            let lan_ref = lan();
-            let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
-            let known_discord = st.lan_to_discord_lobby.contains_key(&lobby);
-            let is_discord_ns = lan_lobby.as_ref().is_some_and(|l| l.namespace == NS);
-            if !known_discord && !is_discord_ns {
-                return;
-            }
-            let mut lid = st
-                .lan_to_discord_lobby
-                .get(&lobby)
-                .copied()
-                .unwrap_or_else(|| discord_lobby_id(&lobby));
-            let uid = discord_user_id(member);
-            if let Some(l) = &lan_lobby
-                && l.namespace == NS
-            {
-                let local = LocalLobby::from_lan_lobby(l, true, lan_ref);
-                lid = local.id;
-                st.lan_to_discord_lobby
-                    .insert(local.lan_id.clone(), local.id);
-                st.lobbies.insert(local.id, local);
-            }
-            let lobby_events = st.lobby_events;
-            match status {
-                MemberStatus::Joined => {
-                    st.push_cb(move || {
-                        if let Some(f) = lobby_events.and_then(|e| e.on_member_connect) {
-                            unsafe { f(event_data as *mut c_void, lid, uid) };
-                        }
-                    });
-                }
-                MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
-                    let is_self = lan_ref.map_or_else(|| uid == my_user_id(), |l| l.me() == member);
-                    let still_in_lobby = lan_lobby
-                        .as_ref()
-                        .is_some_and(|l| l.members.iter().any(|m| m.id == member));
-                    if is_self && !still_in_lobby {
-                        if let Some(local) = st.lobbies.get_mut(&lid) {
-                            local.connected = false;
-                            local.members.retain(|&m| m != uid);
-                            local.member_names.remove(&uid);
-                            local.member_metadata.remove(&uid);
-                        }
-                        st.lobby_network_connected.remove(&lid);
-                        st.lobby_channels.retain(|&(id, _), _| id != lid);
-                    } else if !is_self
-                        && lan_lobby.is_none()
-                        && let Some(local) = st.lobbies.get_mut(&lid)
-                    {
-                        local.members.retain(|&m| m != uid);
-                        local.member_names.remove(&uid);
-                        local.member_metadata.remove(&uid);
-                    }
-                    st.push_cb(move || {
-                        if let Some(f) = lobby_events.and_then(|e| e.on_member_disconnect) {
-                            unsafe { f(event_data as *mut c_void, lid, uid) };
-                        }
-                    });
-                }
-                MemberStatus::Closed => {
-                    st.lobbies.remove(&lid);
-                    st.lan_to_discord_lobby.remove(&lobby);
-                    st.lobby_network_connected.remove(&lid);
-                    st.lobby_channels.retain(|&(id, _), _| id != lid);
-                    st.push_cb(move || {
-                        if let Some(f) = lobby_events.and_then(|e| e.on_lobby_delete) {
-                            unsafe { f(event_data as *mut c_void, lid, 0) };
-                        }
-                    });
-                }
-                MemberStatus::Promoted => {
-                    st.push_cb(move || {
-                        if let Some(f) = lobby_events.and_then(|e| e.on_lobby_update) {
-                            unsafe { f(event_data as *mut c_void, lid) };
-                        }
-                    });
-                }
-            }
-        }
+        } => handle_member_status(st, lobby, member, status),
         Event::MemberUpdated { lobby, member } => {
             let lan_ref = lan();
             let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
@@ -570,6 +416,7 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             let lobby_events = st.lobby_events;
             st.push_cb(move || {
                 if let Some(f) = lobby_events.and_then(|e| e.on_member_update) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
                     unsafe { f(event_data as *mut c_void, lid, uid) };
                 }
             });
@@ -578,81 +425,285 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             from,
             connect,
             lobby,
-        } => {
-            if lobby.as_ref().is_some_and(|l| l.namespace != NS) {
-                return;
-            }
-            let secret = if !connect.is_empty() {
-                connect.clone()
-            } else if let Some(l) = &lobby
-                && l.namespace == NS
-            {
-                LocalLobby::from_lan_lobby(l, false, lan()).activity_secret()
-            } else {
-                return;
-            };
-            let decision = invite::decision(from, &secret, lobby.as_ref());
-            let sender_uid = discord_user_id(from);
-            let sender_name = lan()
-                .and_then(|l| l.peer_name(from))
-                .unwrap_or_else(|| "Player".into());
-            st.ids.insert(sender_uid, from);
-            st.pending_invites.insert(sender_uid, secret.clone());
+        } => handle_invite(st, from, connect, lobby),
+        Event::ChanRequest { .. } | Event::ChanOpen { .. } | Event::ChanClosed { .. } => {}
+    }
+}
 
-            let act_events = st.activity_events;
-            let version = st.version;
-            let app_id = st.client_id;
-            let mut act = ActivityData {
-                application_id: app_id,
-                secret_join: secret.clone(),
-                ..Default::default()
-            };
-            if let Some(l) = lan() {
-                act = ActivityData::from_presence_kv(&l.presence(from), app_id);
-                if act.secret_join.is_empty() {
-                    act.secret_join = secret.clone();
+fn handle_presence_changed(st: &mut State, peer: PeerId) {
+    let event_data = st.event_data;
+    st.refresh_relationships();
+    let uid = discord_user_id(peer);
+    let rel = st.relationships.iter().find(|r| r.user_id == uid).cloned();
+    let rel_events = st.relationship_events;
+    let version = st.version;
+    let app_id = st.client_id;
+    if let Some(rel) = rel {
+        st.push_cb(move || {
+            if let Some(f) = rel_events.and_then(|e| e.on_relationship_update) {
+                if version >= DISCORD_VERSION_3 {
+                    let mut c = rel.to_v3(app_id);
+                    // SAFETY: `c` matches the v3 layout expected by the game callback.
+                    unsafe {
+                        f(
+                            event_data as *mut c_void,
+                            (&mut c as *mut abi::DiscordRelationshipV3).cast(),
+                        )
+                    };
+                } else {
+                    let mut c = rel.to_v2(app_id);
+                    // SAFETY: `c` matches the v2 layout expected by the game callback.
+                    unsafe {
+                        f(
+                            event_data as *mut c_void,
+                            (&mut c as *mut abi::DiscordRelationshipV2).cast(),
+                        )
+                    };
                 }
             }
-            let deliver_received = decision.received();
-            let deliver_accept = decision.accept();
+        });
+    }
+}
+
+fn handle_search_done(st: &mut State, search: u64, results: Vec<Lobby>) {
+    let Some(pending) = st.pending_searches.remove(&search) else {
+        return;
+    };
+    let lan_ref = lan();
+    let mut locals: Vec<LocalLobby> = results
+        .iter()
+        .filter(|l| l.namespace == NS)
+        .map(|l| LocalLobby::from_lan_lobby(l, false, lan_ref))
+        .filter(|l| lobby_matches_filters(l, &pending.filters))
+        .collect();
+    sort_search_results(&mut locals, pending.sort.as_ref());
+    if let Some(lim) = pending.limit {
+        locals.truncate(lim as usize);
+    }
+    let mut ids = Vec::with_capacity(locals.len());
+    for local in locals {
+        ids.push(local.id);
+        st.lan_to_discord_lobby
+            .insert(local.lan_id.clone(), local.id);
+        // Preserve `connected: true` if we're already in this lobby.
+        if let Some(existing) = st.lobbies.get(&local.id)
+            && existing.connected
+        {
+            continue;
+        }
+        st.lobbies.insert(local.id, local);
+    }
+    st.search_results = ids;
+    let cb_data = pending.callback_data;
+    let cb = pending.callback;
+    st.push_cb(move || {
+        if let Some(f) = cb {
+            // SAFETY: Callback pointer and `cb_data` come from the game's search request.
+            unsafe { f(cb_data as *mut c_void, DISCORD_RESULT_OK) };
+        }
+    });
+}
+
+fn handle_join_done(st: &mut State, lobby: String, result: JoinResult) {
+    let Some(waiters) = st.pending_joins.remove(&lobby) else {
+        return;
+    };
+    let lan_ref = lan();
+    let (code, c_lobby) = match result {
+        JoinResult::Ok => {
+            if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
+                let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
+                let c = local.to_c();
+                st.lan_to_discord_lobby
+                    .insert(local.lan_id.clone(), local.id);
+                st.lobbies.insert(local.id, local);
+                (DISCORD_RESULT_OK, c)
+            } else {
+                (DISCORD_RESULT_NOT_FOUND, DiscordLobby::default())
+            }
+        }
+        JoinResult::Full => (DISCORD_RESULT_LOBBY_FULL, DiscordLobby::default()),
+        _ => (DISCORD_RESULT_NOT_FOUND, DiscordLobby::default()),
+    };
+    for w in waiters {
+        let cb = w.callback;
+        let data = w.callback_data;
+        let mut out = c_lobby;
+        if code == DISCORD_RESULT_OK && out.id == 0 {
+            out.id = w.discord_id;
+        }
+        st.push_cb(move || {
+            if let Some(f) = cb {
+                let mut l = out;
+                // SAFETY: `l` lives for the duration of the callback call.
+                unsafe { f(data as *mut c_void, code, &mut l) };
+            }
+        });
+    }
+}
+
+fn handle_member_status(st: &mut State, lobby: String, member: PeerId, status: MemberStatus) {
+    let event_data = st.event_data;
+    let lan_ref = lan();
+    let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
+    let known_discord = st.lan_to_discord_lobby.contains_key(&lobby);
+    let is_discord_ns = lan_lobby.as_ref().is_some_and(|l| l.namespace == NS);
+    if !known_discord && !is_discord_ns {
+        return;
+    }
+    let mut lid = st
+        .lan_to_discord_lobby
+        .get(&lobby)
+        .copied()
+        .unwrap_or_else(|| discord_lobby_id(&lobby));
+    let uid = discord_user_id(member);
+    if let Some(l) = &lan_lobby
+        && l.namespace == NS
+    {
+        let local = LocalLobby::from_lan_lobby(l, true, lan_ref);
+        lid = local.id;
+        st.lan_to_discord_lobby
+            .insert(local.lan_id.clone(), local.id);
+        st.lobbies.insert(local.id, local);
+    }
+    let lobby_events = st.lobby_events;
+    match status {
+        MemberStatus::Joined => {
             st.push_cb(move || {
-                let Some(tbl) = act_events else {
-                    return;
-                };
-                if deliver_received && let Some(on_inv) = tbl.on_activity_invite {
-                    let mut user = make_user(sender_uid, &sender_name);
-                    if version >= DISCORD_VERSION_3 {
-                        let mut c = act.to_v3(app_id);
-                        unsafe {
-                            on_inv(
-                                event_data as *mut c_void,
-                                DISCORD_ACTIVITY_ACTION_JOIN,
-                                &mut user,
-                                (&mut c as *mut abi::DiscordActivityV3).cast(),
-                            );
-                        }
-                    } else {
-                        let mut c = act.to_v2(app_id);
-                        unsafe {
-                            on_inv(
-                                event_data as *mut c_void,
-                                DISCORD_ACTIVITY_ACTION_JOIN,
-                                &mut user,
-                                (&mut c as *mut abi::DiscordActivityV2).cast(),
-                            );
-                        }
-                    }
-                }
-                if deliver_accept
-                    && let Some(on_join) = tbl.on_activity_join
-                    && let Ok(c) = CString::new(secret)
-                {
-                    unsafe { on_join(event_data as *mut c_void, c.as_ptr()) };
+                if let Some(f) = lobby_events.and_then(|e| e.on_member_connect) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
+                    unsafe { f(event_data as *mut c_void, lid, uid) };
                 }
             });
         }
-        Event::ChanRequest { .. } | Event::ChanOpen { .. } | Event::ChanClosed { .. } => {}
+        MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
+            let is_self = lan_ref.map_or_else(|| uid == my_user_id(), |l| l.me() == member);
+            let still_in_lobby = lan_lobby
+                .as_ref()
+                .is_some_and(|l| l.members.iter().any(|m| m.id == member));
+            if is_self && !still_in_lobby {
+                if let Some(local) = st.lobbies.get_mut(&lid) {
+                    local.connected = false;
+                    local.members.retain(|&m| m != uid);
+                    local.member_names.remove(&uid);
+                    local.member_metadata.remove(&uid);
+                }
+                st.lobby_network_connected.remove(&lid);
+                st.lobby_channels.retain(|&(id, _), _| id != lid);
+            } else if !is_self
+                && lan_lobby.is_none()
+                && let Some(local) = st.lobbies.get_mut(&lid)
+            {
+                local.members.retain(|&m| m != uid);
+                local.member_names.remove(&uid);
+                local.member_metadata.remove(&uid);
+            }
+            st.push_cb(move || {
+                if let Some(f) = lobby_events.and_then(|e| e.on_member_disconnect) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
+                    unsafe { f(event_data as *mut c_void, lid, uid) };
+                }
+            });
+        }
+        MemberStatus::Closed => {
+            st.lobbies.remove(&lid);
+            st.lan_to_discord_lobby.remove(&lobby);
+            st.lobby_network_connected.remove(&lid);
+            st.lobby_channels.retain(|&(id, _), _| id != lid);
+            st.push_cb(move || {
+                if let Some(f) = lobby_events.and_then(|e| e.on_lobby_delete) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
+                    unsafe { f(event_data as *mut c_void, lid, 0) };
+                }
+            });
+        }
+        MemberStatus::Promoted => {
+            st.push_cb(move || {
+                if let Some(f) = lobby_events.and_then(|e| e.on_lobby_update) {
+                    // SAFETY: Callback pointer and `event_data` come from the game's create params.
+                    unsafe { f(event_data as *mut c_void, lid) };
+                }
+            });
+        }
     }
+}
+
+fn handle_invite(st: &mut State, from: PeerId, connect: String, lobby: Option<Lobby>) {
+    let event_data = st.event_data;
+    if lobby.as_ref().is_some_and(|l| l.namespace != NS) {
+        return;
+    }
+    let secret = if !connect.is_empty() {
+        connect.clone()
+    } else if let Some(l) = &lobby
+        && l.namespace == NS
+    {
+        LocalLobby::from_lan_lobby(l, false, lan()).activity_secret()
+    } else {
+        return;
+    };
+    let decision = invite::decision(from, &secret, lobby.as_ref());
+    let sender_uid = discord_user_id(from);
+    let sender_name = lan()
+        .and_then(|l| l.peer_name(from))
+        .unwrap_or_else(|| "Player".into());
+    st.ids.insert(sender_uid, from);
+    st.pending_invites.insert(sender_uid, secret.clone());
+
+    let act_events = st.activity_events;
+    let version = st.version;
+    let app_id = st.client_id;
+    let mut act = ActivityData {
+        application_id: app_id,
+        secret_join: secret.clone(),
+        ..Default::default()
+    };
+    if let Some(l) = lan() {
+        act = ActivityData::from_presence_kv(&l.presence(from), app_id);
+        if act.secret_join.is_empty() {
+            act.secret_join = secret.clone();
+        }
+    }
+    let deliver_received = decision.received();
+    let deliver_accept = decision.accept();
+    st.push_cb(move || {
+        let Some(tbl) = act_events else {
+            return;
+        };
+        if deliver_received && let Some(on_inv) = tbl.on_activity_invite {
+            let mut user = make_user(sender_uid, &sender_name);
+            if version >= DISCORD_VERSION_3 {
+                let mut c = act.to_v3(app_id);
+                // SAFETY: `user` and `c` (v3 layout) live for the duration of the callback call.
+                unsafe {
+                    on_inv(
+                        event_data as *mut c_void,
+                        DISCORD_ACTIVITY_ACTION_JOIN,
+                        &mut user,
+                        (&mut c as *mut abi::DiscordActivityV3).cast(),
+                    );
+                }
+            } else {
+                let mut c = act.to_v2(app_id);
+                // SAFETY: `user` and `c` (v2 layout) live for the duration of the callback call.
+                unsafe {
+                    on_inv(
+                        event_data as *mut c_void,
+                        DISCORD_ACTIVITY_ACTION_JOIN,
+                        &mut user,
+                        (&mut c as *mut abi::DiscordActivityV2).cast(),
+                    );
+                }
+            }
+        }
+        if deliver_accept
+            && let Some(on_join) = tbl.on_activity_join
+            && let Ok(c) = CString::new(secret)
+        {
+            // SAFETY: Callback receives valid `event_data` and NUL-terminated secret string.
+            unsafe { on_join(event_data as *mut c_void, c.as_ptr()) };
+        }
+    });
 }
 
 /// Our published Discord activity join secret, if any (for PeerParty overlay invites).
@@ -695,6 +746,7 @@ pub fn overlay_changed(visible: bool) {
     let locked = !visible;
     st.push_cb(move || {
         if let Some(on_toggle) = events.on_toggle {
+            // SAFETY: Callback pointer and `event_data` come from the game's create params.
             unsafe { on_toggle(event_data as *mut c_void, locked) };
         }
     });

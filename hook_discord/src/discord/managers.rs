@@ -44,6 +44,12 @@ pub(super) use super::state::{
 pub(super) use crate::sys::ffi::ffi_fn;
 pub(super) use crate::{invite, ipc, log, net, overlay};
 
+/// Resolves the owning `CoreObject` from a manager object pointer.
+///
+/// # Safety
+///
+/// When non-null, `mgr` must point to a live manager wrapper object embedded inside
+/// a live `CoreObject` whose `core` field points to that `CoreObject`.
 pub(super) unsafe fn core_of_mgr<'a, T>(
     mgr: *mut T,
     get_core: impl FnOnce(&T) -> *mut CoreObject,
@@ -51,10 +57,12 @@ pub(super) unsafe fn core_of_mgr<'a, T>(
     if mgr.is_null() {
         return None;
     }
+    // SAFETY: Caller guarantees non-null `mgr` points to a live manager wrapper.
     let c = get_core(unsafe { &*mgr });
     if c.is_null() {
         None
     } else {
+        // SAFETY: Caller guarantees `c` points to a live `CoreObject`.
         Some(unsafe { &*c })
     }
 }
@@ -68,6 +76,11 @@ pub(super) const MAX_STORAGE_WRITE_LEN: usize = 16 * 1024 * 1024;
 
 /// Validates a game-supplied `(ptr, len)` byte buffer against `max_len`, `isize::MAX`,
 /// address wraparound, and memory readability before creating a slice.
+///
+/// # Safety
+///
+/// When `len > 0` and `ptr` is readable, the bytes must remain valid and unmodified
+/// for the lifetime `'a`.
 pub(super) unsafe fn bounded_payload<'a>(
     ptr: *const u8,
     len: u32,
@@ -83,11 +96,13 @@ pub(super) unsafe fn bounded_payload<'a>(
     if !crate::sys::read::readable(ptr as usize, len) {
         return None;
     }
+    // SAFETY: `ptr` was checked non-null, bounded by `max_len`, and readable for `len` bytes.
     unsafe { crate::sys::ffi::bounded_bytes(ptr, len, max_len) }
 }
 
 pub(super) fn invoke_result(cb: ResultCallback, data: usize, result: i32) {
     if let Some(f) = cb {
+        // SAFETY: Callback pointer and `data` were supplied by the game for this operation.
         unsafe { f(data as *mut c_void, result) };
     }
 }
@@ -133,9 +148,11 @@ ffi_fn! {
             return;
         }
         let ptr = core.cast::<CoreObject>();
+        // SAFETY: `ptr` is a live `CoreObject` allocated by `create_core`.
         let was_active = clear_active_state_if(&unsafe { &*ptr }.state);
         // Leave any LAN lobbies this instance owned or joined and close open P2P peers.
         let (lan_ids, net_peers): (Vec<String>, Vec<PeerId>) = {
+            // SAFETY: `ptr` is still live and uniquely owned during `core_destroy`.
             let st = lock_sdk(&unsafe { &*ptr }.state, "discord.destroy");
             let lobbies = st
                 .lobbies
@@ -157,6 +174,7 @@ ffi_fn! {
                 net::set_presence("discord", Vec::new());
             }
         }
+        // SAFETY: `ptr` was created with `Box::into_raw` in `create_core` and is freed once.
         drop(unsafe { Box::from_raw(ptr) });
     }
 }
@@ -166,6 +184,7 @@ ffi_fn! {
         if core.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `core` is a live `CoreObject` allocated by `create_core`.
         let obj = unsafe { &*core.cast::<CoreObject>() };
         pump_core(obj);
         DISCORD_RESULT_OK
@@ -190,6 +209,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).app.vtable) }
     }
 }
@@ -200,6 +220,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).user.vtable) }
     }
 }
@@ -210,6 +231,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).image.vtable) }
     }
 }
@@ -222,6 +244,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).activity.vtable) }
     }
 }
@@ -234,6 +257,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).relationship.vtable) }
     }
 }
@@ -244,6 +268,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).lobby.vtable) }
     }
 }
@@ -256,6 +281,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).network.vtable) }
     }
 }
@@ -268,6 +294,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).overlay.vtable) }
     }
 }
@@ -280,6 +307,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).storage.vtable) }
     }
 }
@@ -290,6 +318,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).store.vtable) }
     }
 }
@@ -300,6 +329,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).voice.vtable) }
     }
 }
@@ -312,6 +342,7 @@ ffi_fn! {
             return std::ptr::null_mut();
         }
         let obj = core.cast::<CoreObject>();
+        // SAFETY: Non-null `core` points to a live `CoreObject`.
         unsafe { std::ptr::addr_of_mut!((*obj).achievement.vtable) }
     }
 }
@@ -337,6 +368,7 @@ ffi_fn! {
         callback: ResultCallback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `AppManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<AppManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.app").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_OK);
@@ -370,10 +402,12 @@ ffi_fn! {
         callback: OAuth2Callback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `AppManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<AppManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.app").push_cb(move || {
                 if let Some(f) = callback {
                     let mut tok = DiscordOAuth2Token::default();
+                    // SAFETY: Callback pointer and `data` come from the game; `tok` is live.
                     unsafe { f(data as *mut c_void, DISCORD_RESULT_SERVICE_UNAVAILABLE, &mut tok) };
                 }
             });
@@ -388,9 +422,11 @@ ffi_fn! {
         callback: TicketCallback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `AppManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<AppManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.app").push_cb(move || {
                 if let Some(f) = callback {
+                    // SAFETY: Callback receives valid `data` and a static NUL-terminated string.
                     unsafe { f(data as *mut c_void, DISCORD_RESULT_SERVICE_UNAVAILABLE, c"".as_ptr()) };
                 }
             });
@@ -419,6 +455,7 @@ ffi_fn! {
         if current_user.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `current_user` is the out-parameter provided by the caller.
         unsafe { *current_user = make_user(my_user_id(), &my_username()) };
         DISCORD_RESULT_OK
     }
@@ -431,6 +468,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: UserCallback,
     ) {
+        // SAFETY: `mgr` is the `UserManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<UserManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -449,9 +487,11 @@ ffi_fn! {
         st.push_cb(move || {
             if let Some(f) = callback {
                 match resolved {
+                    // SAFETY: Callback pointer and `data` come from the game; `u` is live.
                     Some(mut u) => unsafe { f(data as *mut c_void, DISCORD_RESULT_OK, &mut u) },
                     None => {
                         let mut u = DiscordUser::default();
+                        // SAFETY: Callback pointer and `data` come from the game; `u` is live.
                         unsafe { f(data as *mut c_void, DISCORD_RESULT_NOT_FOUND, &mut u) };
                     }
                 }
@@ -468,6 +508,7 @@ ffi_fn! {
         if premium_type.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `premium_type` is the out-parameter provided by the caller.
         unsafe { *premium_type = DISCORD_PREMIUM_TYPE_NONE };
         DISCORD_RESULT_OK
     }
@@ -482,6 +523,7 @@ ffi_fn! {
         if has_flag.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `has_flag` is the out-parameter provided by the caller.
         unsafe { *has_flag = false };
         DISCORD_RESULT_OK
     }
@@ -508,9 +550,11 @@ ffi_fn! {
         callback: ImageCallback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `ImageManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<ImageManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.image").push_cb(move || {
                 if let Some(f) = callback {
+                    // SAFETY: Callback pointer and `data` come from the game.
                     unsafe { f(data as *mut c_void, DISCORD_RESULT_NOT_FOUND, handle) };
                 }
             });
@@ -525,6 +569,7 @@ ffi_fn! {
         dimensions: *mut DiscordImageDimensions,
     ) -> i32 {
         if !dimensions.is_null() {
+            // SAFETY: Non-null `dimensions` is the out-parameter provided by the caller.
             unsafe { *dimensions = DiscordImageDimensions::default() };
         }
         DISCORD_RESULT_NOT_FETCHED

@@ -68,6 +68,7 @@ ffi_fn! {
         data_length: u32,
         read: *mut u32,
     ) -> i32 {
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -86,14 +87,17 @@ ffi_fn! {
         };
         if byte_len > data_length {
             if !read.is_null() {
+                // SAFETY: Non-null `read` is the out-parameter provided by the caller.
                 unsafe { *read = byte_len };
             }
             return DISCORD_RESULT_INSUFFICIENT_BUFFER;
         }
         if !data.is_null() && !bytes.is_empty() {
+            // SAFETY: Caller supplies a writable buffer of at least `data_length >= bytes.len()`.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
         }
         if !read.is_null() {
+            // SAFETY: Non-null `read` is the out-parameter provided by the caller.
             unsafe { *read = byte_len };
         }
         DISCORD_RESULT_OK
@@ -107,6 +111,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ReadAsyncCallback,
     ) {
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -119,6 +124,7 @@ ffi_fn! {
                 match outcome {
                     Ok(mut bytes) => {
                         if let Ok(len) = u32::try_from(bytes.len()) {
+                            // SAFETY: `bytes` lives for the duration of the callback call.
                             unsafe {
                                 f(
                                     cb_data as *mut c_void,
@@ -128,6 +134,7 @@ ffi_fn! {
                                 );
                             }
                         } else {
+                            // SAFETY: Callback pointer and `cb_data` come from the game.
                             unsafe {
                                 f(
                                     cb_data as *mut c_void,
@@ -138,6 +145,7 @@ ffi_fn! {
                             }
                         }
                     }
+                    // SAFETY: Callback pointer and `cb_data` come from the game.
                     Err(e) => unsafe {
                         f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0);
                     },
@@ -156,6 +164,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ReadAsyncCallback,
     ) {
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -170,9 +179,11 @@ ffi_fn! {
         lock_sdk(&core.state, "discord.storage").push_cb(move || {
             if let Some(f) = callback {
                 match outcome {
+                    // SAFETY: `slice` lives for the duration of the callback call.
                     Ok(mut slice) => unsafe {
                         f(cb_data as *mut c_void, DISCORD_RESULT_OK, slice.as_mut_ptr(), slice.len() as u32);
                     },
+                    // SAFETY: Callback pointer and `cb_data` come from the game.
                     Err(e) => unsafe {
                         f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0);
                     },
@@ -189,9 +200,11 @@ ffi_fn! {
         data: *mut u8,
         data_length: u32,
     ) -> i32 {
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        // SAFETY: `bounded_payload` checks null, length, and readability before creating a slice.
         let Some(bytes) = (unsafe { bounded_payload(data, data_length, MAX_STORAGE_WRITE_LEN) })
         else {
             return DISCORD_RESULT_INVALID_PAYLOAD;
@@ -222,8 +235,10 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: Forwards caller-supplied arguments directly to `storage_write`.
         let res = unsafe { storage_write(mgr, name, data, data_length) };
         let cb_data = callback_data as usize;
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.storage").push_cb(move || {
                 invoke_result(callback, cb_data, res);
@@ -237,6 +252,7 @@ ffi_fn! {
         mgr: *mut IDiscordStorageManager,
         name: *const c_char,
     ) -> i32 {
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -260,6 +276,7 @@ ffi_fn! {
         if exists.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -267,6 +284,7 @@ ffi_fn! {
             Ok(p) => p,
             Err(e) => return e,
         };
+        // SAFETY: Non-null `exists` is the out-parameter provided by the caller.
         unsafe { *exists = path.is_file() };
         DISCORD_RESULT_OK
     }
@@ -277,10 +295,13 @@ ffi_fn! {
         if count.is_null() {
             return;
         }
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
+            // SAFETY: Non-null `count` is the out-parameter provided by the caller.
             unsafe { *count = 0 };
             return;
         };
+        // SAFETY: Non-null `count` is the out-parameter provided by the caller.
         unsafe { *count = storage_list_files(core).len() as i32 };
     }
 }
@@ -294,6 +315,7 @@ ffi_fn! {
         if stat.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -321,6 +343,7 @@ ffi_fn! {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         write_fixed_cstr(&mut out.filename, &fname);
+        // SAFETY: Non-null `stat` is the out-parameter provided by the caller.
         unsafe { *stat = out };
         DISCORD_RESULT_OK
     }
@@ -335,6 +358,7 @@ ffi_fn! {
         if stat.is_null() || index < 0 {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -348,6 +372,7 @@ ffi_fn! {
             ..Default::default()
         };
         write_fixed_cstr(&mut out.filename, name);
+        // SAFETY: Non-null `stat` is the out-parameter provided by the caller.
         unsafe { *stat = out };
         DISCORD_RESULT_OK
     }
@@ -361,6 +386,7 @@ ffi_fn! {
         if path.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `StorageManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<StorageManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -398,6 +424,7 @@ ffi_fn! {
         callback: ResultCallback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `StoreManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<StoreManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.store").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_SERVICE_UNAVAILABLE);
@@ -409,6 +436,7 @@ ffi_fn! {
 ffi_fn! {
     unsafe extern "C" fn store_count_skus(_mgr: *mut IDiscordStoreManager, count: *mut i32) {
         if !count.is_null() {
+            // SAFETY: Non-null `count` is the out-parameter provided by the caller.
             unsafe { *count = 0 };
         }
     }
@@ -441,6 +469,7 @@ ffi_fn! {
         callback: ResultCallback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `StoreManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<StoreManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.store").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_SERVICE_UNAVAILABLE);
@@ -455,6 +484,7 @@ ffi_fn! {
         count: *mut i32,
     ) {
         if !count.is_null() {
+            // SAFETY: Non-null `count` is the out-parameter provided by the caller.
             unsafe { *count = 0 };
         }
     }
@@ -489,6 +519,7 @@ ffi_fn! {
         if has_entitlement.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: Non-null `has_entitlement` is the out-parameter provided by the caller.
         unsafe { *has_entitlement = false };
         DISCORD_RESULT_OK
     }
@@ -502,6 +533,7 @@ ffi_fn! {
         callback: ResultCallback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `StoreManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<StoreManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.store").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_SERVICE_UNAVAILABLE);
@@ -537,9 +569,11 @@ ffi_fn! {
         if input_mode.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        // SAFETY: Non-null `input_mode` is the out-parameter provided by the caller.
         unsafe { *input_mode = lock_sdk(&core.state, "discord.voice").voice_input_mode };
         DISCORD_RESULT_OK
     }
@@ -552,6 +586,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -570,9 +605,11 @@ ffi_fn! {
         if mute.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        // SAFETY: Non-null `mute` is the out-parameter provided by the caller.
         unsafe { *mute = lock_sdk(&core.state, "discord.voice").voice_self_mute };
         DISCORD_RESULT_OK
     }
@@ -583,6 +620,7 @@ ffi_fn! {
         mgr: *mut IDiscordVoiceManager,
         mute: bool,
     ) -> i32 {
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -599,9 +637,11 @@ ffi_fn! {
         if deaf.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        // SAFETY: Non-null `deaf` is the out-parameter provided by the caller.
         unsafe { *deaf = lock_sdk(&core.state, "discord.voice").voice_self_deaf };
         DISCORD_RESULT_OK
     }
@@ -612,6 +652,7 @@ ffi_fn! {
         mgr: *mut IDiscordVoiceManager,
         deaf: bool,
     ) -> i32 {
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -629,6 +670,7 @@ ffi_fn! {
         if mute.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -637,6 +679,7 @@ ffi_fn! {
             .get(&user_id)
             .copied()
             .unwrap_or(false);
+        // SAFETY: Non-null `mute` is the out-parameter provided by the caller.
         unsafe { *mute = v };
         DISCORD_RESULT_OK
     }
@@ -648,6 +691,7 @@ ffi_fn! {
         user_id: DiscordSnowflake,
         mute: bool,
     ) -> i32 {
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -667,6 +711,7 @@ ffi_fn! {
         if volume.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -675,6 +720,7 @@ ffi_fn! {
             .get(&user_id)
             .copied()
             .unwrap_or(100);
+        // SAFETY: Non-null `volume` is the out-parameter provided by the caller.
         unsafe { *volume = v };
         DISCORD_RESULT_OK
     }
@@ -686,6 +732,7 @@ ffi_fn! {
         user_id: DiscordSnowflake,
         volume: u8,
     ) -> i32 {
+        // SAFETY: `mgr` is the `VoiceManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<VoiceManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -718,6 +765,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `AchievementManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<super::super::state::AchievementManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -735,6 +783,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `AchievementManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<super::super::state::AchievementManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -750,10 +799,13 @@ ffi_fn! {
         if count.is_null() {
             return;
         }
+        // SAFETY: `mgr` is the `AchievementManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<super::super::state::AchievementManagerObj>(), |m| m.core) }) else {
+            // SAFETY: Non-null `count` is the out-parameter provided by the caller.
             unsafe { *count = 0 };
             return;
         };
+        // SAFETY: Non-null `count` is the out-parameter provided by the caller.
         unsafe { *count = lock_sdk(&core.state, "discord.ach").achievements.len() as i32 };
     }
 }
@@ -767,6 +819,7 @@ ffi_fn! {
         if out.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `AchievementManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<super::super::state::AchievementManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -781,6 +834,7 @@ ffi_fn! {
             ..Default::default()
         };
         write_fixed_cstr(&mut a.unlocked_at, unlocked_at);
+        // SAFETY: Non-null `out` is the out-parameter provided by the caller.
         unsafe { *out = a };
         DISCORD_RESULT_OK
     }
@@ -795,6 +849,7 @@ ffi_fn! {
         if out.is_null() || index < 0 {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `AchievementManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<super::super::state::AchievementManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -809,6 +864,7 @@ ffi_fn! {
             ..Default::default()
         };
         write_fixed_cstr(&mut a.unlocked_at, unlocked_at);
+        // SAFETY: Non-null `out` is the out-parameter provided by the caller.
         unsafe { *out = a };
         DISCORD_RESULT_OK
     }

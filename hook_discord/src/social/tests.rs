@@ -107,6 +107,7 @@ fn deterministic_ids_are_nonzero_and_symmetric() {
 
 #[test]
 fn activity_handle_getters_and_setters() {
+    // SAFETY: Test exercises C ABI handle functions with valid stack-allocated structs.
     unsafe {
         let mut act = Discord_Activity::default();
         Discord_Activity_Init(&mut act);
@@ -196,6 +197,7 @@ fn client_connect_presence_lobbies_messages_and_calls() {
         MSG_CREATED_ID.store(msg_id, Ordering::SeqCst);
     }
     extern "C" fn on_result(res: *mut Discord_ClientResult, _ud: *mut c_void) {
+        // SAFETY: Callback receives a valid `Discord_ClientResult*` from the implementation.
         unsafe {
             if Discord_ClientResult_Successful(res)
                 && Discord_ClientResult_Type(res) == ERROR_TYPE_NONE
@@ -205,6 +207,7 @@ fn client_connect_presence_lobbies_messages_and_calls() {
         }
     }
     extern "C" fn on_lobby_cb(res: *mut Discord_ClientResult, lobby_id: u64, _ud: *mut c_void) {
+        // SAFETY: Callback receives a valid `Discord_ClientResult*` from the implementation.
         unsafe {
             if Discord_ClientResult_Successful(res) {
                 LOBBY_CREATED_ID.store(lobby_id, Ordering::SeqCst);
@@ -212,6 +215,7 @@ fn client_connect_presence_lobbies_messages_and_calls() {
         }
     }
     extern "C" fn on_send_msg(res: *mut Discord_ClientResult, msg_id: u64, _ud: *mut c_void) {
+        // SAFETY: Callback receives a valid `Discord_ClientResult*` from the implementation.
         unsafe {
             if Discord_ClientResult_Successful(res) {
                 MSG_CREATED_ID.store(msg_id, Ordering::SeqCst);
@@ -223,6 +227,7 @@ fn client_connect_presence_lobbies_messages_and_calls() {
         msgs: Discord_MessageHandleSpan,
         ud: *mut c_void,
     ) {
+        // SAFETY: Callback receives valid result, message span, and `AtomicU64` user data pointers.
         unsafe {
             if Discord_ClientResult_Successful(res) {
                 let count = ud.cast::<AtomicU64>();
@@ -244,6 +249,7 @@ fn client_connect_presence_lobbies_messages_and_calls() {
         summaries: Discord_UserMessageSummarySpan,
         ud: *mut c_void,
     ) {
+        // SAFETY: Callback receives valid result, summary span, and `AtomicU64` user data pointers.
         unsafe {
             if Discord_ClientResult_Successful(res) {
                 let count = ud.cast::<AtomicU64>();
@@ -264,6 +270,7 @@ fn client_connect_presence_lobbies_messages_and_calls() {
     MSG_CREATED_ID.store(0, Ordering::SeqCst);
     RESULT_OK.store(false, Ordering::SeqCst);
 
+    // SAFETY: Test exercises C ABI client lifecycle, lobbies, messaging, and calls with valid local pointers.
     unsafe {
         let mut client = Discord_Client::default();
         Discord_Client_Init(&mut client);
@@ -367,6 +374,7 @@ fn client_connect_presence_lobbies_messages_and_calls() {
             _join_secret: Discord_String,
             _ud: *mut c_void,
         ) {
+            // SAFETY: Callback receives a valid `Discord_ClientResult*` from the implementation.
             if unsafe { Discord_ClientResult_Successful(res) } {
                 RESULT_OK.store(true, Ordering::SeqCst);
             }
@@ -550,6 +558,7 @@ fn client_connect_presence_lobbies_messages_and_calls() {
 
 #[test]
 fn client_result_drop_is_safe_on_null() {
+    // SAFETY: Testing null-pointer safety of `Discord_ClientResult_Drop`.
     unsafe {
         Discord_ClientResult_Drop(std::ptr::null_mut());
     }
@@ -565,11 +574,13 @@ fn callback_client_result_survives_shallow_copy_and_deferred_drop() {
         _ud: *mut c_void,
     ) {
         // Simulate a managed binding that shallow-copies `{ opaque }` without nulling `*res`.
+        // SAFETY: Callback receives a valid `Discord_ClientResult*`.
         let copy = unsafe { *res };
         SAVED_OPAQUE.store(copy.opaque as usize as u64, Ordering::SeqCst);
     }
 
     SAVED_OPAQUE.store(0, Ordering::SeqCst);
+    // SAFETY: Test exercises null-client error result and deferred drop.
     unsafe {
         Discord_Client_CreateOrJoinLobbyWithMetadata(
             std::ptr::null_mut(),
@@ -599,6 +610,7 @@ fn callback_client_result_survives_shallow_copy_and_deferred_drop() {
 
 #[test]
 fn double_dropping_same_handle_pointer_is_noop() {
+    // SAFETY: Testing idempotent drop guard on duplicated opaque handle pointer.
     unsafe {
         let mut a = Discord_ClientResult {
             opaque: super::handles::box_opaque(super::state::ClientResultData::ok()),
@@ -613,6 +625,7 @@ fn double_dropping_same_handle_pointer_is_noop() {
 
 #[test]
 fn drop_opaque_rejects_mismatched_type_without_freeing_live_handle() {
+    // SAFETY: Testing `TypeId` guard in `drop_opaque` with a mismatched then matching handle type.
     unsafe {
         let mut wrong = Discord_ClientResult {
             opaque: super::handles::box_opaque(super::state::ActivityData::default()),
@@ -639,6 +652,7 @@ fn persistent_callback_lifetime_and_reentrant_free() {
     }
 
     unsafe extern "C" fn on_status(status: i32, _err: i32, _detail: i32, ud: *mut c_void) {
+        // SAFETY: `ud` points to the live `Box<Ctx>` for the duration of the callback.
         let ctx = unsafe { &*(ud.cast::<Ctx>()) };
         assert!(
             !ctx.freed.load(Ordering::SeqCst),
@@ -649,8 +663,10 @@ fn persistent_callback_lifetime_and_reentrant_free() {
     }
 
     unsafe extern "C" fn free_ctx(ud: *mut c_void) {
+        // SAFETY: `ud` points to the live `Box<Ctx>` which outlives `Discord_RunCallbacks`.
         let ctx = unsafe { &*(ud.cast::<Ctx>()) };
         // Re-enter Discord_Client_* during userDataFree to verify lock_social is not held.
+        // SAFETY: `ctx.client` points to the initialized stack `Discord_Client`.
         let st = unsafe { Discord_Client_GetStatus(ctx.client) };
         ctx.status_during_free.store(st, Ordering::SeqCst);
         ctx.freed.store(true, Ordering::SeqCst);
@@ -666,6 +682,7 @@ fn persistent_callback_lifetime_and_reentrant_free() {
         status_during_free: AtomicI32::new(-1),
     });
 
+    // SAFETY: Test initializes a local client, registers/replaces a callback, runs callbacks, and drops.
     unsafe {
         Discord_Client_Init(&mut client);
         ctx.client = &mut client;
