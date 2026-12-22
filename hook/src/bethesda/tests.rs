@@ -335,3 +335,49 @@ fn detects_ws_upgrade_and_responds_with_rfc6455_pong_and_close() {
     let (_, op2, _, _) = parse_frame(&rest[used1..]).expect("close frame");
     assert_eq!(op2, OP_CLOSE);
 }
+
+#[test]
+fn strips_beam_prefix_and_refuses_vccs_commerce_endpoints() {
+    assert_eq!(super::auth::strip_beam_prefix("/beam"), "/");
+    assert_eq!(
+        super::auth::strip_beam_prefix("/beam/legal_documents/required"),
+        "/legal_documents/required"
+    );
+    assert_eq!(super::auth::strip_beam_prefix("/beamable"), "/beamable");
+    assert_eq!(
+        super::auth::strip_beam_prefix("/beamable/accounts/me"),
+        "/beamable/accounts/me"
+    );
+
+    let beam_docs = handle(&make_req(
+        "GET",
+        "api.bethesda.net",
+        "/beam/legal_documents/required",
+        &[],
+        "",
+    ));
+    assert_eq!(beam_docs.status, 200);
+    let docs_json = Json::parse(beam_docs.body_str()).expect("json");
+    assert!(docs_json.get("documents").as_arr().is_empty());
+    assert!(docs_json.get("required").as_arr().is_empty());
+
+    let beam_me = handle(&make_req(
+        "GET",
+        "api.bethesda.net",
+        "/beam/accounts/me",
+        &[],
+        "",
+    ));
+    assert_eq!(beam_me.status, 200);
+    let me_json = Json::parse(beam_me.body_str()).expect("json");
+    assert!(me_json.get_str("account_id").is_some());
+
+    for path in [
+        "/beam/entitlements/products",
+        "/vccs/catalog/v6/catalog-item/list",
+        "/beam/vccs/catalog/v6/catalog-item/list",
+    ] {
+        let resp = handle(&make_req("GET", "api.bethesda.net", path, &[], ""));
+        assert_eq!(resp.status, 503, "expected 503 for {path}");
+    }
+}

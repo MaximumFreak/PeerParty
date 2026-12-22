@@ -21,6 +21,7 @@ const REFUSED_PREFIXES: &[&str] = &[
     "/entitlements",
     "/fulfillment",
     "/ugc-content/refresh-entitlement",
+    "/vccs",
     "/wallet/user_wallets",
 ];
 
@@ -82,9 +83,24 @@ pub(crate) fn normalize_path(path: &str) -> String {
     }
 }
 
+/// Strips a leading `/beam` path segment (`"/beam"` -> `"/"`, `"/beam/..."` -> `"/..."`)
+/// while leaving paths like `"/beamable"` intact.
+pub(crate) fn strip_beam_prefix(clean: &str) -> &str {
+    if clean == "/beam" {
+        "/"
+    } else if let Some(rest) = clean.strip_prefix("/beam")
+        && rest.starts_with('/')
+    {
+        rest
+    } else {
+        clean
+    }
+}
+
 /// Returns `true` when a path touches entitlements, fulfillment, wallet, or DLC checks.
 pub fn is_refused_path(path: &str) -> bool {
-    let clean = normalize_path(path);
+    let normalized = normalize_path(path);
+    let clean = strip_beam_prefix(&normalized);
     REFUSED_PREFIXES
         .iter()
         .any(|p| clean == *p || clean.starts_with(&format!("{p}/")))
