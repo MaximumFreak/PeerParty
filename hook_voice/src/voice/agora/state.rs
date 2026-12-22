@@ -580,123 +580,10 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
                     }
                 }
                 RoomEvent::Data(peer, bytes) => {
-                    if let Some((announced_uid, account)) = decode_hello(&bytes) {
-                        if let Some(ch) = st.channels.get_mut(cid) {
-                            let uid = if announced_uid != 0 {
-                                announced_uid
-                            } else {
-                                ch.peers
-                                    .get(&peer)
-                                    .copied()
-                                    .unwrap_or_else(|| peer_uid(peer))
-                            };
-                            if let Some(old_uid) = ch.peers.insert(peer, uid)
-                                && old_uid != uid
-                            {
-                                ch.uid_to_peer.remove(&old_uid);
-                                ch.peer_accounts.remove(&old_uid);
-                                let conn = ch.connection_json();
-                                pending.push(PendingEvent {
-                                    name: events::ON_REMOTE_AUDIO_STATE_CHANGED,
-                                    data: Json::obj(vec![
-                                        ("connection", conn.clone()),
-                                        ("remoteUid", Json::u64(u64::from(old_uid))),
-                                        ("state", Json::int(0)),  // STOPPED
-                                        ("reason", Json::int(7)), // REMOTE_OFFLINE
-                                        ("elapsed", Json::int(1)),
-                                    ])
-                                    .to_string(),
-                                    pinned_bytes: None,
-                                });
-                                pending.push(PendingEvent {
-                                    name: events::ON_USER_OFFLINE,
-                                    data: Json::obj(vec![
-                                        ("connection", conn.clone()),
-                                        ("remoteUid", Json::u64(u64::from(old_uid))),
-                                        ("reason", Json::int(0)), // USER_OFFLINE_QUIT
-                                    ])
-                                    .to_string(),
-                                    pinned_bytes: None,
-                                });
-                                pending.push(PendingEvent {
-                                    name: events::ON_USER_JOINED,
-                                    data: Json::obj(vec![
-                                        ("connection", conn.clone()),
-                                        ("remoteUid", Json::u64(u64::from(uid))),
-                                        ("elapsed", Json::int(1)),
-                                    ])
-                                    .to_string(),
-                                    pinned_bytes: None,
-                                });
-                                pending.push(PendingEvent {
-                                    name: events::ON_REMOTE_AUDIO_STATE_CHANGED,
-                                    data: Json::obj(vec![
-                                        ("connection", conn),
-                                        ("remoteUid", Json::u64(u64::from(uid))),
-                                        ("state", Json::int(2)),  // DECODING
-                                        ("reason", Json::int(6)), // REMOTE_UNMUTED
-                                        ("elapsed", Json::int(1)),
-                                    ])
-                                    .to_string(),
-                                    pinned_bytes: None,
-                                });
-                            }
-                            ch.uid_to_peer.insert(uid, peer);
-                            if !account.is_empty() {
-                                ch.peer_accounts.insert(uid, account.clone());
-                                pending.push(PendingEvent {
-                                    name: events::ON_USER_INFO_UPDATED,
-                                    data: Json::obj(vec![
-                                        ("uid", Json::u64(u64::from(uid))),
-                                        (
-                                            "info",
-                                            Json::obj(vec![
-                                                ("uid", Json::u64(u64::from(uid))),
-                                                ("userAccount", Json::str(&account)),
-                                            ]),
-                                        ),
-                                    ])
-                                    .to_string(),
-                                    pinned_bytes: None,
-                                });
-                            }
-                            rooms_to_sync.push(cid.clone());
-                        }
-                    } else if let Some((_uid, muted)) = decode_mute_audio(&bytes) {
-                        if let Some(ch) = st.channels.get(cid)
-                            && let Some(&uid) = ch.peers.get(&peer)
-                        {
-                            pending.push(PendingEvent {
-                                name: events::ON_USER_MUTE_AUDIO,
-                                data: Json::obj(vec![
-                                    ("connection", ch.connection_json()),
-                                    ("remoteUid", Json::u64(u64::from(uid))),
-                                    ("muted", Json::Bool(muted)),
-                                ])
-                                .to_string(),
-                                pinned_bytes: None,
-                            });
-                        }
-                    } else if let Some((stream_id, sent_ts, msg_data)) = decode_stream_msg(&bytes)
-                        && let Some(ch) = st.channels.get(cid)
-                        && let Some(&uid) = ch.peers.get(&peer)
+                    if let Some(ch) = st.channels.get_mut(cid)
+                        && handle_room_data(ch, peer, &bytes, &mut pending)
                     {
-                        let owned = msg_data.to_vec();
-                        let conn = ch.connection_json();
-                        let len = owned.len();
-                        // Placeholder; `dispatch_event` injects the pinned pointer address.
-                        pending.push(PendingEvent {
-                            name: events::ON_STREAM_MESSAGE,
-                            data: Json::obj(vec![
-                                ("connection", conn),
-                                ("remoteUid", Json::u64(u64::from(uid))),
-                                ("streamId", Json::int(i64::from(stream_id))),
-                                ("length", Json::u64(len as u64)),
-                                ("sentTs", Json::u64(sent_ts)),
-                            ])
-                            .to_string(),
-                            pinned_bytes: Some(owned),
-                        });
+                        rooms_to_sync.push(cid.clone());
                     }
                 }
                 RoomEvent::Audio(_peer, frame) => {
@@ -754,6 +641,130 @@ pub fn pump_once() -> (Vec<IrisEventCallback>, Vec<PendingEvent>) {
     }
 
     (callbacks, pending)
+}
+
+fn handle_room_data(
+    ch: &mut ChannelState,
+    peer: PeerId,
+    bytes: &[u8],
+    pending: &mut Vec<PendingEvent>,
+) -> bool {
+    if let Some((announced_uid, account)) = decode_hello(bytes) {
+        let uid = if announced_uid != 0 {
+            announced_uid
+        } else {
+            ch.peers
+                .get(&peer)
+                .copied()
+                .unwrap_or_else(|| peer_uid(peer))
+        };
+        if let Some(old_uid) = ch.peers.insert(peer, uid)
+            && old_uid != uid
+        {
+            ch.uid_to_peer.remove(&old_uid);
+            ch.peer_accounts.remove(&old_uid);
+            let conn = ch.connection_json();
+            pending.push(PendingEvent {
+                name: events::ON_REMOTE_AUDIO_STATE_CHANGED,
+                data: Json::obj(vec![
+                    ("connection", conn.clone()),
+                    ("remoteUid", Json::u64(u64::from(old_uid))),
+                    ("state", Json::int(0)),  // STOPPED
+                    ("reason", Json::int(7)), // REMOTE_OFFLINE
+                    ("elapsed", Json::int(1)),
+                ])
+                .to_string(),
+                pinned_bytes: None,
+            });
+            pending.push(PendingEvent {
+                name: events::ON_USER_OFFLINE,
+                data: Json::obj(vec![
+                    ("connection", conn.clone()),
+                    ("remoteUid", Json::u64(u64::from(old_uid))),
+                    ("reason", Json::int(0)), // USER_OFFLINE_QUIT
+                ])
+                .to_string(),
+                pinned_bytes: None,
+            });
+            pending.push(PendingEvent {
+                name: events::ON_USER_JOINED,
+                data: Json::obj(vec![
+                    ("connection", conn.clone()),
+                    ("remoteUid", Json::u64(u64::from(uid))),
+                    ("elapsed", Json::int(1)),
+                ])
+                .to_string(),
+                pinned_bytes: None,
+            });
+            pending.push(PendingEvent {
+                name: events::ON_REMOTE_AUDIO_STATE_CHANGED,
+                data: Json::obj(vec![
+                    ("connection", conn),
+                    ("remoteUid", Json::u64(u64::from(uid))),
+                    ("state", Json::int(2)),  // DECODING
+                    ("reason", Json::int(6)), // REMOTE_UNMUTED
+                    ("elapsed", Json::int(1)),
+                ])
+                .to_string(),
+                pinned_bytes: None,
+            });
+        }
+        ch.uid_to_peer.insert(uid, peer);
+        if !account.is_empty() {
+            ch.peer_accounts.insert(uid, account.clone());
+            pending.push(PendingEvent {
+                name: events::ON_USER_INFO_UPDATED,
+                data: Json::obj(vec![
+                    ("uid", Json::u64(u64::from(uid))),
+                    (
+                        "info",
+                        Json::obj(vec![
+                            ("uid", Json::u64(u64::from(uid))),
+                            ("userAccount", Json::str(&account)),
+                        ]),
+                    ),
+                ])
+                .to_string(),
+                pinned_bytes: None,
+            });
+        }
+        return true;
+    }
+
+    if let Some((_uid, muted)) = decode_mute_audio(bytes) {
+        if let Some(&uid) = ch.peers.get(&peer) {
+            pending.push(PendingEvent {
+                name: events::ON_USER_MUTE_AUDIO,
+                data: Json::obj(vec![
+                    ("connection", ch.connection_json()),
+                    ("remoteUid", Json::u64(u64::from(uid))),
+                    ("muted", Json::Bool(muted)),
+                ])
+                .to_string(),
+                pinned_bytes: None,
+            });
+        }
+    } else if let Some((stream_id, sent_ts, msg_data)) = decode_stream_msg(bytes)
+        && let Some(&uid) = ch.peers.get(&peer)
+    {
+        let owned = msg_data.to_vec();
+        let conn = ch.connection_json();
+        let len = owned.len();
+        // Placeholder; `dispatch_event` injects the pinned pointer address.
+        pending.push(PendingEvent {
+            name: events::ON_STREAM_MESSAGE,
+            data: Json::obj(vec![
+                ("connection", conn),
+                ("remoteUid", Json::u64(u64::from(uid))),
+                ("streamId", Json::int(i64::from(stream_id))),
+                ("length", Json::u64(len as u64)),
+                ("sentTs", Json::u64(sent_ts)),
+            ])
+            .to_string(),
+            pinned_bytes: Some(owned),
+        });
+    }
+    false
 }
 
 /// Synchronously invokes all registered Iris event callbacks for a single event.
