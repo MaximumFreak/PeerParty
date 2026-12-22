@@ -41,13 +41,16 @@ pub fn set_real_allocator(alloc_addr: usize, free_addr: usize) {
 pub fn alloc_bytes(size: usize) -> *mut c_void {
     let real = REAL_ALLOC.load(Ordering::Acquire);
     if real != 0 {
+        // SAFETY: `REAL_ALLOC` is populated once from `discord_partner_sdk.dll`'s `Discord_Alloc` export.
         let f: DiscordAllocFn = unsafe { std::mem::transmute(real) };
+        // SAFETY: `f` is the vendor C allocator accepting a byte count.
         return unsafe { f(size) };
     }
     let actual = size.max(1);
     let Ok(layout) = Layout::from_size_align(actual, align_of::<usize>()) else {
         return std::ptr::null_mut();
     };
+    // SAFETY: `actual >= 1`, so `layout` has non-zero size.
     let ptr = unsafe { alloc(layout) };
     if !ptr.is_null() {
         FALLBACK_ALLOCS.lock().insert(ptr as usize, layout);
@@ -61,11 +64,14 @@ pub fn free_bytes(ptr: *mut c_void) {
     }
     let real = REAL_FREE.load(Ordering::Acquire);
     if real != 0 {
+        // SAFETY: `REAL_FREE` is populated once from `discord_partner_sdk.dll`'s `Discord_Free` export.
         let f: DiscordFreeFn = unsafe { std::mem::transmute(real) };
+        // SAFETY: `ptr` is non-null and was allocated by `alloc_bytes`.
         unsafe { f(ptr) };
         return;
     }
     if let Some(layout) = FALLBACK_ALLOCS.lock().remove(&(ptr as usize)) {
+        // SAFETY: `ptr` was allocated with `layout` via the fallback allocator and removed from the table.
         unsafe { dealloc(ptr.cast::<u8>(), layout) };
     }
 }
@@ -75,6 +81,7 @@ pub fn free_properties_fallback(props: Discord_Properties) {
     if props.size > 0 {
         if !props.keys.is_null() {
             for i in 0..props.size {
+                // SAFETY: `props.keys` points to `props.size` initialized `Discord_String` entries.
                 let s = unsafe { *props.keys.add(i) };
                 free_bytes(s.ptr.cast());
             }
@@ -82,6 +89,7 @@ pub fn free_properties_fallback(props: Discord_Properties) {
         }
         if !props.values.is_null() {
             for i in 0..props.size {
+                // SAFETY: `props.values` points to `props.size` initialized `Discord_String` entries.
                 let s = unsafe { *props.values.add(i) };
                 free_bytes(s.ptr.cast());
             }
@@ -136,15 +144,20 @@ pub fn read_string(s: Discord_String) -> String {
     if !crate::sys::read::readable(s.ptr as usize, s.size) {
         return String::new();
     }
+    // SAFETY: `readable` confirmed `s.ptr..s.ptr+s.size` is mapped and readable.
     let slice = unsafe { std::slice::from_raw_parts(s.ptr, s.size) };
     String::from_utf8_lossy(slice).into_owned()
 }
 
 /// Reads an optional `Discord_String*` (`null` -> `None`).
+///
+/// # Safety
+/// If `ptr` is non-null, it must point to a valid, initialized `Discord_String`.
 pub unsafe fn read_opt_string(ptr: *const Discord_String) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
+    // SAFETY: Caller guarantees non-null `ptr` is valid and initialized.
     Some(read_string(unsafe { *ptr }))
 }
 
@@ -158,6 +171,7 @@ pub fn alloc_string(text: &str) -> Discord_String {
     if ptr.is_null() {
         return Discord_String::default();
     }
+    // SAFETY: `ptr` is a freshly allocated buffer of `bytes.len()` bytes, non-overlapping with `bytes`.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
     Discord_String {
         ptr,
@@ -165,16 +179,26 @@ pub fn alloc_string(text: &str) -> Discord_String {
     }
 }
 
+/// Writes an allocated `Discord_String` to `out` if non-null.
+///
+/// # Safety
+/// If `out` is non-null, it must be valid for writing a `Discord_String`.
 pub unsafe fn write_string_out(out: *mut Discord_String, text: &str) {
     if !out.is_null() {
+        // SAFETY: Caller guarantees non-null `out` is writable.
         unsafe { *out = alloc_string(text) };
     }
 }
 
+/// Writes an optional allocated `Discord_String` to `out` if both `text` is `Some` and `out` is non-null.
+///
+/// # Safety
+/// If `out` is non-null, it must be valid for writing a `Discord_String`.
 pub unsafe fn write_opt_string_out(out: *mut Discord_String, text: Option<&str>) -> bool {
     let Some(s) = text else {
         return false;
     };
+    // SAFETY: Caller guarantees `out` validity for `write_string_out`.
     unsafe { write_string_out(out, s) };
     true
 }
@@ -197,7 +221,9 @@ pub fn read_properties(props: Discord_Properties) -> BTreeMap<String, String> {
         return map;
     }
     for i in 0..props.size {
+        // SAFETY: Caller provided `props.keys` with at least `props.size` initialized entries.
         let k = read_string(unsafe { *props.keys.add(i) });
+        // SAFETY: Caller provided `props.values` with at least `props.size` initialized entries.
         let v = read_string(unsafe { *props.values.add(i) });
         if !k.is_empty() {
             map.insert(k, v);
@@ -221,6 +247,7 @@ pub fn alloc_properties(map: &BTreeMap<String, String>) -> Discord_Properties {
         return Discord_Properties::default();
     }
     for (i, (k, v)) in map.iter().enumerate() {
+        // SAFETY: `keys` and `values` each have capacity for `n` `Discord_String` elements.
         unsafe {
             *keys.add(i) = alloc_string(k);
             *values.add(i) = alloc_string(v);
@@ -233,8 +260,13 @@ pub fn alloc_properties(map: &BTreeMap<String, String>) -> Discord_Properties {
     }
 }
 
+/// Writes an allocated `Discord_Properties` to `out` if non-null.
+///
+/// # Safety
+/// If `out` is non-null, it must be valid for writing a `Discord_Properties`.
 pub unsafe fn write_properties_out(out: *mut Discord_Properties, map: &BTreeMap<String, String>) {
     if !out.is_null() {
+        // SAFETY: Caller guarantees non-null `out` is writable.
         unsafe { *out = alloc_properties(map) };
     }
 }
@@ -249,6 +281,7 @@ pub fn alloc_span_raw<T: Copy>(items: &[T]) -> (*mut T, usize) {
     if ptr.is_null() {
         return (std::ptr::null_mut(), 0);
     }
+    // SAFETY: `ptr` is a freshly allocated buffer of `byte_len` bytes, non-overlapping with `items`.
     unsafe { std::ptr::copy_nonoverlapping(items.as_ptr(), ptr, items.len()) };
     (ptr, items.len())
 }
@@ -263,7 +296,9 @@ pub struct CallbackBox<F: Copy> {
     user_data: usize,
 }
 
+// SAFETY: C SDK callbacks and their user data are passed across the callback-pump thread boundary.
 unsafe impl<F: Copy> Send for CallbackBox<F> {}
+// SAFETY: C SDK callbacks and their user data are shared read-only across threads via `Arc`.
 unsafe impl<F: Copy> Sync for CallbackBox<F> {}
 
 impl<F: Copy> CallbackBox<F> {
@@ -285,6 +320,7 @@ impl<F: Copy> Drop for CallbackBox<F> {
         if let Some(free) = self.free
             && self.user_data != 0
         {
+            // SAFETY: `free` is the caller-supplied destructor for `user_data`, invoked once on drop.
             unsafe { free(self.user_data as *mut c_void) };
             self.user_data = 0;
         }

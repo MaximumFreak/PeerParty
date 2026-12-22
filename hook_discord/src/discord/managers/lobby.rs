@@ -60,6 +60,7 @@ ffi_fn! {
             locked: None,
             meta_ops: Vec::new(),
         });
+        // SAFETY: Non-null `transaction` is the out-parameter provided by the caller.
         unsafe { *transaction = Box::into_raw(obj).cast() };
         DISCORD_RESULT_OK
     }
@@ -71,6 +72,7 @@ ffi_fn! {
         _lobby_id: DiscordLobbyId,
         transaction: *mut *mut IDiscordLobbyTransaction,
     ) -> i32 {
+        // SAFETY: Forwards caller-supplied arguments directly to `lobby_get_create_txn`.
         unsafe { lobby_get_create_txn(_mgr, transaction) }
     }
 }
@@ -89,6 +91,7 @@ ffi_fn! {
             vtable: member_txn_vtable(),
             meta_ops: Vec::new(),
         });
+        // SAFETY: Non-null `transaction` is the out-parameter provided by the caller.
         unsafe { *transaction = Box::into_raw(obj).cast() };
         DISCORD_RESULT_OK
     }
@@ -102,7 +105,9 @@ ffi_fn! {
         callback: LobbyCallback,
     ) {
         let txn = (!transaction.is_null())
+            // SAFETY: Non-null `transaction` was allocated by `lobby_get_create_txn` and consumed here.
             .then(|| unsafe { Box::from_raw(transaction.cast::<LobbyTransactionObj>()) });
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -111,6 +116,7 @@ ffi_fn! {
             lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                 if let Some(f) = callback {
                     let mut l = DiscordLobby::default();
+                    // SAFETY: Callback pointer and `data` come from the game; `l` is live.
                     unsafe { f(data as *mut c_void, DISCORD_RESULT_INVALID_PAYLOAD, &mut l) };
                 }
             });
@@ -194,6 +200,7 @@ ffi_fn! {
                     st.push_cb(move || {
                         if let Some(f) = callback {
                             let mut out = DiscordLobby::default();
+                            // SAFETY: Callback pointer and `data` come from the game; `out` is live.
                             unsafe { f(data as *mut c_void, DISCORD_RESULT_INTERNAL_ERROR, &mut out) };
                         }
                     });
@@ -208,6 +215,7 @@ ffi_fn! {
         st.push_cb(move || {
             if let Some(f) = callback {
                 let mut out = c_lobby;
+                // SAFETY: Callback pointer and `data` come from the game; `out` is live.
                 unsafe { f(data as *mut c_void, DISCORD_RESULT_OK, &mut out) };
             }
         });
@@ -223,7 +231,9 @@ ffi_fn! {
         callback: ResultCallback,
     ) {
         let txn = (!transaction.is_null())
+            // SAFETY: Non-null `transaction` was allocated by `lobby_get_update_txn` and consumed here.
             .then(|| unsafe { Box::from_raw(transaction.cast::<LobbyTransactionObj>()) });
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -291,6 +301,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -319,6 +330,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: LobbyCallback,
     ) {
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -332,6 +344,7 @@ ffi_fn! {
                 st.push_cb(move || {
                     if let Some(f) = callback {
                         let mut l = DiscordLobby::default();
+                        // SAFETY: Callback pointer and `data` come from the game; `l` is live.
                         unsafe { f(data as *mut c_void, DISCORD_RESULT_INVALID_LOBBY_SECRET, &mut l) };
                     }
                 });
@@ -342,6 +355,7 @@ ffi_fn! {
                 st.push_cb(move || {
                     if let Some(f) = callback {
                         let mut out = c_lobby;
+                        // SAFETY: Callback pointer and `data` come from the game; `out` is live.
                         unsafe { f(data as *mut c_void, DISCORD_RESULT_OK, &mut out) };
                     }
                 });
@@ -369,6 +383,7 @@ ffi_fn! {
                 st.push_cb(move || {
                     if let Some(f) = callback {
                         let mut out = c_lobby;
+                        // SAFETY: Callback pointer and `data` come from the game; `out` is live.
                         unsafe { f(data as *mut c_void, DISCORD_RESULT_OK, &mut out) };
                     }
                 });
@@ -392,6 +407,7 @@ ffi_fn! {
         st.push_cb(move || {
             if let Some(f) = callback {
                 let mut l = DiscordLobby::default();
+                // SAFETY: Callback pointer and `data` come from the game; `l` is live.
                 unsafe { f(data as *mut c_void, DISCORD_RESULT_NOT_FOUND, &mut l) };
             }
         });
@@ -405,6 +421,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: LobbyCallback,
     ) {
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -414,12 +431,14 @@ ffi_fn! {
             lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                 if let Some(f) = callback {
                     let mut l = DiscordLobby::default();
+                    // SAFETY: Callback pointer and `data` come from the game; `l` is live.
                     unsafe { f(data as *mut c_void, DISCORD_RESULT_INVALID_LOBBY_SECRET, &mut l) };
                 }
             });
             return;
         };
         if let Ok(c_sec) = CString::new(sec) {
+            // SAFETY: Forwards valid `mgr`, parsed `lid`, NUL-terminated `c_sec`, and callback args.
             unsafe { lobby_connect(mgr, lid, c_sec.as_ptr(), callback_data, callback) };
         }
     }
@@ -432,6 +451,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -462,6 +482,7 @@ ffi_fn! {
         if lobby.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -469,6 +490,7 @@ ffi_fn! {
         let Some(local) = st.lobbies.get(&lobby_id) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
+        // SAFETY: Non-null `lobby` is the out-parameter provided by the caller.
         unsafe { *lobby = local.to_c() };
         DISCORD_RESULT_OK
     }
@@ -483,6 +505,7 @@ ffi_fn! {
         if secret.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -505,6 +528,7 @@ ffi_fn! {
         if key.is_null() || value.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -531,6 +555,7 @@ ffi_fn! {
         if key.is_null() || index < 0 {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -555,6 +580,7 @@ ffi_fn! {
         if count.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -562,6 +588,7 @@ ffi_fn! {
         let Some(local) = st.lobbies.get(&lobby_id) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
+        // SAFETY: Non-null `count` is the out-parameter provided by the caller.
         unsafe { *count = local.metadata.len() as i32 };
         DISCORD_RESULT_OK
     }
@@ -576,6 +603,7 @@ ffi_fn! {
         if count.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
+        // SAFETY: `mgr` is the `LobbyManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<LobbyManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -583,6 +611,7 @@ ffi_fn! {
         let Some(local) = st.lobbies.get(&lobby_id) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
+        // SAFETY: Non-null `count` is the out-parameter provided by the caller.
         unsafe { *count = local.members.len() as i32 };
         DISCORD_RESULT_OK
     }

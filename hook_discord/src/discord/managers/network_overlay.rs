@@ -23,6 +23,7 @@ ffi_fn! {
         peer_id: *mut DiscordNetworkPeerId,
     ) {
         if !peer_id.is_null() {
+            // SAFETY: Non-null `peer_id` is the out-parameter provided by the caller.
             unsafe { *peer_id = my_network_peer_id() };
         }
     }
@@ -43,6 +44,7 @@ ffi_fn! {
         peer_id: DiscordNetworkPeerId,
         route_data: *const c_char,
     ) -> i32 {
+        // SAFETY: `mgr` is the `NetworkManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -60,6 +62,7 @@ ffi_fn! {
         peer_id: DiscordNetworkPeerId,
         route_data: *const c_char,
     ) -> i32 {
+        // SAFETY: Forwards the caller-supplied arguments directly to `net_open_peer`.
         unsafe { net_open_peer(mgr, peer_id, route_data) }
     }
 }
@@ -69,6 +72,7 @@ ffi_fn! {
         mgr: *mut IDiscordNetworkManager,
         peer_id: DiscordNetworkPeerId,
     ) -> i32 {
+        // SAFETY: `mgr` is the `NetworkManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -90,6 +94,7 @@ ffi_fn! {
         channel_id: DiscordNetworkChannelId,
         reliable: bool,
     ) -> i32 {
+        // SAFETY: `mgr` is the `NetworkManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -106,6 +111,7 @@ ffi_fn! {
         peer_id: DiscordNetworkPeerId,
         channel_id: DiscordNetworkChannelId,
     ) -> i32 {
+        // SAFETY: `mgr` is the `NetworkManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
@@ -124,9 +130,11 @@ ffi_fn! {
         data: *mut u8,
         data_length: u32,
     ) -> i32 {
+        // SAFETY: `mgr` is the `NetworkManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
+        // SAFETY: `bounded_payload` validates null, length, and readability before creating a slice.
         let Some(payload) = (unsafe { bounded_payload(data, data_length, MAX_NETWORK_MESSAGE_LEN) })
         else {
             return DISCORD_RESULT_INVALID_PAYLOAD;
@@ -184,6 +192,7 @@ pub fn overlay_vtable() -> IDiscordOverlayManager {
 ffi_fn! {
     unsafe extern "C" fn overlay_is_enabled(_mgr: *mut IDiscordOverlayManager, enabled: *mut bool) {
         if !enabled.is_null() {
+            // SAFETY: Non-null `enabled` is the out-parameter provided by the caller.
             unsafe { *enabled = true };
         }
     }
@@ -193,6 +202,7 @@ ffi_fn! {
     unsafe extern "C" fn overlay_is_locked(_mgr: *mut IDiscordOverlayManager, locked: *mut bool) {
         if !locked.is_null() {
             let visible = OVERLAY_VISIBLE.load(Ordering::Acquire) || overlay::visible();
+            // SAFETY: Non-null `locked` is the out-parameter provided by the caller.
             unsafe { *locked = !visible };
         }
     }
@@ -211,6 +221,7 @@ ffi_fn! {
             overlay::page("players", None);
         }
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `OverlayManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<OverlayManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.overlay").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_OK);
@@ -226,6 +237,7 @@ ffi_fn! {
         callback_data: *mut c_void,
         callback: ResultCallback,
     ) {
+        // SAFETY: `mgr` is the `OverlayManagerObj` vtable pointer returned by `IDiscordCore`.
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<OverlayManagerObj>(), |m| m.core) }) else {
             return;
         };
@@ -252,6 +264,7 @@ ffi_fn! {
         callback: ResultCallback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `OverlayManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<OverlayManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.overlay").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_OK);
@@ -267,6 +280,7 @@ ffi_fn! {
         callback: ResultCallback,
     ) {
         let data = callback_data as usize;
+        // SAFETY: `mgr` is the `OverlayManagerObj` vtable pointer returned by `IDiscordCore`.
         if let Some(core) = unsafe { core_of_mgr(mgr.cast::<OverlayManagerObj>(), |m| m.core) } {
             lock_sdk(&core.state, "discord.overlay").push_cb(move || {
                 invoke_result(callback, data, DISCORD_RESULT_OK);

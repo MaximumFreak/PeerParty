@@ -12,6 +12,7 @@ pub(super) fn init_client_common(client: *mut Discord_Client) {
     }
     let state = Arc::new(Mutex::new("discord.social.state", SocialState::new()));
     set_active_social(Arc::clone(&state));
+    // SAFETY: Caller passed a valid non-null `Discord_Client` pointer for initialization.
     unsafe { (*client).opaque = box_opaque(ClientHandle(state)) };
     log!("discord-social: created local Discord_Client");
 }
@@ -46,11 +47,14 @@ ffi_fn! {
         if client.is_null() {
             return;
         }
+        // SAFETY: Caller passed a valid non-null `Discord_Client` pointer being dropped.
         let ptr = unsafe { (*client).opaque };
         if ptr.is_null() {
             return;
         }
+        // SAFETY: Clearing `opaque` prevents double-free if `Drop` is called again.
         unsafe { (*client).opaque = std::ptr::null_mut() };
+        // SAFETY: `ptr` was created by `box_opaque::<ClientHandle>` in `init_client_common`.
         let handle = unsafe { Box::from_raw(ptr.cast::<ClientHandle>()) };
         let (lan_ids, _dropped_queue): (Vec<String>, Vec<_>) = {
             let mut st = lock_social(&handle.0, "discord.social.drop");
@@ -103,6 +107,7 @@ ffi_fn! {
         if let Some(cb) = st.on_status_changed.clone()
             && let Some(f) = cb.func
         {
+            // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
             st.push_cb(move || unsafe {
                 f(CLIENT_STATUS_READY, CLIENT_ERROR_NONE, 0, cb.user_data());
             });
@@ -111,6 +116,7 @@ ffi_fn! {
             && let Some(f) = cb.func
         {
             let me = my_social_user_id();
+            // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
             st.push_cb(move || unsafe { f(me, cb.user_data()) });
         }
     }
@@ -126,6 +132,7 @@ ffi_fn! {
         if let Some(cb) = st.on_status_changed.clone()
             && let Some(f) = cb.func
         {
+            // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
             st.push_cb(move || unsafe {
                 f(
                     CLIENT_STATUS_DISCONNECTED,
@@ -237,6 +244,7 @@ ffi_fn! {
         let boxed = CallbackBox::new(cb, free, ud);
         let run = move || {
             if let Some(f) = boxed.func {
+                // SAFETY: `f` is the caller-supplied C callback invoked with its paired `user_data`.
                 unsafe { f(true, boxed.user_data()) };
             }
         };
@@ -281,6 +289,7 @@ ffi_fn! {
             },
             verifier: "peerparty-pkce-verifier".into(),
         };
+        // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
         unsafe { write_handle(out, verifier, |dst, p| dst.opaque = p) };
     }
 }
@@ -299,6 +308,7 @@ ffi_fn! {
                 let mut res = Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
                 unsafe {
                     f(
                         &mut res,
@@ -375,6 +385,7 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         let scopes = (!args.is_null())
+            // SAFETY: Non-null `args` points to a valid `Discord_DeviceAuthorizationArgs` handle.
             .then(|| unsafe { ref_opaque::<super::super::state::DeviceAuthorizationArgsData>((*args).opaque) })
             .flatten()
             .map(|a| a.scopes.clone())
@@ -500,6 +511,7 @@ ffi_fn! {
                 let mut res = Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
                 unsafe {
                     f(
                         &mut res,
@@ -582,6 +594,7 @@ ffi_fn! {
                 let mut res = Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback; `borrowed_string(&name)` lives for the call.
                 unsafe { f(&mut res, uid, borrowed_string(&name), boxed.user_data()) };
             }
         };
@@ -603,6 +616,7 @@ ffi_fn! {
         } else {
             super::super::state::UserData::local(None, super::super::abi::STATUS_ONLINE, None)
         };
+        // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
         unsafe { write_handle(out, user, |dst, p| dst.opaque = p) };
     }
 }
@@ -616,6 +630,7 @@ ffi_fn! {
             return false;
         };
         let user = lock_social(&state, "discord.social.user").current_user();
+        // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
         unsafe { write_handle(out, user, |dst, p| dst.opaque = p) };
         true
     }
@@ -643,6 +658,7 @@ ffi_fn! {
                 let mut u = Discord_UserHandle {
                     opaque: box_opaque(user),
                 };
+                // SAFETY: `f` is the caller-supplied C callback expecting valid result and user handle pointers.
                 unsafe { f(&mut res, &mut u, boxed.user_data()) };
             }
         };

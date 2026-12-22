@@ -74,6 +74,7 @@ pub(super) fn send_lobby_message_impl(
     if let Some(created) = st.on_message_created.clone()
         && let Some(f) = created.func
     {
+        // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
         st.push_cb(move || unsafe { f(msg_id, created.user_data()) });
     }
     st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), msg_id));
@@ -130,6 +131,7 @@ pub(super) fn send_user_message_impl(
     if let Some(created) = st.on_message_created.clone()
         && let Some(f) = created.func
     {
+        // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
         st.push_cb(move || unsafe { f(msg_id, created.user_data()) });
     }
     st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), msg_id));
@@ -240,6 +242,7 @@ ffi_fn! {
                 if let Some(upd) = st.on_message_updated.clone()
                     && let Some(f) = upd.func
                 {
+                    // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                     st.push_cb(move || unsafe { f(message_id, upd.user_data()) });
                 }
             }
@@ -272,6 +275,7 @@ ffi_fn! {
                 && let Some(del) = st.on_message_deleted.clone()
                 && let Some(f) = del.func
             {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                 st.push_cb(move || unsafe { f(message_id, cid, del.user_data()) });
             }
             let boxed = CallbackBox::new(cb, free, ud);
@@ -295,6 +299,7 @@ ffi_fn! {
         let Some(msg) = st.messages.iter().find(|m| m.id == message_id) else {
             return false;
         };
+        // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
         unsafe { write_handle(out, msg.clone(), |dst, p| dst.opaque = p) };
         true
     }
@@ -317,6 +322,7 @@ ffi_fn! {
                 recipients: lobby.members.iter().map(|m| m.id).collect(),
                 r#type: super::super::abi::CHANNEL_TYPE_LOBBY,
             };
+            // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
             unsafe { write_handle(out, ch, |dst, p| dst.opaque = p) };
             return true;
         }
@@ -327,6 +333,7 @@ ffi_fn! {
                 recipients: vec![msg.author_id, msg.recipient_id],
                 r#type: super::super::abi::CHANNEL_TYPE_DM,
             };
+            // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
             unsafe { write_handle(out, ch, |dst, p| dst.opaque = p) };
             return true;
         }
@@ -361,6 +368,7 @@ pub(super) fn deliver_messages_cb(
                 },
                 size: handles.len(),
             };
+            // SAFETY: `f` is the caller-supplied C callback; `handles` and `res` stay alive for the call.
             unsafe { f(&mut res, span, boxed.user_data()) };
         }
     };
@@ -484,6 +492,7 @@ ffi_fn! {
                     },
                     size: handles.len(),
                 };
+                // SAFETY: `f` is the caller-supplied C callback; `handles` and `res` stay alive for the call.
                 unsafe { f(&mut res, span, boxed.user_data()) };
             }
         };

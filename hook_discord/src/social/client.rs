@@ -66,6 +66,7 @@ pub(super) fn client_state(client: *mut Discord_Client) -> Option<Arc<Mutex<Soci
     if client.is_null() {
         return None;
     }
+    // SAFETY: Caller passed a valid `Discord_Client` pointer whose `opaque` holds a `ClientHandle`.
     let h = unsafe { ref_opaque::<ClientHandle>((*client).opaque) }?;
     Some(Arc::clone(&h.0))
 }
@@ -77,6 +78,7 @@ pub(super) fn call_result_cb(cb: CallbackBox<ResultCb>, res: ClientResultData) {
         };
         // Ownership of `h.opaque` transfers to the callback; managed bindings shallow-copy
         // the struct and invoke `Discord_ClientResult_Drop` later during finalization.
+        // SAFETY: `f` is the caller-supplied C callback expecting a valid `Discord_ClientResult*` and `user_data`.
         unsafe { f(&mut h, cb.user_data()) };
     }
 }
@@ -101,6 +103,7 @@ pub(super) fn call_result_u64_cb(cb: CallbackBox<ResultU64Cb>, res: ClientResult
         let mut h = Discord_ClientResult {
             opaque: box_opaque(res),
         };
+        // SAFETY: `f` is the caller-supplied C callback expecting a valid `Discord_ClientResult*`, `u64`, and `user_data`.
         unsafe { f(&mut h, val, cb.user_data()) };
     }
 }
@@ -117,6 +120,7 @@ pub(super) fn call_token_exchange_cb(cb: CallbackBox<TokenExchangeCb>, scopes: S
         } else {
             scopes.as_str()
         };
+        // SAFETY: `f` is the caller-supplied C callback; borrowed strings live for the duration of the call.
         unsafe {
             f(
                 &mut h,
@@ -244,6 +248,7 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
                 if let Some(cb) = st.on_message_created.clone()
                     && let Some(f) = cb.func
                 {
+                    // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                     st.push_cb(move || unsafe { f(msg_id, cb.user_data()) });
                 }
             }
@@ -268,11 +273,13 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
             if let Some(cb) = st.on_relationship_created.clone()
                 && let Some(f) = cb.func
             {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                 st.push_cb(move || unsafe { f(uid, true, cb.user_data()) });
             }
             if let Some(cb) = st.on_relationship_groups_updated.clone()
                 && let Some(f) = cb.func
             {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                 st.push_cb(move || unsafe { f(uid, cb.user_data()) });
             }
         }
@@ -282,11 +289,13 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
             if let Some(cb) = st.on_relationship_deleted.clone()
                 && let Some(f) = cb.func
             {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                 st.push_cb(move || unsafe { f(uid, true, cb.user_data()) });
             }
             if let Some(cb) = st.on_relationship_groups_updated.clone()
                 && let Some(f) = cb.func
             {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                 st.push_cb(move || unsafe { f(uid, cb.user_data()) });
             }
         }
@@ -296,295 +305,328 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
             if let Some(cb) = st.on_user_updated.clone()
                 && let Some(f) = cb.func
             {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                 st.push_cb(move || unsafe { f(uid, cb.user_data()) });
             }
         }
-        Event::SearchDone { search, results } => {
-            let Some(op) = st.pending_lobby_searches.remove(&search) else {
-                return;
-            };
-            let existing = results.iter().find(|l| {
-                l.namespace == NS
-                    && l.attrs.iter().any(|a| {
-                        a.key == KEY_SOCIAL_SECRET
-                            && matches!(&a.value, Value::Str(s) if s == &op.secret)
-                    })
-            });
-            if let Some(found) = existing
-                && let Some(lan_ref) = lan()
-                && lan_ref.join(found).is_ok()
-            {
-                st.pending_lobby_joins
-                    .entry(found.id.clone())
-                    .or_default()
-                    .push(op);
-                return;
-            }
-            // No existing lobby with this secret: create one.
-            let lid = op.lobby_id;
-            st.create_local_lobby(op.secret, lid, op.lobby_metadata, op.member_metadata);
-            if let Some(cb) = st.on_lobby_created.clone()
-                && let Some(f) = cb.func
-            {
-                st.push_cb(move || unsafe { f(lid, cb.user_data()) });
-            }
-            let cb = op.callback;
-            st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
-        }
-        Event::JoinDone { lobby, result } => {
-            let Some(ops) = st.pending_lobby_joins.remove(&lobby) else {
-                return;
-            };
-            let lan_ref = lan();
-            let app_id = st.application_id;
-            match result {
-                JoinResult::Ok => {
-                    if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
-                        let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, app_id);
-                        let lid = local.id;
-                        st.lan_to_social_lobby.insert(local.lan_id.clone(), lid);
-                        st.lobbies.insert(lid, local);
-                        if let Some(cb) = st.on_lobby_created.clone()
-                            && let Some(f) = cb.func
-                        {
-                            st.push_cb(move || unsafe { f(lid, cb.user_data()) });
-                        }
-                        for op in ops {
-                            if !op.member_metadata.is_empty()
-                                && let Some(ln) = lan_ref
-                            {
-                                let mattrs: Vec<Attr> = op
-                                    .member_metadata
-                                    .iter()
-                                    .map(|(k, v)| Attr {
-                                        key: k.clone(),
-                                        value: Value::Str(v.clone()),
-                                        public: true,
-                                    })
-                                    .collect();
-                                let _ = ln.update(&lobby, None, &mattrs, &[]);
-                            }
-                            let cb = op.callback;
-                            st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
-                        }
-                        return;
-                    }
-                    for op in ops {
-                        let cb = op.callback;
-                        st.push_cb(move || {
-                            call_result_u64_cb(
-                                cb,
-                                ClientResultData::err(
-                                    ERROR_TYPE_NETWORK_ERROR,
-                                    HTTP_STATUS_NOT_FOUND,
-                                    "lobby disappeared",
-                                ),
-                                0,
-                            );
-                        });
-                    }
-                }
-                _ => {
-                    for op in ops {
-                        let cb = op.callback;
-                        st.push_cb(move || {
-                            call_result_u64_cb(
-                                cb,
-                                ClientResultData::err(
-                                    ERROR_TYPE_NETWORK_ERROR,
-                                    HTTP_STATUS_NOT_FOUND,
-                                    "failed to join lobby",
-                                ),
-                                0,
-                            );
-                        });
-                    }
-                }
-            }
-        }
-        Event::LobbyUpdated { lobby } => {
-            let lan_ref = lan();
-            let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) else {
-                return;
-            };
-            if l.namespace != NS {
-                return;
-            }
-            let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
-            let lid = local.id;
-            st.lan_to_social_lobby.insert(local.lan_id.clone(), lid);
-            st.lobbies.insert(lid, local);
-            if let Some(cb) = st.on_lobby_updated.clone()
-                && let Some(f) = cb.func
-            {
-                st.push_cb(move || unsafe { f(lid, cb.user_data()) });
-            }
-        }
+        Event::SearchDone { search, results } => handle_search_done(st, search, results),
+        Event::JoinDone { lobby, result } => handle_join_done(st, lobby, result),
+        Event::LobbyUpdated { lobby } => handle_lobby_updated(st, lobby),
         Event::MemberStatus {
             lobby,
             member,
             status,
-        } => {
-            let lan_ref = lan();
-            let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
-            let known = st.lan_to_social_lobby.contains_key(&lobby);
-            let is_discord_ns = lan_lobby.as_ref().is_some_and(|l| l.namespace == NS);
-            if !known && !is_discord_ns {
-                return;
-            }
-            let uid = social_user_id(member);
-            let lid = if let Some(l) = lan_lobby
-                && l.namespace == NS
-            {
-                let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
-                let id = local.id;
-                st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
-                st.lobbies.insert(id, local);
-                id
-            } else {
-                st.lan_to_social_lobby
-                    .get(&lobby)
-                    .copied()
-                    .unwrap_or_else(|| social_lobby_id(&lobby))
-            };
-            match status {
-                MemberStatus::Joined => {
-                    if let Some(cb) = st.on_lobby_member_added.clone()
-                        && let Some(f) = cb.func
-                    {
-                        st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
-                    }
-                }
-                MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
-                    if let Some(cb) = st.on_lobby_member_removed.clone()
-                        && let Some(f) = cb.func
-                    {
-                        st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
-                    }
-                }
-                MemberStatus::Closed => {
-                    st.lobbies.remove(&lid);
-                    st.lan_to_social_lobby.remove(&lobby);
-                    if let Some(cb) = st.on_lobby_deleted.clone()
-                        && let Some(f) = cb.func
-                    {
-                        st.push_cb(move || unsafe { f(lid, cb.user_data()) });
-                    }
-                }
-                MemberStatus::Promoted => {
-                    if let Some(cb) = st.on_lobby_updated.clone()
-                        && let Some(f) = cb.func
-                    {
-                        st.push_cb(move || unsafe { f(lid, cb.user_data()) });
-                    }
-                }
-            }
-        }
-        Event::MemberUpdated { lobby, member } => {
-            let lan_ref = lan();
-            let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
-            if !st.lan_to_social_lobby.contains_key(&lobby)
-                && !lan_lobby.as_ref().is_some_and(|l| l.namespace == NS)
-            {
-                return;
-            }
-            let uid = social_user_id(member);
-            let lid = if let Some(l) = lan_lobby
-                && l.namespace == NS
-            {
-                let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
-                let id = local.id;
-                st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
-                st.lobbies.insert(id, local);
-                id
-            } else {
-                st.lan_to_social_lobby
-                    .get(&lobby)
-                    .copied()
-                    .unwrap_or_else(|| social_lobby_id(&lobby))
-            };
-            if let Some(cb) = st.on_lobby_member_updated.clone()
-                && let Some(f) = cb.func
-            {
-                st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
-            }
-        }
+        } => handle_member_status(st, lobby, member, status),
+        Event::MemberUpdated { lobby, member } => handle_member_updated(st, lobby, member),
         Event::Invite {
             from,
             connect,
             lobby,
-        } => {
-            if lobby.as_ref().is_some_and(|l| l.namespace != NS) {
-                return;
-            }
-            let secret = if !connect.is_empty() {
-                connect.clone()
-            } else if let Some(l) = &lobby
-                && l.namespace == NS
-            {
-                l.attrs
-                    .iter()
-                    .find_map(|a| {
-                        (a.key == KEY_SOCIAL_SECRET)
-                            .then_some(&a.value)
-                            .and_then(|v| match v {
-                                Value::Str(s) => Some(s.clone()),
-                                _ => None,
-                            })
-                    })
-                    .unwrap_or_default()
-            } else {
-                return;
-            };
-            if secret.is_empty() {
-                return;
-            }
-            let decision = invite::decision(from, &secret, lobby.as_ref());
-            let sender_uid = social_user_id(from);
-            st.ids.insert(sender_uid, from);
-            let msg_id = st.next_message_id();
-            st.invite_secrets_by_msg.insert(msg_id, secret.clone());
-            st.invite_secrets_by_sender
-                .insert(sender_uid, secret.clone());
+        } => handle_invite(st, from, connect, lobby),
+        Event::ChanRequest { .. } | Event::ChanOpen { .. } | Event::ChanClosed { .. } => {}
+    }
+}
 
-            let app_id = st.application_id;
-            let inv = ActivityInviteData {
-                sender_id: sender_uid,
-                channel_id: dm_channel_id(sender_uid, my_social_user_id()),
-                message_id: msg_id,
-                r#type: ACTIVITY_ACTION_JOIN,
-                application_id: app_id,
-                parent_application_id: 0,
-                party_id: String::new(),
-                session_id: secret.clone(),
-                is_valid: true,
-            };
-            if decision.received()
-                && let Some(cb) = st.on_activity_invite_created.clone()
-                && let Some(f) = cb.func
-            {
+fn handle_search_done(st: &mut SocialState, search: u64, results: Vec<peerparty_core::Lobby>) {
+    let Some(op) = st.pending_lobby_searches.remove(&search) else {
+        return;
+    };
+    let existing = results.iter().find(|l| {
+        l.namespace == NS
+            && l.attrs.iter().any(|a| {
+                a.key == KEY_SOCIAL_SECRET && matches!(&a.value, Value::Str(s) if s == &op.secret)
+            })
+    });
+    if let Some(found) = existing
+        && let Some(lan_ref) = lan()
+        && lan_ref.join(found).is_ok()
+    {
+        st.pending_lobby_joins
+            .entry(found.id.clone())
+            .or_default()
+            .push(op);
+        return;
+    }
+    // No existing lobby with this secret: create one.
+    let lid = op.lobby_id;
+    st.create_local_lobby(op.secret, lid, op.lobby_metadata, op.member_metadata);
+    if let Some(cb) = st.on_lobby_created.clone()
+        && let Some(f) = cb.func
+    {
+        // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+        st.push_cb(move || unsafe { f(lid, cb.user_data()) });
+    }
+    let cb = op.callback;
+    st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
+}
+
+fn handle_join_done(st: &mut SocialState, lobby: String, result: JoinResult) {
+    let Some(ops) = st.pending_lobby_joins.remove(&lobby) else {
+        return;
+    };
+    let lan_ref = lan();
+    let app_id = st.application_id;
+    match result {
+        JoinResult::Ok => {
+            if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
+                let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, app_id);
+                let lid = local.id;
+                st.lan_to_social_lobby.insert(local.lan_id.clone(), lid);
+                st.lobbies.insert(lid, local);
+                if let Some(cb) = st.on_lobby_created.clone()
+                    && let Some(f) = cb.func
+                {
+                    // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+                    st.push_cb(move || unsafe { f(lid, cb.user_data()) });
+                }
+                for op in ops {
+                    if !op.member_metadata.is_empty()
+                        && let Some(ln) = lan_ref
+                    {
+                        let mattrs: Vec<Attr> = op
+                            .member_metadata
+                            .iter()
+                            .map(|(k, v)| Attr {
+                                key: k.clone(),
+                                value: Value::Str(v.clone()),
+                                public: true,
+                            })
+                            .collect();
+                        let _ = ln.update(&lobby, None, &mattrs, &[]);
+                    }
+                    let cb = op.callback;
+                    st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
+                }
+                return;
+            }
+            for op in ops {
+                let cb = op.callback;
                 st.push_cb(move || {
-                    let mut h = Discord_ActivityInvite {
-                        opaque: box_opaque(inv),
-                    };
-                    unsafe { f(&mut h, cb.user_data()) };
+                    call_result_u64_cb(
+                        cb,
+                        ClientResultData::err(
+                            ERROR_TYPE_NETWORK_ERROR,
+                            HTTP_STATUS_NOT_FOUND,
+                            "lobby disappeared",
+                        ),
+                        0,
+                    );
                 });
             }
-            if decision.accept() {
-                if let Some(cb) = st.on_activity_join.clone()
-                    && let Some(f) = cb.func
-                {
-                    let s = secret.clone();
-                    st.push_cb(move || unsafe { f(borrowed_string(&s), cb.user_data()) });
-                }
-                if let Some(cb) = st.on_activity_join_with_app.clone()
-                    && let Some(f) = cb.func
-                {
-                    let s = secret;
-                    st.push_cb(move || unsafe { f(app_id, borrowed_string(&s), cb.user_data()) });
-                }
+        }
+        _ => {
+            for op in ops {
+                let cb = op.callback;
+                st.push_cb(move || {
+                    call_result_u64_cb(
+                        cb,
+                        ClientResultData::err(
+                            ERROR_TYPE_NETWORK_ERROR,
+                            HTTP_STATUS_NOT_FOUND,
+                            "failed to join lobby",
+                        ),
+                        0,
+                    );
+                });
             }
         }
-        Event::ChanRequest { .. } | Event::ChanOpen { .. } | Event::ChanClosed { .. } => {}
+    }
+}
+
+fn handle_lobby_updated(st: &mut SocialState, lobby: String) {
+    let lan_ref = lan();
+    let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) else {
+        return;
+    };
+    if l.namespace != NS {
+        return;
+    }
+    let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
+    let lid = local.id;
+    st.lan_to_social_lobby.insert(local.lan_id.clone(), lid);
+    st.lobbies.insert(lid, local);
+    if let Some(cb) = st.on_lobby_updated.clone()
+        && let Some(f) = cb.func
+    {
+        // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+        st.push_cb(move || unsafe { f(lid, cb.user_data()) });
+    }
+}
+
+fn handle_member_status(
+    st: &mut SocialState,
+    lobby: String,
+    member: peerparty_core::PeerId,
+    status: MemberStatus,
+) {
+    let lan_ref = lan();
+    let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
+    let known = st.lan_to_social_lobby.contains_key(&lobby);
+    let is_discord_ns = lan_lobby.as_ref().is_some_and(|l| l.namespace == NS);
+    if !known && !is_discord_ns {
+        return;
+    }
+    let uid = social_user_id(member);
+    let lid = if let Some(l) = lan_lobby
+        && l.namespace == NS
+    {
+        let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
+        let id = local.id;
+        st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
+        st.lobbies.insert(id, local);
+        id
+    } else {
+        st.lan_to_social_lobby
+            .get(&lobby)
+            .copied()
+            .unwrap_or_else(|| social_lobby_id(&lobby))
+    };
+    match status {
+        MemberStatus::Joined => {
+            if let Some(cb) = st.on_lobby_member_added.clone()
+                && let Some(f) = cb.func
+            {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+                st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
+            }
+        }
+        MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
+            if let Some(cb) = st.on_lobby_member_removed.clone()
+                && let Some(f) = cb.func
+            {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+                st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
+            }
+        }
+        MemberStatus::Closed => {
+            st.lobbies.remove(&lid);
+            st.lan_to_social_lobby.remove(&lobby);
+            if let Some(cb) = st.on_lobby_deleted.clone()
+                && let Some(f) = cb.func
+            {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+                st.push_cb(move || unsafe { f(lid, cb.user_data()) });
+            }
+        }
+        MemberStatus::Promoted => {
+            if let Some(cb) = st.on_lobby_updated.clone()
+                && let Some(f) = cb.func
+            {
+                // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+                st.push_cb(move || unsafe { f(lid, cb.user_data()) });
+            }
+        }
+    }
+}
+
+fn handle_member_updated(st: &mut SocialState, lobby: String, member: peerparty_core::PeerId) {
+    let lan_ref = lan();
+    let lan_lobby = lan_ref.and_then(|ln| ln.lobby(&lobby));
+    if !st.lan_to_social_lobby.contains_key(&lobby)
+        && !lan_lobby.as_ref().is_some_and(|l| l.namespace == NS)
+    {
+        return;
+    }
+    let uid = social_user_id(member);
+    let lid = if let Some(l) = lan_lobby
+        && l.namespace == NS
+    {
+        let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
+        let id = local.id;
+        st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
+        st.lobbies.insert(id, local);
+        id
+    } else {
+        st.lan_to_social_lobby
+            .get(&lobby)
+            .copied()
+            .unwrap_or_else(|| social_lobby_id(&lobby))
+    };
+    if let Some(cb) = st.on_lobby_member_updated.clone()
+        && let Some(f) = cb.func
+    {
+        // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+        st.push_cb(move || unsafe { f(lid, uid, cb.user_data()) });
+    }
+}
+
+fn handle_invite(
+    st: &mut SocialState,
+    from: peerparty_core::PeerId,
+    connect: String,
+    lobby: Option<peerparty_core::Lobby>,
+) {
+    if lobby.as_ref().is_some_and(|l| l.namespace != NS) {
+        return;
+    }
+    let secret = if !connect.is_empty() {
+        connect.clone()
+    } else if let Some(l) = &lobby
+        && l.namespace == NS
+    {
+        l.attrs
+            .iter()
+            .find_map(|a| {
+                (a.key == KEY_SOCIAL_SECRET)
+                    .then_some(&a.value)
+                    .and_then(|v| match v {
+                        Value::Str(s) => Some(s.clone()),
+                        _ => None,
+                    })
+            })
+            .unwrap_or_default()
+    } else {
+        return;
+    };
+    if secret.is_empty() {
+        return;
+    }
+    let decision = invite::decision(from, &secret, lobby.as_ref());
+    let sender_uid = social_user_id(from);
+    st.ids.insert(sender_uid, from);
+    let msg_id = st.next_message_id();
+    st.invite_secrets_by_msg.insert(msg_id, secret.clone());
+    st.invite_secrets_by_sender
+        .insert(sender_uid, secret.clone());
+
+    let app_id = st.application_id;
+    let inv = ActivityInviteData {
+        sender_id: sender_uid,
+        channel_id: dm_channel_id(sender_uid, my_social_user_id()),
+        message_id: msg_id,
+        r#type: ACTIVITY_ACTION_JOIN,
+        application_id: app_id,
+        parent_application_id: 0,
+        party_id: String::new(),
+        session_id: secret.clone(),
+        is_valid: true,
+    };
+    if decision.received()
+        && let Some(cb) = st.on_activity_invite_created.clone()
+        && let Some(f) = cb.func
+    {
+        st.push_cb(move || {
+            let mut h = Discord_ActivityInvite {
+                opaque: box_opaque(inv),
+            };
+            // SAFETY: `f` is the registered C callback expecting a valid `Discord_ActivityInvite*` and `user_data`.
+            unsafe { f(&mut h, cb.user_data()) };
+        });
+    }
+    if decision.accept() {
+        if let Some(cb) = st.on_activity_join.clone()
+            && let Some(f) = cb.func
+        {
+            let s = secret.clone();
+            // SAFETY: `f` is the registered C callback; `borrowed_string(&s)` lives for the duration of the call.
+            st.push_cb(move || unsafe { f(borrowed_string(&s), cb.user_data()) });
+        }
+        if let Some(cb) = st.on_activity_join_with_app.clone()
+            && let Some(f) = cb.func
+        {
+            let s = secret;
+            // SAFETY: `f` is the registered C callback; `borrowed_string(&s)` lives for the duration of the call.
+            st.push_cb(move || unsafe { f(app_id, borrowed_string(&s), cb.user_data()) });
+        }
     }
 }

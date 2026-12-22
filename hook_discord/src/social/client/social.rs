@@ -20,6 +20,7 @@ ffi_fn! {
         let Some(user) = st.find_user(user_id) else {
             return false;
         };
+        // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
         unsafe { write_handle(out, user, |dst, p| dst.opaque = p) };
         true
     }
@@ -40,6 +41,7 @@ ffi_fn! {
         } else {
             super::super::state::RelationshipData::default()
         };
+        // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
         unsafe { write_handle(out, rel, |dst, p| dst.opaque = p) };
     }
 }
@@ -53,6 +55,7 @@ ffi_fn! {
             return;
         }
         let Some(state) = client_state(client) else {
+            // SAFETY: `out` was checked non-null and is valid for writing a span.
             unsafe { *out = Discord_RelationshipHandleSpan::default() };
             return;
         };
@@ -66,6 +69,7 @@ ffi_fn! {
             })
             .collect();
         let (ptr, size) = alloc_span_raw(&handles);
+        // SAFETY: `out` was checked non-null and is valid for writing a span.
         unsafe { *out = Discord_RelationshipHandleSpan { ptr, size } };
     }
 }
@@ -82,12 +86,15 @@ ffi_fn! {
         if group_type == RELATIONSHIP_GROUP_OFFLINE
             || group_type == RELATIONSHIP_GROUP_ONLINE_ELSEWHERE
         {
+            // SAFETY: `out` was checked non-null and is valid for writing a span.
             unsafe { *out = Discord_RelationshipHandleSpan::default() };
             return;
         }
         if group_type == RELATIONSHIP_GROUP_ONLINE_PLAYING_GAME {
+            // SAFETY: `client` and `out` are forwarded unchanged from the C caller.
             unsafe { Discord_Client_GetRelationships(client, out) };
         } else {
+            // SAFETY: `out` was checked non-null and is valid for writing a span.
             unsafe { *out = Discord_RelationshipHandleSpan::default() };
         }
     }
@@ -103,6 +110,7 @@ ffi_fn! {
             return;
         }
         let Some(state) = client_state(client) else {
+            // SAFETY: `out` was checked non-null and is valid for writing a span.
             unsafe { *out = Discord_UserHandleSpan::default() };
             return;
         };
@@ -122,6 +130,7 @@ ffi_fn! {
             })
             .collect();
         let (ptr, size) = alloc_span_raw(&handles);
+        // SAFETY: `out` was checked non-null and is valid for writing a span.
         unsafe { *out = Discord_UserHandleSpan { ptr, size } };
     }
 }
@@ -249,6 +258,7 @@ ffi_fn! {
     ) {
         if let Some(state) = client_state(client) {
             let act = (!activity.is_null())
+                // SAFETY: Non-null `activity` points to a valid `Discord_Activity` handle.
                 .then(|| unsafe { ref_opaque::<ActivityData>((*activity).opaque) })
                 .flatten()
                 .cloned();
@@ -376,10 +386,12 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         if let Some(inv) = (!invite_ptr.is_null())
+            // SAFETY: Non-null `invite_ptr` points to a valid `Discord_ActivityInvite` handle.
             .then(|| unsafe { ref_opaque::<ActivityInviteData>((*invite_ptr).opaque) })
             .flatten()
         {
             let sender = inv.sender_id;
+            // SAFETY: Arguments are forwarded unchanged from the C caller.
             unsafe {
                 Discord_Client_SendActivityInvite(
                     client,
@@ -414,11 +426,13 @@ ffi_fn! {
                         "no client",
                     )),
                 };
+                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and string.
                 unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
             }
             return;
         };
         let inv = (!invite_ptr.is_null())
+            // SAFETY: Non-null `invite_ptr` points to a valid `Discord_ActivityInvite` handle.
             .then(|| unsafe { ref_opaque::<ActivityInviteData>((*invite_ptr).opaque) })
             .flatten()
             .cloned();
@@ -440,6 +454,7 @@ ffi_fn! {
                             "invite not found",
                         )),
                     };
+                    // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and string.
                     unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
                 }
             });
@@ -451,6 +466,7 @@ ffi_fn! {
                 let mut res = Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback; `borrowed_string(&s_cb)` lives for the call.
                 unsafe { f(&mut res, borrowed_string(&s_cb), boxed.user_data()) };
             }
         });
@@ -458,12 +474,14 @@ ffi_fn! {
             && let Some(f) = join_cb.func
         {
             let s_join = secret.clone();
+            // SAFETY: `f` is the registered C callback; `borrowed_string(&s_join)` lives for the call.
             st.push_cb(move || unsafe { f(borrowed_string(&s_join), join_cb.user_data()) });
         }
         if let Some(join_app_cb) = st.on_activity_join_with_app.clone()
             && let Some(f) = join_app_cb.func
         {
             let app_id = st.application_id;
+            // SAFETY: `f` is the registered C callback; `borrowed_string(&secret)` lives for the call.
             st.push_cb(move || unsafe { f(app_id, borrowed_string(&secret), join_app_cb.user_data()) });
         }
     }

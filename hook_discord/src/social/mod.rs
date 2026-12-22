@@ -102,6 +102,13 @@ macro_rules! resolve_exports {
 }
 
 pub(crate) fn resolve(name: &str) -> Option<usize> {
+    resolve_client(name)
+        .or_else(|| resolve_activity_handles(name))
+        .or_else(|| resolve_misc_handles(name))
+        .or_else(|| resolve_social_handles(name))
+}
+
+fn resolve_client(name: &str) -> Option<usize> {
     resolve_exports! {
         name;
         client => [
@@ -273,6 +280,12 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
         Discord_RunCallbacks,
         Discord_SetFreeThreaded,
         ];
+    }
+}
+
+fn resolve_activity_handles(name: &str) -> Option<usize> {
+    resolve_exports! {
+        name;
         handles => [
         Discord_ActivityAssets_Clone,
         Discord_ActivityAssets_Drop,
@@ -425,6 +438,14 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
         Discord_AuthorizationCodeVerifier_SetChallenge,
         Discord_AuthorizationCodeVerifier_SetVerifier,
         Discord_AuthorizationCodeVerifier_Verifier,
+        ];
+    }
+}
+
+fn resolve_misc_handles(name: &str) -> Option<usize> {
+    resolve_exports! {
+        name;
+        handles => [
         Discord_CallInfoHandle_ChannelId,
         Discord_CallInfoHandle_Clone,
         Discord_CallInfoHandle_Drop,
@@ -572,6 +593,14 @@ pub(crate) fn resolve(name: &str) -> Option<usize> {
         Discord_LinkedLobby_LobbyId,
         Discord_LinkedLobby_SetApplicationId,
         Discord_LinkedLobby_SetLobbyId,
+        ];
+    }
+}
+
+fn resolve_social_handles(name: &str) -> Option<usize> {
+    resolve_exports! {
+        name;
+        handles => [
         Discord_LobbyHandle_Clone,
         Discord_LobbyHandle_Drop,
         Discord_LobbyHandle_GetCallInfoHandle,

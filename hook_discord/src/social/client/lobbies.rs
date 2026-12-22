@@ -60,6 +60,7 @@ pub(super) fn create_or_join_lobby_impl(
     if let Some(created_cb) = st.on_lobby_created.clone()
         && let Some(f) = created_cb.func
     {
+        // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
         st.push_cb(move || unsafe { f(lid, created_cb.user_data()) });
     }
     st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), lid));
@@ -125,6 +126,7 @@ ffi_fn! {
                 if let Some(del_cb) = st.on_lobby_deleted.clone()
                     && let Some(f) = del_cb.func
                 {
+                    // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
                     st.push_cb(move || unsafe { f(lobby_id, del_cb.user_data()) });
                 }
             }
@@ -149,6 +151,7 @@ ffi_fn! {
         let Some(lobby) = st.lobbies.get(&lobby_id) else {
             return false;
         };
+        // SAFETY: Caller passed a valid `out` handle pointer (checked for null inside `write_handle`).
         unsafe { write_handle(out, lobby.clone(), |dst, p| dst.opaque = p) };
         true
     }
@@ -171,6 +174,7 @@ ffi_fn! {
             })
             .unwrap_or_default();
         let (ptr, size) = alloc_span_raw(&ids);
+        // SAFETY: `out` was checked non-null and is valid for writing a `Discord_UInt64Span`.
         unsafe { *out = Discord_UInt64Span { ptr, size } };
     }
 }
@@ -188,6 +192,7 @@ ffi_fn! {
                 let mut res = Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
                 unsafe { f(&mut res, Discord_GuildMinimalSpan::default(), boxed.user_data()) };
             }
         };
@@ -213,6 +218,7 @@ ffi_fn! {
                 let mut res = Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and span.
                 unsafe { f(&mut res, Discord_GuildChannelSpan::default(), boxed.user_data()) };
             }
         };
@@ -242,6 +248,7 @@ ffi_fn! {
                 let mut res = Discord_ClientResult {
                     opaque: box_opaque(ClientResultData::ok()),
                 };
+                // SAFETY: `f` is the caller-supplied C callback expecting a valid result pointer and string.
                 unsafe { f(&mut res, Discord_String::default(), boxed.user_data()) };
             }
         };
