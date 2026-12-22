@@ -239,29 +239,24 @@ def check_bare_ffi(
 ) -> list[str]:
     """Find production extern FFI entry points outside ffi_fn! (including below #[cfg(test)])."""
     bare_ffi: list[str] = []
+    pat = r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
     for src_rel in [*hook_src_dirs, *vk_src_dirs]:
-        is_vk = src_rel == "vk_layer/src"
-        pat = (
-            r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
-            if is_vk
-            else r'(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
-        )
         src_dir = root / src_rel
         if not src_dir.is_dir():
             continue
         for f in sorted(src_dir.rglob("*.rs")):
-            if "test" in f.name:
+            rel = f.relative_to(root).as_posix()
+            if "test" in f.name or "/tests/" in rel:
                 continue
             raw_lines = f.read_text(encoding="utf-8").splitlines()
             prod_lines = [""] * len(raw_lines)
             for line_no, raw_line, _ in iter_prod_lines(f):
                 prod_lines[line_no - 1] = raw_line
             prod = "\n".join(prod_lines)
-            rel = f.relative_to(root).as_posix()
             for m in re.finditer(pat, prod):
                 if (rel, m.group(1)) in ffi_allowlist:
                     continue
-                if is_vk and FFI_FN_PREFIX_RE.search(prod[:m.start()]):
+                if FFI_FN_PREFIX_RE.search(prod[:m.start()]):
                     continue
                 snip = prod[m.end():m.end() + 300]
                 semi, brace = snip.find(";"), snip.find("{")
