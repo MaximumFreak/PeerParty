@@ -1,7 +1,105 @@
 //! Save-file isolation, VFS, registry, and screen-preference redirection layer for PeerParty.
 
 pub(crate) use peerparty_hook_input as input;
-pub(crate) use peerparty_hook_rt::host::{demonware, gfwl, playfab, screen_prefs, steam};
+pub(crate) use peerparty_hook_rt::host::screen_prefs;
+
+/// Cross-SDK bridge wired by `peerparty_hook` for Demonware storage harvesting.
+#[derive(Clone, Copy)]
+pub struct DemonwareStorageBridge {
+    pub harvest_wanted: fn() -> bool,
+    pub note_lpc_write: fn(&str, bool),
+}
+
+/// Cross-SDK bridge wired by `peerparty_hook` for GFWL XUID lookups.
+#[derive(Clone, Copy)]
+pub struct GfwlBridge {
+    pub active: fn() -> bool,
+    pub peer_xuid: fn(peerparty_core::PeerId) -> u64,
+}
+
+/// Cross-SDK bridge wired by `peerparty_hook` for PlayFab entity ID lookups.
+#[derive(Clone, Copy)]
+pub struct PlayFabBridge {
+    pub entity_of: fn(peerparty_core::PeerId) -> String,
+}
+
+/// Cross-SDK bridge wired by `peerparty_hook` for Steam LAN ID lookups.
+#[derive(Clone, Copy)]
+pub struct SteamBridge {
+    pub lan_steam_id: fn(peerparty_core::PeerId) -> u64,
+}
+
+pub(crate) mod demonware {
+    pub mod storage {
+        pub fn harvest_wanted() -> bool {
+            peerparty_hook_rt::host::bridge::<super::super::DemonwareStorageBridge>()
+                .is_some_and(|b| (b.harvest_wanted)())
+        }
+
+        pub fn note_lpc_write(path: &str, finalized: bool) {
+            if let Some(b) =
+                peerparty_hook_rt::host::bridge::<super::super::DemonwareStorageBridge>()
+            {
+                (b.note_lpc_write)(path, finalized);
+            }
+        }
+    }
+}
+
+pub(crate) mod gfwl {
+    pub fn active() -> bool {
+        peerparty_hook_rt::host::bridge::<super::GfwlBridge>().is_some_and(|b| (b.active)())
+    }
+
+    pub mod state {
+        use peerparty_core::PeerId;
+
+        pub fn peer_xuid(peer: PeerId) -> u64 {
+            peerparty_hook_rt::host::bridge::<super::super::GfwlBridge>().map_or_else(
+                || {
+                    let low =
+                        u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]) as u64;
+                    0x0009_0000_0000_0000 | low.max(1)
+                },
+                |b| (b.peer_xuid)(peer),
+            )
+        }
+    }
+}
+
+pub(crate) mod playfab {
+    use peerparty_core::PeerId;
+
+    pub fn entity_of(peer: PeerId) -> String {
+        peerparty_hook_rt::host::bridge::<super::PlayFabBridge>().map_or_else(
+            || peer.0[..8].iter().map(|b| format!("{b:02X}")).collect(),
+            |b| (b.entity_of)(peer),
+        )
+    }
+}
+
+pub(crate) mod steam {
+    pub mod ids {
+        use peerparty_core::PeerId;
+
+        pub fn lan_steam_id(peer: PeerId) -> u64 {
+            peerparty_hook_rt::host::bridge::<super::super::SteamBridge>().map_or_else(
+                || {
+                    let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
+                    let account = (u32::from_le_bytes(b) & 0x07FF_FFFF) | 0x7800_0000;
+                    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
+                },
+                |b| (b.lan_steam_id)(peer),
+            )
+        }
+
+        pub fn legacy_lan_steam_id(peer: PeerId) -> u64 {
+            let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
+            let account = u32::from_le_bytes(b) | 0x8000_0000;
+            (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
+        }
+    }
+}
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 pub(crate) use peerparty_hook_window as window;
 

@@ -4,7 +4,22 @@
 
 pub(crate) use peerparty_hook_rt::{config, log, sys, util};
 
-pub(crate) use peerparty_hook_rt::host::{eos, https, hub, modes, net};
+pub(crate) use peerparty_hook_rt::host::{https, hub, modes, net};
+
+/// Cross-SDK bridge wired by `peerparty_hook` for EOS product user ID lookups.
+#[derive(Clone, Copy)]
+pub struct EosBridge {
+    pub product_user_id: fn(peerparty_core::PeerId) -> String,
+}
+
+pub(crate) mod eos {
+    use peerparty_core::PeerId;
+
+    pub fn product_user_id(peer: PeerId) -> String {
+        peerparty_hook_rt::host::bridge::<super::EosBridge>()
+            .map_or_else(|| peer.hex(), |b| (b.product_user_id)(peer))
+    }
+}
 
 mod rallyhere;
 

@@ -9,7 +9,7 @@ pub(crate) use host::{demonware, https, invite, ipc, net, overlay, saves, window
 
 mod steam;
 
-pub use host::{InviteDecision, Request, SteamHost, Waits, set_host};
+pub use host::{DemonwareBridge, InviteDecision, Request, SteamHost, Waits, set_host};
 pub use steam::{SteamSdk, Typed, attach, client_started, note_call};
 
 pub mod gs {

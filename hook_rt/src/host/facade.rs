@@ -16,85 +16,6 @@ pub mod child {
     }
 }
 
-pub mod curl {
-    use crate::host::traits::BridgeHost;
-
-    pub fn trace() -> bool {
-        crate::host::host().is_some_and(BridgeHost::curl_trace)
-    }
-
-    pub fn xcurl_traced() -> bool {
-        crate::host::host().is_some_and(BridgeHost::curl_xcurl_traced)
-    }
-}
-
-pub mod demonware {
-    use crate::host::traits::BridgeHost;
-
-    pub fn active() -> bool {
-        crate::host::host().is_some_and(BridgeHost::demonware_active)
-    }
-
-    pub mod auth {
-        use crate::host::traits::BridgeHost;
-
-        pub fn app_ticket(steam_id: u64, included: &[u8]) -> Vec<u8> {
-            crate::host::host().map_or_else(Vec::new, |h| {
-                BridgeHost::demonware_app_ticket(h, steam_id, included)
-            })
-        }
-    }
-
-    pub mod storage {
-        use crate::host::traits::BridgeHost;
-
-        pub fn harvest_wanted() -> bool {
-            crate::host::host().is_some_and(BridgeHost::demonware_harvest_wanted)
-        }
-
-        pub fn note_lpc_write(path: &str, finalized: bool) {
-            if let Some(h) = crate::host::host() {
-                BridgeHost::demonware_note_lpc_write(h, path, finalized);
-            }
-        }
-    }
-}
-
-pub mod eos {
-    use peerparty_core::PeerId;
-
-    use crate::host::traits::BridgeHost;
-
-    pub fn product_user_id(peer: PeerId) -> String {
-        crate::host::host().map_or_else(|| peer.hex(), |h| BridgeHost::eos_product_user_id(h, peer))
-    }
-}
-
-pub mod gfwl {
-    use crate::host::traits::BridgeHost;
-
-    pub fn active() -> bool {
-        crate::host::host().is_some_and(BridgeHost::gfwl_active)
-    }
-
-    pub mod state {
-        use peerparty_core::PeerId;
-
-        use crate::host::traits::BridgeHost;
-
-        pub fn peer_xuid(peer: PeerId) -> u64 {
-            crate::host::host().map_or_else(
-                || {
-                    let low =
-                        u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]) as u64;
-                    0x0009_0000_0000_0000 | low.max(1)
-                },
-                |h| BridgeHost::gfwl_peer_xuid(h, peer),
-            )
-        }
-    }
-}
-
 pub mod https {
     use std::net::Ipv4Addr;
 
@@ -575,14 +496,6 @@ pub mod swap {
     }
 }
 
-pub mod ugs {
-    use crate::host::traits::BridgeHost;
-
-    pub fn wanted() -> bool {
-        crate::host::host().is_some_and(BridgeHost::ugs_wanted)
-    }
-}
-
 pub mod watch {
     use crate::host::traits::ProcessHost;
 
@@ -591,19 +504,6 @@ pub mod watch {
             ProcessHost::watch_stop(h, what);
         }
         std::process::exit(1)
-    }
-}
-
-pub mod playfab {
-    use peerparty_core::PeerId;
-
-    use crate::host::traits::BridgeHost;
-
-    pub fn entity_of(peer: PeerId) -> String {
-        crate::host::host().map_or_else(
-            || peer.0[..8].iter().map(|b| format!("{b:02X}")).collect(),
-            |h| BridgeHost::playfab_entity_of(h, peer),
-        )
     }
 }
 
@@ -622,52 +522,5 @@ pub mod screen_prefs {
             },
             |h| ProcessHost::screen_prefs_is_default(h, name),
         )
-    }
-}
-
-pub mod steam {
-    pub mod ids {
-        use peerparty_core::PeerId;
-
-        use crate::host::traits::BridgeHost;
-
-        pub fn lan_steam_id(peer: PeerId) -> u64 {
-            crate::host::host().map_or_else(
-                || super::super::fallback_lan_steam_id(peer),
-                |h| BridgeHost::steam_lan_steam_id(h, peer),
-            )
-        }
-
-        pub fn legacy_lan_steam_id(peer: PeerId) -> u64 {
-            let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
-            let account = u32::from_le_bytes(b) | 0x8000_0000;
-            (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
-        }
-    }
-}
-
-pub mod xboxlive {
-    use peerparty_core::PeerId;
-
-    use crate::host::traits::BridgeHost;
-
-    pub fn learn(xuid: u64) {
-        if let Some(h) = crate::host::host() {
-            BridgeHost::xboxlive_learn(h, xuid);
-        } else {
-            crate::host::fallback_xuid_learn(xuid);
-        }
-    }
-
-    pub fn my_xuid() -> Option<u64> {
-        if let Some(h) = crate::host::host() {
-            BridgeHost::xboxlive_my_xuid(h)
-        } else {
-            crate::host::fallback_xuid_get()
-        }
-    }
-
-    pub fn peer_of(xuid: u64) -> Option<PeerId> {
-        crate::host::host().and_then(|h| BridgeHost::xboxlive_peer_of(h, xuid))
     }
 }

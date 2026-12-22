@@ -408,64 +408,66 @@ impl ProcessHost for HookHost {
     }
 }
 
+static CURL_BRIDGE: peerparty_hook_xboxlive::CurlBridge = peerparty_hook_xboxlive::CurlBridge {
+    trace: curl::trace,
+    xcurl_traced: curl::xcurl_traced,
+};
+static UGS_BRIDGE: peerparty_hook_voice::UgsBridge = peerparty_hook_voice::UgsBridge {
+    wanted: ugs::wanted,
+};
+static DEMONWARE_BRIDGE: peerparty_hook_steam::DemonwareBridge =
+    peerparty_hook_steam::DemonwareBridge {
+        active: demonware::active,
+        app_ticket: demonware::auth::app_ticket,
+    };
+static DEMONWARE_STORAGE_BRIDGE: peerparty_hook_saves::DemonwareStorageBridge =
+    peerparty_hook_saves::DemonwareStorageBridge {
+        harvest_wanted: demonware::storage::harvest_wanted,
+        note_lpc_write: demonware::storage::note_lpc_write,
+    };
+static GFWL_BRIDGE: peerparty_hook_saves::GfwlBridge = peerparty_hook_saves::GfwlBridge {
+    active: gfwl::active,
+    peer_xuid: gfwl::state::peer_xuid,
+};
+static PLAYFAB_BRIDGE: peerparty_hook_saves::PlayFabBridge = peerparty_hook_saves::PlayFabBridge {
+    entity_of: playfab::entity_of,
+};
+static STEAM_BRIDGE: peerparty_hook_saves::SteamBridge = peerparty_hook_saves::SteamBridge {
+    lan_steam_id: steam::ids::lan_steam_id,
+};
+static EOS_BRIDGE: peerparty_hook_rallyhere::EosBridge = peerparty_hook_rallyhere::EosBridge {
+    product_user_id: eos::product_user_id,
+};
+static XBOXLIVE_BRIDGE: peerparty_hook_playfab::XboxLiveBridge =
+    peerparty_hook_playfab::XboxLiveBridge {
+        learn: xboxlive::learn,
+        my_xuid: xboxlive::my_xuid,
+        peer_of: xboxlive::peer_of,
+    };
+
 impl BridgeHost for HookHost {
-    fn curl_trace(&self) -> bool {
-        curl::trace()
-    }
-
-    fn curl_xcurl_traced(&self) -> bool {
-        curl::xcurl_traced()
-    }
-
-    fn demonware_active(&self) -> bool {
-        demonware::active()
-    }
-
-    fn demonware_app_ticket(&self, steam_id: u64, included: &[u8]) -> Vec<u8> {
-        demonware::auth::app_ticket(steam_id, included)
-    }
-
-    fn demonware_harvest_wanted(&self) -> bool {
-        demonware::storage::harvest_wanted()
-    }
-
-    fn demonware_note_lpc_write(&self, path: &str, finalized: bool) {
-        demonware::storage::note_lpc_write(path, finalized);
-    }
-
-    fn eos_product_user_id(&self, peer: PeerId) -> String {
-        eos::product_user_id(peer)
-    }
-
-    fn gfwl_active(&self) -> bool {
-        gfwl::active()
-    }
-
-    fn gfwl_peer_xuid(&self, peer: PeerId) -> u64 {
-        gfwl::state::peer_xuid(peer)
-    }
-
-    fn playfab_entity_of(&self, peer: PeerId) -> String {
-        playfab::entity_of(peer)
-    }
-
-    fn steam_lan_steam_id(&self, peer: PeerId) -> u64 {
-        steam::ids::lan_steam_id(peer)
-    }
-
-    fn ugs_wanted(&self) -> bool {
-        ugs::wanted()
-    }
-
-    fn xboxlive_learn(&self, xuid: u64) {
-        xboxlive::learn(xuid);
-    }
-
-    fn xboxlive_my_xuid(&self) -> Option<u64> {
-        xboxlive::my_xuid()
-    }
-
-    fn xboxlive_peer_of(&self, xuid: u64) -> Option<PeerId> {
-        xboxlive::peer_of(xuid)
+    fn bridge(&self, key: std::any::TypeId) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        use std::any::{Any, TypeId};
+        if key == TypeId::of::<peerparty_hook_xboxlive::CurlBridge>() {
+            Some(&CURL_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_voice::UgsBridge>() {
+            Some(&UGS_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_steam::DemonwareBridge>() {
+            Some(&DEMONWARE_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_saves::DemonwareStorageBridge>() {
+            Some(&DEMONWARE_STORAGE_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_saves::GfwlBridge>() {
+            Some(&GFWL_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_saves::PlayFabBridge>() {
+            Some(&PLAYFAB_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_saves::SteamBridge>() {
+            Some(&STEAM_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_rallyhere::EosBridge>() {
+            Some(&EOS_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_playfab::XboxLiveBridge>() {
+            Some(&XBOXLIVE_BRIDGE as &(dyn Any + Send + Sync))
+        } else {
+            None
+        }
     }
 }
