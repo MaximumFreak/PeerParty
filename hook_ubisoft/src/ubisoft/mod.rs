@@ -14,6 +14,9 @@
 //! `ubisoftconnect.com`, `telemetry.ubi.com`). Store/commerce endpoints return `403` and
 //! entitlement/reward/unlock endpoints return empty lists (`LEGAL.md`).
 
+pub(crate) mod agora;
+mod gameconnect;
+mod packet_trace;
 pub mod prudp;
 pub mod quazal;
 pub mod rmc;
@@ -22,6 +25,8 @@ pub mod storm;
 mod tests;
 #[cfg(test)]
 mod tests_review;
+#[cfg(test)]
+mod tests_servers;
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
@@ -66,6 +71,10 @@ pub(crate) fn is_process_loopback(ip: Ipv4Addr) -> bool {
 /// Returns the best LAN-reachable IPv4 address to advertise in `ubisoft.session` `host_url`
 /// entries so remote LAN peers never receive a process-local `127.80.x.y` loopback address.
 pub(crate) fn reachable_lan_ip(fallback: Ipv4Addr) -> Ipv4Addr {
+    #[cfg(test)]
+    if let Some(ip) = tests_servers::LAN_IP.get() {
+        return ip;
+    }
     if let Some(vip) = crate::net::vlan::own_virtual_ip() {
         return vip;
     }
@@ -202,7 +211,9 @@ fn ensure_servers(ip: Ipv4Addr) {
         .is_ok()
     {
         let _ = BOUND_IP.set(ip);
-        let _ = quazal::ensure_udp_servers(ip);
+        let (auth_port, _) = quazal::ensure_udp_servers(ip);
+        gameconnect::ensure(ip, auth_port);
+        agora::ensure(ip);
         let _ = storm::ensure_storm_udp(ip);
         quazal::ensure_pump();
     }

@@ -1,4 +1,6 @@
-pub use peerparty_hook_ubisoft::{NS, handle, is_host, redirect, wanted};
+mod agora_trust;
+
+pub use peerparty_hook_ubisoft::{NS, handle, is_host, wanted};
 
 #[cfg(test)]
 pub use peerparty_hook_ubisoft::{prudp, quazal, rmc, storm};
@@ -27,6 +29,15 @@ pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
     is_host,
     redirect,
 };
+
+/// Where a host of Ubisoft's goes, once the game takes PeerParty's sign-in for it.
+pub fn redirect(host: &str) -> Option<String> {
+    let to = peerparty_hook_ubisoft::redirect(host)?;
+    if host.eq_ignore_ascii_case("gconnect.ubi.com") {
+        agora_trust::arm();
+    }
+    Some(to)
+}
 
 fn serve_tls(tls: crate::https::tls::TlsStream, req: &crate::https::Request, leftover: Vec<u8>) {
     peerparty_hook_ubisoft::storm::serve_ws(tls, req, leftover, |s, d| {
