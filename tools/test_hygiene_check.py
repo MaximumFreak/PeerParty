@@ -258,6 +258,46 @@ class HygieneCheckTests(unittest.TestCase):
                 [],
             )
 
+    def test_check_file_sizes_require_empty_baseline(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "big.rs").write_text("fn a() {}\n" * 12, encoding="utf-8")
+            bp = root / "tools" / "file_size_baseline.json"
+            bp.parent.mkdir(parents=True)
+            bp.write_text(json.dumps({"core/src/big.rs": 12}), encoding="utf-8")
+            errs = hc.check_file_sizes(
+                root, ["core"], max_lines=10, baseline_path=bp, require_empty_baseline=True
+            )
+            self.assertTrue(
+                any("must remain empty" in e and "core/src/big.rs" in e for e in errs),
+                errs,
+            )
+
+            # Empty baseline passes when source is clean.
+            (src / "big.rs").write_text("fn a() {}\n" * 8, encoding="utf-8")
+            bp.write_text("{}\n", encoding="utf-8")
+            self.assertEqual(
+                hc.check_file_sizes(
+                    root, ["core"], max_lines=10, baseline_path=bp, require_empty_baseline=True
+                ),
+                [],
+            )
+
+            # Deleting the baseline file must not bypass scanning when require_empty_baseline=True.
+            bp.unlink()
+            (src / "big.rs").write_text("fn a() {}\n" * 12, encoding="utf-8")
+            missing_errs = hc.check_file_sizes(
+                root, ["core"], max_lines=10, baseline_path=bp, require_empty_baseline=True
+            )
+            self.assertTrue(
+                any("big.rs" in e and "exceeds 10" in e for e in missing_errs),
+                missing_errs,
+            )
+
     def test_check_architecture_map_detects_missing_and_drift(self) -> None:
         from unittest import mock
 
@@ -474,6 +514,52 @@ class HygieneCheckTests(unittest.TestCase):
                 {"core/src/a.rs::grew": 13, "core/src/a.rs::new_big": 12},
             )
             self.assertEqual(hc.check_fn_sizes(root, ["core"], max_lines=10, baseline_path=bp), [])
+
+    def test_check_fn_sizes_require_empty_baseline(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "a.rs").write_text(
+                "fn big() {\n" + ("    let _ = 1;\n" * 10) + "}\n",
+                encoding="utf-8",
+            )
+            bp = root / "tools" / "fn_size_baseline.json"
+            bp.parent.mkdir(parents=True)
+            bp.write_text(json.dumps({"core/src/a.rs::big": 12}), encoding="utf-8")
+            errs = hc.check_fn_sizes(
+                root, ["core"], max_lines=10, baseline_path=bp, require_empty_baseline=True
+            )
+            self.assertTrue(
+                any("must remain empty" in e and "core/src/a.rs::big" in e for e in errs),
+                errs,
+            )
+
+            # Empty baseline passes when source is clean.
+            (src / "a.rs").write_text("fn big() {\n    let _ = 1;\n}\n", encoding="utf-8")
+            bp.write_text("{}\n", encoding="utf-8")
+            self.assertEqual(
+                hc.check_fn_sizes(
+                    root, ["core"], max_lines=10, baseline_path=bp, require_empty_baseline=True
+                ),
+                [],
+            )
+
+            # Deleting the baseline file must not bypass scanning when require_empty_baseline=True.
+            bp.unlink()
+            (src / "a.rs").write_text(
+                "fn big() {\n" + ("    let _ = 1;\n" * 10) + "}\n",
+                encoding="utf-8",
+            )
+            missing_errs = hc.check_fn_sizes(
+                root, ["core"], max_lines=10, baseline_path=bp, require_empty_baseline=True
+            )
+            self.assertTrue(
+                any("big" in e and "exceeds 10" in e for e in missing_errs),
+                missing_errs,
+            )
 
     def test_iter_prod_lines_handles_cfg_test_struct_field(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
