@@ -236,6 +236,17 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("hydra", "WB Hydra", env::MODE_HYDRA, AutoProbe::None)
     },
+    // Bethesda.net (*.bethesda.net) local LAN stand-in (hook/src/bethesda/).
+    SdkEntry {
+        layer: Some("bethesda"),
+        uses_https: true,
+        ..sdk(
+            "bethesda",
+            "Bethesda.net",
+            env::MODE_BETHESDA,
+            AutoProbe::None,
+        )
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
@@ -500,6 +511,10 @@ pub const LAYERS: &[LayerEntry] = &[
     },
     LayerEntry {
         on_game_page: false,
+        ..service("bethesda", false)
+    },
+    LayerEntry {
+        on_game_page: false,
         ..service("gfwl", false)
     },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
@@ -742,6 +757,12 @@ pub const FRONTS: &[FrontEntry] = &[
         invite_carrier: false,
     },
     FrontEntry {
+        name: "Bethesda",
+        label: "Bethesda.net",
+        layer: "bethesda",
+        invite_carrier: false,
+    },
+    FrontEntry {
         name: "Vivox",
         label: "Vivox",
         layer: "vivox",
@@ -868,6 +889,7 @@ mod tests {
                 "pragma",
                 "braincloud",
                 "hydra",
+                "bethesda",
                 "demonware",
                 "shift",
                 "blaze",
@@ -897,6 +919,7 @@ mod tests {
                 "pragma",
                 "braincloud",
                 "hydra",
+                "bethesda",
                 "demonware",
                 "shift",
                 "blaze",
@@ -924,6 +947,7 @@ mod tests {
                 "pragma",
                 "braincloud",
                 "hydra",
+                "bethesda",
                 "demonware",
                 "shift",
                 "blaze",

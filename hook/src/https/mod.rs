@@ -338,6 +338,11 @@ mod tests {
         );
         assert_eq!(service_for(Some("wb-hydra.wbgames.com:443")).name, "hydra");
         assert_eq!(service_for(Some("dokken-api.wbgames.com")).name, "hydra");
+        assert_eq!(service_for(Some("api.bethesda.net")).name, "bethesda");
+        assert_eq!(
+            service_for(Some("prod-notification-websocket.bethesda.net:443")).name,
+            "bethesda"
+        );
         assert_eq!(
             service_for(Some("api.braincloudservers.com")).name,
             "braincloud"
@@ -364,6 +369,7 @@ mod tests {
             "*.services.gearboxsoftware.com",
             "privacy.xboxlive.com",
             "api.steampowered.com",
+            "*.bethesda.net",
         ] {
             assert!(names.contains(&n), "{n}");
         }

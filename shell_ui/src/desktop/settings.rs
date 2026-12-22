@@ -1421,6 +1421,7 @@ mod tests {
                 ("pragma", "lan"),
                 ("braincloud", "lan"),
                 ("hydra", "lan"),
+                ("bethesda", "lan"),
                 ("demonware", "lan"),
                 ("shift", "lan"),
                 ("blaze", "lan"),
