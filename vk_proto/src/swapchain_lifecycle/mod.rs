@@ -30,9 +30,22 @@ use crate::vk_swapchain::{
 pub const SLOT_WAIT_CAP_MS: u64 = 20;
 
 /// Surface extent (in pixels) associated with a virtual swapchain.
+///
+/// ```
+/// use peerparty_vk_proto::swapchain_lifecycle::SwapchainExtent;
+///
+/// let ext = SwapchainExtent::new(1920, 1080);
+/// assert!(ext.is_valid());
+/// assert_eq!(
+///     SwapchainExtent::new(0, 99999).clamped_to_virtual_bounds(),
+///     SwapchainExtent::new(1, 16_384)
+/// );
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SwapchainExtent {
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
 }
 
@@ -159,8 +172,11 @@ pub fn capped_wait_timeout_ns(
 /// Summary of in-flight slot ownership inside a [`VirtualSlotRing`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InFlightCounts {
+    /// Number of slots currently acquired by the game.
     pub acquired: usize,
+    /// Number of slots with un-signaled GPU present work.
     pub gpu_pending: usize,
+    /// Number of slots still held by the host compositor.
     pub host_busy: usize,
 }
 
@@ -205,8 +221,11 @@ pub enum SlotPhase {
 /// Per-slot acquire, GPU submission, and host-compositor ownership state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SlotState {
+    /// Whether the game currently owns this slot between acquire and present.
     pub acquired: bool,
+    /// Whether submitted GPU present work on this slot is still in flight.
     pub gpu_pending: bool,
+    /// Whether the host compositor is still holding this slot awaiting release.
     pub host_busy: bool,
 }
 
@@ -479,7 +498,9 @@ impl SwapchainStatus {
 /// Platform backend for creating and destroying per-queue-family command pools and
 /// per-slot command-buffer entries owned by a [`VirtualSwapchainCore`].
 pub trait CommandPoolBackend {
+    /// Platform command-pool handle type.
     type Pool;
+    /// Per-slot command-buffer and synchronization entry type.
     type Entry;
 
     /// Creates a command pool on `queue_family` and allocates `slot_count` per-slot
@@ -505,12 +526,19 @@ pub trait CommandPoolBackend {
 /// recording and submission outside the swapchain lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentSlotPlan<E> {
+    /// Ring slot index being presented.
     pub slot_idx: usize,
+    /// Backing `VkImage` handle for `slot_idx`.
     pub image: VkImage,
+    /// Per-slot command-buffer entry copy.
     pub cmd_entry: E,
+    /// Queue family index of the presenting queue.
     pub queue_family: u32,
+    /// Usage flags configured on `image`.
     pub image_usage: VkFlags,
+    /// Whether `image` uses `VK_SHARING_MODE_CONCURRENT`.
     pub is_concurrent: bool,
+    /// Whether a prior GPU submission on `slot_idx` is still pending.
     pub gpu_pending: bool,
 }
 

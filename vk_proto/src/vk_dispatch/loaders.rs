@@ -77,32 +77,59 @@ pub unsafe fn load_device_proc<T: Copy>(
 /// shared between `hook_video` (overlay + capture) and `gfx` (compositor blitter).
 #[derive(Clone, Copy)]
 pub struct RawDeviceCoreFns {
+    /// `vkCreateCommandPool` function pointer.
     pub create_pool: raw::PfnCreateFlagged,
+    /// `vkDestroyCommandPool` function pointer.
     pub destroy_pool: raw::PfnDestroyHandle,
+    /// `vkAllocateCommandBuffers` function pointer.
     pub alloc_cmd: raw::PfnAllocCmdBuffers,
+    /// `vkBeginCommandBuffer` function pointer.
     pub begin: raw::PfnBeginCmdBuffer,
+    /// `vkEndCommandBuffer` function pointer.
     pub end: raw::PfnEndCmdBuffer,
+    /// `vkResetCommandBuffer` function pointer.
     pub reset_cmd: raw::PfnResetCmdBuffer,
+    /// `vkCmdPipelineBarrier` function pointer.
     pub barrier: raw::PfnCmdPipelineBarrier,
+    /// `vkCmdCopyBufferToImage` function pointer.
     pub copy_to_image: raw::PfnCmdCopyBufferToImage,
+    /// `vkQueueSubmit` function pointer.
     pub submit: raw::PfnQueueSubmit,
+    /// `vkCreateFence` function pointer.
     pub create_fence: raw::PfnCreateFlagged,
+    /// `vkDestroyFence` function pointer.
     pub destroy_fence: raw::PfnDestroyHandle,
+    /// `vkWaitForFences` function pointer.
     pub wait_fences: raw::PfnWaitForFences,
+    /// `vkResetFences` function pointer.
     pub reset_fences: raw::PfnResetFences,
+    /// `vkCreateSemaphore` function pointer.
     pub create_semaphore: raw::PfnCreateFlagged,
+    /// `vkDestroySemaphore` function pointer.
     pub destroy_semaphore: raw::PfnDestroyHandle,
+    /// `vkCreateImage` function pointer.
     pub create_image: raw::PfnCreateImage,
+    /// `vkDestroyImage` function pointer.
     pub destroy_image: raw::PfnDestroyHandle,
+    /// `vkGetImageMemoryRequirements` function pointer.
     pub image_reqs: raw::PfnGetMemReqs,
+    /// `vkBindImageMemory` function pointer.
     pub bind_image: raw::PfnBindMemory,
+    /// `vkCreateBuffer` function pointer.
     pub create_buffer: raw::PfnCreateBuffer,
+    /// `vkDestroyBuffer` function pointer.
     pub destroy_buffer: raw::PfnDestroyHandle,
+    /// `vkGetBufferMemoryRequirements` function pointer.
     pub buffer_reqs: raw::PfnGetMemReqs,
+    /// `vkBindBufferMemory` function pointer.
     pub bind_buffer: raw::PfnBindMemory,
+    /// `vkAllocateMemory` function pointer.
     pub alloc_mem: raw::PfnAllocateMemory,
+    /// `vkFreeMemory` function pointer.
     pub free_mem: raw::PfnDestroyHandle,
+    /// `vkMapMemory` function pointer.
     pub map: raw::PfnMapMemory,
+    /// `vkDeviceWaitIdle` function pointer.
     pub device_wait_idle: raw::PfnDeviceWaitIdle,
 }
 
@@ -153,34 +180,63 @@ impl RawDeviceCoreFns {
 /// shared between `hook_video` (in-game overlay) and `gfx` (GPU shader compositor).
 #[derive(Clone, Copy)]
 pub struct RawGfxPipelineFns {
+    /// `vkCreateImageView` function pointer.
     pub create_view: raw::PfnCreateImageView,
+    /// `vkDestroyImageView` function pointer.
     pub destroy_view: raw::PfnDestroyHandle,
+    /// `vkCreateSampler` function pointer.
     pub create_sampler: raw::PfnCreateSampler,
+    /// `vkDestroySampler` function pointer.
     pub destroy_sampler: raw::PfnDestroyHandle,
+    /// `vkCreateDescriptorSetLayout` function pointer.
     pub create_set_layout: raw::PfnCreateSetLayout,
+    /// `vkDestroyDescriptorSetLayout` function pointer.
     pub destroy_set_layout: raw::PfnDestroyHandle,
+    /// `vkCreateDescriptorPool` function pointer.
     pub create_desc_pool: raw::PfnCreateDescPool,
+    /// `vkDestroyDescriptorPool` function pointer.
     pub destroy_desc_pool: raw::PfnDestroyHandle,
+    /// `vkAllocateDescriptorSets` function pointer.
     pub alloc_sets: raw::PfnAllocDescSets,
+    /// `vkUpdateDescriptorSets` function pointer.
     pub update_sets: raw::PfnUpdateDescSets,
+    /// `vkCreatePipelineLayout` function pointer.
     pub create_pipeline_layout: raw::PfnCreatePipelineLayout,
+    /// `vkDestroyPipelineLayout` function pointer.
     pub destroy_pipeline_layout: raw::PfnDestroyHandle,
+    /// `vkCreateShaderModule` function pointer.
     pub create_shader: raw::PfnCreateShaderModule,
+    /// `vkDestroyShaderModule` function pointer.
     pub destroy_shader: raw::PfnDestroyHandle,
+    /// `vkCreateRenderPass` function pointer.
     pub create_render_pass: raw::PfnCreateRenderPass,
+    /// `vkDestroyRenderPass` function pointer.
     pub destroy_render_pass: raw::PfnDestroyHandle,
+    /// `vkCreateGraphicsPipelines` function pointer.
     pub create_pipelines: raw::PfnCreateGraphicsPipelines,
+    /// `vkDestroyPipeline` function pointer.
     pub destroy_pipeline: raw::PfnDestroyHandle,
+    /// `vkCreateFramebuffer` function pointer.
     pub create_framebuffer: raw::PfnCreateFramebuffer,
+    /// `vkDestroyFramebuffer` function pointer.
     pub destroy_framebuffer: raw::PfnDestroyHandle,
+    /// `vkCmdBeginRenderPass` function pointer.
     pub begin_pass: raw::PfnCmdBeginRenderPass,
+    /// `vkCmdEndRenderPass` function pointer.
     pub end_pass: raw::PfnCmdEndRenderPass,
+    /// `vkCmdBindPipeline` function pointer.
     pub bind_pipeline: raw::PfnCmdBindPipeline,
+    /// `vkCmdBindDescriptorSets` function pointer.
     pub bind_sets: raw::PfnCmdBindDescSets,
+    /// `vkCmdBindVertexBuffers` function pointer.
     pub bind_vertex_buffers: raw::PfnCmdBindVertexBuffers,
+    /// `vkCmdPushConstants` function pointer.
     pub push_raw: raw::PfnCmdPushConstants,
+    /// `vkCmdSetViewport` function pointer.
     pub set_viewport: raw::PfnCmdSetViewport,
+    /// `vkCmdSetScissor` function pointer.
     pub set_scissor: raw::PfnCmdSetScissor,
+    /// `vkCmdDraw` function pointer.
     pub draw: raw::PfnCmdDraw,
 }
 
@@ -233,32 +289,58 @@ impl RawGfxPipelineFns {
 /// capture and zero-copy virtual swapchains.
 #[derive(Clone, Copy)]
 pub struct VkCaptureDeviceFns {
+    /// `vkCreateImage` function pointer.
     pub create_image: PfnVkCreateImage,
+    /// `vkDestroyImage` function pointer.
     pub destroy_image: PfnVkDestroyImage,
+    /// `vkGetImageMemoryRequirements` function pointer.
     pub get_image_memory_requirements: PfnVkGetImageMemoryRequirements,
+    /// `vkGetImageSubresourceLayout` function pointer.
     pub get_image_subresource_layout: PfnVkGetImageSubresourceLayout,
+    /// Optional `vkGetImageDrmFormatModifierPropertiesEXT` function pointer.
     pub get_image_drm_format_modifier_properties:
         Option<PfnVkGetImageDrmFormatModifierPropertiesEXT>,
+    /// `vkAllocateMemory` function pointer.
     pub allocate_memory: PfnVkAllocateMemory,
+    /// `vkFreeMemory` function pointer.
     pub free_memory: PfnVkFreeMemory,
+    /// `vkBindImageMemory` function pointer.
     pub bind_image_memory: PfnVkBindImageMemory,
+    /// `vkGetMemoryFdKHR` function pointer.
     pub get_memory_fd: PfnVkGetMemoryFdKHR,
+    /// `vkCreateCommandPool` function pointer.
     pub create_command_pool: PfnVkCreateCommandPool,
+    /// `vkDestroyCommandPool` function pointer.
     pub destroy_command_pool: PfnVkDestroyCommandPool,
+    /// `vkAllocateCommandBuffers` function pointer.
     pub allocate_command_buffers: PfnVkAllocateCommandBuffers,
+    /// `vkResetCommandBuffer` function pointer.
     pub reset_command_buffer: PfnVkResetCommandBuffer,
+    /// `vkBeginCommandBuffer` function pointer.
     pub begin_command_buffer: PfnVkBeginCommandBuffer,
+    /// `vkEndCommandBuffer` function pointer.
     pub end_command_buffer: PfnVkEndCommandBuffer,
+    /// `vkCmdPipelineBarrier` function pointer.
     pub cmd_pipeline_barrier: PfnVkCmdPipelineBarrier,
+    /// `vkCmdCopyImage` function pointer.
     pub cmd_copy_image: PfnVkCmdCopyImage,
+    /// `vkQueueSubmit` function pointer.
     pub queue_submit: PfnVkQueueSubmit,
+    /// `vkCreateFence` function pointer.
     pub create_fence: PfnVkCreateFence,
+    /// `vkDestroyFence` function pointer.
     pub destroy_fence: PfnVkDestroyFence,
+    /// `vkResetFences` function pointer.
     pub reset_fences: PfnVkResetFences,
+    /// `vkGetFenceStatus` function pointer.
     pub get_fence_status: PfnVkGetFenceStatus,
+    /// Optional `vkGetFenceFdKHR` function pointer.
     pub get_fence_fd: Option<PfnVkGetFenceFdKHR>,
+    /// `vkCreateSemaphore` function pointer.
     pub create_semaphore: PfnVkCreateSemaphore,
+    /// `vkDestroySemaphore` function pointer.
     pub destroy_semaphore: PfnVkDestroySemaphore,
+    /// `vkDeviceWaitIdle` function pointer.
     pub device_wait_idle: PfnVkDeviceWaitIdle,
 }
 

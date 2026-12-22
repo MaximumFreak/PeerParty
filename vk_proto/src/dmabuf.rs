@@ -62,7 +62,9 @@ const TAG_PACE_RING: u8 = 7;
 /// Offset and row stride (in bytes) of one plane within a slot's DMA-BUF allocation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DmabufPlane {
+    /// Byte offset of the plane within the exported `VkDeviceMemory` allocation.
     pub offset: u32,
+    /// Row pitch (bytes between consecutive scanlines) of the plane.
     pub stride: u32,
 }
 
@@ -73,15 +75,25 @@ pub struct DmabufPlane {
 /// backs all `plane_count` planes of that slot's image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmabufSurface {
+    /// Non-zero monotonic swapchain generation identifier.
     pub generation: u32,
+    /// Frame width in pixels (`1..=MAX_DIMENSION`).
     pub width: u32,
+    /// Frame height in pixels (`1..=MAX_DIMENSION`).
     pub height: u32,
+    /// Raw Vulkan `VkFormat` of the exported image.
     pub vk_format: u32,
+    /// Corresponding `DXGI_FORMAT` recognized by `peerparty_protocol::frame_ring`.
     pub dxgi_format: u32,
+    /// Color space (`peerparty_protocol::frame_ring::COLOR_SPACE_*`).
     pub color_space: u32,
+    /// DRM format modifier describing the exported image's tiling layout.
     pub drm_modifier: u64,
+    /// Number of valid entries in `planes` (`1..=MAX_PLANES`).
     pub plane_count: u8,
+    /// Number of ring slots and accompanying DMA-BUF fds (`1..=frame_ring::SLOTS`).
     pub slot_count: u8,
+    /// Per-plane offset and stride metadata (`planes[..plane_count]`).
     pub planes: [DmabufPlane; MAX_PLANES],
     /// `true` when the exported image is stored bottom-up (OpenGL origin) and must
     /// be vertically flipped by the host compositor shader.
@@ -94,9 +106,13 @@ pub struct DmabufSurface {
 /// `SCM_RIGHTS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmabufFrame {
+    /// Non-zero swapchain generation identifier matching the active `DmabufSurface`.
     pub generation: u32,
+    /// Ring slot index containing the newly written frame.
     pub slot: u8,
+    /// Whether one sync file descriptor accompanies this message via `SCM_RIGHTS`.
     pub has_sync_fd: bool,
+    /// Monotonic frame sequence number.
     pub seq: u32,
 }
 
@@ -104,21 +120,27 @@ pub struct DmabufFrame {
 /// `generation` (0 fds).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmabufRelease {
+    /// Non-zero swapchain generation identifier.
     pub generation: u32,
+    /// Ring slot index released back to the capture layer.
     pub slot: u8,
 }
 
 /// Layer -> host initial handshake identifying the game process and player slot (0 fds).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmabufHello {
+    /// Game process ID.
     pub pid: u32,
+    /// PeerParty player slot index.
     pub slot: u32,
 }
 
 /// Host-supported importable DRM format modifiers for one raw Vulkan format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DmabufFormatModifiers {
+    /// Raw Vulkan `VkFormat` supported by the host compositor.
     pub vk_format: u32,
+    /// Importable DRM format modifiers for `vk_format`.
     pub modifiers: Vec<u64>,
 }
 
@@ -127,9 +149,13 @@ pub struct DmabufFormatModifiers {
 /// to `DRM_FORMAT_MOD_LINEAR` on cross-GPU or unsupported setups (0 fds).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DmabufHostCaps {
+    /// Vulkan `deviceUUID` of the host compositor GPU.
     pub device_uuid: [u8; 16],
+    /// Vulkan `driverUUID` of the host compositor driver.
     pub driver_uuid: [u8; 16],
+    /// Whether the host supports explicit DRM format modifier import.
     pub supports_modifiers: bool,
+    /// Per-format modifier lists advertised by the host compositor.
     pub formats: Vec<DmabufFormatModifiers>,
 }
 
@@ -148,18 +174,35 @@ impl DmabufHostCaps {
 /// `DRM_FORMAT_MOD_LINEAR`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmabufSurfaceReject {
+    /// Non-zero swapchain generation identifier that failed import.
     pub generation: u32,
+    /// Whether the layer should recreate the surface with `DRM_FORMAT_MOD_LINEAR`.
     pub force_linear: bool,
 }
 
 /// A single message exchanged over the PeerParty DMA-BUF Unix domain socket.
+///
+/// ```
+/// use peerparty_vk_proto::dmabuf::{DmabufHello, DmabufMsg};
+///
+/// let msg = DmabufMsg::Hello(DmabufHello { pid: 4242, slot: 1 });
+/// let wire = msg.encode();
+/// assert_eq!(msg.expected_fds(), 0);
+/// assert_eq!(DmabufMsg::decode(&wire), Some(msg));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DmabufMsg {
+    /// Layer -> host initial handshake carrying PID and player slot (0 fds).
     Hello(DmabufHello),
+    /// Layer -> host announcement of a DMA-BUF capture image ring (`slot_count` fds).
     Surface(DmabufSurface),
+    /// Layer -> host notification that a slot holds a new frame (0 or 1 sync fd).
     Frame(DmabufFrame),
+    /// Host -> layer release notification for a sampled slot (0 fds).
     Release(DmabufRelease),
+    /// Host -> layer modifier and device UUID capability advertisement (0 fds).
     HostCaps(DmabufHostCaps),
+    /// Host -> layer rejection of an unimportable surface generation (0 fds).
     SurfaceReject(DmabufSurfaceReject),
     /// Host -> layer handoff of the slot's shared-memory `RingHeader` fd (1 fd via
     /// `SCM_RIGHTS`) for cross-process Linux futex VBlank frame pacing.

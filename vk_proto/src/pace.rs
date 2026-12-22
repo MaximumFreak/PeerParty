@@ -32,6 +32,14 @@ pub const LINUX_VBLANK_SNAP_US: u64 = 2_000;
 pub const WINDOWS_VBLANK_SNAP_US: u64 = 1_500;
 
 /// Maximum time (ms) a single VBlank wait may block for `divisor` (`1..=4`).
+///
+/// ```
+/// use peerparty_vk_proto::pace::{PACE_TIMEOUT_MS, pace_timeout_ms};
+///
+/// assert_eq!(pace_timeout_ms(1), PACE_TIMEOUT_MS);
+/// assert_eq!(pace_timeout_ms(2), PACE_TIMEOUT_MS * 2);
+/// assert_eq!(pace_timeout_ms(9), PACE_TIMEOUT_MS * 4);
+/// ```
 #[inline]
 pub fn pace_timeout_ms(divisor: u8) -> u32 {
     PACE_TIMEOUT_MS * u32::from(divisor.clamp(1, 4))
@@ -110,6 +118,7 @@ impl Default for AtomicPaceState {
 }
 
 impl AtomicPaceState {
+    /// Creates a zero-initialized [`AtomicPaceState`] suitable for `static` storage.
     pub const fn new() -> Self {
         Self {
             last_paced_present: AtomicU64::new(0),

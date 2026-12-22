@@ -138,6 +138,29 @@ impl SeqCounter for AtomicU64 {
 /// [`try_begin_write`](Self::try_begin_write) / [`try_write`](Self::try_write)).
 /// All payload accesses inside the write and read closures must use atomic operations
 /// (typically [`Ordering::Relaxed`]) so concurrent readers never cause a Rust data race.
+///
+/// ```
+/// use std::sync::atomic::{AtomicU32, Ordering};
+/// use peerparty_base::seqlock::SeqLock;
+///
+/// let seq = AtomicU32::new(0);
+/// let x = AtomicU32::new(0);
+/// let y = AtomicU32::new(0);
+/// let lock = SeqLock::new(&seq);
+///
+/// // Empty when require_nonzero is true.
+/// assert_eq!(lock.read_once(true, |_| x.load(Ordering::Relaxed)), None);
+///
+/// lock.write(|| {
+///     x.store(10, Ordering::Relaxed);
+///     y.store(20, Ordering::Relaxed);
+/// });
+///
+/// let snap = lock.read_once(true, |_| {
+///     (x.load(Ordering::Relaxed), y.load(Ordering::Relaxed))
+/// });
+/// assert_eq!(snap, Some((10, 20)));
+/// ```
 pub struct SeqLock<'a, C>(&'a C);
 
 impl<C> Clone for SeqLock<'_, C> {

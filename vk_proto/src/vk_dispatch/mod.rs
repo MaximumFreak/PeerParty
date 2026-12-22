@@ -440,8 +440,11 @@ impl<const N: usize, const M: usize> FastDispatchTable<N, M> {
 /// Cached downstream `vkQueueSubmit*` function pointers stored alongside a `FastQueueSlot`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FastQueueFns {
+    /// Raw `vkQueueSubmit` function pointer (`0` when unset).
     pub submit: usize,
+    /// Raw `vkQueueSubmit2` function pointer (`0` when unset).
     pub submit2: usize,
+    /// Raw `vkQueueSubmit2KHR` function pointer (`0` when unset).
     pub submit2_khr: usize,
 }
 
@@ -515,7 +518,9 @@ impl FastQueueSlot {
 
 /// Handle to a per-queue submit mutex from either an inline fast slot or the overflow map.
 pub enum QueueLock<'a> {
+    /// Borrowed mutex stored in an inline cache-line-aligned fast slot.
     Fast(&'a Mutex<()>),
+    /// Cloned `Arc` mutex stored in the overflow map.
     Overflow(Arc<Mutex<()>>),
 }
 
