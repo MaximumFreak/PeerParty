@@ -1,0 +1,429 @@
+//! Bounded XML stanza framing, attribute manipulation, and JID sanitization helpers for
+//! the local SHiFT / Bifrost XMPP server.
+
+pub(super) const MAX_STANZA_LEN: usize = 64 * 1024;
+const MAX_XML_DEPTH: usize = 32;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum XmlEvent {
+    StreamOpen,
+    StreamClose,
+    Stanza(String),
+    Invalid,
+}
+
+/// Pops the next XMPP stream event or complete top-level XML stanza from `buf`.
+/// Returns `None` when more bytes are needed. Enforces `MAX_XML_DEPTH` and `MAX_STANZA_LEN`.
+pub fn next_xml_event(buf: &mut Vec<u8>) -> Option<XmlEvent> {
+    loop {
+        // Strip leading whitespace / keepalive spaces.
+        let lead = buf
+            .iter()
+            .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .unwrap_or(buf.len());
+        if lead > 0 {
+            buf.drain(..lead);
+        }
+        if buf.is_empty() {
+            return None;
+        }
+        if buf[0] != b'<' {
+            return Some(XmlEvent::Invalid);
+        }
+
+        // Processing instruction `<?xml ... ?>` or comment `<!-- ... -->`.
+        if buf.starts_with(b"<?") {
+            let end = find_bytes(buf, b"?>")?;
+            buf.drain(..end + 2);
+            continue;
+        }
+        if buf.starts_with(b"<!--") {
+            let end = find_bytes(buf, b"-->")?;
+            buf.drain(..end + 3);
+            continue;
+        }
+
+        // Stream closing tag `</stream:stream>`.
+        if buf.starts_with(b"</stream:stream") {
+            let end = find_tag_end(buf, 0)?;
+            buf.drain(..end + 1);
+            return Some(XmlEvent::StreamClose);
+        }
+        // Stream opening tag `<stream:stream ...>`.
+        if buf.starts_with(b"<stream:stream") {
+            let end = find_tag_end(buf, 0)?;
+            buf.drain(..end + 1);
+            return Some(XmlEvent::StreamOpen);
+        }
+
+        // Scan one complete top-level XML element with bounded nesting depth.
+        let mut pos = 0usize;
+        let mut depth = 0usize;
+        while pos < buf.len() {
+            if pos > MAX_STANZA_LEN {
+                return Some(XmlEvent::Invalid);
+            }
+            if buf[pos] != b'<' {
+                let rel = buf[pos..].iter().position(|&b| b == b'<')?;
+                pos += rel;
+                continue;
+            }
+            if buf[pos..].starts_with(b"<![CDATA[") {
+                let end = find_bytes(&buf[pos..], b"]]>")?;
+                pos += end + 3;
+                continue;
+            }
+            if buf[pos..].starts_with(b"<!--") {
+                let end = find_bytes(&buf[pos..], b"-->")?;
+                pos += end + 3;
+                continue;
+            }
+            if buf[pos..].starts_with(b"<?") {
+                let end = find_bytes(&buf[pos..], b"?>")?;
+                pos += end + 2;
+                continue;
+            }
+            let tag_end = find_tag_end(buf, pos)?;
+            let is_close = buf.get(pos + 1) == Some(&b'/');
+            let is_self_close = tag_end > pos + 1 && buf[tag_end - 1] == b'/';
+            if is_close {
+                if depth == 0 {
+                    return Some(XmlEvent::Invalid);
+                }
+                depth -= 1;
+            } else if !is_self_close {
+                depth += 1;
+                if depth > MAX_XML_DEPTH {
+                    return Some(XmlEvent::Invalid);
+                }
+            }
+            pos = tag_end + 1;
+            if depth == 0 {
+                let raw: Vec<u8> = buf.drain(..pos).collect();
+                let Ok(s) = String::from_utf8(raw) else {
+                    return Some(XmlEvent::Invalid);
+                };
+                return Some(XmlEvent::Stanza(s));
+            }
+        }
+        return None;
+    }
+}
+
+pub(super) fn is_valid_single_stanza(xml: &str) -> bool {
+    let mut b = xml.as_bytes().to_vec();
+    matches!(next_xml_event(&mut b), Some(XmlEvent::Stanza(_)))
+        && b.iter().all(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn find_tag_end(buf: &[u8], start: usize) -> Option<usize> {
+    let mut quote: u8 = 0;
+    let mut i = start + 1;
+    while i < buf.len() {
+        let b = buf[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'\'' || b == b'"' {
+            quote = b;
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(super) fn root_tag_name(xml: &str) -> &str {
+    let s = xml.trim_start();
+    let rest = s.strip_prefix('<').unwrap_or(s);
+    let end = rest
+        .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+pub fn extract_attr(xml: &str, name: &str) -> Option<String> {
+    let open_end = find_tag_end(xml.as_bytes(), 0)?;
+    let head = &xml[..open_end];
+    let bytes = head.as_bytes();
+    let mut i = 1;
+    // Skip the opening tag name first so `<presence/>` exits cleanly at `/`.
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
+        i += 1;
+    }
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'/' {
+            break;
+        }
+        let key_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        if i == key_start {
+            // Malformed byte (e.g. stray `=`): advance to guarantee termination.
+            i += 1;
+            continue;
+        }
+        let key = &head[key_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] != b'\'' && bytes[i] != b'"' {
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
+                i += 1;
+            }
+            continue;
+        }
+        let quote = bytes[i];
+        i += 1;
+        let val_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let val = &head[val_start..i];
+        i += 1;
+        if key.eq_ignore_ascii_case(name) {
+            return Some(xml_unescape(val));
+        }
+    }
+    None
+}
+
+pub(super) fn extract_element_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let bytes = xml.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = xml[offset..].find(&open) {
+        let start = offset + rel;
+        let after_name = start + open.len();
+        if bytes
+            .get(after_name)
+            .is_some_and(|b| *b == b'>' || *b == b'/' || b.is_ascii_whitespace())
+        {
+            let tag_end = find_tag_end(bytes, start)?;
+            if tag_end > start + 1 && bytes[tag_end - 1] == b'/' {
+                return Some(String::new());
+            }
+            let after_open = tag_end + 1;
+            let close = format!("</{tag}>");
+            let end = xml[after_open..].find(&close)?;
+            return Some(xml_unescape(xml[after_open..after_open + end].trim()));
+        }
+        offset = after_name;
+    }
+    None
+}
+
+pub(super) fn parse_sasl_plain_user(xml: &str) -> Option<String> {
+    let start = find_tag_end(xml.as_bytes(), 0)? + 1;
+    let end = xml.rfind("</")?;
+    if end <= start {
+        return None;
+    }
+    let b64: String = xml[start..end]
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let decoded = decode_base64(&b64)?;
+    // SASL PLAIN format: [authzid] NUL authcid NUL passwd
+    let mut parts = decoded.split(|&b| b == 0);
+    let _authzid = parts.next()?;
+    let authcid = parts.next()?;
+    let user = std::str::from_utf8(authcid).ok()?.trim();
+    (!user.is_empty()).then(|| user.to_string())
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    if input.len() > 4096 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b == b'=' {
+            break;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+pub(super) fn stamp_from(xml: &str, from: &str) -> String {
+    let Some(open_end) = find_tag_end(xml.as_bytes(), 0) else {
+        return xml.to_string();
+    };
+    let head = &xml[..open_end];
+    let tail = &xml[open_end..];
+    let stripped = strip_attr(head, "from");
+    let insert_at = stripped
+        .strip_suffix('/')
+        .map_or(stripped.len(), |s| s.len());
+    format!(
+        "{} from='{}'{}{tail}",
+        &stripped[..insert_at],
+        xml_escape(from),
+        &stripped[insert_at..]
+    )
+}
+
+pub(super) fn rewrite_from_and_to(xml: &str, from: &str, to: &str) -> String {
+    let Some(open_end) = find_tag_end(xml.as_bytes(), 0) else {
+        return xml.to_string();
+    };
+    let head = &xml[..open_end];
+    let tail = &xml[open_end..];
+    let stripped = strip_attr(&strip_attr(head, "from"), "to");
+    let insert_at = stripped
+        .strip_suffix('/')
+        .map_or(stripped.len(), |s| s.len());
+    format!(
+        "{} from='{}' to='{}'{}{tail}",
+        &stripped[..insert_at],
+        xml_escape(from),
+        xml_escape(to),
+        &stripped[insert_at..]
+    )
+}
+
+pub(super) fn strip_attr(head: &str, name: &str) -> String {
+    let bytes = head.as_bytes();
+    let mut out = String::with_capacity(head.len());
+    let mut i = 0;
+    // Copy `<tagname`
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
+        i += 1;
+    }
+    out.push_str(&head[..i]);
+    while i < bytes.len() {
+        let ws_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'/' {
+            out.push('/');
+            break;
+        }
+        let attr_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        if i == attr_start {
+            i += 1;
+            continue;
+        }
+        let key = &head[attr_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'\'' || bytes[i] == b'"') {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            } else {
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
+                    i += 1;
+                }
+            }
+        }
+        if !key.eq_ignore_ascii_case(name) {
+            out.push_str(&head[ws_start..i]);
+        }
+    }
+    out
+}
+
+pub(super) fn sanitize_jid_node(s: &str) -> String {
+    s.chars()
+        .take(64)
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .collect()
+}
+
+pub(super) fn sanitize_jid_resource(s: &str) -> String {
+    s.chars()
+        .take(64)
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '&' | '\'' | '"'))
+        .collect()
+}
+
+pub fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&apos;"),
+            '"' => out.push_str("&quot;"),
+            c if c.is_control() && !matches!(c, '\t' | '\n' | '\r') => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
