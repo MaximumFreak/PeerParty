@@ -15,17 +15,27 @@ pub struct XboxLiveBridge {
 }
 
 pub(crate) mod xboxlive {
+    #[cfg(not(test))]
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use peerparty_core::PeerId;
 
+    #[cfg(not(test))]
     static FALLBACK_XUID: AtomicU64 = AtomicU64::new(0);
+
+    #[cfg(test)]
+    std::thread_local! {
+        static TEST_FALLBACK_XUID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
 
     pub fn learn(xuid: u64) {
         if let Some(b) = peerparty_hook_rt::host::bridge::<super::XboxLiveBridge>() {
             (b.learn)(xuid);
         } else if xuid != 0 {
+            #[cfg(not(test))]
             FALLBACK_XUID.store(xuid, Ordering::Relaxed);
+            #[cfg(test)]
+            let _ = TEST_FALLBACK_XUID.try_with(|slot| slot.set(xuid));
         }
     }
 
@@ -33,13 +43,44 @@ pub(crate) mod xboxlive {
         if let Some(b) = peerparty_hook_rt::host::bridge::<super::XboxLiveBridge>() {
             (b.my_xuid)()
         } else {
+            #[cfg(not(test))]
             let v = FALLBACK_XUID.load(Ordering::Relaxed);
+            #[cfg(test)]
+            let v = TEST_FALLBACK_XUID
+                .try_with(std::cell::Cell::get)
+                .unwrap_or(0);
             (v != 0).then_some(v)
         }
     }
 
     pub fn peer_of(xuid: u64) -> Option<PeerId> {
         peerparty_hook_rt::host::bridge::<super::XboxLiveBridge>().and_then(|b| (b.peer_of)(xuid))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fallback_xuid_is_isolated_across_threads() {
+        let _outer = peerparty_hook_rt::host::without_test_host();
+        assert_eq!(super::xboxlive::my_xuid(), None);
+        super::xboxlive::learn(1001);
+        assert_eq!(super::xboxlive::my_xuid(), Some(1001));
+
+        // Zero must not overwrite an already-learned fallback XUID.
+        super::xboxlive::learn(0);
+        assert_eq!(super::xboxlive::my_xuid(), Some(1001));
+
+        let other_thread = std::thread::spawn(|| {
+            let _g = peerparty_hook_rt::host::without_test_host();
+            assert_eq!(super::xboxlive::my_xuid(), None);
+            super::xboxlive::learn(2002);
+            super::xboxlive::my_xuid()
+        })
+        .join()
+        .expect("spawned thread should not panic");
+        assert_eq!(other_thread, Some(2002));
+        assert_eq!(super::xboxlive::my_xuid(), Some(1001));
     }
 }
 
