@@ -205,13 +205,18 @@ crate::sys::ffi::ffi_fn! {
         });
         let _err = LastErrorGuard::new();
         if !has_privilege.is_null() && crate::xboxlive::wanted() {
-            // SAFETY: `has_privilege` was checked non-null.
-            let orig_has = unsafe { *has_privilege };
-            let orig_reason = if reason.is_null() {
-                DENY_NONE
+            let (orig_has, orig_reason) = if hr >= 0 {
+                // SAFETY: `has_privilege` was checked non-null and initialized on success.
+                let has = unsafe { *has_privilege };
+                let r = if reason.is_null() {
+                    DENY_NONE
+                } else {
+                    // SAFETY: `reason` was checked non-null and initialized on success.
+                    unsafe { *reason }
+                };
+                (has, r)
             } else {
-                // SAFETY: `reason` was checked non-null above.
-                unsafe { *reason }
+                (0, DENY_NONE)
             };
             if should_grant_privilege(privilege, hr, orig_has, orig_reason) {
                 // SAFETY: `has_privilege` is non-null and writable.
