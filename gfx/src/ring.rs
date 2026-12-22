@@ -33,6 +33,7 @@ fn token() -> String {
 }
 
 /// What keeps the block mapped (and its file, removed with it).
+#[cfg_attr(unix, expect(dead_code, reason = "holds OS mapping handle alive"))]
 enum Keep {
     #[cfg(windows)]
     Mapping(windows_sys::Win32::Foundation::HANDLE),

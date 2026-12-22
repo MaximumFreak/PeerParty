@@ -31,7 +31,6 @@ static MS_V1_PORT: AtomicU16 = AtomicU16::new(MS_V1_PORT_DEFAULT);
 
 /// Parsed Server Browsing V2 (`enctypex`) client list request.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(dead_code, reason = "parsed protocol fields retained for inspection")]
 pub struct MsV2Request {
     pub list_version: u8,
     pub encoding_version: u8,
