@@ -560,17 +560,26 @@ fn a_repeated_join_resends_state_to_requester() {
         })
         .expect("start")
     };
+    fn wait_until(timeout: Duration, mut check: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !check() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
     let host = make("host");
     let guest = make("guest");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while host.peer_ip(guest.me()).is_none() || guest.peer_ip(host.me()).is_none() {
-        assert!(Instant::now() < deadline, "peers never connected");
+    let connected = wait_until(Duration::from_secs(10), || {
         host.tick();
         guest.tick();
         let _ = host.poll();
         let _ = guest.poll();
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        host.peer_ip(guest.me()).is_some() && guest.peer_ip(host.me()).is_some()
+    });
+    assert!(connected, "peers never connected");
 
     let mut lobby = Lobby::new("steam.lobby");
     lobby.host_migration = true;
@@ -582,26 +591,16 @@ fn a_repeated_join_resends_state_to_requester() {
     let created = host.create_lobby(lobby).expect("create_lobby");
     guest.join(&created).expect("initial join");
 
+    let is_ok = |ev: &Event| matches!(ev, Event::JoinDone { lobby, result: JoinResult::Ok } if *lobby == created.id);
     let mut joined = false;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !joined {
-        assert!(Instant::now() < deadline, "initial join timed out");
+    let ok = wait_until(Duration::from_secs(10), || {
         host.tick();
         guest.tick();
         let _ = host.poll();
-        for ev in guest.poll() {
-            if matches!(
-                ev,
-                Event::JoinDone {
-                    lobby,
-                    result: JoinResult::Ok
-                } if lobby == created.id
-            ) {
-                joined = true;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        joined |= guest.poll().iter().any(is_ok);
+        joined
+    });
+    assert!(ok, "initial join timed out");
 
     // Drop the guest's local lobby state and re-join with an empty placeholder
     // (as if the initial JoinReply + Msg::State were lost).
@@ -611,46 +610,26 @@ fn a_repeated_join_resends_state_to_requester() {
     placeholder.owner = host.me();
     guest.join(&placeholder).expect("re-join");
 
-    let mut rejoined = false;
-    let mut host_dup_join = false;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !rejoined
-        || guest
-            .lobby(&created.id)
-            .is_none_or(|l| l.member(guest.me()).is_none())
-    {
-        assert!(
-            Instant::now() < deadline,
-            "re-join did not receive Msg::State (rejoined={rejoined}, lobby={:?})",
-            guest.lobby(&created.id)
-        );
+    let (mut rejoined, mut host_dup_join) = (false, false);
+    let is_dup = |ev: &Event| {
+        matches!(ev, Event::MemberStatus { lobby, member, status: MemberStatus::Joined }
+            if *lobby == created.id && *member == guest.me())
+    };
+    let got_state = wait_until(Duration::from_secs(10), || {
         host.tick();
         guest.tick();
-        for ev in host.poll() {
-            if matches!(
-                ev,
-                Event::MemberStatus {
-                    lobby,
-                    member,
-                    status: MemberStatus::Joined
-                } if lobby == created.id && member == guest.me()
-            ) {
-                host_dup_join = true;
-            }
-        }
-        for ev in guest.poll() {
-            if matches!(
-                ev,
-                Event::JoinDone {
-                    lobby,
-                    result: JoinResult::Ok
-                } if lobby == created.id
-            ) {
-                rejoined = true;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        host_dup_join |= host.poll().iter().any(is_dup);
+        rejoined |= guest.poll().iter().any(is_ok);
+        rejoined
+            && guest
+                .lobby(&created.id)
+                .is_some_and(|l| l.member(guest.me()).is_some())
+    });
+    assert!(
+        got_state,
+        "re-join did not receive Msg::State (rejoined={rejoined}, lobby={:?})",
+        guest.lobby(&created.id)
+    );
 
     assert!(
         !host_dup_join,

@@ -577,7 +577,7 @@ fn direct_tunnel_ignores_os_udp_datagrams() {
     attacker
         .send_to(&pkt, (Ipv4Addr::LOCALHOST, data_port))
         .unwrap();
-    thread::sleep(Duration::from_millis(80));
+    thread::sleep(Duration::from_millis(80)); // Negative dwell: confirm OS UDP datagram is ignored.
     assert_eq!(
         sink.msgs.load(Ordering::Relaxed),
         0,

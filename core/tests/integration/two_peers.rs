@@ -66,6 +66,7 @@ fn two_copies_meet_lobby_and_talk() {
     wait(&a, &mut ea, |e| *e == Event::PeerJoined(b.me()));
     wait(&b, &mut eb, |e| *e == Event::PeerJoined(a.me()));
 
+    // Real-time window: confirm an idle connection outlives 2x the handshake timeout.
     std::thread::sleep(handshake * 2);
     a.tick();
     b.tick();
@@ -205,20 +206,18 @@ fn two_copies_meet_lobby_and_talk() {
             SendResult::Sent
         );
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
     let mut got = Vec::new();
-    while got.len() < 5 {
-        if let Some(p) = b.receive(Some(0)) {
-            assert_eq!(p.peer, a.me());
-            assert!(!p.ordered, "unreliable data came as a datagram");
-            got.push(p.data[1]);
-        }
-        assert!(
-            Instant::now() < deadline,
-            "unreliable packets lost: {got:?}"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(5), || {
+            while let Some(p) = b.receive(Some(0)) {
+                assert_eq!(p.peer, a.me());
+                assert!(!p.ordered, "unreliable data came as a datagram");
+                got.push(p.data[1]);
+            }
+            got.len() >= 5
+        }),
+        "unreliable packets lost: {got:?}"
+    );
     assert_eq!(got.len(), 5);
 
     // On a channel of its own, B sends a last message and closes at once: A still
@@ -438,8 +437,7 @@ fn an_id_cant_be_claimed_without_its_key() {
         b.send(a.me(), "game:x", 0, b"still ben", true, true, true),
         SendResult::Dropped
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let got = loop {
+    let got = super::wait_for(Duration::from_secs(10), || {
         for l in [&a, &b] {
             l.tick();
             for e in l.poll() {
@@ -448,12 +446,9 @@ fn an_id_cant_be_claimed_without_its_key() {
                 }
             }
         }
-        if let Some(p) = a.receive_where(None, |s| s == "game:x") {
-            break p;
-        }
-        assert!(Instant::now() < deadline, "Ben's message never came");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+        a.receive_where(None, |s| s == "game:x")
+    })
+    .expect("Ben's message never came");
     assert_eq!((got.peer, &got.data[..]), (ben_id, &b"still ben"[..]));
 
     // The same steps with a key of one's own get in: the refusals above were for the
@@ -579,8 +574,7 @@ fn member_searches_abandoned_joins_and_channels_asked_for_early() {
         ),
         SendResult::Held
     );
-    let until = Instant::now() + Duration::from_secs(20);
-    let got = loop {
+    let got = super::wait_for(Duration::from_secs(20), || {
         for (l, e) in [(&a, &mut ea), (&b, &mut eb)] {
             l.tick();
             for ev in l.poll() {
@@ -590,15 +584,11 @@ fn member_searches_abandoned_joins_and_channels_asked_for_early() {
                 e.push(ev);
             }
         }
-        if let Some(p) = b.receive_where(None, |s| s == "game:early") {
-            break p.data;
-        }
-        assert!(
-            Instant::now() < until,
-            "what was sent during the break never arrived\n  a: {ea:?}\n  b: {eb:?}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
+        b.receive_where(None, |s| s == "game:early").map(|p| p.data)
+    })
+    .unwrap_or_else(|| {
+        panic!("what was sent during the break never arrived\n  a: {ea:?}\n  b: {eb:?}")
+    });
     assert_eq!(got, b"sent while away");
     for l in [&a, &b, &c] {
         l.shutdown();

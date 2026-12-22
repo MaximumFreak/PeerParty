@@ -1,5 +1,16 @@
 use super::*;
 
+fn wait_until(timeout: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !check() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
 /// Dropping the last handle to a forwarder whose pump runs drops it (and the `Lan`
 /// it holds), and the pump thread ends.
 #[test]
@@ -24,11 +35,12 @@ fn a_dropped_forwarder_stops_its_pump() {
     std::thread::sleep(Duration::from_millis(50));
     assert!(!pump.done.load(Ordering::Acquire));
     drop(f);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !pump.done.load(Ordering::Acquire) {
-        assert!(Instant::now() < deadline, "the pump still runs");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            pump.done.load(Ordering::Acquire)
+        }),
+        "the pump still runs"
+    );
     assert!(
         pump.stop.load(Ordering::Acquire),
         "dropped, which tells the pump to stop"
@@ -485,9 +497,8 @@ fn udp_alias_batch_drains_burst_and_filters_foreign_ports() {
 
     let mut bufs = UdpAliasBuf::new();
     let mut got = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while got.len() < 6 && Instant::now() < deadline {
-        if !drain_udp_alias(
+    let _ = wait_until(Duration::from_secs(2), || {
+        let _ = drain_udp_alias(
             &alias,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             remote_port,
@@ -499,10 +510,9 @@ fn udp_alias_batch_drains_burst_and_filters_foreign_ports() {
                 assert_eq!(src, local_port);
                 got.push(payload.to_vec());
             },
-        ) {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
+        );
+        got.len() >= 6
+    });
     let expected: Vec<Vec<u8>> = (0..6u8).map(|i| vec![b'g', i]).collect();
     assert_eq!(got, expected);
 }
@@ -528,37 +538,40 @@ fn start_lan_pair(tag: &str) -> (Lan, Lan, Arc<Forwarder>, Arc<Forwarder>) {
     let a = mk("a");
     let b = mk("b");
     let (mut ma, mut mb) = (false, false);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !(ma && mb) {
-        assert!(Instant::now() < deadline, "engines didn't meet");
-        a.tick();
-        b.tick();
-        ma |= a.poll().contains(&Event::PeerJoined(b.me()));
-        mb |= b.poll().contains(&Event::PeerJoined(a.me()));
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            a.tick();
+            b.tick();
+            ma |= a.poll().contains(&Event::PeerJoined(b.me()));
+            mb |= b.poll().contains(&Event::PeerJoined(a.me()));
+            ma && mb
+        }),
+        "engines didn't meet"
+    );
     a.send(b.me(), UDP_SOCKET, CONTROL, &[0], false, true, true);
     let mut opened = false;
-    while !opened {
-        assert!(Instant::now() < deadline, "udp channel didn't open");
-        a.tick();
-        b.tick();
-        for ev in b.poll() {
-            if let Event::ChanRequest { peer, socket } = ev
-                && socket == UDP_SOCKET
-            {
-                b.accept(peer, &socket);
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            a.tick();
+            b.tick();
+            for ev in b.poll() {
+                if let Event::ChanRequest { peer, socket } = ev
+                    && socket == UDP_SOCKET
+                {
+                    b.accept(peer, &socket);
+                }
             }
-        }
-        for ev in a.poll() {
-            if let Event::ChanOpen { socket, .. } = ev
-                && socket == UDP_SOCKET
-            {
-                opened = true;
+            for ev in a.poll() {
+                if let Event::ChanOpen { socket, .. } = ev
+                    && socket == UDP_SOCKET
+                {
+                    opened = true;
+                }
             }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+            opened
+        }),
+        "udp channel didn't open"
+    );
     let mut drain = Vec::new();
     b.receive_batch_where(None, 16, |s| s == UDP_SOCKET, &mut drain);
     let fa = Forwarder::new(a.clone(), None, quiet);
@@ -598,8 +611,7 @@ fn udp_reactor_multiplexes_concurrent_aliases() {
 
     let mut received: HashSet<(u16, u16, u8, u8)> = HashSet::new();
     let mut batch = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while received.len() < 12 && Instant::now() < deadline {
+    let _ = wait_until(Duration::from_secs(5), || {
         a.tick();
         b.tick();
         let _ = a.poll();
@@ -613,8 +625,8 @@ fn udp_reactor_multiplexes_concurrent_aliases() {
                 received.insert((dst, src, payload[0], payload[1]));
             }
         }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        received.len() >= 12
+    });
 
     for (idx, (_, remote, local)) in games.iter().enumerate() {
         for seq in 0..3u8 {
@@ -653,29 +665,21 @@ fn udp_reactor_wakes_immediately_for_new_alias() {
         .expect("alias 2");
     g2.send_to(b"wake!", via2).unwrap();
 
-    let mut got = false;
     let mut batch = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !got && Instant::now() < deadline {
+    let got = wait_until(Duration::from_secs(3), || {
         a.tick();
         b.tick();
         let _ = a.poll();
         let _ = b.poll();
         batch.clear();
         b.receive_batch_where(None, 16, |s| s == UDP_SOCKET, &mut batch);
-        for p in batch.drain(..) {
-            if let Some((22002, src, payload)) = parse_udp_frame(&p.data)
-                && src == l2
-                && payload == b"wake!"
-            {
-                got = true;
-                break;
-            }
-        }
-        if !got {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
+        batch.drain(..).any(|p| {
+            matches!(
+                parse_udp_frame(&p.data),
+                Some((22002, src, payload)) if src == l2 && payload == b"wake!"
+            )
+        })
+    });
     let elapsed = t0.elapsed();
     assert!(got, "new alias datagram was not forwarded");
     assert!(
@@ -714,11 +718,10 @@ fn udp_reactor_evicts_idle_aliases_and_cleans_routes() {
     assert_eq!(f.counts().1, 1);
     assert!(f.udp_from(a1.addr).is_some());
 
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while f.counts().1 > 0 {
-        assert!(Instant::now() < deadline, "idle alias was not evicted");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        wait_until(Duration::from_secs(3), || f.counts().1 == 0),
+        "idle alias was not evicted"
+    );
     assert!(a1.dead.load(Ordering::Relaxed));
     assert!(f.udp_from(a1.addr).is_none());
     {
@@ -727,11 +730,12 @@ fn udp_reactor_evicts_idle_aliases_and_cleans_routes() {
         assert!(routes.by_addr.is_empty());
     }
     // Reactor should exit cleanly once all aliases are gone.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while f.udp_reactor.state.lock().is_some() {
-        assert!(Instant::now() < deadline, "idle reactor did not exit");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            f.udp_reactor.state.lock().is_none()
+        }),
+        "idle reactor did not exit"
+    );
 
     // Creating a new alias lazily restarts the reactor, and dropping Forwarder stops it.
     let _a2 = f
@@ -745,14 +749,12 @@ fn udp_reactor_evicts_idle_aliases_and_cleans_routes() {
     let weak = Arc::downgrade(&f);
     let stop = f.udp_reactor.stop.clone();
     drop(f);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !stop.load(Ordering::Acquire) || weak.strong_count() != 0 {
-        assert!(
-            Instant::now() < deadline,
-            "dropped forwarder did not stop reactor"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            stop.load(Ordering::Acquire) && weak.strong_count() == 0
+        }),
+        "dropped forwarder did not stop reactor"
+    );
     lan.shutdown();
 }
 

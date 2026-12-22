@@ -236,18 +236,14 @@ fn three_public_players_find_each_other_and_their_lobbies() {
             value: "pub".into(),
         });
         let search = l.search(q);
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let results = loop {
+        let results = super::wait_for(Duration::from_secs(15), || {
             pump(&lans, &mut seen);
-            if let Some(Event::SearchDone { results, .. }) = seen[k]
-                .iter()
-                .find(|e| matches!(e, Event::SearchDone { search: s, .. } if *s == search))
-            {
-                break results.clone();
-            }
-            assert!(Instant::now() < deadline, "no search result on {k}");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+            seen[k].iter().find_map(|e| match e {
+                Event::SearchDone { search: s, results } if *s == search => Some(results.clone()),
+                _ => None,
+            })
+        })
+        .unwrap_or_else(|| panic!("no search result on {k}"));
         assert_eq!(results.len(), 1, "{results:#?}");
         assert_eq!(results[0].id, hosted.id);
         // Nothing in the lobby a game sees holds an address.
@@ -486,24 +482,20 @@ fn forged_and_tampered_adverts_never_connect() {
         target,
     )
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        a.tick();
-        a.poll();
-        let st = a.public_status().unwrap();
-        if st
-            .peers
-            .iter()
-            .any(|p| p.connected && p.key.as_deref() == Some(&public::fingerprint(&key.public())))
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "a valid advert didn't connect: {st:#?}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let fp = public::fingerprint(&key.public());
+    assert!(
+        super::wait_until(Duration::from_secs(5), || {
+            a.tick();
+            a.poll();
+            a.public_status()
+                .unwrap()
+                .peers
+                .iter()
+                .any(|p| p.connected && p.key.as_deref() == Some(&fp))
+        }),
+        "a valid advert didn't connect: {:#?}",
+        a.public_status().unwrap()
+    );
 
     // Junk at the port: ignored, the engine keeps going.
     let mut x = 0x1234_5678u32;
@@ -613,31 +605,21 @@ fn raw_connect_as(
     )
     .unwrap();
     let fp = public::fingerprint(&key.public());
-    while Instant::now() < deadline {
+    let connected = super::wait_until(deadline.saturating_duration_since(Instant::now()), || {
         a.tick();
         a.poll();
-        if a.public_status()
+        a.public_status()
             .unwrap()
             .peers
             .iter()
             .any(|p| p.connected && p.key.as_deref() == Some(&fp))
-        {
-            return Raw {
-                id,
-                sock,
-                eph,
-                theirs,
-                connected: true,
-            };
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    });
     Raw {
         id,
         sock,
         eph,
         theirs,
-        connected: false,
+        connected,
     }
 }
 
@@ -1078,16 +1060,14 @@ fn hostile_mesh_messages_in_a_live_public_session() {
             }
         }
         let line = format!("dropped a malformed frame from {}", r.id);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !own.lock().unwrap().iter().any(|l| l.contains(&line)) {
-            a.tick();
-            joined_any |= a.poll().contains(&Event::PeerJoined(r.id));
-            assert!(
-                Instant::now() < deadline,
-                "round {round}: the stream never reached its end"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert!(
+            super::wait_until(Duration::from_secs(10), || {
+                a.tick();
+                joined_any |= a.poll().contains(&Event::PeerJoined(r.id));
+                own.lock().unwrap().iter().any(|l| l.contains(&line))
+            }),
+            "round {round}: the stream never reached its end"
+        );
         let l = a.lobby(&victim.id).expect("the lobby is gone");
         assert_eq!(l.owner, a.me(), "round {round}: the owner changed");
         assert_eq!(
@@ -1478,8 +1458,7 @@ fn real_dht_two_public_players_on_this_pc() {
 /// Pumps every copy, accepting any channel asked for, until a packet on `socket`
 /// reaches `to`; its data.
 fn arrives(lans: &[&Lan], to: usize, socket: &str, secs: u64) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    while Instant::now() < deadline {
+    super::wait_for(Duration::from_secs(secs), || {
         for l in lans {
             l.tick();
             for e in l.poll() {
@@ -1488,12 +1467,10 @@ fn arrives(lans: &[&Lan], to: usize, socket: &str, secs: u64) -> Option<Vec<u8>>
                 }
             }
         }
-        if let Some(p) = lans[to].receive_where(None, |s| s == socket) {
-            return Some(p.data);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    None
+        lans[to]
+            .receive_where(None, |s| s == socket)
+            .map(|p| p.data)
+    })
 }
 
 /// PlayFab Party game data (`party:<guid>`) is game traffic: it flows with public
@@ -1726,13 +1703,11 @@ fn a_restarted_player_replaces_its_quiet_old_session() {
     let id = PeerId::of_key(&key.public());
     let has = |s: &str| own.lock().unwrap().iter().any(|l| l.contains(s));
     let wait_log = |s: &str, secs: u64| {
-        let deadline = Instant::now() + Duration::from_secs(secs);
-        while !has(s) && Instant::now() < deadline {
+        super::wait_until(Duration::from_secs(secs), || {
             a.tick();
             a.poll();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        has(s)
+            has(s)
+        })
     };
     let first = raw_connect_as(&a, target, &game, &key, id, "Relaunch", 5);
     assert!(first.connected, "{:#?}", a.public_status());
@@ -1772,18 +1747,14 @@ fn a_restarted_player_replaces_its_quiet_old_session() {
 
 fn search(lans: &[&Lan], seen: &mut [Vec<Event>], who: usize, q: Query) -> Vec<Lobby> {
     let id = lans[who].search(q);
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
+    super::wait_for(Duration::from_secs(15), || {
         pump(lans, seen);
-        if let Some(Event::SearchDone { results, .. }) = seen[who]
-            .iter()
-            .find(|e| matches!(e, Event::SearchDone { search: s, .. } if *s == id))
-        {
-            return results.clone();
-        }
-        assert!(Instant::now() < deadline, "no search result");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        seen[who].iter().find_map(|e| match e {
+            Event::SearchDone { search: s, results } if *s == id => Some(results.clone()),
+            _ => None,
+        })
+    })
+    .expect("no search result")
 }
 
 fn join_result(
@@ -1794,18 +1765,14 @@ fn join_result(
     secs: u64,
 ) -> JoinResult {
     let from = seen[who].len();
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    loop {
+    super::wait_for(Duration::from_secs(secs), || {
         pump(lans, seen);
-        if let Some(Event::JoinDone { result, .. }) = seen[who][from..]
-            .iter()
-            .find(|e| matches!(e, Event::JoinDone { lobby: l, .. } if l == lobby))
-        {
-            return *result;
-        }
-        assert!(Instant::now() < deadline, "the join never finished");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        seen[who][from..].iter().find_map(|e| match e {
+            Event::JoinDone { lobby: l, result } if l == lobby => Some(*result),
+            _ => None,
+        })
+    })
+    .expect("the join never finished")
 }
 
 /// The results of joins to `lobbies` sent at once, in that order: what `who` heard since
@@ -1818,8 +1785,7 @@ fn join_results(
     lobbies: &[&Lobby],
     secs: u64,
 ) -> Vec<JoinResult> {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    loop {
+    super::wait_for(Duration::from_secs(secs), || {
         pump(lans, seen);
         let done: Vec<Option<JoinResult>> = lobbies
             .iter()
@@ -1830,12 +1796,11 @@ fn join_results(
                 })
             })
             .collect();
-        if done.iter().all(Option::is_some) {
-            return done.into_iter().flatten().collect();
-        }
-        assert!(Instant::now() < deadline, "a join never finished: {done:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        done.iter()
+            .all(Option::is_some)
+            .then(|| done.into_iter().flatten().collect())
+    })
+    .expect("a join never finished")
 }
 
 /// Frames to and from a public player stop at 2 MiB (mesh.rs PUBLIC_FRAME_MAX): a bigger
