@@ -83,6 +83,7 @@ pub(super) fn nav_buttons(b: u16) -> (u32, u32) {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn gamepad_reading(this: usize, out: *mut u8) -> i32 {
         let Some(h) = STATE.detours.gamepad.get() else { return -1 };
+        // SAFETY: Forwards the caller's `IGamepad::GetCurrentReading` arguments verbatim.
         let hr = unsafe { h.call(this, out) };
         if hr < 0 || out.is_null() {
             return hr;
@@ -91,6 +92,7 @@ crate::sys::ffi::ffi_fn! {
             Policy::PassThrough => {}
             Policy::BlockAll => {
                 // GamepadReading: Timestamp (u64, kept), Buttons (u32), pad, six doubles.
+                // SAFETY: `out` is a non-null writable 64-byte `GamepadReading` buffer.
                 unsafe { std::ptr::write_bytes(out.add(8), 0, 56) };
             }
             Policy::Virtual(snap) => {
@@ -99,6 +101,7 @@ crate::sys::ffi::ffi_fn! {
                     &GLOBALS.api_usage.wgi,
                     "Windows.Gaming.Input gamepads (its own controllers, the others at rest)",
                 );
+                // SAFETY: `out` is a non-null writable 64-byte `GamepadReading` buffer.
                 let buf = unsafe { &mut *(out as *mut [u8; 64]) };
                 let count = snap.effective_pad_count();
                 let pad = if count > 1 {
@@ -170,6 +173,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(h) = STATE.detours.vibration.get() else { return 0 };
         let blocked = policy() == Policy::BlockAll;
         let Policy::Virtual(snap) = topology() else {
+            // SAFETY: Forwards the caller's `IGamepad::put_Vibration` arguments to the real method.
             return unsafe { h.call(this, effective_vibration(v, blocked)) };
         };
         let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
@@ -195,6 +199,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         }
         match STATE.gamepads.is(this) {
+            // SAFETY: `this` is learnt as this copy's own gamepad; forwards vibration to the real method.
             Some(true) => return unsafe { h.call(this, effective_vibration(v, blocked)) },
             // Explicitly another player's gamepad: never overwrite this copy's rumble.
             Some(false) => return 0,
@@ -227,14 +232,17 @@ crate::sys::ffi::ffi_fn! {
     /// read, from the copy's controller); the others read no buttons.
     pub(super) unsafe extern "system" fn nav_reading(this: usize, out: *mut u8) -> i32 {
         let Some(h) = STATE.detours.nav.get() else { return -1 };
+        // SAFETY: Forwards the caller's `IUINavigationController::GetCurrentReading` arguments verbatim.
         let hr = unsafe { h.call(this, out) };
         if hr < 0 || out.is_null() {
             return hr;
         }
         match policy() {
             Policy::PassThrough => {}
+            // SAFETY: `out` is a non-null writable 16-byte `UINavigationReading` buffer.
             Policy::BlockAll => unsafe { std::ptr::write_bytes(out.add(8), 0, 8) },
             Policy::Virtual(snap) => {
+                // SAFETY: `out` is a non-null writable 16-byte `UINavigationReading` buffer.
                 let buf = unsafe { &mut *(out as *mut [u8; 16]) };
                 let real_req = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
                 let real_opt = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
@@ -293,6 +301,7 @@ fn at_rest(
     is_wheel: bool,
     rest: impl FnOnce(*mut u8),
 ) -> i32 {
+    // SAFETY: Forwards the caller's `GetCurrentReading` arguments verbatim to the real COM method.
     let hr = unsafe { h.call(this, out) };
     if hr >= 0 && !out.is_null() {
         let hold = match policy() {
@@ -321,6 +330,7 @@ crate::sys::ffi::ffi_fn! {
     /// ArcadeStickReading: Timestamp, Buttons.
     pub(super) unsafe extern "system" fn arcade_reading(this: usize, out: *mut u8) -> i32 {
         STATE.detours.arcade.call_or(-1, |h| {
+            // SAFETY: `o` is a non-null writable `ArcadeStickReading` buffer of at least 12 bytes.
             at_rest(h, this, out, false, |o| unsafe {
                 std::ptr::write_bytes(o.add(8), 0, 4)
             })
@@ -333,6 +343,7 @@ crate::sys::ffi::ffi_fn! {
     /// Throttle (doubles; 0 is centred, and the throttle closed).
     pub(super) unsafe extern "system" fn flight_reading(this: usize, out: *mut u8) -> i32 {
         STATE.detours.flight.call_or(-1, |h| {
+            // SAFETY: `o` is a non-null writable `FlightStickReading` buffer of at least 48 bytes.
             at_rest(h, this, out, false, |o| unsafe {
                 std::ptr::write_bytes(o.add(8), 0, 40)
             })
@@ -345,6 +356,7 @@ crate::sys::ffi::ffi_fn! {
     /// Brake, Clutch, Handbrake (doubles: wheel centred, pedals up).
     pub(super) unsafe extern "system" fn wheel_reading(this: usize, out: *mut u8) -> i32 {
         STATE.detours.wheel.call_or(-1, |h| {
+            // SAFETY: `o` is a non-null writable `RacingWheelReading` buffer of at least 56 bytes.
             at_rest(h, this, out, true, |o| unsafe {
                 std::ptr::write_bytes(o.add(8), 0, 4);
                 std::ptr::write_bytes(o.add(16), 0, 40);

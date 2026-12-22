@@ -192,42 +192,49 @@ crate::sys::ffi::ffi_fn! {
         out: *mut usize,
     ) -> i32 {
         let Some(h) = STATE.detours.ro_factory.get() else { return -1 };
+        // SAFETY: Forwards the caller's original `RoGetActivationFactory` arguments to the real export.
         let hr = unsafe { h.call(class_id, iid, out) };
         if hr < 0 || out.is_null() || iid.is_null() {
             return hr;
         }
+        // SAFETY: `out` is non-null and the real `RoGetActivationFactory` succeeded.
         let obj = unsafe { *out };
         if obj == 0 {
             return hr;
         }
+        // SAFETY: `iid` is non-null and valid for a 16-byte GUID read per the WinRT ABI.
         let got = unsafe { *iid };
         if got == IID_GAMEPAD_STATICS {
             hook_statics(GAMEPAD_BIT, obj);
-            if STATE.counters.enabled.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
-                && let Some(c) = unsafe { first_of(obj, 10) }
-            {
-                hook_gamepad_item(c);
-                release(c);
+            if STATE.counters.enabled.load(Ordering::Relaxed) & GAMEPAD_BIT == 0 {
+                // SAFETY: `obj` is a live `IGamepadStatics` interface pointer; slot 10 returns its vector view.
+                if let Some(c) = unsafe { first_of(obj, 10) } {
+                    hook_gamepad_item(c);
+                    release(c);
+                }
             }
         } else if got == IID_RAW_STATICS {
             hook_statics(RAW_BIT, obj);
-            if STATE.counters.enabled.load(Ordering::Relaxed) & RAW_BIT == 0
-                && let Some(c) = unsafe { first_of(obj, 10) }
-            {
-                hook_raw_item(c);
-                release(c);
+            if STATE.counters.enabled.load(Ordering::Relaxed) & RAW_BIT == 0 {
+                // SAFETY: `obj` is a live `IRawGameControllerStatics` interface pointer; slot 10 returns its vector view.
+                if let Some(c) = unsafe { first_of(obj, 10) } {
+                    hook_raw_item(c);
+                    release(c);
+                }
             }
         } else if got == IID_NAV_STATICS {
             hook_statics(NAV_BIT, obj);
-            if STATE.counters.enabled.load(Ordering::Relaxed) & NAV_BIT == 0
-                && let Some(c) = unsafe { first_of(obj, 10) }
-            {
-                hook_nav_item(c);
-                release(c);
+            if STATE.counters.enabled.load(Ordering::Relaxed) & NAV_BIT == 0 {
+                // SAFETY: `obj` is a live `IUINavigationControllerStatics` interface pointer; slot 10 returns its vector view.
+                if let Some(c) = unsafe { first_of(obj, 10) } {
+                    hook_nav_item(c);
+                    release(c);
+                }
             }
         } else if got == IID_ARCADE_STATICS
             && STATE.counters.enabled.load(Ordering::Relaxed) & ARCADE_BIT == 0
         {
+            // SAFETY: `obj` is a live `IArcadeStickStatics` interface pointer; slot 10 returns its vector view.
             if let Some(c) = unsafe { first_of(obj, 10) } {
                 if arm_if_unarmed(
                     &STATE.detours.arcade,
@@ -243,6 +250,7 @@ crate::sys::ffi::ffi_fn! {
         } else if got == IID_FLIGHT_STATICS
             && STATE.counters.enabled.load(Ordering::Relaxed) & FLIGHT_BIT == 0
         {
+            // SAFETY: `obj` is a live `IFlightStickStatics` interface pointer; slot 10 returns its vector view.
             if let Some(c) = unsafe { first_of(obj, 10) } {
                 if arm_if_unarmed(
                     &STATE.detours.flight,
@@ -257,6 +265,7 @@ crate::sys::ffi::ffi_fn! {
             }
         } else if got == IID_WHEEL_STATICS
             && STATE.counters.enabled.load(Ordering::Relaxed) & WHEEL_BIT == 0
+            // SAFETY: `obj` is a live `IRacingWheelStatics` interface pointer; slot 10 returns its vector view.
             && let Some(c) = unsafe { first_of(obj, 10) }
         {
             if arm_if_unarmed(
@@ -329,12 +338,15 @@ fn hook_nav_item(c: usize) -> usize {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_gamepads(this: usize, out: *mut usize) -> i32 {
         let Some(h) = STATE.detours.get_gamepads.get() else { return -1 };
+        // SAFETY: Forwards the caller's `get_Gamepads` arguments to the real method.
         let hr = unsafe { h.call(this, out) };
         if hr >= 0
             && !out.is_null()
             && STATE.counters.enabled.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
         {
+            // SAFETY: `out` is non-null and the real `get_Gamepads` call succeeded.
             let view = unsafe { *out };
+            // SAFETY: `view` is either null or a live `IVectorView<Gamepad>` returned by `get_Gamepads`.
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_gamepad_item(c);
                 release(c);
@@ -347,12 +359,15 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_raws(this: usize, out: *mut usize) -> i32 {
         let Some(h) = STATE.detours.get_raws.get() else { return -1 };
+        // SAFETY: Forwards the caller's `get_RawGameControllers` arguments to the real method.
         let hr = unsafe { h.call(this, out) };
         if hr >= 0
             && !out.is_null()
             && STATE.counters.enabled.load(Ordering::Relaxed) & RAW_BIT == 0
         {
+            // SAFETY: `out` is non-null and the real `get_RawGameControllers` call succeeded.
             let view = unsafe { *out };
+            // SAFETY: `view` is either null or a live `IVectorView<RawGameController>` returned by the real call.
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_raw_item(c);
                 release(c);
@@ -365,12 +380,15 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_navs(this: usize, out: *mut usize) -> i32 {
         let Some(h) = STATE.detours.get_navs.get() else { return -1 };
+        // SAFETY: Forwards the caller's `get_UINavigationControllers` arguments to the real method.
         let hr = unsafe { h.call(this, out) };
         if hr >= 0
             && !out.is_null()
             && STATE.counters.enabled.load(Ordering::Relaxed) & NAV_BIT == 0
         {
+            // SAFETY: `out` is non-null and the real `get_UINavigationControllers` call succeeded.
             let view = unsafe { *out };
+            // SAFETY: `view` is either null or a live `IVectorView<UINavigationController>` returned by the real call.
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_nav_item(c);
                 release(c);
@@ -380,6 +398,13 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Hooks an `add_*Added` WinRT event handler registration, opportunistically hooking
+/// the first existing controller and wrapping `handler` with a proxy that hooks on arrival.
+///
+/// # Safety
+/// `this` must be a live WinRT statics object whose slot 10 returns a controller vector
+/// view, `handler` must be null or a valid COM event handler pointer, and `token` must be
+/// valid for writing an `EventRegistrationToken`.
 unsafe fn add_added_event(
     detour: &DetourSlot<AddEventHandler>,
     bit: u32,
@@ -390,16 +415,19 @@ unsafe fn add_added_event(
     token: *mut i64,
 ) -> i32 {
     let Some(h) = detour.get() else { return -1 };
-    if STATE.counters.enabled.load(Ordering::Relaxed) & bit == 0
-        && let Some(c) = unsafe { first_of(this, 10) }
-    {
-        hook_item(c);
-        release(c);
+    if STATE.counters.enabled.load(Ordering::Relaxed) & bit == 0 {
+        // SAFETY: Caller guarantees `this` is a live WGI statics object with vector-view getter at slot 10.
+        if let Some(c) = unsafe { first_of(this, 10) } {
+            hook_item(c);
+            release(c);
+        }
     }
     let proxy = wrap_event_handler(handler, iid, hook_item);
     if proxy == 0 {
+        // SAFETY: Proxy creation failed; forwards the original `handler` and `token` to the real method.
         return unsafe { h.call(this, handler, token) };
     }
+    // SAFETY: `proxy` is a newly created live COM event handler wrapping `handler`.
     let hr = unsafe { h.call(this, proxy, token) };
     release(proxy);
     hr
@@ -407,6 +435,7 @@ unsafe fn add_added_event(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_gamepad_added(this: usize, handler: usize, token: *mut i64) -> i32 {
+        // SAFETY: WinRT ABI guarantees `this`, `handler`, and `token` match `add_added_event`'s contract.
         unsafe {
             add_added_event(
                 &STATE.detours.add_gamepad_added,
@@ -423,6 +452,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_raw_added(this: usize, handler: usize, token: *mut i64) -> i32 {
+        // SAFETY: WinRT ABI guarantees `this`, `handler`, and `token` match `add_added_event`'s contract.
         unsafe {
             add_added_event(
                 &STATE.detours.add_raw_added,
@@ -439,6 +469,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_nav_added(this: usize, handler: usize, token: *mut i64) -> i32 {
+        // SAFETY: WinRT ABI guarantees `this`, `handler`, and `token` match `add_added_event`'s contract.
         unsafe {
             add_added_event(
                 &STATE.detours.add_nav_added,
@@ -483,6 +514,7 @@ pub fn install() -> usize {
             let mut n = 0;
             let mut retry = RetryMachine::new();
             loop {
+                // SAFETY: Called on a dedicated worker thread outside the loader lock.
                 n += unsafe { install_on_own_thread() };
                 let cur_epoch = STATE.counters.poll.epoch();
                 if cur_epoch != epoch {
@@ -521,6 +553,12 @@ pub fn install() -> usize {
     0
 }
 
+/// Initializes WinRT on the calling worker thread and hooks WGI activation factories
+/// and currently connected controller classes.
+///
+/// # Safety
+/// Must be called off the Windows loader lock on a thread where initializing/uninitializing
+/// the multithreaded WinRT apartment is permitted.
 unsafe fn install_on_own_thread() -> usize {
     let Some(combase) = module("combase.dll") else {
         return 0;
@@ -534,20 +572,34 @@ unsafe fn install_on_own_thread() -> usize {
     ) else {
         return 0;
     };
+    // SAFETY: Each symbol address comes from `combase.dll` with the standard WinRT C ABI signature.
     let init: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(init) };
+    // SAFETY: Matches `RoUninitialize` export signature in `combase.dll`.
     let uninit: unsafe extern "system" fn() = unsafe { std::mem::transmute(uninit) };
+    // SAFETY: Matches `WindowsCreateString` export signature in `combase.dll`.
     let create_string: CreateString = unsafe { std::mem::transmute(create_string) };
+    // SAFETY: Matches `WindowsDeleteString` export signature in `combase.dll`.
     let delete_string: DeleteString = unsafe { std::mem::transmute(delete_string) };
+    // SAFETY: Matches `RoGetActivationFactory` export signature in `combase.dll`.
     let factory: Factory = unsafe { std::mem::transmute(factory) };
     // RO_INIT_MULTITHREADED; undone at the end when it was this call's to undo.
+    // SAFETY: Caller ensures we are off the loader lock on a dedicated thread.
     let inited = unsafe { init(1) } >= 0;
+    // SAFETY: All three function pointers are valid `combase.dll` WinRT exports.
     let n = unsafe { hook_classes(create_string, delete_string, factory) };
     if inited {
+        // SAFETY: Matches the successful `RoInitialize(1)` call above on this thread.
         unsafe { uninit() };
     }
     n
 }
 
+/// Queries each `Windows.Gaming.Input` class factory and hooks its statics and first
+/// connected controller instance.
+///
+/// # Safety
+/// `create_string`, `delete_string`, and `factory` must be valid WinRT export pointers
+/// from `combase.dll`, and WinRT must be initialized on the calling thread.
 unsafe fn hook_classes(
     create_string: CreateString,
     delete_string: DeleteString,
@@ -556,11 +608,14 @@ unsafe fn hook_classes(
     let statics = |class: &str, iid: &[u8; 16]| -> usize {
         let wide: Vec<u16> = class.encode_utf16().collect();
         let mut hs = 0usize;
+        // SAFETY: `wide` is a valid UTF-16 buffer of length `wide.len()`; `hs` receives the HSTRING.
         if unsafe { create_string(wide.as_ptr(), wide.len() as u32, &mut hs) } < 0 {
             return 0;
         }
         let mut out = 0usize;
+        // SAFETY: `hs` is a valid HSTRING from `create_string`, `iid` is a 16-byte GUID, and `out` is writable.
         let hr = unsafe { factory(hs, iid, &mut out) };
+        // SAFETY: `hs` was created by `create_string` above and is not used after this call.
         unsafe { delete_string(hs) };
         if hr < 0 { 0 } else { out }
     };
@@ -577,6 +632,7 @@ unsafe fn hook_classes(
         if s != 0 {
             hook_statics(bit, s);
         }
+        // SAFETY: `s` is either 0 (handled inside `first_of`) or a live WGI statics pointer.
         if let Some(c) = unsafe { first_of(s, 10) } {
             let k = hook(c);
             if k > 0 {

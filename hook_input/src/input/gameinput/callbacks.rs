@@ -32,13 +32,16 @@ crate::sys::ffi::ffi_fn! {
         current_status: u32,
         previous_status: u32,
     ) {
+        // SAFETY: `relay_ptr` is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback`.
         let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
         let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
         if r.stopped.load(Ordering::Acquire) {
             return;
         }
+        // SAFETY: `r.callback` is the game's original non-null `DeviceCallback` pointer.
         let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
         let Policy::Virtual(snap) = super::super::topology() else {
+            // SAFETY: Forwards the device callback arguments to the game's original callback.
             unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
             return;
         };
@@ -46,6 +49,7 @@ crate::sys::ffi::ffi_fn! {
         // shared KBM (`device_key == 0`) or matching this seat's pinned physical KBM.
         if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0) && device != 0 && !device_is_controller(device) {
             if own_kbm_device(device, r.kind, &snap) {
+                // SAFETY: Forwards allowed KBM device callback to the game's original callback.
                 unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
             }
             return;
@@ -65,9 +69,11 @@ crate::sys::ffi::ffi_fn! {
         if is_own_device(dev_id) {
             if connected {
                 r.record_announced(dev_id, device, current_status);
+                // SAFETY: Forwards connected event for this copy's own controller.
                 unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
             } else {
                 let removed = r.take_announced(dev_id);
+                // SAFETY: Forwards disconnected event for this copy's own controller.
                 unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
                 if let Some((dev_ref, _)) = removed {
                     release(dev_ref);
@@ -85,6 +91,7 @@ crate::sys::ffi::ffi_fn! {
                 wake_probe();
             }
         } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
+            // SAFETY: Forwards disconnect for a previously announced controller.
             unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
             release(dev_ref);
         }
@@ -98,18 +105,22 @@ crate::sys::ffi::ffi_fn! {
         device_event: u32,
         device: usize,
     ) {
+        // SAFETY: `relay_ptr` is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback` (v4).
         let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
         let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
         if r.stopped.load(Ordering::Acquire) {
             return;
         }
+        // SAFETY: `r.callback` is the game's original non-null `DeviceCallbackV4` pointer.
         let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
         let Policy::Virtual(snap) = super::super::topology() else {
+            // SAFETY: Forwards the v4 device callback arguments to the game's original callback.
             unsafe { f(token, r.context, device_event, device) };
             return;
         };
         if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0) && device != 0 && !device_is_controller(device) {
             if own_kbm_device(device, r.kind, &snap) {
+                // SAFETY: Forwards allowed v4 KBM device callback to the game's original callback.
                 unsafe { f(token, r.context, device_event, device) };
             }
             return;
@@ -128,6 +139,7 @@ crate::sys::ffi::ffi_fn! {
                 note_seen_device(dev_id, device, 0, DEVICE_CONNECTED);
                 if is_own_device(dev_id) {
                     r.record_announced(dev_id, device, DEVICE_CONNECTED);
+                    // SAFETY: Forwards v4 connected event for this copy's own controller.
                     unsafe { f(token, r.context, device_event, device) };
                 } else {
                     let known = all_own_known(&snap);
@@ -148,11 +160,13 @@ crate::sys::ffi::ffi_fn! {
                 note_seen_device(dev_id, device, 0, 0);
                 if is_own_device(dev_id) {
                     let removed = r.take_announced(dev_id);
+                    // SAFETY: Forwards v4 disconnected event for this copy's own controller.
                     unsafe { f(token, r.context, device_event, device) };
                     if let Some((dev_ref, _)) = removed {
                         release(dev_ref);
                     }
                 } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
+                    // SAFETY: Forwards v4 disconnect for a previously announced controller.
                     unsafe { f(token, r.context, device_event, device) };
                     release(dev_ref);
                 }
@@ -161,6 +175,7 @@ crate::sys::ffi::ffi_fn! {
                 // Property update events (keyboard layout, haptic info, XInput index):
                 // forward only for this copy's own controller.
                 if is_own_device(dev_id) {
+                    // SAFETY: Forwards v4 property update event for this copy's own controller.
                     unsafe { f(token, r.context, device_event, device) };
                 }
             }
@@ -174,6 +189,7 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
     let own_seen = {
         let seen = STATE.seen_devices.lock();
         seen.iter().find(|s| s.id == own_id).map(|s| {
+            // SAFETY: `s.device` is retained inside `STATE.seen_devices` while the lock is held.
             unsafe { add_ref(s.device) };
             (s.device, s.timestamp, s.status)
         })
@@ -212,16 +228,20 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
         };
         for (old_id, old_dev, old_status) in stale {
             if r.is_v4 {
+                // SAFETY: `r.is_v4` guarantees `r.callback` has the `DeviceCallbackV4` signature.
                 let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
                 log!(
                     "input: GameInput v4 controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
                 );
+                // SAFETY: `old_dev` is still AddRef'd until `release(old_dev)` below.
                 unsafe { f(token, r.context, DEVICE_EVENT_DISCONNECTED, old_dev) };
             } else if r.status_filter & DEVICE_CONNECTED != 0 {
+                // SAFETY: `!r.is_v4` guarantees `r.callback` has the `DeviceCallback` signature.
                 let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
                 log!(
                     "input: GameInput controller {old_id:#x} disconnected from device callback (seat switched to {own_id:#x})"
                 );
+                // SAFETY: `old_dev` is still AddRef'd until `release(old_dev)` below.
                 unsafe {
                     f(
                         token,
@@ -244,10 +264,14 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
                 "input: GameInput controller {own_id:#x} announced to device callback (token {token:#x})"
             );
             if r.is_v4 {
+                // SAFETY: `r.is_v4` guarantees `r.callback` has the `DeviceCallbackV4` signature.
                 let f: DeviceCallbackV4 = unsafe { std::mem::transmute(r.callback) };
+                // SAFETY: `own_dev` is AddRef'd for this function and inside `r.announced`.
                 unsafe { f(token, r.context, DEVICE_EVENT_CONNECTED, own_dev) };
             } else {
+                // SAFETY: `!r.is_v4` guarantees `r.callback` has the `DeviceCallback` signature.
                 let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
+                // SAFETY: `own_dev` is AddRef'd for this function and inside `r.announced`.
                 unsafe {
                     f(
                         token,
@@ -332,6 +356,7 @@ fn probe_loop() {
                             seen.iter()
                                 .filter(|s| !is_own_device(s.id))
                                 .map(|s| {
+                                    // SAFETY: `s.device` is live while held inside `STATE.seen_devices`.
                                     unsafe { add_ref(s.device) };
                                     (s.id, s.device)
                                 })
@@ -433,6 +458,7 @@ fn registered(token: *mut u64, relay: usize) {
     }
     let mut relays = STATE.relays.lock();
     if relays.len() < 256 {
+        // SAFETY: Checked `token` is non-null and the registration call succeeded.
         relays.push((unsafe { *token }, relay));
     }
 }
@@ -452,6 +478,7 @@ fn register_reading(
     let r = relay_for(callback, context, kind);
     let hr = with_relay(r);
     if hr < 0 {
+        // SAFETY: Registration failed, so GameInput never retained `r` created by `relay_for`.
         drop(unsafe { Box::from_raw(r as *mut Relay) });
     } else {
         registered(token, r);
@@ -484,7 +511,9 @@ fn register_v0(
         context,
         token,
         "v0, ",
+        // SAFETY: Forwards the caller's original `RegisterReadingCallback` (v0) arguments.
         || unsafe { h.call(this, device, kind, threshold, context, callback, token) },
+        // SAFETY: Substitutes our `relay_v0` trampoline and `Relay` box pointer as context.
         |r| unsafe {
             h.call(
                 this,
@@ -522,7 +551,9 @@ fn register(
         context,
         token,
         "",
+        // SAFETY: Forwards the caller's original `RegisterReadingCallback` arguments.
         || unsafe { h.call(this, device, kind, context, callback, token) },
+        // SAFETY: Substitutes our `relay` trampoline and `Relay` box pointer as context.
         |r| unsafe { h.call(this, device, kind, r, relay as Callback as usize, token) },
     )
 }
@@ -547,6 +578,7 @@ fn register_device_common(
         return passthrough();
     }
     if this != 0 {
+        // SAFETY: `this` is a live `IGameInput` pointer retained by `DeviceRelay` until drop.
         unsafe { add_ref(this) };
     }
     let arc = Arc::new(DeviceRelay {
@@ -579,9 +611,11 @@ fn register_device_common(
             }
         }
         arc.wait_idle();
+        // SAFETY: `raw` came from `Arc::into_raw` above and registration failed after `wait_idle`.
         drop(unsafe { Arc::from_raw(raw as *const DeviceRelay) });
     } else {
         if !token.is_null() {
+            // SAFETY: Checked `token` is non-null and the registration call succeeded.
             let t = unsafe { *token };
             if t != 0 {
                 arc.token.store(t, Ordering::Release);
@@ -639,6 +673,7 @@ fn register_device(
         callback,
         context,
         token,
+        // SAFETY: Forwards the caller's original `RegisterDeviceCallback` arguments.
         || unsafe {
             h.call(
                 this,
@@ -651,6 +686,7 @@ fn register_device(
                 token,
             )
         },
+        // SAFETY: Substitutes our `device_relay` trampoline and `DeviceRelay` Arc pointer as context.
         |raw| unsafe {
             h.call(
                 this,
@@ -691,7 +727,9 @@ fn register_device_v4(
         callback,
         context,
         token,
+        // SAFETY: Forwards the caller's original `RegisterDeviceCallback` (v4) arguments.
         || unsafe { h.call(this, device, kind, context, callback, token) },
+        // SAFETY: Substitutes our `device_relay_v4` trampoline and `DeviceRelay` Arc pointer as context.
         |raw| unsafe {
             h.call(
                 this,
@@ -724,6 +762,7 @@ fn stop_device_relay(token: u64) {
 fn stop_callback(i: usize, this: usize, token: u64) {
     stop_device_relay(token);
     if let Some(h) = DETOURS.stop_callback.hooks[i].get() {
+        // SAFETY: Forwards `StopCallback` to the real method.
         unsafe { h.call(this, token) };
     }
 }
@@ -743,6 +782,7 @@ fn unregister_v0(i: usize, this: usize, token: u64, timeout: u64) -> bool {
     let Some(h) = DETOURS.unregister_v0.hooks[i].get() else {
         return false;
     };
+    // SAFETY: Forwards `UnregisterCallback` (v0) to the real method.
     unregister_common(token, || unsafe { h.call(this, token, timeout) })
 }
 
@@ -754,6 +794,7 @@ fn unregister(i: usize, this: usize, token: u64) -> bool {
     let Some(h) = DETOURS.unregister.hooks[i].get() else {
         return false;
     };
+    // SAFETY: Forwards `UnregisterCallback` to the real method.
     unregister_common(token, || unsafe { h.call(this, token) })
 }
 
@@ -771,6 +812,7 @@ pub(super) fn unregistered(token: u64, gone: bool) {
             .map(|k| relays.swap_remove(k).1)
     };
     if let Some(r) = relay {
+        // SAFETY: `r` came from `relay_for` and GameInput confirmed the callback is unregistered.
         drop(unsafe { Box::from_raw(r as *mut Relay) });
     }
     let dev_relay = {
@@ -783,6 +825,7 @@ pub(super) fn unregistered(token: u64, gone: bool) {
     if let Some((raw, arc)) = dev_relay {
         arc.stopped.store(true, Ordering::Release);
         arc.wait_idle();
+        // SAFETY: `raw` came from `Arc::into_raw` and `wait_idle` completed after unregister.
         drop(unsafe { Arc::from_raw(raw as *const DeviceRelay) });
         drop(arc);
     }

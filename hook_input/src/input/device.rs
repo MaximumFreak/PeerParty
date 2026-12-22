@@ -7,7 +7,6 @@
 //! if it were unplugged (`refuse_open`, from the file hooks in saves.rs), Raw Input
 //! doesn't list them (`input::raw_device_list`) and a handle opened before reads as
 //! unplugged (hid.rs).
-
 //!
 //! ## Lock Discipline
 //! `DeviceState` owns six leaf mutexes (`raw`, `paths`, `standby_anchor`, `opened`,
@@ -22,6 +21,25 @@
 //!   `dev`/`key` atomics with zero locks or allocations on hit).
 //! - Thread-local re-entrancy guards: `ASKING` (prevents `of_path`'s `CreateFileW` from
 //!   re-entering `refuse_open`/`opened`) and `LOOKING` (prevents nested `of_raw` lookups).
+
+mod access;
+#[cfg(test)]
+mod tests;
+mod wine;
+
+pub(super) use access::{
+    cached_path_for, forget_devices, game_opens_pads, hid_interface_paths, kbm_key_of_raw,
+    may_unplug_for, opened_any, opened_seen, place,
+};
+use access::{ids_in_path, opened_inst};
+pub use access::{opened_a, opened_w, refuse_open_a, refuse_open_w};
+#[cfg(test)]
+use wine::is_wine_xinput_thread_name;
+pub(super) use wine::{
+    is_standby_anchor_path, is_standby_handle, is_wine_xinput_thread, is_winexinput_handle,
+    is_winexinput_path, is_xinput_path, latch_standby_anchor, needs_carrier_anchor,
+    set_standby_anchor, standby_anchor, untrack_winexinput_handle,
+};
 
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
@@ -85,6 +103,7 @@ struct HidpValueCaps {
 
 impl HidpValueCaps {
     fn zeroed() -> Self {
+        // SAFETY: `HidpValueCaps` is a plain-old-data Win32 struct valid when zeroed.
         unsafe { std::mem::zeroed() }
     }
 }
@@ -341,6 +360,7 @@ fn hid() -> Option<&'static HidFns> {
         use windows_sys::Win32::System::LibraryLoader::{
             LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
         };
+        // SAFETY: `wide` is NUL-terminated UTF-16 naming a System32 DLL.
         let m = unsafe {
             LoadLibraryExW(
                 wide.as_ptr(),
@@ -355,6 +375,7 @@ fn hid() -> Option<&'static HidFns> {
     STATE
         .hid_fns
         .get_or_init(|| {
+            // SAFETY: Each resolved `hid.dll` export matches its declared Win32 signature.
             Some(unsafe {
                 HidFns {
                     attributes: std::mem::transmute::<usize, GetAttributes>(get(
@@ -397,17 +418,20 @@ fn rest_axis_value(logical_min: i32, logical_max: i32, bit_size: u16) -> u32 {
 pub(super) fn build_rest_report(h: usize) -> Option<Vec<u8>> {
     let f = hid()?;
     let mut pp = 0usize;
+    // SAFETY: `pp` is a valid writable `PHIDP_PREPARSED_DATA` out-parameter.
     if unsafe { (f.preparsed)(h, &mut pp) } == 0 || pp == 0 {
         return None;
     }
     struct FreePp(FreePreparsed, usize);
     impl Drop for FreePp {
         fn drop(&mut self) {
+            // SAFETY: `self.1` is a valid preparsed data pointer freed once on drop.
             unsafe { (self.0)(self.1) };
         }
     }
     let _guard = FreePp(f.free, pp);
     let mut caps = [0u16; 32];
+    // SAFETY: `caps` is 64 bytes (`HIDP_CAPS`) and `pp` is valid until `_guard` drops.
     if unsafe { (f.caps)(pp, &mut caps) } != HIDP_STATUS_SUCCESS {
         return None;
     }
@@ -423,6 +447,7 @@ pub(super) fn build_rest_report(h: usize) -> Option<Vec<u8>> {
     {
         let mut count = val_count_cap;
         let mut vcaps = vec![HidpValueCaps::zeroed(); count as usize];
+        // SAFETY: `vcaps` has capacity `count` (`HidpValueCaps`, 72 bytes each) and `pp` is valid.
         if unsafe { get_vc(0, vcaps.as_mut_ptr(), &mut count, pp) } == HIDP_STATUS_SUCCESS
             && count > 0
         {
@@ -458,6 +483,7 @@ pub(super) fn build_rest_report(h: usize) -> Option<Vec<u8>> {
                 let center = rest_axis_value(vc.logical_min, vc.logical_max, vc.bit_size);
                 for usage in lo..=hi {
                     if matches!(usage, 0x30..=0x35) {
+                        // SAFETY: `report` holds `report_len` writable bytes and `pp` is valid.
                         let _ = unsafe {
                             set_uv(
                                 0,
@@ -503,10 +529,12 @@ fn of_handle_at(h: usize, path: Option<&[u16]>) -> Option<Hid> {
         pid: 0,
         version: 0,
     };
+    // SAFETY: `a` is a valid writable `HIDD_ATTRIBUTES` buffer with `size` initialized.
     if unsafe { (f.attributes)(h, &mut a) } == 0 {
         return None;
     }
     let mut buf = [0u16; 128];
+    // SAFETY: `buf` holds `buf.len() * 2` writable bytes for `HidD_GetSerialNumberString`.
     let text = if unsafe { (f.serial)(h, buf.as_mut_ptr(), (buf.len() * 2) as u32) } != 0 {
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         String::from_utf16_lossy(&buf[..n])
@@ -515,12 +543,15 @@ fn of_handle_at(h: usize, path: Option<&[u16]>) -> Option<Hid> {
     };
     let mut controller = false;
     let mut pp = 0usize;
+    // SAFETY: `pp` is a valid writable `PHIDP_PREPARSED_DATA` out-parameter.
     if unsafe { (f.preparsed)(h, &mut pp) } != 0 && pp != 0 {
         // HIDP_CAPS: Usage, UsagePage, then lengths and counts.
         let mut caps = [0u16; 32];
+        // SAFETY: `caps` is 64 bytes (`HIDP_CAPS`) and `pp` is valid until `f.free`.
         if unsafe { (f.caps)(pp, &mut caps) } == HIDP_STATUS_SUCCESS {
             controller = is_controller_usage(caps[1], caps[0]);
         }
+        // SAFETY: `pp` was returned by `HidD_GetPreparsedData` and is freed once here.
         unsafe { (f.free)(pp) };
     }
     let key = if text.trim().is_empty() {
@@ -641,6 +672,7 @@ pub(super) fn of_path(path: &[u16]) -> Option<Hid> {
     // No access asked: enough for the device's attributes and caps, and it never
     // competes with the game's own handle.
     let was = ASKING.with(|a| a.replace(true));
+    // SAFETY: `path` is confirmed non-empty and NUL-terminated UTF-16 above.
     let h = unsafe {
         CreateFileW(
             path.as_ptr(),
@@ -657,6 +689,7 @@ pub(super) fn of_path(path: &[u16]) -> Option<Hid> {
         return None;
     }
     let d = of_handle_at(h as usize, Some(path));
+    // SAFETY: `h` is a valid handle returned by `CreateFileW` above.
     unsafe { CloseHandle(h) };
     d
 }
@@ -774,11 +807,14 @@ fn raw_path(dev: isize) -> Option<Vec<u16>> {
     let m = module("user32.dll")?;
     // The real one when the game's is hooked (`input::raw_device_info`): that hook asks
     // what the device is, which would ask its path again.
+    // SAFETY: `GetRawInputDeviceInfoW` matches the `GetDeviceInfo` signature.
     let export: GetDeviceInfo =
         unsafe { std::mem::transmute(proc_addr(m, c"GetRawInputDeviceInfoW".as_ptr().cast())?) };
     let get = |dev: isize, cmd: u32, buf: *mut u16, len: *mut u32| -> u32 {
         match super::real_raw_device_info_w() {
+            // SAFETY: `h` is the live detour target for `GetRawInputDeviceInfoW`.
             Some(h) => unsafe { h.call(dev, cmd, buf.cast(), len) },
+            // SAFETY: `export` is the resolved `GetRawInputDeviceInfoW` function.
             None => unsafe { export(dev, cmd, buf, len) },
         }
     };
@@ -854,8 +890,10 @@ fn hid_prefix(name: *const u8, wide: bool) -> bool {
     let mut len = 0;
     for c in &mut head {
         let v = if wide {
+            // SAFETY: Caller passes a valid NUL-terminated UTF-16 string pointer.
             unsafe { *name.cast::<u16>().add(len) }
         } else {
+            // SAFETY: Caller passes a valid NUL-terminated ANSI string pointer.
             u16::from(unsafe { *name.add(len) })
         };
         if v == 0 {
@@ -865,1040 +903,4 @@ fn hid_prefix(name: *const u8, wide: bool) -> bool {
         len += 1;
     }
     is_hid_path(&head[..len])
-}
-
-/// `GUID_DEVINTERFACE_WINEXINPUT` (`{6c53d5fd-6480-440f-b618-476750c5e1a6}`): Wine's
-/// private XInput device interface opened by its `wine_xinput_hid_update` worker thread.
-pub(super) fn is_winexinput_path(path: &[u16]) -> bool {
-    const GUID: &[u8; 36] = b"6c53d5fd-6480-440f-b618-476750c5e1a6";
-    path.windows(GUID.len()).any(|w| {
-        w.iter()
-            .zip(GUID.iter())
-            .all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b))
-    })
-}
-
-fn is_wine_xinput_thread_name(name: &[u16]) -> bool {
-    const TARGET: &[u8] = b"wine_xinput_hid_update";
-    let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-    len == TARGET.len()
-        && name[..len]
-            .iter()
-            .zip(TARGET.iter())
-            .all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b))
-}
-
-fn thread_desc_fns() -> Option<&'static ThreadDescFns> {
-    if let Some(f) = STATE.thread_desc_fns.get() {
-        return f.as_ref();
-    }
-    if crate::watch::in_loader() {
-        return None;
-    }
-    let kb = module("kernelbase.dll");
-    let k32 = module("kernel32.dll");
-    if kb.is_none() && k32.is_none() {
-        return None;
-    }
-    let resolve = |name: &std::ffi::CStr| {
-        kb.and_then(|m| proc_addr(m, name.as_ptr().cast()))
-            .or_else(|| k32.and_then(|m| proc_addr(m, name.as_ptr().cast())))
-    };
-    STATE
-        .thread_desc_fns
-        .get_or_init(|| {
-            let get_description = resolve(c"GetThreadDescription")?;
-            let local_free = resolve(c"LocalFree")?;
-            Some(unsafe {
-                ThreadDescFns {
-                    get_description: std::mem::transmute::<usize, GetThreadDescriptionFn>(
-                        get_description,
-                    ),
-                    local_free: std::mem::transmute::<usize, LocalFreeFn>(local_free),
-                }
-            })
-        })
-        .as_ref()
-}
-
-thread_local! {
-    /// Cached per-thread check for Wine's `wine_xinput_hid_update` worker thread
-    /// (`0` = unknown, `1` = no, `2` = yes).
-    static WINE_XINPUT_THREAD: Cell<u8> = const { Cell::new(0) };
-}
-
-/// Whether the calling thread is Wine's `xinput1_3`/`xinput1_4`/`xinput9_1_0` background
-/// HID worker (`wine_xinput_hid_update`), which opens and reads `GUID_DEVINTERFACE_WINEXINPUT`
-/// handles asynchronously outside PeerParty's `IN_XINPUT` scope.
-pub(super) fn is_wine_xinput_thread() -> bool {
-    if !crate::sys::wine::is_wine() {
-        return false;
-    }
-    match WINE_XINPUT_THREAD.with(Cell::get) {
-        1 => return false,
-        2 => return true,
-        _ => {}
-    }
-    let Some(fns) = thread_desc_fns() else {
-        return false;
-    };
-    let _err = crate::sys::win::LastErrorGuard::new();
-    let mut desc: *mut u16 = std::ptr::null_mut();
-    let hr = unsafe {
-        (fns.get_description)(
-            windows_sys::Win32::System::Threading::GetCurrentThread(),
-            &mut desc,
-        )
-    };
-    let (matched, cacheable) = if hr >= 0 && !desc.is_null() {
-        let mut buf = [0u16; 64];
-        let mut n = 0;
-        while n < buf.len() {
-            let c = unsafe { *desc.add(n) };
-            if c == 0 {
-                break;
-            }
-            buf[n] = c;
-            n += 1;
-        }
-        unsafe { (fns.local_free)(desc.cast()) };
-        (is_wine_xinput_thread_name(&buf[..n]), true)
-    } else {
-        if !desc.is_null() {
-            unsafe { (fns.local_free)(desc.cast()) };
-        }
-        (false, false)
-    };
-    if cacheable {
-        WINE_XINPUT_THREAD.with(|c| c.set(if matched { 2 } else { 1 }));
-    }
-    matched
-}
-
-/// Whether handle `h` was opened by Wine's XInput backend (`GUID_DEVINTERFACE_WINEXINPUT`
-/// or `wine_xinput_hid_update`) and must stay exempt from HID blocking.
-pub(super) fn is_winexinput_handle(h: usize) -> bool {
-    STATE.winexinput_handles.contains(h)
-}
-
-/// Removes closed handle `h` from the lock-free `winexinput_handles` table (called from
-/// `CloseHandle` before the OS releases `h`, so a reused handle value is never left exempt).
-pub(super) fn untrack_winexinput_handle(h: usize) {
-    STATE.winexinput_handles.remove(h);
-}
-
-/// Whether `path` is an XInput controller's HID side (`&IG_` in it): XInput's own
-/// routing and Windows.Gaming.Input's decide what a copy sees of those, and Windows'
-/// gamepad stack may open it for the game, so it's never refused.
-pub(super) fn is_xinput_path(path: &[u16]) -> bool {
-    path.windows(4).any(|w| {
-        w.iter()
-            .zip(b"&ig_")
-            .all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b))
-    })
-}
-
-fn matches_anchor(d: &Hid, anchor: &Hid) -> bool {
-    (anchor.inst != 0 && d.inst == anchor.inst) || (anchor.key != 0 && d.key == anchor.key)
-}
-
-/// Sets or clears the active cloaked `&IG_` standby anchor (`None` when leaving Standby).
-pub(super) fn set_standby_anchor(anchor: Option<Hid>) {
-    *super::lock_state(&STATE.standby_anchor, "device::standby_anchor") = anchor;
-}
-
-/// Latches `anchor` as the cloaked `&IG_` standby anchor only if none is latched yet,
-/// preventing `raw_device_list()` from clobbering an `&IG_` handle already opened by
-/// `CreateFileW` while in Standby. Returns the active anchor.
-pub(super) fn latch_standby_anchor(anchor: Hid) -> Hid {
-    let mut guard = super::lock_state(&STATE.standby_anchor, "device::standby_anchor");
-    *guard.get_or_insert(anchor)
-}
-
-/// Returns the currently latched cloaked `&IG_` standby anchor, if any.
-pub(super) fn standby_anchor() -> Option<Hid> {
-    *super::lock_state(&STATE.standby_anchor, "device::standby_anchor")
-}
-
-/// Whether this copy's connected controller(s) have no matched Windows HID key (`hid_key == 0`,
-/// e.g. Linux evdev under Proton/Wine, WGI overflow, or an XInput wireless receiver before
-/// live-input correlation matches its `&IG_` HID) and therefore need a single cloaked carrier
-/// anchor in Raw Input, HID, and DirectInput so engines discover and poll XInput/DirectInput
-/// without losing their joystick handle.
-pub(super) fn needs_virtual_carrier(snap: &InputSnapshot) -> bool {
-    snap.any_pad_connected()
-        && (0..snap.effective_pad_count()).all(|i| {
-            snap.pad_at(i)
-                .is_none_or(|p| !p.connected || p.hid_key == 0)
-        })
-}
-
-/// Whether this copy should expose a single cloaked `&IG_` carrier anchor (either unseated
-/// in Standby with `INPUT_FLAG_PAD_STANDBY`, or seated with a pure-virtual SHM pad).
-pub(super) fn needs_carrier_anchor(snap: &InputSnapshot) -> bool {
-    (!snap.any_pad_connected() && snap.is_pad_standby()) || needs_virtual_carrier(snap)
-}
-
-/// Whether `path` (device `d`) is the single cloaked `&IG_` carrier anchor that may be
-/// opened while unseated with `INPUT_FLAG_PAD_STANDBY` or seated with a pure-virtual pad.
-pub(super) fn is_standby_anchor_path(path: &[u16], d: &Hid, snap: &InputSnapshot) -> bool {
-    if !needs_carrier_anchor(snap) || !d.controller {
-        return false;
-    }
-    if !is_xinput_path(path) && !crate::sys::wine::is_wine() {
-        return false;
-    }
-    let mut guard = super::lock_state(&STATE.standby_anchor, "device::standby_anchor");
-    if let Some(anchor) = *guard {
-        matches_anchor(d, &anchor)
-    } else if d.placed() {
-        *guard = Some(*d);
-        true
-    } else {
-        false
-    }
-}
-
-/// Whether open HID handle `h` (device `d`) is the cloaked carrier anchor that should read
-/// at rest (and block output writes) rather than unplugging while in Standby or pure-virtual mode.
-pub(super) fn is_standby_handle(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
-    if !needs_carrier_anchor(snap) || !d.controller {
-        return false;
-    }
-    let is_ig = match opened_seen(h) {
-        Some(true) => true,
-        Some(false) => false,
-        None => place(d).is_some_and(|(_, xinput)| xinput),
-    };
-    if !is_ig && !crate::sys::wine::is_wine() {
-        return false;
-    }
-    let mut guard = super::lock_state(&STATE.standby_anchor, "device::standby_anchor");
-    if let Some(anchor) = *guard {
-        matches_anchor(d, &anchor)
-    } else if d.placed() {
-        *guard = Some(*d);
-        true
-    } else {
-        false
-    }
-}
-
-/// Whether the game's open of `path` (NUL-terminated or not) fails: in a split-screen
-/// copy, another player's game controller isn't there for it. Called from every
-/// CreateFile; a path that isn't a HID device's costs a comparison.
-pub(crate) fn refuse_open(path: &[u16]) -> bool {
-    if !super::shm::attached()
-        || !is_hid_path(path)
-        || super::in_xinput()
-        || is_winexinput_path(path)
-        || is_wine_xinput_thread()
-        || ASKING.with(Cell::get)
-    {
-        return false;
-    }
-    // While the overlay has the controllers too (`topology`): opened then, another
-    // player's controller became the game's, and was gone when the overlay closed.
-    let super::Policy::Virtual(snap) = super::topology() else {
-        return false;
-    };
-    // Never exempt uncorrelated `&IG_` paths (`hid_key == 0`): XInput's own DLL opens
-    // already pass through via `super::in_xinput()` above, while a game opening `&IG_`
-    // directly (HIDAPI / Raw Input) when `hid_key == 0` would otherwise see every
-    // connected XInput controller in every split-screen copy.
-    let mut path: Vec<u16> = path.iter().copied().take_while(|c| *c != 0).collect();
-    path.push(0);
-    let known = super::lock_state(&STATE.paths, "device::paths")
-        .iter()
-        .find(|(p, _, _)| *p == path)
-        .map(|(_, d, r)| (*d, *r));
-    let (d, prev_refused) = match known {
-        Some((d, r)) => (d, r),
-        None => {
-            let d = of_path(&path);
-            let mut paths = super::lock_state(&STATE.paths, "device::paths");
-            if paths.len() >= 64 {
-                paths.remove(0);
-            }
-            paths.push((path.clone(), d, None));
-            (d, None)
-        }
-    };
-    let Some(d) = d else { return false };
-    if d.controller {
-        STATE.game_opens_pads.store(true, Ordering::Relaxed);
-    }
-    let standby_anchor =
-        is_others(&d, &snap) && d.placed() && is_standby_anchor_path(&path, &d, &snap);
-    let refuse = is_others(&d, &snap) && d.placed() && !standby_anchor;
-    if d.controller && prev_refused != Some(refuse) {
-        if let Some(entry) = super::lock_state(&STATE.paths, "device::paths")
-            .iter_mut()
-            .find(|(p, _, _)| *p == path)
-        {
-            entry.2 = Some(refuse);
-        }
-        let what = if refuse {
-            "another player's controller: not there for this copy"
-        } else if standby_anchor {
-            "cloaked &IG_ standby anchor: as it is (reads at rest until a controller claims this seat)"
-        } else {
-            "this copy's own controller: as it is"
-        };
-        log!(
-            "input: the game opens HID {:04x}:{:04x}, {what}",
-            d.vid,
-            d.pid
-        );
-    }
-    refuse
-}
-
-/// The game opens HID game controllers itself (any player's, refused or not): one may
-/// be about to read its own DualSense natively, rather than XInput's (`super::route`).
-pub(super) fn game_opens_pads() -> bool {
-    STATE.game_opens_pads.load(Ordering::Relaxed)
-}
-
-pub(super) fn opened_any() -> bool {
-    STATE.opened_any.load(Ordering::Acquire)
-}
-
-/// The game opened `path` as handle `h` (CreateFile's result). Leaves the thread's
-/// last error as CreateFile set it.
-fn opened(path: &[u16], h: isize) {
-    // The hook's own opens, to ask a device what it is (`of_path`), aren't the game's.
-    if h == -1 || h == 0 || !is_hid_path(path) || ASKING.with(Cell::get) {
-        return;
-    }
-    let _keep = crate::sys::win::LastErrorGuard::new();
-    if is_winexinput_path(path) || is_wine_xinput_thread() {
-        STATE.winexinput_handles.insert(h as usize);
-        if STATE.opened_any.load(Ordering::Acquire) {
-            let mut hs = super::lock_state(&STATE.opened, "device::opened");
-            hs.retain(|(k, _, _)| *k != h as usize);
-            STATE.opened_any.store(!hs.is_empty(), Ordering::Release);
-        }
-        super::hid::reopened(h as usize);
-        return;
-    }
-    STATE.winexinput_handles.remove(h as usize);
-    let xinput = is_xinput_path(path);
-    // The vendor and product ids are in the path, the same as the device's own
-    // (`input_shm::hid_instance_key` takes them with where it's plugged in).
-    let inst = wine_steam_pipe_hid(path)
-        .map(|d| d.inst)
-        .or_else(|| {
-            let text = String::from_utf16_lossy(path);
-            ids_in_path(&text).and_then(|(vid, pid)| hid_instance_key(vid, pid, &text))
-        })
-        .unwrap_or(0);
-    let mut hs = super::lock_state(&STATE.opened, "device::opened");
-    hs.retain(|(k, _, _)| *k != h as usize);
-    if hs.len() >= 64 {
-        hs.remove(0);
-    }
-    hs.push((h as usize, xinput, inst));
-    STATE.opened_any.store(true, Ordering::Release);
-    drop(hs);
-    super::hid::reopened(h as usize);
-}
-
-/// Whether the hook saw handle `h` opened (`Some`), and as an XInput controller's HID
-/// side (`Some(true)`).
-pub(super) fn opened_seen(h: usize) -> Option<bool> {
-    super::lock_state(&STATE.opened, "device::opened")
-        .iter()
-        .find(|(k, _, _)| *k == h)
-        .map(|(_, x, _)| *x)
-}
-
-/// The key by where it's plugged in of the device the game opened as handle `h`, when the
-/// hook saw the path (and it was a HID one).
-fn opened_inst(h: usize) -> Option<u64> {
-    super::lock_state(&STATE.opened, "device::opened")
-        .iter()
-        .find(|(k, _, i)| *k == h && *i != 0)
-        .map(|(_, _, i)| *i)
-}
-
-/// The vendor and product ids in a HID path (`VID_054C&PID_0CE6`, Bluetooth Classic's
-/// `VID&0002054C_PID&0CE6`, or Bluetooth LE's `VID&02045E_PID&0B13`).
-fn ids_in_path(path: &str) -> Option<(u16, u16)> {
-    let lower = path.to_ascii_lowercase();
-    let hex = |after: &str| -> Option<u16> {
-        let at = lower.find(after)? + after.len();
-        let rest = &lower[at..];
-        let len = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
-        let start = len.checked_sub(4)?;
-        u16::from_str_radix(&rest[start..len], 16).ok()
-    };
-    let vid = hex("vid_").or_else(|| hex("vid&"))?;
-    let pid = hex("pid_").or_else(|| hex("pid&"))?;
-    Some((vid, pid))
-}
-
-/// Whether handle `h` (device `d`) may be unplugged for this copy under `snap`:
-/// - Never while inside our own forwarded XInput call (`super::in_xinput()`).
-/// - Always when this copy has no controller connected (`!snap.pad.connected`), even if
-///   opened pre-hook among identical devices: no controller belongs to an empty seat.
-/// - For `&IG_` handles, always unplugged when not `is_own(&d, &snap)` (even while
-///   `hid_key == 0` or if opened pre-hook among identical `&IG_` pads): XInput's own DLL
-///   reads still go through `super::in_xinput()`, so unplugging direct HID prevents
-///   multiple XInput pads from leaking into every split-screen copy.
-pub(super) fn may_unplug_for(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
-    if super::in_xinput() || is_wine_xinput_thread() || is_winexinput_handle(h) {
-        return false;
-    }
-    if !snap.any_pad_connected() {
-        return true;
-    }
-    match opened_seen(h) {
-        Some(true) => true,
-        Some(false) => d.placed(),
-        None => place(d).is_some_and(|(inst, xinput)| xinput || d.key != 0 || inst != 0),
-    }
-}
-
-/// Which of the HID devices present device `d` (opened before the hook could see its
-/// path) is: the one with its vendor, product and serial number (or none). Its key by
-/// where it's plugged in, and whether it's an XInput controller's HID side (`&IG_` in its
-/// path). None when no device present matches, or more than one does (two identical pads
-/// without serial numbers: which is which can't be told).
-pub(super) fn place(d: &Hid) -> Option<(u64, bool)> {
-    if let Some(&(_, _, _, s)) = super::lock_state(&STATE.sides, "device::sides")
-        .iter()
-        .find(|(v, p, k, _)| (*v, *p, *k) == (d.vid, d.pid, d.key))
-    {
-        return s;
-    }
-    let paths = hid_interface_paths();
-    if paths.is_empty() {
-        // Not there to ask (under the loader lock): asked again next time.
-        return None;
-    }
-    let matching: Vec<(&Vec<u16>, Hid)> = paths
-        .iter()
-        .filter_map(|p| {
-            of_path(p)
-                .filter(|o| (o.vid, o.pid, o.key) == (d.vid, d.pid, d.key))
-                .map(|o| (p, o))
-        })
-        .collect();
-    // A device's collections are one device: one place.
-    let mut places: Vec<u64> = matching.iter().map(|(_, o)| o.inst).collect();
-    places.sort_unstable();
-    places.dedup();
-    let all_xinput = !matching.is_empty() && matching.iter().all(|(p, _)| is_xinput_path(p));
-    let side = match places.as_slice() {
-        [inst] if *inst != 0 => Some((*inst, matching.iter().any(|(p, _)| is_xinput_path(p)))),
-        _ if all_xinput => Some((0, true)),
-        _ => None,
-    };
-    let shown: Vec<String> = matching
-        .iter()
-        .map(|(p, _)| String::from_utf16_lossy(&p[..p.len().saturating_sub(1)]))
-        .collect();
-    let what = match (side, places.len()) {
-        (None, 0) => format!(
-            "no HID device present matches it ({} looked at): left as it is",
-            paths.len()
-        ),
-        (None, 1) => format!(
-            "its path can't be placed ({}): left as it is",
-            shown.join(", ")
-        ),
-        (None, n) => format!(
-            "{n} identical devices match it ({}): which is which can't be told, left as it is",
-            shown.join(", ")
-        ),
-        (Some((_, true)), _) => format!(
-            "an XInput controller's HID side ({}): left to XInput's own routing",
-            shown.join(", ")
-        ),
-        (Some((_, false)), _) => format!(
-            "not an XInput controller's ({}): judged as if its opening had been seen",
-            shown.join(", ")
-        ),
-    };
-    log!(
-        "input: HID {:04x}:{:04x} was opened before the hook could see its path; {what}",
-        d.vid,
-        d.pid
-    );
-    let mut s = super::lock_state(&STATE.sides, "device::sides");
-    if s.len() >= 64 {
-        s.remove(0);
-    }
-    s.push((d.vid, d.pid, d.key, side));
-    side
-}
-
-/// Cached HID interface path (NUL-terminated) for `key`, if the game has already touched
-/// that device; pure in-memory lookup with no device I/O.
-pub(super) fn cached_path_for(key: u64) -> Option<Vec<u16>> {
-    if key == 0 {
-        return None;
-    }
-    super::lock_state(&STATE.paths, "device::paths")
-        .iter()
-        .find(|(_, d, _)| d.is_some_and(|h| h.is(key)))
-        .map(|(p, _, _)| p.clone())
-}
-
-/// Stable `kbm_device_key` for Raw Input keyboard/mouse handle `dev`.
-/// Lock-free lookup on hit; miss calls `GetRawInputDeviceInfoW(RIDI_DEVICENAME)` once.
-pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
-    if dev == 0 {
-        return 0;
-    }
-    let start = ((dev as usize).wrapping_mul(0x9E37_79B9) >> 4) & (KBM_CACHE_CAP - 1);
-    if let Some(k) = STATE.kbm_cache.lookup(dev, start) {
-        return k;
-    }
-    let key = raw_path(dev)
-        .map(|w| {
-            let n = w.iter().position(|&c| c == 0).unwrap_or(w.len());
-            peerparty_protocol::input_shm::kbm_device_key(&String::from_utf16_lossy(&w[..n]))
-        })
-        .unwrap_or(0);
-    let key = if key != 0 { key } else { dev as usize as u64 };
-    STATE.kbm_cache.insert(dev, start, key);
-    key
-}
-
-/// Controllers came or went (`HostMsg::DevicesChanged`): what was learnt of devices by
-/// Raw Input handle or path may be stale (a handle reused, a device in another port).
-pub(super) fn forget_devices() {
-    super::lock_state(&STATE.raw, "device::raw").clear();
-    super::lock_state(&STATE.paths, "device::paths").clear();
-    super::lock_state(&STATE.sides, "device::sides").clear();
-    STATE.kbm_cache.clear();
-}
-
-/// The interface paths (NUL-terminated) of the HID devices present, from cfgmgr32.dll
-/// (System32): not through the hooked Raw Input device list.
-pub(super) fn hid_interface_paths() -> Vec<Vec<u16>> {
-    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    // GUID_DEVINTERFACE_HID {4D1E55B2-F16F-11CF-88CB-001111000030}.
-    const HID: [u8; 16] = super::guid(
-        0x4D1E55B2,
-        0xF16F,
-        0x11CF,
-        [0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30],
-    );
-    type Size = unsafe extern "system" fn(*mut u32, *const [u8; 16], *const u16, u32) -> u32;
-    type List = unsafe extern "system" fn(*const [u8; 16], *const u16, *mut u16, u32, u32) -> u32;
-    if crate::watch::in_loader() {
-        return Vec::new();
-    }
-    let m = module("cfgmgr32.dll").or_else(|| {
-        let wide: Vec<u16> = "cfgmgr32.dll".encode_utf16().chain(Some(0)).collect();
-        let m = unsafe {
-            LoadLibraryExW(
-                wide.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        (!m.is_null()).then_some(m)
-    });
-    let Some(m) = m else { return Vec::new() };
-    let (Some(size), Some(list)) = (
-        proc_addr(m, c"CM_Get_Device_Interface_List_SizeW".as_ptr().cast()),
-        proc_addr(m, c"CM_Get_Device_Interface_ListW".as_ptr().cast()),
-    ) else {
-        return Vec::new();
-    };
-    let (size, list): (Size, List) =
-        unsafe { (std::mem::transmute(size), std::mem::transmute(list)) };
-    // A device may arrive between the two calls: tried a few times.
-    for _ in 0..3 {
-        let mut len = 0u32;
-        // CM_GET_DEVICE_INTERFACE_LIST_PRESENT (0); CR_SUCCESS (0), CR_BUFFER_SMALL (0x1a).
-        if unsafe { size(&mut len, &HID, std::ptr::null(), 0) } != 0 || len == 0 || len > 1 << 20 {
-            return Vec::new();
-        }
-        let mut buf = vec![0u16; len as usize];
-        match unsafe { list(&HID, std::ptr::null(), buf.as_mut_ptr(), len, 0) } {
-            0 => {
-                return buf
-                    .split(|c| *c == 0)
-                    .filter(|p| !p.is_empty())
-                    .map(|p| p.iter().copied().chain(Some(0)).collect())
-                    .collect();
-            }
-            0x1a => continue,
-            _ => return Vec::new(),
-        }
-    }
-    Vec::new()
-}
-
-/// A wide path's first characters, up to 1024 (NUL not included).
-fn wide_path(name: *const u16) -> Vec<u16> {
-    let mut path = Vec::with_capacity(128);
-    for i in 0..1024 {
-        let c = unsafe { *name.add(i) };
-        if c == 0 {
-            break;
-        }
-        path.push(c);
-    }
-    path
-}
-
-/// # Safety
-/// CreateFileW (or CreateFile2) of `name` returned `h`; non-null `name` must be NUL-terminated UTF-16.
-pub unsafe fn opened_w(name: *const u16, h: isize) {
-    if !name.is_null()
-        && super::shm::attached()
-        && h != -1
-        && h != 0
-        && hid_prefix(name.cast(), true)
-    {
-        opened(&wide_path(name), h);
-    }
-}
-
-/// # Safety
-/// CreateFileA of `name` returned `h`; non-null `name` must be NUL-terminated ANSI.
-pub unsafe fn opened_a(name: *const u8, h: isize) {
-    if name.is_null() || !super::shm::attached() || h == -1 || h == 0 || !hid_prefix(name, false) {
-        return;
-    }
-    let mut path = Vec::with_capacity(128);
-    for i in 0..1024 {
-        let c = unsafe { *name.add(i) };
-        if c == 0 {
-            break;
-        }
-        path.push(u16::from(c));
-    }
-    opened(&path, h);
-}
-
-/// # Safety
-/// `refuse_open` for a UTF-16 path; non-null `name` must be NUL-terminated UTF-16.
-pub unsafe fn refuse_open_w(name: *const u16) -> bool {
-    if name.is_null() || !super::shm::attached() || !hid_prefix(name.cast(), true) {
-        return false;
-    }
-    let mut path = Vec::with_capacity(128);
-    for i in 0..1024 {
-        let c = unsafe { *name.add(i) };
-        if c == 0 {
-            break;
-        }
-        path.push(c);
-    }
-    refuse_open(&path)
-}
-
-/// # Safety
-/// `refuse_open` for an ANSI path; non-null `name` must be NUL-terminated ANSI.
-pub unsafe fn refuse_open_a(name: *const u8) -> bool {
-    if name.is_null() || !super::shm::attached() || !hid_prefix(name, false) {
-        return false;
-    }
-    let mut path = Vec::with_capacity(128);
-    for i in 0..1024 {
-        let c = unsafe { *name.add(i) };
-        if c == 0 {
-            break;
-        }
-        path.push(u16::from(c));
-    }
-    refuse_open(&path)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use peerparty_protocol::input_shm::{InputMode, VirtualPad};
-
-    #[test]
-    fn device_paths_are_told_without_copying() {
-        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let hid = w(r"\\?\HID#VID_054C&PID_0CE6#7&1&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}");
-        let pad = w(r"\\.\hid#vid_045e&pid_028e&IG_00#8&2&0#{4d1e55b2}");
-        for (p, is_hid, is_pad) in [
-            (&hid, true, false),
-            (&pad, true, true),
-            (&w(r"C:\Games\x\data.pak"), false, false),
-            (&w(r"\\?\hi"), false, false),
-        ] {
-            assert_eq!(hid_prefix(p.as_ptr().cast(), true), is_hid, "{p:?}");
-            assert_eq!(is_hid_path(p), is_hid);
-            assert_eq!(is_xinput_path(p), is_pad);
-        }
-        assert!(hid_prefix(c"\\\\.\\HID#x".as_ptr().cast(), false));
-        assert!(!hid_prefix(c"\\\\.\\".as_ptr().cast(), false));
-    }
-
-    #[test]
-    fn only_the_copys_own_device_is_its_own() {
-        let snap = |connected, hid_key| InputSnapshot {
-            mode: InputMode::Virtual,
-            pad: VirtualPad {
-                connected,
-                hid_key,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let pad = |key| Hid {
-            vid: 1,
-            pid: 2,
-            key,
-            inst: 0,
-            controller: true,
-        };
-        assert!(is_own(&pad(7), &snap(true, 7)));
-        assert!(!is_own(&pad(8), &snap(true, 7)), "another player's");
-        assert!(!is_own(&pad(0), &snap(true, 0)), "no key is nobody's");
-        assert!(!is_own(&pad(7), &snap(false, 7)), "its controller is gone");
-        // Without a serial number: by where it's plugged in.
-        let unnamed = |inst| Hid {
-            vid: 1,
-            pid: 2,
-            key: 0,
-            inst,
-            controller: true,
-        };
-        assert!(is_own(&unnamed(0x55), &snap(true, 0x55)));
-        assert!(
-            !is_own(&unnamed(0x56), &snap(true, 0x55)),
-            "an identical pad in another port"
-        );
-        assert!(!unnamed(0).placed() && unnamed(0x55).placed() && pad(7).placed());
-        assert_eq!(of_path(&[0]), None);
-        assert_eq!(
-            of_path(
-                &"\\\\?\\nothing-here"
-                    .encode_utf16()
-                    .chain(Some(0))
-                    .collect::<Vec<_>>()
-            ),
-            None
-        );
-        assert_eq!(of_raw(0x7777_0000), None, "no such Raw Input device");
-        assert!(is_others(&pad(8), &snap(true, 7)));
-        assert!(!is_others(&pad(7), &snap(true, 7)));
-        assert!(
-            is_others(&pad(7), &snap(false, 0)),
-            "a keyboard player's copy has no controller"
-        );
-        assert!(
-            !is_others(
-                &Hid {
-                    controller: false,
-                    ..pad(8)
-                },
-                &snap(true, 7)
-            ),
-            "not a controller: left alone"
-        );
-        // An empty seat (`!connected`) always allows unplugging even an unplaceable handle.
-        assert!(may_unplug_for(0xdead, &unnamed(0), &snap(false, 0)));
-    }
-
-    #[test]
-    fn vendor_and_product_come_from_a_path() {
-        assert_eq!(
-            ids_in_path("\\\\?\\HID#VID_054C&PID_0CE6&MI_03#8&1&0&0000#{4d1e55b2}"),
-            Some((0x054c, 0x0ce6))
-        );
-        assert_eq!(
-            ids_in_path(
-                "\\\\?\\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6#9&2&0&0000#{4d1e55b2}"
-            ),
-            Some((0x054c, 0x0ce6))
-        );
-        assert_eq!(
-            ids_in_path(
-                "\\\\?\\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13&REV&0509#9&2&0&0000#{4d1e55b2}"
-            ),
-            Some((0x045e, 0x0b13))
-        );
-        assert_eq!(
-            ids_in_path("\\\\?\\HID#VID_054&PID_0CE6#8&1&0&0000#{4d1e55b2}"),
-            None
-        );
-        assert_eq!(ids_in_path("\\\\?\\HID#Nothing"), None);
-    }
-
-    #[test]
-    fn hid_paths_are_told_apart() {
-        let w = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-        assert!(is_hid_path(&w(
-            "\\\\?\\HID#VID_054C&PID_0DF2#7&1&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
-        )));
-        assert!(is_hid_path(&w(
-            "\\\\?\\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c"
-        )));
-        assert!(!is_hid_path(&w("C:\\Games\\save.dat")));
-        assert!(!is_hid_path(&w("\\\\?\\USB#VID_045E&PID_028E")));
-        assert!(!is_hid_path(&w("\\\\?\\hi")));
-        assert!(is_xinput_path(&w(
-            "\\\\?\\HID#VID_045E&PID_028E&IG_00#4&fb85800&0&0000#{4d1e55b2}"
-        )));
-        assert!(!is_xinput_path(&w(
-            "\\\\?\\HID#VID_054C&PID_0DF2#7&1&0000#{4d1e55b2}"
-        )));
-        assert!(
-            is_controller_usage(1, 5) && is_controller_usage(1, 4) && is_controller_usage(1, 8)
-        );
-        assert!(
-            is_controller_usage(2, 1) && is_controller_usage(2, 2),
-            "flight stick and racing wheel"
-        );
-        assert!(!is_controller_usage(1, 6), "a keyboard");
-        assert!(!is_controller_usage(0x0c, 5), "consumer controls");
-        assert_eq!(
-            xinput_ig_index(&w(
-                "\\\\?\\HID#VID_045E&PID_028E&IG_00#4&fb85800&0&0000#{4d1e55b2}"
-            )),
-            Some(Some(0))
-        );
-        assert_eq!(
-            xinput_ig_index(&w(
-                "\\\\?\\HID#VID_045E&PID_028E&IG_02#4&fb85800&0&0000#{4d1e55b2}"
-            )),
-            Some(Some(2))
-        );
-        assert_eq!(
-            xinput_ig_index(&w("\\\\?\\HID#VID_054C&PID_0DF2#7&1&0000#{4d1e55b2}")),
-            None
-        );
-    }
-
-    #[test]
-    fn record_path_populates_cached_path_for() {
-        let p: Vec<u16> = "\\\\?\\HID#VID_045E&PID_028E&IG_00#test_raw_cache#{4d1e55b2}\0"
-            .encode_utf16()
-            .collect();
-        let h = Hid {
-            vid: 0x045e,
-            pid: 0x028e,
-            key: 0,
-            inst: 0x9988_7766,
-            controller: true,
-        };
-        record_path(p.clone(), Some(h));
-        assert_eq!(cached_path_for(0x9988_7766), Some(p));
-    }
-
-    #[test]
-    fn standby_anchor_allows_single_ig_pad_only_when_unseated_with_standby() {
-        use peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY;
-        assert_eq!(size_of::<HidpValueCaps>(), 72);
-        assert_eq!(rest_axis_value(0, 65535, 16), 0x8000);
-        assert_eq!(rest_axis_value(-32768, 32767, 16), 0);
-        assert_eq!(rest_axis_value(0, 255, 8), 0x80);
-        assert_eq!(rest_axis_value(0, -1, 16), 0x8000);
-
-        let ig0: Vec<u16> = "\\\\?\\HID#VID_045E&PID_028E&IG_00#inst0#{4d1e55b2}\0"
-            .encode_utf16()
-            .collect();
-        let ig1: Vec<u16> = "\\\\?\\HID#VID_045E&PID_028E&IG_01#inst1#{4d1e55b2}\0"
-            .encode_utf16()
-            .collect();
-        let ds: Vec<u16> = "\\\\?\\HID#VID_054C&PID_0CE6#inst2#{4d1e55b2}\0"
-            .encode_utf16()
-            .collect();
-        let h0 = Hid {
-            vid: 0x045e,
-            pid: 0x028e,
-            key: 0,
-            inst: 0x1001,
-            controller: true,
-        };
-        let h1 = Hid {
-            vid: 0x045e,
-            pid: 0x028e,
-            key: 0,
-            inst: 0x1002,
-            controller: true,
-        };
-        let hds = Hid {
-            vid: 0x054c,
-            pid: 0x0ce6,
-            key: 0x2001,
-            inst: 0x1003,
-            controller: true,
-        };
-
-        let standby_snap = InputSnapshot {
-            mode: InputMode::Virtual,
-            flags: INPUT_FLAG_PAD_STANDBY,
-            ..Default::default()
-        };
-        let no_standby_snap = InputSnapshot {
-            mode: InputMode::Virtual,
-            flags: 0,
-            ..Default::default()
-        };
-        let connected_snap = InputSnapshot {
-            mode: InputMode::Virtual,
-            flags: INPUT_FLAG_PAD_STANDBY,
-            pad: VirtualPad {
-                connected: true,
-                hid_key: 0x9999,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let virtual_pad_snap = InputSnapshot {
-            mode: InputMode::Virtual,
-            flags: 0,
-            pad: VirtualPad {
-                connected: true,
-                xinput_slot: None,
-                hid_key: 0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let uncorrelated_xinput_snap = InputSnapshot {
-            mode: InputMode::Virtual,
-            flags: 0,
-            pad: VirtualPad {
-                connected: true,
-                xinput_slot: Some(2),
-                hid_key: 0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        set_standby_anchor(None);
-        assert!(
-            !is_standby_anchor_path(&ig0, &h0, &no_standby_snap),
-            "off when standby flag is clear"
-        );
-        assert!(
-            !is_standby_anchor_path(&ig0, &h0, &connected_snap),
-            "off once a matched HID pad is connected"
-        );
-        assert!(
-            !is_standby_anchor_path(&ds, &hds, &standby_snap),
-            "never expose non-&IG_ HID pads in standby"
-        );
-        assert!(
-            is_standby_anchor_path(&ig0, &h0, &standby_snap),
-            "first &IG_ pad locks as standby anchor"
-        );
-        assert!(
-            is_standby_anchor_path(&ig0, &h0, &standby_snap),
-            "same &IG_ anchor stays allowed"
-        );
-        assert!(
-            !is_standby_anchor_path(&ig1, &h1, &standby_snap),
-            "second &IG_ pad is refused"
-        );
-        assert!(
-            is_standby_anchor_path(&ig0, &h0, &virtual_pad_snap),
-            "pure virtual SHM pad keeps single &IG_ carrier anchor"
-        );
-        assert!(
-            !is_standby_anchor_path(&ig1, &h1, &virtual_pad_snap),
-            "pure virtual SHM pad refuses second &IG_ pad"
-        );
-        assert!(
-            is_standby_anchor_path(&ig0, &h0, &uncorrelated_xinput_snap),
-            "uncorrelated XInput pad (hid_key == 0) keeps single &IG_ carrier anchor"
-        );
-        assert!(
-            !is_standby_anchor_path(&ig1, &h1, &uncorrelated_xinput_snap),
-            "uncorrelated XInput pad refuses second &IG_ pad"
-        );
-        set_standby_anchor(None);
-    }
-
-    #[test]
-    fn wine_steam_input_pipe_paths_parse_real_ids_and_slots() {
-        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let slot0 = w(r"\\.\pipe\HID#VID_045E&PID_028E&IG_00#054C&0CE6&0000#0#4321");
-        let slot1 = w(r"\\.\pipe\HID#VID_045E&PID_028E&IG_00#054C&0CE6&0000#1#4321");
-        let slot2 = w(r"\\.\pipe\HID#VID_045E&PID_028E&IG_00#VID_28DE&PID_11FF&REV_0100#2#9876");
-        let other_pipe = w(r"\\.\pipe\peerparty_ipc_1234");
-
-        assert!(is_hid_path(&slot0));
-        assert!(hid_prefix(slot0.as_ptr().cast(), true));
-        assert!(is_xinput_path(&slot0));
-        assert!(!is_hid_path(&other_pipe));
-        assert!(!hid_prefix(other_pipe.as_ptr().cast(), true));
-
-        assert_eq!(xinput_ig_index(&slot0), Some(Some(0)));
-        assert_eq!(xinput_ig_index(&slot1), Some(Some(1)));
-        assert_eq!(xinput_ig_index(&slot2), Some(Some(2)));
-
-        let h0 = of_path(&slot0).expect("slot 0 pipe path should synthesize Hid");
-        let h1 = of_path(&slot1).expect("slot 1 pipe path should synthesize Hid");
-        let h2 = of_path(&slot2).expect("slot 2 pipe path should synthesize Hid");
-        assert_eq!((h0.vid, h0.pid, h0.controller), (0x054c, 0x0ce6, true));
-        assert_eq!((h1.vid, h1.pid, h1.controller), (0x054c, 0x0ce6, true));
-        assert_eq!((h2.vid, h2.pid, h2.controller), (0x28de, 0x11ff, true));
-        assert!(h0.placed() && h1.placed() && h2.placed());
-        assert_ne!(
-            h0.inst, h1.inst,
-            "identical controllers on distinct Steam Input slots must get distinct instance keys"
-        );
-        assert_eq!(of_path(&other_pipe), None);
-    }
-
-    #[test]
-    fn wine_xinput_guid_and_thread_name_match_case_insensitively() {
-        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        assert!(is_winexinput_path(&w(
-            r"\\?\HID#VID_045E&PID_028E&IG_00#1&2&3#{6c53d5fd-6480-440f-b618-476750c5e1a6}"
-        )));
-        assert!(is_winexinput_path(&w(
-            r"\\?\HID#VID_045E&PID_028E&IG_00#1&2&3#{6C53D5FD-6480-440F-B618-476750C5E1A6}"
-        )));
-        assert!(!is_winexinput_path(&w(
-            r"\\?\HID#VID_045E&PID_028E&IG_00#1&2&3#{4d1e55b2-f16f-11cf-88cb-001111000030}"
-        )));
-        assert!(is_wine_xinput_thread_name(&w("wine_xinput_hid_update")));
-        assert!(is_wine_xinput_thread_name(&w("WINE_XINPUT_HID_UPDATE")));
-        assert!(!is_wine_xinput_thread_name(&w("wine_xinput_hid_update2")));
-        assert!(!is_wine_xinput_thread_name(&w("game_input_thread")));
-    }
-
-    #[test]
-    fn non_ig_wine_pipe_path_is_not_reported_as_xinput_ig() {
-        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let non_ig = w(r"\\.\pipe\HID#VID_054C&PID_0CE6#054C&0CE6&0000#0#4321");
-        assert!(!is_xinput_path(&non_ig));
-        assert_eq!(xinput_ig_index(&non_ig), None);
-        let hid = of_path(&non_ig).expect("non-IG pipe path still synthesizes Hid");
-        assert_eq!((hid.vid, hid.pid, hid.controller), (0x054c, 0x0ce6, true));
-    }
-
-    #[test]
-    fn winexinput_handles_table_untracks_closed_handles_lock_free() {
-        let handles = WinexinputHandles::new();
-        assert!(!handles.contains(0));
-        assert!(!handles.contains(usize::MAX));
-        assert!(!handles.contains(0x120));
-
-        handles.insert(0);
-        handles.insert(usize::MAX);
-        handles.insert(0x120);
-        handles.insert(0x124);
-        assert!(handles.contains(0x120));
-        assert!(handles.contains(0x124));
-
-        handles.remove(0x120);
-        assert!(!handles.contains(0x120));
-        assert!(handles.contains(0x124));
-
-        // Duplicate inserts must not consume multiple slots.
-        for _ in 0..WINEXINPUT_HANDLES_CAP {
-            handles.insert(0x124);
-        }
-        handles.remove(0x124);
-        assert!(!handles.contains(0x124));
-    }
 }

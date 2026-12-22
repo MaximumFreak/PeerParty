@@ -23,10 +23,13 @@ pub(super) fn parse_format(f: &DataFormat) -> Option<Format> {
     // not emit duplicate events for the same axis.
     let mut seen_axes = 0u8;
     for i in 0..f.num_objs as usize {
+        // SAFETY: `f.objs` is non-null, `i < f.num_objs <= 1024`, and `f.obj_size >= size_of::<ObjFormat>()`,
+        // matching the `DIDATAFORMAT::rgodf` array contract passed to `SetDataFormat`.
         let o = unsafe { &*((f.objs as usize + i * f.obj_size as usize) as *const ObjFormat) };
         let data1 = if o.guid.is_null() {
             None
         } else {
+            // SAFETY: `o.guid` is non-null and points to a `GUID` whose first field is a `u32` (`Data1`).
             Some(unsafe { o.guid.cast::<u32>().read_unaligned() })
         };
         let what = match data1 {
@@ -166,6 +169,7 @@ fn build_standard_joystick(size: u32, buttons: u32) -> Format {
 /// Each axis's `(min, max)` (`DIPROP_RANGE`, by offset), None for the rest.
 fn ranges_of(this: usize, f: &Format) -> Vec<Option<(i32, i32)>> {
     type GetProperty = unsafe extern "system" fn(usize, usize, *mut PropRange) -> i32;
+    // SAFETY: `this` is a live `IDirectInputDevice8` COM pointer whose vtable slot 5 is `GetProperty`.
     let get: GetProperty = unsafe { std::mem::transmute(slot(this, 5)) };
     f.objs
         .iter()
@@ -182,6 +186,7 @@ fn ranges_of(this: usize, f: &Format) -> Vec<Option<(i32, i32)>> {
                 min: 0,
                 max: 0,
             };
+            // SAFETY: `this` is a live `IDirectInputDevice8` pointer and `&mut r` is a valid initialized `DIPROPRANGE`.
             (unsafe { get(this, DIPROP_RANGE, &mut r) } >= 0 && r.max > r.min)
                 .then_some((r.min, r.max))
         })

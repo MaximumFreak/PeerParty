@@ -48,8 +48,10 @@ fn create(i: usize, out: *mut usize) -> i32 {
     let Some(h) = DETOURS.create.hooks[i].get() else {
         return NOT_FOUND;
     };
+    // SAFETY: Forwards the caller's `GameInputCreate` out-pointer to the real export.
     let hr = unsafe { h.call(out) };
     if hr >= 0 && !out.is_null() {
+        // SAFETY: `out` is non-null and `GameInputCreate` succeeded.
         created(unsafe { *out }, true);
     }
     hr
@@ -63,8 +65,10 @@ fn initialize(i: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
     let Some(h) = DETOURS.initialize.hooks[i].get() else {
         return NOT_FOUND;
     };
+    // SAFETY: Forwards the caller's `GameInputInitialize` arguments to the real export.
     let hr = unsafe { h.call(iid, out) };
     if hr >= 0 && !out.is_null() {
+        // SAFETY: `out` is non-null and `GameInputInitialize` succeeded.
         created(unsafe { *out }, false);
     }
     hr
@@ -101,23 +105,28 @@ fn created(obj: usize, legacy: bool) {
 /// The interface versions object `obj` answers (each QueryInterface'd and let go).
 fn collect(obj: usize, legacy: bool, found: &mut Vec<Found>) {
     let mut objects = Vec::new();
+    // SAFETY: Queries `obj` for `IGameInput` v0.
     if let Some(o) = unsafe { query(obj, &IID_V0) } {
         objects.push((Api::V0, o));
     }
     for iid in &IID_LATER {
+        // SAFETY: Queries `obj` for `IGameInput` v1..v3.
         if let Some(o) = unsafe { query(obj, iid) } {
             objects.push((Api::V1To3, o));
         }
     }
+    // SAFETY: Queries `obj` for `IGameInput` v4.
     if let Some(o) = unsafe { query(obj, &IID_V4) } {
         objects.push((Api::V4, o));
     }
     if objects.is_empty() && !legacy {
         // An object of a version not known here: hooked conservatively.
         objects.push((Api::Unknown, obj));
+        // SAFETY: Retains a reference to `obj` to balance the `release(o)` in the loop below.
         unsafe { add_ref(obj) };
     }
     for (api, o) in objects {
+        // SAFETY: `o` is a live COM interface pointer whose first word is its vtable pointer.
         let vt = unsafe { *(o as *const *const usize) };
         if !found.iter().any(|f: &Found| f.vt == vt) {
             found.push(Found { api, vt });
@@ -155,7 +164,9 @@ pub(super) fn versions() -> Vec<Found> {
 pub(super) fn call_create(addr: usize, out: &mut usize) -> i32 {
     let i = DETOURS.create.addrs.lock().iter().position(|a| *a == addr);
     match i.and_then(|i| DETOURS.create.hooks[i].get()) {
+        // SAFETY: Calls the real `GameInputCreate` trampoline with valid stack out-pointer.
         Some(h) => unsafe { h.call(out) },
+        // SAFETY: `addr` is the `GameInputCreate` export address matching `Create`.
         None => unsafe { std::mem::transmute::<usize, Create>(addr)(out) },
     }
 }
@@ -168,17 +179,22 @@ fn call_initialize(addr: usize, iid: &[u8; 16], out: &mut usize) -> i32 {
         .iter()
         .position(|a| *a == addr);
     match i.and_then(|i| DETOURS.initialize.hooks[i].get()) {
+        // SAFETY: Calls the real `GameInputInitialize` trampoline with valid GUID and out-pointer.
         Some(h) => unsafe { h.call(iid, out) },
+        // SAFETY: `addr` is the `GameInputInitialize` export address matching `Initialize`.
         None => unsafe { std::mem::transmute::<usize, Initialize>(addr)(iid, out) },
     }
 }
 
 /// Calls the real `IGameInput::GetCurrentReading` on `gi` (bypassing our detour).
 pub(super) fn call_current(gi: usize, kind: u32, device: usize, out: &mut usize) -> i32 {
+    // SAFETY: `gi` is a live `IGameInput` pointer with `GetCurrentReading` at vtable slot 4.
     let addr = unsafe { *(*(gi as *const *const usize)).add(4) };
     let i = DETOURS.current.addrs.lock().iter().position(|a| *a == addr);
     match i.and_then(|i| DETOURS.current.hooks[i].get()) {
+        // SAFETY: Calls the real `GetCurrentReading` trampoline with valid stack out-pointer.
         Some(h) => unsafe { h.call(gi, kind, device, out) },
+        // SAFETY: Slot 4 of `IGameInput` matches `Current`.
         None => unsafe { std::mem::transmute::<usize, Current>(addr)(gi, kind, device, out) },
     }
 }
@@ -216,12 +232,14 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
         for f in found {
             n += arm(
                 &DETOURS.current,
+                // SAFETY: Slot 4 is `GetCurrentReading` on all `IGameInput` versions.
                 unsafe { *f.vt.add(4) },
                 current_detours(),
                 "IGameInput::GetCurrentReading",
             );
             n += arm(
                 &DETOURS.next,
+                // SAFETY: Slot 5 is `GetNextReading` on all `IGameInput` versions.
                 unsafe { *f.vt.add(5) },
                 next_detours(),
                 "IGameInput::GetNextReading",
@@ -229,6 +247,7 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
             n += if f.api == Api::V0 {
                 arm(
                     &DETOURS.register_v0,
+                    // SAFETY: Slot 8 is `RegisterReadingCallback` on v0.
                     unsafe { *f.vt.add(8) },
                     register_v0_detours(),
                     "IGameInput::RegisterReadingCallback (v0)",
@@ -236,6 +255,7 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
             } else {
                 arm(
                     &DETOURS.register,
+                    // SAFETY: Slot 7 is `RegisterReadingCallback` on v1..v4.
                     unsafe { *f.vt.add(7) },
                     register_detours(),
                     "IGameInput::RegisterReadingCallback",
@@ -245,18 +265,21 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
                 Api::V0 => {
                     n += arm(
                         &DETOURS.register_device,
+                        // SAFETY: Slot 9 is `RegisterDeviceCallback` on v0.
                         unsafe { *f.vt.add(9) },
                         register_device_detours(),
                         "IGameInput::RegisterDeviceCallback (v0)",
                     );
                     n += arm(
                         &DETOURS.stop_callback,
+                        // SAFETY: Slot 12 is `StopCallback` on v0.
                         unsafe { *f.vt.add(12) },
                         stop_callback_detours(),
                         "IGameInput::StopCallback (v0)",
                     );
                     n += arm(
                         &DETOURS.unregister_v0,
+                        // SAFETY: Slot 13 is `UnregisterCallback` on v0.
                         unsafe { *f.vt.add(13) },
                         unregister_v0_detours(),
                         "IGameInput::UnregisterCallback (v0)",
@@ -265,18 +288,21 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
                 Api::V1To3 => {
                     n += arm(
                         &DETOURS.register_device,
+                        // SAFETY: Slot 8 is `RegisterDeviceCallback` on v1..v3.
                         unsafe { *f.vt.add(8) },
                         register_device_detours(),
                         "IGameInput::RegisterDeviceCallback",
                     );
                     n += arm(
                         &DETOURS.stop_callback,
+                        // SAFETY: Slot 11 is `StopCallback` on v1..v3.
                         unsafe { *f.vt.add(11) },
                         stop_callback_detours(),
                         "IGameInput::StopCallback",
                     );
                     n += arm(
                         &DETOURS.unregister,
+                        // SAFETY: Slot 12 is `UnregisterCallback` on v1..v3.
                         unsafe { *f.vt.add(12) },
                         unregister_detours(),
                         "IGameInput::UnregisterCallback",
@@ -285,12 +311,14 @@ pub(super) fn hook_found(found: &[Found]) -> usize {
                 Api::V4 => {
                     n += arm(
                         &DETOURS.register_device_v4,
+                        // SAFETY: Slot 8 is `RegisterDeviceCallback` on v4.
                         unsafe { *f.vt.add(8) },
                         register_device_v4_detours(),
                         "IGameInput::RegisterDeviceCallback (v4)",
                     );
                     n += arm(
                         &DETOURS.unregister,
+                        // SAFETY: Slot 9 is `UnregisterCallback` on v4.
                         unsafe { *f.vt.add(9) },
                         unregister_detours(),
                         "IGameInput::UnregisterCallback (v4)",
@@ -316,12 +344,16 @@ pub(super) fn hook_rumble(dev: usize) {
     }
     let mut targets = [0usize; 2];
     let mut count = 0usize;
+    // SAFETY: Queries `dev` for `IGameInputDevice` v0.
     if let Some(d) = unsafe { query(dev, &IID_DEVICE_V0) } {
+        // SAFETY: Slot 10 on v0 `IGameInputDevice` is `SetRumbleState`.
         targets[count] = unsafe { *(*(d as *const *const usize)).add(10) };
         count += 1;
         release(d);
     }
+    // SAFETY: Queries `dev` for `IGameInputDevice` v4.
     if let Some(d) = unsafe { query(dev, &IID_DEVICE_V4) } {
+        // SAFETY: Slot 47 on v4 `IGameInputDevice` is `SetRumbleState`.
         targets[count] = unsafe { *(*(d as *const *const usize)).add(47) };
         count += 1;
         release(d);
@@ -372,6 +404,7 @@ fn rumble(i: usize, this: usize, params: *const u8) {
         }
     }
     let effective = effective_rumble_params(params, super::super::policy() == Policy::BlockAll);
+    // SAFETY: Forwards `SetRumbleState` with either the original params pointer or null to stop motors.
     unsafe { h.call(this, effective) }
 }
 

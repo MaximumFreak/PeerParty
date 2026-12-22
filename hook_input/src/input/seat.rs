@@ -312,6 +312,7 @@ pub(super) fn replay_opening(out: *mut u8) {
         Err(f) => f,
     };
     // XINPUT_STATE: dwPacketNumber, then XINPUT_GAMEPAD (wButtons first).
+    // SAFETY: Caller passed a valid writable `XINPUT_STATE` buffer of at least 6 bytes (`out`).
     unsafe {
         let packet = std::ptr::read_unaligned(out as *const u32);
         std::ptr::write_unaligned(out as *mut u32, packet ^ 0x8000_0000);

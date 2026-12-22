@@ -7,8 +7,6 @@
   "hook/src/ipc.rs::state": 328,
   "hook_beamable/src/beamable/auth.rs::handle_accounts": 262,
   "hook_blaze/src/blaze/session/game_manager.rs::handle_game_manager": 283,
-  "hook_input/src/input/dinput/device_hooks.rs::dev_data": 268,
-  "hook_input/src/input/xinput.rs::get_state": 326,
   "hook_photon/src/photon/chat.rs::op": 453,
   "hook_photon/src/photon/fusion/plugin.rs::message": 360,
   "hook_photon/src/photon/host.rs::start": 416,

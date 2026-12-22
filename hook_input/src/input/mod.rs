@@ -281,6 +281,7 @@ pub(super) fn real_shift_down() -> bool {
         .kbm
         .async_key
         .get()
+        // SAFETY: `h` is the hooked `GetAsyncKeyState` detour; calling it with `VK_SHIFT` (`0x10`) is always valid.
         .is_some_and(|h| (unsafe { h.call(0x10) } as u16 & 0x8000) != 0)
 }
 
@@ -858,6 +859,7 @@ pub fn module_loaded(name: &str) {
 pub(super) fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` is a valid NUL-terminated UTF-16 module name string.
     let m = unsafe { GetModuleHandleW(wide.as_ptr()) };
     (!m.is_null()).then_some(m)
 }
@@ -867,6 +869,7 @@ pub(super) fn proc_addr(
     name: *const u8,
 ) -> Option<usize> {
     use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    // SAFETY: `m` is a valid loaded module handle and `name` is a NUL-terminated ASCII export name or ordinal.
     unsafe { GetProcAddress(m, name) }.map(|f| f as usize)
 }
 
@@ -891,7 +894,9 @@ where
             log!("input {label}: no slot left");
             return None;
         };
+        // SAFETY: `addr` was resolved as a function entry matching signature `T`.
         let target: T = unsafe { T::from_ptr(addr as *const ()) };
+        // SAFETY: `target` and `detours[i]` share ABI signature `T` and detour slot `i` is unused.
         match unsafe { GenericDetour::new(target, detours[i]) } {
             Ok(h) => {
                 if slots.hooks[i].as_once_lock().set(h).is_err() {
@@ -907,6 +912,7 @@ where
                     addrs[i] = addr;
                     return Some(i);
                 }
+                // SAFETY: `frozen` suspends other threads while patching `addr` with the initialized detour.
                 if let Err(e) = crate::sys::hook::frozen(addr, || unsafe { hook.enable() }) {
                     log!("input {label}: {e}");
                     // The slot keeps this detour (a DetourSlot), so it can't be handed out again.
@@ -945,6 +951,7 @@ where
 
 /// The function at `i` of `obj`'s COM vtable.
 pub(super) fn slot(obj: usize, i: usize) -> usize {
+    // SAFETY: Caller passes a live COM interface pointer `obj` and a valid vtable slot index `i`.
     unsafe { *(*(obj as *const *const usize)).add(i) }
 }
 

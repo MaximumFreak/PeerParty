@@ -16,7 +16,7 @@ use super::pack::{
     emit_pinned_mouse_events, keep_events, pack, pack_keyboard, pack_mouse_state,
 };
 use super::state::{
-    COUNTERS, DETOURS, Kind, MouseLast, STATE, dev, remove_dev, unbind_dev, update_dev,
+    COUNTERS, DETOURS, Dev, Kind, MouseLast, STATE, dev, remove_dev, unbind_dev, update_dev,
 };
 use crate::input::{GLOBALS, Policy, device, first_use, policy, shm, topology};
 use crate::log;
@@ -25,6 +25,7 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     let Some(h) = DETOURS.dev_state.hooks[i].get() else {
         return E_FAIL;
     };
+    // SAFETY: Forwards the caller's `GetDeviceState` arguments to the real method.
     let rc = unsafe { h.call(this, size, out) };
     if rc < 0 {
         if matches!(policy(), Policy::Virtual(_)) {
@@ -46,6 +47,7 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
         return rc;
     }
     let d = dev(this);
+    // SAFETY: `out` is non-null, `size` is in `1..=65536`, and the real `GetDeviceState` succeeded.
     let buf = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
     let kind = match d.kind {
         Kind::Other if size == 256 => Kind::Keyboard,
@@ -154,6 +156,240 @@ pub(super) fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     rc
 }
 
+fn tick_count() -> u32 {
+    // SAFETY: `GetTickCount` takes no parameters and has no preconditions.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }
+}
+
+/// Handles buffered `GetDeviceData` filtering for keyboard devices.
+///
+/// # Safety
+/// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
+/// `count` must be non-null and writable.
+unsafe fn dev_data_keyboard(
+    this: usize,
+    d: &Dev,
+    p: Policy,
+    data: *mut u8,
+    sz: usize,
+    room: u32,
+    n: u32,
+    count: *mut u32,
+    flags: u32,
+) {
+    if let Policy::Virtual(snap) = &p
+        && snap.keyboard.active
+    {
+        if !STATE.log_once.data_kb_active.swap(true, Ordering::Relaxed) {
+            log!(
+                "input: the game reads DirectInput keyboard (GetDeviceData, active=true, device_key={:#x})",
+                snap.keyboard.device_key
+            );
+        }
+        if snap.keyboard.device_key != 0 {
+            let mut now = [0u8; 256];
+            pack_keyboard(&mut now, &snap.keyboard);
+            let at = tick_count();
+            // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+            let (w, given) = unsafe {
+                emit_pinned_keyboard_events(data, sz, room, &now, d.last.as_deref(), at, || {
+                    COUNTERS.next_sequence()
+                })
+            };
+            if flags & DIGDD_PEEK == 0 {
+                update_dev(this, |k| k.last = Some(given.as_slice().into()));
+            }
+            // SAFETY: Caller guarantees `count` is non-null and writable.
+            unsafe { *count = w };
+        }
+        return;
+    }
+    if !STATE
+        .log_once
+        .data_kb_unfocused
+        .swap(true, Ordering::Relaxed)
+    {
+        log!(
+            "input: the game reads DirectInput keyboard (GetDeviceData, held back while unfocused)"
+        );
+    }
+    let pinned = match p {
+        Policy::Virtual(snap) => snap.keyboard.device_key != 0,
+        Policy::BlockAll => {
+            matches!(topology(), Policy::Virtual(topo) if topo.keyboard.device_key != 0)
+        }
+        Policy::PassThrough => false,
+    };
+    if pinned {
+        let at = tick_count();
+        // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+        let (w, given) = unsafe {
+            emit_pinned_keyboard_events(data, sz, room, &[0u8; 256], d.last.as_deref(), at, || {
+                COUNTERS.next_sequence()
+            })
+        };
+        if flags & DIGDD_PEEK == 0 {
+            update_dev(this, |k| k.last = Some(given.as_slice().into()));
+        }
+        // SAFETY: Caller guarantees `count` is non-null and writable.
+        unsafe { *count = w };
+    } else {
+        // SAFETY: Caller guarantees `data` contains `n` valid records of `sz` bytes and `count` is writable.
+        unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) };
+    }
+}
+
+/// Handles buffered `GetDeviceData` filtering for mouse devices.
+///
+/// # Safety
+/// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
+/// `count` must be non-null and writable.
+unsafe fn dev_data_mouse(
+    this: usize,
+    d: &Dev,
+    p: Policy,
+    data: *mut u8,
+    sz: usize,
+    room: u32,
+    n: u32,
+    count: *mut u32,
+    flags: u32,
+) {
+    if let Policy::Virtual(snap) = &p
+        && snap.mouse.active
+    {
+        if !STATE
+            .log_once
+            .data_mouse_active
+            .swap(true, Ordering::Relaxed)
+        {
+            log!(
+                "input: the game reads DirectInput mouse (GetDeviceData, active=true, device_key={:#x})",
+                snap.mouse.device_key
+            );
+        }
+        if snap.mouse.device_key != 0 {
+            let cur = (
+                snap.mouse.delta_x,
+                snap.mouse.delta_y,
+                snap.mouse.wheel_delta,
+                snap.mouse.buttons,
+            );
+            let at = tick_count();
+            // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+            let (w, given) = unsafe {
+                emit_pinned_mouse_events(data, sz, room, Some(cur), None, d.last_mouse, at, || {
+                    COUNTERS.next_sequence()
+                })
+            };
+            if flags & DIGDD_PEEK == 0 {
+                update_dev(this, |k| k.last_mouse = Some(given));
+            }
+            // SAFETY: Caller guarantees `count` is non-null and writable.
+            unsafe { *count = w };
+        }
+        return;
+    }
+    let pinned_deltas = match p {
+        Policy::Virtual(snap) if snap.mouse.device_key != 0 => Some(Some((
+            snap.mouse.delta_x,
+            snap.mouse.delta_y,
+            snap.mouse.wheel_delta,
+        ))),
+        Policy::BlockAll if matches!(topology(), Policy::Virtual(topo) if topo.mouse.device_key != 0) => {
+            Some(None)
+        }
+        _ => None,
+    };
+    if let Some(inactive_deltas) = pinned_deltas {
+        let at = tick_count();
+        // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+        let (w, given) = unsafe {
+            emit_pinned_mouse_events(
+                data,
+                sz,
+                room,
+                None,
+                inactive_deltas,
+                d.last_mouse,
+                at,
+                || COUNTERS.next_sequence(),
+            )
+        };
+        if flags & DIGDD_PEEK == 0 {
+            update_dev(this, |k| k.last_mouse = Some(given));
+        }
+        // SAFETY: Caller guarantees `count` is non-null and writable.
+        unsafe { *count = w };
+    } else {
+        // SAFETY: Caller guarantees `data` contains `n` valid records of `sz` bytes and `count` is writable.
+        unsafe {
+            *count = keep_events(data, sz, n, |ofs, v| {
+                (12..20).contains(&ofs) && v & 0x80 == 0
+            })
+        };
+    }
+}
+
+/// Handles buffered `GetDeviceData` filtering for joystick devices.
+///
+/// # Safety
+/// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
+/// `count` must be non-null and writable.
+unsafe fn dev_data_joystick(
+    this: usize,
+    d: &Dev,
+    p: &Policy,
+    data: *mut u8,
+    sz: usize,
+    room: u32,
+    count: *mut u32,
+    flags: u32,
+) {
+    let emit = |f: &super::state::Format,
+                pad: Option<&peerparty_protocol::input_shm::VirtualPad>| {
+        let r = ranges_for(d, f);
+        let at = tick_count();
+        // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+        let (w, given) = unsafe {
+            emit_joystick_events(data, sz, room, f, &r, pad, d.last.as_deref(), at, || {
+                COUNTERS.next_sequence()
+            })
+        };
+        // SAFETY: Caller guarantees `count` is non-null and writable.
+        unsafe { *count = w };
+        if flags & DIGDD_PEEK == 0 {
+            update_dev(this, |k| k.last = Some(given.into()));
+        }
+    };
+    if let Policy::Virtual(snap) = p {
+        // Its own events are the device's own; any other joystick's are dropped,
+        // and the one carrying the virtual pad gets its changes as events.
+        let Some(f) = d.format.clone().or_else(|| standard_joystick(80)) else {
+            return;
+        };
+        match joystick(d, snap, 0) {
+            Joy::Own => {}
+            Joy::Rest => {
+                if d.last.is_some() {
+                    emit(&f, None);
+                } else {
+                    // SAFETY: Caller guarantees `count` is non-null and writable.
+                    unsafe { *count = 0 };
+                }
+            }
+            Joy::Pad(pad) => emit(&f, Some(&pad)),
+        }
+    } else if d.last.is_some()
+        && let Some(f) = d.format.clone().or_else(|| standard_joystick(80))
+    {
+        emit(&f, None);
+    } else {
+        // SAFETY: Caller guarantees `count` is non-null and writable.
+        unsafe { *count = 0 };
+    }
+}
+
 pub(super) fn dev_data(
     i: usize,
     this: usize,
@@ -168,8 +404,10 @@ pub(super) fn dev_data(
     let room = if count.is_null() {
         0
     } else {
+        // SAFETY: Checked `count` is non-null; DirectInput ABI passes a valid element count pointer.
         unsafe { *count }
     };
+    // SAFETY: Forwards the caller's `GetDeviceData` arguments to the real method.
     let rc = unsafe { h.call(this, size, data, count, flags) };
     let p = policy();
     if rc < 0 {
@@ -189,236 +427,24 @@ pub(super) fn dev_data(
         return rc;
     }
     let d = dev(this);
+    // SAFETY: Checked `count` is non-null and the real `GetDeviceData` call succeeded.
     let n = unsafe { *count };
     let sz = size as usize;
-    match (d.kind, p) {
-        (Kind::Keyboard, Policy::Virtual(snap)) if snap.keyboard.active => {
-            if !STATE.log_once.data_kb_active.swap(true, Ordering::Relaxed) {
-                log!(
-                    "input: the game reads DirectInput keyboard (GetDeviceData, active=true, device_key={:#x})",
-                    snap.keyboard.device_key
-                );
-            }
-            if snap.keyboard.device_key != 0 {
-                let mut now = [0u8; 256];
-                pack_keyboard(&mut now, &snap.keyboard);
-                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                let (w, given) = unsafe {
-                    emit_pinned_keyboard_events(data, sz, room, &now, d.last.as_deref(), at, || {
-                        COUNTERS.next_sequence()
-                    })
-                };
-                if flags & DIGDD_PEEK == 0 {
-                    update_dev(this, |k| k.last = Some(given.as_slice().into()));
-                }
-                unsafe { *count = w };
-            }
-        }
-        (Kind::Mouse, Policy::Virtual(snap)) if snap.mouse.active => {
-            if !STATE
-                .log_once
-                .data_mouse_active
-                .swap(true, Ordering::Relaxed)
-            {
-                log!(
-                    "input: the game reads DirectInput mouse (GetDeviceData, active=true, device_key={:#x})",
-                    snap.mouse.device_key
-                );
-            }
-            if snap.mouse.device_key != 0 {
-                let cur = (
-                    snap.mouse.delta_x,
-                    snap.mouse.delta_y,
-                    snap.mouse.wheel_delta,
-                    snap.mouse.buttons,
-                );
-                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                let (w, given) = unsafe {
-                    emit_pinned_mouse_events(
-                        data,
-                        sz,
-                        room,
-                        Some(cur),
-                        None,
-                        d.last_mouse,
-                        at,
-                        || COUNTERS.next_sequence(),
-                    )
-                };
-                if flags & DIGDD_PEEK == 0 {
-                    update_dev(this, |k| k.last_mouse = Some(given));
-                }
-                unsafe { *count = w };
-            }
-        }
+    match d.kind {
         // A key let go, or a mouse button (DIMOFS_BUTTON0..7), still reaches a copy that
         // doesn't have them now: it was pressed while it did. For pinned KBM
         // (`device_key != 0`), never pass through DirectInput's global system buffer (which
         // contains other players' devices); instead emit synthetic releases for any keys or
         // buttons still held in `d.last` / `d.last_mouse`.
-        (Kind::Keyboard, _) => {
-            if !STATE
-                .log_once
-                .data_kb_unfocused
-                .swap(true, Ordering::Relaxed)
-            {
-                log!(
-                    "input: the game reads DirectInput keyboard (GetDeviceData, held back while unfocused)"
-                );
-            }
-            let pinned = match p {
-                Policy::Virtual(snap) => snap.keyboard.device_key != 0,
-                Policy::BlockAll => {
-                    matches!(topology(), Policy::Virtual(topo) if topo.keyboard.device_key != 0)
-                }
-                Policy::PassThrough => false,
-            };
-            if pinned {
-                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                let (w, given) = unsafe {
-                    emit_pinned_keyboard_events(
-                        data,
-                        sz,
-                        room,
-                        &[0u8; 256],
-                        d.last.as_deref(),
-                        at,
-                        || COUNTERS.next_sequence(),
-                    )
-                };
-                if flags & DIGDD_PEEK == 0 {
-                    update_dev(this, |k| k.last = Some(given.as_slice().into()));
-                }
-                unsafe { *count = w };
-            } else {
-                unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) };
-            }
-        }
-        (Kind::Mouse, _) => {
-            let pinned_deltas = match p {
-                Policy::Virtual(snap) if snap.mouse.device_key != 0 => Some(Some((
-                    snap.mouse.delta_x,
-                    snap.mouse.delta_y,
-                    snap.mouse.wheel_delta,
-                ))),
-                Policy::BlockAll if matches!(topology(), Policy::Virtual(topo) if topo.mouse.device_key != 0) => {
-                    Some(None)
-                }
-                _ => None,
-            };
-            if let Some(inactive_deltas) = pinned_deltas {
-                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                let (w, given) = unsafe {
-                    emit_pinned_mouse_events(
-                        data,
-                        sz,
-                        room,
-                        None,
-                        inactive_deltas,
-                        d.last_mouse,
-                        at,
-                        || COUNTERS.next_sequence(),
-                    )
-                };
-                if flags & DIGDD_PEEK == 0 {
-                    update_dev(this, |k| k.last_mouse = Some(given));
-                }
-                unsafe { *count = w };
-            } else {
-                unsafe {
-                    *count = keep_events(data, sz, n, |ofs, v| {
-                        (12..20).contains(&ofs) && v & 0x80 == 0
-                    })
-                };
-            }
-        }
-        (Kind::Joystick, Policy::Virtual(snap)) => {
-            // Its own events are the device's own; any other joystick's are dropped,
-            // and the one carrying the virtual pad gets its changes as events.
-            let Some(f) = d.format.clone().or_else(|| standard_joystick(80)) else {
-                return rc;
-            };
-            match joystick(&d, &snap, 0) {
-                Joy::Own => {}
-                Joy::Rest => {
-                    if d.last.is_some() {
-                        let r = ranges_for(&d, &f);
-                        let at = unsafe {
-                            windows_sys::Win32::System::SystemInformation::GetTickCount()
-                        };
-                        let (w, given) = unsafe {
-                            emit_joystick_events(
-                                data,
-                                sz,
-                                room,
-                                &f,
-                                &r,
-                                None,
-                                d.last.as_deref(),
-                                at,
-                                || COUNTERS.next_sequence(),
-                            )
-                        };
-                        unsafe { *count = w };
-                        if flags & DIGDD_PEEK == 0 {
-                            update_dev(this, |k| k.last = Some(given.into()));
-                        }
-                    } else {
-                        unsafe { *count = 0 };
-                    }
-                }
-                Joy::Pad(pad) => {
-                    let r = ranges_for(&d, &f);
-                    let at =
-                        unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                    let (w, given) = unsafe {
-                        emit_joystick_events(
-                            data,
-                            sz,
-                            room,
-                            &f,
-                            &r,
-                            Some(&pad),
-                            d.last.as_deref(),
-                            at,
-                            || COUNTERS.next_sequence(),
-                        )
-                    };
-                    unsafe { *count = w };
-                    if flags & DIGDD_PEEK == 0 {
-                        update_dev(this, |k| k.last = Some(given.into()));
-                    }
-                }
-            }
-        }
-        (Kind::Joystick, _) => {
-            if d.last.is_some()
-                && let Some(f) = d.format.clone().or_else(|| standard_joystick(80))
-            {
-                let r = ranges_for(&d, &f);
-                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-                let (w, given) = unsafe {
-                    emit_joystick_events(
-                        data,
-                        sz,
-                        room,
-                        &f,
-                        &r,
-                        None,
-                        d.last.as_deref(),
-                        at,
-                        || COUNTERS.next_sequence(),
-                    )
-                };
-                unsafe { *count = w };
-                if flags & DIGDD_PEEK == 0 {
-                    update_dev(this, |k| k.last = Some(given.into()));
-                }
-            } else {
-                unsafe { *count = 0 };
-            }
-        }
-        (Kind::Other, _) => {}
+        // SAFETY: Checked `data` and `count` are non-null and `sz >= EVENT_MIN`.
+        Kind::Keyboard => unsafe {
+            dev_data_keyboard(this, &d, p, data, sz, room, n, count, flags)
+        },
+        // SAFETY: Checked `data` and `count` are non-null and `sz >= EVENT_MIN`.
+        Kind::Mouse => unsafe { dev_data_mouse(this, &d, p, data, sz, room, n, count, flags) },
+        // SAFETY: Checked `data` and `count` are non-null and `sz >= EVENT_MIN`.
+        Kind::Joystick => unsafe { dev_data_joystick(this, &d, &p, data, sz, room, count, flags) },
+        Kind::Other => {}
     }
     rc
 }
@@ -427,6 +453,7 @@ pub(super) fn dev_release(i: usize, this: usize) -> u32 {
     let Some(h) = DETOURS.dev_release.hooks[i].get() else {
         return 0;
     };
+    // SAFETY: Forwards `Release` to the real COM method.
     let left = unsafe { h.call(this) };
     if left == 0 {
         remove_dev(this);
@@ -438,6 +465,7 @@ pub(super) fn set_property(i: usize, this: usize, prop: usize, value: *const u8)
     let Some(h) = DETOURS.dev_property.hooks[i].get() else {
         return E_FAIL;
     };
+    // SAFETY: Forwards the caller's `SetProperty` arguments to the real method.
     let hr = unsafe { h.call(this, prop, value) };
     if hr >= 0 && prop == DIPROP_RANGE {
         update_dev(this, |d| d.ranges = None);
@@ -449,8 +477,10 @@ pub(super) fn set_data_format(i: usize, this: usize, format: *const DataFormat) 
     let Some(h) = DETOURS.dev_format.hooks[i].get() else {
         return E_FAIL;
     };
+    // SAFETY: Forwards the caller's `SetDataFormat` arguments to the real method.
     let hr = unsafe { h.call(this, format) };
     if hr >= 0 && !format.is_null() {
+        // SAFETY: Checked `format` is non-null and the real `SetDataFormat` accepted it.
         let raw = unsafe { &*format };
         let f = parse_format(raw);
         let d = dev(this);
@@ -542,6 +572,7 @@ pub(super) fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u
             want = shared_level(want);
         }
         if want != flags {
+            // SAFETY: Calls the real `SetCooperativeLevel` with the rewritten cooperative flags.
             let rc = unsafe { h.call(this, hwnd, want) };
             if rc >= 0 {
                 crate::log_throttled!(4, |_| {
@@ -557,6 +588,7 @@ pub(super) fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u
             // the session window is in front).
             let shared = shared_level(want);
             if shared != want {
+                // SAFETY: Retries the real `SetCooperativeLevel` with shared background flags.
                 let rc2 = unsafe { h.call(this, hwnd, shared) };
                 if rc2 >= 0 {
                     crate::log_throttled!(2, |_| {
@@ -570,6 +602,7 @@ pub(super) fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u
             }
             if !allow_foreground_fallback(flags, is_kbm, crate::sys::wine::is_wine()) {
                 if hwnd != 0 {
+                    // SAFETY: Retries the real `SetCooperativeLevel` with null hwnd under Wine.
                     let rc3 = unsafe { h.call(this, 0, shared) };
                     if rc3 >= 0 {
                         crate::log_throttled!(2, |_| {
@@ -597,6 +630,7 @@ pub(super) fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u
             });
         }
     }
+    // SAFETY: Forwards the caller's original `SetCooperativeLevel` arguments to the real method.
     unsafe { h.call(this, hwnd, flags) }
 }
 
@@ -631,10 +665,12 @@ pub(super) fn create_effect(
     };
     if feedback_refused(this, "CreateEffect") {
         if !out.is_null() {
+            // SAFETY: Checked `out` is non-null; clears the effect out-pointer when refusing FF.
             unsafe { *out = 0 };
         }
         return DIERR_UNSUPPORTED;
     }
+    // SAFETY: Forwards the caller's `CreateEffect` arguments to the real method.
     unsafe { h.call(this, guid, params, out, outer) }
 }
 
@@ -645,6 +681,7 @@ pub(super) fn send_command(i: usize, this: usize, flags: u32) -> i32 {
     if feedback_refused(this, "SendForceFeedbackCommand") {
         return 0;
     }
+    // SAFETY: Forwards the caller's `SendForceFeedbackCommand` arguments to the real method.
     unsafe { h.call(this, flags) }
 }
 

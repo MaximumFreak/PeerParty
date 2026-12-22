@@ -155,12 +155,14 @@ fn dik_map() -> &'static [AtomicU8; 256] {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
     };
+    // SAFETY: `GetKeyboardLayout(0)` queries the calling thread's active keyboard layout.
     let layout = (unsafe { GetKeyboardLayout(0) } as usize).wrapping_add(1);
     if STATE.dik_layout.load(Ordering::Acquire) != layout {
         for vk in 1u8..=254 {
             let sc = match EXTENDED.iter().find(|(v, _)| *v == vk) {
                 Some(&(_, dik)) => dik,
                 None => {
+                    // SAFETY: `MapVirtualKeyW` with `MAPVK_VK_TO_VSC_EX` is a pure Win32 mapping call.
                     let ex = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
                     let low = (ex & 0xFF) as usize;
                     if low == 0 {
@@ -242,6 +244,9 @@ pub(super) fn pack_mouse_state(
 /// `pad` (or the rest state when `pad` is `None`) against `prev`, up to `room` events of
 /// `sz` bytes (`sz >= EVENT_MIN`). Returns `(events_written, next_last)` so the caller
 /// can update `Dev::last` when not peeking.
+///
+/// # Safety
+/// `data` must be valid for writes of `room as usize * sz` bytes, and `sz` must be at least 16 bytes.
 pub(super) unsafe fn emit_joystick_events(
     data: *mut u8,
     sz: usize,
@@ -286,7 +291,9 @@ pub(super) unsafe fn emit_joystick_events(
         } else {
             continue;
         };
+        // SAFETY: `w < room`, and caller guarantees `data` holds `room * sz` writable bytes with `sz >= 16`.
         let e = unsafe { data.add(w as usize * sz) };
+        // SAFETY: `e` points to `sz >= 16` writable bytes within the caller's event buffer.
         unsafe {
             std::ptr::write_bytes(e, 0, sz);
             std::ptr::write_unaligned(e as *mut u32, o.ofs);
@@ -303,6 +310,9 @@ pub(super) unsafe fn emit_joystick_events(
 /// Writes synthetic buffered DirectInput keyboard events (`DIDEVICEOBJECTDATA`) diffing
 /// `now` against `prev`, up to `room` events of `sz` bytes (`sz >= EVENT_MIN`). Returns
 /// `(events_written, next_last)` so the caller can update `Dev::last` when not peeking.
+///
+/// # Safety
+/// `data` must be valid for writes of `room as usize * sz` bytes, and `sz` must be at least 16 bytes.
 pub(super) unsafe fn emit_pinned_keyboard_events(
     data: *mut u8,
     sz: usize,
@@ -323,7 +333,9 @@ pub(super) unsafe fn emit_pinned_keyboard_events(
     let mut w = 0u32;
     for dik in 0..256usize {
         if now[dik] != given[dik] && w < room {
+            // SAFETY: `w < room`, and caller guarantees `data` holds `room * sz` writable bytes with `sz >= 16`.
             let e = unsafe { data.add(w as usize * sz) };
+            // SAFETY: `e` points to `sz >= 16` writable bytes within the caller's event buffer.
             unsafe {
                 std::ptr::write_bytes(e, 0, sz);
                 std::ptr::write_unaligned(e as *mut u32, dik as u32);
@@ -345,6 +357,9 @@ pub(super) unsafe fn emit_pinned_keyboard_events(
 /// (`0`) events for any buttons previously reported down in `prev` and sets the next delta
 /// baseline to `inactive_deltas` (`Some(...)` when unfocused with live SHM counters, or
 /// `None` during `Policy::BlockAll` so re-activation never produces a spurious delta jump).
+///
+/// # Safety
+/// `data` must be valid for writes of `room as usize * sz` bytes, and `sz` must be at least 16 bytes.
 pub(super) unsafe fn emit_pinned_mouse_events(
     data: *mut u8,
     sz: usize,
@@ -358,7 +373,9 @@ pub(super) unsafe fn emit_pinned_mouse_events(
     let mut w = 0u32;
     let mut emit = |ofs: u32, val: u32| -> bool {
         if w < room {
+            // SAFETY: `w < room`, and caller guarantees `data` holds `room * sz` writable bytes with `sz >= 16`.
             let e = unsafe { data.add(w as usize * sz) };
+            // SAFETY: `e` points to `sz >= 16` writable bytes within the caller's event buffer.
             unsafe {
                 std::ptr::write_bytes(e, 0, sz);
                 std::ptr::write_unaligned(e as *mut u32, ofs);
@@ -432,7 +449,9 @@ pub(super) fn keep_events(
 ) -> u32 {
     let mut w = 0usize;
     for r in 0..n as usize {
+        // SAFETY: Caller passes a `DIDEVICEOBJECTDATA` buffer holding `n` entries of `size >= 8` bytes.
         let e = unsafe { data.add(r * size) };
+        // SAFETY: `e` points to a readable event record whose first 8 bytes are `dwOfs` and `dwData`.
         let (ofs, value) = unsafe {
             (
                 std::ptr::read_unaligned(e as *const u32),
@@ -441,6 +460,7 @@ pub(super) fn keep_events(
         };
         if keep(ofs, value) {
             if w != r {
+                // SAFETY: `w < r < n`, so both `e` and `data.add(w * size)` lie within the `n * size` buffer.
                 unsafe { std::ptr::copy(e, data.add(w * size), size) };
             }
             w += 1;
