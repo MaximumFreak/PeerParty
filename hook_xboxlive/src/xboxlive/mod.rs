@@ -36,6 +36,7 @@
 
 pub mod api;
 pub(crate) mod gdk_net;
+pub(crate) mod gdk_user;
 pub mod mpa;
 pub mod mpsd;
 pub mod real;
