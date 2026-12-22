@@ -379,16 +379,25 @@ def check_file_sizes(
     max_lines: int = DEFAULT_MAX_FILE_LINES,
     headroom_slack: int = HEADROOM_SLACK,
     baseline_path: pathlib.Path | None = None,
+    require_empty_baseline: bool = False,
 ) -> list[str]:
     """Ratchet oversized `.rs` files under `<member>/src` against `file_size_baseline.json`."""
     bp = baseline_path if baseline_path is not None else (root / FILE_SIZE_BASELINE_REL)
     if not bp.is_file():
-        return []
-    baseline = json.loads(bp.read_text(encoding="utf-8"))
-    if not isinstance(baseline, dict):
-        return [f"{bp.as_posix()}: expected JSON object mapping path -> max_lines"]
+        if not require_empty_baseline:
+            return []
+        baseline: dict[str, object] = {}
+    else:
+        baseline = json.loads(bp.read_text(encoding="utf-8"))
+        if not isinstance(baseline, dict):
+            return [f"{bp.as_posix()}: expected JSON object mapping path -> max_lines"]
 
     errors: list[str] = []
+    if require_empty_baseline and baseline:
+        entries = ", ".join(sorted(baseline.keys()))
+        errors.append(
+            f"{FILE_SIZE_BASELINE_REL}: baseline must remain empty (0 entries; found {len(baseline)}: {entries})"
+        )
     actual: dict[str, int] = {}
     for member in sorted(members):
         src = root / member / "src"
@@ -656,16 +665,25 @@ def check_fn_sizes(
     max_lines: int = DEFAULT_MAX_FN_LINES,
     headroom_slack: int = HEADROOM_SLACK,
     baseline_path: pathlib.Path | None = None,
+    require_empty_baseline: bool = False,
 ) -> list[str]:
     """Ratchet oversized production functions against `fn_size_baseline.json`."""
     bp = baseline_path if baseline_path is not None else (root / FN_SIZE_BASELINE_REL)
     if not bp.is_file():
-        return []
-    baseline = json.loads(bp.read_text(encoding="utf-8"))
-    if not isinstance(baseline, dict):
-        return [f"{bp.as_posix()}: expected JSON object mapping path::fn -> max_lines"]
+        if not require_empty_baseline:
+            return []
+        baseline: dict[str, object] = {}
+    else:
+        baseline = json.loads(bp.read_text(encoding="utf-8"))
+        if not isinstance(baseline, dict):
+            return [f"{bp.as_posix()}: expected JSON object mapping path::fn -> max_lines"]
 
     errors: list[str] = []
+    if require_empty_baseline and baseline:
+        entries = ", ".join(sorted(baseline.keys()))
+        errors.append(
+            f"{FN_SIZE_BASELINE_REL}: baseline must remain empty (0 entries; found {len(baseline)}: {entries})"
+        )
     actual: dict[str, int] = {}
     for member in sorted(members):
         src = root / member / "src"
@@ -1476,7 +1494,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     if reach_errors:
         raise SystemExit("Cross-crate filesystem reaches detected:\n" + "\n".join(reach_errors))
 
-    size_errors = check_file_sizes(root, members)
+    size_errors = check_file_sizes(root, members, require_empty_baseline=True)
     if size_errors:
         raise SystemExit("File size ratchet violations:\n" + "\n".join(size_errors))
 
@@ -1488,7 +1506,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     if policy_errors:
         raise SystemExit("Unsafe-code policy violations:\n" + "\n".join(policy_errors))
 
-    fn_errors = check_fn_sizes(root, members)
+    fn_errors = check_fn_sizes(root, members, require_empty_baseline=True)
     if fn_errors:
         raise SystemExit("Function size ratchet violations:\n" + "\n".join(fn_errors))
 
