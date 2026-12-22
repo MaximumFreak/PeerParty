@@ -14,6 +14,7 @@ const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(50);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_FRAME_BYTES: usize = 1 << 20;
+const MAX_CONTROL_PAYLOAD: usize = 125;
 
 /// Whether a request targets the Bethesda.net notification WebSocket endpoint.
 #[cfg(test)]
@@ -79,6 +80,23 @@ fn run_ws_loop<S: Read + Write>(
     set_timeout: impl Fn(&mut S, Duration),
 ) {
     ensure_pump_started();
+    if super::auth::is_refused_path(&req.path) {
+        let (_, body) = super::auth::commerce_unavailable();
+        let body_str = body.to_string();
+        let resp = format!(
+            "HTTP/1.1 503 Service Unavailable\r\n\
+             Content-Type: application/json; charset=utf-8\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n\
+             {body_str}",
+            body_str.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        return;
+    }
+    if buf.len() > MAX_FRAME_BYTES {
+        return;
+    }
     let Some(resp) = handshake_response(req) else {
         return;
     };
@@ -99,6 +117,10 @@ fn run_ws_loop<S: Read + Write>(
                     return;
                 }
                 OP_PING => {
+                    if payload.len() > MAX_CONTROL_PAYLOAD {
+                        let _ = stream.write_all(&frame(OP_CLOSE, &[]));
+                        return;
+                    }
                     if stream.write_all(&frame(OP_PONG, &payload)).is_err() {
                         return;
                     }

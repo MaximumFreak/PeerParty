@@ -119,30 +119,30 @@ fn handle_auxiliary(clean_path: &str) -> Option<(u16, Json)> {
 }
 
 fn dispatch(method: &str, path: &str, req: &Request, body: &Json) -> (u16, Json) {
-    if auth::is_refused_path(path) {
+    let clean = auth::normalize_path(path);
+    if auth::is_refused_path(&clean) {
         return auth::commerce_unavailable();
     }
-    let clean = path.split('?').next().unwrap_or(path);
 
-    if let Some(resp) = auth::handle_login(clean, req) {
+    if let Some(resp) = auth::handle_login(&clean, req) {
         return resp;
     }
-    if let Some(resp) = auth::handle_accounts(clean, req) {
+    if let Some(resp) = auth::handle_accounts(&clean, req) {
         return resp;
     }
-    if let Some(resp) = auth::handle_game_account(clean, req) {
+    if let Some(resp) = auth::handle_game_account(&clean, req) {
         return resp;
     }
-    if let Some(resp) = auth::handle_legal_documents(clean) {
+    if let Some(resp) = auth::handle_legal_documents(&clean) {
         return resp;
     }
-    if let Some(resp) = social::handle_presence(method, clean, body) {
+    if let Some(resp) = social::handle_presence(method, &clean, body) {
         return resp;
     }
-    if let Some(resp) = social::handle_friends(clean, body) {
+    if let Some(resp) = social::handle_friends(&clean, body) {
         return resp;
     }
-    if let Some(resp) = handle_auxiliary(clean) {
+    if let Some(resp) = handle_auxiliary(&clean) {
         return resp;
     }
 
@@ -159,9 +159,9 @@ pub fn handle(req: &Request) -> HttpResponse {
     let has_key = config::read_client_api_key(req).is_some();
     let body = parse_body(req);
     let (status, resp) = dispatch(&method, &req.path, req, &body);
+    let log_path = req.path.split(['?', '#']).next().unwrap_or(&req.path);
     crate::log!(
-        "bethesda: {method} {} (host={host}, tok={has_tok}, key={has_key}, body={}B) -> {status}",
-        req.path,
+        "bethesda: {method} {log_path} (host={host}, tok={has_tok}, key={has_key}, body={}B) -> {status}",
         req.body.len()
     );
     HttpResponse::json(status, resp.to_string())
