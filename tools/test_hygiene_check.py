@@ -327,6 +327,64 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_unsafe_safety(root, ["base"], baseline_path=bp), [])
 
+    def test_check_unsafe_safety_require_empty_baseline(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "base" / "src"
+            src.mkdir(parents=True)
+            (src / "bad.rs").write_text("fn a() { unsafe {} }\n", encoding="utf-8")
+            bp = root / "tools" / "unsafe_safety_baseline.json"
+            bp.parent.mkdir(parents=True)
+            bp.write_text(json.dumps({"base/src/bad.rs": 1}), encoding="utf-8")
+            errs = hc.check_unsafe_safety(
+                root, ["base"], baseline_path=bp, require_empty_baseline=True
+            )
+            self.assertTrue(
+                any("must remain empty" in e and "base/src/bad.rs" in e for e in errs),
+                errs,
+            )
+
+            # Empty baseline passes when source is clean.
+            (src / "bad.rs").write_text("fn a() { // SAFETY: ok\n unsafe {} }\n", encoding="utf-8")
+            bp.write_text("{}\n", encoding="utf-8")
+            self.assertEqual(
+                hc.check_unsafe_safety(
+                    root, ["base"], baseline_path=bp, require_empty_baseline=True
+                ),
+                [],
+            )
+
+            # Deleting the baseline file must not bypass scanning when require_empty_baseline=True.
+            bp.unlink()
+            (src / "bad.rs").write_text("fn a() { unsafe {} }\n", encoding="utf-8")
+            missing_errs = hc.check_unsafe_safety(
+                root, ["base"], baseline_path=bp, require_empty_baseline=True
+            )
+            self.assertTrue(
+                any("bad.rs" in e and "undocumented unsafe" in e for e in missing_errs),
+                missing_errs,
+            )
+
+    def test_check_unsafe_policy_rejects_confined_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            policies = {
+                "c_forbid": "#![forbid(unsafe_code)]\n",
+                "c_forbid_prod": "#![cfg_attr(not(test), forbid(unsafe_code))]\n",
+                "c_deny": "#![deny(unsafe_code)]\n",
+                "c_doc": "#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]\n",
+                "c_confined": "pub fn f() {}\n",
+            }
+            for name, content in policies.items():
+                src = root / name / "src"
+                src.mkdir(parents=True)
+                (src / "lib.rs").write_text(content, encoding="utf-8")
+            errs = hc.check_unsafe_policy(root, list(policies.keys()))
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("c_confined", errs[0])
+
     def test_scan_long_fns_handles_multiline_arrays_and_decls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
