@@ -479,12 +479,134 @@ def run_steps(
     return 0
 
 
+def resolve_target_platform(
+    host_platform: str,
+    *,
+    platform_arg: str = "auto",
+    force_linux: bool = False,
+) -> str:
+    """Resolve the target platform name from host OS and CLI flags."""
+    if force_linux:
+        return "linux"
+    if platform_arg != "auto":
+        return platform_arg
+    return host_platform
+
+
+def map_path_to_wsl(path: pathlib.Path, wsl_exe: str) -> str | None:
+    """Translate a host path into a WSL POSIX path using `wslpath`."""
+    res = subprocess.run(
+        [wsl_exe, "wslpath", "-a", "-u", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return None
+    mapped = res.stdout.strip()
+    return mapped or None
+
+
+def build_wsl_command(
+    args: argparse.Namespace,
+    *,
+    wsl_exe: str,
+    wsl_root: str,
+) -> list[str]:
+    """Construct the `wsl` command that runs `tools/verify.py` inside WSL."""
+    cmd = [
+        wsl_exe,
+        "--",
+        "python3",
+        f"{wsl_root}/tools/verify.py",
+        "--root",
+        wsl_root,
+    ]
+    if args.all:
+        cmd.append("--all")
+    elif args.changed:
+        cmd.append("--changed")
+    if not args.all and args.base != "origin/main":
+        cmd.extend(["--base", args.base])
+    if args.no_x86:
+        cmd.append("--no-x86")
+    if args.skip_tests:
+        cmd.append("--skip-tests")
+    if args.fix:
+        cmd.append("--fix")
+    if args.as_json:
+        cmd.append("--json")
+    return cmd
+
+
+def _emit_error(msg: str, *, platform_name: str, as_json: bool) -> int:
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "platform": platform_name,
+                    "total_s": 0.0,
+                    "warnings": [],
+                    "steps": [],
+                    "error": msg,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"ERROR: {msg}", file=sys.stderr)
+    return 1
+
+
+def dispatch_to_wsl(
+    root: pathlib.Path,
+    args: argparse.Namespace,
+    *,
+    as_json: bool,
+) -> int:
+    """Run Linux verification inside WSL when invoked on Windows."""
+    wsl_exe = shutil.which("wsl")
+    if not wsl_exe:
+        return _emit_error(
+            "WSL is required to run --linux verification from Windows, but `wsl` was not found "
+            "on PATH. Install WSL (`wsl --install`) or pass `--linux --dry-run` to preview the "
+            "Linux plan.",
+            platform_name="linux",
+            as_json=as_json,
+        )
+    wsl_root = map_path_to_wsl(root, wsl_exe)
+    if not wsl_root:
+        return _emit_error(
+            f"Failed to map repository path `{root}` into WSL via `wslpath`. Verify that a WSL "
+            "distribution is installed and available (`wsl -l -v`).",
+            platform_name="linux",
+            as_json=as_json,
+        )
+    cmd = build_wsl_command(args, wsl_exe=wsl_exe, wsl_root=wsl_root)
+    if not as_json:
+        print(f"==> [wsl] {_format_cmd(tuple(cmd))}", flush=True)
+    res = subprocess.run(cmd)
+    return res.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run local CI-parity checks for PeerParty")
     parser.add_argument("--root", type=pathlib.Path, default=ROOT_DEFAULT, help="Workspace root")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--changed", action="store_true", help="Check only affected crates (default)")
     mode.add_argument("--all", action="store_true", help="Check all workspace crates")
+    plat = parser.add_mutually_exclusive_group()
+    plat.add_argument(
+        "--linux",
+        action="store_true",
+        help="Target Linux CI-parity plan (dispatches via WSL on Windows when not --dry-run)",
+    )
+    plat.add_argument(
+        "--platform",
+        choices=("auto", "win32", "linux"),
+        default="auto",
+        help="Target platform for planning/verification (default: auto)",
+    )
     parser.add_argument("--base", default="origin/main", help="Git base ref for --changed (default: origin/main)")
     parser.add_argument("--no-x86", action="store_true", help="Skip i686-pc-windows-msvc clippy")
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
@@ -494,16 +616,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
+    host_platform = "win32" if os.name == "nt" else sys.platform
+    target_platform = resolve_target_platform(
+        host_platform,
+        platform_arg=args.platform,
+        force_linux=args.linux,
+    )
+
+    if not args.dry_run and target_platform == "linux" and host_platform.startswith("win"):
+        return dispatch_to_wsl(root, args, as_json=args.as_json)
+
     graph = wg.load_workspace(root)
     run_all = bool(args.all)
     changed_files = None if run_all else detect_changed_files(root, args.base)
-    platform_name = "win32" if os.name == "nt" else sys.platform
     has_nextest = detect_nextest()
-    has_i686 = (not args.no_x86 and platform_name.startswith("win")) and detect_i686_target()
+    has_i686 = (
+        not args.no_x86 and target_platform.startswith("win") and host_platform.startswith("win")
+    ) and detect_i686_target()
 
     plan, steps, warnings = build_plan(
         graph,
-        platform_name=platform_name,
+        platform_name=target_platform,
         changed_files=changed_files,
         run_all=run_all,
         include_x86=not args.no_x86,
@@ -519,7 +652,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 json.dumps(
                     {
-                        "platform": platform_name,
+                        "platform": target_platform,
                         "run_all": run_all,
                         "changed_files": changed_files,
                         "warnings": warnings,
@@ -531,7 +664,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             scope = "all workspace crates" if run_all else f"{len(changed_files or [])} changed file(s)"
-            print(f"verify plan ({platform_name}, {scope}):")
+            print(f"verify plan ({target_platform}, {scope}):")
             for w in warnings:
                 print(f"  WARN: {w}")
             for i, s in enumerate(steps, 1):
@@ -542,7 +675,7 @@ def main(argv: list[str] | None = None) -> int:
         steps,
         root=root,
         warnings=warnings,
-        platform_name=platform_name,
+        platform_name=target_platform,
         as_json=args.as_json,
     )
 

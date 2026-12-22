@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import pathlib
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -184,10 +189,6 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-map", "fix-baseline"])
 
     def test_run_steps_json_pass_and_fail(self) -> None:
-        import contextlib
-        import io
-        import json
-
         ok_steps = [verify.Step("ok-step", (sys.executable, "-c", "print('hello')"))]
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -224,6 +225,142 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(len(data["steps"]), 1)
         self.assertEqual(data["steps"][0]["rc"], 3)
         self.assertIn("boom", data["steps"][0]["tail"])
+
+    def test_resolve_target_platform(self) -> None:
+        self.assertEqual(verify.resolve_target_platform("win32"), "win32")
+        self.assertEqual(verify.resolve_target_platform("linux"), "linux")
+        self.assertEqual(verify.resolve_target_platform("win32", force_linux=True), "linux")
+        self.assertEqual(verify.resolve_target_platform("win32", platform_arg="linux"), "linux")
+        self.assertEqual(verify.resolve_target_platform("linux", platform_arg="win32"), "win32")
+        self.assertEqual(verify.resolve_target_platform("linux", platform_arg="auto"), "linux")
+
+    def test_main_linux_dry_run_text_on_windows_host(self) -> None:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "nt"),
+            mock.patch.object(verify, "detect_nextest", return_value=True),
+            mock.patch.object(verify, "dispatch_to_wsl") as mock_wsl,
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = verify.main(["--linux", "--all", "--dry-run"])
+        self.assertEqual(rc, 0)
+        mock_wsl.assert_not_called()
+        out = buf.getvalue()
+        self.assertIn("verify plan (linux, all workspace crates):", out)
+        self.assertIn("[clippy-linux]", out)
+        self.assertIn("[doc-check]", out)
+        self.assertIn("[bin-check]", out)
+        self.assertNotIn("[clippy-x64]", out)
+
+    def test_main_linux_and_platform_dry_run_json(self) -> None:
+        for flag_args in (["--linux"], ["--platform", "linux"]):
+            buf = io.StringIO()
+            with (
+                mock.patch.object(verify.os, "name", "nt"),
+                mock.patch.object(verify, "detect_nextest", return_value=False),
+                mock.patch.object(verify, "detect_i686_target") as mock_i686,
+                contextlib.redirect_stdout(buf),
+            ):
+                rc = verify.main([*flag_args, "--all", "--dry-run", "--json"])
+            self.assertEqual(rc, 0)
+            mock_i686.assert_not_called()
+            data = json.loads(buf.getvalue())
+            self.assertEqual(data["platform"], "linux")
+            self.assertTrue(data["run_all"])
+            names = [s["name"] for s in data["steps"]]
+            self.assertEqual(
+                names,
+                ["hygiene", "tools-tests", "rustfmt", "clippy-linux", "doc-check", "bin-check", "tests"],
+            )
+
+    def test_main_linux_on_windows_dispatches_to_wsl(self) -> None:
+        def fake_run(cmd, **kwargs):
+            if "wslpath" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo/PeerParty\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "nt"),
+            mock.patch.object(verify.shutil, "which", return_value=r"C:\Windows\System32\wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", side_effect=fake_run) as mock_run,
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = verify.main(["--linux", "--changed", "--base", "main", "--skip-tests", "--fix", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(mock_run.call_count, 2)
+        wslpath_call = mock_run.call_args_list[0].args[0]
+        self.assertEqual(wslpath_call[:4], [r"C:\Windows\System32\wsl.exe", "wslpath", "-a", "-u"])
+        dispatch_call = mock_run.call_args_list[1].args[0]
+        self.assertEqual(
+            dispatch_call,
+            [
+                r"C:\Windows\System32\wsl.exe",
+                "--",
+                "python3",
+                "/mnt/c/repo/PeerParty/tools/verify.py",
+                "--root",
+                "/mnt/c/repo/PeerParty",
+                "--changed",
+                "--base",
+                "main",
+                "--skip-tests",
+                "--fix",
+                "--json",
+            ],
+        )
+
+    def test_main_linux_on_windows_missing_wsl_errors_cleanly(self) -> None:
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "nt"),
+            mock.patch.object(verify.shutil, "which", return_value=None),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            rc = verify.main(["--linux", "--all"])
+        self.assertEqual(rc, 1)
+        self.assertIn("wsl", err_buf.getvalue().lower())
+        self.assertIn("--dry-run", err_buf.getvalue())
+
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "nt"),
+            mock.patch.object(verify.shutil, "which", return_value=None),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc = verify.main(["--linux", "--all", "--json"])
+        self.assertEqual(rc, 1)
+        data = json.loads(out_buf.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["platform"], "linux")
+        self.assertIn("wsl", data["error"].lower())
+
+    def test_main_linux_on_windows_wslpath_failure_errors_cleanly(self) -> None:
+        fake_fail = subprocess.CompletedProcess(["wsl", "wslpath"], 1, stdout="", stderr="no distro")
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "nt"),
+            mock.patch.object(verify.shutil, "which", return_value="wsl.exe"),
+            mock.patch.object(verify.subprocess, "run", return_value=fake_fail) as mock_run,
+            contextlib.redirect_stderr(err_buf),
+        ):
+            rc = verify.main(["--linux", "--all"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(mock_run.call_count, 1)
+        self.assertIn("wslpath", err_buf.getvalue())
+
+    def test_main_linux_on_linux_runs_natively(self) -> None:
+        with (
+            mock.patch.object(verify.os, "name", "posix"),
+            mock.patch.object(verify.sys, "platform", "linux"),
+            mock.patch.object(verify, "dispatch_to_wsl") as mock_wsl,
+            mock.patch.object(verify, "run_steps", return_value=0) as mock_run_steps,
+        ):
+            rc = verify.main(["--linux", "--all"])
+        self.assertEqual(rc, 0)
+        mock_wsl.assert_not_called()
+        mock_run_steps.assert_called_once()
+        self.assertEqual(mock_run_steps.call_args.kwargs["platform_name"], "linux")
 
 
 if __name__ == "__main__":
