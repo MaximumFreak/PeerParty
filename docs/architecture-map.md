@@ -87,7 +87,7 @@ Top-level session host, unified shell, injected DLL, and binary.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `host` | `peerparty_host` | `confined` | `core`, `display`, `gfx`, `input`, `layout`, `overlay`, `perf`, `protocol`, `rt`, `shell_ui`, `steamos`, `sys`, `ui_kit` | 1 | `host/AGENTS.md` |
+| `host` | `peerparty_host` | `documented` | `core`, `display`, `gfx`, `input`, `layout`, `overlay`, `perf`, `protocol`, `rt`, `shell_ui`, `steamos`, `sys`, `ui_kit` | 1 | `host/AGENTS.md` |
 | `shell_ui` | `peerparty_shell_ui` | `forbid (prod)` | `display`, `gfx`, `input`, `layout`, `perf`, `protocol`, `rt`, `sys`, `ui_kit` | 2 | `shell_ui/AGENTS.md` |
 | `hook` | `peerparty_hook` | `confined` | `core`, `hook_accelbyte`, `hook_beamable`, `hook_blaze`, `hook_braincloud`, `hook_coherence`, `hook_colyseus`, `hook_demonware`, `hook_discord`, `hook_eos`, `hook_galaxy`, `hook_gamespy`, `hook_gfwl`, `hook_hydra`, `hook_input`, `hook_lootlocker`, `hook_nakama`, `hook_normcore`, `hook_photon`, `hook_playfab`, `hook_pragma`, `hook_pros`, `hook_rallyhere`, `hook_rt`, `hook_saves`, `hook_shift`, `hook_steam`, `hook_ubisoft`, `hook_ugs`, `hook_video`, `hook_voice`, `hook_window`, `hook_xboxlive`, `protocol` | 0 | `hook/AGENTS.md` |
 | `app` | `peerparty` | `confined` | `core`, `display`, `gfx`, `host`, `input`, `layout`, `overlay`, `perf`, `protocol`, `rt`, `scan`, `shell_ui`, `steamos`, `sys`, `ui_kit` | 0 | — |

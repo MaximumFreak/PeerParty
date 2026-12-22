@@ -58,6 +58,7 @@ pub(in super::super) fn terminate(pid: u32) {
     if pid == 0 {
         return;
     }
+    // SAFETY: `OpenProcess` returns null on failure; the handle is closed immediately after `TerminateProcess`.
     unsafe {
         let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
         if !h.is_null() {
@@ -69,6 +70,7 @@ pub(in super::super) fn terminate(pid: u32) {
 
 pub(in super::super) fn post_close(hwnd: u64) {
     if hwnd != 0 {
+        // SAFETY: `hwnd` is non-zero; `PostMessageW` safely rejects invalid window handles.
         unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) };
     }
 }
@@ -80,6 +82,7 @@ pub(in super::super) fn notify_active(hwnd: u64) {
         return;
     }
     let h = hwnd as HWND;
+    // SAFETY: `h` is non-zero; `PostMessageW` safely rejects invalid window handles.
     unsafe {
         PostMessageW(h, WM_ACTIVATEAPP, 1, 0);
         PostMessageW(h, WM_ACTIVATE, 1, 0);
@@ -143,13 +146,16 @@ fn in_dpi_of<T>(h: HWND, f: impl FnOnce() -> T) -> T {
     use windows_sys::Win32::UI::HiDpi::{
         GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
     };
+    // SAFETY: `h` is a valid HWND; `GetWindowDpiAwarenessContext` returns null on failure.
     let ctx = unsafe { GetWindowDpiAwarenessContext(h) };
     if ctx.is_null() {
         return f();
     }
+    // SAFETY: `ctx` is a valid non-null DPI awareness context returned for `h`.
     let was = unsafe { SetThreadDpiAwarenessContext(ctx) };
     let out = f();
     if !was.is_null() {
+        // SAFETY: Restores the previous non-null thread DPI awareness context.
         unsafe { SetThreadDpiAwarenessContext(was) };
     }
     out
@@ -197,7 +203,10 @@ impl WindowData {
 }
 
 fn window_data<'a>(h: HWND) -> Option<&'a WindowData> {
+    // SAFETY: `GetWindowLongPtrW` reads the per-window pointer slot stored by `HostWindow`.
     let p = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as *const WindowData;
+    // SAFETY: When non-null, `GWLP_USERDATA` points to a live `WindowData` owned by the window
+    // until `HostWindow::drop` clears the slot and frees it.
     (!p.is_null()).then(|| unsafe { &*p })
 }
 
@@ -238,6 +247,7 @@ fn extract_icon(exe: &Path, size: i32) -> HICON {
     let path: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut icon: HICON = std::ptr::null_mut();
     let mut id = 0u32;
+    // SAFETY: `path` is NUL-terminated UTF-16 and `&mut icon`/`&mut id` are valid out-pointers.
     let n = unsafe { PrivateExtractIconsW(path.as_ptr(), 0, size, size, &mut icon, &mut id, 1, 0) };
     if n == 0 || n == u32::MAX {
         std::ptr::null_mut()
@@ -363,6 +373,7 @@ impl HostWindow {
         title: &str,
         exe: &Path,
     ) -> Option<HostWindow> {
+        // SAFETY: `hwnd` is checked non-null before querying `IsWindow`.
         if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
             return None;
         }
@@ -397,6 +408,8 @@ impl HostWindow {
             out_gpu: None,
             accepted: false,
         };
+        // SAFETY: `hwnd` is a live `shell_win` window and `params` lives on the stack for the
+        // synchronous `SendMessageW` call.
         unsafe {
             SendMessageW(
                 hwnd,
@@ -410,6 +423,8 @@ impl HostWindow {
             compositor_hwnds()
                 .lock()
                 .retain(|&(h, _)| h != hwnd as usize);
+            // SAFETY: `shell_win` rejected ownership, so `wdata`, `icon_big`, and `icon_small`
+            // are still exclusively owned here and must be freed.
             unsafe {
                 drop(Box::from_raw(wdata));
                 if !icon_big.is_null() {
@@ -455,16 +470,21 @@ impl HostWindow {
             title.trim()
         };
         let title_w: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: Passing null returns the current process executable's module handle.
         let module = unsafe { GetModuleHandleW(std::ptr::null()) };
         CLASS.call_once(|| {
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: module,
+                // SAFETY: `IDC_ARROW` is a built-in system cursor with a null module handle.
                 hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
+                // SAFETY: `BLACK_BRUSH` is a built-in stock GDI brush.
                 hbrBackground: unsafe { GetStockObject(BLACK_BRUSH) } as HBRUSH,
                 lpszClassName: class.as_ptr(),
+                // SAFETY: `WNDCLASSW` is plain-old-data where all zeroes is a valid default.
                 ..unsafe { std::mem::zeroed() }
             };
+            // SAFETY: `wc` is initialized with a valid NUL-terminated `class` name and `proc`.
             unsafe { RegisterClassW(&wc) };
         });
         let first_output = compositor_hwnds().lock().is_empty();
@@ -483,6 +503,7 @@ impl HostWindow {
         } else {
             WS_EX_APPWINDOW
         };
+        // SAFETY: `class` and `title_w` are NUL-terminated UTF-16 and `class` was registered above.
         let hwnd = unsafe {
             CreateWindowExW(
                 ex_style,
@@ -507,10 +528,12 @@ impl HostWindow {
             return None;
         }
         let wdata = Box::into_raw(Box::new(WindowData::new(monitor)));
+        // SAFETY: `hwnd` is a newly created compositor window; ownership of `wdata` stays with `HostWindow`.
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, wdata as isize) };
         compositor_hwnds().lock().push((hwnd as usize, monitor));
         let icon_big = extract_icon(exe, 32);
         let icon_small = extract_icon(exe, 16);
+        // SAFETY: `hwnd` is a live compositor window handle just created above.
         unsafe {
             if !icon_big.is_null() {
                 SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, icon_big as LPARAM);
@@ -617,13 +640,16 @@ impl HostWindow {
             if s.thumbnail != 0
                 && let Some(dwm) = dwm()
             {
+                // SAFETY: `s.thumbnail` is a registered non-zero DWM thumbnail handle owned by `s`.
                 unsafe { (dwm.unregister)(s.thumbnail) };
             }
             // A game still running gets its window back as it was: its frame, its
             // taskbar button, shown (it ends up on its own if the session's window
             // goes first).
             let src = s.source as HWND;
+            // SAFETY: `IsWindow` and `IsHungAppWindow` safely accept any HWND.
             if unsafe { IsWindow(src) } != 0 && unsafe { IsHungAppWindow(src) } == 0 {
+                // SAFETY: `src` is a live, non-hung game window handle.
                 unsafe {
                     // `s.style.1` may already carry `WS_EX_TOOLWINDOW` from the hook's
                     // `CreateWindowEx` containment: always clear it and toggle visibility
@@ -657,6 +683,8 @@ impl HostWindow {
     }
 
     fn data(&self) -> &WindowData {
+        // SAFETY: `self.wdata` is allocated in `attach_persistent`/`create_for_monitor` and only
+        // freed in `HostWindow::drop` after clearing `GWLP_USERDATA` or restoring `shell_win`.
         unsafe { &*self.wdata }
     }
 
@@ -666,6 +694,7 @@ impl HostWindow {
             slot.store(0, Ordering::Relaxed);
         }
         if self.confined.take().is_some() {
+            // SAFETY: Passing null to `ClipCursor` releases any active cursor confinement.
             unsafe { ClipCursor(std::ptr::null()) };
         }
     }
@@ -693,6 +722,7 @@ impl HostWindow {
     }
 
     pub fn is_minimized(&self) -> bool {
+        // SAFETY: `self.hwnd` is a live compositor window handle.
         unsafe { IsIconic(self.hwnd) != 0 }
     }
 
@@ -701,6 +731,7 @@ impl HostWindow {
     }
 
     pub fn move_to_bounds(&mut self, bounds: MonitorBounds) {
+        // SAFETY: `self.hwnd` is a live compositor window handle.
         unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -758,6 +789,7 @@ impl HostWindow {
 impl Drop for HostWindow {
     fn drop(&mut self) {
         if self.confined.is_some() {
+            // SAFETY: Passing null to `ClipCursor` releases any active cursor confinement.
             unsafe { ClipCursor(std::ptr::null()) };
         }
         let last_output = {
@@ -776,6 +808,7 @@ impl Drop for HostWindow {
                         post_borrowed_cursor_update();
                     }
                 } else {
+                    // SAFETY: `IDC_ARROW` is a built-in system cursor loaded with a null module handle.
                     unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
                     drop_game_cursor(old);
                 }
@@ -804,6 +837,8 @@ impl Drop for HostWindow {
                 keep_fullscreen: crate::has_pending_split_switch(),
                 defer_geometry: true,
             };
+            // SAFETY: `self.hwnd` is a live borrowed `shell_win` HWND and `params` lives on the
+            // stack for the synchronous `SendMessageW` call.
             unsafe {
                 SendMessageW(
                     self.hwnd,
@@ -814,10 +849,13 @@ impl Drop for HostWindow {
             }
             // If `SendMessageW` couldn't deliver (window already gone), drop `params.gpu` cleanly.
             drop(params.gpu.take());
+            // SAFETY: `IsWindow` safely accepts any HWND.
             if unsafe { IsWindow(self.hwnd) } == 0 {
                 drain_deferred_cursors();
             }
             unregister_borrowed_window(self.hwnd);
+            // SAFETY: `shell_win` released its borrow of `self.wdata` in `WM_APP_RESTORE_TO_SHELL`;
+            // we own the unique allocation and null it out after freeing.
             unsafe {
                 if !self.wdata.is_null() {
                     drop(Box::from_raw(self.wdata));
@@ -831,6 +869,8 @@ impl Drop for HostWindow {
         let stopped = self.gpu.as_mut().is_none_or(|g| g.stop());
         self.gpu = None;
         self.restore_shown_windows();
+        // SAFETY: `self.hwnd` is owned by this `HostWindow`; clearing `GWLP_USERDATA` prevents
+        // any later message from dereferencing `self.wdata` before freeing it and the owned icons.
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             if stopped {

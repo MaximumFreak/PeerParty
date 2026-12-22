@@ -72,11 +72,13 @@ pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
 
 /// True if `candidate` sits above `anchor` in the Win32 Z-order.
 pub(super) fn is_above(candidate: HWND, anchor: HWND) -> bool {
+    // SAFETY: `GetWindow` accepts any HWND and returns null when reaching the top of the Z-order.
     let mut cur = unsafe { GetWindow(anchor, GW_HWNDPREV) };
     while !cur.is_null() {
         if cur == candidate {
             return true;
         }
+        // SAFETY: `cur` is a non-null HWND returned by the previous `GetWindow` call.
         cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
     }
     false
@@ -95,15 +97,18 @@ pub(super) fn contain_window(
     bounds: MonitorBounds,
     hidden: bool,
 ) -> bool {
+    // SAFETY: `src` is checked non-null before querying `IsWindow` and `IsHungAppWindow`.
     if src.is_null() || unsafe { IsWindow(src) } == 0 || unsafe { IsHungAppWindow(src) } != 0 {
         return false;
     }
     // A window in front that's hidden, or tucked behind the session's, would hand the
     // foreground to the next window Windows finds when it goes, under the session's
     // (some other program): the session's takes it first.
+    // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
     if !hidden && unsafe { GetForegroundWindow() } == src {
         restore_dialog_focus(compositor, src, true);
     }
+    // SAFETY: `src` is a live, non-hung window handle and `compositor` is a valid compositor HWND.
     unsafe {
         let style = GetWindowLongW(src, GWL_STYLE) as u32;
         let want_style = (style & !GAME_CHROME) | WS_POPUP;
@@ -184,10 +189,13 @@ pub(super) fn contain_window(
 /// `is_above` only when `check_zorder` is true (foreground change, startup grace, or
 /// periodic safety check).
 pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, check_zorder: bool) {
+    // SAFETY: `src` is checked non-null before querying `IsWindow` and `IsHungAppWindow`.
     if src.is_null() || unsafe { IsWindow(src) } == 0 || unsafe { IsHungAppWindow(src) } != 0 {
         return;
     }
+    // SAFETY: `src` is a live non-hung window handle.
     if unsafe { GetWindowLongW(src, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0 {
+        // SAFETY: `src` is a live non-hung window handle.
         unsafe {
             SetWindowPos(
                 src,
@@ -200,9 +208,11 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, ch
             )
         };
     }
+    // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
     if unsafe { GetForegroundWindow() } == src {
         restore_dialog_focus(compositor, src, true);
     }
+    // SAFETY: `RECT` is plain-old-data; `src` and `compositor` are valid window handles.
     unsafe {
         let mut wr: RECT = std::mem::zeroed();
         let have_rect = GetWindowRect(src, &mut wr) != 0;
@@ -266,6 +276,7 @@ impl HostWindow {
             && old.thumbnail != 0
             && let Some(dwm) = dwm()
         {
+            // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
             unsafe { (dwm.unregister)(old.thumbnail) };
         }
         if let Some(slot) = self.surfaces.get_mut(i) {
@@ -285,6 +296,7 @@ impl HostWindow {
         }
         if self.confined == Some(i) {
             self.confined = None;
+            // SAFETY: Passing null to `ClipCursor` releases any active cursor confinement.
             unsafe { ClipCursor(std::ptr::null()) };
         }
         self.panes_dirty = true;
@@ -362,15 +374,18 @@ impl HostWindow {
             if old.thumbnail != 0
                 && let Some(dwm) = dwm()
             {
+                // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
                 unsafe { (dwm.unregister)(old.thumbnail) };
             }
         }
         if source == 0 {
             return;
         }
+        // SAFETY: `self.hwnd` is a live compositor window handle.
         let minimized = unsafe { IsIconic(self.hwnd) } != 0;
         if self.shown[i].is_none() {
             let src = source as HWND;
+            // SAFETY: `src` is non-zero; `GetWindowLongW` safely returns 0 on invalid handles.
             let style = unsafe {
                 (
                     GetWindowLongW(src, GWL_STYLE) as u32,
@@ -488,15 +503,18 @@ impl HostWindow {
             if old.thumbnail != 0
                 && let Some(dwm) = dwm()
             {
+                // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
                 unsafe { (dwm.unregister)(old.thumbnail) };
             }
         }
         if source == 0 {
             return;
         }
+        // SAFETY: `self.hwnd` is a live compositor window handle.
         let minimized = unsafe { IsIconic(self.hwnd) } != 0;
         if self.shown[i].is_none() {
             let src = source as HWND;
+            // SAFETY: `src` is non-zero; `GetWindowLongW` safely returns 0 on invalid handles.
             let style = unsafe {
                 (
                     GetWindowLongW(src, GWL_STYLE) as u32,
@@ -827,6 +845,7 @@ impl HostWindow {
         if s.drawn || !allow_dwm {
             if s.thumbnail != 0 {
                 if let Some(dwm) = dwm {
+                    // SAFETY: `s.thumbnail` is a registered non-zero DWM thumbnail handle owned by `s`.
                     unsafe { (dwm.unregister)(s.thumbnail) };
                 }
                 s.thumbnail = 0;
@@ -843,6 +862,7 @@ impl HostWindow {
             && let Some(dwm) = dwm
         {
             let mut thumb: Thumbnail = 0;
+            // SAFETY: `self.hwnd` is a live compositor HWND, `s.source` is its source window, and `&mut thumb` is valid.
             if unsafe { (dwm.register)(self.hwnd, s.source as HWND, &mut thumb) } >= 0 {
                 s.thumbnail = thumb;
             }
@@ -861,6 +881,7 @@ impl HostWindow {
             visible,
         );
         if let Some(dwm) = dwm.filter(|_| s.thumbnail != 0) {
+            // SAFETY: `s.thumbnail` is a registered non-zero DWM thumbnail handle and `&props` is valid.
             unsafe { (dwm.update)(s.thumbnail, &props) };
         }
     }
@@ -877,6 +898,7 @@ impl HostWindow {
             return;
         }
         if stage.is_none() {
+            // SAFETY: `self.hwnd` is a live compositor HWND; null rect invalidates the full client area.
             unsafe {
                 windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1)
             };
@@ -890,6 +912,7 @@ impl HostWindow {
             s.dwm_allowed = allow_dwm;
             if s.drawn || !allow_dwm {
                 if s.thumbnail != 0 {
+                    // SAFETY: `s.thumbnail` is a registered non-zero DWM thumbnail handle owned by `s`.
                     unsafe { (dwm.unregister)(s.thumbnail) };
                     s.thumbnail = 0;
                 }
@@ -902,6 +925,7 @@ impl HostWindow {
             );
             if visible && s.thumbnail == 0 {
                 let mut thumb: Thumbnail = 0;
+                // SAFETY: `self.hwnd` is a live compositor HWND, `s.source` is its source window, and `&mut thumb` is valid.
                 if unsafe { (dwm.register)(self.hwnd, s.source as HWND, &mut thumb) } >= 0 {
                     s.thumbnail = thumb;
                 }
@@ -920,6 +944,7 @@ impl HostWindow {
                     },
                     visible,
                 );
+                // SAFETY: `s.thumbnail` is a registered non-zero DWM thumbnail handle and `&props` is valid.
                 unsafe { (dwm.update)(s.thumbnail, &props) };
             }
         }
