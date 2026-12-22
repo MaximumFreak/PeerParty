@@ -1904,7 +1904,6 @@ dependencies = [
  "peerparty_host",
  "peerparty_input",
  "peerparty_layout",
- "peerparty_overlay",
  "peerparty_perf",
  "peerparty_protocol",
  "peerparty_rt",
@@ -1917,7 +1916,6 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
- "sha2",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -2018,7 +2016,6 @@ dependencies = [
  "peerparty_hook_xboxlive",
  "peerparty_protocol",
  "retour",
- "sha2",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -2083,8 +2080,6 @@ version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_base",
  "peerparty_hook_rt",
- "peerparty_protocol",
- "retour",
  "windows-sys 0.61.2",
 ]
 
@@ -2094,9 +2089,6 @@ version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
- "peerparty_protocol",
- "retour",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2134,7 +2126,6 @@ version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
- "retour",
  "windows-sys 0.61.2",
 ]
 
@@ -2393,7 +2384,6 @@ version = "2.0.0-beta.1"
 dependencies = [
  "eframe",
  "image",
- "peerparty_base",
  "peerparty_gfx",
  "peerparty_input",
  "peerparty_layout",
@@ -2494,7 +2484,6 @@ dependencies = [
  "peerparty_base",
  "peerparty_protocol",
  "peerparty_rt",
- "serde",
  "serde_json",
  "sha2",
  "windows-sys 0.61.2",

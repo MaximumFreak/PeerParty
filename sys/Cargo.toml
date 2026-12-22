@@ -11,7 +11,6 @@ image = { workspace = true, features = ["jpeg", "png"] }
 peerparty_base = { path = "../base" }
 peerparty_rt = { path = "../rt" }
 peerparty_protocol = { path = "../protocol" }
-serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 
@@ -23,7 +22,3 @@ libc = { workspace = true }
 
 [lints]
 workspace = true
-
-# Flagged by cargo-machete; deferred for removal on Windows when Cargo.lock can be updated.
-[package.metadata.cargo-machete]
-ignored = ["serde"]
