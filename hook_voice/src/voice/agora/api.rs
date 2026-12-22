@@ -141,13 +141,8 @@ fn handle_engine_lifecycle(
         "RtcEngine_registerEventHandler" => {
             if let Some(&handle_ptr) = buffers.first() {
                 let key = handle_ptr as usize;
-                if let Some(&cb) = st.event_handler_handles.get(&key)
-                    && !st
-                        .active_event_callbacks
-                        .iter()
-                        .any(|&c| std::ptr::fn_addr_eq(c, cb))
-                {
-                    st.active_event_callbacks.push(cb);
+                if st.event_handler_handles.contains_key(&key) {
+                    st.active_event_handlers.insert(key);
                 }
             }
             Some((0, ok_json()))
@@ -155,12 +150,9 @@ fn handle_engine_lifecycle(
         "RtcEngine_unregisterEventHandler" => {
             if let Some(&handle_ptr) = buffers.first() {
                 let key = handle_ptr as usize;
-                if let Some(&cb) = st.event_handler_handles.get(&key) {
-                    st.active_event_callbacks
-                        .retain(|&c| !std::ptr::fn_addr_eq(c, cb));
-                }
+                st.active_event_handlers.remove(&key);
             } else {
-                st.active_event_callbacks.clear();
+                st.active_event_handlers.clear();
             }
             Some((0, ok_json()))
         }
@@ -589,11 +581,14 @@ fn handle_media_and_streams(
         }
         "RtcEngine_sendStreamMessage" | "RtcEngineEx_sendStreamMessageEx" => {
             let stream_id = doc.get("streamId").as_i64().unwrap_or(1) as i32;
-            let len = doc
+            let requested = doc
                 .get_u64("length")
                 .map(|v| v as usize)
                 .or_else(|| buffer_lengths.first().map(|&v| v as usize))
                 .unwrap_or(0);
+            let len = buffer_lengths
+                .first()
+                .map_or(requested, |&v| requested.min(v as usize));
             if let Some(cid) = target_channel_id(st, doc)
                 && let Some(ch) = st.channels.get(&cid)
                 && let Some(&ptr) = buffers.first()
@@ -602,7 +597,7 @@ fn handle_media_and_streams(
                 && len <= super::state::MAX_STREAM_MSG_LEN
             {
                 // SAFETY: `buffers[0]` is a pinned byte buffer passed by the game to
-                // `CallIrisApi` with length `len`.
+                // `CallIrisApi`, clamped to `buffer_lengths[0]` when provided.
                 let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
                 let sent_ts = st.start_time.elapsed().as_millis() as u64;
                 let pkt = encode_stream_msg(stream_id, sent_ts, slice);
