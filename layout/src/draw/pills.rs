@@ -1,0 +1,380 @@
+use eframe::egui::{self, Color32, CornerRadius, Rect, Stroke, Vec2, pos2, vec2};
+use peerparty_protocol::session::{NormRect, PaneFit, VirtualAspect};
+
+use crate::controls::{paint_specular_top, pill_button, pill_button_icon};
+use crate::geometry::{move_pane_to_monitor, norm_to_egui, slot_monitor};
+use crate::{
+    LayoutStudio, PILL_BG, PLAYER_COLORS, PadMode, PlayerInfo, StudioAction, StudioInfo, pad, theme,
+};
+use peerparty_rt::t;
+use peerparty_ui_kit::fx;
+use peerparty_ui_kit::icons::{Glyph, Icon};
+use peerparty_ui_kit::theme::{TEXT2, WARN};
+
+impl LayoutStudio {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "pill overlay needs canvas metrics and shared UI hit regions"
+    )]
+    pub(super) fn draw_pane_pills(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        canvas_size: Vec2,
+        origin: Vec2,
+        bar_rect: Rect,
+        info: &StudioInfo,
+        order: &[usize],
+        shown: &[NormRect],
+        pictures: &[Option<NormRect>],
+        fixed_res: &[(usize, (u32, u32), (u32, u32))],
+        mon_count: usize,
+        style: pad::Style,
+        pad_browse: bool,
+        embedded: bool,
+        ui_blocked: &mut Vec<Rect>,
+        actions: &mut Vec<StudioAction>,
+    ) {
+        let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
+        for &i in order {
+            let pr = to_canvas(shown[i]);
+            let p_info = info.players.get(i);
+            let muted = p_info.is_some_and(|p| p.muted);
+            let gone = p_info.is_some_and(|p| p.gone);
+            let color = if gone {
+                TEXT2
+            } else {
+                PLAYER_COLORS[i % PLAYER_COLORS.len()]
+            };
+            let mut pill_y = pr.top() + 10.0;
+            if pr.intersects(bar_rect.expand(6.0)) && pill_y < bar_rect.bottom() + 8.0 {
+                pill_y = bar_rect.bottom() + 8.0;
+            }
+            let pill_x = (pr.left() + 10.0).min((pr.right() - 180.0).max(pr.left() + 6.0));
+            let max_pill_w = (pr.width() - 16.0).clamp(160.0, (screen.x - 24.0).max(160.0));
+            let is_sel = i == self.selected;
+            let show_pad = is_sel && pad_browse;
+            let compact = pr.width() < if show_pad { 440.0 } else { 360.0 };
+            let resp = egui::Area::new(egui::Id::unique(("studio-pill", i)))
+                .order(egui::Order::Middle)
+                .constrain(true)
+                .fixed_pos(pos2(pill_x, pill_y))
+                .show(ui.ctx(), |ui| {
+                    ui.set_max_width(max_pill_w);
+                    let bg_slot = ui.painter().add(egui::Shape::Noop);
+                    let out = egui::Frame::new()
+                        .fill(PILL_BG)
+                        .stroke(Stroke::new(
+                            if is_sel { 1.8 } else { 1.2 },
+                            if is_sel {
+                                color
+                            } else {
+                                color.gamma_multiply(0.75)
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                                self.draw_pane_pill_header(
+                                    ui, i, p_info, info, fixed_res, color, compact, max_pill_w,
+                                );
+                                self.draw_pane_pill_actions(
+                                    ui,
+                                    i,
+                                    pr,
+                                    pictures[i],
+                                    info.zoomed,
+                                    muted,
+                                    mon_count,
+                                    style,
+                                    show_pad,
+                                    compact,
+                                    embedded,
+                                    actions,
+                                );
+                            });
+                        });
+                    let pr_card = out.response.rect;
+                    let mut bg = vec![
+                        egui::Shadow {
+                            offset: [0, 5],
+                            blur: 16,
+                            spread: 0,
+                            color: Color32::from_black_alpha(95),
+                        }
+                        .as_shape(pr_card, 9.0)
+                        .into(),
+                    ];
+                    if is_sel {
+                        bg.push(fx::glow_shape(
+                            pr_card,
+                            9.0,
+                            color.gamma_multiply(0.24),
+                            12.0,
+                        ));
+                    }
+                    ui.painter().set(bg_slot, egui::Shape::Vec(bg));
+                    paint_specular_top(ui.painter(), pr_card, 9.0, if is_sel { 32 } else { 20 });
+                });
+            ui_blocked.push(resp.response.rect.expand(2.0));
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "header renders player name, resolution, and input badge"
+    )]
+    fn draw_pane_pill_header(
+        &self,
+        ui: &mut egui::Ui,
+        i: usize,
+        p_info: Option<&PlayerInfo>,
+        info: &StudioInfo,
+        fixed_res: &[(usize, (u32, u32), (u32, u32))],
+        color: Color32,
+        compact: bool,
+        max_pill_w: f32,
+    ) {
+        let pname = p_info
+            .map(|p| p.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let starting = p_info.is_some_and(|p| p.starting);
+        let gone = p_info.is_some_and(|p| p.gone);
+        let phys = self.slots[i]
+            .rect
+            .to_pane_rect(info.screen.0, info.screen.1);
+        let (vw, vh) =
+            self.slots[i].virtual_size_for(phys.width, phys.height, info.screen.0, info.screen.1);
+        // Player badge dot + name + live resolution readout.
+        let title = if compact || pname.is_empty() {
+            format!("P{}", i + 1)
+        } else {
+            format!("P{} · {pname}", i + 1)
+        };
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(title)
+                    .font(theme::strong(12.5))
+                    .color(color),
+            )
+            .truncate(),
+        );
+        if !compact {
+            let fixed = fixed_res.iter().find(|&&(idx, _, _)| idx == i);
+            let (res, res_col) = if gone {
+                (t!("overlay.seat_gone").to_string(), TEXT2)
+            } else if starting {
+                (t!("studio.starting").to_string(), TEXT2)
+            } else if let Some(&(_, (pw, ph), _)) = fixed {
+                (format!("{pw}×{ph} → {vw}×{vh}"), WARN)
+            } else {
+                (format!("{vw}×{vh}"), TEXT2)
+            };
+            ui.label(
+                egui::RichText::new(res)
+                    .font(theme::font(11.5))
+                    .color(res_col),
+            );
+            if let Some(inp) = p_info
+                .map(|p| p.input_summary.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                let max_inp_w = (max_pill_w - 28.0).max(60.0);
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    inp.to_string(),
+                    theme::strong(10.5),
+                    color,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(max_inp_w);
+                let gal = ui.painter().layout_job(job);
+                let (ir, iresp) = ui.allocate_exact_size(
+                    vec2((gal.size().x + 10.0).min(max_pill_w - 16.0), 17.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter()
+                    .rect_filled(ir, 5.0, color.gamma_multiply(0.16));
+                ui.painter()
+                    .with_clip_rect(ir.shrink2(vec2(3.0, 0.0)))
+                    .galley(
+                        pos2(ir.left() + 5.0, ir.center().y - gal.size().y / 2.0),
+                        gal,
+                        color,
+                    );
+                iresp.on_hover_text(inp);
+            }
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "renders per-pane quick action buttons inside the pill"
+    )]
+    fn draw_pane_pill_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        i: usize,
+        pr: Rect,
+        picture: Option<NormRect>,
+        zoomed: Option<usize>,
+        muted: bool,
+        mon_count: usize,
+        style: pad::Style,
+        show_pad: bool,
+        compact: bool,
+        embedded: bool,
+        actions: &mut Vec<StudioAction>,
+    ) {
+        if show_pad
+            && pill_button(
+                ui,
+                t!("studio.edit_pane"),
+                false,
+                true,
+                Some(Glyph::South),
+                style,
+                None,
+            )
+        {
+            self.pad.mode = PadMode::Adjust;
+            self.dirty = true;
+        }
+        let fit_txt = match self.slots[i].fit {
+            PaneFit::Fit => t!("studio.fit"),
+            PaneFit::Fill => t!("studio.fill"),
+            PaneFit::Stretch => t!("studio.stretch"),
+        };
+        let fit_label = if compact {
+            fit_txt.to_string()
+        } else {
+            format!("{}: {fit_txt}", t!("studio.scale_prefix"))
+        };
+        if pill_button(
+            ui,
+            &fit_label,
+            self.slots[i].fit != PaneFit::Fit,
+            false,
+            show_pad.then_some(Glyph::North),
+            style,
+            Some(t!("studio.tip_scale")),
+        ) {
+            self.slots[i].fit = self.slots[i].fit.next();
+            self.selected = i;
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        let asp_val = match self.slots[i].aspect {
+            VirtualAspect::MatchPane => t!("studio.aspect_match").to_string(),
+            VirtualAspect::Ratio { num, den } => format!("{num}:{den}"),
+        };
+        let asp_label = if compact {
+            asp_val
+        } else {
+            format!("{}: {asp_val}", t!("studio.ratio_prefix"))
+        };
+        if pill_button(
+            ui,
+            &asp_label,
+            self.slots[i].aspect != VirtualAspect::MatchPane,
+            false,
+            show_pad.then_some(Glyph::West),
+            style,
+            Some(t!("studio.tip_ratio")),
+        ) {
+            self.slots[i].aspect = self.slots[i].aspect.next();
+            self.selected = i;
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        if let Some(pic) = picture
+            && pill_button(
+                ui,
+                t!("studio.trim"),
+                false,
+                false,
+                None,
+                style,
+                Some(t!("studio.tip_trim")),
+            )
+        {
+            self.slots[i].rect = pic;
+            self.slots[i].keep_picture = true;
+            self.selected = i;
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        let rot_deg = self.slots[i].rotation_degrees();
+        let rot_lbl = format!("{rot_deg}°");
+        let rot_glyph = (show_pad && !(embedded && mon_count > 1)).then_some(Glyph::Back);
+        if pill_button_icon(
+            ui,
+            Icon::Refresh,
+            &rot_lbl,
+            rot_deg != 0,
+            false,
+            rot_glyph,
+            style,
+            Some(t!("studio.tip_rotate")),
+        ) {
+            self.slots[i].rotate_cw();
+            self.selected = i;
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+        let mute_txt = if muted {
+            t!("studio.muted")
+        } else {
+            t!("studio.sound")
+        };
+        if pill_button(
+            ui,
+            mute_txt,
+            muted,
+            false,
+            show_pad.then_some(Glyph::Lt),
+            style,
+            Some(t!("studio.tip_mute")),
+        ) {
+            self.selected = i;
+            actions.push(StudioAction::ToggleMute(i));
+            self.dirty = true;
+        }
+        if mon_count > 1 {
+            let cur_m = slot_monitor(&self.slots[i], mon_count);
+            let next_m = (cur_m + 1) % mon_count;
+            let move_lbl = format!("→ M{}", next_m + 1);
+            if pill_button(
+                ui,
+                &move_lbl,
+                false,
+                false,
+                None,
+                style,
+                Some(t!("studio.tip_move_monitor")),
+            ) {
+                move_pane_to_monitor(&mut self.slots, i, next_m, mon_count);
+                self.selected = i;
+                self.active_monitor = next_m;
+                actions.push(StudioAction::Commit(self.slots.clone()));
+                self.dirty = true;
+            }
+        }
+        if (!compact || show_pad)
+            && pr.width() >= 220.0
+            && pill_button(
+                ui,
+                t!("studio.zoom"),
+                zoomed == Some(i),
+                false,
+                show_pad.then_some(Glyph::Rt),
+                style,
+                Some(t!("studio.tip_zoom")),
+            )
+        {
+            actions.push(StudioAction::ToggleZoom(i));
+            self.dirty = true;
+        }
+    }
+}
