@@ -20,7 +20,7 @@
 // Linux's alone and unused there.
 #![cfg_attr(
     not(unix),
-    allow(dead_code, unused_imports, reason = "used only on Unix targets")
+    expect(dead_code, unused_imports, reason = "used only on Unix targets")
 )]
 
 pub use peerparty_rt::linux_display as display;

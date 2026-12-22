@@ -81,10 +81,6 @@ fn present_d3d12(
     Ok(None)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "keeps D3D11 virtual-swapchain present state explicit"
-)]
 fn present_d3d11(
     ring: &mut Option<SharedD3d11Ring>,
     overlay: &mut Option<Option<d3d11::Renderer>>,

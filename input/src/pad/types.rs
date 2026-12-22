@@ -69,7 +69,7 @@ pub enum DeviceKind {
     FlightStick,
     #[cfg_attr(
         not(windows),
-        allow(dead_code, reason = "used only on Windows targets")
+        expect(dead_code, reason = "used only on Windows targets")
     )]
     Joystick,
 }

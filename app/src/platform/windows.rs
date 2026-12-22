@@ -325,7 +325,7 @@ pub fn physical_on_screen(x: i32, y: i32) -> bool {
 
 /// Whether a point (egui points, at `dpi` or the system's scale) is on a monitor connected
 /// now: a window put back where it was on a monitor since unplugged would be out of reach.
-#[allow(dead_code, reason = "kept for Windows window-bounds placement checks")]
+#[expect(dead_code, reason = "kept for Windows window-bounds placement checks")]
 pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
     if !x.is_finite() || !y.is_finite() {
         return false;

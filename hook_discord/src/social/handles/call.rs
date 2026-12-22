@@ -1,6 +1,6 @@
 //! Call and CallInfoHandle FFI implementations.
 
-#![allow(non_snake_case, reason = "vendor C ABI PascalCase naming")]
+#![expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
 
 use std::ffi::c_void;
 

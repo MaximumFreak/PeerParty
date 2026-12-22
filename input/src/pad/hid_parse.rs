@@ -396,7 +396,7 @@ pub(in crate::pad) fn should_keep_ig(
 #[cfg(any(windows, test))]
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 pub(in crate::pad) fn ig_index_in_path(path: &str) -> Option<u8> {
     let lower = path.to_ascii_lowercase();

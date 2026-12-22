@@ -71,10 +71,6 @@ unsafe fn collapse_single_bo_fds(fds: &[c_int], plane_count: usize) -> Option<Ra
     Some(fds[0])
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "internal helper mirrors EGL/GL export parameters directly"
-)]
 unsafe fn create_egl_slot(
     gl: &GlFuncs,
     egl_dpy: *mut c_void,
@@ -419,10 +415,6 @@ type VkMemSlotBuild = (
     [DmabufPlane; MAX_PLANES],
 );
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "internal helper mirrors Vulkan-to-GL memory import parameters directly"
-)]
 unsafe fn build_vk_mem_slots(
     gl: &GlFuncs,
     alloc: &GlxVkAllocator,

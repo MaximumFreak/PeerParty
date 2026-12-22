@@ -532,7 +532,7 @@ impl Pads {
     /// evdev `FF_RUMBLE` or Windows `XInputSetState`).
     #[cfg_attr(
         not(any(target_os = "linux", windows)),
-        allow(unused_variables, reason = "used only on Linux and Windows")
+        expect(unused_variables, reason = "used only on Linux and Windows")
     )]
     pub fn rumble(&mut self, haptic: Haptic) {
         #[cfg(target_os = "linux")]

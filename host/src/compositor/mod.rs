@@ -126,7 +126,7 @@ pub struct CompositorWindow {
 impl CompositorWindow {
     /// The layout alone, for `count` copies on a single monitor `bounds` (no windows:
     /// tests, and where there's none to make).
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     pub fn new(layout: LayoutPreset, bounds: MonitorBounds, count: usize) -> CompositorWindow {
         Self::new_multi(layout, vec![bounds], count)
     }
@@ -384,7 +384,7 @@ impl CompositorWindow {
     }
 
     /// Each copy's pane in its hosting monitor's client area (what the games are told the size of).
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     pub fn panes(&self) -> &[PaneRect] {
         &self.panes
     }
@@ -502,7 +502,7 @@ impl CompositorWindow {
     }
 
     /// The pane under a point of monitor 0's client area.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     pub fn pane_at(&self, x: i32, y: i32) -> Option<usize> {
         self.pane_at_on(0, x, y)
     }
@@ -596,7 +596,7 @@ impl CompositorWindow {
     }
 
     /// The anchor window moved, was resized or went to another monitor.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     pub fn set_bounds(&mut self, bounds: MonitorBounds) {
         if bounds != self.monitors[0] {
             self.monitors[0] = bounds;

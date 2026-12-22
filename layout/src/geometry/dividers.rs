@@ -256,10 +256,6 @@ pub(crate) fn peer_edges(
     out
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "resize drag needs screen dimensions, edges, and snap settings"
-)]
 pub(crate) fn apply_resize_drag(
     slots: &[PaneSlot],
     pane: usize,

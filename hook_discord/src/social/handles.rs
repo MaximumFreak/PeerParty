@@ -1,7 +1,7 @@
 //! Opaque handle FFI implementations (`Init`, `Drop`, `Clone`, getters, setters)
 //! for all Discord Social SDK value/handle structs in `cdiscord.h`.
 
-#![allow(non_snake_case, reason = "vendor C ABI PascalCase naming")]
+#![expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
 
 use std::any::TypeId;
 use std::collections::HashMap;

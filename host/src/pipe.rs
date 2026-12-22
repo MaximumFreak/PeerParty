@@ -85,7 +85,7 @@ pub struct Pipe {
     pub(crate) tx: Sender<WriterCmd>,
     shutdown: Arc<AtomicBool>,
     wakeup: PipeWakeup,
-    #[allow(
+    #[expect(
         dead_code,
         reason = "holds platform pipe state for connection lifetime"
     )]

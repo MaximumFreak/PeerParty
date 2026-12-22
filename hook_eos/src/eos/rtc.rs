@@ -24,7 +24,7 @@
 //! Tested from two Python copies on the EOS SDK (tests/sdk/eos_rtc_test.py); not
 //! yet in a game.
 
-#![allow(
+#![expect(
     non_snake_case,
     reason = "EOS C ABI exports follow vendor PascalCase naming"
 )]

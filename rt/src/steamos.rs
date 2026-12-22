@@ -74,7 +74,7 @@ pub fn should_open_steam_keyboard(
 /// Only falls back to `xdg-open` inside Gamescope so desktop sessions never cold-launch Steam.
 #[cfg_attr(
     not(target_os = "linux"),
-    allow(unused_variables, reason = "used only on Linux targets")
+    expect(unused_variables, reason = "used only on Linux targets")
 )]
 pub fn open_steam_keyboard(in_gamescope: bool) {
     #[cfg(target_os = "linux")]

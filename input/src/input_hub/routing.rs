@@ -118,7 +118,7 @@ pub struct KbmDeviceInfo {
 #[derive(Clone)]
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 pub struct DirectKbTarget {
     pub instance_idx: usize,
@@ -131,7 +131,7 @@ pub struct DirectKbTarget {
 #[derive(Clone)]
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 pub struct DirectMouseTarget {
     pub mapping: std::sync::Arc<InputMapping>,
@@ -150,7 +150,7 @@ pub struct DirectMouseTarget {
 #[derive(Clone, Default)]
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 pub struct DirectRouting {
     pub keyboards: HashMap<u64, DirectKbTarget>,
@@ -557,7 +557,7 @@ pub(super) fn modifier(vk: u8) -> bool {
 /// yet: an evdev reader would make these.)
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RawEvent {

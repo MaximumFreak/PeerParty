@@ -447,10 +447,6 @@ pub(in crate::inet) fn on_packet_relayed_into(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "packet dispatch helper forwards split caller context without extra wrapper struct"
-)]
 fn handle_init_packet(
     sh: &Arc<Shared>,
     reg: SessionRegistry<'_>,
@@ -580,10 +576,6 @@ fn handle_cookie_packet(
     s.on_cookie(&pkt.target, pkt.cookie, cx, now);
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "packet dispatch helper forwards split caller context without extra wrapper struct"
-)]
 fn handle_confirm_packet(
     sh: &Arc<Shared>,
     reg: SessionRegistry<'_>,

@@ -1,6 +1,6 @@
 //! Agora RTC Iris C ABI exports (`AgoraRtcWrapper.dll`, 64-bit).
 
-#![allow(non_snake_case, reason = "mirrors Agora Iris C ABI export names")]
+#![expect(non_snake_case, reason = "mirrors Agora Iris C ABI export names")]
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};

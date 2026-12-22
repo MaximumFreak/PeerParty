@@ -590,7 +590,7 @@ crate::sys::ffi::ffi_fn! {
 /// asks; there's no 32-bit Vivox stand-in.)
 #[cfg_attr(
     not(target_arch = "x86_64"),
-    allow(dead_code, reason = "used only on x86_64 targets")
+    expect(dead_code, reason = "used only on x86_64 targets")
 )]
 pub fn importers_patched(base: usize) -> usize {
     crate::sys::lock(&STATE.importers)

@@ -4,7 +4,7 @@
 //! All SDK functions and callbacks use the C calling convention (`__cdecl` on x86
 //! Windows, Win64 on x86_64 Windows, SysV on non-Windows), i.e. Rust's `extern "C"`.
 
-#![allow(dead_code, reason = "mirrors vendor C ABI declarations")]
+#![expect(dead_code, reason = "mirrors vendor C ABI declarations")]
 
 use std::ffi::{c_char, c_void};
 

@@ -115,7 +115,10 @@ pub fn known_roots() -> Roots {
 /// Resolves Windows user-profile save folders inside a Proton `compatdata` or Wine prefix
 /// (`drive_c/users/steamuser` or `drive_c/users/<USER>`) so save isolation & backup work
 /// natively on Linux and SteamOS.
-#[cfg_attr(windows, allow(dead_code, reason = "used only on non-Windows targets"))]
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "used only on non-Windows targets")
+)]
 pub(super) fn wine_prefix_roots(
     compat_data: Option<&Path>,
     wineprefix: Option<&Path>,

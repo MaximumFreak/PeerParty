@@ -21,7 +21,7 @@
 
 #![cfg_attr(
     not(target_os = "linux"),
-    allow(dead_code, unused_imports, reason = "used only on Linux targets")
+    expect(dead_code, unused_imports, reason = "used only on Linux targets")
 )]
 
 use crate::pad::{

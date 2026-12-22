@@ -33,7 +33,7 @@ pub struct Shared {
     map: HANDLE,
     /// The mapping itself (its view is `view`), held for as long as this is.
     #[cfg(unix)]
-    #[allow(dead_code, reason = "holds mmap alive for view pointer lifetime")]
+    #[expect(dead_code, reason = "holds mmap alive for view pointer lifetime")]
     map: peerparty_rt::mmap::Mmap,
     view: *mut u8,
     capacity: usize,

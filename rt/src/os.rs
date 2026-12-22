@@ -29,7 +29,6 @@ pub use linux::{
     usual_data_dir,
 };
 
-#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 pub mod linux {
     use std::path::{Path, PathBuf};
 

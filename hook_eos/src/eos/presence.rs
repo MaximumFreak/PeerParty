@@ -7,7 +7,7 @@
 //! `JoinGameAccepted` as that callback, the way a friend's "Join game" from the Epic
 //! overlay would (see net.rs and invite.rs for which SDK takes an invite).
 
-#![allow(
+#![expect(
     non_snake_case,
     reason = "EOS C ABI exports follow vendor PascalCase naming"
 )]

@@ -131,7 +131,7 @@ impl RemoteState {
     }
 
     #[cfg(test)]
-    #[allow(dead_code, reason = "test-only reset helper")]
+    #[expect(dead_code, reason = "test-only reset helper")]
     fn reset(&self) {
         self.told.store(false, Ordering::Relaxed);
         self.noted.store(false, Ordering::Relaxed);

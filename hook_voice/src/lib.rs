@@ -6,7 +6,7 @@
 pub(crate) use peerparty_hook_input as input;
 #[cfg_attr(
     not(target_arch = "x86_64"),
-    allow(unused_imports, reason = "used only on x86_64 targets")
+    expect(unused_imports, reason = "used only on x86_64 targets")
 )]
 pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys};
 
@@ -14,7 +14,7 @@ pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys};
 pub(crate) use peerparty_hook_rt::host::swap;
 #[cfg_attr(
     not(target_arch = "x86_64"),
-    allow(unused_imports, reason = "used only on x86_64 targets")
+    expect(unused_imports, reason = "used only on x86_64 targets")
 )]
 pub(crate) use peerparty_hook_rt::host::{ipc, net};
 
@@ -26,7 +26,7 @@ pub struct UgsBridge {
 
 #[cfg_attr(
     not(target_arch = "x86_64"),
-    allow(dead_code, reason = "used only on x86_64 targets")
+    expect(dead_code, reason = "used only on x86_64 targets")
 )]
 pub(crate) mod ugs {
     pub fn wanted() -> bool {
@@ -35,7 +35,7 @@ pub(crate) mod ugs {
 }
 #[cfg_attr(
     not(target_arch = "x86_64"),
-    allow(unused_imports, reason = "used only on x86_64 targets")
+    expect(unused_imports, reason = "used only on x86_64 targets")
 )]
 pub(crate) use peerparty_hook_window as window;
 

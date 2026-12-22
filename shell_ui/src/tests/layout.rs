@@ -127,7 +127,7 @@ fn stage_rect_for_aspect_preserves_target_monitor_aspect_ratio() {
 #[test]
 fn off_monitor_esc_does_not_dismiss_shell_ui() {
     struct UnixInputGuard(
-        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
         std::sync::MutexGuard<'static, ()>,
     );
     impl Drop for UnixInputGuard {
@@ -259,7 +259,7 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
 #[test]
 fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
     struct UnixInputGuard(
-        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
         std::sync::MutexGuard<'static, ()>,
     );
     impl Drop for UnixInputGuard {
@@ -471,7 +471,7 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
 #[test]
 fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
     struct CleanupGuard(
-        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
         std::sync::MutexGuard<'static, ()>,
     );
     impl Drop for CleanupGuard {
@@ -607,7 +607,7 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
 #[test]
 fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter() {
     struct CleanupGuard(
-        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
         std::sync::MutexGuard<'static, ()>,
     );
     impl Drop for CleanupGuard {

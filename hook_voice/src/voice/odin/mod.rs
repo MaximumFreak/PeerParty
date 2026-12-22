@@ -6,7 +6,7 @@
 
 #[cfg_attr(
     not(target_arch = "x86_64"),
-    allow(dead_code, reason = "used only on x86_64 targets")
+    expect(dead_code, reason = "used only on x86_64 targets")
 )]
 mod state;
 

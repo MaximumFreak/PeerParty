@@ -161,7 +161,7 @@ pub(crate) use com_call_sret;
 
 #[path = "com_dxgi.rs"]
 mod com_dxgi;
-#[allow(unused_imports, reason = "re-exported for crate::video::com consumers")]
+#[expect(unused_imports, reason = "re-exported for crate::video::com consumers")]
 pub(crate) use com_dxgi::*;
 
 #[cfg(test)]

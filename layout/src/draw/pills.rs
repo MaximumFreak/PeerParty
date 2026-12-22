@@ -12,10 +12,6 @@ use peerparty_ui_kit::icons::{Glyph, Icon};
 use peerparty_ui_kit::theme::{TEXT2, WARN};
 
 impl LayoutStudio {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "pill overlay needs canvas metrics and shared UI hit regions"
-    )]
     pub(super) fn draw_pane_pills(
         &mut self,
         ui: &mut egui::Ui,
@@ -122,10 +118,6 @@ impl LayoutStudio {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "header renders player name, resolution, and input badge"
-    )]
     fn draw_pane_pill_header(
         &self,
         ui: &mut egui::Ui,
@@ -208,10 +200,6 @@ impl LayoutStudio {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "renders per-pane quick action buttons inside the pill"
-    )]
     fn draw_pane_pill_actions(
         &mut self,
         ui: &mut egui::Ui,

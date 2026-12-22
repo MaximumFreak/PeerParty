@@ -133,7 +133,7 @@ unsafe impl Send for RootCa {}
 unsafe impl Sync for RootCa {}
 
 pub(super) struct Cert {
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     context: *mut CERT_CONTEXT,
     pub(super) encoded: Vec<u8>,
     /// Borrowed from `RootCa` (never freed per leaf cert).

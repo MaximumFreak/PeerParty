@@ -49,7 +49,7 @@ pub struct ResolvedRunner {
 }
 
 /// Standard Steam root locations on Linux and SteamOS (native + Flatpak).
-#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn default_steam_roots(home: &Path) -> Vec<PathBuf> {
     [
         home.join(".local/share/Steam"),
@@ -323,7 +323,7 @@ const PV_RESERVED_PREFIXES: &[&str] = &[
 ];
 
 /// Returns `true` when `path` lies under a `pressure-vessel` reserved container prefix.
-#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn is_container_reserved_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
     PV_RESERVED_PREFIXES
@@ -336,7 +336,7 @@ pub fn is_container_reserved_path(path: &Path) -> bool {
 /// container prefixes) with `:` for `STEAM_COMPAT_MOUNTS` so Steam Linux Runtime's
 /// `pressure-vessel` bind-mounts external libraries (e.g. SD cards) and symlink targets
 /// outside `$HOME`.
-#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn compat_mounts_for_paths(home: &Path, paths: &[&Path]) -> Option<String> {
     let canon = |p: &Path| {
         #[cfg(unix)]
@@ -375,7 +375,7 @@ pub fn compat_mounts_for_paths(home: &Path, paths: &[&Path]) -> Option<String> {
 
 /// Merges colon-separated `STEAM_COMPAT_MOUNTS` entries, preserving existing order and
 /// deduplicating paths so host-exported or user-configured mounts are never overwritten.
-#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn merge_compat_mounts(existing: Option<&str>, extra: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for src in existing.into_iter().chain(std::iter::once(extra)) {
@@ -629,7 +629,7 @@ fn resolve_for_exe_with_xdg(
 
 /// Searches standard Linux/SteamOS locations for the Windows `peerparty.exe` helper binary
 /// used inside Proton/Wine to inject `peerparty_hook.dll`.
-#[cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 pub fn find_windows_exe(
     env_var: Option<PathBuf>,
     self_exe: Option<PathBuf>,

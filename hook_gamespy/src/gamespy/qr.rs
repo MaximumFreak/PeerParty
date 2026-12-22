@@ -534,7 +534,7 @@ pub fn registry() -> &'static ServerRegistry {
 
 /// Returns the bound QR2/QR1 UDP port.
 #[cfg(test)]
-#[allow(dead_code, reason = "test-only port helper")]
+#[expect(dead_code, reason = "test-only port helper")]
 pub(crate) fn qr_port() -> u16 {
     QR_PORT.load(Ordering::Relaxed)
 }

@@ -1,6 +1,6 @@
 //! Channel, Guild, Relationship, UserApplicationProfile, and User handle FFI implementations.
 
-#![allow(non_snake_case, reason = "vendor C ABI PascalCase naming")]
+#![expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
 
 use crate::sys::ffi::ffi_fn;
 

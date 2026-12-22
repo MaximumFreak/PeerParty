@@ -5,8 +5,6 @@
 //! `peerparty_vk_proto::vk_ffi`; this module adds only the Khronos loader-layer handshake
 //! types specific to `libpeerparty_vk_layer.so`.
 
-#![allow(dead_code, reason = "mirrors Vulkan C ABI declarations")]
-
 use std::ffi::{c_char, c_void};
 
 pub use peerparty_vk_proto::vk_ffi::*;

@@ -168,7 +168,7 @@ struct DnsQueryResult {
 /// Winsock `HOSTENT` layout (winsock2.h): `h_name`, `h_aliases`, `h_addrtype`,
 /// `h_length`, `h_addr_list`.
 #[repr(C)]
-#[allow(dead_code, reason = "mirrors C ABI Winsock hostent layout")]
+#[expect(dead_code, reason = "mirrors C ABI Winsock hostent layout")]
 struct HostEnt {
     name: *const i8,
     aliases: *const *const i8,

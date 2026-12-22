@@ -50,7 +50,7 @@ pub use focus::{
     clean_forwarded_key_lparam, should_suppress_capture_changed, should_suppress_focus_loss,
     spoof_focus_hwnd, spoof_foreground_call, spoof_raw_input_wparam, upgrade_raw_input_device,
 };
-#[cfg_attr(not(test), allow(unused_imports, reason = "used only by unit tests"))]
+#[cfg_attr(not(test), expect(unused_imports, reason = "used only by unit tests"))]
 pub use messages::{forwarded_key, log_mouse, post_forwarded_input, track_mouse_flags};
 pub use placement::sync_window_size;
 #[cfg(test)]

@@ -17,7 +17,7 @@
 //! Pure coordinate/scale/output-selection helpers compile and run unit tests on both
 //! Windows and Linux; the Wayland event loop and Vulkan surface creation are Unix-only.
 
-#![cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
+#![cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
 
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 

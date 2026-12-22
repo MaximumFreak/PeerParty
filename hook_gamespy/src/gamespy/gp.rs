@@ -836,21 +836,21 @@ fn serve_gstats_conn(mut stream: TcpStream) {
 
 /// Returns the bound GPCM TCP port.
 #[cfg(test)]
-#[allow(dead_code, reason = "test-only port helper")]
+#[expect(dead_code, reason = "test-only port helper")]
 pub(crate) fn gpcm_port() -> u16 {
     GPCM_PORT.load(Ordering::Relaxed)
 }
 
 /// Returns the bound GPSP TCP port.
 #[cfg(test)]
-#[allow(dead_code, reason = "test-only port helper")]
+#[expect(dead_code, reason = "test-only port helper")]
 pub(crate) fn gpsp_port() -> u16 {
     GPSP_PORT.load(Ordering::Relaxed)
 }
 
 /// Returns the bound GameStats TCP port.
 #[cfg(test)]
-#[allow(dead_code, reason = "test-only port helper")]
+#[expect(dead_code, reason = "test-only port helper")]
 pub(crate) fn gstats_port() -> u16 {
     GSTATS_PORT.load(Ordering::Relaxed)
 }

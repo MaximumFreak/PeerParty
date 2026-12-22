@@ -96,7 +96,7 @@ pub(super) type LatencySleep =
     unsafe extern "system" fn(usize, u64, *mut VkLatencySleepInfoNV) -> i32;
 pub(super) type GetLatencyTimings =
     unsafe extern "system" fn(usize, u64, *mut VkGetLatencyMarkerInfoNV);
-#[allow(
+#[expect(
     dead_code,
     reason = "reserved Vulkan semaphore signal entry point signature"
 )]

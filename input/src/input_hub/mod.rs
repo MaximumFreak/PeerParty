@@ -783,7 +783,7 @@ impl InputHub {
     /// Writes each copy's block from its assignment (`route`). A copy given a keyboard
     /// and mouse starts the raw input reader; its mouse's cursor is kept inside the
     /// copy's screen.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     pub fn publish<I: InputInstance>(&mut self, instances: &mut [I], overlay_open: bool) {
         let open = vec![overlay_open; instances.len()];
         let held = vec![false; instances.len()];

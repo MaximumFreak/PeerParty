@@ -262,10 +262,6 @@ fn handle_sparkline_scrub(ui: &egui::Ui, resp: &Response, scrub_id: egui::Id, n:
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "sparkline tooltip helper receives layout geometry and inspected sample"
-)]
 fn paint_sparkline_tooltip(
     ui: &egui::Ui,
     resp: &Response,

@@ -230,10 +230,6 @@ impl LayoutStudio {
         (events, moved, pressed_now, released_now, close_asked)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "GPU render helper receives per-tick input and frame state"
-    )]
     fn render_gpu_layer(
         &mut self,
         screen: Vec2,
@@ -304,10 +300,6 @@ impl LayoutStudio {
         (layer, out.textures_delta)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "software render helper receives per-tick input and frame state"
-    )]
     fn render_software_layer(
         &mut self,
         bounds: ScreenRect,

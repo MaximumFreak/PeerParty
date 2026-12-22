@@ -1,7 +1,7 @@
 //! `Discord_Client_*` and global callback-pump FFI entry points for the
 //! Discord Social SDK (`discord_partner_sdk.dll`).
 
-#![allow(non_snake_case, reason = "vendor C ABI PascalCase naming")]
+#![expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
 
 pub(super) use std::collections::{BTreeMap, HashMap};
 pub(super) use std::ffi::c_void;

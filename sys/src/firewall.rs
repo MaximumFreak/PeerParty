@@ -28,7 +28,7 @@
 // The rules' matching is built everywhere; only Windows reads and changes them.
 #![cfg_attr(
     not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 
 use std::path::Path;

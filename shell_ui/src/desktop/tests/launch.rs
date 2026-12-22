@@ -494,5 +494,5 @@ fn play_split_in_embedded_live_session_queues_switch_before_linux_handoff() {
 }
 
 // Keep unused import check clean when Category is referenced elsewhere.
-#[allow(dead_code, reason = "keeps module-level imports concise")]
+#[expect(dead_code, reason = "keeps module-level imports concise")]
 const _CAT: Option<Category> = None;

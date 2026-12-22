@@ -15,10 +15,6 @@ use peerparty_ui_kit::icons::Glyph;
 use peerparty_ui_kit::theme::{ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, WARN};
 
 impl LayoutStudio {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "overlay painter needs layout geometry and drag state"
-    )]
     pub(super) fn paint_canvas_overlay(
         &self,
         ui: &mut egui::Ui,
@@ -77,10 +73,6 @@ impl LayoutStudio {
         );
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "draws frame border, handles, bars, and swap hint per pane"
-    )]
     fn paint_pane_frames(
         &self,
         p: &egui::Painter,
@@ -180,10 +172,6 @@ impl LayoutStudio {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "renders controller adjust mode card over the selected pane"
-    )]
     fn paint_adjust_card(
         &self,
         ui: &mut egui::Ui,

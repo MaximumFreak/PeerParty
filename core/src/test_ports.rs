@@ -122,7 +122,7 @@ fn ephemeral() -> &'static [(u32, u32)] {
 /// each after a colon.
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 fn parse_netsh(text: &str) -> Option<(u32, u32)> {
     let mut nums = text
@@ -134,7 +134,10 @@ fn parse_netsh(text: &str) -> Option<(u32, u32)> {
 }
 
 /// `ip_local_port_range`: the first and last port, inclusive.
-#[cfg_attr(windows, allow(dead_code, reason = "used only on non-Windows targets"))]
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "used only on non-Windows targets")
+)]
 fn parse_linux(text: &str) -> Option<(u32, u32)> {
     let mut nums = text.split_whitespace().map(|v| v.parse::<u32>().ok());
     let (first, last) = (nums.next()??, nums.next()??);

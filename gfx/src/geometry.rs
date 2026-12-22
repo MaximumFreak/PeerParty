@@ -74,7 +74,7 @@ pub fn fit_aspect(pane: PaneRect, src_w: u32, src_h: u32) -> PaneRect {
 /// thumbnail source size.
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 pub fn effective_source_size(
     client: (u32, u32),
@@ -257,7 +257,7 @@ pub fn map_point_to_source_uv(
 
 /// Maps a point `(cx, cy)` in compositor client coordinates inside fitted thumbnail rect
 /// `dest` to target window client coordinates `(gx, gy)` in `0..src_w` × `0..src_h`.
-#[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub fn map_point_to_source(
     cx: i32,
     cy: i32,
@@ -274,7 +274,7 @@ pub fn map_point_to_source(
 /// because DWM thumbnails composite above DirectComposition (`IDCompositionTarget`).
 #[cfg_attr(
     not(any(windows, test)),
-    allow(dead_code, reason = "used only on Windows or in tests")
+    expect(dead_code, reason = "used only on Windows or in tests")
 )]
 pub fn dwm_thumbnail_visible(allow_dwm: bool, stage_active: bool, dest: PaneRect) -> bool {
     allow_dwm && !stage_active && dest.width > 0 && dest.height > 0
@@ -467,7 +467,7 @@ pub fn clamp_rect_to_bounds(rect: PaneRect, bounds: (u32, u32)) -> Option<[u32; 
 /// covering every pixel of `size`.
 #[cfg_attr(
     not(any(windows, test)),
-    allow(dead_code, reason = "used only on Windows or in tests")
+    expect(dead_code, reason = "used only on Windows or in tests")
 )]
 pub fn should_skip_d3d11_clear(
     dcomp_active: bool,
