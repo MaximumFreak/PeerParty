@@ -244,35 +244,65 @@ fn advanced_layers(ui: &mut egui::Ui, net: bool, o: &mut GameOptions) {
 /// shows the copies (`PEERPARTY_COMPOSITOR`).
 fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
     widgets::section(ui, t!("game.adv_split"));
-    let mut sync = !o.split_no_sync;
-    let sync_changed = ui
+    advanced_split_sync_and_fps(ui, o);
+    ui.add_space(6.0);
+    advanced_split_render_scale(ui, o);
+    ui.add_space(6.0);
+    if split_toggle_row(
+        ui,
+        !o.split_no_upscale,
+        t!("game.adv_upscale"),
+        t!("game.adv_upscale_sub"),
+    ) {
+        o.split_no_upscale = !o.split_no_upscale;
+    }
+    ui.add_space(6.0);
+    if split_toggle_row(
+        ui,
+        !o.split_no_vram_budget,
+        t!("game.adv_vram_budget"),
+        t!("game.adv_vram_budget_sub"),
+    ) {
+        o.split_no_vram_budget = !o.split_no_vram_budget;
+    }
+    ui.add_space(6.0);
+    if split_toggle_row(
+        ui,
+        !o.split_no_cpu_balance,
+        t!("game.adv_cpu_balance"),
+        t!("game.adv_cpu_balance_sub"),
+    ) {
+        o.split_no_cpu_balance = !o.split_no_cpu_balance;
+    }
+    ui.add_space(6.0);
+    advanced_split_stagger_and_compositor(ui, o);
+    screen_methods(ui, o);
+}
+
+fn split_toggle_row(ui: &mut egui::Ui, mut on: bool, label: &str, sub: &str) -> bool {
+    let changed = ui
         .horizontal(|ui| {
-            let c = widgets::switch(ui, &mut sync).changed();
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(t!("game.adv_sync"))
-                        .size(13.0)
-                        .color(TEXT2),
-                )
-                .wrap(),
-            );
+            let c = widgets::switch(ui, &mut on).changed();
+            ui.add(egui::Label::new(egui::RichText::new(label).size(13.0).color(TEXT2)).wrap());
             c
         })
         .inner;
-    if sync_changed {
-        o.split_no_sync = !sync;
+    ui.add(egui::Label::new(egui::RichText::new(sub).size(12.0).color(TEXT3)).wrap());
+    changed
+}
+
+fn advanced_split_sync_and_fps(ui: &mut egui::Ui, o: &mut GameOptions) {
+    if split_toggle_row(
+        ui,
+        !o.split_no_sync,
+        t!("game.adv_sync"),
+        t!("game.adv_sync_sub"),
+    ) {
+        o.split_no_sync = !o.split_no_sync;
         if o.split_no_sync && o.split_fps.sync_divisor() > 1 {
             o.split_fps = peerparty_rt::launch_types::FpsCap::Display;
         }
     }
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(t!("game.adv_sync_sub"))
-                .size(12.0)
-                .color(TEXT3),
-        )
-        .wrap(),
-    );
     ui.add_space(6.0);
     ui.label(
         egui::RichText::new(t!("game.adv_fps"))
@@ -315,7 +345,9 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
         )
         .wrap(),
     );
-    ui.add_space(6.0);
+}
+
+fn advanced_split_render_scale(ui: &mut egui::Ui, o: &mut GameOptions) {
     ui.label(
         egui::RichText::new(t!("game.adv_render_scale"))
             .size(13.0)
@@ -362,88 +394,9 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
         )
         .wrap(),
     );
-    ui.add_space(6.0);
-    let mut upscale = !o.split_no_upscale;
-    let upscale_changed = ui
-        .horizontal(|ui| {
-            let c = widgets::switch(ui, &mut upscale).changed();
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(t!("game.adv_upscale"))
-                        .size(13.0)
-                        .color(TEXT2),
-                )
-                .wrap(),
-            );
-            c
-        })
-        .inner;
-    if upscale_changed {
-        o.split_no_upscale = !upscale;
-    }
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(t!("game.adv_upscale_sub"))
-                .size(12.0)
-                .color(TEXT3),
-        )
-        .wrap(),
-    );
-    ui.add_space(6.0);
-    let mut vram = !o.split_no_vram_budget;
-    let vram_changed = ui
-        .horizontal(|ui| {
-            let c = widgets::switch(ui, &mut vram).changed();
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(t!("game.adv_vram_budget"))
-                        .size(13.0)
-                        .color(TEXT2),
-                )
-                .wrap(),
-            );
-            c
-        })
-        .inner;
-    if vram_changed {
-        o.split_no_vram_budget = !vram;
-    }
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(t!("game.adv_vram_budget_sub"))
-                .size(12.0)
-                .color(TEXT3),
-        )
-        .wrap(),
-    );
-    ui.add_space(6.0);
-    let mut cpu_bal = !o.split_no_cpu_balance;
-    let cpu_changed = ui
-        .horizontal(|ui| {
-            let c = widgets::switch(ui, &mut cpu_bal).changed();
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(t!("game.adv_cpu_balance"))
-                        .size(13.0)
-                        .color(TEXT2),
-                )
-                .wrap(),
-            );
-            c
-        })
-        .inner;
-    if cpu_changed {
-        o.split_no_cpu_balance = !cpu_bal;
-    }
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(t!("game.adv_cpu_balance_sub"))
-                .size(12.0)
-                .color(TEXT3),
-        )
-        .wrap(),
-    );
-    ui.add_space(6.0);
+}
+
+fn advanced_split_stagger_and_compositor(ui: &mut egui::Ui, o: &mut GameOptions) {
     ui.label(
         egui::RichText::new(t!("game.adv_stagger"))
             .size(13.0)
@@ -511,7 +464,6 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
         )
         .wrap(),
     );
-    screen_methods(ui, o);
 }
 
 /// A split-screen fitting method's name on the game page (`catalog::SCREEN_METHODS`).

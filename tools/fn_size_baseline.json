@@ -1,12 +1,1 @@
-{
-  "shell_ui/src/desktop/game/advanced.rs::advanced_split": 271,
-  "shell_ui/src/desktop/mod.rs::draw_library_embedded": 273,
-  "shell_ui/src/desktop/saves.rs::saves_card": 327,
-  "shell_ui/src/desktop/settings.rs::help_settings": 357,
-  "shell_ui/src/desktop/together.rs::room_card": 303,
-  "shell_ui/src/desktop/updates.rs::update_modal": 257,
-  "shell_ui/src/desktop/updates.rs::updates_card": 266,
-  "shell_ui/src/desktop/welcome.rs::welcome_modal": 310,
-  "shell_ui/src/inputs_stage.rs::draw_pane_chips": 257,
-  "shell_ui/src/tick.rs::finish_tick": 301
-}
+{}

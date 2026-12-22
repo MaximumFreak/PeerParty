@@ -1,14 +1,1 @@
-{
-  "shell_ui/src/chrome.rs": 1498,
-  "shell_ui/src/desktop/actions.rs": 1197,
-  "shell_ui/src/desktop/game/details.rs": 1052,
-  "shell_ui/src/desktop/settings.rs": 1460,
-  "shell_ui/src/desktop/tests.rs": 2769,
-  "shell_ui/src/desktop/together.rs": 1360,
-  "shell_ui/src/desktop/welcome.rs": 1314,
-  "shell_ui/src/inputs_stage.rs": 1072,
-  "shell_ui/src/lib.rs": 1460,
-  "shell_ui/src/perf.rs": 1069,
-  "shell_ui/src/tests.rs": 3890,
-  "shell_ui/src/tick.rs": 1417
-}
+{}

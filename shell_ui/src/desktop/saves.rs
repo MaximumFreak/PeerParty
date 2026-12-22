@@ -292,196 +292,11 @@ impl App {
             }
             ui.add_space(6.0);
             for p in players.iter().take(shown) {
-                let accent = peerparty_layout::PLAYER_COLORS
-                    [p.slot as usize % peerparty_layout::PLAYER_COLORS.len()];
-                let armed_reset = self
-                    .saves_view
-                    .confirm_reset
-                    .as_ref()
-                    .is_some_and(|(k, s)| k == key && *s == p.slot);
-                let row_out = egui::Frame::new()
-                    .fill(theme::FIELD)
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        if armed_reset {
-                            theme::BAD.gamma_multiply(0.55)
-                        } else {
-                            theme::line()
-                        },
-                    ))
-                    .corner_radius(egui::CornerRadius::same(10))
-                    .inner_margin(egui::Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            let (dr, _) =
-                                ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-                            peerparty_ui_kit::fx::dot(ui.painter(), dr.center(), 3.6, accent);
-                            ui.label(
-                                egui::RichText::new(t!(
-                                    "saves.player",
-                                    n = p.slot + 1,
-                                    name = self.player_name(p.slot)
-                                ))
-                                .font(theme::strong(13.5))
-                                .color(TEXT),
-                            );
-                            let status = match p.newest {
-                                // Player 1's saves are wherever the game keeps them: unknown isn't none.
-                                _ if p.slot == 0 && !known => t!("saves.not_found").to_string(),
-                                _ if !p.has_saves() => t!("saves.none").to_string(),
-                                Some(t) => format!("{} · {}", size(p.bytes), ago(t)),
-                                None => size(p.bytes),
-                            };
-                            ui.label(egui::RichText::new(status).size(12.0).color(TEXT2));
-                            let kinds: Vec<&str> = p.kinds.iter().map(|k| k.label()).collect();
-                            if !kinds.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(kinds.join(" · "))
-                                        .size(11.0)
-                                        .color(TEXT3),
-                                );
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            // Each button on its own (`add_enabled`, not a nested Ui), so the row
-                            // wraps between them instead of widening the panel.
-                            if ui
-                                .add_enabled(!busy, |ui: &mut egui::Ui| {
-                                    widgets::button(
-                                        ui,
-                                        Some(Icon::Play),
-                                        t!("saves.play_solo"),
-                                        Kind::Secondary,
-                                    )
-                                })
-                                .clicked()
-                            {
-                                actions.push(Action::Saves(key.to_string(), Op::PlaySolo(p.slot)));
-                            }
-                            if let Some(f) = &p.folder
-                                && widgets::button(
-                                    ui,
-                                    Some(Icon::Folder),
-                                    t!("saves.open"),
-                                    Kind::Ghost,
-                                )
-                                .clicked()
-                            {
-                                actions.push(Action::Reveal(f.clone()));
-                            }
-                            if p.has_saves() {
-                                if armed_reset {
-                                    if ui
-                                        .add_enabled(!busy, |ui: &mut egui::Ui| {
-                                            widgets::button(
-                                                ui,
-                                                Some(Icon::Warning),
-                                                t!("saves.reset"),
-                                                Kind::Danger,
-                                            )
-                                        })
-                                        .clicked()
-                                    {
-                                        self.saves_view.confirm_reset = None;
-                                        actions.push(Action::Saves(
-                                            key.to_string(),
-                                            Op::Reset(p.slot),
-                                        ));
-                                    }
-                                    if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost)
-                                        .clicked()
-                                    {
-                                        self.saves_view.confirm_reset = None;
-                                    }
-                                } else if ui
-                                    .add_enabled(!busy, |ui: &mut egui::Ui| {
-                                        widgets::button(ui, None, t!("saves.reset"), Kind::Ghost)
-                                    })
-                                    .on_hover_text(t!("saves.reset_tip"))
-                                    .clicked()
-                                {
-                                    self.saves_view.confirm_reset = Some((key.to_string(), p.slot));
-                                }
-                            }
-                        });
-                    });
-                let rr = row_out.response.rect;
-                let top_hi = egui::Rect::from_min_size(
-                    rr.min + egui::vec2(10.0, 1.0),
-                    egui::vec2((rr.width() - 20.0).max(0.0), 1.0),
-                );
-                ui.painter()
-                    .rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha(14));
+                self.saves_player_row(ui, key, p, known, busy, actions);
                 ui.add_space(6.0);
             }
             ui.add_space(6.0);
-            // From one player to another, folded away: rarely needed, and tall.
-            let labels: Vec<String> = (0..shown)
-                .map(|k| t!("game.input_player", n = k + 1))
-                .collect();
-            self.saves_view.from = self.saves_view.from.min(shown - 1);
-            self.saves_view.to = self.saves_view.to.min(shown - 1);
-            if self.saves_view.from == self.saves_view.to {
-                self.saves_view.to = (self.saves_view.from + 1) % shown;
-            }
-            compact_fold(
-                ui,
-                ("saves-transfer", key),
-                Icon::Refresh,
-                t!("saves.transfer"),
-                |ui| {
-                    let w = (ui.available_width() / 2.0 - 16.0).max(120.0);
-                    ui.horizontal(|ui| {
-                        let mut from = self.saves_view.from;
-                        if widgets::stepper(ui, "saves-from", &labels, &mut from, w).changed() {
-                            self.saves_view.from = from;
-                        }
-                        ui.label(egui::RichText::new("→").color(TEXT2));
-                        let mut to = self.saves_view.to;
-                        if widgets::stepper(ui, "saves-to", &labels, &mut to, w).changed() {
-                            self.saves_view.to = to;
-                        }
-                    });
-                    let (from, to) = (self.saves_view.from as u32, self.saves_view.to as u32);
-                    if players.get(to as usize).is_some_and(PlayerSaves::has_saves) {
-                        let color = if to == 0 { theme::WARN } else { TEXT3 };
-                        widgets::note(ui, Icon::Info, color, &t!("saves.replace_note", n = to + 1));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        let can = !busy && from != to;
-                        if ui
-                            .add_enabled(can, |ui: &mut egui::Ui| {
-                                widgets::button(
-                                    ui,
-                                    Some(Icon::Copy),
-                                    t!("saves.copy"),
-                                    Kind::Secondary,
-                                )
-                            })
-                            .on_disabled_hover_text(t!("saves.running"))
-                            .clicked()
-                        {
-                            actions.push(Action::Saves(key.to_string(), Op::Copy(from, to)));
-                        }
-                        if ui
-                            .add_enabled(can, |ui: &mut egui::Ui| {
-                                widgets::button(
-                                    ui,
-                                    Some(Icon::Refresh),
-                                    t!("saves.swap"),
-                                    Kind::Ghost,
-                                )
-                            })
-                            .on_disabled_hover_text(t!("saves.running"))
-                            .clicked()
-                        {
-                            actions.push(Action::Saves(key.to_string(), Op::Swap(from, to)));
-                        }
-                    });
-                },
-            );
+            self.saves_transfer_fold(ui, key, &players, shown, busy, actions);
             if busy {
                 widgets::note(ui, Icon::Info, TEXT3, t!("saves.running"));
             }
@@ -496,60 +311,13 @@ impl App {
                     }
                 });
             }
-            // Backups, newest first, by player.
-            let any_backups = players.iter().any(|p| !p.backups.is_empty());
-            if any_backups {
+            if players.iter().any(|p| !p.backups.is_empty()) {
                 ui.add_space(4.0);
-                compact_fold(
-                    ui,
-                    ("saves-backups", key),
-                    Icon::Folder,
-                    t!("saves.backups"),
-                    |ui| {
-                        for p in players.iter().filter(|p| !p.backups.is_empty()) {
-                            ui.label(
-                                egui::RichText::new(t!(
-                                    "saves.player",
-                                    n = p.slot + 1,
-                                    name = self.player_name(p.slot)
-                                ))
-                                .size(12.5)
-                                .color(TEXT2),
-                            );
-                            for b in &p.backups {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(&b.id).size(12.0).color(TEXT3));
-                                    ui.add_enabled_ui(!busy, |ui| {
-                                        if widgets::button(
-                                            ui,
-                                            None,
-                                            t!("saves.restore"),
-                                            Kind::Ghost,
-                                        )
-                                        .clicked()
-                                        {
-                                            actions.push(Action::Saves(
-                                                key.to_string(),
-                                                Op::Restore(p.slot, b.id.clone()),
-                                            ));
-                                        }
-                                    });
-                                });
-                            }
-                            if p.backups.len() > 1
-                                && widgets::button(ui, None, t!("saves.clean"), Kind::Ghost)
-                                    .clicked()
-                            {
-                                actions.push(Action::Saves(key.to_string(), Op::Clean(p.slot)));
-                            }
-                        }
-                    },
-                );
+                self.saves_backups_fold(ui, key, &players, busy, actions);
             }
             ui.add_space(8.0);
             ui.label(egui::RichText::new(t!("saves.mode")).size(13.5).color(TEXT));
             let mut mode = if shared { "shared" } else { "" };
-            // Side by side where both fit, else a stepper: in some languages they don't.
             let w = ui.available_width();
             if super::game::choice(
                 ui,
@@ -573,6 +341,242 @@ impl App {
                 });
             }
         });
+    }
+
+    fn saves_player_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &str,
+        p: &PlayerSaves,
+        known: bool,
+        busy: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        let accent = peerparty_layout::PLAYER_COLORS
+            [p.slot as usize % peerparty_layout::PLAYER_COLORS.len()];
+        let armed_reset = self
+            .saves_view
+            .confirm_reset
+            .as_ref()
+            .is_some_and(|(k, s)| k == key && *s == p.slot);
+        let row_out = egui::Frame::new()
+            .fill(theme::FIELD)
+            .stroke(egui::Stroke::new(
+                1.0,
+                if armed_reset {
+                    theme::BAD.gamma_multiply(0.55)
+                } else {
+                    theme::line()
+                },
+            ))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let (dr, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                    peerparty_ui_kit::fx::dot(ui.painter(), dr.center(), 3.6, accent);
+                    ui.label(
+                        egui::RichText::new(t!(
+                            "saves.player",
+                            n = p.slot + 1,
+                            name = self.player_name(p.slot)
+                        ))
+                        .font(theme::strong(13.5))
+                        .color(TEXT),
+                    );
+                    let status = match p.newest {
+                        // Player 1's saves are wherever the game keeps them: unknown isn't none.
+                        _ if p.slot == 0 && !known => t!("saves.not_found").to_string(),
+                        _ if !p.has_saves() => t!("saves.none").to_string(),
+                        Some(t) => format!("{} · {}", size(p.bytes), ago(t)),
+                        None => size(p.bytes),
+                    };
+                    ui.label(egui::RichText::new(status).size(12.0).color(TEXT2));
+                    let kinds: Vec<&str> = p.kinds.iter().map(|k| k.label()).collect();
+                    if !kinds.is_empty() {
+                        ui.label(
+                            egui::RichText::new(kinds.join(" · "))
+                                .size(11.0)
+                                .color(TEXT3),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!busy, |ui: &mut egui::Ui| {
+                            widgets::button(
+                                ui,
+                                Some(Icon::Play),
+                                t!("saves.play_solo"),
+                                Kind::Secondary,
+                            )
+                        })
+                        .clicked()
+                    {
+                        actions.push(Action::Saves(key.to_string(), Op::PlaySolo(p.slot)));
+                    }
+                    if let Some(f) = &p.folder
+                        && widgets::button(ui, Some(Icon::Folder), t!("saves.open"), Kind::Ghost)
+                            .clicked()
+                    {
+                        actions.push(Action::Reveal(f.clone()));
+                    }
+                    if p.has_saves() {
+                        if armed_reset {
+                            if ui
+                                .add_enabled(!busy, |ui: &mut egui::Ui| {
+                                    widgets::button(
+                                        ui,
+                                        Some(Icon::Warning),
+                                        t!("saves.reset"),
+                                        Kind::Danger,
+                                    )
+                                })
+                                .clicked()
+                            {
+                                self.saves_view.confirm_reset = None;
+                                actions.push(Action::Saves(key.to_string(), Op::Reset(p.slot)));
+                            }
+                            if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked()
+                            {
+                                self.saves_view.confirm_reset = None;
+                            }
+                        } else if ui
+                            .add_enabled(!busy, |ui: &mut egui::Ui| {
+                                widgets::button(ui, None, t!("saves.reset"), Kind::Ghost)
+                            })
+                            .on_hover_text(t!("saves.reset_tip"))
+                            .clicked()
+                        {
+                            self.saves_view.confirm_reset = Some((key.to_string(), p.slot));
+                        }
+                    }
+                });
+            });
+        let rr = row_out.response.rect;
+        let top_hi = egui::Rect::from_min_size(
+            rr.min + egui::vec2(10.0, 1.0),
+            egui::vec2((rr.width() - 20.0).max(0.0), 1.0),
+        );
+        ui.painter()
+            .rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha(14));
+    }
+
+    fn saves_transfer_fold(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &str,
+        players: &[PlayerSaves],
+        shown: usize,
+        busy: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        let labels: Vec<String> = (0..shown)
+            .map(|k| t!("game.input_player", n = k + 1))
+            .collect();
+        self.saves_view.from = self.saves_view.from.min(shown - 1);
+        self.saves_view.to = self.saves_view.to.min(shown - 1);
+        if self.saves_view.from == self.saves_view.to {
+            self.saves_view.to = (self.saves_view.from + 1) % shown;
+        }
+        compact_fold(
+            ui,
+            ("saves-transfer", key),
+            Icon::Refresh,
+            t!("saves.transfer"),
+            |ui| {
+                let w = (ui.available_width() / 2.0 - 16.0).max(120.0);
+                ui.horizontal(|ui| {
+                    let mut from = self.saves_view.from;
+                    if widgets::stepper(ui, "saves-from", &labels, &mut from, w).changed() {
+                        self.saves_view.from = from;
+                    }
+                    ui.label(egui::RichText::new("→").color(TEXT2));
+                    let mut to = self.saves_view.to;
+                    if widgets::stepper(ui, "saves-to", &labels, &mut to, w).changed() {
+                        self.saves_view.to = to;
+                    }
+                });
+                let (from, to) = (self.saves_view.from as u32, self.saves_view.to as u32);
+                if players.get(to as usize).is_some_and(PlayerSaves::has_saves) {
+                    let color = if to == 0 { theme::WARN } else { TEXT3 };
+                    widgets::note(ui, Icon::Info, color, &t!("saves.replace_note", n = to + 1));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let can = !busy && from != to;
+                    if ui
+                        .add_enabled(can, |ui: &mut egui::Ui| {
+                            widgets::button(ui, Some(Icon::Copy), t!("saves.copy"), Kind::Secondary)
+                        })
+                        .on_disabled_hover_text(t!("saves.running"))
+                        .clicked()
+                    {
+                        actions.push(Action::Saves(key.to_string(), Op::Copy(from, to)));
+                    }
+                    if ui
+                        .add_enabled(can, |ui: &mut egui::Ui| {
+                            widgets::button(ui, Some(Icon::Refresh), t!("saves.swap"), Kind::Ghost)
+                        })
+                        .on_disabled_hover_text(t!("saves.running"))
+                        .clicked()
+                    {
+                        actions.push(Action::Saves(key.to_string(), Op::Swap(from, to)));
+                    }
+                });
+            },
+        );
+    }
+
+    fn saves_backups_fold(
+        &self,
+        ui: &mut egui::Ui,
+        key: &str,
+        players: &[PlayerSaves],
+        busy: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        compact_fold(
+            ui,
+            ("saves-backups", key),
+            Icon::Folder,
+            t!("saves.backups"),
+            |ui| {
+                for p in players.iter().filter(|p| !p.backups.is_empty()) {
+                    ui.label(
+                        egui::RichText::new(t!(
+                            "saves.player",
+                            n = p.slot + 1,
+                            name = self.player_name(p.slot)
+                        ))
+                        .size(12.5)
+                        .color(TEXT2),
+                    );
+                    for b in &p.backups {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&b.id).size(12.0).color(TEXT3));
+                            ui.add_enabled_ui(!busy, |ui| {
+                                if widgets::button(ui, None, t!("saves.restore"), Kind::Ghost)
+                                    .clicked()
+                                {
+                                    actions.push(Action::Saves(
+                                        key.to_string(),
+                                        Op::Restore(p.slot, b.id.clone()),
+                                    ));
+                                }
+                            });
+                        });
+                    }
+                    if p.backups.len() > 1
+                        && widgets::button(ui, None, t!("saves.clean"), Kind::Ghost).clicked()
+                    {
+                        actions.push(Action::Saves(key.to_string(), Op::Clean(p.slot)));
+                    }
+                }
+            },
+        );
     }
 
     /// Does what the Saves card asked.
