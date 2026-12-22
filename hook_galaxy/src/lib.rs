@@ -1,5 +1,7 @@
 //! GOG Galaxy SDK interception, matchmaking, friends, P2P networking, and storage layer for PeerParty.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys, util};
 
 pub(crate) use peerparty_hook_rt::host::{invite, ipc, net, overlay, saves};

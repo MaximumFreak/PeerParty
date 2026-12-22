@@ -229,6 +229,7 @@ vmethod! {
         ours();
         let id = friends_list().get(index as usize).map_or(0, |(p, _)| galaxy_id(*p));
         if !ret.is_null() {
+            // SAFETY: caller provides a writable `GalaxyID` out-pointer when non-null.
             unsafe { *ret = id };
         }
         ret
@@ -394,16 +395,40 @@ pub(super) fn friends_old_shape(base: &str, args: usize) -> Option<usize> {
     Some(f)
 }
 
-vmethod! { fn set_rich_presence_2(this: usize, key: *const c_char, value: *const c_char) -> bool { unsafe { set_rich_presence(this, key, value, 0) }; true } }
-vmethod! { fn delete_rich_presence_1(this: usize, key: *const c_char) -> bool { unsafe { delete_rich_presence(this, key, 0) }; true } }
-vmethod! { fn clear_rich_presence_0(this: usize) -> bool { unsafe { clear_rich_presence(this, 0) }; true } }
-vmethod! { fn request_friend_list_0(this: usize) { unsafe { request_friend_list(this, 0) } } }
+vmethod! {
+    fn set_rich_presence_2(this: usize, key: *const c_char, value: *const c_char) -> bool {
+        // SAFETY: `key` and `value` are passed directly from the caller's ABI call; listener 0 means global.
+        unsafe { set_rich_presence(this, key, value, 0) };
+        true
+    }
+}
+vmethod! {
+    fn delete_rich_presence_1(this: usize, key: *const c_char) -> bool {
+        // SAFETY: `key` is passed directly from the caller's ABI call; listener 0 means global.
+        unsafe { delete_rich_presence(this, key, 0) };
+        true
+    }
+}
+vmethod! {
+    fn clear_rich_presence_0(this: usize) -> bool {
+        // SAFETY: forwards `this` from the caller's ABI call with global listener 0.
+        unsafe { clear_rich_presence(this, 0) };
+        true
+    }
+}
+vmethod! {
+    fn request_friend_list_0(this: usize) {
+        // SAFETY: forwards `this` from the caller's ABI call with global listener 0.
+        unsafe { request_friend_list(this, 0) }
+    }
+}
 // A player who isn't on the LAN is Galaxy's: its own method, in this SDK's shape.
 vmethod! {
     fn send_invitation_2(this: usize, user: Gid, connect: *const c_char) {
         if peer_of(gid(user)).is_none() {
             return real!(this, "SendInvitation~2", fn(Gid, *const c_char) -> (), (), user, connect);
         }
+        // SAFETY: `user` and `connect` are passed directly from the caller's ABI call; listener 0 means global.
         unsafe { send_invitation(this, user, connect, 0) }
     }
 }
@@ -412,6 +437,7 @@ vmethod! {
         if peer_of(gid(user)).is_none() {
             return real!(this, "RequestUserInformation~1", fn(Gid) -> (), (), user);
         }
+        // SAFETY: forwards `this` and `user` from the caller's ABI call with default criteria and global listener 0.
         unsafe { request_user_information(this, user, 0, 0) }
     }
 }
@@ -420,7 +446,13 @@ vmethod! {
         if peer_of(gid(user)).is_none() {
             return real!(this, "RequestUserInformation~2", fn(Gid, u32) -> (), (), user, criteria);
         }
+        // SAFETY: forwards `this`, `user`, and `criteria` from the caller's ABI call with global listener 0.
         unsafe { request_user_information(this, user, criteria, 0) }
     }
 }
-vmethod! { fn request_rich_presence_1(this: usize, user: Gid) { unsafe { request_rich_presence(this, user, 0) } } }
+vmethod! {
+    fn request_rich_presence_1(this: usize, user: Gid) {
+        // SAFETY: forwards `this` and `user` from the caller's ABI call with global listener 0.
+        unsafe { request_rich_presence(this, user, 0) }
+    }
+}

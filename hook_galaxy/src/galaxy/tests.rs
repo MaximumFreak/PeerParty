@@ -181,6 +181,7 @@ fn new_interfaces_match_galaxy_1_152_11() {
         .encode_wide()
         .chain(Some(0))
         .collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path to an existing file loaded with DONT_RESOLVE_DLL_REFERENCES (0x1).
     let base = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0x1) } as usize;
     assert_ne!(base, 0);
     let r = row_for((1, 152, 11)).unwrap();
@@ -280,6 +281,7 @@ fn finds_galaxys_own_vtables_through_rtti() {
         .encode_wide()
         .chain(Some(0))
         .collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path to an existing file loaded with DONT_RESOLVE_DLL_REFERENCES.
     let base =
         unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), DONT_RESOLVE) } as usize;
     assert_ne!(base, 0);

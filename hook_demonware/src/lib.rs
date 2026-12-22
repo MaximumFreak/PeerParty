@@ -1,5 +1,7 @@
 //! Demonware auth, lobby, matchmaking, STUN, storage, and SChannel layer for PeerParty.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
 pub(crate) use peerparty_hook_rt::host::{https, hub, modes, net};
