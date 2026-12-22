@@ -14,6 +14,7 @@ pub(super) fn rect_to_px(r: Rect, ppp: f32) -> RECT {
 pub(super) use peerparty_core::wide_str as wide;
 
 pub(super) fn current_modifiers() -> Modifiers {
+    // SAFETY: `GetKeyState` takes a plain virtual-key integer with no pointer or aliasing invariants.
     let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
     let ctrl = down(VK_CONTROL);
     Modifiers {
@@ -30,9 +31,11 @@ pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
 }
 
 pub(super) fn window_place(hwnd: HWND) -> Option<WindowPlace> {
+    // SAFETY: `IsIconic` safely returns 0 for any invalid or null HWND.
     if unsafe { IsIconic(hwnd) } != 0 {
         return None;
     }
+    // SAFETY: `IsZoomed` safely returns 0 for any invalid or null HWND.
     let maximized = unsafe { IsZoomed(hwnd) } != 0;
     let wp = win_dwm::window_placement(hwnd)?;
     let r = wp.rcNormalPosition;
@@ -71,6 +74,8 @@ pub(super) fn create_icon(size: usize) -> HICON {
         dst[2] = src[0];
         dst[3] = src[3];
     }
+    // SAFETY: `bgra` and `mask_bytes` are sized for `size * size` at 32bpp/1bpp respectively and
+    // stay alive during `CreateBitmap`; both bitmaps are deleted after `CreateIconIndirect`.
     unsafe {
         let color = windows_sys::Win32::Graphics::Gdi::CreateBitmap(
             size as i32,
@@ -102,9 +107,12 @@ pub(super) fn create_icon(size: usize) -> HICON {
 }
 
 pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+    // SAFETY: `OpenClipboard` accepts `hwnd` (or null) and returns 0 on failure.
     if unsafe { OpenClipboard(hwnd) } == 0 {
         return None;
     }
+    // SAFETY: Clipboard is open for this thread; `ptr` is null-checked, scanned up to 65,536
+    // UTF-16 code units, copied into a `String`, and unlocked before `CloseClipboard`.
     let out = unsafe {
         let h = GetClipboardData(CF_UNICODETEXT);
         if h.is_null() {
@@ -124,15 +132,19 @@ pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
             }
         }
     };
+    // SAFETY: Pairs with the successful `OpenClipboard` call above.
     unsafe { CloseClipboard() };
     out
 }
 
 pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
     let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `OpenClipboard` accepts `hwnd` (or null) and returns 0 on failure.
     if unsafe { OpenClipboard(hwnd) } == 0 {
         return;
     }
+    // SAFETY: Clipboard is open; `h` is allocated with `GMEM_MOVEABLE` for `w.len() * 2` bytes,
+    // copied into while locked, unlocked, and freed if `SetClipboardData` fails to take ownership.
     unsafe {
         EmptyClipboard();
         let bytes = w.len() * 2;

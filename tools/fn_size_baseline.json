@@ -1,7 +1,4 @@
 {
-  "app/src/backend/windows/launch.rs::start_session": 263,
-  "app/src/cli.rs::parse": 311,
-  "app/src/ui/shell_chrome.rs::draw_launching_shell": 305,
   "core/src/inet/disc.rs::disc_tick": 336,
   "core/src/inet/session/registry.rs::on_packet_relayed_into": 357,
   "core/src/lan/sink.rs::receive_one": 262,

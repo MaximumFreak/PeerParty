@@ -181,6 +181,8 @@ fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
         cbData: 0,
         pbData: std::ptr::null_mut(),
     };
+    // SAFETY: `in_blob` points to the live `plain` slice for the call duration and `out_blob`
+    // is a valid writable output struct; optional pointers are null.
     let ok = unsafe {
         CryptProtectData(
             &in_blob,
@@ -196,7 +198,9 @@ fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     let protected =
+        // SAFETY: `CryptProtectData` succeeded and guarantees `pbData` is valid for `cbData` bytes until `LocalFree`.
         unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    // SAFETY: `out_blob.pbData` was allocated by `CryptProtectData` and is freed once after copying.
     unsafe { LocalFree(out_blob.pbData.cast()) };
     let tmp = unique_temp_path(path);
     let write_res = (|| -> std::io::Result<()> {
@@ -239,6 +243,8 @@ fn load_token_from(path: &Path) -> Option<String> {
         cbData: 0,
         pbData: std::ptr::null_mut(),
     };
+    // SAFETY: `in_blob` points to the live `protected` slice for the call duration and `out_blob`
+    // is a valid writable output struct; optional pointers are null.
     let ok = unsafe {
         CryptUnprotectData(
             &in_blob,
@@ -254,7 +260,9 @@ fn load_token_from(path: &Path) -> Option<String> {
         return None;
     }
     let bytes =
+        // SAFETY: `CryptUnprotectData` succeeded and guarantees `pbData` is valid for `cbData` bytes until `LocalFree`.
         unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    // SAFETY: `out_blob.pbData` was allocated by `CryptUnprotectData` and is freed once after copying.
     unsafe { LocalFree(out_blob.pbData.cast()) };
     let text = String::from_utf8(bytes).ok()?;
     let trimmed = text.trim();

@@ -1,0 +1,211 @@
+//! Replacing the running PeerParty binary with a verified update and cleaning up `.old`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering as AtomicOrdering;
+use std::time::Duration;
+
+use peerparty_rt::t;
+
+use super::{DOWNLOAD_GEN, Release, Status, cancel_active_download, set, state, verify};
+
+/// Cancels an in-flight download or discards a staged update, returning to [`Status::Available`].
+pub fn cancel() {
+    cancel_active_download();
+    let ready_path = {
+        let mut guard = state().lock();
+        DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
+        match guard.take() {
+            Some(Status::Downloading(r, ..)) => {
+                *guard = Some(Status::Available(r));
+                None
+            }
+            Some(Status::Ready(r, path)) => {
+                *guard = Some(Status::Available(r));
+                Some(path)
+            }
+            other => {
+                *guard = other;
+                None
+            }
+        }
+    };
+    if let Some(path) = ready_path {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Puts the downloaded `file` in place of the running binary and starts it. On success the
+/// window closes; on failure everything is as it was and [`status`] says why.
+pub fn install(r: Release, file: PathBuf) -> bool {
+    if other_copies().is_some() {
+        set(Status::Failed(t!(
+            "update.install_failed",
+            why = t!("update.err_games")
+        )));
+        return false;
+    }
+    set(Status::Restarting);
+    match swap_in(&r, &file) {
+        Ok(()) => true,
+        Err(e) => {
+            set(Status::Failed(t!("update.install_failed", why = e)));
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
+    // Checked again: the file may have changed since it was found.
+    verify(r, file)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let old = old_path(&exe);
+    let _ = std::fs::remove_file(&old);
+    let cant = |e: std::io::Error| {
+        t!(
+            "update.err_replace",
+            folder = exe.parent().unwrap_or(Path::new("")).display(),
+            error = e,
+            file = file.display()
+        )
+    };
+    std::fs::rename(&exe, &old).map_err(cant)?;
+    let back = || {
+        let _ = std::fs::remove_file(&exe);
+        let _ = std::fs::rename(&old, &exe);
+    };
+    if let Err(e) = std::fs::copy(file, &exe) {
+        back();
+        return Err(cant(e));
+    }
+    // The copy must be the checked file, byte for byte.
+    if verify(r, &exe).is_err() {
+        back();
+        return Err(t!("update.err_copy").into());
+    }
+    if let Err(e) = std::process::Command::new(&exe).arg("--updated").spawn() {
+        back();
+        return Err(t!("update.err_start", error = e));
+    }
+    // Used up; left there, the next update's download would be saved as
+    // "peerparty (1).exe".
+    let _ = std::fs::remove_file(file);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_install_target() -> Result<PathBuf, String> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(appimage));
+    }
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    verify(r, file)?;
+    let target = linux_install_target()?;
+    let dir = target
+        .parent()
+        .ok_or_else(|| "cannot resolve install directory".to_string())?;
+    let cant = |e: std::io::Error| {
+        t!(
+            "update.err_replace",
+            folder = dir.display(),
+            error = e,
+            file = file.display()
+        )
+    };
+
+    let staged = dir.join(format!(".peerparty-update-{}", std::process::id()));
+    let _ = std::fs::remove_file(&staged);
+    if let Err(e) = std::fs::copy(file, &staged) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
+    if verify(r, &staged).is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(t!("update.err_copy").into());
+    }
+    if let Err(e) = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
+
+    let old = old_path(&target);
+    let _ = std::fs::remove_file(&old);
+    if let Err(e) = std::fs::rename(&target, &old) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
+    let back = || {
+        let _ = std::fs::remove_file(&target);
+        let _ = std::fs::rename(&old, &target);
+    };
+    if let Err(e) = std::fs::rename(&staged, &target) {
+        let _ = std::fs::remove_file(&staged);
+        back();
+        return Err(cant(e));
+    }
+    if let Err(e) = std::process::Command::new(&target).arg("--updated").spawn() {
+        back();
+        return Err(t!("update.err_start", error = e));
+    }
+    let _ = std::fs::remove_file(file);
+    Ok(())
+}
+
+pub(super) fn old_path(exe: &Path) -> PathBuf {
+    let mut name = exe.file_name().unwrap_or_default().to_os_string();
+    name.push(".old");
+    exe.with_file_name(name)
+}
+
+/// The binary an update replaced: deleted once nothing runs from it (the old window may
+/// still be closing; a game started from it keeps it until the game ends, and then the
+/// next start deletes it).
+pub fn clean_up() {
+    // Sweep any leftover staged update downloads from prior runs.
+    let data_dir = crate::platform::data_dir();
+    if let Ok(entries) = std::fs::read_dir(&data_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("peerparty-update-") && s.ends_with(".tmp") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let Ok(exe) = linux_install_target() else {
+        return;
+    };
+    #[cfg(not(target_os = "linux"))]
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let old = old_path(&exe);
+    if !old.exists() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("peerparty-update-cleanup".into())
+        .spawn(move || {
+            for _ in 0..30 {
+                if std::fs::remove_file(&old).is_ok() || !old.exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+}
+
+/// Other running copies of this binary (games started from here, from a game library or
+/// from a .bat), if any.
+pub fn other_copies() -> Option<usize> {
+    let me = std::env::current_exe().ok()?;
+    let n = crate::platform::copies_running(&me);
+    (n > 0).then_some(n)
+}

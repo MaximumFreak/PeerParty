@@ -201,6 +201,7 @@ fn spawn_session_thread(
                         cur_started_wall = SystemTime::now();
                         cur_started = Instant::now();
                         peerparty_rt::shell_state::reset_close_asked();
+                        // SAFETY: `PostMessageW` is thread-safe; wakes the shell loop for repaint.
                         unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
                         continue;
                     }
@@ -219,6 +220,7 @@ fn spawn_session_thread(
                 pending_non_split_switch,
                 returned_app,
             ));
+            // SAFETY: `PostMessageW` is thread-safe; wakes the shell loop for session exit.
             unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
         })
 }
@@ -235,6 +237,7 @@ fn rollback_failed_session_start(
     env.state.launching_ppp_bits.store(0, Ordering::Release);
     if !env.couch && env.state.lifecycle.snapshot().is_fullscreen_morphed() {
         set_dwm_transitions_disabled(env.hwnd, true);
+        // SAFETY: Called on `env.hwnd`'s owning thread with a valid `ShellState`.
         unsafe { finish_window_restore(env.hwnd, env.state) };
         dwm_flush();
         set_dwm_transitions_disabled(env.hwnd, false);
@@ -271,6 +274,7 @@ pub(super) fn finish_inprocess_session(
     // reclaim launcher mode immediately (keeping geometry deferred until we
     // paint the first Library frame so there is zero black flash).
     if env.state.mode() == ShellMode::Session {
+        // SAFETY: Called on `env.hwnd`'s owning thread with valid `env.state`.
         unsafe { restore_to_shell(env.hwnd, env.state, false, true, None) };
     }
     let (fallback_name, fallback_players) = {
@@ -352,6 +356,7 @@ pub(super) fn finish_inprocess_session(
     }
     shell.put_desktop(desktop);
 
+    // SAFETY: `IsIconic` only queries window state for `env.hwnd`.
     if evicted && unsafe { IsIconic(env.hwnd) } == 0 {
         warmup_library_underlay(env, ctx, shell);
     }
@@ -389,6 +394,7 @@ fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, shell: &mu
             .native_pixels_per_point = Some(ppp);
         shell
             .desktop_mut()
+            // SAFETY: `IsZoomed` only queries window state for `env.hwnd`.
             .set_window_chrome(!env.couch, unsafe { IsZoomed(env.hwnd) != 0 });
         shell.step_logic(ctx);
         let out = ctx.run_ui(raw, |ui| shell.draw_frame(ui));
@@ -420,6 +426,7 @@ fn paint_library_frame(
     wait_timeout: Option<Duration>,
     maximized_override: Option<bool>,
 ) {
+    // SAFETY: `IsIconic` only queries window state for `env.hwnd`.
     if unsafe { IsIconic(env.hwnd) } != 0 {
         return;
     }
@@ -440,6 +447,7 @@ fn paint_library_frame(
         .native_pixels_per_point = Some(ppp);
     shell.desktop_mut().set_window_chrome(
         !env.couch,
+        // SAFETY: `IsZoomed` only queries window state for `env.hwnd`.
         maximized_override.unwrap_or_else(|| unsafe { IsZoomed(env.hwnd) != 0 }),
     );
     shell.step_logic(ctx);
@@ -484,7 +492,9 @@ fn restore_window_after_session(
                 Some(Duration::from_millis(120)),
                 Some(false),
             );
+            // SAFETY: `RECT` is a plain-old-data Win32 struct safe to zero-initialize.
             let mut src: RECT = unsafe { std::mem::zeroed() };
+            // SAFETY: `src` is valid for writes by `GetWindowRect`.
             if unsafe { GetWindowRect(env.hwnd, &mut src) } != 0
                 && (src.left != dst.left
                     || src.top != dst.top
@@ -500,6 +510,7 @@ fn restore_window_after_session(
                     let t = (glide_start.elapsed().as_secs_f32() / glide_dur.as_secs_f32())
                         .clamp(0.0, 1.0);
                     let (x, y, w, h) = lerp_glide_rect(src, dst, ease_out_cubic(t));
+                    // SAFETY: Repositions valid `env.hwnd` on its owning thread.
                     unsafe {
                         SetWindowPos(
                             env.hwnd,
@@ -533,6 +544,7 @@ fn restore_window_after_session(
                 return true;
             }
             set_dwm_transitions_disabled(env.hwnd, true);
+            // SAFETY: Called on `env.hwnd`'s owning thread with valid `env.state`.
             unsafe { finish_window_restore(env.hwnd, env.state) };
             paint_library_frame(env, ctx, shell, Some(Duration::from_millis(120)), None);
             dwm_flush();
@@ -549,6 +561,7 @@ fn restore_window_after_session(
                 Some(true),
             );
             set_dwm_transitions_disabled(env.hwnd, true);
+            // SAFETY: Called on `env.hwnd`'s owning thread with valid `env.state`.
             unsafe { finish_window_restore(env.hwnd, env.state) };
             paint_library_frame(
                 env,
@@ -601,6 +614,7 @@ pub(super) fn draw_launching_frame(
         .entry(egui::ViewportId::ROOT)
         .or_default()
         .native_pixels_per_point = Some(ppp);
+    // SAFETY: `IsZoomed` only queries window state for `env.hwnd`.
     let maximized = unsafe { IsZoomed(env.hwnd) != 0 };
     let show_controls = env.state.lifecycle.snapshot().custom_chrome_active();
     let mut cancel = false;
@@ -632,9 +646,11 @@ pub(super) fn draw_launching_frame(
     if let Some(act) = chrome_act {
         match act {
             crate::ui::shell_chrome::WindowChromeAction::Minimize => {
+                // SAFETY: Minimizes valid `env.hwnd` on its owning thread.
                 unsafe { ShowWindow(env.hwnd, SW_MINIMIZE) };
             }
             crate::ui::shell_chrome::WindowChromeAction::ToggleMaximize => {
+                // SAFETY: Toggles maximize state of valid `env.hwnd` on its owning thread.
                 unsafe { ShowWindow(env.hwnd, if maximized { SW_RESTORE } else { SW_MAXIMIZE }) };
             }
             crate::ui::shell_chrome::WindowChromeAction::Close => {
@@ -662,7 +678,9 @@ pub(super) fn draw_launching_frame(
 fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorphInfo<'_>) {
     let morph_start = Instant::now();
     save_window_placement_if_needed(env.hwnd, env.state);
+    // SAFETY: `IsIconic` only queries window state for `env.hwnd`.
     if unsafe { IsIconic(env.hwnd) } != 0 {
+        // SAFETY: Restores valid `env.hwnd` on its owning thread.
         unsafe { ShowWindow(env.hwnd, SW_RESTORE) };
     }
     let from_size = client_size(env.hwnd);
@@ -693,6 +711,7 @@ fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorp
     }
     let _clear_override = ClearSizeOverride(env.state);
     let build_launching = |size: (u32, u32)| -> Option<(EguiLayer, egui::TexturesDelta)> {
+        // SAFETY: `IsIconic` only queries window state for `env.hwnd`.
         if unsafe { IsIconic(env.hwnd) } != 0 {
             return None;
         }
@@ -780,6 +799,7 @@ fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorp
     let ready_frame = build_launching(pre_size);
     set_dwm_transitions_disabled(env.hwnd, true);
     set_window_corner_preference(env.hwnd, 1); // DWMWCP_DONOTROUND
+    // SAFETY: `IsZoomed` only queries window state for `env.hwnd`.
     let was_zoomed = unsafe { IsZoomed(env.hwnd) != 0 };
     let need_vsync_align = use_dcomp_pre_resize && (from_size != target_size || was_zoomed);
     if need_vsync_align {
@@ -796,6 +816,7 @@ fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorp
         .lifecycle
         .transition(LifecycleEvent::BeginLaunchMorph);
     *env.state.drag_rect_px.lock() = None;
+    // SAFETY: Queries visibility/foreground state and updates style/bounds of valid `env.hwnd`.
     unsafe {
         let was_visible = IsWindowVisible(env.hwnd) != 0;
         let is_fg = was_visible && GetForegroundWindow() == env.hwnd;

@@ -78,6 +78,172 @@ fn player_arg(a: Option<OsString>) -> Result<u32, String> {
         })
 }
 
+/// Parses one split-screen flag starting at `flag`, consuming its value argument if any.
+/// Returns `Ok(true)` if handled, `Ok(false)` if `flag` is not a split-screen flag.
+fn parse_split_flag(
+    flag: &str,
+    args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
+    launch: &mut Launch,
+    layout_given: &mut bool,
+) -> Result<bool, String> {
+    match flag {
+        "--hosted" => {
+            args.next();
+            launch.hosted = true;
+        }
+        "--split-screen" => {
+            args.next();
+            launch.split.get_or_insert_with(SplitScreen::default);
+        }
+        "--instances" => {
+            args.next();
+            let raw_n = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let n: u32 = raw_n.parse().map_err(|_| {
+                format!(
+                    "invalid --instances count {raw_n:?} (expected 1..={})",
+                    SplitScreen::MAX_INSTANCES
+                )
+            })?;
+            if n == 0 || n > SplitScreen::MAX_INSTANCES {
+                return Err(format!(
+                    "--instances must be between 1 and {}",
+                    SplitScreen::MAX_INSTANCES
+                ));
+            }
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .instances = n;
+        }
+        "--layout" => {
+            args.next();
+            let name = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let layout = SplitScreen::layout_named(&name).ok_or_else(|| format!("unknown layout {name:?} (expected horizontal, vertical, top2, bottom2, or grid)"))?;
+            launch.split.get_or_insert_with(SplitScreen::default).layout = layout;
+            *layout_given = true;
+        }
+        "--monitor" => {
+            args.next();
+            let raw_n = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let n: u32 = raw_n.parse().ok().filter(|n| (1..=16).contains(n)).ok_or_else(|| format!("invalid --monitor {raw_n:?} (expected 1 for the main monitor, or 2.. for the others, left to right)"))?;
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .monitor = Some(n);
+        }
+        "--inputs" => {
+            args.next();
+            let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let inputs = SplitScreen::inputs_named(&list).ok_or_else(|| format!("bad --inputs {list:?} (expected up to {} of auto, kbm, pad, or device pin like xinput:0, comma-separated)", SplitScreen::MAX_INSTANCES))?;
+            launch.split.get_or_insert_with(SplitScreen::default).inputs = inputs;
+        }
+        "--no-kbm" => {
+            args.next();
+            launch.split.get_or_insert_with(SplitScreen::default).no_kbm = true;
+        }
+        "--stagger" => {
+            args.next();
+            let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let mode = launch::StaggerMode::parse(&raw).ok_or_else(|| {
+                format!("bad --stagger {raw:?} (expected smart, or 0..=60 seconds)")
+            })?;
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .stagger = mode;
+        }
+        "--no-sync" => {
+            args.next();
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .no_sync = true;
+        }
+        "--render-scale" => {
+            args.next();
+            let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let trimmed = raw.trim();
+            let pct: u8 = if trimmed.eq_ignore_ascii_case("auto") {
+                peerparty_protocol::session::RENDER_SCALE_AUTO
+            } else {
+                trimmed
+                    .trim_end_matches('%')
+                    .parse()
+                    .ok()
+                    .filter(|n| (peerparty_protocol::session::MIN_RENDER_SCALE..=100).contains(n))
+                    .ok_or_else(|| {
+                        format!("bad --render-scale {raw:?} (expected auto or 33..=100)")
+                    })?
+            };
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .render_scale = pct;
+        }
+        "--no-upscale" => {
+            args.next();
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .no_upscale = true;
+        }
+        "--fps" => {
+            args.next();
+            let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let fps = launch::FpsCap::parse(&raw)
+                .ok_or_else(|| format!("bad --fps {raw:?} (expected 0, 1/2, 1/3, or 15..=240)"))?;
+            launch.split.get_or_insert_with(SplitScreen::default).fps = fps;
+        }
+        "--no-vram-budget" => {
+            args.next();
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .no_vram_budget = true;
+        }
+        "--no-cpu-balance" => {
+            args.next();
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .no_cpu_balance = true;
+        }
+        "--audio-per-display" => {
+            args.next();
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .audio_per_display = true;
+        }
+        "--audio-outputs" => {
+            args.next();
+            let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let outputs: Vec<String> = list
+                .split(',')
+                .take(SplitScreen::MAX_INSTANCES as usize)
+                .map(|s| s.trim().to_string())
+                .collect();
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .audio_outputs = outputs;
+        }
+        "--names" => {
+            args.next();
+            let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let names = SplitScreen::names_listed(&list).ok_or_else(|| {
+                format!(
+                    "bad --names {list:?} (expected up to {} names, comma-separated)",
+                    SplitScreen::MAX_INSTANCES
+                )
+            })?;
+            launch.split.get_or_insert_with(SplitScreen::default).names = names;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// Parses command-line arguments (without `argv[0]`).
 pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
     let mut args = raw.into_iter().peekable();
@@ -85,7 +251,13 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
     let mut why_lines = false;
     let mut layout_given = false;
     while let Some(a) = args.peek() {
-        match a.to_str() {
+        let flag = a.to_str().map(str::to_owned);
+        if let Some(flag) = flag.as_deref()
+            && parse_split_flag(flag, &mut args, &mut launch, &mut layout_given)?
+        {
+            continue;
+        }
+        match flag.as_deref() {
             Some("--set") => {
                 args.next();
                 let kv = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
@@ -132,161 +304,6 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 };
                 let game = PathBuf::from(args.next().ok_or(USAGE)?);
                 return Ok(Command::Saves { op, game });
-            }
-            Some("--hosted") => {
-                args.next();
-                launch.hosted = true;
-            }
-            Some("--split-screen") => {
-                args.next();
-                launch.split.get_or_insert_with(SplitScreen::default);
-            }
-            Some("--instances") => {
-                args.next();
-                let raw_n = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let n: u32 = raw_n.parse().map_err(|_| {
-                    format!(
-                        "invalid --instances count {raw_n:?} (expected 1..={})",
-                        SplitScreen::MAX_INSTANCES
-                    )
-                })?;
-                if n == 0 || n > SplitScreen::MAX_INSTANCES {
-                    return Err(format!(
-                        "--instances must be between 1 and {}",
-                        SplitScreen::MAX_INSTANCES
-                    ));
-                }
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .instances = n;
-            }
-            Some("--layout") => {
-                args.next();
-                let name = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let layout = SplitScreen::layout_named(&name).ok_or_else(|| format!("unknown layout {name:?} (expected horizontal, vertical, top2, bottom2, or grid)"))?;
-                launch.split.get_or_insert_with(SplitScreen::default).layout = layout;
-                layout_given = true;
-            }
-            Some("--monitor") => {
-                args.next();
-                let raw_n = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let n: u32 = raw_n.parse().ok().filter(|n| (1..=16).contains(n)).ok_or_else(|| format!("invalid --monitor {raw_n:?} (expected 1 for the main monitor, or 2.. for the others, left to right)"))?;
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .monitor = Some(n);
-            }
-            Some("--inputs") => {
-                args.next();
-                let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let inputs = SplitScreen::inputs_named(&list).ok_or_else(|| format!("bad --inputs {list:?} (expected up to {} of auto, kbm, pad, or device pin like xinput:0, comma-separated)", SplitScreen::MAX_INSTANCES))?;
-                launch.split.get_or_insert_with(SplitScreen::default).inputs = inputs;
-            }
-            Some("--no-kbm") => {
-                args.next();
-                launch.split.get_or_insert_with(SplitScreen::default).no_kbm = true;
-            }
-            Some("--stagger") => {
-                args.next();
-                let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let mode = launch::StaggerMode::parse(&raw).ok_or_else(|| {
-                    format!("bad --stagger {raw:?} (expected smart, or 0..=60 seconds)")
-                })?;
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .stagger = mode;
-            }
-            Some("--no-sync") => {
-                args.next();
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .no_sync = true;
-            }
-            Some("--render-scale") => {
-                args.next();
-                let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let trimmed = raw.trim();
-                let pct: u8 = if trimmed.eq_ignore_ascii_case("auto") {
-                    peerparty_protocol::session::RENDER_SCALE_AUTO
-                } else {
-                    trimmed
-                        .trim_end_matches('%')
-                        .parse()
-                        .ok()
-                        .filter(|n| {
-                            (peerparty_protocol::session::MIN_RENDER_SCALE..=100).contains(n)
-                        })
-                        .ok_or_else(|| {
-                            format!("bad --render-scale {raw:?} (expected auto or 33..=100)")
-                        })?
-                };
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .render_scale = pct;
-            }
-            Some("--no-upscale") => {
-                args.next();
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .no_upscale = true;
-            }
-            Some("--fps") => {
-                args.next();
-                let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let fps = launch::FpsCap::parse(&raw).ok_or_else(|| {
-                    format!("bad --fps {raw:?} (expected 0, 1/2, 1/3, or 15..=240)")
-                })?;
-                launch.split.get_or_insert_with(SplitScreen::default).fps = fps;
-            }
-            Some("--no-vram-budget") => {
-                args.next();
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .no_vram_budget = true;
-            }
-            Some("--no-cpu-balance") => {
-                args.next();
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .no_cpu_balance = true;
-            }
-            Some("--audio-per-display") => {
-                args.next();
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .audio_per_display = true;
-            }
-            Some("--audio-outputs") => {
-                args.next();
-                let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let outputs: Vec<String> = list
-                    .split(',')
-                    .take(SplitScreen::MAX_INSTANCES as usize)
-                    .map(|s| s.trim().to_string())
-                    .collect();
-                launch
-                    .split
-                    .get_or_insert_with(SplitScreen::default)
-                    .audio_outputs = outputs;
-            }
-            Some("--names") => {
-                args.next();
-                let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let names = SplitScreen::names_listed(&list).ok_or_else(|| {
-                    format!(
-                        "bad --names {list:?} (expected up to {} names, comma-separated)",
-                        SplitScreen::MAX_INSTANCES
-                    )
-                })?;
-                launch.split.get_or_insert_with(SplitScreen::default).names = names;
             }
             Some("--why") => {
                 args.next();
@@ -735,257 +752,4 @@ fn relay_server(bind: &str) -> Result<u32, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::launch::SlotInput;
-
-    fn args(v: &[&str]) -> Vec<OsString> {
-        v.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn parses_launch_flags_and_split_screen() {
-        let cmd = parse(args(&[
-            "--room",
-            "PP1-ABC",
-            "--public",
-            "--set",
-            "voice=off",
-            "--split-screen",
-            "--instances",
-            "4",
-            "--layout",
-            "grid",
-            "--inputs",
-            "kbm,auto",
-            "--names",
-            ",Sam, Robin ",
-            "--why",
-            "game.exe",
-            "-windowed",
-        ]))
-        .unwrap();
-        let Command::Launch { launch, why_lines } = cmd else {
-            panic!("expected Launch")
-        };
-        assert!(why_lines);
-        assert_eq!(launch.first, PathBuf::from("game.exe"));
-        assert_eq!(launch.args, args(&["-windowed"]));
-        assert_eq!(
-            launch.split,
-            Some(SplitScreen {
-                instances: 4,
-                layout: LayoutPreset::Grid2x2,
-                inputs: vec![SlotInput::KeyboardMouse, SlotInput::Auto],
-                no_kbm: false,
-                names: vec!["".into(), "Sam".into(), "Robin".into()],
-                monitor: None,
-                stagger: launch::StaggerMode::Smart,
-                no_sync: false,
-                render_scale: 100,
-                no_upscale: false,
-                fps: launch::FpsCap::Display,
-                no_vram_budget: false,
-                no_cpu_balance: false,
-                audio_per_display: false,
-                audio_outputs: Vec::new()
-            })
-        );
-        let split = launch.split.as_ref().unwrap();
-        assert_eq!(
-            (split.name(0), split.name(1), split.name(3)),
-            (None, Some("Sam".into()), None)
-        );
-        assert_eq!(
-            launch.sets,
-            vec![
-                ("room".into(), "PP1-ABC".into()),
-                ("public".into(), "on".into()),
-                ("voice".into(), "off".into())
-            ]
-        );
-    }
-
-    /// Three players default to 2 + 1 and four to a grid unless a layout is given; two stay side by side.
-    #[test]
-    fn three_or_four_players_default_to_a_grid() {
-        let split = |v: &[&str]| match parse(args(v)) {
-            Ok(Command::Launch { launch, .. }) => launch.split.unwrap(),
-            _ => panic!("expected a split-screen launch"),
-        };
-        assert_eq!(
-            split(&["--split-screen", "game.exe"]).layout,
-            LayoutPreset::Horizontal
-        );
-        assert_eq!(
-            split(&["--split-screen", "--instances", "3", "game.exe"]).layout,
-            LayoutPreset::TopTwo
-        );
-        assert_eq!(
-            split(&["--instances", "4", "--split-screen", "game.exe"]).layout,
-            LayoutPreset::Grid2x2
-        );
-        assert_eq!(
-            split(&["--layout", "bottom2", "--instances", "3", "game.exe"]).layout,
-            LayoutPreset::BottomTwo,
-            "asked for"
-        );
-        assert_eq!(
-            split(&["--layout", "vertical", "--instances", "4", "game.exe"]).layout,
-            LayoutPreset::Vertical,
-            "asked for"
-        );
-        assert!(split(&["--split-screen", "--no-kbm", "game.exe"]).no_kbm);
-        assert!(split(&["--split-screen", "--no-sync", "game.exe"]).no_sync);
-        assert!(!split(&["--split-screen", "game.exe"]).no_sync);
-        assert_eq!(
-            split(&["--split-screen", "--stagger", "0", "game.exe"]).stagger,
-            launch::StaggerMode::Fixed(0)
-        );
-        assert_eq!(
-            split(&["--split-screen", "--stagger", "10", "game.exe"]).stagger,
-            launch::StaggerMode::Fixed(10)
-        );
-        assert_eq!(
-            split(&["--split-screen", "--stagger", "smart", "game.exe"]).stagger,
-            launch::StaggerMode::Smart
-        );
-        let slots_arg = LayoutPreset::format_slots(&LayoutPreset::pip_slots(2));
-        assert_eq!(
-            split(&["--split-screen", "--layout", &slots_arg, "game.exe"]).layout,
-            LayoutPreset::Slots(LayoutPreset::pip_slots(2))
-        );
-        let s = split(&["--split-screen", "--monitor", "2", "game.exe"]);
-        assert_eq!(s.monitor, Some(2));
-        let perf = split(&[
-            "--split-screen",
-            "--render-scale",
-            "75%",
-            "--no-upscale",
-            "--fps",
-            "60",
-            "--no-vram-budget",
-            "--no-cpu-balance",
-            "--audio-per-display",
-            "--audio-outputs",
-            "auto,bluez_output.AA_BB",
-            "game.exe",
-        ]);
-        assert_eq!(
-            (
-                perf.render_scale,
-                perf.no_upscale,
-                perf.fps,
-                perf.no_vram_budget,
-                perf.no_cpu_balance,
-                perf.audio_per_display
-            ),
-            (75, true, launch::FpsCap::Fixed(60), true, true, true)
-        );
-        assert_eq!(
-            perf.audio_outputs,
-            vec!["auto".to_string(), "bluez_output.AA_BB".to_string()]
-        );
-        let Command::Launch {
-            launch: auto_scale, ..
-        } = parse(args(&[
-            "--split-screen",
-            "--render-scale",
-            "auto",
-            "game.exe",
-        ]))
-        .unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(
-            auto_scale.split.unwrap().render_scale,
-            peerparty_protocol::session::RENDER_SCALE_AUTO
-        );
-        let third_scale = split(&["--split-screen", "--render-scale", "33%", "game.exe"]);
-        assert_eq!(third_scale.render_scale, 33);
-        assert_eq!(
-            split(&["--split-screen", "--fps", "1/2", "game.exe"]).fps,
-            launch::FpsCap::Divisor(2)
-        );
-        assert_eq!(
-            split(&["--split-screen", "--fps", "1/3", "game.exe"]).fps,
-            launch::FpsCap::Divisor(3)
-        );
-        assert_eq!(
-            split(&["--split-screen", "--fps", "half", "game.exe"]).fps,
-            launch::FpsCap::Divisor(2)
-        );
-        assert_eq!(
-            split(&["--split-screen", "--fps", "third", "game.exe"]).fps,
-            launch::FpsCap::Divisor(3)
-        );
-        let pinned = split(&[
-            "--split-screen",
-            "--instances",
-            "4",
-            "--inputs",
-            "kbm,xinput:0,wgi:0000000000000005,hid:1234",
-            "game.exe",
-        ]);
-        assert_eq!(
-            pinned.inputs,
-            vec![
-                SlotInput::KeyboardMouse,
-                SlotInput::Device(peerparty_input::pad::DevicePin::XInput(0)),
-                SlotInput::Device(peerparty_input::pad::DevicePin::Wgi(5)),
-                SlotInput::Device(peerparty_input::pad::DevicePin::Hid(0x1234)),
-            ]
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_split_screen_options() {
-        assert!(parse(args(&["--instances", "0", "game.exe"])).is_err());
-        assert!(parse(args(&["--instances", "16", "game.exe"])).is_ok());
-        assert!(parse(args(&["--instances", "17", "game.exe"])).is_err());
-        assert!(parse(args(&["--layout", "spiral", "game.exe"])).is_err());
-        assert!(parse(args(&["--stagger", "99", "game.exe"])).is_err());
-        assert!(parse(args(&["--stagger", "later", "game.exe"])).is_err());
-        assert!(parse(args(&["--render-scale", "25", "game.exe"])).is_err());
-        assert!(parse(args(&["--render-scale", "150", "game.exe"])).is_err());
-        assert!(parse(args(&["--fps", "5", "game.exe"])).is_err());
-        assert!(parse(args(&["--fps", "999", "game.exe"])).is_err());
-        assert!(parse(args(&["--fps", "1/4", "game.exe"])).is_err());
-        assert!(parse(args(&["--inputs", "kbm,joystick", "game.exe"])).is_err());
-        let too_many_names = (1..=17)
-            .map(|i| format!("p{i}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        assert!(parse(args(&["--names", &too_many_names, "game.exe"])).is_err());
-        assert!(parse(args(&["--monitor", "0", "game.exe"])).is_err());
-        assert!(parse(args(&["--monitor", "left", "game.exe"])).is_err());
-        assert!(parse(args(&["--set", "broken", "game.exe"])).is_err());
-        assert!(parse(args(&[])).is_err());
-    }
-
-    #[test]
-    fn parses_utility_commands() {
-        assert!(matches!(parse(args(&["--help"])), Ok(Command::Help)));
-        assert!(matches!(parse(args(&["--new-room"])), Ok(Command::NewRoom)));
-        assert!(
-            matches!(parse(args(&["--relay-server"])), Ok(Command::RelayServer(ref b)) if b == "0.0.0.0:3479")
-        );
-        assert!(
-            matches!(parse(args(&["--relay-server", "127.0.0.1:4000"])), Ok(Command::RelayServer(ref b)) if b == "127.0.0.1:4000")
-        );
-        assert!(matches!(
-            parse(args(&["--upload-logs"])),
-            Ok(Command::UploadLogs)
-        ));
-        assert!(matches!(parse(args(&["--invite"])), Ok(Command::Invite)));
-        assert!(matches!(parse(args(&["--pads"])), Ok(Command::Pads)));
-        assert!(
-            matches!(parse(args(&["--blocked"])), Ok(Command::BlockList { ref what, arg: None }) if what == "--blocked")
-        );
-        assert!(matches!(
-            parse(args(&["--fix-firewall", "game.exe", "--public", "--report", "pipe1"])),
-            Ok(Command::FixFirewall { public: true, report: Some(ref r), .. }) if r == "pipe1"
-        ));
-    }
-}
+mod tests;

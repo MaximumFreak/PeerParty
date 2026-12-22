@@ -135,11 +135,13 @@ fn lock(path: &Path) -> Option<bool> {
         .open(path)
         .ok()?;
     let fd = f.into_raw_fd();
+    // SAFETY: `fd` is a valid, exclusively owned file descriptor obtained from `into_raw_fd`.
     if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
         // Kept open (and locked) until the process ends.
         return Some(true);
     }
     let busy = std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK);
+    // SAFETY: `flock` failed so this fd will not be retained; we own it and close it once.
     unsafe { libc::close(fd) };
     if busy { Some(false) } else { None }
 }

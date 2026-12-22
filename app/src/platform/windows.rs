@@ -24,15 +24,22 @@ pub fn exe_icon(exe: &Path, size: i32) -> Option<Rgba> {
     let path = wide(exe);
     let mut icon: HICON = ptr::null_mut();
     let mut id = 0u32;
+    // SAFETY: `path` is a live NUL-terminated UTF-16 string and `icon`/`id` are valid writable out-params.
     let n = unsafe { PrivateExtractIconsW(path.as_ptr(), 0, size, size, &mut icon, &mut id, 1, 0) };
     if n == 0 || n == u32::MAX || icon.is_null() {
         return None;
     }
+    // SAFETY: `icon` is a non-null icon handle returned by `PrivateExtractIconsW`.
     let out = unsafe { icon_pixels(icon) };
+    // SAFETY: `icon` is owned by this function and destroyed exactly once.
     unsafe { DestroyIcon(icon) };
     out
 }
 
+/// Reads the 32-bit BGRA pixel buffer of a GDI bitmap.
+///
+/// # Safety
+/// `bmp` must be a valid GDI bitmap handle (or null, in which case `None` is returned).
 unsafe fn bitmap_pixels(bmp: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>> {
     if bmp.is_null() || width <= 0 || height <= 0 {
         return None;
@@ -41,6 +48,8 @@ unsafe fn bitmap_pixels(bmp: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>
         .ok()?
         .checked_mul(usize::try_from(height).ok()?)?
         .checked_mul(4)?;
+    // SAFETY: `dc` is null-checked and deleted before returning; `buf` has exact length
+    // `width * height * 4` bytes matching the 32-bit `BITMAPINFOHEADER`.
     unsafe {
         let dc = CreateCompatibleDC(ptr::null_mut());
         if dc.is_null() {
@@ -71,7 +80,13 @@ unsafe fn bitmap_pixels(bmp: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>
     }
 }
 
+/// Extracts RGBA pixel data from a Win32 `HICON`.
+///
+/// # Safety
+/// `icon` must be a valid `HICON` handle alive for the duration of the call.
 unsafe fn icon_pixels(icon: HICON) -> Option<Rgba> {
+    // SAFETY: `icon` is valid per caller; `ii.hbmColor` and `ii.hbmMask` returned by
+    // `GetIconInfo` are deleted before returning on every path.
     unsafe {
         let mut ii: ICONINFO = mem::zeroed();
         if GetIconInfo(icon, &mut ii) == 0 {
@@ -147,6 +162,7 @@ pub fn open_url(url: &str) {
     }
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (verb, file) = (wide("open"), wide(url));
+    // SAFETY: `verb` and `file` are live NUL-terminated UTF-16 buffers; optional pointers are null.
     unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
@@ -164,6 +180,7 @@ pub fn open_url(url: &str) {
 pub fn in_front() -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: Both calls take no arguments and simply return window handles for comparison.
     unsafe {
         let ours = GetActiveWindow();
         !ours.is_null() && GetForegroundWindow() == ours
@@ -178,8 +195,11 @@ const LAUNCHER_MUTEX: &str = r"Local\peerparty.launcher";
 fn claim(name: &str) -> Option<windows_sys::Win32::Foundation::HANDLE> {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows_sys::Win32::System::Threading::CreateMutexW;
+    // SAFETY: `wide(name)` is a live NUL-terminated UTF-16 buffer; security attributes pointer is null.
     let h = unsafe { CreateMutexW(ptr::null(), 0, wide(name).as_ptr()) };
+    // SAFETY: `GetLastError` reads this thread's last Win32 error code; `h` is non-null when closed.
     if !h.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // SAFETY: `h` already existed in another process; closing our handle leaves the owner intact.
         unsafe { CloseHandle(h) };
         return None;
     }
@@ -212,6 +232,7 @@ pub fn first_instance(after_update: bool) -> bool {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
             };
+            // SAFETY: `w` is an HWND returned by `EnumWindows` for the running launcher window.
             unsafe {
                 if IsIconic(w) != 0 {
                     ShowWindow(w, SW_RESTORE);
@@ -245,11 +266,15 @@ fn launcher_window() -> Option<windows_sys::Win32::Foundation::HWND> {
         found: HWND,
     }
     unsafe extern "system" fn each(w: HWND, l: LPARAM) -> i32 {
+        // SAFETY: `EnumWindows` passes `&mut f as *mut Find as LPARAM` from the enclosing frame,
+        // which outlives the synchronous enumeration.
         let f = unsafe { &mut *(l as *mut Find) };
         let mut buf = [0u16; 32];
+        // SAFETY: `buf` is valid for `buf.len()` UTF-16 code units.
         let n = unsafe { GetWindowTextW(w, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
         let title = String::from_utf16_lossy(&buf[..n]);
         let mut pid = 0;
+        // SAFETY: `pid` is a valid writable `u32` pointer.
         unsafe { GetWindowThreadProcessId(w, &mut pid) };
         if pid != std::process::id()
             && is_peerparty_window(&title, process_exe(pid).as_deref(), &f.ours)
@@ -263,6 +288,7 @@ fn launcher_window() -> Option<windows_sys::Win32::Foundation::HWND> {
         ours: std::env::current_exe().ok()?,
         found: ptr::null_mut(),
     };
+    // SAFETY: `each` expects `&mut Find` passed synchronously for the duration of `EnumWindows`.
     unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
     (!f.found.is_null()).then_some(f.found)
 }
@@ -274,6 +300,8 @@ pub fn background(on: bool) {
         GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN, PROCESS_MODE_BACKGROUND_END,
         SetPriorityClass,
     };
+    // SAFETY: `GetCurrentProcess` returns the pseudo-handle for this process and `SetPriorityClass`
+    // accepts the standard background-mode flag constants.
     unsafe {
         SetPriorityClass(
             GetCurrentProcess(),
@@ -291,6 +319,7 @@ pub fn physical_on_screen(x: i32, y: i32) -> bool {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
     let p = POINT { x, y };
+    // SAFETY: `MonitorFromPoint` takes `POINT` and flag constants by value with no pointers.
     !unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONULL) }.is_null()
 }
 
@@ -303,6 +332,7 @@ pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
     }
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
     let scale = dpi.filter(|&d| (48..=576).contains(&d)).map_or_else(
+        // SAFETY: `GetDpiForSystem` takes no arguments and has no aliasing invariants.
         || unsafe { GetDpiForSystem() } as f32 / 96.0,
         |d| d as f32 / 96.0,
     );
@@ -335,6 +365,8 @@ pub fn copies_running(exe: &Path) -> usize {
     };
     let own = std::process::id();
     let mut n = 0;
+    // SAFETY: `snap` is checked against `INVALID_HANDLE_VALUE` and closed once after iteration;
+    // `e.dwSize` is initialized before `Process32FirstW`.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
@@ -374,8 +406,10 @@ mod tests {
         let first = claim(&name).expect("free");
         assert!(!first.is_null());
         assert!(claim(&name).is_none());
+        // SAFETY: `first` is a valid mutex handle returned by `claim` and closed once here.
         unsafe { windows_sys::Win32::Foundation::CloseHandle(first) };
         let again = claim(&name).expect("free again");
+        // SAFETY: `again` is a valid mutex handle returned by `claim` and closed once here.
         unsafe { windows_sys::Win32::Foundation::CloseHandle(again) };
     }
 

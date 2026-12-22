@@ -172,6 +172,7 @@ pub(super) fn make_egui_context(hwnd: HWND) -> egui::Context {
     let hwnd_raw = hwnd as usize;
     ctx.set_request_repaint_callback(move |info| {
         if info.delay.is_zero() {
+            // SAFETY: `PostMessageW` is thread-safe; a stale `hwnd_raw` after destroy simply returns 0.
             unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
             return;
         }
@@ -187,6 +188,7 @@ pub(super) fn make_egui_context(hwnd: HWND) -> egui::Context {
         }
         drop(d);
         // Wakes the loop so it takes the new time into account.
+        // SAFETY: `PostMessageW` is thread-safe; `WM_NULL` is a no-op wakeup.
         unsafe { PostMessageW(hwnd_raw as HWND, WM_NULL, 0, 0) };
     });
     ctx
@@ -212,11 +214,14 @@ pub(super) fn want_couch_fullscreen() -> bool {
 
 /// Pumps all currently queued Win32 messages on the shell thread.
 pub(super) fn pump_win32_messages(state: &ShellState) {
+    // SAFETY: `MSG` is a plain-old-data Win32 struct safe to zero-initialize.
     let mut msg: MSG = unsafe { std::mem::zeroed() };
+    // SAFETY: `msg` is valid for writes and polled on the shell window's owning thread.
     while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
         if msg.message == WM_QUIT {
             state.close_requested.store(true, Ordering::Release);
         }
+        // SAFETY: `msg` was just retrieved from `PeekMessageW`.
         unsafe {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -241,6 +246,7 @@ fn create_shell_window(
 ) -> Result<(HWND, HICON, HICON), String> {
     let class = wide("peerparty-shell");
     let title = wide("PeerParty");
+    // SAFETY: Passing null returns the current process module handle.
     let module = unsafe { GetModuleHandleW(std::ptr::null()) };
     let icon_big = create_icon(128);
     let icon_small = create_icon(32);
@@ -251,19 +257,23 @@ fn create_shell_window(
             style: CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             hInstance: module,
+            // SAFETY: Loading the standard `IDC_ARROW` system cursor is always valid.
             hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
             // Own all painting via DirectComposition (`WM_ERASEBKGND => 1`, `WM_PAINT =>
             // ValidateRect`) so Windows never auto-fills `BLACK_BRUSH` across style/size changes.
             hbrBackground: std::ptr::null_mut(),
             lpszClassName: class.as_ptr(),
+            // SAFETY: `WNDCLASSW` is a plain-old-data Win32 struct safe to zero-initialize.
             ..unsafe { std::mem::zeroed() }
         };
+        // SAFETY: `wc` points to a valid null-terminated static/local class name for the call.
         unsafe { RegisterClassW(&wc) };
     });
 
     state.lifecycle.set_couch(couch);
     *state.peerparty_icons.lock() = (icon_big as usize, icon_small as usize);
     let mon = peerparty_host::primary_monitor_bounds();
+    // SAFETY: `GetDpiForSystem` takes no pointers and returns the system DPI.
     let sys_dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() }.max(96);
     state.dpi.store(sys_dpi, Ordering::Release);
     let sys_scale = sys_dpi as f32 / 96.0;
@@ -275,6 +285,8 @@ fn create_shell_window(
         mon.width, mon.height, mon.x, mon.y, mon.dpi, sys_dpi, saved_window, w, h, x, y
     ));
 
+    // SAFETY: `class` and `title` are valid null-terminated UTF-16 strings; `state` outlives
+    // the window (cleared in `shutdown_shell_window`).
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_APPWINDOW,
@@ -293,6 +305,7 @@ fn create_shell_window(
     };
     if hwnd.is_null() {
         *state.peerparty_icons.lock() = (0, 0);
+        // SAFETY: `icon_big` and `icon_small` are owned by this function on failure.
         unsafe {
             if !icon_big.is_null() {
                 DestroyIcon(icon_big);
@@ -307,6 +320,7 @@ fn create_shell_window(
     if !couch {
         extend_frame_for_shadow(hwnd, 1);
     }
+    // SAFETY: `hwnd` is a valid newly created window on the current thread.
     unsafe {
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, icon_big as LPARAM);
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon_small as LPARAM);
@@ -373,6 +387,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
     let Some(initial_gpu) = Gpu::start(hwnd) else {
         crate::launch::shell_note("error: Gpu::start failed at shell startup");
+        // SAFETY: Clears `GWLP_USERDATA` before destroying `hwnd` and its owned icons.
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             DestroyWindow(hwnd);
@@ -436,11 +451,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 continue;
             }
 
+            // SAFETY: `IsIconic` only queries window state for `hwnd`.
             if in_session || state.session_restored.is_raised() || unsafe { IsIconic(hwnd) } != 0 {
                 // `HostWindow` owns `Gpu` and renders live gameplay on the compositor thread,
                 // the session is draining after `WM_APP_RESTORE_TO_SHELL` (do not flash
                 // `draw_launching_shell`), or the window is minimized.
                 let wait_ms = if in_session { 100 } else { 16 };
+                // SAFETY: `nCount` is 0 and `pHandles` is null, so `MsgWaitForMultipleObjects`
+                // simply sleeps for up to `wait_ms` or until input arrives.
                 unsafe {
                     MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait_ms, QS_ALLINPUT);
                 }
@@ -448,6 +466,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             }
 
             draw_launching_frame(&env, &mut ctx, sess);
+            // SAFETY: `nCount` is 0 and `pHandles` is null.
             unsafe {
                 MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 16, QS_ALLINPUT);
             }
@@ -461,11 +480,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         let need_paint = state.repaint.swap(false, Ordering::AcqRel)
             || state.resized.swap(false, Ordering::AcqRel)
             || due;
+        // SAFETY: `IsIconic` only queries window state for `hwnd`.
         if need_paint && unsafe { IsIconic(hwnd) } == 0 {
             next_repaint = paint_idle_frame(&env, &ctx, &mut shell, &mut last_place_check);
         } else {
             // Sleep cleanly with 0% CPU until the next Win32 message or egui repaint timer.
             let wait_ms = compute_idle_wait_ms(next_repaint, Instant::now());
+            // SAFETY: `nCount` is 0 and `pHandles` is null.
             unsafe {
                 MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait_ms, QS_ALLINPUT);
             }
@@ -503,6 +524,7 @@ fn paint_idle_frame(
 
     shell
         .desktop_mut()
+        // SAFETY: `IsZoomed` only queries window state for `env.hwnd`.
         .set_window_chrome(!env.couch, unsafe { IsZoomed(env.hwnd) != 0 });
     shell.prepare_raw_input(ctx, &mut raw);
     shell.step_logic(ctx);
@@ -578,6 +600,7 @@ fn apply_platform_and_viewport_outputs(
     for vc in &vo.commands {
         match vc {
             egui::ViewportCommand::StartDrag => {
+                // SAFETY: Releases capture and initiates a standard titlebar drag on `hwnd`.
                 unsafe {
                     ReleaseCapture();
                     SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
@@ -593,10 +616,12 @@ fn apply_platform_and_viewport_outputs(
                 state.repaint.store(true, Ordering::Release);
             }
             egui::ViewportCommand::Maximized(want) => {
+                // SAFETY: Updates maximize/restore state of valid `hwnd` on its owning thread.
                 unsafe { ShowWindow(hwnd, if *want { SW_MAXIMIZE } else { SW_RESTORE }) };
             }
             egui::ViewportCommand::Minimized(true) => {
                 ctx.forget_all_images();
+                // SAFETY: Minimizes valid `hwnd` on its owning thread.
                 unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
             }
             egui::ViewportCommand::Close => {
@@ -634,6 +659,7 @@ fn shutdown_shell_window(
         *gi = (0, 0);
         old
     };
+    // SAFETY: Clears `GWLP_USERDATA` before destroying `hwnd` and releases owned icon handles.
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);

@@ -149,6 +149,7 @@ fn names(
     ) -> u32| {
         let mut buf = vec![0u16; 256];
         let mut len = buf.len() as u32;
+        // SAFETY: `id` references live UTF-16 buffers (`n`, `p`, `r`), and `buf` has capacity `len`.
         (unsafe { f(&id, &mut len, buf.as_mut_ptr()) } == 0)
             .then(|| String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]))
     };
@@ -184,8 +185,11 @@ fn create(clsid: &Guid, iid: &Guid) -> Result<usize, String> {
     use windows_sys::Win32::System::Com::{
         CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     };
+    // SAFETY: `pvReserved` is null and `COINIT_APARTMENTTHREADED` initializes COM for this thread.
     unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
     let mut obj = std::ptr::null_mut();
+    // SAFETY: `clsid` and `iid` are valid 16-byte `Guid` references matching Win32 `GUID` layout,
+    // and `obj` is a valid writable output pointer.
     let hr = unsafe {
         CoCreateInstance(
             clsid as *const Guid as *const _,
@@ -274,6 +278,7 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
             // The process started may be the game itself (no launch helper in between):
             // then it's the one, not one to pass over.
             if image(pid).is_some_and(|p| p.to_ascii_lowercase() == want) {
+                // SAFETY: `OpenProcess` takes plain integer access flags and PID; result is null-checked.
                 let h = unsafe {
                     OpenProcess(
                         PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -288,6 +293,7 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+    // SAFETY: `OpenProcess` takes plain integer access flags and `helper` PID; result is null-checked.
     let h = unsafe {
         OpenProcess(
             PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -302,6 +308,7 @@ fn processes() -> Vec<u32> {
     use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
     let mut pids = vec![0u32; 4096];
     let mut got = 0u32;
+    // SAFETY: `pids` is writable for `pids.len() * 4` bytes and `got` is a valid out-param.
     if unsafe { EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut got) } == 0 {
         return Vec::new();
     }
@@ -313,13 +320,16 @@ fn image(pid: u32) -> Option<String> {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
+    // SAFETY: `OpenProcess` takes plain scalar arguments; `h` is null-checked and closed once.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return None;
     }
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
+    // SAFETY: `h` is open with `PROCESS_QUERY_LIMITED_INFORMATION` and `buf` has capacity `len`.
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
+    // SAFETY: `h` is owned by this function and closed once.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
     ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
@@ -341,6 +351,7 @@ fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> 
     }
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
+    // SAFETY: `process` is a live process handle opened by caller and `buf` has capacity `len`.
     if unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) } == 0 {
         return false;
     }
@@ -379,18 +390,22 @@ pub fn attach(args: &[String]) -> Result<u32, String> {
             .and_then(|v| v.parse::<u32>().ok())
     };
     let (pid, tid) = (value("-p").ok_or("no -p")?, value("-tid").ok_or("no -tid")?);
+    // SAFETY: `OpenProcess` takes plain integer flags and PID; result is null-checked below.
     let process = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, pid) };
+    // SAFETY: `OpenThread` takes plain integer flags and TID; result is null-checked below.
     let thread = unsafe { OpenThread(THREAD_ALL_ACCESS, 0, tid) };
     if process.is_null() || thread.is_null() {
         let e = std::io::Error::last_os_error();
         for h in [process, thread] {
             if !h.is_null() {
+                // SAFETY: `h` is non-null and owned by this function.
                 unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
             }
         }
         return Err(format!("couldn't open process {pid}: {e}"));
     }
     let (mut machine, mut native) = (0u16, 0u16);
+    // SAFETY: `process` is valid and `machine`/`native` are valid writable out-params.
     unsafe { IsWow64Process2(process, &mut machine, &mut native) };
     let x86 = machine == 0x014c;
     let pi = PROCESS_INFORMATION {
@@ -400,6 +415,7 @@ pub fn attach(args: &[String]) -> Result<u32, String> {
         dwThreadId: tid,
     };
     let hide_xlive = x86 && should_hide_xlive_attach(process);
+    // SAFETY: `pi` contains valid suspended process/thread handles opened with full access above.
     let result = crate::hooks::extract(x86).and_then(|dll| unsafe {
         if x86 {
             super::wow64::inject(&pi, &dll, hide_xlive)
@@ -410,8 +426,10 @@ pub fn attach(args: &[String]) -> Result<u32, String> {
     // The hook's child following (hook/src/child.rs) asks for this when the program
     // that started the child wanted it suspended.
     if !args.iter().any(|a| a == "--keep-suspended") {
+        // SAFETY: `thread` is still open and valid until closed immediately below.
         unsafe { ResumeThread(thread) };
     }
+    // SAFETY: Both handles were opened above and are closed exactly once.
     unsafe {
         windows_sys::Win32::Foundation::CloseHandle(thread);
         windows_sys::Win32::Foundation::CloseHandle(process);

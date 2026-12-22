@@ -624,6 +624,8 @@ fn collect_session_exits(
             // Collect and signal `/proc` descendants before killing `bwrap` so
             // `pv-adverb` is not reparented away before the PPID walk completes.
             kill_descendants(pid, libc::SIGKILL);
+            // SAFETY: `pid` is a child process spawned with its own process group (`process_group(0)`),
+            // so `-(pid as pid_t)` targets only that child's group and sends a plain signal.
             unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
             launch::shell_note(&format!(
                 "session: player {} (pid {pid}) waiter did not exit within {}s; detaching",

@@ -1,0 +1,252 @@
+use super::*;
+use crate::launch::SlotInput;
+
+fn args(v: &[&str]) -> Vec<OsString> {
+    v.iter().map(OsString::from).collect()
+}
+
+#[test]
+fn parses_launch_flags_and_split_screen() {
+    let cmd = parse(args(&[
+        "--room",
+        "PP1-ABC",
+        "--public",
+        "--set",
+        "voice=off",
+        "--split-screen",
+        "--instances",
+        "4",
+        "--layout",
+        "grid",
+        "--inputs",
+        "kbm,auto",
+        "--names",
+        ",Sam, Robin ",
+        "--why",
+        "game.exe",
+        "-windowed",
+    ]))
+    .unwrap();
+    let Command::Launch { launch, why_lines } = cmd else {
+        panic!("expected Launch")
+    };
+    assert!(why_lines);
+    assert_eq!(launch.first, PathBuf::from("game.exe"));
+    assert_eq!(launch.args, args(&["-windowed"]));
+    assert_eq!(
+        launch.split,
+        Some(SplitScreen {
+            instances: 4,
+            layout: LayoutPreset::Grid2x2,
+            inputs: vec![SlotInput::KeyboardMouse, SlotInput::Auto],
+            no_kbm: false,
+            names: vec!["".into(), "Sam".into(), "Robin".into()],
+            monitor: None,
+            stagger: launch::StaggerMode::Smart,
+            no_sync: false,
+            render_scale: 100,
+            no_upscale: false,
+            fps: launch::FpsCap::Display,
+            no_vram_budget: false,
+            no_cpu_balance: false,
+            audio_per_display: false,
+            audio_outputs: Vec::new()
+        })
+    );
+    let split = launch.split.as_ref().unwrap();
+    assert_eq!(
+        (split.name(0), split.name(1), split.name(3)),
+        (None, Some("Sam".into()), None)
+    );
+    assert_eq!(
+        launch.sets,
+        vec![
+            ("room".into(), "PP1-ABC".into()),
+            ("public".into(), "on".into()),
+            ("voice".into(), "off".into())
+        ]
+    );
+}
+
+/// Three players default to 2 + 1 and four to a grid unless a layout is given; two stay side by side.
+#[test]
+fn three_or_four_players_default_to_a_grid() {
+    let split = |v: &[&str]| match parse(args(v)) {
+        Ok(Command::Launch { launch, .. }) => launch.split.unwrap(),
+        _ => panic!("expected a split-screen launch"),
+    };
+    assert_eq!(
+        split(&["--split-screen", "game.exe"]).layout,
+        LayoutPreset::Horizontal
+    );
+    assert_eq!(
+        split(&["--split-screen", "--instances", "3", "game.exe"]).layout,
+        LayoutPreset::TopTwo
+    );
+    assert_eq!(
+        split(&["--instances", "4", "--split-screen", "game.exe"]).layout,
+        LayoutPreset::Grid2x2
+    );
+    assert_eq!(
+        split(&["--layout", "bottom2", "--instances", "3", "game.exe"]).layout,
+        LayoutPreset::BottomTwo,
+        "asked for"
+    );
+    assert_eq!(
+        split(&["--layout", "vertical", "--instances", "4", "game.exe"]).layout,
+        LayoutPreset::Vertical,
+        "asked for"
+    );
+    assert!(split(&["--split-screen", "--no-kbm", "game.exe"]).no_kbm);
+    assert!(split(&["--split-screen", "--no-sync", "game.exe"]).no_sync);
+    assert!(!split(&["--split-screen", "game.exe"]).no_sync);
+    assert_eq!(
+        split(&["--split-screen", "--stagger", "0", "game.exe"]).stagger,
+        launch::StaggerMode::Fixed(0)
+    );
+    assert_eq!(
+        split(&["--split-screen", "--stagger", "10", "game.exe"]).stagger,
+        launch::StaggerMode::Fixed(10)
+    );
+    assert_eq!(
+        split(&["--split-screen", "--stagger", "smart", "game.exe"]).stagger,
+        launch::StaggerMode::Smart
+    );
+    let slots_arg = LayoutPreset::format_slots(&LayoutPreset::pip_slots(2));
+    assert_eq!(
+        split(&["--split-screen", "--layout", &slots_arg, "game.exe"]).layout,
+        LayoutPreset::Slots(LayoutPreset::pip_slots(2))
+    );
+    let s = split(&["--split-screen", "--monitor", "2", "game.exe"]);
+    assert_eq!(s.monitor, Some(2));
+    let perf = split(&[
+        "--split-screen",
+        "--render-scale",
+        "75%",
+        "--no-upscale",
+        "--fps",
+        "60",
+        "--no-vram-budget",
+        "--no-cpu-balance",
+        "--audio-per-display",
+        "--audio-outputs",
+        "auto,bluez_output.AA_BB",
+        "game.exe",
+    ]);
+    assert_eq!(
+        (
+            perf.render_scale,
+            perf.no_upscale,
+            perf.fps,
+            perf.no_vram_budget,
+            perf.no_cpu_balance,
+            perf.audio_per_display
+        ),
+        (75, true, launch::FpsCap::Fixed(60), true, true, true)
+    );
+    assert_eq!(
+        perf.audio_outputs,
+        vec!["auto".to_string(), "bluez_output.AA_BB".to_string()]
+    );
+    let Command::Launch {
+        launch: auto_scale, ..
+    } = parse(args(&[
+        "--split-screen",
+        "--render-scale",
+        "auto",
+        "game.exe",
+    ]))
+    .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        auto_scale.split.unwrap().render_scale,
+        peerparty_protocol::session::RENDER_SCALE_AUTO
+    );
+    let third_scale = split(&["--split-screen", "--render-scale", "33%", "game.exe"]);
+    assert_eq!(third_scale.render_scale, 33);
+    assert_eq!(
+        split(&["--split-screen", "--fps", "1/2", "game.exe"]).fps,
+        launch::FpsCap::Divisor(2)
+    );
+    assert_eq!(
+        split(&["--split-screen", "--fps", "1/3", "game.exe"]).fps,
+        launch::FpsCap::Divisor(3)
+    );
+    assert_eq!(
+        split(&["--split-screen", "--fps", "half", "game.exe"]).fps,
+        launch::FpsCap::Divisor(2)
+    );
+    assert_eq!(
+        split(&["--split-screen", "--fps", "third", "game.exe"]).fps,
+        launch::FpsCap::Divisor(3)
+    );
+    let pinned = split(&[
+        "--split-screen",
+        "--instances",
+        "4",
+        "--inputs",
+        "kbm,xinput:0,wgi:0000000000000005,hid:1234",
+        "game.exe",
+    ]);
+    assert_eq!(
+        pinned.inputs,
+        vec![
+            SlotInput::KeyboardMouse,
+            SlotInput::Device(peerparty_input::pad::DevicePin::XInput(0)),
+            SlotInput::Device(peerparty_input::pad::DevicePin::Wgi(5)),
+            SlotInput::Device(peerparty_input::pad::DevicePin::Hid(0x1234)),
+        ]
+    );
+}
+
+#[test]
+fn rejects_invalid_split_screen_options() {
+    assert!(parse(args(&["--instances", "0", "game.exe"])).is_err());
+    assert!(parse(args(&["--instances", "16", "game.exe"])).is_ok());
+    assert!(parse(args(&["--instances", "17", "game.exe"])).is_err());
+    assert!(parse(args(&["--layout", "spiral", "game.exe"])).is_err());
+    assert!(parse(args(&["--stagger", "99", "game.exe"])).is_err());
+    assert!(parse(args(&["--stagger", "later", "game.exe"])).is_err());
+    assert!(parse(args(&["--render-scale", "25", "game.exe"])).is_err());
+    assert!(parse(args(&["--render-scale", "150", "game.exe"])).is_err());
+    assert!(parse(args(&["--fps", "5", "game.exe"])).is_err());
+    assert!(parse(args(&["--fps", "999", "game.exe"])).is_err());
+    assert!(parse(args(&["--fps", "1/4", "game.exe"])).is_err());
+    assert!(parse(args(&["--inputs", "kbm,joystick", "game.exe"])).is_err());
+    let too_many_names = (1..=17)
+        .map(|i| format!("p{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(parse(args(&["--names", &too_many_names, "game.exe"])).is_err());
+    assert!(parse(args(&["--monitor", "0", "game.exe"])).is_err());
+    assert!(parse(args(&["--monitor", "left", "game.exe"])).is_err());
+    assert!(parse(args(&["--set", "broken", "game.exe"])).is_err());
+    assert!(parse(args(&[])).is_err());
+}
+
+#[test]
+fn parses_utility_commands() {
+    assert!(matches!(parse(args(&["--help"])), Ok(Command::Help)));
+    assert!(matches!(parse(args(&["--new-room"])), Ok(Command::NewRoom)));
+    assert!(
+        matches!(parse(args(&["--relay-server"])), Ok(Command::RelayServer(ref b)) if b == "0.0.0.0:3479")
+    );
+    assert!(
+        matches!(parse(args(&["--relay-server", "127.0.0.1:4000"])), Ok(Command::RelayServer(ref b)) if b == "127.0.0.1:4000")
+    );
+    assert!(matches!(
+        parse(args(&["--upload-logs"])),
+        Ok(Command::UploadLogs)
+    ));
+    assert!(matches!(parse(args(&["--invite"])), Ok(Command::Invite)));
+    assert!(matches!(parse(args(&["--pads"])), Ok(Command::Pads)));
+    assert!(
+        matches!(parse(args(&["--blocked"])), Ok(Command::BlockList { ref what, arg: None }) if what == "--blocked")
+    );
+    assert!(matches!(
+        parse(args(&["--fix-firewall", "game.exe", "--public", "--report", "pipe1"])),
+        Ok(Command::FixFirewall { public: true, report: Some(ref r), .. }) if r == "pipe1"
+    ));
+}

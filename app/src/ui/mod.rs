@@ -106,6 +106,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     let couch = want_couch_fullscreen();
     #[cfg(unix)]
     if couch && std::env::var_os("WINIT_X11_SCALE_FACTOR").is_none() {
+        // SAFETY: Called during UI startup before winit initializes or spawns worker threads.
         unsafe { std::env::set_var("WINIT_X11_SCALE_FACTOR", "1") };
     }
     let base = egui::ViewportBuilder::default()

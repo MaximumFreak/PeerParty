@@ -16,6 +16,7 @@
 //! As a Steam launch option: `"…\peerparty.exe" %command%`.
 
 #![windows_subsystem = "windows"]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 // The Windows exe injects 32-bit games from its own 64-bit process (wow64.rs).
 #[cfg(all(windows, not(target_arch = "x86_64")))]
@@ -66,6 +67,8 @@ fn main() -> ExitCode {
             // Single-threaded at process entry: mark couch mode for the Steam-launched session
             // and keep Steam's implicit Vulkan overlay layer out of PeerParty's own
             // multi-monitor Wayland compositor instances.
+            // SAFETY: Called early in `main` before spawning any background threads or
+            // running child processes, so mutating the process environment has no data race.
             unsafe {
                 env::set_var(peerparty_protocol::env::COUCH, "1");
                 env::set_var("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");

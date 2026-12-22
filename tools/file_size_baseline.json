@@ -1,6 +1,4 @@
 {
-  "app/src/backend/windows/launch.rs": 1775,
-  "app/src/update.rs": 1181,
   "core/src/inet/portmap.rs": 1248,
   "core/src/inet/public.rs": 1044,
   "core/src/inet/session/state_machine.rs": 1334,
