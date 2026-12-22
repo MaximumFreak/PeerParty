@@ -132,7 +132,12 @@ fn me_id() -> usize {
     lan().map_or(0, |l| ids::puid(l.me()))
 }
 
+/// Reads a caller-provided EOS C string, defaulting to empty on null/unreadable input.
+///
+/// # Safety
+/// If `p` is non-null, it must satisfy the safety contract of [`ids::text`].
 unsafe fn text(p: *const c_char) -> String {
+    // SAFETY: Caller guarantees `p` is null or satisfies `ids::text`.
     unsafe { ids::text(p) }.unwrap_or_default()
 }
 
@@ -248,6 +253,7 @@ struct Request {
 }
 
 fn complete(cb: usize, info: Done) {
+    // SAFETY: `cb` is the game's EOS completion callback for `Done`.
     later(move || unsafe { call(cb, &info) });
 }
 
@@ -257,6 +263,7 @@ fn query_file(store: Store, o: *const NameOptions, cd: usize, cb: usize) {
     let name = if o.is_null() {
         String::new()
     } else {
+        // SAFETY: `o` is non-null and `o.filename` is read via `ids::text`.
         unsafe { text((*o).filename) }
     };
     let found = path(store, &name).is_some_and(|p| p.is_file());
@@ -292,6 +299,7 @@ fn query_list(store: Store, cd: usize, cb: usize) {
             local: me_id(),
             count,
         };
+        // SAFETY: `cb` is the game's EOS completion callback for `ListDone`.
         unsafe { call(cb, &info) };
     });
 }
@@ -321,6 +329,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `out` was checked non-null and caller guarantees it is writable.
         unsafe { *out = files(Store::Player).len() as i32 };
         SUCCESS
     }
@@ -369,12 +378,15 @@ fn copy_at(store: Store, o: *const IndexOptions, out: *mut usize) -> i32 {
     if out.is_null() || o.is_null() {
         return INVALID_PARAMETERS;
     }
+    // SAFETY: `out` was checked non-null and caller guarantees it is writable.
     unsafe { *out = 0 };
+    // SAFETY: `o` was checked non-null and points to a caller-provided `IndexOptions`.
     let Some(name) = files(store).into_iter().nth(unsafe { (*o).index } as usize) else {
         return NOT_FOUND;
     };
     match metadata(store, &name) {
         Some(m) => {
+            // SAFETY: `out` was checked non-null and caller guarantees it is writable.
             unsafe { *out = m };
             SUCCESS
         }
@@ -386,9 +398,12 @@ fn copy_by_name(store: Store, o: *const NameOptions, out: *mut usize) -> i32 {
     if out.is_null() || o.is_null() {
         return INVALID_PARAMETERS;
     }
+    // SAFETY: `out` was checked non-null and caller guarantees it is writable.
     unsafe { *out = 0 };
+    // SAFETY: `o` was checked non-null and `o.filename` is read via `ids::text`.
     match metadata(store, &unsafe { text((*o).filename) }) {
         Some(m) => {
+            // SAFETY: `out` was checked non-null and caller guarantees it is writable.
             unsafe { *out = m };
             SUCCESS
         }
@@ -468,7 +483,9 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
     if o.is_null() {
         return 0;
     }
+    // SAFETY: Caller verified `o` is non-null; it must point to a valid `TransferOptions`.
     let o = unsafe { &*o };
+    // SAFETY: `o.filename` is a game-supplied C string pointer from `TransferOptions`.
     let name = unsafe { text(o.filename) };
     let (chunk, data_cb, progress_cb) = (
         if o.chunk == 0 { 4096 } else { o.chunk } as usize,
@@ -525,8 +542,10 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
                         let answer = if data_cb == 0 {
                             READ_CONTINUE
                         } else {
+                            // SAFETY: Caller supplied `data_cb` matching the EOS read data callback ABI.
                             let f: unsafe extern "system" fn(*const ReadData) -> i32 =
                                 unsafe { std::mem::transmute(data_cb) };
+                            // SAFETY: `info` lives on the stack for the duration of the callback.
                             unsafe { f(&info) }
                         };
                         if progress_cb != 0 {
@@ -537,6 +556,7 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
                                 transferred: end as u32,
                                 total,
                             };
+                            // SAFETY: Caller supplied `progress_cb` and `p` lives for the call.
                             unsafe { call(progress_cb, &p) };
                         }
                         if answer != READ_CONTINUE {
@@ -567,6 +587,7 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
             local,
             filename: c_name.as_ptr(),
         };
+        // SAFETY: Caller supplied completion callback `cb` and `info` lives for the call.
         unsafe { call(cb, &info) };
     });
     handle
@@ -600,7 +621,9 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return 0;
         }
+        // SAFETY: `o` was checked non-null above and points to a game-supplied `TransferOptions`.
         let o = unsafe { &*o };
+        // SAFETY: `o.filename` is a game-supplied C string pointer from `TransferOptions`.
         let name = unsafe { text(o.filename) };
         let (chunk, data_cb, progress_cb) = (write_chunk_size(o.chunk), o.data_callback, o.progress_callback);
         let req = new_request(&name);
@@ -622,12 +645,15 @@ crate::sys::ffi::ffi_fn! {
                 let answer = if data_cb == 0 {
                     WRITE_COMPLETE
                 } else {
+                    // SAFETY: Caller supplied `data_cb` matching the EOS write data callback ABI.
                     let f: unsafe extern "system" fn(*const WriteData, *mut u8, *mut u32) -> i32 = unsafe { std::mem::transmute(data_cb) };
+                    // SAFETY: `info`, `buf` (len `chunk`), and `written` are valid for the call.
                     unsafe { f(&info, buf.as_mut_ptr(), &mut written) }
                 };
                 contents.extend_from_slice(&buf[..(written as usize).min(chunk)]);
                 if progress_cb != 0 {
                     let p = Progress { client_data: cd, local, filename: c_name.as_ptr(), transferred: contents.len() as u32, total: contents.len() as u32 };
+                    // SAFETY: Caller supplied `progress_cb` and `p` lives for the call.
                     unsafe { call(progress_cb, &p) };
                 }
                 if req.canceled.load(Ordering::Relaxed) {
@@ -659,6 +685,7 @@ crate::sys::ffi::ffi_fn! {
             }
             req.done.store(true, Ordering::Relaxed);
             let info = FileDone { result, client_data: cd, local, filename: c_name.as_ptr() };
+            // SAFETY: Caller supplied completion callback `cb` and `info` lives for the call.
             unsafe { call(cb, &info) };
         });
         handle
@@ -667,6 +694,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn player_delete(_h: usize, o: *const NameOptions, cd: usize, cb: usize) {
+        // SAFETY: `o` is checked non-null before reading `filename`.
         let name = if o.is_null() { String::new() } else { unsafe { text((*o).filename) } };
         let ok = path(Store::Player, &name).is_some_and(|p| std::fs::remove_file(p).is_ok());
         complete(cb, Done { result: if ok { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
@@ -686,6 +714,7 @@ fn duplicate_file(src: &std::path::Path, dst: &std::path::Path) -> bool {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn player_duplicate(_h: usize, o: *const DuplicateOptions, cd: usize, cb: usize) {
         let ok = !o.is_null() && {
+            // SAFETY: `o` was checked non-null above; both fields are game-supplied C strings.
             let (src, dst) = unsafe { (text((*o).source), text((*o).destination)) };
             matches!((path(Store::Player, &src), path(Store::Player, &dst)), (Some(s), Some(d)) if duplicate_file(&s, &d))
         };
@@ -715,11 +744,13 @@ crate::sys::ffi::ffi_fn! {
             return LIMIT_EXCEEDED;
         };
         if !out_len.is_null() {
+            // SAFETY: `out_len` was checked non-null above.
             unsafe { *out_len = need_i32 };
         }
         if out.is_null() || (size as usize) < need_usize {
             return LIMIT_EXCEEDED;
         }
+        // SAFETY: `out` is non-null and `size >= bytes.len() + 1` leaves room for the NUL terminator.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
             *out.add(bytes.len()) = 0;
@@ -747,171 +778,5 @@ crate::sys::ffi::ffi_fn! {
 }
 
 #[cfg(test)]
-mod tests {
-    /// A handle is looked up, never read as an address: one the game released (the SDK
-    /// lets it, mid-transfer) or never had is no request, and the transfer's own share
-    /// of a released request is still good.
-    #[test]
-    fn released_and_made_up_transfer_handles_are_refused() {
-        use super::*;
-        let req = new_request("save.dat");
-        let h = handle_of(&req);
-        unsafe {
-            assert_eq!(request_state(h), REQUEST_IN_PROGRESS);
-            assert_eq!(request_state(0), INVALID_PARAMETERS);
-            assert_eq!(request_state(0xdead_beef), INVALID_PARAMETERS);
-            assert_eq!(request_cancel(0x1000), INVALID_PARAMETERS);
-            request_release(h);
-            assert_eq!(request_state(h), INVALID_PARAMETERS);
-            assert_eq!(request_cancel(h), INVALID_PARAMETERS);
-            let mut len = 0i32;
-            assert_eq!(
-                request_filename(h, 0, std::ptr::null_mut(), &mut len),
-                INVALID_PARAMETERS
-            );
-        }
-        // What the running transfer holds outlives the handle.
-        req.done.store(true, Ordering::Relaxed);
-        assert_eq!(req.filename, "save.dat");
-    }
-
-    #[test]
-    fn title_and_player_query_file_resolve_to_distinct_handlers() {
-        use super::*;
-        let title = resolve("EOS_TitleStorage_QueryFile");
-        let player = resolve("EOS_PlayerDataStorage_QueryFile");
-        assert!(title.is_some() && player.is_some() && title != player);
-    }
-
-    #[test]
-    fn request_lifecycle_filename_bounds_and_cancel() {
-        use super::*;
-        let req = new_request("slot_01.sav");
-        let h = handle_of(&req);
-        let mut buf = [0 as c_char; 32];
-        let mut out_len = 0i32;
-
-        unsafe {
-            assert_eq!(request_state(h), REQUEST_IN_PROGRESS);
-            // Too small buffer -> LIMIT_EXCEEDED and reports required size (12).
-            assert_eq!(
-                request_filename(h, 4, buf.as_mut_ptr(), &mut out_len),
-                LIMIT_EXCEEDED
-            );
-            assert_eq!(out_len, 12);
-            // Null buffer -> LIMIT_EXCEEDED.
-            assert_eq!(
-                request_filename(h, 32, std::ptr::null_mut(), &mut out_len),
-                LIMIT_EXCEEDED
-            );
-            // Exact fit -> SUCCESS + NUL-terminated string.
-            assert_eq!(
-                request_filename(h, 12, buf.as_mut_ptr(), &mut out_len),
-                SUCCESS
-            );
-            assert_eq!(
-                std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().unwrap(),
-                "slot_01.sav"
-            );
-            // Null out_len is still tolerated safely.
-            assert_eq!(
-                request_filename(h, 12, buf.as_mut_ptr(), std::ptr::null_mut()),
-                SUCCESS
-            );
-
-            assert_eq!(request_cancel(h), SUCCESS);
-            assert_eq!(request_state(h), CANCELED);
-            request_release(h);
-        }
-
-        let req2 = new_request("done.sav");
-        let h2 = handle_of(&req2);
-        req2.done.store(true, Ordering::Relaxed);
-        assert_eq!(unsafe { request_state(h2) }, SUCCESS);
-        unsafe { request_release(h2) };
-    }
-
-    #[test]
-    fn safe_name_and_null_option_guards_and_delete_cache() {
-        let _guard = super::super::test_lock();
-        use super::*;
-        use std::sync::atomic::AtomicI32;
-
-        assert!(safe_name("save_01.dat").is_some());
-        assert!(safe_name("").is_none());
-        assert!(safe_name(".").is_none());
-        assert!(safe_name("..").is_none());
-        assert_eq!(safe_name("../escape").as_deref(), Some(".._escape"));
-        assert_eq!(safe_name("sub/file").as_deref(), Some("sub_file"));
-        assert_eq!(safe_name("sub\\file").as_deref(), Some("sub_file"));
-
-        let mut out = 0usize;
-        assert_eq!(
-            unsafe { player_count(0, 0, std::ptr::null_mut()) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe { title_copy_at(0, std::ptr::null(), &mut out) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe { player_copy_at(0, std::ptr::null(), &mut out) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe { title_copy_by_name(0, std::ptr::null(), &mut out) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe { player_copy_by_name(0, std::ptr::null(), &mut out) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(unsafe { title_read(0, std::ptr::null(), 0, 0) }, 0);
-        assert_eq!(unsafe { player_read(0, std::ptr::null(), 0, 0) }, 0);
-        assert_eq!(unsafe { player_write(0, std::ptr::null(), 0, 0) }, 0);
-
-        static DEL_RES: AtomicI32 = AtomicI32::new(-1);
-        unsafe extern "system" fn on_del(info: *const Done) {
-            DEL_RES.store(unsafe { (*info).result }, Ordering::SeqCst);
-        }
-        assert_eq!(
-            unsafe { delete_cache(0, 0, 0x33, on_del as *const () as usize) },
-            SUCCESS
-        );
-        super::super::run_later();
-        assert_eq!(DEL_RES.load(Ordering::SeqCst), SUCCESS);
-    }
-
-    #[test]
-    fn write_chunk_size_clamps_default_and_oversized_requests() {
-        use super::*;
-        assert_eq!(write_chunk_size(0), 4096);
-        assert_eq!(write_chunk_size(8192), 8192);
-        assert_eq!(write_chunk_size(u32::MAX), MAX_WRITE_CHUNK);
-    }
-
-    #[test]
-    fn duplicate_file_preserves_self_copy_and_copies_to_new_destination() {
-        use super::*;
-        let dir =
-            std::env::temp_dir().join(format!("peerparty-eos-storage-dup-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let src = dir.join("slot1.sav");
-        let dst = dir.join("slot2.sav");
-        let missing = dir.join("missing.sav");
-        std::fs::write(&src, b"save-payload-123").unwrap();
-
-        // Duplicating a file onto itself must not truncate it.
-        assert!(duplicate_file(&src, &src));
-        assert_eq!(std::fs::read(&src).unwrap(), b"save-payload-123");
-
-        // Self-duplicating a nonexistent file fails.
-        assert!(!duplicate_file(&missing, &missing));
-
-        // Duplicating to a distinct destination copies full contents.
-        assert!(duplicate_file(&src, &dst));
-        assert_eq!(std::fs::read(&dst).unwrap(), b"save-payload-123");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "storage_tests.rs"]
+mod tests;

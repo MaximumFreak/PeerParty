@@ -57,7 +57,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `hook_colyseus` | `peerparty_hook_colyseus` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_demonware` | `peerparty_hook_demonware` | `documented` | `base`, `hook_rt`, `protocol` | 1 | — |
 | `hook_discord` | `peerparty_hook_discord` | `documented` | `core`, `hook_rt`, `protocol` | 1 | — |
-| `hook_eos` | `peerparty_hook_eos` | `confined` | `core`, `hook_rt`, `hook_voice` | 1 | — |
+| `hook_eos` | `peerparty_hook_eos` | `documented` | `core`, `hook_rt`, `hook_voice` | 1 | — |
 | `hook_galaxy` | `peerparty_hook_galaxy` | `documented` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_gamespy` | `peerparty_hook_gamespy` | `forbid` | `core`, `hook_rt` | 1 | — |
 | `hook_gfwl` | `peerparty_hook_gfwl` | `documented` | `core`, `hook_rt` | 1 | — |

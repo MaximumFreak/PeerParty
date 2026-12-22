@@ -253,9 +253,15 @@ pub(crate) fn has_listeners(kind: Kind, socket: Option<&str>) -> bool {
 }
 
 /// Calls an SDK-style callback with one info struct.
+///
+/// # Safety
+/// If `func` is non-zero, it must be a valid `extern "system" fn(*const T)` function pointer
+/// whose ABI matches `T`.
 pub(crate) unsafe fn call<T>(func: usize, info: &T) {
     if func != 0 {
+        // SAFETY: Caller guarantees non-zero `func` matches `extern "system" fn(*const T)`.
         let f: unsafe extern "system" fn(*const T) = unsafe { std::mem::transmute(func) };
+        // SAFETY: `info` is a valid shared reference to `T` for the duration of the call.
         unsafe { f(info) };
     }
 }
@@ -269,7 +275,7 @@ struct Owned {
     _strings: Vec<std::ffi::CString>,
 }
 
-// The values are plain C structs that only this registry touches.
+// SAFETY: The values are plain C structs that only this mutex-guarded registry touches.
 unsafe impl Send for Owned {}
 
 /// Keeps `value` (and the strings it points into) alive until `release`. The game may
@@ -609,6 +615,7 @@ pub fn answer_restart_check(exports: &[Export]) -> Option<usize> {
     let e = exports
         .iter()
         .find(|e| e.name == "EOS_Platform_CheckForLauncherAndRestart")?;
+    // SAFETY: Export address resolves to `EOS_Platform_CheckForLauncherAndRestart` in the EOS DLL.
     let target: RestartCheckFn = unsafe { std::mem::transmute(e.addr) };
     arm(
         &DETOURS.restart_check,
@@ -640,6 +647,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     net::subscribe(Front::Eos);
     let mut skip = HashSet::new();
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Create") {
+        // SAFETY: Export address resolves to `EOS_Platform_Create` in the EOS DLL.
         let target: PlatformCreateFn = unsafe { std::mem::transmute(e.addr) };
         if arm(
             &DETOURS.create,
@@ -651,6 +659,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         }
     }
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Tick") {
+        // SAFETY: Export address resolves to `EOS_Platform_Tick` in the EOS DLL.
         let target: PlatformTickFn = unsafe { std::mem::transmute(e.addr) };
         if arm(&DETOURS.tick, target, detour_tick, "EOS_Platform_Tick") {
             skip.insert(e.addr as usize);
@@ -671,6 +680,7 @@ crate::sys::ffi::ffi_fn! {
         let product = if options.is_null() {
             None
         } else {
+            // SAFETY: `options` is non-null and points to a caller-provided `PlatformOptions`.
             unsafe { ids::text((*options).ProductId) }
         };
         if let Some(p) = &product {
@@ -678,6 +688,7 @@ crate::sys::ffi::ffi_fn! {
         }
         lan();
         crate::swap::patch_imports();
+        // SAFETY: Forwarding `options` to the original `EOS_Platform_Create` detour target.
         let platform = DETOURS.create.call_or(0, |hook| unsafe { hook.call(options) });
         {
             let _err = LastErrorGuard::new();
@@ -692,6 +703,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_tick(platform: usize) {
+        // SAFETY: Forwarding `platform` to the original `EOS_Platform_Tick` detour target.
         DETOURS.tick.call_or((), |hook| unsafe { hook.call(platform) });
         let _err = LastErrorGuard::new();
         let _ = std::panic::catch_unwind(pump);
@@ -724,6 +736,7 @@ mod tests {
 
     #[test]
     fn the_restart_check_says_carry_on() {
+        // SAFETY: `detour_restart_check` ignores its platform handle argument.
         assert_eq!(unsafe { detour_restart_check(0) }, abi::result::NO_CHANGE);
     }
 
@@ -753,6 +766,7 @@ mod tests {
             },
             Vec::new(),
         );
+        // SAFETY: `p` is the live heap address of the `Pair` just registered by `hand_out`.
         let info = unsafe { &(*(p as *const Pair)).info } as *const u32 as usize;
         assert_ne!(info, p);
         let q = hand_out(7u64, Vec::new());
