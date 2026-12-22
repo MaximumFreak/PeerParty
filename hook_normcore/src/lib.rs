@@ -1,5 +1,7 @@
 //! Normcore local LAN stand-in extracted from `peerparty_hook`.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_rt::host::net;
 pub(crate) use peerparty_hook_rt::{log, sys, util};
 
