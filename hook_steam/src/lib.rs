@@ -1,5 +1,7 @@
 //! Steamworks SDK interception, LAN stand-in, game server, and Web API layer for PeerParty.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_input as input;
 pub(crate) use peerparty_hook_playfab as playfab;
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};

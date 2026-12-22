@@ -8,6 +8,7 @@ fn configure_lanes_and_send_messages_propagate_lane() {
     let mut a = 0u32;
     let mut b = 0u32;
     assert!(
+        // SAFETY: Test passes valid local out-parameters and null identities.
         unsafe { create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null()) }
             != 0
     );
@@ -15,18 +16,22 @@ fn configure_lanes_and_send_messages_propagate_lane() {
     // Default is 1 lane (lane 0 only); invalid lane counts and unknown handles are rejected.
     assert_eq!(send(a, b"bad", SEND_RELIABLE, 1).0, INVALID_PARAM);
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe { configure_lanes(0, 999_999, 2, std::ptr::null(), std::ptr::null()) },
         NO_CONNECTION
     );
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe { configure_lanes(0, a, 0, std::ptr::null(), std::ptr::null()) },
         INVALID_PARAM
     );
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe { configure_lanes(0, a, -1, std::ptr::null(), std::ptr::null()) },
         INVALID_PARAM
     );
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe {
             configure_lanes(
                 0,
@@ -39,6 +44,7 @@ fn configure_lanes_and_send_messages_propagate_lane() {
         INVALID_PARAM
     );
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe { configure_lanes(0, a, 4, std::ptr::null(), std::ptr::null()) },
         OK
     );
@@ -75,18 +81,19 @@ fn configure_lanes_and_send_messages_propagate_lane() {
     // Receive via receive_conn and verify lane propagation.
     let mut out = [std::ptr::null_mut::<Message>(); 4];
     assert_eq!(receive_conn(b, out.as_mut_ptr(), 4), 2);
+    // SAFETY: `receive_conn` populated `out[0..2]` with valid owned `Message` pointers.
     let r0 = unsafe { &*out[0] };
+    // SAFETY: `receive_conn` populated `out[0..2]` with valid owned `Message` pointers.
     let r1 = unsafe { &*out[1] };
     assert_eq!(r0.lane, 0);
-    assert_eq!(
-        unsafe { std::slice::from_raw_parts(r0.data, r0.size as usize) },
-        b"lane0"
-    );
+    // SAFETY: `r0.data` points to `r0.size` valid bytes.
+    let b0 = unsafe { std::slice::from_raw_parts(r0.data, r0.size as usize) };
+    assert_eq!(b0, b"lane0");
     assert_eq!(r1.lane, 2);
-    assert_eq!(
-        unsafe { std::slice::from_raw_parts(r1.data, r1.size as usize) },
-        b"lane2"
-    );
+    // SAFETY: `r1.data` points to `r1.size` valid bytes.
+    let b1 = unsafe { std::slice::from_raw_parts(r1.data, r1.size as usize) };
+    assert_eq!(b1, b"lane2");
+    // SAFETY: Releases both messages returned by `receive_conn`.
     unsafe {
         (r0.release.unwrap())(out[0]);
         (r1.release.unwrap())(out[1]);
@@ -95,12 +102,13 @@ fn configure_lanes_and_send_messages_propagate_lane() {
     // Also verify multi-conn receive() preserves lane.
     assert_eq!(send(a, b"lane3", SEND_RELIABLE, 3).0, OK);
     assert_eq!(receive(out.as_mut_ptr(), 4, |_, h| h == b), 1);
+    // SAFETY: `receive` populated `out[0]` with a valid owned `Message` pointer.
     let r2 = unsafe { &*out[0] };
     assert_eq!(r2.lane, 3);
-    assert_eq!(
-        unsafe { std::slice::from_raw_parts(r2.data, r2.size as usize) },
-        b"lane3"
-    );
+    // SAFETY: `r2.data` points to `r2.size` valid bytes.
+    let b2 = unsafe { std::slice::from_raw_parts(r2.data, r2.size as usize) };
+    assert_eq!(b2, b"lane3");
+    // SAFETY: Releases the message returned by `receive`.
     unsafe { (r2.release.unwrap())(out[0]) };
 
     assert!(close_conn(
@@ -125,17 +133,22 @@ fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
     let p1 = steam_identity(id1);
     let p2 = steam_identity(id2);
     let (mut a, mut b) = (0u32, 0u32);
+    // SAFETY: Test passes valid local out-parameters and `Identity` references.
     assert!(unsafe { create_socket_pair(0, &mut a, &mut b, false, &p1, &p2) } != 0);
 
     {
         let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+        // SAFETY: Reading from stack-local `info_of(...).identity`.
+        let got_a = unsafe { identity_steam_id(&info_of(&s.conns[&a]).identity) };
         assert_eq!(
-            unsafe { identity_steam_id(&info_of(&s.conns[&a]).identity) },
+            got_a,
             Some(id1),
             "pPeerIdentity1 is the remote identity observed by connection 1"
         );
+        // SAFETY: Reading from stack-local `info_of(...).identity`.
+        let got_b = unsafe { identity_steam_id(&info_of(&s.conns[&b]).identity) };
         assert_eq!(
-            unsafe { identity_steam_id(&info_of(&s.conns[&b]).identity) },
+            got_b,
             Some(id2),
             "pPeerIdentity2 is the remote identity observed by connection 2"
         );
@@ -146,10 +159,13 @@ fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
     assert_eq!(send(a, b"unrel", 0, 0).0, OK);
     let mut out = [std::ptr::null_mut::<Message>(); 4];
     assert_eq!(receive_conn(b, out.as_mut_ptr(), 4), 2);
+    // SAFETY: `receive_conn` populated `out[0..2]` with valid owned `Message` pointers.
     let m0 = unsafe { &*out[0] };
+    // SAFETY: `receive_conn` populated `out[0..2]` with valid owned `Message` pointers.
     let m1 = unsafe { &*out[1] };
     assert_eq!(m0.flags, SEND_RELIABLE);
     assert_eq!(m1.flags, 0);
+    // SAFETY: Releases both messages returned by `receive_conn`.
     unsafe {
         (m0.release.unwrap())(out[0]);
         (m1.release.unwrap())(out[1]);
@@ -169,6 +185,7 @@ fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
     }
     // ConfigureConnectionLanes rejects closed connections with INVALID_STATE.
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe { configure_lanes(0, b, 2, std::ptr::null(), std::ptr::null()) },
         INVALID_STATE
     );
@@ -185,18 +202,22 @@ fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
 fn configure_lanes_rejects_reducing_lane_count() {
     let (mut a, mut b) = (0u32, 0u32);
     assert!(
+        // SAFETY: Test passes valid local out-parameters and null identities.
         unsafe { create_socket_pair(0, &mut a, &mut b, false, std::ptr::null(), std::ptr::null()) }
             != 0
     );
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe { configure_lanes(0, a, 4, std::ptr::null(), std::ptr::null()) },
         OK
     );
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe { configure_lanes(0, a, 2, std::ptr::null(), std::ptr::null()) },
         INVALID_PARAM
     );
     assert_eq!(
+        // SAFETY: Test passes null optional arrays to `configure_lanes`.
         unsafe { configure_lanes(0, a, 4, std::ptr::null(), std::ptr::null()) },
         OK
     );
@@ -227,12 +248,14 @@ fn connection_user_data_option_applies_at_creation_and_set_config_value() {
         Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
         port,
     );
+    // SAFETY: Test passes a valid stack-local `IpAddr` and one `ConfigValue`.
     let lh = unsafe { create_listen_ip(0, &addr, 1, &listen_opt) };
     let client_opt = ConfigValue {
         value: CONFIG_USER_DATA,
         kind: CONFIG_INT64,
         data: 4242i64 as u64,
     };
+    // SAFETY: Test passes a valid stack-local `IpAddr` and one `ConfigValue`.
     let hc = unsafe { connect_ip(0, &addr, 1, &client_opt) };
     let hs = {
         let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
@@ -257,6 +280,7 @@ fn connection_user_data_option_applies_at_creation_and_set_config_value() {
     // SetConfigValue updates connection user_data and rejects clearing (null) at conn scope.
     let updated = 9001i64;
     assert_eq!(
+        // SAFETY: Test passes a valid pointer to stack-local `i64`.
         unsafe {
             set_config_value(
                 0,
@@ -269,11 +293,13 @@ fn connection_user_data_option_applies_at_creation_and_set_config_value() {
         },
         1
     );
+    // SAFETY: Calling vmethod wrapper directly in unit test.
     assert_eq!(unsafe { get_user_data(0, hc) }, 9001);
     // Int32 coercion matches Valve's AssignConfigValueTyped(int64*) (used by
     // SetConnectionConfigValueInt32 / SetGlobalConfigValueInt32).
     let updated_i32 = -42i32;
     assert_eq!(
+        // SAFETY: Test passes a valid pointer to stack-local `i32`.
         unsafe {
             set_config_value(
                 0,
@@ -286,14 +312,17 @@ fn connection_user_data_option_applies_at_creation_and_set_config_value() {
         },
         1
     );
+    // SAFETY: Calling vmethod wrapper directly in unit test.
     assert_eq!(unsafe { get_user_data(0, hc) }, -42);
     let opt_i32 = ConfigValue {
         value: CONFIG_USER_DATA,
         kind: CONFIG_INT32,
         data: (-7i32 as u32) as u64,
     };
+    // SAFETY: Test passes a single valid stack-local `ConfigValue`.
     assert_eq!(unsafe { read_create_opts(1, &opt_i32) }.user_data, Some(-7));
     assert_eq!(
+        // SAFETY: Test passes null value pointer to verify rejection at connection scope.
         unsafe {
             set_config_value(
                 0,
@@ -359,6 +388,7 @@ fn is_local_ip_recognizes_own_virtual_ip() {
 fn loopback_socket_pair_enforces_local_queue_cap() {
     let (mut a, mut b) = (0u32, 0u32);
     assert!(
+        // SAFETY: Test passes valid local out-parameters and null identities.
         unsafe { create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null()) }
             != 0
     );
@@ -450,6 +480,7 @@ fn flush_bounds_reentrant_callbacks_and_skips_closed_handles() {
 
     unsafe extern "C" fn requeue_cb(ev: *mut StatusChanged) {
         RUNS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `flush_state` passes a valid pointer to a `StatusChanged` struct.
         let h = unsafe { (*ev).conn };
         let mut s = crate::steam::lock_sdk(&TEST_STATE, "steam.gns.s");
         let next = s.conns.get(&h).map(|c| {
@@ -466,6 +497,7 @@ fn flush_bounds_reentrant_callbacks_and_skips_closed_handles() {
 
     unsafe extern "C" fn close_self_cb(ev: *mut StatusChanged) {
         CLOSED_HITS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `flush_state` passes a valid pointer to a `StatusChanged` struct.
         let h = unsafe { (*ev).conn };
         crate::steam::lock_sdk(&TEST_STATE, "steam.gns.s")
             .conns

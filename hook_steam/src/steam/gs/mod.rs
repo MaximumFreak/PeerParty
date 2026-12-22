@@ -710,6 +710,7 @@ type PipeFn = unsafe extern "C" fn() -> i32;
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_server_pipe() -> i32 {
         asked(Asked::Server);
+        // SAFETY: Forwards to the original `SteamGameServer_GetHSteamPipe`.
         DETOURS.server_pipe.call_or(0, |h| unsafe { h.call() })
     }
 }
@@ -717,6 +718,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_client_pipe() -> i32 {
         asked(Asked::Client);
+        // SAFETY: Forwards to the original `SteamAPI_GetHSteamPipe`.
         DETOURS.client_pipe.call_or(0, |h| unsafe { h.call() })
     }
 }
@@ -724,6 +726,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_client_pipe_old() -> i32 {
         asked(Asked::Client);
+        // SAFETY: Forwards to the original `GetHSteamPipe`.
         DETOURS.client_pipe_old.call_or(0, |h| unsafe { h.call() })
     }
 }
@@ -734,8 +737,10 @@ fn call_pipe(slot: &AtomicUsize) -> i32 {
     if f == 0 {
         return 0;
     }
+    // SAFETY: `slot` stores a validated `GetHSteamPipe`-family export address.
     let f: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(f) };
     let was = PIPE_THREAD.with(|t| t.own_ask.replace(true));
+    // SAFETY: Calling the resolved `steam_api` pipe getter takes no arguments.
     let pipe = unsafe { f() };
     PIPE_THREAD.with(|t| t.own_ask.set(was));
     pipe

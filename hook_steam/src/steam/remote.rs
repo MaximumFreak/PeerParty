@@ -257,6 +257,7 @@ vmethod! {
             return ok;
         };
         let (Some(name), Ok(n)) = (name_of(file), usize::try_from(len)) else { return false };
+        // SAFETY: `bounded_bytes` rejects null pointers and caps length at `MAX_FILE`.
         let Some(bytes) = (unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_FILE) }) else {
             return false;
         };
@@ -291,6 +292,7 @@ vmethod! {
         };
         let k = data.len().min(n);
         if k > 0 && !out.is_null() {
+            // SAFETY: Non-null `out` has caller-provided capacity `n >= k`.
             unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, k) };
         }
         k as i32
@@ -311,7 +313,9 @@ vmethod! {
             return call;
         };
         let n = len as usize;
-        let ok = match (name_of(file), unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_FILE) }) {
+        // SAFETY: `bounded_bytes` rejects null pointers and caps length at `MAX_FILE`.
+        let bytes = unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_FILE) };
+        let ok = match (name_of(file), bytes) {
             (Some(name), Some(bytes)) => write_file(&d, &name, bytes),
             _ => false,
         };
@@ -371,6 +375,7 @@ vmethod! {
         let Some(data) = crate::steam::lock_sdk(&STATE.reads, "steam.remote.reads").remove(&call) else { return false };
         let k = data.len().min(len as usize);
         if k > 0 {
+            // SAFETY: Non-null `out` has caller-provided capacity `len >= k`.
             unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, k) };
         }
         true
@@ -445,6 +450,7 @@ vmethod! {
         let Ok(n) = usize::try_from(len) else { return false };
         let mut s = crate::steam::lock_sdk(&STATE.streams, "steam.remote.streams");
         let Some((_, buf)) = s.get_mut(&handle) else { return false };
+        // SAFETY: `bounded_bytes` rejects null pointers and caps length at remaining file quota.
         let Some(chunk) = (unsafe {
             crate::sys::ffi::bounded_bytes(data, n, MAX_FILE.saturating_sub(buf.len()))
         }) else {
@@ -550,11 +556,13 @@ vmethod! {
         let files = list(&d);
         let Some((name, len)) = usize::try_from(i).ok().and_then(|i| files.get(i)) else {
             if !size.is_null() {
+                // SAFETY: Non-null `size` is the caller's writable `i32` out-parameter.
                 unsafe { *size = 0 };
             }
             return c"".as_ptr();
         };
         if !size.is_null() {
+            // SAFETY: Non-null `size` is the caller's writable `i32` out-parameter.
             unsafe { *size = i32::try_from(*len).unwrap_or(i32::MAX) };
         }
         let mut names = crate::steam::lock_sdk(&STATE.names, "steam.remote.names");
@@ -563,6 +571,7 @@ vmethod! {
         }
         if names.len() >= 20_000 {
             if !size.is_null() {
+                // SAFETY: Non-null `size` is the caller's writable `i32` out-parameter.
                 unsafe { *size = 0 };
             }
             return c"".as_ptr();
@@ -579,9 +588,11 @@ vmethod! {
         };
         let used: u64 = list(&d).iter().map(|f| f.1).sum();
         if !total.is_null() {
+            // SAFETY: Non-null `total` is the caller's writable `u64` out-parameter.
             unsafe { *total = QUOTA };
         }
         if !available.is_null() {
+            // SAFETY: Non-null `available` is the caller's writable `u64` out-parameter.
             unsafe { *available = QUOTA.saturating_sub(used) };
         }
         true
@@ -661,6 +672,7 @@ mod tests {
         assert!(file_in(&d, "a/./b").is_none());
         assert!(file_in(&d, "/").is_none());
         // Async: the read completes as a call result with the struct's layout.
+        // SAFETY: `c"saves/slot1.sav"` is a valid NUL-terminated string literal.
         let call = unsafe { v_read_async(0, c"saves/slot1.sav".as_ptr(), 1, 10) };
         let (_, _, data) = crate::steam::injected()
             .into_iter()
@@ -678,31 +690,43 @@ mod tests {
             "bytes read from offset 1"
         );
         let mut buf = [0u8; 8];
+        // SAFETY: `buf` is writable for 8 bytes.
         assert!(unsafe { v_read_async_complete(0, call, buf.as_mut_ptr(), 8) } != 0);
         assert_eq!(&buf[..2], b"ne");
+        // SAFETY: `c"saves/missing.sav"` is a valid NUL-terminated string literal.
         let missing_call = unsafe { v_read_async(0, c"saves/missing.sav".as_ptr(), 0, 8) };
         assert_eq!(
+            // SAFETY: `buf` is writable for 8 bytes.
             unsafe { v_read_async_complete(0, missing_call, buf.as_mut_ptr(), 8) },
             0
         );
         // Streams.
         assert_eq!(
+            // SAFETY: `c"../escape.bin"` is a valid NUL-terminated string literal.
             unsafe { v_stream_open(0, c"../escape.bin".as_ptr()) },
             u64::MAX
         );
+        // SAFETY: `c"big.bin"` is a valid NUL-terminated string literal.
         let h = unsafe { v_stream_open(0, c"big.bin".as_ptr()) };
+        // SAFETY: Byte string literals are readable for 2 bytes.
         assert!(unsafe { v_stream_chunk(0, h, b"ab".as_ptr(), 2) } != 0);
+        // SAFETY: Byte string literals are readable for 2 bytes.
         assert!(unsafe { v_stream_chunk(0, h, b"cd".as_ptr(), 2) } != 0);
+        // SAFETY: `h` is a valid stream handle returned by `v_stream_open`.
         assert!(unsafe { v_stream_close(0, h) } != 0);
         assert_eq!(read_file(&d, "big.bin").as_deref(), Some(&b"abcd"[..]));
+        // SAFETY: Test VFS is active so `v_count` never touches `this`.
         assert_eq!(unsafe { v_count(0) }, 3);
         let mut size = 0;
+        // SAFETY: `size` is a valid writable `i32` local.
         let name = unsafe { v_name_and_size(0, 0, &mut size) };
         assert_eq!(
             (crate::sys::read::cstr(name as usize).as_deref(), size),
             (Some("big.bin"), 4)
         );
+        // SAFETY: `c"big.bin"` is a valid NUL-terminated string literal.
         assert!(unsafe { v_delete(0, c"big.bin".as_ptr()) } != 0);
+        // SAFETY: `c"big.bin"` is a valid NUL-terminated string literal.
         assert!(unsafe { v_exists(0, c"big.bin".as_ptr()) } == 0);
         crate::saves::set_test_vfs(None);
         let _ = std::fs::remove_dir_all(&base);

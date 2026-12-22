@@ -475,11 +475,13 @@ pub(crate) fn steam_client_in_game() -> bool {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
     ["steamclient64.dll", "steamclient.dll"].iter().any(|n| {
         let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `w` is a NUL-terminated UTF-16 module name.
         let m = unsafe { GetModuleHandleW(w.as_ptr()) };
         if m.is_null() {
             return false;
         }
         let mut buf = [0u16; 1024];
+        // SAFETY: `m` is a valid module handle and `buf` holds `buf.len()` `u16` elements.
         let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len.min(buf.len())]));
         path.parent().is_some_and(|d| d.join("steam.exe").is_file())

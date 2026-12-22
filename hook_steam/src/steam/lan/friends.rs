@@ -102,8 +102,10 @@ crate::sys::ffi::ffi_fn! {
         index: i32,
         flags: i32,
     ) -> *mut u64 {
+        // SAFETY: Forwards the caller's interface pointer and indices to `get_friend_by_index`.
         let id = unsafe { get_friend_by_index(this, index, flags) };
         if !out.is_null() {
+            // SAFETY: Non-null `out` is the caller's hidden `CSteamID` return slot.
             unsafe { out.write_unaligned(id) };
         }
         out
@@ -270,6 +272,7 @@ crate::sys::ffi::ffi_fn! {
                     })
                 })
                 .unwrap_or(0);
+            // SAFETY: Non-null `out` points to a caller-provided writable `FriendGameInfo_t`.
             unsafe {
                 out.write(FriendGameInfo {
                     game_id: app_id() as u64,
@@ -671,69 +674,133 @@ pub fn friends() -> Vec<(&'static str, usize)> {
     ]
 }
 
-vmethod! { fn v_get_persona_name(this: usize) -> *const c_char { unsafe { get_persona_name(this) } } }
-vmethod! { fn v_get_persona_state(this: usize) -> i32 { unsafe { get_persona_state(this) } } }
-vmethod! { fn v_get_friend_count(this: usize, flags: i32) -> i32 { unsafe { get_friend_count(this, flags) } } }
+vmethod! { fn v_get_persona_name(this: usize) -> *const c_char {
+    // SAFETY: forwards to `get_persona_name` with the same `this` pointer from the C++ caller.
+    unsafe { get_persona_name(this) }
+} }
+vmethod! { fn v_get_persona_state(this: usize) -> i32 {
+    // SAFETY: forwards to `get_persona_state` with the same `this` pointer from the C++ caller.
+    unsafe { get_persona_state(this) }
+} }
+vmethod! { fn v_get_friend_count(this: usize, flags: i32) -> i32 {
+    // SAFETY: forwards to `get_friend_count` with the same `this` pointer and flags.
+    unsafe { get_friend_count(this, flags) }
+} }
 vmethod! {
     /// Returns a CSteamID: through the hidden pointer MSVC passes after `this`.
     fn v_get_friend_by_index(this: usize, ret: *mut u64, index: i32, flags: i32) -> *mut u64 {
+        // SAFETY: forwards to `get_friend_by_index` with the same `this` pointer and arguments.
         let id = unsafe { get_friend_by_index(this, index, flags) };
         if !ret.is_null() {
+            // SAFETY: caller provides a writable MSVC hidden sret pointer for CSteamID when non-null.
             unsafe { ret.write_unaligned(id) };
         }
         ret
     }
 }
-vmethod! { fn v_get_friend_relationship(this: usize, id: u64) -> i32 { unsafe { get_friend_relationship(this, id) } } }
-vmethod! { fn v_get_friend_persona_state(this: usize, id: u64) -> i32 { unsafe { get_friend_persona_state(this, id) } } }
-vmethod! { fn v_get_friend_persona_name(this: usize, id: u64) -> *const c_char { unsafe { get_friend_persona_name(this, id) } } }
+vmethod! { fn v_get_friend_relationship(this: usize, id: u64) -> i32 {
+    // SAFETY: forwards to `get_friend_relationship` with the same `this` pointer and SteamID.
+    unsafe { get_friend_relationship(this, id) }
+} }
+vmethod! { fn v_get_friend_persona_state(this: usize, id: u64) -> i32 {
+    // SAFETY: forwards to `get_friend_persona_state` with the same `this` pointer and SteamID.
+    unsafe { get_friend_persona_state(this, id) }
+} }
+vmethod! { fn v_get_friend_persona_name(this: usize, id: u64) -> *const c_char {
+    // SAFETY: forwards to `get_friend_persona_name` with the same `this` pointer and SteamID.
+    unsafe { get_friend_persona_name(this, id) }
+} }
 vmethod! {
     fn v_get_friend_game_played(this: usize, id: u64, out: *mut FriendGameInfo) -> bool {
+        // SAFETY: caller guarantees `out` is null or writable for `FriendGameInfo`.
         unsafe { get_friend_game_played(this, id, out) }
     }
 }
-vmethod! { fn v_get_friend_steam_level(this: usize, id: u64) -> i32 { unsafe { get_friend_steam_level(this, id) } } }
-vmethod! { fn v_get_player_nickname(this: usize, id: u64) -> *const c_char { unsafe { get_player_nickname(this, id) } } }
-vmethod! { fn v_has_friend(this: usize, id: u64, flags: i32) -> bool { unsafe { has_friend(this, id, flags) } } }
-vmethod! { fn v_invite_dialog_lobby(this: usize, lobby: u64) { unsafe { invite_dialog_lobby(this, lobby) } } }
-vmethod! { fn v_invite_dialog(this: usize, connect: *const c_char) { unsafe { invite_dialog(this, connect) } } }
-vmethod! { fn v_activate_overlay(this: usize, dialog: *const c_char) { unsafe { activate_overlay(this, dialog) } } }
+vmethod! { fn v_get_friend_steam_level(this: usize, id: u64) -> i32 {
+    // SAFETY: forwards to `get_friend_steam_level` with the same `this` pointer and SteamID.
+    unsafe { get_friend_steam_level(this, id) }
+} }
+vmethod! { fn v_get_player_nickname(this: usize, id: u64) -> *const c_char {
+    // SAFETY: forwards to `get_player_nickname` with the same `this` pointer and SteamID.
+    unsafe { get_player_nickname(this, id) }
+} }
+vmethod! { fn v_has_friend(this: usize, id: u64, flags: i32) -> bool {
+    // SAFETY: forwards to `has_friend` with the same `this` pointer, SteamID, and flags.
+    unsafe { has_friend(this, id, flags) }
+} }
+vmethod! { fn v_invite_dialog_lobby(this: usize, lobby: u64) {
+    // SAFETY: forwards to `invite_dialog_lobby` with the same `this` pointer and lobby ID.
+    unsafe { invite_dialog_lobby(this, lobby) }
+} }
+vmethod! { fn v_invite_dialog(this: usize, connect: *const c_char) {
+    // SAFETY: forwards to `invite_dialog` with caller-supplied C string pointer.
+    unsafe { invite_dialog(this, connect) }
+} }
+vmethod! { fn v_activate_overlay(this: usize, dialog: *const c_char) {
+    // SAFETY: forwards to `activate_overlay` with caller-supplied C string pointer.
+    unsafe { activate_overlay(this, dialog) }
+} }
 vmethod! {
     fn v_activate_overlay_to_user(this: usize, dialog: *const c_char, id: u64) {
+        // SAFETY: forwards to `activate_overlay_to_user` with caller-supplied C string pointer.
         unsafe { activate_overlay_to_user(this, dialog, id) }
     }
 }
-vmethod! { fn v_avatar_small(this: usize, id: u64) -> i32 { unsafe { avatar_small(this, id) } } }
-vmethod! { fn v_avatar_medium(this: usize, id: u64) -> i32 { unsafe { avatar_medium(this, id) } } }
-vmethod! { fn v_avatar_large(this: usize, id: u64) -> i32 { unsafe { avatar_large(this, id) } } }
+vmethod! { fn v_avatar_small(this: usize, id: u64) -> i32 {
+    // SAFETY: forwards to `avatar_small` with the same `this` pointer and SteamID.
+    unsafe { avatar_small(this, id) }
+} }
+vmethod! { fn v_avatar_medium(this: usize, id: u64) -> i32 {
+    // SAFETY: forwards to `avatar_medium` with the same `this` pointer and SteamID.
+    unsafe { avatar_medium(this, id) }
+} }
+vmethod! { fn v_avatar_large(this: usize, id: u64) -> i32 {
+    // SAFETY: forwards to `avatar_large` with the same `this` pointer and SteamID.
+    unsafe { avatar_large(this, id) }
+} }
 vmethod! {
     fn v_request_user_information(this: usize, id: u64, name_only: bool) -> bool {
+        // SAFETY: forwards to `request_user_information` with the same `this` pointer and args.
         unsafe { request_user_information(this, id, name_only) }
     }
 }
 vmethod! {
     fn v_set_rich_presence(this: usize, key: *const c_char, value: *const c_char) -> bool {
+        // SAFETY: forwards to `set_rich_presence` with caller-supplied C string pointers.
         unsafe { set_rich_presence(this, key, value) }
     }
 }
-vmethod! { fn v_clear_rich_presence(this: usize) { unsafe { clear_rich_presence(this) } } }
+vmethod! { fn v_clear_rich_presence(this: usize) {
+    // SAFETY: forwards to `clear_rich_presence` with the same `this` pointer.
+    unsafe { clear_rich_presence(this) }
+} }
 vmethod! {
     fn v_get_friend_rich_presence(this: usize, id: u64, key: *const c_char) -> *const c_char {
+        // SAFETY: forwards to `get_friend_rich_presence` with caller-supplied C string pointer.
         unsafe { get_friend_rich_presence(this, id, key) }
     }
 }
-vmethod! { fn v_rich_presence_key_count(this: usize, id: u64) -> i32 { unsafe { rich_presence_key_count(this, id) } } }
+vmethod! { fn v_rich_presence_key_count(this: usize, id: u64) -> i32 {
+    // SAFETY: forwards to `rich_presence_key_count` with the same `this` pointer and SteamID.
+    unsafe { rich_presence_key_count(this, id) }
+} }
 vmethod! {
     fn v_rich_presence_key_by_index(this: usize, id: u64, index: i32) -> *const c_char {
+        // SAFETY: forwards to `rich_presence_key_by_index` with the same `this` pointer and args.
         unsafe { rich_presence_key_by_index(this, id, index) }
     }
 }
 vmethod! {
     fn v_invite_user_to_game(this: usize, id: u64, connect: *const c_char) -> bool {
+        // SAFETY: forwards to `invite_user_to_game` with caller-supplied C string pointer.
         unsafe { invite_user_to_game(this, id, connect) }
     }
 }
 
+/// Test helper exposing `v_get_friend_by_index`.
+///
+/// # Safety
+/// `ret` must be null or point to writable memory for a `u64` SteamID.
 #[cfg(test)]
 pub(super) unsafe fn test_v_get_friend_by_index(
     this: usize,
@@ -741,5 +808,6 @@ pub(super) unsafe fn test_v_get_friend_by_index(
     index: i32,
     flags: i32,
 ) -> *mut u64 {
+    // SAFETY: caller guarantees `ret` is null or writable for `u64`.
     unsafe { v_get_friend_by_index(this, ret, index, flags) }
 }

@@ -75,6 +75,7 @@ fn ipv4_round_trips_through_steams_mapped_form() {
 fn socket_pairs_carry_messages_between_their_ends() {
     let (mut a, mut b) = (0u32, 0u32);
     assert!(
+        // SAFETY: Test passes valid local out-parameters and null identities.
         unsafe { create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null()) }
             != 0
     );
@@ -89,11 +90,12 @@ fn socket_pairs_carry_messages_between_their_ends() {
         1
     };
     assert_eq!(n, 1);
+    // SAFETY: `hand_out` returned a valid owned `Message` pointer.
     let m = unsafe { &*out[0] };
-    assert_eq!(
-        unsafe { std::slice::from_raw_parts(m.data, m.size as usize) },
-        b"ping"
-    );
+    // SAFETY: `m.data` points to `m.size` valid bytes inside the `Owned` buffer.
+    let body = unsafe { std::slice::from_raw_parts(m.data, m.size as usize) };
+    assert_eq!(body, b"ping");
+    // SAFETY: Releases the `Owned` message returned by `hand_out`.
     unsafe { (m.release.unwrap())(out[0]) };
 }
 
@@ -157,7 +159,9 @@ fn a_connection_to_a_game_server_shows_the_servers_steamid() {
     let gs = 0x0140_0000_0000_1234u64;
     let h = add_conn(false, gs);
     let info = info_of(&crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns[&h]);
-    assert_eq!(unsafe { identity_steam_id(&info.identity) }, Some(gs));
+    // SAFETY: Reading from stack-local `info.identity`.
+    let got = unsafe { identity_steam_id(&info.identity) };
+    assert_eq!(got, Some(gs));
     flush();
 }
 
@@ -201,6 +205,7 @@ fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
         Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
         port,
     );
+    // SAFETY: Test passes a valid stack-local `IpAddr` and zero options.
     let hc = unsafe { connect_ip(0, &addr, 0, std::ptr::null()) };
     let hs = {
         let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
@@ -218,6 +223,7 @@ fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
         crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns[&hs].listen,
         lh
     );
+    // SAFETY: Calling vmethod wrapper directly in unit test.
     assert_eq!(unsafe { accept_connection(0, hs) }, OK);
     assert_eq!(
         crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns[&hc].state,
@@ -231,11 +237,12 @@ fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
     assert_eq!(send(hc, b"hello", SEND_RELIABLE, 0).0, OK);
     let mut out = [std::ptr::null_mut::<Message>(); 4];
     assert_eq!(receive(out.as_mut_ptr(), 4, |_, h| h == hs), 1);
+    // SAFETY: `receive` populated `out[0]` with a valid owned `Message` pointer.
     let m = unsafe { &*out[0] };
-    assert_eq!(
-        unsafe { std::slice::from_raw_parts(m.data, m.size as usize) },
-        b"hello"
-    );
+    // SAFETY: `m.data` points to `m.size` valid bytes.
+    let body = unsafe { std::slice::from_raw_parts(m.data, m.size as usize) };
+    assert_eq!(body, b"hello");
+    // SAFETY: Releases the message returned by `receive`.
     unsafe { (m.release.unwrap())(out[0]) };
 
     assert!(close_conn(
@@ -321,6 +328,7 @@ fn server_shutdown_cleans_up_server_listens_and_connections() {
 fn send_message_and_send_many_reject_invalid_buffers_without_reading() {
     let mut msg_num = 99i64;
     assert_eq!(
+        // SAFETY: Test passes null data pointer which `send_message` rejects without reading.
         unsafe { send_message(0, 1, std::ptr::null(), 4, SEND_RELIABLE, &mut msg_num) },
         INVALID_PARAM
     );
@@ -328,6 +336,7 @@ fn send_message_and_send_many_reject_invalid_buffers_without_reading() {
 
     msg_num = 99;
     assert_eq!(
+        // SAFETY: Test passes null data pointer and oversized length which `send_message` rejects without reading.
         unsafe {
             send_message(
                 0,
@@ -378,11 +387,13 @@ fn receive_conn_fast_path_and_multi_conn_receive_behave_consistently() {
         Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
         port,
     );
+    // SAFETY: Test passes a valid stack-local `IpAddr` and zero options.
     let hc = unsafe { connect_ip(0, &addr, 0, std::ptr::null()) };
     let hs = {
         let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
         s.conns[&hc].pair.expect("loopback server handle")
     };
+    // SAFETY: Calling vmethod wrapper directly in unit test.
     assert_eq!(unsafe { accept_connection(0, hs) }, OK);
 
     // Empty local queue returns 0 without error on both paths.
@@ -402,12 +413,13 @@ fn receive_conn_fast_path_and_multi_conn_receive_behave_consistently() {
     assert_eq!(send(hc, b"m2", SEND_RELIABLE, 0).0, OK);
     assert_eq!(receive_conn(hs, out.as_mut_ptr(), 4), 2);
     for (i, want) in [b"m1".as_slice(), b"m2".as_slice()].iter().enumerate() {
+        // SAFETY: `receive_conn` populated `out[0..2]` with valid owned `Message` pointers.
         let m = unsafe { &*out[i] };
-        assert_eq!(
-            unsafe { std::slice::from_raw_parts(m.data, m.size as usize) },
-            *want
-        );
+        // SAFETY: `m.data` points to `m.size` valid bytes.
+        let body = unsafe { std::slice::from_raw_parts(m.data, m.size as usize) };
+        assert_eq!(body, *want);
         assert_eq!(m.number, (i + 1) as i64);
+        // SAFETY: Releases the message returned by `receive_conn`.
         unsafe { (m.release.unwrap())(out[i]) };
     }
     assert_eq!(
@@ -437,18 +449,21 @@ fn receive_conn_fast_path_and_multi_conn_receive_behave_consistently() {
 fn explicit_init_auth_and_relay_queue_pending_callbacks() {
     STATE.pending_ready.store(0, Ordering::Release);
     let mut buf = [0u8; 16 + 256];
+    // SAFETY: `buf` is sized for `SteamRelayNetworkStatus_t` (16 + 256 bytes).
     assert_eq!(unsafe { relay_status(0, buf.as_mut_ptr()) }, AVAILABLE);
     assert_eq!(
         STATE.pending_ready.load(Ordering::Acquire) & PENDING_RELAY_CLIENT,
         0,
         "non-null GetRelayNetworkStatus poll should not queue a callback"
     );
+    // SAFETY: Null pointer triggers `InitRelayNetworkAccess` queueing without dereferencing.
     assert_eq!(unsafe { relay_status(0, std::ptr::null_mut()) }, AVAILABLE);
     assert_ne!(
         STATE.pending_ready.load(Ordering::Acquire) & PENDING_RELAY_CLIENT,
         0,
         "null GetRelayNetworkStatus (InitRelayNetworkAccess) queues a callback"
     );
+    // SAFETY: Calling vmethod wrapper directly in unit test.
     assert_eq!(unsafe { init_authentication(0) }, AVAILABLE);
     assert_ne!(
         STATE.pending_ready.load(Ordering::Acquire) & PENDING_AUTH_CLIENT,
@@ -456,12 +471,14 @@ fn explicit_init_auth_and_relay_queue_pending_callbacks() {
         "InitAuthentication queues a callback"
     );
     STATE.pending_ready.store(0, Ordering::Release);
+    // SAFETY: Calling vmethod wrapper directly in unit test.
     assert_eq!(unsafe { ping_up_to_date(0, 60.0) }, 1);
     assert_eq!(
         STATE.pending_ready.load(Ordering::Acquire) & PENDING_RELAY_CLIENT,
         0,
         "regular ping-age poll should not queue a relay callback"
     );
+    // SAFETY: Calling vmethod wrapper directly in unit test.
     assert_eq!(unsafe { ping_up_to_date(0, 1e10) }, 1);
     assert_ne!(
         STATE.pending_ready.load(Ordering::Acquire) & PENDING_RELAY_CLIENT,

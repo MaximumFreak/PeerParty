@@ -45,10 +45,13 @@ macro_rules! call_vmethod {
     ($f:expr, $this:expr, fn($($t:ty),* $(,)?) $(-> $r:ty)? $(, $arg:expr)* $(,)?) => {{
         #[cfg(target_arch = "x86")]
         let f: unsafe extern "thiscall" fn(usize $(, $t)*) $(-> $r)? =
+            // SAFETY: caller supplies a valid C++ vtable method pointer matching this signature.
             unsafe { std::mem::transmute($f) };
         #[cfg(not(target_arch = "x86"))]
         let f: unsafe extern "C" fn(usize $(, $t)*) $(-> $r)? =
+            // SAFETY: caller supplies a valid C++ vtable method pointer matching this signature.
             unsafe { std::mem::transmute($f) };
+        // SAFETY: caller supplies a valid `this` object pointer and ABI-compatible arguments.
         unsafe { f($this $(, $arg)*) }
     }};
 }
@@ -58,6 +61,7 @@ pub(crate) use call_vmethod;
 /// when this version has no such method.
 macro_rules! call_real {
     ($this:expr, $name:expr, fn($($t:ty),*) -> $r:ty, $default:expr $(, $arg:expr)* $(,)?) => {{
+        // SAFETY: caller passes a valid stand-in `this` pointer from a Steam interface call.
         match unsafe { $crate::steam::obj::real_method($this, $name) } {
             Some((real, f)) => $crate::steam::obj::call_vmethod!(f, real, fn($($t),*) -> $r $(, $arg)*),
             None => $default,
@@ -115,11 +119,15 @@ macro_rules! call_flat_id {
         let f: usize = $f;
         let this: usize = $self;
         let class = |out: *mut u64| -> u64 {
+            // SAFETY: caller supplies a valid flat Steam API function pointer matching the class-return ABI.
             let f: unsafe extern "C" fn(*mut u64, usize $(, $t)*) -> u64 = unsafe { std::mem::transmute(f) };
+            // SAFETY: caller passes a valid `this` pointer, writable `out`, and ABI-compatible arguments.
             unsafe { f(out, this $(, $a)*) }
         };
         let register = || {
+            // SAFETY: caller supplies a valid flat Steam API function pointer matching the register-return ABI.
             let f: unsafe extern "C" fn(usize $(, $t)*) -> u64 = unsafe { std::mem::transmute(f) };
+            // SAFETY: caller passes a valid `this` pointer and ABI-compatible arguments.
             unsafe { f(this $(, $a)*) }
         };
         $crate::steam::obj::flat_id(0 $(+ std::mem::size_of::<$t>())*, &class, &register)
@@ -308,9 +316,7 @@ pub(super) fn family(version: &str) -> &str {
 
 /// Every version PeerParty has a layout for.
 pub(crate) fn tables() -> impl Iterator<Item = (&'static str, Names)> {
-    crate::steam::vt::TABLES
-        .iter()
-        .map(|(v, ix)| (*v, Names::new(crate::steam::vt::NAMES, ix)))
+    crate::steam::vt::tables().map(|(v, ix)| (*v, Names::new(crate::steam::vt::NAMES, ix)))
 }
 
 pub(crate) fn layout(version: &str) -> Option<(&'static str, Names)> {
@@ -489,6 +495,7 @@ crate::sys::ffi::ffi_fn! {
             if !STATE.reals.read().contains_key(&this) {
                 return;
             }
+            // SAFETY: `this` is a registered stand-in key in `STATE.reals`, which only stores leaked `Proxy` allocations.
             let proxy = unsafe { &*(this as *const Proxy) };
             let name = layout(proxy.version).and_then(|(_, n)| n.get(slot).copied()).unwrap_or("?");
             log!(
@@ -496,6 +503,7 @@ crate::sys::ffi::ffi_fn! {
                 proxy.version,
                 if proxy.server { " (game server)" } else { "" }
             );
+            // SAFETY: `proxy.vtable` was built by `vtable::build_noted` and `slot` is the stub's own slot index.
             unsafe { vtable::forwarded(proxy.vtable, slot) };
         });
     }
@@ -506,6 +514,7 @@ crate::sys::ffi::ffi_fn! {
 /// methods it doesn't answer at all.
 pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
     let (version, server) = if STATE.reals.read().contains_key(&this) {
+        // SAFETY: `this` is a registered stand-in key in `STATE.reals`, which only stores leaked `Proxy` allocations.
         let p = unsafe { &*(this as *const Proxy) };
         (p.version, p.server)
     } else {
@@ -536,6 +545,7 @@ pub fn stand_ins() -> Vec<&'static str> {
         .reals
         .read()
         .keys()
+        // SAFETY: every key in `STATE.reals` is a leaked `Proxy` pointer.
         .map(|p| unsafe { (*(*p as *const Proxy)).version })
         .collect();
     v.sort_unstable();
@@ -569,21 +579,29 @@ pub fn unwrap(p: usize) -> usize {
 }
 
 /// (real object, real method) for a stand-in's method `name`.
+///
+/// # Safety
+/// If `this` is registered in `STATE.reals`, it must point to a live `Proxy` whose `real`
+/// object has a valid vtable pointer.
 pub unsafe fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
     if !STATE.reals.read().contains_key(&this) {
         return None;
     }
+    // SAFETY: `this` is a registered stand-in key in `STATE.reals`, which only stores leaked `Proxy` allocations.
     let proxy = unsafe { &*(this as *const Proxy) };
     // Exact signature match only: `call_real!` callers hard-code the expected ABI, so
     // they must never fall back to an older `~N`-suffixed slot with different arguments.
     let i = slot(proxy.version, name)?;
+    // SAFETY: `proxy.real` is a valid C++ interface object whose first pointer is its vtable.
     let vtable = unsafe { *(proxy.real as *const *const usize) };
+    // SAFETY: `slot` returned an in-bounds slot index for `proxy.version`.
     Some((proxy.real, unsafe { *vtable.add(i) }))
 }
 
 /// Whether `this` is one of our stand-ins for a game server's interface (one the game
 /// fetched on the game server's pipe, or through the game server's accessors).
 pub fn is_server(this: usize) -> bool {
+    // SAFETY: every key in `STATE.reals` is a leaked `Proxy` pointer.
     STATE.reals.read().contains_key(&this) && unsafe { (*(this as *const Proxy)).server }
 }
 

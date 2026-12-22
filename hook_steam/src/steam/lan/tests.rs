@@ -102,13 +102,17 @@ vmethod! { fn fake_other(_this: usize, _id: u64, _name_only: bool) -> bool { WRO
 /// built for (SteamFriends015), as one 32-bit build's do whatever object they get.
 unsafe extern "C" fn flat_for_015(obj: usize, id: u64, name_only: bool) -> bool {
     let i = crate::steam::obj::slot("SteamFriends015", "RequestUserInformation").unwrap();
+    // SAFETY: Caller passes a valid fake `ISteamFriends` object with a readable vtable pointer.
     let vt = unsafe { *(obj as *const *const usize) };
     #[cfg(target_arch = "x86")]
+    // SAFETY: `vt.add(i)` holds the matching `thiscall` test stub.
     let f: unsafe extern "thiscall" fn(usize, u64, bool) -> bool =
         unsafe { std::mem::transmute(*vt.add(i)) };
     #[cfg(not(target_arch = "x86"))]
+    // SAFETY: `vt.add(i)` holds the matching `extern "C"` test stub.
     let f: unsafe extern "C" fn(usize, u64, bool) -> bool =
         unsafe { std::mem::transmute(*vt.add(i)) };
+    // SAFETY: Forwards the fake object and arguments to the resolved stub.
     unsafe { f(obj, id, name_only) }
 }
 
@@ -195,9 +199,12 @@ fn lan_steam_ids_are_valid_individuals_and_map_back() {
 fn friend_by_index_old_and_vmethod_handle_null_out_pointer() {
     let mut out = 99u64;
     let p: *mut u64 = &mut out;
+    // SAFETY: `p` points to a writable `u64` stack local.
     assert_eq!(unsafe { get_friend_by_index_old(p, 0, 0, 0) }, p);
     assert_eq!(out, 0);
+    // SAFETY: Null `out` pointer is handled without dereferencing.
     assert!(unsafe { get_friend_by_index_old(std::ptr::null_mut(), 0, 0, 0) }.is_null());
+    // SAFETY: Null `ret` pointer is handled without dereferencing.
     assert!(unsafe { test_v_get_friend_by_index(0, std::ptr::null_mut(), 0, 0) }.is_null());
 }
 
@@ -216,6 +223,7 @@ fn c_str_pads_with_zero_guard_bytes() {
         ("a\0b\0c", b"abc".as_slice()),
     ] {
         let p = c_str(input);
+        // SAFETY: `c_str` always appends `1 + CSTR_GUARD_BYTES` zero bytes after the stripped payload.
         let slice = unsafe {
             std::slice::from_raw_parts(p.cast::<u8>(), expected.len() + 1 + CSTR_GUARD_BYTES)
         };
