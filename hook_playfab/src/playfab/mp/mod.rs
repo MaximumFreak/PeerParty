@@ -43,6 +43,7 @@ mod lobby;
 mod search;
 #[cfg(test)]
 mod tests;
+mod types;
 
 use exports::resolve;
 pub(crate) use lobby::{
@@ -51,6 +52,7 @@ pub(crate) use lobby::{
 };
 use search::{Clause, SortKey};
 pub(crate) use search::{rest_lobby, summaries};
+use types::*;
 
 pub const NS: &str = "playfab.lobby";
 pub const CONNECT_PREFIX: &str = "LBL-";
@@ -124,275 +126,6 @@ const TICKET_FAILED: u32 = 6;
 const TICKET_STATUS_CHANGED: u32 = 0;
 const TICKET_COMPLETED: u32 = 1;
 
-// ---- the library's structs ----
-
-#[cfg(test)]
-#[repr(C)]
-struct MpInitConfig {
-    title_id: *const c_char,
-    task_queue: usize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct EntityKey {
-    id: usize,
-    ty: usize,
-}
-
-#[repr(C)]
-struct CreateConfig {
-    max_members: u32,
-    migration: u32,
-    access: u32,
-    search_count: u32,
-    search_keys: usize,
-    search_values: usize,
-    lobby_count: u32,
-    lobby_keys: usize,
-    lobby_values: usize,
-}
-
-#[repr(C)]
-struct ArrangedConfig {
-    max_members: u32,
-    migration: u32,
-    access: u32,
-    member_count: u32,
-    member_keys: usize,
-    member_values: usize,
-}
-
-#[repr(C)]
-struct JoinConfig {
-    member_count: u32,
-    member_keys: usize,
-    member_values: usize,
-}
-
-#[repr(C)]
-struct DataUpdate {
-    new_owner: usize,
-    max_members: usize,
-    access: usize,
-    lock: usize,
-    search_count: u32,
-    search_keys: usize,
-    search_values: usize,
-    lobby_count: u32,
-    lobby_keys: usize,
-    lobby_values: usize,
-}
-
-#[repr(C)]
-struct MemberDataUpdate {
-    count: u32,
-    keys: usize,
-    values: usize,
-}
-
-#[repr(C)]
-struct SearchConfig {
-    friends: usize,
-    filter: usize,
-    sort: usize,
-    count: usize,
-}
-
-#[repr(C)]
-struct SearchResult {
-    lobby_id: usize,
-    connection: usize,
-    owner: usize,
-    max_members: u32,
-    members: u32,
-    search_count: u32,
-    search_keys: usize,
-    search_values: usize,
-    friend_count: u32,
-    friends: usize,
-    lock: u32,
-}
-
-#[repr(C)]
-struct MemberUpdateSummary {
-    member: EntityKey,
-    connection_updated: bool,
-    count: u32,
-    keys: usize,
-}
-
-#[repr(C)]
-struct TicketConfig {
-    timeout: u32,
-    queue: usize,
-    members_count: u32,
-    members: usize,
-}
-
-#[repr(C)]
-struct MatchMember {
-    entity: EntityKey,
-    team: usize,
-    attributes: usize,
-}
-
-#[repr(C)]
-struct MatchDetails {
-    match_id: usize,
-    members: usize,
-    member_count: u32,
-    regions: usize,
-    region_count: u32,
-    arrangement: usize,
-    server: usize,
-}
-
-// ---- state changes ----
-
-#[repr(C)]
-struct LobbyCompleted {
-    ty: u32,
-    result: i32,
-    ctx: usize,
-    lobby: usize,
-}
-
-#[repr(C)]
-struct ConnectCompleted {
-    ty: u32,
-    result: i32,
-    new_member: EntityKey,
-    lobby_id: usize,
-    ctx: usize,
-    lobby: usize,
-}
-
-/// JoinLobbyCompleted and JoinArrangedLobbyCompleted.
-#[repr(C)]
-struct JoinCompleted {
-    ty: u32,
-    result: i32,
-    member: EntityKey,
-    ctx: usize,
-    lobby: usize,
-}
-
-#[repr(C)]
-struct MemberAdded {
-    ty: u32,
-    lobby: usize,
-    member: EntityKey,
-}
-
-#[repr(C)]
-struct MemberRemoved {
-    ty: u32,
-    lobby: usize,
-    member: EntityKey,
-    reason: u32,
-}
-
-/// ForceRemoveMemberCompleted and PostUpdateCompleted.
-#[repr(C)]
-struct MemberOpCompleted {
-    ty: u32,
-    result: i32,
-    lobby: usize,
-    member: EntityKey,
-    ctx: usize,
-}
-
-#[repr(C)]
-struct LeaveCompleted {
-    ty: u32,
-    lobby: usize,
-    local_user: usize,
-    ctx: usize,
-}
-
-#[repr(C)]
-struct Updated {
-    ty: u32,
-    lobby: usize,
-    owner: bool,
-    max_members: bool,
-    access: bool,
-    lock: bool,
-    search_count: u32,
-    search_keys: usize,
-    lobby_count: u32,
-    lobby_keys: usize,
-    member_count: u32,
-    members: usize,
-    server: bool,
-    server_count: u32,
-    server_keys: usize,
-    server_connection: bool,
-}
-
-#[repr(C)]
-struct Disconnecting {
-    ty: u32,
-    lobby: usize,
-    reason: u32,
-}
-
-#[repr(C)]
-struct Disconnected {
-    ty: u32,
-    lobby: usize,
-}
-
-#[repr(C)]
-struct FindCompleted {
-    ty: u32,
-    result: i32,
-    searcher: EntityKey,
-    ctx: usize,
-    count: u32,
-    results: usize,
-}
-
-#[repr(C)]
-struct InviteReceived {
-    ty: u32,
-    listener: EntityKey,
-    inviter: EntityKey,
-    connection: usize,
-    lobby_id: usize,
-}
-
-#[repr(C)]
-struct ListenerChanged {
-    ty: u32,
-    listener: EntityKey,
-}
-
-#[repr(C)]
-struct SendInviteCompleted {
-    ty: u32,
-    result: i32,
-    lobby: usize,
-    sender: EntityKey,
-    invitee: EntityKey,
-    ctx: usize,
-}
-
-#[repr(C)]
-struct TicketChanged {
-    ty: u32,
-    ticket: usize,
-}
-
-#[repr(C)]
-struct TicketCompleted {
-    ty: u32,
-    result: i32,
-    ticket: usize,
-    ctx: usize,
-}
-
 // ---- entity keys ----
 
 struct KeyStore {
@@ -429,12 +162,20 @@ fn key(id: &str, ty: &str) -> EntityKey {
     *key_ref(id, ty)
 }
 
+/// # Safety
+///
+/// `p`, if non-null, must point to a readable `EntityKey` whose string pointers are either
+/// null or valid readable NUL-terminated UTF-8 strings.
 unsafe fn entity_in(p: *const EntityKey) -> Option<(String, String)> {
     if p.is_null() {
         return None;
     }
+    // SAFETY: Caller guarantees `p` points to a readable `EntityKey` when non-null;
+    // `read_unaligned` avoids alignment requirements.
     let k = unsafe { p.read_unaligned() };
+    // SAFETY: Caller guarantees `k.id` is null or a readable NUL-terminated UTF-8 string.
     let id = unsafe { text(k.id as *const c_char) };
+    // SAFETY: Caller guarantees `k.ty` is null or a readable NUL-terminated UTF-8 string.
     let ty = unsafe { text(k.ty as *const c_char) };
     (!id.is_empty()).then(|| {
         (
@@ -454,6 +195,9 @@ fn cstring(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
+/// # Safety
+///
+/// `p`, if non-null, must point to a readable NUL-terminated UTF-8 string.
 unsafe fn text(p: *const c_char) -> String {
     if p.is_null() {
         String::new()
@@ -463,13 +207,23 @@ unsafe fn text(p: *const c_char) -> String {
     }
 }
 
+/// # Safety
+///
+/// `out`, if non-null, must point to valid writable storage for `T`.
 unsafe fn put<T>(out: *mut T, v: T) {
     if !out.is_null() {
+        // SAFETY: Caller guarantees `out` points to writable storage for `T` when non-null;
+        // `write_unaligned` avoids alignment requirements.
         unsafe { out.write_unaligned(v) };
     }
 }
 
 /// Key/value arrays from the game. A null value means "delete this key".
+///
+/// # Safety
+///
+/// `keys` must point to at least `count` readable `usize` string pointers; if `values`
+/// is non-zero it must also point to at least `count` readable `usize` string pointers.
 unsafe fn pairs(count: u32, keys: usize, values: usize) -> Vec<(String, Option<String>)> {
     const MAX_PAIRS: u32 = 4096;
     if keys == 0 || count == 0 {
@@ -480,6 +234,8 @@ unsafe fn pairs(count: u32, keys: usize, values: usize) -> Vec<(String, Option<S
         return Vec::new();
     }
     (0..count as usize)
+        // SAFETY: `count <= MAX_PAIRS` and caller guarantees `keys` (and non-zero `values`)
+        // hold `count` readable string pointers.
         .map(|i| unsafe {
             let k = *(keys as *const usize).add(i);
             let v = if values == 0 {
@@ -898,6 +654,8 @@ impl Batches {
     fn kinds(&self) -> Vec<u32> {
         self.in_flight
             .iter()
+            // SAFETY: Every state-change struct stored in `in_flight` is `#[repr(C)]` with a
+            // leading `ty: u32` field and stays boxed in `_c` for the life of `in_flight`.
             .map(|c| unsafe { *(c.ptr as *const u32) })
             .collect()
     }
@@ -921,7 +679,7 @@ struct State {
     retired: Vec<Box<View>>,
 }
 
-// Only plain data and handles; raw pointers are kept as usize.
+// SAFETY: Only plain data and handles; raw pointers are kept as usize.
 unsafe impl Send for State {}
 
 static STATE: LazyLock<Mutex<State>> =

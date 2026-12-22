@@ -67,7 +67,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `hook_nakama` | `peerparty_hook_nakama` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_normcore` | `peerparty_hook_normcore` | `documented` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_photon` | `peerparty_hook_photon` | `forbid` | `core`, `hook_rt` | 1 | — |
-| `hook_playfab` | `peerparty_hook_playfab` | `confined` | `core`, `hook_rt`, `hook_voice` | 2 | — |
+| `hook_playfab` | `peerparty_hook_playfab` | `documented` | `core`, `hook_rt`, `hook_voice` | 2 | — |
 | `hook_pragma` | `peerparty_hook_pragma` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_pros` | `peerparty_hook_pros` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_rallyhere` | `peerparty_hook_rallyhere` | `forbid` | `core`, `hook_rt` | 1 | — |

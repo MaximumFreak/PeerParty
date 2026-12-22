@@ -1,6 +1,8 @@
 use super::*;
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `invitation` is non-null, it must point to a readable NUL-terminated C string.
     pub(super) unsafe extern "system" fn party_network_authenticate(
         net: usize,
         user: usize,
@@ -10,6 +12,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else {
             return E_UNSUPPORTED;
         };
+        // SAFETY: Caller guarantees `invitation` is a readable C string if non-null.
         let invitation = unsafe { text(invitation) };
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(net) {
@@ -106,6 +109,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_network_create_endpoint(
         net: usize,
         user: usize,
@@ -127,6 +132,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let guid = n.guid.clone();
         if let Some(ep) = n.local_endpoint {
+            // SAFETY: Caller guarantees `out` is valid for writes if non-null.
             unsafe { put(out, ep) };
             return OK;
         }
@@ -160,6 +166,7 @@ crate::sys::ffi::ffi_fn! {
         if let Some(n) = s.networks.get_mut(&net) {
             n.local_endpoint = Some(ep);
         }
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, ep) };
         if signed_in(&s.networks[&net]) {
             s.endpoint_done(Some(lan), net, ep, user, async_id, SUCCEEDED);
@@ -339,6 +346,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `count` or `out` is non-null, it must be valid for writing.
     pub(super) unsafe extern "system" fn party_network_get_endpoints(net: usize, count: *mut u32, out: *mut usize) -> u32 {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
@@ -347,6 +356,7 @@ crate::sys::ffi::ffi_fn! {
         let mut eps: Vec<usize> = n.local_endpoint.filter(|_| n.held_endpoint.is_none()).into_iter().collect();
         eps.extend(n.remote.iter().copied());
         let (c, p) = s.list("endpoints", eps);
+        // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe {
             put(count, c);
             put(out, p);
@@ -356,6 +366,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_network_find_endpoint(net: usize, uid: u16, out: *mut usize) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if !s.networks.contains_key(&net) {
@@ -368,6 +380,7 @@ crate::sys::ffi::ffi_fn! {
             .map(|(h, _)| *h);
         match found {
             Some(h) => {
+                // SAFETY: Caller guarantees `out` is valid for writes if non-null.
                 unsafe { put(out, h) };
                 OK
             }
@@ -377,28 +390,36 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `Descriptor`.
     pub(super) unsafe extern "system" fn party_network_get_descriptor(net: usize, out: *mut Descriptor) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, n.descriptor) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_network_get_configuration(net: usize, out: *mut usize) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, &*n.config as *const NetConfig as usize) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `count` or `out` is non-null, it must be valid for writing.
     pub(super) unsafe extern "system" fn party_network_get_local_users(net: usize, count: *mut u32, out: *mut usize) -> u32 {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
@@ -407,6 +428,7 @@ crate::sys::ffi::ffi_fn! {
         let user = n.user;
         let users: Vec<usize> = (user != 0 && !s.forgotten(user)).then_some(user).into_iter().collect();
         let (c, p) = s.list("network users", users);
+        // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe {
             put(count, c);
             put(out, p);
@@ -416,6 +438,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `count` or `out` is non-null, it must be valid for writing.
     pub(super) unsafe extern "system" fn party_network_get_devices(net: usize, count: *mut u32, out: *mut usize) -> u32 {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
@@ -424,6 +448,7 @@ crate::sys::ffi::ffi_fn! {
         let mut devices = vec![s.local_device];
         devices.extend(n.devices.iter().map(|d| d.0));
         let (c, p) = s.list("devices", devices);
+        // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe {
             put(count, c);
             put(out, p);
@@ -433,6 +458,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `count` or `out` is non-null, it must be valid for writing.
     pub(super) unsafe extern "system" fn party_network_get_invitations(net: usize, count: *mut u32, out: *mut usize) -> u32 {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(n) = s.networks.get(&net) else {
@@ -440,6 +467,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let invites = n.invitations.clone();
         let (c, p) = s.list("invitations", invites);
+        // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe {
             put(count, c);
             put(out, p);
@@ -449,6 +477,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `config` is non-null, it must point to a valid `InvitationConfig` with readable
+    /// identifier/entity strings; if `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_network_create_invitation(
         net: usize,
         user: usize,
@@ -459,10 +490,13 @@ crate::sys::ffi::ffi_fn! {
         let id = if config.is_null() {
             String::new()
         } else {
+            // SAFETY: Caller guarantees `config` and its `identifier` string are valid when non-null.
             unsafe { text((*config).identifier as *const c_char) }
         };
         let id = if id.is_empty() { new_guid() } else { id };
+        // SAFETY: Caller guarantees `config` satisfies `invitation_entities`'s contract.
         let entities = unsafe { invitation_entities(config) };
+        // SAFETY: Caller guarantees `config` is valid for reads when non-null.
         let revocability = if config.is_null() { 0 } else { unsafe { (*config).revocability } };
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if s.forgotten(net) {
@@ -488,6 +522,7 @@ crate::sys::ffi::ffi_fn! {
             .map(|u| u.entity.to_string_lossy().to_string())
             .unwrap_or_default();
         let inv = s.add_invitation(net, &id, &creator, &entities, revocability);
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, inv) };
         s.push(CreateInvitationCompleted {
             ty: CREATE_INVITATION_COMPLETED,
@@ -546,20 +581,26 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `u32`.
     pub(super) unsafe extern "system" fn party_network_connection_type(_0: usize, _1: usize, out: *mut u32) -> u32 {
         // PARTY_DEVICE_CONNECTION_TYPE_DIRECT_PEER_CONNECTION
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, 1) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `count > 0`, `values` must be non-null and valid for writing `count` `u64` entries.
     pub(super) unsafe extern "system" fn party_network_statistics(_0: usize, count: u32, _types: usize, values: *mut u64) -> u32 {
         // `put` skips only a null pointer, not the ones past it.
         if (values.is_null() && count > 0) || count > 1024 {
             return E_BAD_ARG;
         }
         for i in 0..count as usize {
+            // SAFETY: Caller guarantees `values` holds at least `count` writable entries.
             unsafe { put(values.add(i), 0) };
         }
         OK
@@ -567,6 +608,10 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `target_count > 0`, `targets` must point to `target_count` readable `usize`
+    /// handles. If `buffer_count > 0`, `buffers` must point to `buffer_count` readable
+    /// `DataBuffer` entries whose non-empty buffers are readable.
     pub(super) unsafe extern "system" fn party_endpoint_send(
         ep: usize,
         target_count: u32,
@@ -608,6 +653,7 @@ crate::sys::ffi::ffi_fn! {
                 .filter_map(|r| s.endpoints.get(r).and_then(|x| x.peer))
                 .collect()
         } else {
+            // SAFETY: Caller guarantees `targets` holds at least `target_count` readable handles.
             let Some(wanted) = (unsafe {
                 crate::sys::ffi::read_unaligned_vec(targets, target_count as usize, 1024)
             }) else {
@@ -621,6 +667,7 @@ crate::sys::ffi::ffi_fn! {
             }
             wanted.iter().filter(|t| !s.forgotten(**t)).filter_map(|t| s.endpoints.get(t).and_then(|x| x.peer)).collect()
         };
+        // SAFETY: Caller guarantees `buffers` holds at least `buffer_count` readable `DataBuffer`s.
         let Some(bufs) = (unsafe {
             crate::sys::ffi::read_unaligned_vec(buffers, buffer_count as usize, 4096)
         }) else {
@@ -630,6 +677,7 @@ crate::sys::ffi::ffi_fn! {
         let mut data = vec![(options & (SEND_GUARANTEED | SEND_SEQUENTIAL)) as u8];
         for b in &bufs {
             let payload_len = data.len() - 1;
+            // SAFETY: Caller guarantees each `DataBuffer` slice is readable for `b.len` bytes.
             let Some(chunk) = (unsafe {
                 crate::sys::ffi::bounded_bytes(
                     b.buffer as *const u8,
@@ -677,17 +725,22 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `*const c_char`.
     pub(super) unsafe extern "system" fn party_endpoint_get_entity_id(ep: usize, out: *mut *const c_char) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, e.entity.as_ptr()) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `*const c_char`.
     pub(super) unsafe extern "system" fn party_endpoint_get_entity_type(ep: usize, out: *mut *const c_char) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
@@ -697,67 +750,85 @@ crate::sys::ffi::ffi_fn! {
             .users
             .get(&e.user)
             .map_or(c"title_player_account".as_ptr(), |u| u.entity_type.as_ptr());
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, ty) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `u8`.
     pub(super) unsafe extern "system" fn party_endpoint_is_local(ep: usize, out: *mut u8) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, u8::from(e.peer.is_none())) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `u16`.
     pub(super) unsafe extern "system" fn party_endpoint_get_uid(ep: usize, out: *mut u16) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, e.uid) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_endpoint_get_device(ep: usize, out: *mut usize) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, e.device) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_endpoint_get_local_user(ep: usize, out: *mut usize) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, e.user) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_endpoint_get_network(ep: usize, out: *mut usize) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(e) = s.endpoints.get(&ep) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, e.network) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `count > 0`, `values` must be non-null and valid for writing `count` `u64` entries.
     pub(super) unsafe extern "system" fn party_endpoint_statistics(
         _0: usize,
         _target_count: u32,
@@ -771,6 +842,7 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_ARG;
         }
         for i in 0..count as usize {
+            // SAFETY: Caller guarantees `values` holds at least `count` writable entries.
             unsafe { put(values.add(i), 0) };
         }
         OK
@@ -778,34 +850,43 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `u8`.
     pub(super) unsafe extern "system" fn party_device_is_local(device: usize, out: *mut u8) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(d) = s.devices.get(&device) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, u8::from(d.peer.is_none())) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `*const c_char`.
     pub(super) unsafe extern "system" fn party_invitation_get_creator(inv: usize, out: *mut *const c_char) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(i) = s.invitations.get(&inv) else {
             return E_BAD_HANDLE;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, i.creator.as_ptr()) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_invitation_get_configuration(inv: usize, out: *mut usize) -> u32 {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(i) = s.invitations.get(&inv) else {
             return E_BAD_HANDLE;
         };
         let _ = i.network;
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, &*i.config as *const InvitationConfig as usize) };
         OK
     }
