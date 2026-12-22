@@ -139,6 +139,7 @@ pub(crate) fn is_peerparty_host(host: &str) -> bool {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(trimmed);
+    let ip_bare = bare.split('%').next().unwrap_or(bare);
     if bare.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -149,7 +150,7 @@ pub(crate) fn is_peerparty_host(host: &str) -> bool {
             || v4.is_unspecified()
             || fwd::is_routable(v4);
     }
-    if let Ok(v6) = bare.parse::<Ipv6Addr>() {
+    if let Ok(v6) = ip_bare.parse::<Ipv6Addr>() {
         return v6.is_loopback()
             || v6.is_unique_local()
             || v6.is_unicast_link_local()
@@ -402,6 +403,8 @@ mod tests {
         assert!(is_peerparty_host("LOCALHOST."));
         assert!(is_peerparty_host("127.0.0.1"));
         assert!(is_peerparty_host("[::1]"));
+        assert!(is_peerparty_host("[fe80::1%12]"));
+        assert!(is_peerparty_host("fe80::1%12"));
         assert!(is_peerparty_host("192.168.1.50"));
         assert!(is_peerparty_host("198.18.0.1"));
         assert!(!is_peerparty_host(""));
