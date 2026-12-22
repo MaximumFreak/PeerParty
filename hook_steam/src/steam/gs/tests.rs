@@ -202,6 +202,7 @@ fn items_carry_steams_layout_and_values() {
         u64::from_le_bytes(item_of(&other).steam_id),
         new_server_id(owner, false)
     );
+    // SAFETY: `ServerItem` is `#[repr(C)]` with size 380 asserted at compile time.
     let bytes = unsafe { std::slice::from_raw_parts(&item as *const ServerItem as *const u8, 380) };
     assert_eq!(&bytes[172..181], b"LAN game\0", "name at Steam's offset");
     assert_eq!(

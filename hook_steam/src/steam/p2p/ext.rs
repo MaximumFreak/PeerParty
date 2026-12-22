@@ -1,0 +1,214 @@
+use super::*;
+
+/// Wire channel reserved for Steam `i32` P2P channels outside `0..=254`. Packets on this
+/// channel carry a 4-byte little-endian `i32` channel prefix before the game payload so
+/// arbitrary 32-bit channel numbers never truncate onto `0..=254` or collide with each other.
+pub(super) const EXT_CHANNEL: u8 = 255;
+pub(super) const MAX_EXT_PACKETS: usize = 512;
+pub(super) const MAX_EXT_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_EXT_CHANNELS: usize = 64;
+pub(super) const MAX_EXT_PEER_PACKETS: usize = 128;
+pub(super) const MAX_EXT_PEER_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_EXT_PEER_CHANNELS: usize = 16;
+
+pub(super) fn is_direct_channel(c: i32) -> bool {
+    (0..EXT_CHANNEL as i32).contains(&c)
+}
+
+pub(super) fn encode_channel_packet(chan: i32, body: &[u8]) -> (u8, std::borrow::Cow<'_, [u8]>) {
+    if is_direct_channel(chan) {
+        return (chan as u8, std::borrow::Cow::Borrowed(body));
+    }
+    let mut framed = Vec::with_capacity(4 + body.len());
+    framed.extend_from_slice(&chan.to_le_bytes());
+    framed.extend_from_slice(body);
+    (EXT_CHANNEL, std::borrow::Cow::Owned(framed))
+}
+
+pub(super) fn decode_ext_packet(
+    mut p: peerparty_core::Packet,
+) -> Option<(i32, peerparty_core::Packet)> {
+    if p.data.len() < 4 {
+        return None;
+    }
+    let chan = i32::from_le_bytes([p.data[0], p.data[1], p.data[2], p.data[3]]);
+    // Direct channels ride their own wire channel and are never read from EXT_INBOX.
+    if is_direct_channel(chan) {
+        return None;
+    }
+    p.data.drain(..4);
+    Some((chan, p))
+}
+
+#[derive(Default)]
+pub(super) struct PeerExtUsage {
+    pub(super) packets: usize,
+    pub(super) bytes: usize,
+    pub(super) channels: std::collections::HashMap<(bool, i32), usize>,
+}
+
+#[derive(Default)]
+pub(super) struct ExtInbox {
+    pub(super) queues:
+        std::collections::HashMap<(bool, i32), std::collections::VecDeque<peerparty_core::Packet>>,
+    pub(super) peers: std::collections::HashMap<peerparty_core::PeerId, PeerExtUsage>,
+    pub(super) total_packets: usize,
+    pub(super) total_bytes: usize,
+}
+
+impl ExtInbox {
+    fn account_removed(&mut self, key: (bool, i32), peer: peerparty_core::PeerId, len: usize) {
+        self.total_packets = self.total_packets.saturating_sub(1);
+        self.total_bytes = self.total_bytes.saturating_sub(len);
+        if let Some(usage) = self.peers.get_mut(&peer) {
+            usage.packets = usage.packets.saturating_sub(1);
+            usage.bytes = usage.bytes.saturating_sub(len);
+            if let Some(c) = usage.channels.get_mut(&key) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    usage.channels.remove(&key);
+                }
+            }
+            if usage.packets == 0 {
+                self.peers.remove(&peer);
+            }
+        }
+    }
+
+    pub(super) fn push(&mut self, server: bool, packet: peerparty_core::Packet) {
+        let Some((chan, p)) = decode_ext_packet(packet) else {
+            return;
+        };
+        if self.total_packets >= MAX_EXT_PACKETS
+            || self.total_bytes.saturating_add(p.data.len()) > MAX_EXT_BYTES
+        {
+            return;
+        }
+        let key = (server, chan);
+        if !self.queues.contains_key(&key) && self.queues.len() >= MAX_EXT_CHANNELS {
+            return;
+        }
+        let usage = self.peers.entry(p.peer).or_default();
+        if usage.packets >= MAX_EXT_PEER_PACKETS
+            || usage.bytes.saturating_add(p.data.len()) > MAX_EXT_PEER_BYTES
+            || (!usage.channels.contains_key(&key) && usage.channels.len() >= MAX_EXT_PEER_CHANNELS)
+        {
+            if usage.packets == 0 {
+                self.peers.remove(&p.peer);
+            }
+            return;
+        }
+        usage.packets += 1;
+        usage.bytes += p.data.len();
+        *usage.channels.entry(key).or_default() += 1;
+        self.total_packets += 1;
+        self.total_bytes += p.data.len();
+        self.queues.entry(key).or_default().push_back(p);
+    }
+
+    pub(super) fn drain(&mut self, lan: &Lan, server: bool) {
+        let want: fn(&str) -> bool = if server { is_to_server } else { is_steam_p2p };
+        while let Some(p) = lan.receive_where(Some(EXT_CHANNEL), want) {
+            self.push(server, p);
+        }
+    }
+
+    pub(super) fn peek_len(&self, server: bool, chan: i32) -> Option<usize> {
+        self.queues
+            .get(&(server, chan))?
+            .front()
+            .map(|p| p.data.len())
+    }
+
+    pub(super) fn take(&mut self, server: bool, chan: i32) -> Option<peerparty_core::Packet> {
+        let key = (server, chan);
+        let p = self.queues.get_mut(&key)?.pop_front()?;
+        if self.queues.get(&key).is_some_and(|q| q.is_empty()) {
+            self.queues.remove(&key);
+        }
+        self.account_removed(key, p.peer, p.data.len());
+        Some(p)
+    }
+
+    pub(super) fn drop_peer(
+        &mut self,
+        server: bool,
+        peer: peerparty_core::PeerId,
+        socket: Option<&str>,
+    ) {
+        let mut removed = Vec::new();
+        self.queues.retain(|&key, q| {
+            if key.0 != server {
+                return true;
+            }
+            q.retain(|p| {
+                if p.peer == peer && socket.is_none_or(|s| p.socket.as_ref() == s) {
+                    removed.push((key, p.peer, p.data.len()));
+                    false
+                } else {
+                    true
+                }
+            });
+            !q.is_empty()
+        });
+        for (key, peer, len) in removed {
+            self.account_removed(key, peer, len);
+        }
+    }
+
+    pub(super) fn drop_channel(
+        &mut self,
+        server: bool,
+        peer: peerparty_core::PeerId,
+        socket: Option<&str>,
+        chan: i32,
+    ) {
+        let key = (server, chan);
+        let mut removed = Vec::new();
+        if let Some(q) = self.queues.get_mut(&key) {
+            q.retain(|p| {
+                if p.peer == peer && socket.is_none_or(|s| p.socket.as_ref() == s) {
+                    removed.push((key, p.peer, p.data.len()));
+                    false
+                } else {
+                    true
+                }
+            });
+            if q.is_empty() {
+                self.queues.remove(&key);
+            }
+        }
+        for (key, peer, len) in removed {
+            self.account_removed(key, peer, len);
+        }
+    }
+}
+
+pub(super) fn next_packet_size(lan: &Lan, server: bool, chan: i32) -> Option<usize> {
+    if is_direct_channel(chan) {
+        let want: fn(&str) -> bool = if server { is_to_server } else { is_steam_p2p };
+        return lan.next_packet_size_where(Some(chan as u8), want);
+    }
+    let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
+    ext.drain(lan, server);
+    ext.peek_len(server, chan)
+}
+
+pub(super) fn take_packet(lan: &Lan, server: bool, chan: i32) -> Option<peerparty_core::Packet> {
+    if is_direct_channel(chan) {
+        let want: fn(&str) -> bool = if server { is_to_server } else { is_steam_p2p };
+        return lan.receive_where(Some(chan as u8), want);
+    }
+    let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
+    ext.drain(lan, server);
+    ext.take(server, chan)
+}
+
+/// What a client's ISteamNetworking reads: other players, and game servers' replies.
+pub(super) fn is_steam_p2p(s: &str) -> bool {
+    s == SOCKET || s == TO_CLIENT
+}
+
+pub(super) fn is_to_server(s: &str) -> bool {
+    s == TO_SERVER
+}

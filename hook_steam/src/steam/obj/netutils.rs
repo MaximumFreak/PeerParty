@@ -29,6 +29,7 @@ pub(super) fn utils_set_config(
     kind: i32,
     arg: *const u8,
 ) -> bool {
+    // SAFETY: `this` is a Steam interface pointer supplied by the caller.
     if let Some(f) = unsafe { member(this, "SetConfigValue") } {
         return call_vmethod!(
             f,
@@ -48,7 +49,9 @@ pub(super) fn utils_set_config(
         return false;
     };
     let f: unsafe extern "C" fn(usize, i32, i32, isize, i32, *const u8) -> bool =
+        // SAFETY: `real` is the resolved `SteamAPI_ISteamNetworkingUtils_SetConfigValue` export.
         unsafe { std::mem::transmute(real) };
+    // SAFETY: forwards to the real export with the unwrapped `this` object and original arguments.
     unsafe { f(unwrap(this), value, scope, obj, kind, arg) }
 }
 
@@ -108,6 +111,7 @@ crate::sys::ffi::ffi_fn! {
         if opt.is_null() {
             return false;
         }
+        // SAFETY: caller guarantees `opt` is a valid readable `ConfigValue` when non-null.
         let o = unsafe { std::ptr::read_unaligned(opt) };
         let arg = if o.kind == CFG_STRING {
             o.val as usize as *const u8
@@ -122,6 +126,7 @@ macro_rules! global_callback {
     ($fn:ident, $value:expr) => {
         crate::sys::ffi::ffi_fn! {
             unsafe extern "C" fn $fn(this: usize, f: usize) -> bool {
+                // SAFETY: `cfg_global_ptr` only forwards scalar values and `this` to `utils_set_config`.
                 unsafe { cfg_global_ptr(this, $value, f) }
             }
         }
@@ -140,6 +145,7 @@ crate::sys::ffi::ffi_fn! {
     /// `GetRelayNetworkStatus(nullptr)`. Route its flat export through the stand-in so
     /// flat-API callers queue the relay-ready callback too.
     pub(super) unsafe extern "C" fn init_relay_network_access(this: usize) {
+        // SAFETY: `this` is a Steam interface pointer supplied by the caller.
         if let Some(f) = unsafe { member(this, "GetRelayNetworkStatus") } {
             let _ = call_vmethod!(f, this, fn(*mut u8) -> i32, std::ptr::null_mut());
             return;
@@ -148,7 +154,9 @@ crate::sys::ffi::ffi_fn! {
             r.get("SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess")
                 .copied()
         }) {
+            // SAFETY: `real` is the resolved `SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess` export.
             let f: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(real) };
+            // SAFETY: forwards to the real export with the unwrapped `this` object.
             unsafe { f(unwrap(this)) };
         }
     }
@@ -312,7 +320,9 @@ crate::sys::ffi::ffi_fn! {
         else {
             return 0;
         };
+        // SAFETY: `*real` is a resolved flat Steam API accessor export taking no arguments.
         let f: LegacyFn = unsafe { std::mem::transmute(*real) };
+        // SAFETY: calls the real accessor to obtain its interface pointer for wrapping.
         wrap_as(unsafe { f() }, version, *server)
     }
 }
@@ -324,6 +334,7 @@ pub(super) unsafe fn make_accessor_stubs(n: usize) -> usize {
     if n == 0 {
         return 0;
     }
+    // SAFETY: emits valid accessor forwarding stubs into executable memory.
     unsafe {
         exec_block(n, ACCESSOR_STUB, |i| {
             let call = flat_call as *const () as usize;
@@ -414,6 +425,7 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     // with, the only one of its family named in the image. A steam_api that names none
     // (one that keeps its version names some other way) still gets the hook: its
     // object's version is told from its vtable on the first call.
+    // SAFETY: `base` is the loaded module base address passed to `attach`.
     let image = unsafe { data_sections(base) };
     let mut legacy = Vec::new();
     for (export, fam, f, server) in [
@@ -500,8 +512,10 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     ] {
         let Some(a) = find(export) else { continue };
         let named = image.iter().filter_map(|s| newest_named(s, fam)).max();
+        // SAFETY: `a` is the resolved address of the legacy Steam accessor export.
         let target: LegacyFn = unsafe { std::mem::transmute(a) };
         let hooked = if unique(export, a) {
+            // SAFETY: detour creation and enablement are serialized under `with_lock`.
             with_lock(|| unsafe {
                 let h = GenericDetour::new(target, f).ok()?;
                 h.enable().ok()?;
@@ -564,6 +578,7 @@ pub(super) unsafe fn data_sections(base: usize) -> Vec<&'static [u8]> {
     const INITIALIZED: u32 = 0x40; // IMAGE_SCN_CNT_INITIALIZED_DATA
     const EXECUTE: u32 = 0x2000_0000; // IMAGE_SCN_MEM_EXECUTE
     const READ: u32 = 0x4000_0000; // IMAGE_SCN_MEM_READ
+    // SAFETY: caller passes a loaded PE module base; bounds checks constrain all offsets within `image_size`.
     unsafe {
         if base == 0 || *(base as *const u16) != 0x5a4d {
             return Vec::new();
@@ -636,6 +651,7 @@ pub(super) fn legacy_version(l: &Legacy, real: usize) -> Option<&str> {
         }
         let flat = STATE.flat.flat_all.get();
         let v = flat.and_then(|flat| {
+            // SAFETY: every pointer read is guarded by `crate::sys::read::readable`.
             version_from_vtable(l.family, flat, |i| unsafe {
                 if !crate::sys::read::readable(real, size_of::<usize>()) {
                     return None;
@@ -703,6 +719,7 @@ pub(super) fn version_of_class(decorated: &str) -> Option<&'static str> {
 /// Taken only when exactly one version of `family` is named, and, where the vtable's end
 /// can be seen (the next vtable's RTTI), when its length is that version's.
 pub(super) fn version_from_rtti(real: usize, family: &str) -> Result<&'static str, String> {
+    // SAFETY: `rtti::class_names` guards every pointer dereference with `readable` checks.
     let names = unsafe { rtti::class_names(real) }.ok_or("no MSVC RTTI behind its vtable")?;
     let mut found: Vec<&'static str> = names
         .iter()
@@ -722,6 +739,7 @@ pub(super) fn version_from_rtti(real: usize, family: &str) -> Result<&'static st
         many => return Err(format!("its classes name {}", many.join(", "))),
     };
     let want = layout(v).map_or(0, |(_, n)| n.len());
+    // SAFETY: `rtti::vtable_len` guards every pointer dereference with `readable` checks.
     match unsafe { rtti::vtable_len(real) } {
         Some(n) if n != want => Err(format!(
             "its class is {v}'s, but its vtable has {n} methods, not {want}"

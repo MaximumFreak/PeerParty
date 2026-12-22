@@ -206,6 +206,7 @@ vmethod! {
             let _ = call_real!(this, "GetSteamID", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), &mut id);
         }
         if !ret.is_null() {
+            // SAFETY: Non-null `ret` is the caller's hidden `CSteamID` return slot.
             unsafe { ret.write_unaligned(id) };
         }
         ret
@@ -218,6 +219,7 @@ vmethod! {
     fn get_public_ip(_this: usize, ret: *mut SteamIpAddress) -> *mut SteamIpAddress {
         let ip = SteamIpAddress::ipv4(public_ip_v4());
         if !ret.is_null() {
+            // SAFETY: Non-null `ret` is the caller's hidden `SteamIpAddress` return slot.
             unsafe { ret.write_unaligned(ip) };
         }
         ret
@@ -302,6 +304,7 @@ vmethod! {
     /// The old auth: prefers a signed PeerParty InitiateGameConnection ticket when
     /// present, else falls back to the LAN player at that address.
     fn send_user_connect(this: usize, ip: u32, data: *const u8, len: u32, out: *mut u64) -> bool {
+        // SAFETY: `bounded_bytes` rejects null pointers and caps length at 4096 bytes.
         let blob = unsafe {
             crate::sys::ffi::bounded_bytes(data, (len as usize).min(4096), 4096)
         }
@@ -325,6 +328,7 @@ vmethod! {
             return r;
         };
         if !out.is_null() {
+            // SAFETY: Non-null `out` is the caller's writable `CSteamID` out-parameter.
             unsafe { out.write_unaligned(user) };
         }
         add_player(user);
@@ -350,6 +354,7 @@ vmethod! {
             s.players.insert(id, (String::new(), 0));
         });
         if !ret.is_null() {
+            // SAFETY: Non-null `ret` is the caller's hidden `CSteamID` return slot.
             unsafe { ret.write_unaligned(id) };
         }
         ret
@@ -545,6 +550,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(h) = DETOURS.init_v2.get() else { return 1 };
         // Set first: steam_api fetches the server's interfaces on its new pipe during Init.
         STATE.atomics.server_started.store(true, Ordering::Relaxed);
+        // SAFETY: Forwards the caller's `SteamInternal_GameServer_Init_V2` arguments to the original export.
         let rc = unsafe { h.call(ip, game_port, query_port, mode, version, interfaces, err) };
         STATE.atomics.server_started.store(rc == 0, Ordering::Relaxed);
         if rc == 0 {
@@ -556,6 +562,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Calls a 6-argument `GameServer_Init` detour slot and updates server state on success.
+///
+/// # Safety
+/// `version` must be null or a valid NUL-terminated C string matching the original export's contract.
 pub(super) unsafe fn run_init(
     slot: &DetourSlot<InitFn>,
     ip: u32,
@@ -567,6 +577,7 @@ pub(super) unsafe fn run_init(
 ) -> bool {
     let Some(h) = slot.get() else { return false };
     STATE.atomics.server_started.store(true, Ordering::Relaxed);
+    // SAFETY: Caller guarantees `version` satisfies the original `GameServer_Init` contract.
     let ok = unsafe { h.call(ip, steam_port, game_port, query_port, mode, version) };
     STATE.atomics.server_started.store(ok, Ordering::Relaxed);
     if ok {
@@ -579,18 +590,21 @@ pub(super) unsafe fn run_init(
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_init(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
+        // SAFETY: Forwards the caller's `SteamInternal_GameServer_Init` arguments to `run_init`.
         unsafe { run_init(&DETOURS.init, ip, steam_port, game_port, query_port, mode, version) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_init_legacy(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
+        // SAFETY: Forwards the caller's `SteamGameServer_Init` arguments to `run_init`.
         unsafe { run_init(&DETOURS.init_legacy, ip, steam_port, game_port, query_port, mode, version) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_init_safe(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
+        // SAFETY: Forwards the caller's `SteamGameServer_InitSafe` arguments to `run_init`.
         unsafe { run_init(&DETOURS.init_safe, ip, steam_port, game_port, query_port, mode, version) }
     }
 }
@@ -606,6 +620,7 @@ crate::sys::ffi::ffi_fn! {
         }
         crate::steam::clear_server_callbacks();
         if let Some(h) = DETOURS.shutdown.get() {
+            // SAFETY: Forwards to the original `SteamGameServer_Shutdown`.
             unsafe { h.call() };
         }
         STATE.atomics.server_started.store(false, Ordering::Relaxed);
@@ -615,6 +630,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_run_callbacks() {
         if let Some(h) = DETOURS.run_callbacks.get() {
+            // SAFETY: Forwards to the original `SteamGameServer_RunCallbacks`.
             unsafe { h.call() };
         }
         let _ = std::panic::catch_unwind(crate::steam::lan::pump);
@@ -628,6 +644,7 @@ crate::sys::ffi::ffi_fn! {
         if id != 0 {
             return id;
         }
+        // SAFETY: Forwards to the original `SteamGameServer_GetSteamID`.
         DETOURS.get_id.call_or(0, |h| unsafe { h.call() })
     }
 }
@@ -637,6 +654,7 @@ crate::sys::ffi::ffi_fn! {
         if my_server_id() != 0 {
             return false;
         }
+        // SAFETY: Forwards to the original `SteamGameServer_BSecure`.
         DETOURS.bsecure.call_or(false, |h| unsafe { h.call() })
     }
 }

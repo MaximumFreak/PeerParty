@@ -43,6 +43,10 @@ pub fn browser() -> Vec<(&'static str, usize)> {
     ]
 }
 
+/// Reads up to 64 Steamworks server-browser filter key/value pairs.
+///
+/// # Safety
+/// If `filters` is non-null, `*filters` must be null or point to at least `n.min(64)` readable `KeyValue` entries.
 pub(super) unsafe fn read_filters(
     filters: *const *const KeyValue,
     n: u32,
@@ -57,10 +61,12 @@ pub(super) unsafe fn read_filters(
     (0..n.min(64) as usize)
         .filter_map(|i| {
             // Steam's own headers pass a pointer to one array of pairs.
+            // SAFETY: Caller guarantees non-null `filters` is readable.
             let base = unsafe { *filters };
             if base.is_null() {
                 return None;
             }
+            // SAFETY: Caller guarantees `base` points to at least `n.min(64)` readable `KeyValue` entries.
             let kv = unsafe { &*base.add(i) };
             Some((cut(&kv.key), cut(&kv.value)))
         })
@@ -102,6 +108,7 @@ pub(super) fn searches(kind: ListKind) -> bool {
 
 vmethod! {
     fn request_internet(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        // SAFETY: `filters` and `n` come from the game's `RequestInternetServerList` call.
         start_list(ListKind::Internet, unsafe { read_filters(filters, n) }, response)
     }
 }
@@ -112,21 +119,25 @@ vmethod! {
 }
 vmethod! {
     fn request_friends(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        // SAFETY: `filters` and `n` come from the game's `RequestFriendsServerList` call.
         start_list(ListKind::Friends, unsafe { read_filters(filters, n) }, response)
     }
 }
 vmethod! {
     fn request_favorites(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        // SAFETY: `filters` and `n` come from the game's `RequestFavoritesServerList` call.
         start_list(ListKind::Favorites, unsafe { read_filters(filters, n) }, response)
     }
 }
 vmethod! {
     fn request_history(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        // SAFETY: `filters` and `n` come from the game's `RequestHistoryServerList` call.
         start_list(ListKind::History, unsafe { read_filters(filters, n) }, response)
     }
 }
 vmethod! {
     fn request_spectator(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        // SAFETY: `filters` and `n` come from the game's `RequestSpectatorServerList` call.
         start_list(ListKind::Spectator, unsafe { read_filters(filters, n) }, response)
     }
 }
@@ -244,6 +255,7 @@ vmethod! {
 macro_rules! virt {
     ($obj:expr, $slot:expr, fn($($t:ty),*) $(, $arg:expr)*) => {{
         let obj: usize = $obj;
+        // SAFETY: `obj` is a live game response object whose vtable contains `$slot` with the declared signature.
         unsafe {
             let f = *(*(obj as *const *const usize)).add($slot);
             #[cfg(target_arch = "x86")]
@@ -505,10 +517,13 @@ mod tests {
             l.items.push(Box::new(item_of(&Lobby::new(NS))));
         }
 
+        // SAFETY: `h` is a valid list handle inserted by `start_list`.
         assert!(unsafe { get_server_details(0, h, -1) }.is_null());
+        // SAFETY: `h` is a valid list handle with one item at index 0.
         assert!(!unsafe { get_server_details(0, h, 0) }.is_null());
         assert!(Guard::List(h, resp, 0).holds());
 
+        // SAFETY: `h` is a valid list handle inserted by `start_list`.
         unsafe { refresh_query(0, h) };
         assert!(
             !Guard::List(h, resp, 0).holds(),
@@ -516,6 +531,7 @@ mod tests {
         );
         assert!(Guard::List(h, resp, 1).holds());
 
+        // SAFETY: `h` is a valid list handle inserted by `start_list`.
         unsafe { release_request(0, h) };
         crate::sys::lock(&STATE.pending_empty).retain(|(handle, _)| *handle != h);
     }

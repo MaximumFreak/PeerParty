@@ -4,8 +4,11 @@ use super::*;
 // ---- messages handed to the game ----
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// `m` must be null or a pointer previously returned by `hand_out` that has not yet been released.
     pub(super) unsafe extern "C" fn release_message(m: *mut Message) {
         if !m.is_null() {
+            // SAFETY: Caller guarantees `m` was allocated by `Box::into_raw` as `Box<Owned>` in `hand_out`.
             drop(unsafe { Box::from_raw(m as *mut Owned) });
         }
     }
@@ -68,6 +71,7 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
             };
             c.received += 1;
             let (num, user, from) = (c.received, c.user_data, remote_of(c));
+            // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
             unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane, flags) };
             n += 1;
         }
@@ -104,6 +108,7 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
         };
         let lane = u16::from(p.channel);
         let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+        // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
         unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane, flags) };
         n += 1;
     }
@@ -137,6 +142,7 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
                     };
                     c.received += 1;
                     let (num, user, from) = (c.received, c.user_data, remote_of(c));
+                    // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
                     unsafe {
                         *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane, flags);
                     }
@@ -202,6 +208,7 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
         };
         let lane = u16::from(p.channel);
         let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+        // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
         unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane, flags) };
         n += 1;
     }
@@ -289,10 +296,13 @@ vtable_group! {
     pub fn messages() {
         "SendMessageToUser" fn send_to_user(_this: usize, who: *const Identity, data: *const u8, len: u32, flags: i32, channel: i32) -> i32 {
             crate::steam::gs::note_join_activity();
-            let (Some(peer), Some(lan)) = (unsafe { peer_of_identity(who) }, lan()) else { return NO_CONNECTION };
+            // SAFETY: Caller passes a valid or null `Identity` pointer at `who`.
+            let peer = unsafe { peer_of_identity(who) };
+            let (Some(peer), Some(lan)) = (peer, lan()) else { return NO_CONNECTION };
             if len > MAX_MESSAGE {
                 return LIMIT_EXCEEDED;
             }
+            // SAFETY: `bounded_bytes` rejects null pointers and caps length at `MAX_MESSAGE`.
             let Some(body) = (unsafe {
                 crate::sys::ffi::bounded_bytes(data, len as usize, MAX_MESSAGE as usize)
             }) else {
@@ -313,6 +323,7 @@ vtable_group! {
                 let Some(mut p) = lan.receive_where(Some(channel as u8), |s| s == MSG_SOCKET) else { break };
                 crate::steam::lan::ids_in(p.peer, &mut p.data);
                 let flags = if p.ordered { SEND_RELIABLE } else { 0 };
+                // SAFETY: Caller guarantees non-null `out` holds at least `max` pointers, and `n < max`.
                 unsafe {
                     *out.add(n as usize) =
                         hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0, 0, flags);
@@ -322,7 +333,9 @@ vtable_group! {
             n
         }
         "AcceptSessionWithUser" fn accept_session(_this: usize, who: *const Identity) -> bool {
-            match (unsafe { peer_of_identity(who) }, lan()) {
+            // SAFETY: Caller passes a valid or null `Identity` pointer at `who`.
+            let peer = unsafe { peer_of_identity(who) };
+            match (peer, lan()) {
                 (Some(p), Some(lan)) => {
                     crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.insert(p);
                     lan.accept(p, MSG_SOCKET);
@@ -332,7 +345,9 @@ vtable_group! {
             }
         }
         "CloseSessionWithUser" fn close_session(_this: usize, who: *const Identity) -> bool {
-            match (unsafe { peer_of_identity(who) }, lan()) {
+            // SAFETY: Caller passes a valid or null `Identity` pointer at `who`.
+            let peer = unsafe { peer_of_identity(who) };
+            match (peer, lan()) {
                 (Some(p), Some(lan)) => {
                     let had = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.remove(&p);
                     if had {
@@ -344,10 +359,15 @@ vtable_group! {
                 _ => false,
             }
         }
-        "CloseChannelWithUser" fn close_channel(_this: usize, who: *const Identity, _channel: i32) -> bool { unsafe { peer_of_identity(who) }.is_some() }
+        "CloseChannelWithUser" fn close_channel(_this: usize, who: *const Identity, _channel: i32) -> bool {
+            // SAFETY: Caller passes a valid or null `Identity` pointer at `who`.
+            unsafe { peer_of_identity(who) }.is_some()
+        }
         "GetSessionConnectionInfo" fn session_info(_this: usize, who: *const Identity, info: *mut ConnInfo, status: *mut RealTimeStatus) -> i32 {
+            // SAFETY: Caller passes a valid or null `Identity` pointer at `who`.
             let Some(p) = (unsafe { peer_of_identity(who) }) else { return NONE };
             let state = if crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.contains(&p) { CONNECTED } else { NONE };
+            // SAFETY: Non-null `info` and `status` point to writable `ConnInfo` and `RealTimeStatus` structs.
             unsafe {
                 if !info.is_null() {
                     info.write(session_conn_info(p, state));

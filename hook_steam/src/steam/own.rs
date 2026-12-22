@@ -157,6 +157,7 @@ pub unsafe fn rewrite_raw(p: *mut u8, len: usize) -> usize {
     if pair().is_none() || !(8..=1 << 20).contains(&len) || !writable(p as usize, len) {
         return 0;
     }
+    // SAFETY: `writable(p, len)` succeeded above and `bounded_bytes_mut` caps length at 1 MiB.
     let Some(slice) = (unsafe { crate::sys::ffi::bounded_bytes_mut(p, len, 1 << 20) }) else {
         return 0;
     };
@@ -200,6 +201,7 @@ pub unsafe fn wrap(obj: usize) {
     if obj == 0 || !wrap_wanted() || !readable(obj, W) {
         return;
     }
+    // SAFETY: `readable(obj, W)` verified the vtable pointer word is readable.
     let vtable = unsafe { *(obj as *const usize) };
     if vtable == 0 || crate::sys::lock(&STATE.ours).contains(&vtable) {
         return;
@@ -217,6 +219,7 @@ pub unsafe fn wrap(obj: usize) {
         }
     };
     if writable(obj, W) {
+        // SAFETY: `writable(obj, W)` verified the vtable pointer word is writable.
         unsafe { *(obj as *mut usize) = copy };
     }
 }
@@ -229,7 +232,10 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
     let rtti = vtable
         .checked_sub(W)
         .filter(|&a| readable(a, W))
-        .map_or(0, |a| unsafe { *(a as *const usize) });
+        .map_or(0, |a| {
+            // SAFETY: `readable(a, W)` verified the RTTI pointer slot is readable.
+            unsafe { *(a as *const usize) }
+        });
     let mut v = vec![vtable, rtti];
     for i in 0..MAX_SLOTS {
         let Some(at) = vtable.checked_add(i * W) else {
@@ -238,6 +244,7 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
         if !readable(at, W) {
             break;
         }
+        // SAFETY: `readable(at, W)` verified the vtable slot is readable.
         let slot = unsafe { *(at as *const usize) };
         // Always keep CCallbackBase's three slots; stop copying subclass virtuals once
         // the table leaves executable code pointers.
@@ -260,6 +267,7 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
 
 /// The class's own vtable, behind PeerParty's copy in `this`.
 unsafe fn original(this: usize) -> usize {
+    // SAFETY: Caller guarantees `this` points to an object wrapped by `copy_vtable`.
     unsafe {
         let copy = *(this as *const usize);
         *((copy - 2 * W) as *const usize)
@@ -274,8 +282,10 @@ unsafe fn original(this: usize) -> usize {
 /// # Safety
 /// `obj` must point to a live `CCallbackBase` with a readable vtable pointer.
 pub unsafe fn original_vtable(obj: usize) -> usize {
+    // SAFETY: Caller guarantees `obj` has a readable vtable pointer.
     let vt = unsafe { *(obj as *const usize) };
     if vt != 0 && crate::sys::lock(&STATE.ours).contains(&vt) {
+        // SAFETY: `vt` is in `STATE.ours`, so it was allocated by `copy_vtable` with the original vtable at `vt - 2 * W`.
         unsafe { *((vt - 2 * W) as *const usize) }
     } else {
         vt
@@ -284,6 +294,7 @@ pub unsafe fn original_vtable(obj: usize) -> usize {
 
 /// `GetCallbackSizeBytes`, slot 2.
 unsafe fn param_size(this: usize, vtable: usize) -> usize {
+    // SAFETY: `vtable` is a valid `CCallbackBase` vtable with slot 2 readable.
     let f = unsafe { *((vtable + 2 * W) as *const usize) };
     crate::steam::obj::call_vmethod!(f, this, fn() -> i32).max(0) as usize
 }
@@ -291,10 +302,13 @@ unsafe fn param_size(this: usize, vtable: usize) -> usize {
 vmethod! {
     /// `Run(void* param)`.
     fn run(this: usize, param: *mut u8) {
+        // SAFETY: `this` is a wrapped `CCallbackBase` object.
         let vtable = unsafe { original(this) };
         if pair().is_some() {
+            // SAFETY: `param` points to `param_size(this, vtable)` bytes; `rewrite_raw` checks writability.
             unsafe { rewrite_raw(param, param_size(this, vtable)) };
         }
+        // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 1 readable.
         let f = unsafe { *((vtable + W) as *const usize) };
         crate::steam::obj::call_vmethod!(f, this, fn(*mut u8), param)
     }
@@ -303,10 +317,13 @@ vmethod! {
 vmethod! {
     /// `Run(void* param, bool io_failure, SteamAPICall_t call)`.
     fn run_result(this: usize, param: *mut u8, failed: bool, call: u64) {
+        // SAFETY: `this` is a wrapped `CCallbackBase` object.
         let vtable = unsafe { original(this) };
         if pair().is_some() && !failed {
+            // SAFETY: `param` points to `param_size(this, vtable)` bytes; `rewrite_raw` checks writability.
             unsafe { rewrite_raw(param, param_size(this, vtable)) };
         }
+        // SAFETY: `vtable` is the original `CCallbackBase` vtable with slot 0 readable.
         let f = unsafe { *(vtable as *const usize) };
         crate::steam::obj::call_vmethod!(f, this, fn(*mut u8, bool, u64), param, failed, call)
     }
@@ -385,7 +402,9 @@ macro_rules! flat {
     ($name:literal, fn(usize $(, $t:ty)*) -> $r:ty, $default:expr, $this:expr $(, $arg:expr)*) => {
         match real($name) {
             Some(f) => {
+                // SAFETY: `f` is the resolved `steam_api` export matching the declared `extern "C"` signature.
                 let f: unsafe extern "C" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(f) };
+                // SAFETY: Caller passes the real unwrapped interface pointer and matching FFI arguments.
                 unsafe { f(unwrap($this) $(, $arg)*) }
             }
             None => $default,
@@ -418,6 +437,7 @@ crate::sys::ffi::ffi_fn! {
         let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
             Vec::new()
         } else {
+            // SAFETY: `read_unaligned_vec` rejects null pointers and bounds the read to `10_000` elements.
             let Some(raw) = (unsafe { crate::sys::ffi::read_unaligned_vec(ids, n as usize, 10_000) }) else {
                 return 0;
             };
@@ -443,6 +463,7 @@ crate::sys::ffi::ffi_fn! {
             max
         );
         if ok && !entry.is_null() {
+            // SAFETY: Non-null `entry` points to a populated `LeaderboardEntry_t` whose leading field is `CSteamID`.
             unsafe { entry.write_unaligned(to_game(entry.read_unaligned())) };
         }
         ok
@@ -453,20 +474,28 @@ crate::sys::ffi::ffi_fn! {
 /// Managed wrappers (such as Steamworks.NET) allocate an uninitialized buffer and decode
 /// it whenever the return value isn't -1, so an underlying client that returns 0 without
 /// writing a NUL byte hands the game heap garbage as launch arguments.
+///
+/// # Safety
+/// If `out` is non-null and `max > 0`, `out` must be writable for `max` bytes.
 unsafe fn sanitize_launch_command_line(
     out: *mut c_char,
     max: i32,
     call: impl FnOnce() -> i32,
 ) -> i32 {
     if !out.is_null() && max > 0 {
+        // SAFETY: Caller guarantees non-null `out` is writable for `max > 0` bytes.
         unsafe { *out = 0 };
     }
     let ret = call();
     if !out.is_null() && max > 0 {
         if ret <= 0 {
+            // SAFETY: Caller guarantees non-null `out` is writable for `max > 0` bytes.
             unsafe { *out = 0 };
         } else if let Some(slice) =
-            unsafe { crate::sys::ffi::bounded_bytes_mut(out.cast::<u8>(), max as usize, 1 << 20) }
+            // SAFETY: `bounded_bytes_mut` checks non-null and caps length at 1 MiB within caller's `max` bytes.
+            unsafe {
+                crate::sys::ffi::bounded_bytes_mut(out.cast::<u8>(), max as usize, 1 << 20)
+            }
             && !slice.is_empty()
             && !slice.contains(&0)
         {
@@ -480,14 +509,17 @@ unsafe fn sanitize_launch_command_line(
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn get_launch_command_line(this: usize, out: *mut c_char, max: i32) -> i32 {
         let call = || flat!("SteamAPI_ISteamApps_GetLaunchCommandLine", fn(usize, *mut c_char, i32) -> i32, 0, this, out, max);
+        // SAFETY: `out` and `max` come directly from the caller's `GetLaunchCommandLine` invocation.
         unsafe { sanitize_launch_command_line(out, max, call) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn get_app_owner_old(out: *mut u64, this: usize) -> *mut u64 {
+        // SAFETY: Forwards the caller's interface pointer to `get_app_owner`.
         let id = unsafe { get_app_owner(this) };
         if !out.is_null() {
+            // SAFETY: Non-null `out` is the caller's hidden `CSteamID` return slot.
             unsafe { out.write_unaligned(id) };
         }
         out
@@ -624,6 +656,7 @@ vmethod! {
         let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
             Vec::new()
         } else {
+            // SAFETY: `read_unaligned_vec` rejects null pointers and bounds the read to `10_000` elements.
             let Some(raw) = (unsafe { crate::sys::ffi::read_unaligned_vec(ids, n as usize, 10_000) }) else {
                 return 0;
             };
@@ -648,6 +681,7 @@ vmethod! {
             max
         );
         if ok && !entry.is_null() {
+            // SAFETY: Non-null `entry` points to a populated `LeaderboardEntry_t` whose leading field is `CSteamID`.
             unsafe { entry.write_unaligned(to_game(entry.read_unaligned())) };
         }
         ok
@@ -658,6 +692,7 @@ vmethod! {
     /// Ensures `GetLaunchCommandLine` always NUL-terminates the caller's buffer.
     fn v_get_launch_command_line(this: usize, out: *mut c_char, max: i32) -> i32 {
         let call = || call_real!(this, "GetLaunchCommandLine", fn(*mut c_char, i32) -> i32, 0, out, max);
+        // SAFETY: `out` and `max` come directly from the caller's `GetLaunchCommandLine` invocation.
         unsafe { sanitize_launch_command_line(out, max, call) }
     }
 }
@@ -667,12 +702,14 @@ vmethod! {
     fn v_get_app_owner(this: usize, ret: *mut u64) -> *mut u64 {
         let r = call_real!(this, "GetAppOwner", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), ret);
         let r = if r.is_null() && !ret.is_null() {
+            // SAFETY: Non-null `ret` is the caller's hidden `CSteamID` return slot.
             unsafe { ret.write_unaligned(0) };
             ret
         } else {
             r
         };
         if !r.is_null() {
+            // SAFETY: Non-null `r` points to the returned `CSteamID` slot.
             unsafe { r.write_unaligned(to_game(r.read_unaligned())) };
         }
         r
@@ -734,11 +771,13 @@ mod tests {
 
     vmethod! {
         fn test_run_result(this: usize, param: *mut u8, _failed: bool, _call: u64) {
+            // SAFETY: Test passes a valid `[usize; 2]` object and a non-empty `param` buffer.
             unsafe { *(this as *mut usize).add(1) = 100 + *param as usize };
         }
     }
     vmethod! {
         fn test_run(this: usize, param: *mut u8) {
+            // SAFETY: Test passes a valid `[usize; 2]` object and a 16-byte `param` buffer.
             unsafe { *(this as *mut usize).add(1) = *(param.add(8)) as usize };
         }
     }
@@ -763,6 +802,7 @@ mod tests {
         raw.push(0usize);
         let vt = raw.as_ptr() as usize + W;
         let copy = copy_vtable(vt).unwrap();
+        // SAFETY: `copy_vtable` preserves all 24 slots, so slot 23 is readable.
         let slot23 = unsafe { *((copy + 23 * W) as *const usize) };
         assert_eq!(slot23, test_extra as *const () as usize);
         assert_eq!(crate::steam::obj::call_vmethod!(slot23, 0, fn() -> i32), 42);
@@ -783,15 +823,18 @@ mod tests {
         let mut obj = Box::new([vt.as_ptr() as usize + W, 0usize]);
         let p = obj.as_mut_ptr() as usize;
         let copy = copy_vtable(vt.as_ptr() as usize + W).unwrap();
+        // SAFETY: `p` points to the live `[usize; 2]` test object.
         unsafe { *(p as *mut usize) = copy };
         STATE.steam.store(steam, Ordering::SeqCst);
         STATE.own.store(own, Ordering::SeqCst);
         let mut param = [0u8; 16];
         param[..8].copy_from_slice(&steam.to_le_bytes());
         param[8] = 7;
+        // SAFETY: `p` has the copied vtable and `param` holds 16 writable bytes.
         unsafe { run(p, param.as_mut_ptr()) };
         assert_eq!(u64::from_le_bytes(param[..8].try_into().unwrap()), own);
         assert_eq!(obj[1], 7);
+        // SAFETY: `p` has the copied vtable and `param` holds 16 writable bytes.
         unsafe { run_result(p, param.as_mut_ptr(), false, 1) };
         assert_eq!(obj[1], 100 + (own as u8) as usize);
 
@@ -799,10 +842,12 @@ mod tests {
         // callback delivery bypasses `steamown` and preserves another player's real SteamID.
         crate::sys::lock(&STATE.ours).insert(copy);
         let orig_vt = vt.as_ptr() as usize + W;
+        // SAFETY: `p` points to the live test object with a readable vtable pointer.
         assert_eq!(unsafe { original_vtable(p) }, orig_vt);
         let mut lan_param = [0u8; 16];
         lan_param[..8].copy_from_slice(&steam.to_le_bytes());
         lan_param[8] = 9;
+        // SAFETY: `original_vtable(p)` is the live `vt` slice with slot 1 readable.
         let slot = unsafe { *((original_vtable(p) + W) as *const usize) };
         crate::steam::obj::call_vmethod!(slot, p, fn(*mut u8), lan_param.as_mut_ptr());
         assert_eq!(
@@ -813,6 +858,7 @@ mod tests {
         assert_eq!(obj[1], 9);
         crate::sys::lock(&STATE.ours).remove(&copy);
         assert_eq!(
+            // SAFETY: `p` points to the live test object with a readable vtable pointer.
             unsafe { original_vtable(p) },
             copy,
             "unwrapped vtable returned unchanged"
@@ -824,6 +870,7 @@ mod tests {
     fn launch_command_line_is_always_nul_terminated() {
         // Underlying client returns 0 without touching an uninitialized buffer.
         let mut buf = [0xA5u8; 32];
+        // SAFETY: `buf` is writable for `buf.len()` bytes.
         let rc = unsafe {
             sanitize_launch_command_line(buf.as_mut_ptr().cast(), buf.len() as i32, || 0)
         };
@@ -832,6 +879,7 @@ mod tests {
 
         // Underlying client writes scratch bytes and returns -1.
         let mut buf = [0xA5u8; 16];
+        // SAFETY: `buf` is writable for `buf.len()` bytes.
         let rc = unsafe {
             sanitize_launch_command_line(buf.as_mut_ptr().cast(), buf.len() as i32, || {
                 buf[0] = b'X';
@@ -843,6 +891,7 @@ mod tests {
 
         // Real launch arguments are preserved verbatim.
         let mut buf = [0xA5u8; 32];
+        // SAFETY: `buf` is writable for `buf.len()` bytes.
         let rc = unsafe {
             sanitize_launch_command_line(buf.as_mut_ptr().cast(), buf.len() as i32, || {
                 let msg = b"+connect_lobby 42\0";
@@ -855,6 +904,7 @@ mod tests {
 
         // Non-NUL-terminated write filling the whole buffer gets capped with NUL.
         let mut buf = [0xA5u8; 4];
+        // SAFETY: `buf` is writable for `buf.len()` bytes.
         let rc = unsafe {
             sanitize_launch_command_line(buf.as_mut_ptr().cast(), buf.len() as i32, || {
                 buf.copy_from_slice(b"ABCD");
@@ -866,10 +916,12 @@ mod tests {
 
         // Null pointer or non-positive capacity does not touch memory.
         assert_eq!(
+            // SAFETY: Null pointer is handled without dereferencing.
             unsafe { sanitize_launch_command_line(std::ptr::null_mut(), 16, || 0) },
             0
         );
         assert_eq!(
+            // SAFETY: Zero capacity is handled without dereferencing.
             unsafe { sanitize_launch_command_line(buf.as_mut_ptr().cast(), 0, || 0) },
             0
         );
@@ -889,12 +941,16 @@ mod tests {
     fn get_app_owner_old_writes_out_and_handles_null() {
         let mut out = 99u64;
         let p: *mut u64 = &mut out;
+        // SAFETY: `p` is a valid writable `u64` slot.
         assert_eq!(unsafe { get_app_owner_old(p, 0) }, p);
         assert_eq!(out, 0);
+        // SAFETY: Null `out` pointer is handled without dereferencing.
         assert!(unsafe { get_app_owner_old(std::ptr::null_mut(), 0) }.is_null());
 
         let mut buf = [0xAAu8; 16];
+        // SAFETY: Offset 1 is within `buf` (16 bytes), leaving room for an 8-byte unaligned write.
         let unaligned = unsafe { buf.as_mut_ptr().add(1) }.cast::<u64>();
+        // SAFETY: `unaligned` has 15 bytes available in `buf` for an unaligned `u64` write.
         assert_eq!(unsafe { get_app_owner_old(unaligned, 0) }, unaligned);
         assert_eq!(buf[0], 0xAA);
         assert_eq!(&buf[1..9], &0u64.to_le_bytes());

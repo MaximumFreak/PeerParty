@@ -1,0 +1,289 @@
+use super::ext::EXT_CHANNEL;
+use super::*;
+
+#[test]
+fn structs_have_steams_layout() {
+    assert_eq!(size_of::<SessionRequest>(), 8);
+    assert_eq!(size_of::<ConnectFail>(), 9);
+    assert_eq!(size_of::<SessionState>(), 20);
+    assert_eq!(size_of::<AuthResponse>(), 20);
+}
+
+#[test]
+fn game_connection_slots_resolve_across_steam_user_versions() {
+    for v in 12..=23 {
+        let iface = format!("SteamUser{v:03}");
+        assert_eq!(
+            crate::steam::obj::slot(&iface, "InitiateGameConnection"),
+            Some(3),
+            "{iface} InitiateGameConnection slot"
+        );
+        assert_eq!(
+            crate::steam::obj::slot(&iface, "TerminateGameConnection"),
+            Some(4),
+            "{iface} TerminateGameConnection slot"
+        );
+    }
+}
+
+#[test]
+fn game_conn_blob_round_trip_and_tamper_rejection() {
+    let key = peerparty_core::identity_key::IdentityKey::generate();
+    let peer = peerparty_core::PeerId::of_key(&key.public());
+    let id = crate::steam::ids::lan_steam_id(peer);
+    let nonce = [0x5Au8; 16];
+    let sig = key.sign_ticket("", &nonce);
+    let mut proof = Vec::with_capacity(PPAT_LEN);
+    proof.extend_from_slice(PPAT_MAGIC);
+    proof.extend_from_slice(&key.public());
+    proof.extend_from_slice(&nonce);
+    proof.extend_from_slice(&sig);
+
+    let mut buf = [0u8; 256];
+    let n = write_game_conn_blob(buf.as_mut_ptr(), buf.len() as i32, id, &proof);
+    assert_eq!(n as usize, GAME_CONN_LEN);
+    assert_eq!(
+        verify_game_conn_blob(&buf[..n as usize]),
+        GameConnBlob::Valid(peer)
+    );
+    // Trailing padding (fixed-size buffer) still verifies cleanly.
+    assert_eq!(verify_game_conn_blob(&buf), GameConnBlob::Valid(peer));
+
+    // Tampered signature is rejected as Invalid (never NotOurs).
+    let mut bad_sig = buf;
+    bad_sig[GAME_CONN_LEN - 1] ^= 0xFF;
+    assert_eq!(
+        verify_game_conn_blob(&bad_sig[..n as usize]),
+        GameConnBlob::Invalid
+    );
+
+    // Truncated PPGC blob is rejected as Invalid.
+    assert_eq!(verify_game_conn_blob(&buf[..20]), GameConnBlob::Invalid);
+
+    // Zero SteamID is rejected.
+    assert_eq!(
+        write_game_conn_blob(buf.as_mut_ptr(), buf.len() as i32, 0, &proof),
+        0
+    );
+    // Buffer smaller than GAME_CONN_LEN writes nothing.
+    assert_eq!(
+        write_game_conn_blob(buf.as_mut_ptr(), (GAME_CONN_LEN - 1) as i32, id, &proof),
+        0
+    );
+    // Non-PeerParty blob falls through cleanly as NotOurs.
+    assert_eq!(
+        verify_game_conn_blob(b"real-steam-blob"),
+        GameConnBlob::NotOurs
+    );
+    assert_eq!(verify_game_conn_blob(&[]), GameConnBlob::NotOurs);
+}
+
+#[test]
+fn p2p_channel_encoding_preserves_32bit_channels_without_colliding() {
+    assert_eq!(
+        encode_channel_packet(0, b"hi"),
+        (0, std::borrow::Cow::Borrowed(&b"hi"[..]))
+    );
+    assert_eq!(
+        encode_channel_packet(254, b"ok"),
+        (254, std::borrow::Cow::Borrowed(&b"ok"[..]))
+    );
+
+    for &ch in &[255, 256, -1, 11_525_103, 11_525_359] {
+        let (wire_chan, wire_body) = encode_channel_packet(ch, b"payload");
+        assert_eq!(wire_chan, EXT_CHANNEL);
+        assert_eq!(&wire_body[..4], &ch.to_le_bytes());
+        assert_eq!(&wire_body[4..], b"payload");
+    }
+}
+
+#[test]
+fn ext_inbox_demuxes_bounds_and_drops_cleanly() {
+    let p1 = peerparty_core::PeerId([1u8; 16]);
+    let p2 = peerparty_core::PeerId([2u8; 16]);
+    let mk = |peer, chan: i32, data: &[u8]| {
+        let (_, framed) = encode_channel_packet(chan, data);
+        peerparty_core::Packet {
+            peer,
+            socket: SOCKET.into(),
+            channel: EXT_CHANNEL,
+            ordered: true,
+            data: framed.into_owned(),
+        }
+    };
+
+    let mut inbox = ExtInbox::default();
+    // Two channels sharing low byte 0xEF stay separate, and channel 256 stays off channel 0.
+    inbox.push(false, mk(p1, 11_525_103, b"aaa"));
+    inbox.push(false, mk(p2, 11_525_359, b"bbbb"));
+    inbox.push(false, mk(p1, 256, b"cc"));
+    // Malformed (< 4 bytes) is dropped silently.
+    inbox.push(
+        false,
+        peerparty_core::Packet {
+            peer: p1,
+            socket: SOCKET.into(),
+            channel: EXT_CHANNEL,
+            ordered: true,
+            data: vec![1, 2, 3],
+        },
+    );
+
+    assert_eq!(inbox.peek_len(false, 11_525_103), Some(3));
+    assert_eq!(inbox.peek_len(false, 11_525_359), Some(4));
+    assert_eq!(inbox.peek_len(false, 256), Some(2));
+    assert_eq!(inbox.peek_len(true, 11_525_103), None);
+
+    let got = inbox.take(false, 11_525_359).unwrap();
+    assert_eq!(got.peer, p2);
+    assert_eq!(got.data, b"bbbb");
+    assert_eq!(inbox.peek_len(false, 11_525_359), None);
+
+    // Direct channel numbers smuggled onto EXT_CHANNEL are rejected.
+    let mut smuggled = Vec::from(0i32.to_le_bytes());
+    smuggled.extend_from_slice(b"bad");
+    inbox.push(
+        false,
+        peerparty_core::Packet {
+            peer: p1,
+            socket: SOCKET.into(),
+            channel: EXT_CHANNEL,
+            ordered: true,
+            data: smuggled,
+        },
+    );
+    assert_eq!(inbox.peek_len(false, 0), None);
+
+    // Socket-scoped drop_peer / drop_channel keep SOCKET and TO_CLIENT isolated for the same peer.
+    let (_, framed_gc) = encode_channel_packet(256, b"gs-reply");
+    inbox.push(
+        false,
+        peerparty_core::Packet {
+            peer: p1,
+            socket: TO_CLIENT.into(),
+            channel: EXT_CHANNEL,
+            ordered: true,
+            data: framed_gc.into_owned(),
+        },
+    );
+    inbox.drop_channel(false, p1, Some(SOCKET), 256);
+    assert_eq!(inbox.peek_len(false, 256), Some(8));
+    inbox.drop_peer(false, p1, Some(SOCKET));
+    assert_eq!(inbox.peek_len(false, 11_525_103), None);
+    assert_eq!(inbox.peek_len(false, 256), Some(8));
+    inbox.drop_peer(false, p1, Some(TO_CLIENT));
+    assert_eq!(inbox.peek_len(false, 256), None);
+    assert_eq!(inbox.total_packets, 0);
+    assert_eq!(inbox.total_bytes, 0);
+    assert!(inbox.peers.is_empty());
+
+    // Per-peer channel and packet caps prevent one peer from starving another.
+    for ch in 1000..(1000 + MAX_EXT_PEER_CHANNELS as i32 + 10) {
+        inbox.push(false, mk(p1, ch, b"x"));
+    }
+    assert_eq!(
+        inbox.peers.get(&p1).unwrap().channels.len(),
+        MAX_EXT_PEER_CHANNELS
+    );
+    assert_eq!(inbox.total_packets, MAX_EXT_PEER_CHANNELS);
+    inbox.push(false, mk(p2, 9999, b"friend"));
+    assert_eq!(inbox.peek_len(false, 9999), Some(6));
+
+    for _ in 0..(MAX_EXT_PEER_PACKETS + 20) {
+        inbox.push(false, mk(p1, 1000, b"y"));
+    }
+    assert_eq!(inbox.peers.get(&p1).unwrap().packets, MAX_EXT_PEER_PACKETS);
+    inbox.push(false, mk(p2, 9998, b"still-fits"));
+    assert_eq!(inbox.peek_len(false, 9998), Some(10));
+}
+
+#[test]
+fn cancel_auth_ticket_slot_resolves() {
+    for v in 15..=23 {
+        let iface = format!("SteamUser{v:03}");
+        assert!(
+            crate::steam::obj::slot(&iface, "CancelAuthTicket").is_some(),
+            "{iface} CancelAuthTicket slot"
+        );
+    }
+    assert!(crate::steam::lan::is_synthetic_auth_ticket(0x5050_0001));
+    assert!(crate::steam::lan::is_synthetic_auth_ticket(0x5050_0002));
+    assert!(!crate::steam::lan::is_synthetic_auth_ticket(0xfa0));
+}
+
+#[test]
+fn peer_left_clears_contacted_and_used_state() {
+    let key = peerparty_core::identity_key::IdentityKey::generate();
+    let peer = peerparty_core::PeerId::of_key(&key.public());
+    let remote = steam_id(peer);
+    let remembered_real = 0x0110_0001_0000_1234u64;
+    crate::steam::lan::note_steam_id(remembered_real, peer);
+    let [server_id, anon_server_id] = crate::steam::gs::server_ids_of(peer);
+    let all_ids = [remote, remembered_real, server_id, anon_server_id];
+
+    crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").insert(peer);
+    {
+        let mut used = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
+        for id in all_ids {
+            used.insert((false, id), std::collections::HashSet::from([0]));
+            used.insert((true, id), std::collections::HashSet::from([1]));
+        }
+    }
+    {
+        let mut fail = crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");
+        for id in all_ids {
+            fail.insert((false, id), std::time::Instant::now());
+            fail.insert((true, id), std::time::Instant::now());
+        }
+    }
+
+    on_event(&Event::PeerLeft(peer));
+
+    assert!(!crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").contains(&peer));
+    for id in all_ids {
+        assert!(!crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").contains_key(&(false, id)));
+        assert!(!crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").contains_key(&(true, id)));
+        assert!(
+            !crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
+                .contains_key(&(false, id))
+        );
+        assert!(
+            !crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure")
+                .contains_key(&(true, id))
+        );
+    }
+}
+
+#[test]
+fn get_steam_id_tolerates_null_out_pointer() {
+    // SAFETY: `get_steam_id` explicitly tolerates a null hidden sret pointer.
+    assert!(unsafe { get_steam_id(0, std::ptr::null_mut()) }.is_null());
+}
+
+#[test]
+fn connect_fail_matches_steamworks_abi() {
+    assert_eq!(size_of::<ConnectFail>(), 9);
+    assert_eq!(align_of::<ConnectFail>(), 1);
+    assert_eq!(std::mem::offset_of!(ConnectFail, remote), 0);
+    assert_eq!(std::mem::offset_of!(ConnectFail, error), 8);
+    let msg = ConnectFail {
+        remote: 0x0110_0001_1234_5678,
+        error: P2P_TIMEOUT,
+    };
+    let raw = bytes(&msg);
+    assert_eq!(raw.len(), 9);
+    assert_eq!(&raw[..8], &0x0110_0001_1234_5678u64.to_le_bytes());
+    assert_eq!(raw[8], P2P_TIMEOUT);
+}
+
+#[test]
+fn get_steam_id_handles_unaligned_csteamid_sret_pointer() {
+    let mut buf = [0xAAu8; 16];
+    // SAFETY: `buf` is 16 bytes, so offset 1 leaves 15 valid bytes for an unaligned `u64`.
+    let unaligned = unsafe { buf.as_mut_ptr().add(1) }.cast::<u64>();
+    // SAFETY: `get_steam_id` writes via `write_unaligned` into the 8 bytes at `unaligned`.
+    let ret = unsafe { get_steam_id(0, unaligned) };
+    assert_eq!(ret, unaligned);
+    assert_eq!(buf[0], 0xAA);
+    assert_eq!(buf[9], 0xAA);
+}

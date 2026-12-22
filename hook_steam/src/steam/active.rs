@@ -173,6 +173,7 @@ fn ansi_nul(s: &str) -> Vec<u8> {
     if w.is_empty() {
         return vec![0];
     }
+    // SAFETY: `w` is a valid UTF-16 slice and `cchMultiByte == 0` queries the required buffer size.
     let n = unsafe {
         WideCharToMultiByte(
             CP_ACP,
@@ -189,6 +190,7 @@ fn ansi_nul(s: &str) -> Vec<u8> {
         return s.as_bytes().iter().copied().chain(Some(0)).collect();
     }
     let mut out = vec![0u8; n as usize + 1];
+    // SAFETY: `out` has capacity `n + 1`, matching the size returned by the query call above.
     let written = unsafe {
         WideCharToMultiByte(
             CP_ACP,
@@ -210,6 +212,7 @@ fn ansi_nul(s: &str) -> Vec<u8> {
 fn read_active_process() -> Option<(u32, String)> {
     let sub = wide_nul(ACTIVE_PROCESS_SUBKEY);
     let mut h: HKEY = std::ptr::null_mut();
+    // SAFETY: `sub` is NUL-terminated UTF-16 and `h` is a valid local out-parameter.
     if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut h) } != 0
         || h.is_null()
     {
@@ -227,6 +230,7 @@ fn read_active_process() -> Option<(u32, String)> {
             read_reg_string(h, other)
         })
         .unwrap_or_default();
+    // SAFETY: `h` is a valid open registry handle returned by `RegOpenKeyExW`.
     unsafe { RegCloseKey(h) };
     Some((pid, dll))
 }
@@ -234,6 +238,7 @@ fn read_active_process() -> Option<(u32, String)> {
 fn read_reg_dword(h: HKEY, name: &str) -> Option<u32> {
     let w = wide_nul(name);
     let (mut kind, mut val, mut len) = (0u32, 0u32, 4u32);
+    // SAFETY: `h` is open, `w` is NUL-terminated, and `val` has 4 bytes matching `len`.
     let rc = unsafe {
         RegQueryValueExW(
             h,
@@ -250,6 +255,7 @@ fn read_reg_dword(h: HKEY, name: &str) -> Option<u32> {
 fn read_reg_string(h: HKEY, name: &str) -> Option<String> {
     let w = wide_nul(name);
     let (mut kind, mut len) = (0u32, 0u32);
+    // SAFETY: `h` is open, `w` is NUL-terminated, and a null data pointer queries the required size.
     if unsafe {
         RegQueryValueExW(
             h,
@@ -266,6 +272,7 @@ fn read_reg_string(h: HKEY, name: &str) -> Option<String> {
         return None;
     }
     let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+    // SAFETY: `buf` is allocated to at least `len` bytes.
     let rc = unsafe {
         RegQueryValueExW(
             h,
@@ -287,24 +294,30 @@ fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
+    // SAFETY: `OpenProcess` takes only integer parameters.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return false;
     }
     let mut code = 0u32;
+    // SAFETY: `h` is a valid process handle and `code` is a valid stack-local `u32`.
     let alive = unsafe { GetExitCodeProcess(h, &mut code) != 0 } && code == STILL_ACTIVE as u32;
+    // SAFETY: `h` is a valid handle returned by `OpenProcess`.
     unsafe { CloseHandle(h) };
     alive
 }
 
 fn find_running_steam() -> Option<(u32, PathBuf)> {
+    // SAFETY: `CreateToolhelp32Snapshot` takes only integer parameters.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap.is_null() || snap as isize == -1 {
         return None;
     }
+    // SAFETY: `PROCESSENTRY32W` is a plain C struct valid when zero-initialized.
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
     let mut found = None;
+    // SAFETY: `snap` is a valid snapshot handle and `entry.dwSize` is initialized.
     if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
         loop {
             let end = entry
@@ -320,23 +333,28 @@ fn find_running_steam() -> Option<(u32, PathBuf)> {
                 found = Some((entry.th32ProcessID, dir));
                 break;
             }
+            // SAFETY: `snap` is a valid snapshot handle and `entry` is initialized.
             if unsafe { Process32NextW(snap, &mut entry) } == 0 {
                 break;
             }
         }
     }
+    // SAFETY: `snap` is a valid handle returned by `CreateToolhelp32Snapshot`.
     unsafe { CloseHandle(snap) };
     found
 }
 
 fn process_dir(pid: u32) -> Option<PathBuf> {
+    // SAFETY: `OpenProcess` takes only integer parameters.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return None;
     }
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
+    // SAFETY: `h` is a valid process handle and `buf`/`len` describe its writable buffer.
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 };
+    // SAFETY: `h` is a valid handle returned by `OpenProcess`.
     unsafe { CloseHandle(h) };
     if !ok || len == 0 {
         return None;
@@ -348,9 +366,11 @@ fn process_dir(pid: u32) -> Option<PathBuf> {
 fn steam_api_path() -> Option<PathBuf> {
     for dll in ["steam_api64.dll", "steam_api.dll"] {
         let w = wide_nul(dll);
+        // SAFETY: `w` is a NUL-terminated UTF-16 module name.
         let m = unsafe { GetModuleHandleW(w.as_ptr()) };
         if !m.is_null() {
             let mut buf = [0u16; 1024];
+            // SAFETY: `m` is a valid module handle and `buf` holds `buf.len()` `u16` elements.
             let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
             if len > 0 {
                 return Some(PathBuf::from(String::from_utf16_lossy(
@@ -408,10 +428,12 @@ fn is_stale_foreign_path(
 
 fn exports_of(dll: &str) -> Vec<Export> {
     let w = wide_nul(dll);
+    // SAFETY: `w` is a NUL-terminated UTF-16 module name.
     let base = unsafe { GetModuleHandleW(w.as_ptr()) };
     if base.is_null() {
         return Vec::new();
     }
+    // SAFETY: `base` is a loaded module handle returned by `GetModuleHandleW`.
     unsafe { crate::sys::pe::exports(base.cast()) }
         .map(|t| t.code)
         .unwrap_or_default()
@@ -446,6 +468,7 @@ where
     let Some(e) = lists.iter().flat_map(|l| l.iter()).find(|e| e.name == name) else {
         return 0;
     };
+    // SAFETY: `e.addr` is the exported function address resolved from the PE export table.
     let target: T = unsafe { T::from_ptr(e.addr) };
     usize::from(
         slot.try_arm(target, detour, "steam-active", name, true)
@@ -456,11 +479,14 @@ where
 fn nt_query_key() -> Option<NtQueryKeyFn> {
     *HOOKS.nt_query_key.get_or_init(|| {
         let w = wide_nul("ntdll.dll");
+        // SAFETY: `w` is a NUL-terminated UTF-16 module name.
         let ntdll = unsafe { GetModuleHandleW(w.as_ptr()) };
         if ntdll.is_null() {
             return None;
         }
+        // SAFETY: `ntdll` is a valid module handle and the symbol name is NUL-terminated.
         let f = unsafe { GetProcAddress(ntdll, c"NtQueryKey".as_ptr().cast()) }?;
+        // SAFETY: `NtQueryKey` matches the `NtQueryKeyFn` system ABI signature.
         Some(unsafe {
             std::mem::transmute::<unsafe extern "system" fn() -> isize, NtQueryKeyFn>(f)
         })
@@ -481,6 +507,7 @@ fn key_is_active_process(key: isize) -> bool {
     const KEY_NAME_INFORMATION: u32 = 3;
     let mut buf = [0u8; 512];
     let mut ret_len = 0u32;
+    // SAFETY: `query` is `NtQueryKey`; `buf` and `ret_len` are valid writable stack storage.
     let st = unsafe {
         query(
             key,
@@ -527,6 +554,11 @@ fn field_of(name: &str) -> Option<Field> {
     }
 }
 
+/// Writes `bytes` and `kind` following the `RegQueryValueEx` out-parameter contract.
+///
+/// # Safety
+/// Non-null `lp_type` and `lpcb_data` must be writable `u32` pointers; if `lp_data` is
+/// non-null it must be writable for at least `*lpcb_data` bytes.
 unsafe fn write_reg_bytes(
     kind: u32,
     bytes: &[u8],
@@ -535,11 +567,13 @@ unsafe fn write_reg_bytes(
     lpcb_data: *mut u32,
 ) -> i32 {
     if !lp_type.is_null() {
+        // SAFETY: Caller guarantees non-null `lp_type` is writable.
         unsafe { *lp_type = kind };
     }
     let need = bytes.len() as u32;
     if lp_data.is_null() {
         if !lpcb_data.is_null() {
+            // SAFETY: Caller guarantees non-null `lpcb_data` is writable.
             unsafe { *lpcb_data = need };
         }
         return ERROR_SUCCESS as i32;
@@ -547,11 +581,14 @@ unsafe fn write_reg_bytes(
     if lpcb_data.is_null() {
         return ERROR_INVALID_PARAMETER as i32;
     }
+    // SAFETY: Non-null `lpcb_data` is readable and writable per caller contract.
     let cap = unsafe { *lpcb_data } as usize;
+    // SAFETY: Non-null `lpcb_data` is writable per caller contract.
     unsafe { *lpcb_data = need };
     if cap < bytes.len() {
         return ERROR_MORE_DATA as i32;
     }
+    // SAFETY: `cap >= bytes.len()`, so `lp_data` is writable for `bytes.len()` bytes and does not overlap `bytes`.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), lp_data, bytes.len()) };
     ERROR_SUCCESS as i32
 }
@@ -569,13 +606,18 @@ crate::sys::ffi::ffi_fn! {
             BUSY.with(|b| b.set(false));
             if matched {
                 return match field {
+                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
                     Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
                     Field::Dll32 => {
+                        // SAFETY: `ov.dll32_w` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
                         let bytes = unsafe { std::slice::from_raw_parts(ov.dll32_w.as_ptr().cast::<u8>(), ov.dll32_w.len() * 2) };
+                        // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
                         unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
                     }
                     Field::Dll64 => {
+                        // SAFETY: `ov.dll64_w` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
                         let bytes = unsafe { std::slice::from_raw_parts(ov.dll64_w.as_ptr().cast::<u8>(), ov.dll64_w.len() * 2) };
+                        // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
                         unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
                     }
                 };
@@ -583,6 +625,7 @@ crate::sys::ffi::ffi_fn! {
         }
         HOOKS
             .query_w
+            // SAFETY: Forwards the caller's `RegQueryValueExW` arguments directly to the original function.
             .call_or(1, |detour| unsafe { detour.call(key, name, reserved, kind, data, len) })
     }
 }
@@ -600,14 +643,18 @@ crate::sys::ffi::ffi_fn! {
             BUSY.with(|b| b.set(false));
             if matched {
                 return match field {
+                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
                     Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
+                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
                     Field::Dll32 => unsafe { write_reg_bytes(REG_SZ, &ov.dll32_a, kind, data, len) },
+                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
                     Field::Dll64 => unsafe { write_reg_bytes(REG_SZ, &ov.dll64_a, kind, data, len) },
                 };
             }
         }
         HOOKS
             .query_a
+            // SAFETY: Forwards the caller's `RegQueryValueExA` arguments directly to the original function.
             .call_or(1, |detour| unsafe { detour.call(key, name, reserved, kind, data, len) })
     }
 }
@@ -685,6 +732,7 @@ mod tests {
         let bytes = 8200u32.to_le_bytes();
         // Size query (null buffer).
         assert_eq!(
+            // SAFETY: Stack locals are writable and `lp_data` is null for a size query.
             unsafe {
                 write_reg_bytes(REG_DWORD, &bytes, &mut kind, std::ptr::null_mut(), &mut len)
             },
@@ -695,6 +743,7 @@ mod tests {
         let mut small = [0u8; 2];
         len = 2;
         assert_eq!(
+            // SAFETY: `small` is writable for `len = 2` bytes and out-pointers are valid locals.
             unsafe { write_reg_bytes(REG_DWORD, &bytes, &mut kind, small.as_mut_ptr(), &mut len) },
             ERROR_MORE_DATA as i32
         );
@@ -703,6 +752,7 @@ mod tests {
         let mut out = [0u8; 4];
         len = 4;
         assert_eq!(
+            // SAFETY: `out` is writable for `len = 4` bytes and out-pointers are valid locals.
             unsafe { write_reg_bytes(REG_DWORD, &bytes, &mut kind, out.as_mut_ptr(), &mut len) },
             0
         );

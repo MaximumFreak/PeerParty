@@ -342,15 +342,21 @@ pub(super) fn steam_identity(id: u64) -> Identity {
     }
 }
 
+/// # Safety
+/// If `p` is non-null, it must point to a valid, readable `Identity` for the duration of the call.
 pub(super) unsafe fn identity_steam_id(p: *const Identity) -> Option<u64> {
     if p.is_null() {
         return None;
     }
+    // SAFETY: `p` is non-null and the caller guarantees it points to a readable `Identity`.
     let i = unsafe { std::ptr::read_unaligned(p) };
     (i.kind == IDENTITY_STEAMID).then(|| u64::from_le_bytes(std::array::from_fn(|k| i.data[k])))
 }
 
+/// # Safety
+/// If `p` is non-null, it must point to a valid, readable `Identity` for the duration of the call.
 pub(super) unsafe fn peer_of_identity(p: *const Identity) -> Option<PeerId> {
+    // SAFETY: Caller guarantees `p`, if non-null, points to a valid `Identity`.
     peer_of(unsafe { identity_steam_id(p) }?)
 }
 
@@ -388,10 +394,14 @@ pub(super) struct CreateOpts {
 }
 
 /// Extracts connection/listen creation options from a `pOptions` array.
+///
+/// # Safety
+/// If `n > 0` and `opts` is non-null, `opts` must point to at least `n` readable `ConfigValue` entries.
 pub(super) unsafe fn read_create_opts(n: i32, opts: *const ConfigValue) -> CreateOpts {
     let Ok(count) = usize::try_from(n) else {
         return CreateOpts::default();
     };
+    // SAFETY: Caller guarantees `opts`, if non-null, has `count` readable entries; `read_unaligned_vec` bounds the length.
     let Some(opts) = (unsafe { crate::sys::ffi::read_unaligned_vec(opts, count, 1024) }) else {
         return CreateOpts::default();
     };
@@ -504,8 +514,10 @@ pub(super) fn flush_state(state: &Mutex<State>) {
                 ev.info.state
             );
             if cb != 0 {
+                // SAFETY: `cb` is a non-zero callback function pointer registered by the game for status changes.
                 let f: unsafe extern "C" fn(*mut StatusChanged) =
                     unsafe { std::mem::transmute(cb) };
+                // SAFETY: `ev` is a valid stack-allocated `StatusChanged` struct passed for the duration of the call.
                 unsafe { f(&mut ev) };
             } else {
                 crate::steam::inject_to(server, STATUS_CHANGED, bytes(&ev));

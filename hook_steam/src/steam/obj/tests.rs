@@ -193,6 +193,7 @@ fn one_real_object_gets_a_players_and_a_servers_stand_in() {
         "same server stand-in again"
     );
     assert_eq!((unwrap(player), unwrap(server)), (real, real));
+    // SAFETY: `p` is a leaked `Proxy` whose first field is its vtable pointer.
     let first = |p: usize| unsafe { **(p as *const *const usize) };
     assert_eq!(
         first(player),
@@ -222,10 +223,13 @@ fn stand_ins_forward_other_methods_to_the_real_object() {
         "same stand-in again"
     );
     assert_eq!(unwrap(proxy), real);
+    // SAFETY: `proxy` is a live `Proxy` whose first field is its vtable pointer.
     let pvt = unsafe { *(proxy as *const *const usize) };
     // Slot 0 is PeerParty's SendP2PPacket, not the real one.
+    // SAFETY: slot 0 is within the built vtable.
     assert_eq!(unsafe { *pvt }, networking()[0].1);
     for slot in [20usize, 21] {
+        // SAFETY: slots 20 and 21 are within `SteamNetworking005`'s layout.
         let f = unsafe { *pvt.add(slot) };
         let got = call_vmethod!(f, proxy, fn(u32) -> usize, 7);
         assert_eq!(
@@ -277,6 +281,7 @@ fn the_older_flat_api_is_the_one_without_versioned_accessors() {
 }
 
 unsafe extern "C" fn old_flat_id(out: *mut u64, this: usize, i: i32) -> *mut u64 {
+    // SAFETY: test caller passes a valid writable `out` pointer.
     unsafe { *out = this as u64 * 10 + i as u64 };
     out
 }
@@ -295,18 +300,22 @@ unsafe extern "thiscall" fn real_id_method(
     lobby: u64,
     i: i32,
 ) -> *mut u64 {
+    // SAFETY: test caller passes a valid writable `out` pointer.
     unsafe { *out = lobby * 10 + i as u64 };
     out
 }
 #[cfg(not(target_arch = "x86"))]
 unsafe extern "C" fn real_id_method(_this: usize, out: *mut u64, lobby: u64, i: i32) -> *mut u64 {
+    // SAFETY: test caller passes a valid writable `out` pointer.
     unsafe { *out = lobby * 10 + i as u64 };
     out
 }
 
 unsafe extern "C" fn new_flat_id(this: usize, lobby: u64, i: i32) -> u64 {
+    // SAFETY: test constructs a vtable with `real_id_method` at slot 2.
     let m: IdMethod = unsafe { std::mem::transmute(*(*(this as *const *const usize)).add(2)) };
     let mut out = 0u64;
+    // SAFETY: `m` matches `IdMethod` and `out` is a valid local `u64`.
     unsafe { m(this, &mut out, lobby, i) };
     out
 }
@@ -368,6 +377,7 @@ fn flat_ids_are_read_the_way_each_flat_api_returns_them() {
                 std::thread::yield_now();
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
+            // SAFETY: `out` is a valid decoy pointer with vtable prepared by `probe_flat_id`.
             unsafe { new_flat_id(out as usize, 7, 3) }
         },
         &|| 0x0110_0001_0BED_6549,
@@ -381,6 +391,7 @@ fn flat_ids_are_read_the_way_each_flat_api_returns_them() {
     // The game's own call into the older flat API gets the ID at its pointer.
     let mut out = 99u64;
     let p: *mut u64 = &mut out;
+    // SAFETY: `p` is a valid local `&mut u64` pointer.
     assert_eq!(unsafe { flat_lobby_by_index_old(p, 0, 2) }, p);
     assert_eq!(out, 0);
 }
@@ -613,7 +624,9 @@ fn this_modules_data_sections_hold_its_strings() {
     unsafe extern "system" {
         fn GetModuleHandleW(name: *const u16) -> usize;
     }
+    // SAFETY: null requests the current executable's module handle.
     let base = unsafe { GetModuleHandleW(std::ptr::null()) };
+    // SAFETY: `base` is the live module handle returned by `GetModuleHandleW`.
     let s = unsafe { data_sections(base) };
     assert!(!s.is_empty());
     let marker = std::hint::black_box("SteamFriends015\0");

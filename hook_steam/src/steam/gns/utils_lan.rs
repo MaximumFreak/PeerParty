@@ -32,6 +32,7 @@ vtable_group! {
         "GetRelayNetworkStatus" pub(super) fn relay_status(this: usize, out: *mut u8) -> i32 {
             if !out.is_null() {
                 let b = relay_bytes();
+                // SAFETY: Non-null `out` points to a caller-allocated `SteamRelayNetworkStatus_t` buffer (`b.len()` bytes).
                 unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()) };
             } else {
                 // `InitRelayNetworkAccess()` is an inline helper that calls
@@ -46,6 +47,7 @@ vtable_group! {
         }
         "GetLocalPingLocation" fn local_ping_location(_this: usize, out: *mut u8) -> f32 {
             if !out.is_null() {
+                // SAFETY: Non-null `out` points to a 512-byte `SteamNetworkPingLocation_t` buffer.
                 unsafe { std::ptr::write_bytes(out, 0, 512) };
             }
             1.0
@@ -55,15 +57,17 @@ vtable_group! {
         "ConvertPingLocationToString" fn ping_location_string(_this: usize, _loc: *const u8, buf: *mut c_char, len: i32) {
             if let Ok(n) = usize::try_from(len)
                 && n > 0
-                && let Some(dst) = (unsafe {
-                    crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536)
-                })
+                && let Some(dst) = (
+                    // SAFETY: `bounded_bytes_mut` checks for null and caps length at 65536.
+                    unsafe { crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536) }
+                )
             {
                 text_into(dst, "lan");
             }
         }
         "ParsePingLocationString" fn parse_ping_location(_this: usize, _s: *const c_char, out: *mut u8) -> bool {
             if !out.is_null() {
+                // SAFETY: Non-null `out` points to a 512-byte `SteamNetworkPingLocation_t` buffer.
                 unsafe { std::ptr::write_bytes(out, 0, 512) };
             }
             true
@@ -82,6 +86,7 @@ vtable_group! {
         }
         "GetPingToDataCenter" fn ping_to_data_center(_this: usize, _pop: u32, via: *mut u32) -> i32 {
             if !via.is_null() {
+                // SAFETY: Non-null `via` points to a writable `SteamNetworkingPOPID`.
                 unsafe { *via = 0 };
             }
             1
@@ -95,6 +100,7 @@ vtable_group! {
                 let f = if arg.is_null() {
                     0
                 } else {
+                    // SAFETY: When `kind == CONFIG_PTR` and `arg` is non-null, it points to a function pointer.
                     unsafe { std::ptr::read_unaligned(arg as *const usize) }
                 };
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
@@ -124,11 +130,14 @@ vtable_group! {
             } else if value == CONFIG_USER_DATA
                 && (kind == CONFIG_INT64 || kind == CONFIG_INT32 || arg.is_null())
             {
-                let v = (!arg.is_null()).then(|| unsafe {
-                    if kind == CONFIG_INT32 {
-                        i64::from(std::ptr::read_unaligned(arg as *const i32))
-                    } else {
-                        std::ptr::read_unaligned(arg as *const i64)
+                let v = (!arg.is_null()).then(|| {
+                    // SAFETY: `arg` is non-null and `kind` specifies an `i32` or `i64` config value.
+                    unsafe {
+                        if kind == CONFIG_INT32 {
+                            i64::from(std::ptr::read_unaligned(arg as *const i32))
+                        } else {
+                            std::ptr::read_unaligned(arg as *const i64)
+                        }
                     }
                 });
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
@@ -179,7 +188,9 @@ pub(super) fn post(which: i32, id: i32, data: Vec<u8>) {
 pub(super) fn post_to(server: bool, which: i32, id: i32, mut data: Vec<u8>) {
     let f = global_cb(which);
     if f != 0 {
+        // SAFETY: `f` is a non-zero callback function pointer registered by the game via `SetConfigValue`.
         let f: unsafe extern "C" fn(*mut u8) = unsafe { std::mem::transmute(f) };
+        // SAFETY: `data` is a valid mutable buffer matching the expected callback struct layout.
         unsafe { f(data.as_mut_ptr()) };
     } else {
         crate::steam::inject_to(server, id, data);

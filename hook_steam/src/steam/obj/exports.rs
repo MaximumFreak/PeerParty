@@ -74,8 +74,10 @@ pub(super) fn should_log_context_init_bypass(state: &ObjState, enabled: bool) ->
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_create(version: *const c_char) -> usize {
         let real = match DETOURS.create.get() {
+            // SAFETY: forwards to the original `SteamInternal_CreateInterface` detour target.
             Some(h) => unsafe { h.call(version) },
             None => match internal("SteamInternal_CreateInterface") {
+                // SAFETY: calls the resolved `SteamInternal_CreateInterface` export with the same ABI.
                 Some(f) => unsafe { std::mem::transmute::<usize, CreateFn>(f)(version) },
                 None => return 0,
             },
@@ -92,8 +94,10 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_find_user(user: i32, version: *const c_char) -> usize {
         let real = match DETOURS.find_user.get() {
+            // SAFETY: forwards to the original `SteamInternal_FindOrCreateUserInterface` detour target.
             Some(h) => unsafe { h.call(user, version) },
             None => match internal("SteamInternal_FindOrCreateUserInterface") {
+                // SAFETY: calls the resolved `SteamInternal_FindOrCreateUserInterface` export with the same ABI.
                 Some(f) => unsafe { std::mem::transmute::<usize, UserFn>(f)(user, version) },
                 None => return 0,
             },
@@ -110,8 +114,10 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_find_server(user: i32, version: *const c_char) -> usize {
         let real = match DETOURS.find_server.get() {
+            // SAFETY: forwards to the original `SteamInternal_FindOrCreateGameServerInterface` detour target.
             Some(h) => unsafe { h.call(user, version) },
             None => match internal("SteamInternal_FindOrCreateGameServerInterface") {
+                // SAFETY: calls the resolved `SteamInternal_FindOrCreateGameServerInterface` export with the same ABI.
                 Some(f) => unsafe { std::mem::transmute::<usize, UserFn>(f)(user, version) },
                 None => return 0,
             },
@@ -133,8 +139,10 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_context_init(data: usize) -> usize {
         let call_real = |d: usize| -> usize {
             match DETOURS.context_init.get() {
+                // SAFETY: forwards to the original `SteamInternal_ContextInit` detour target.
                 Some(h) => unsafe { h.call(d) },
                 None => match internal("SteamInternal_ContextInit") {
+                    // SAFETY: calls the resolved `SteamInternal_ContextInit` export with the same ABI.
                     Some(f) => unsafe { std::mem::transmute::<usize, ContextInitFn>(f)(d) },
                     None => 0,
                 },
@@ -175,7 +183,9 @@ macro_rules! legacy_accessors {
                         return 0;
                     };
                     let real = match &l.hook {
+                        // SAFETY: forwards to the original legacy accessor detour target.
                         Some(h) => unsafe { h.call() },
+                        // SAFETY: calls the resolved legacy accessor export with the same ABI.
                         None => unsafe { std::mem::transmute::<usize, LegacyFn>(l.addr)() },
                     };
                     match legacy_version(l, real) {
@@ -272,6 +282,7 @@ pub fn note_flat(exports: &[Export]) {
         })
         .filter(|(_, _, v, _)| layout(v).is_some())
         .collect();
+    // SAFETY: `make_accessor_stubs` allocates executable stubs for `found.len()` accessors.
     let base = unsafe { make_accessor_stubs(found.len()) };
     if base != 0 {
         log!(
@@ -291,6 +302,7 @@ pub fn note_flat(exports: &[Export]) {
             flat_method(&e.name).map(|m| (e.name.clone(), e.addr as usize, m.to_string()))
         })
         .collect();
+    // SAFETY: `make_flat_thunks` allocates executable trampolines for `methods.len()` methods.
     let base = unsafe { make_flat_thunks(methods.len()) };
     if base != 0 {
         log!(
@@ -424,11 +436,13 @@ pub(super) fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -
     // its vtable before calling it.
     let mut decoy = [0usize; 16];
     decoy[0] = vt;
+    // SAFETY: `decoy` is a 16-word local array, always at least 8 bytes for `read_unaligned::<u64>`.
     let before = unsafe { std::ptr::read_unaligned(decoy.as_ptr() as *const u64) };
     let decoy_ptr = decoy.as_mut_ptr() as *mut u64;
     STATE.flat.decoy_called.store(0, Relaxed);
     let ret = class(decoy_ptr);
     let called = STATE.flat.decoy_called.swap(0, Relaxed) != 0;
+    // SAFETY: `decoy` is a 16-word local array, always at least 8 bytes for `read_unaligned::<u64>`.
     let after = unsafe { std::ptr::read_unaligned(decoy.as_ptr() as *const u64) };
     if called {
         STATE.flat.id_abi.store(ID_REGISTER, Release);
@@ -509,6 +523,7 @@ pub(super) fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
         let _ = arg_bytes;
         c
     };
+    // SAFETY: emits the tiny decoy probe stub into executable memory.
     let method = unsafe { exec_block(1, 32, |_| code.clone()) };
     if method == 0 {
         return None;

@@ -73,7 +73,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `hook_rallyhere` | `peerparty_hook_rallyhere` | `forbid` | `core`, `hook_rt` | 1 | — |
 | `hook_saves` | `peerparty_hook_saves` | `documented` | `core`, `hook_input`, `hook_rt`, `hook_window`, `protocol` | 1 | — |
 | `hook_shift` | `peerparty_hook_shift` | `forbid` | `core`, `hook_rt` | 1 | — |
-| `hook_steam` | `peerparty_hook_steam` | `confined` | `core`, `hook_input`, `hook_playfab`, `hook_rt`, `hook_window`, `protocol` | 1 | — |
+| `hook_steam` | `peerparty_hook_steam` | `documented` | `core`, `hook_input`, `hook_playfab`, `hook_rt`, `hook_window`, `protocol` | 1 | — |
 | `hook_ubisoft` | `peerparty_hook_ubisoft` | `forbid` | `core`, `hook_rt`, `protocol` | 1 | — |
 | `hook_ugs` | `peerparty_hook_ugs` | `forbid` | `core`, `hook_rt` | 1 | — |
 | `hook_video` | `peerparty_hook_video` | `documented` | `base`, `hook_rt`, `protocol`, `vk_proto` | 2 | `hook_video/AGENTS.md` |

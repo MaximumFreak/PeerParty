@@ -19,6 +19,7 @@ pub(crate) fn real_steam_client() -> bool {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     ["steamclient64.dll", "steamclient.dll"].iter().any(|n| {
         let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `w` is a NUL-terminated UTF-16 module name.
         !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null()
     })
 }
@@ -75,6 +76,7 @@ pub unsafe fn add_ticket_proof(ticket: *mut u8, max: i32, len: *mut u32) {
     let Some(proof) = net::lan().and_then(|l| l.auth_ticket()) else {
         return;
     };
+    // SAFETY: Caller guarantees non-null `len` is readable.
     let n = unsafe { *len } as usize;
     let Some(end) = n.checked_add(proof.len()) else {
         log!("steam-lan auth: ticket buffer length overflow (len={n}, max={max})");
@@ -86,6 +88,7 @@ pub unsafe fn add_ticket_proof(ticket: *mut u8, max: i32, len: *mut u32) {
         );
         return;
     }
+    // SAFETY: `end <= max`, so `ticket.add(n)` has room for `proof.len()` bytes and `len` is writable.
     unsafe {
         std::ptr::copy_nonoverlapping(proof.as_ptr(), ticket.add(n), proof.len());
         *len = (n + proof.len()) as u32;
@@ -101,6 +104,7 @@ pub unsafe fn add_ticket_proof(ticket: *mut u8, max: i32, len: *mut u32) {
 /// `ticket` holds `max` bytes and `len` points at the length out-parameter.
 pub unsafe fn ensure_ticket_bytes(h: u32, ticket: *mut u8, max: i32, len: *mut u32) {
     if h != 0 {
+        // SAFETY: Caller guarantees `ticket`/`max`/`len` satisfy `add_ticket_proof`.
         unsafe { add_ticket_proof(ticket, max, len) };
         return;
     }
@@ -112,13 +116,16 @@ pub unsafe fn ensure_ticket_bytes(h: u32, ticket: *mut u8, max: i32, len: *mut u
         let mut seed = [0u8; 16];
         seed[..8].copy_from_slice(&my_steam_id().to_le_bytes());
         seed[8..16].copy_from_slice(b"peerpart");
+        // SAFETY: `cap >= 16`, so `ticket` is writable for 16 bytes and `len` is writable.
         unsafe {
             std::ptr::copy_nonoverlapping(seed.as_ptr(), ticket, seed.len());
             *len = seed.len() as u32;
         }
     } else {
+        // SAFETY: Caller guarantees non-null `len` is writable.
         unsafe { *len = 0 };
     }
+    // SAFETY: Caller guarantees `ticket`/`max`/`len` satisfy `add_ticket_proof`.
     unsafe { add_ticket_proof(ticket, max, len) };
 }
 
@@ -130,6 +137,7 @@ pub fn auth_verdict(ticket: *const u8, len: i32, user: u64, peer: PeerId) -> i32
     let Some(lan) = net::lan() else { return 0 };
     let bytes = usize::try_from(len)
         .ok()
+        // SAFETY: `bounded_bytes` rejects null pointers and caps length at 65536 bytes.
         .and_then(|n| unsafe { crate::sys::ffi::bounded_bytes(ticket, n, 65536) })
         .unwrap_or(&[]);
     let proves = lan.check_auth_ticket(bytes, peer);
@@ -220,6 +228,7 @@ crate::sys::ffi::ffi_fn! {
             len,
             identity
         );
+        // SAFETY: Caller guarantees `ticket` holds `max` writable bytes and `len` points at the length out-parameter.
         unsafe { ensure_ticket_bytes(h, ticket, max, len) };
         auth_ticket_issued(h)
     }
@@ -259,6 +268,7 @@ pub unsafe fn encrypted_ticket_requested(data: *const u8, len: i32) -> Option<u6
     }
     let included = usize::try_from(len)
         .ok()
+        // SAFETY: caller guarantees `data` points to at least `len.min(1024)` readable bytes when non-null.
         .and_then(|n| unsafe { crate::sys::ffi::bounded_bytes(data, n.min(1024), 1024) })
         .unwrap_or(&[])
         .to_vec();
@@ -296,6 +306,7 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
         );
         return Some(false);
     }
+    // SAFETY: caller guarantees `ticket` holds `max` writable bytes and `len` is null or writable.
     unsafe {
         std::ptr::copy_nonoverlapping(t.as_ptr(), ticket, t.len());
         if !len.is_null() {
@@ -313,6 +324,7 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn request_encrypted_app_ticket(this: usize, data: *const u8, len: i32) -> u64 {
+        // SAFETY: caller guarantees `data` points to `len` readable bytes when non-null.
         if let Some(call) = unsafe { encrypted_ticket_requested(data, len) } {
             return call;
         }
@@ -329,6 +341,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn get_encrypted_app_ticket(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> bool {
+        // SAFETY: caller guarantees `ticket` holds `max` writable bytes and `len` is null or writable.
         if let Some(ok) = unsafe { encrypted_ticket(ticket, max, len) } {
             return ok;
         }
@@ -352,15 +365,18 @@ mod tests {
     fn ensure_ticket_bytes_seeds_synthetic_ticket_when_handle_zero() {
         let mut buf = [0u8; 64];
         let mut len = 99u32;
+        // SAFETY: `buf` is 64 writable bytes and `len` is a valid local `&mut u32`.
         unsafe { ensure_ticket_bytes(0, buf.as_mut_ptr(), buf.len() as i32, &mut len) };
         assert_eq!(len, 16);
         assert_eq!(&buf[8..16], b"peerpart");
 
         let mut tiny = [0u8; 8];
         let mut tiny_len = 5u32;
+        // SAFETY: `tiny` is 8 writable bytes and `tiny_len` is a valid local `&mut u32`.
         unsafe { ensure_ticket_bytes(0, tiny.as_mut_ptr(), tiny.len() as i32, &mut tiny_len) };
         assert_eq!(tiny_len, 0);
 
+        // SAFETY: `ensure_ticket_bytes` explicitly tolerates null `ticket` and `len`.
         unsafe { ensure_ticket_bytes(0, std::ptr::null_mut(), 64, std::ptr::null_mut()) };
     }
 }

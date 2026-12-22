@@ -79,26 +79,32 @@ pub(super) fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, releas
         return;
     }
     for i in 0..n as usize {
+        // SAFETY: Caller passes an array of `n` readable `*mut Message` pointers.
         let m = unsafe { *msgs.add(i) };
         if m.is_null() {
             continue;
         }
+        // SAFETY: `m` is non-null and points to a valid `Message` owned by the caller for this call.
         let (conn, data, size, flags, lane) =
             unsafe { ((*m).conn, (*m).data, (*m).size, (*m).flags, (*m).lane) };
-        let (r, number) = match usize::try_from(size)
-            .ok()
-            .and_then(|n| unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_MESSAGE as usize) })
-        {
+        let (r, number) = match usize::try_from(size).ok().and_then(|n| {
+            // SAFETY: `data` and `n` come from a live `Message`; `bounded_bytes` rejects null/oversized lengths.
+            unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_MESSAGE as usize) }
+        }) {
             Some(body) => send(conn, body, flags, lane),
             None => (INVALID_PARAM, 0),
         };
         if !out.is_null() {
+            // SAFETY: When non-null, `out` points to a writable array of `n` `i64` results.
             unsafe { *out.add(i) = if r == OK { number } else { -(r as i64) } };
         }
-        if (r == OK || release_failed)
-            && let Some(release) = unsafe { (*m).release }
-        {
-            unsafe { release(m) };
+        if r == OK || release_failed {
+            // SAFETY: `m` is non-null and valid until released below.
+            let release = unsafe { (*m).release };
+            if let Some(release) = release {
+                // SAFETY: `release` is the message's own destructor; releasing it transfers ownership back.
+                unsafe { release(m) };
+            }
         }
     }
 }
@@ -134,7 +140,9 @@ pub(super) fn make_socket_pair(
         return false;
     }
     let server = server_side(this);
+    // SAFETY: Caller passes valid or null `Identity` pointers for `ia` and `ib`.
     let id_a = unsafe { identity_steam_id(ia) }.unwrap_or(0);
+    // SAFETY: Caller passes valid or null `Identity` pointer for `ib`.
     let id_b = unsafe { identity_steam_id(ib) }.unwrap_or(0);
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let (ha, hb) = (new_handle(&mut s), new_handle(&mut s));
@@ -150,6 +158,7 @@ pub(super) fn make_socket_pair(
         c.remote_id = remote_id;
         s.conns.insert(h, c);
     }
+    // SAFETY: Both `a` and `b` were checked non-null above and point to writable `u32` out-parameters.
     unsafe {
         *a = ha;
         *b = hb;
@@ -157,19 +166,39 @@ pub(super) fn make_socket_pair(
     true
 }
 
+pub(super) fn sockets_table() -> Vec<(&'static str, usize)> {
+    let mut out = sockets_conn_table();
+    out.extend(sockets_data_table());
+    out
+}
+
 vtable_group! {
-    pub(super) fn sockets_table() {
+    pub(super) fn sockets_conn_table() {
         "CreateListenSocketIP" pub(super) fn create_listen_ip(this: usize, addr: *const IpAddr, n: i32, opts: *const ConfigValue) -> u32 {
-            let port = if addr.is_null() { 0 } else { unsafe { std::ptr::read_unaligned(addr) }.port };
-            listen(None, Some(port), unsafe { read_create_opts(n, opts) }, server_side(this))
+            let port = if addr.is_null() {
+                0
+            } else {
+                // SAFETY: Non-null `addr` points to a readable `IpAddr`.
+                unsafe { std::ptr::read_unaligned(addr) }.port
+            };
+            // SAFETY: Caller provides `n` valid `ConfigValue` entries at `opts` (or null when `n <= 0`).
+            let copts = unsafe { read_create_opts(n, opts) };
+            listen(None, Some(port), copts, server_side(this))
         }
         "CreateListenSocketIP~1" fn create_listen_ip_1(this: usize, addr: *const IpAddr) -> u32 {
+            // SAFETY: Forwarding to `create_listen_ip` with `n = 0` and null `opts`.
             unsafe { create_listen_ip(this, addr, 0, std::ptr::null()) }
         }
         "ConnectByIPAddress" pub(super) fn connect_ip(this: usize, addr: *const IpAddr, n: i32, opts: *const ConfigValue) -> u32 {
-            let a = if addr.is_null() { IpAddr::default() } else { unsafe { std::ptr::read_unaligned(addr) } };
+            let a = if addr.is_null() {
+                IpAddr::default()
+            } else {
+                // SAFETY: Non-null `addr` points to a readable `IpAddr`.
+                unsafe { std::ptr::read_unaligned(addr) }
+            };
             let ip = ipv4_of(&a);
             let port = a.port;
+            // SAFETY: Caller provides `n` valid `ConfigValue` entries at `opts` (or null when `n <= 0`).
             let copts = unsafe { read_create_opts(n, opts) };
             let client_server = server_side(this);
             let socket = format!("{PREFIX}ip:{port}:{}", nonce());
@@ -191,19 +220,26 @@ vtable_group! {
             connect(peer, socket, copts, a, client_server, remote, wait)
         }
         "ConnectByIPAddress~1" fn connect_ip_1(this: usize, addr: *const IpAddr) -> u32 {
+            // SAFETY: Forwarding to `connect_ip` with `n = 0` and null `opts`.
             unsafe { connect_ip(this, addr, 0, std::ptr::null()) }
         }
         "CreateListenSocketP2P" fn create_listen_p2p(this: usize, port: i32, n: i32, opts: *const ConfigValue) -> u32 {
-            listen(Some(port), None, unsafe { read_create_opts(n, opts) }, server_side(this))
+            // SAFETY: Caller provides `n` valid `ConfigValue` entries at `opts` (or null when `n <= 0`).
+            let copts = unsafe { read_create_opts(n, opts) };
+            listen(Some(port), None, copts, server_side(this))
         }
         "CreateListenSocketP2P~1" fn create_listen_p2p_1(this: usize, port: i32) -> u32 {
+            // SAFETY: Forwarding to `create_listen_p2p` with `n = 0` and null `opts`.
             unsafe { create_listen_p2p(this, port, 0, std::ptr::null()) }
         }
         "ConnectP2P" fn connect_p2p(this: usize, who: *const Identity, port: i32, n: i32, opts: *const ConfigValue) -> u32 {
+            // SAFETY: Caller provides a valid or null `Identity` pointer at `who`.
             let peer = unsafe { peer_of_identity(who) };
             let addr = ip_addr(peer.and_then(|p| lan()?.peer_ip(p)), 0);
             // A game server's SteamID: it, not its host player, is who answers.
+            // SAFETY: Caller provides a valid or null `Identity` pointer at `who`.
             let remote = unsafe { identity_steam_id(who) }.filter(|id| crate::steam::gs::is_server(*id)).unwrap_or(0);
+            // SAFETY: Caller provides `n` valid `ConfigValue` entries at `opts` (or null when `n <= 0`).
             let copts = unsafe { read_create_opts(n, opts) };
             let client_server = server_side(this);
             let socket = if remote != 0 {
@@ -225,10 +261,12 @@ vtable_group! {
             }
             // A SteamID not known yet (an invite read before its sender's presence came
             // in) waits for them a few seconds, as Steam would while it found the route.
+            // SAFETY: Caller provides a valid or null `Identity` pointer at `who`.
             let wait = unsafe { identity_steam_id(who) }.filter(|&id| id != 0).map(Wait::Steam);
             connect(peer, socket, copts, addr, client_server, remote, wait)
         }
         "ConnectP2P~2" fn connect_p2p_2(this: usize, who: *const Identity, port: i32) -> u32 {
+            // SAFETY: Forwarding to `connect_p2p` with `n = 0` and null `opts`.
             unsafe { connect_p2p(this, who, port, 0, std::ptr::null()) }
         }
         "AcceptConnection" pub(super) fn accept_connection(_this: usize, h: u32) -> i32 {
@@ -297,30 +335,40 @@ vtable_group! {
             let Some(name) = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns.get(&h).map(|c| c.name.clone()) else { return false };
             if let Ok(n) = usize::try_from(len)
                 && n > 0
-                && let Some(dst) = (unsafe {
-                    crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536)
-                })
+                && let Some(dst) = (
+                    // SAFETY: `bounded_bytes_mut` validates non-null and bounds the writable buffer to 65536 bytes.
+                    unsafe { crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536) }
+                )
             {
                 text_into(dst, &name);
             }
             true
         }
+    }
+}
+
+vtable_group! {
+    fn sockets_data_table() {
         "SendMessageToConnection" pub(super) fn send_message(_this: usize, h: u32, data: *const u8, len: u32, flags: i32, out: *mut i64) -> i32 {
+            // SAFETY: `bounded_bytes` rejects null pointers and caps length at `MAX_MESSAGE`.
             let Some(body) = (unsafe {
                 crate::sys::ffi::bounded_bytes(data, len as usize, MAX_MESSAGE as usize)
             }) else {
                 if !out.is_null() {
+                    // SAFETY: Non-null `out` points to a writable `int64`.
                     unsafe { *out = 0 };
                 }
                 return INVALID_PARAM;
             };
             let (r, number) = send(h, body, flags, 0);
             if !out.is_null() {
+                // SAFETY: Non-null `out` points to a writable `int64`.
                 unsafe { *out = number };
             }
             r
         }
         "SendMessageToConnection~4" fn send_message_4(this: usize, h: u32, data: *const u8, len: u32, flags: i32) -> i32 {
+            // SAFETY: Forwarding to `send_message` with null `out`.
             unsafe { send_message(this, h, data, len, flags, std::ptr::null_mut()) }
         }
         "SendMessages" fn send_messages(_this: usize, n: i32, msgs: *const *mut Message, out: *mut i64, delete_failed: bool) {
@@ -351,6 +399,7 @@ vtable_group! {
             let _ = my_steam_id();
             let Some(info) = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns.get(&h).map(info_of) else { return false };
             if !out.is_null() {
+                // SAFETY: Non-null `out` points to a writable `ConnInfo`.
                 unsafe { out.write(info) };
             }
             true
@@ -366,10 +415,12 @@ vtable_group! {
                 0
             };
             if !out.is_null() {
+                // SAFETY: Non-null `out` points to a writable `RealTimeStatus`.
                 unsafe { out.write(status_of(state)) };
             }
             // SteamNetConnectionRealTimeLaneStatus_t: 64 bytes each, all quiet.
             if lane_bytes > 0 {
+                // SAFETY: `lane_out` is non-null and caller allocates `lanes * 64` bytes.
                 unsafe { std::ptr::write_bytes(lane_out, 0, lane_bytes) };
             }
             OK
@@ -380,6 +431,7 @@ vtable_group! {
             let Some(state) = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns.get(&h).map(|c| c.state) else { return false };
             if !out.is_null() {
                 let st = status_of(state);
+                // SAFETY: `RealTimeStatus` is larger than 56 bytes and non-null `out` points to a writable quick status struct.
                 unsafe { std::ptr::copy_nonoverlapping(&st as *const RealTimeStatus as *const u8, out, 56) };
             }
             true
@@ -391,9 +443,10 @@ vtable_group! {
             if buf.is_null() || len <= c.len() as i32 {
                 return c.len() as i32 + 1;
             }
-            let Some(dst) = (unsafe {
-                crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, (len as usize).min(65536), 65536)
-            }) else {
+            let Some(dst) = (
+                // SAFETY: `bounded_bytes_mut` validates non-null and caps length at 65536 bytes.
+                unsafe { crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, (len as usize).min(65536), 65536) }
+            ) else {
                 return c.len() as i32 + 1;
             };
             text_into(dst, &c);
@@ -403,6 +456,7 @@ vtable_group! {
             let Some(port) = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").listens.get(&h).and_then(|l| l.ip_port) else { return false };
             if !out.is_null() {
                 let ip = std::net::IpAddr::V4(crate::steam::gs::local_ipv4());
+                // SAFETY: Non-null `out` points to a writable `IpAddr`.
                 unsafe { std::ptr::write_unaligned(out, ip_addr(Some(ip), port)) };
             }
             true
@@ -430,6 +484,7 @@ vtable_group! {
         "GetIdentity" fn get_identity(this: usize, out: *mut Identity) -> bool {
             let id = local_id(crate::steam::obj::is_server(this));
             if !out.is_null() {
+                // SAFETY: Non-null `out` points to a writable `Identity`.
                 unsafe { std::ptr::write_unaligned(out, steam_identity(id)) };
             }
             id != 0
@@ -446,6 +501,7 @@ vtable_group! {
         "GetAuthenticationStatus" fn get_auth_status(_this: usize, out: *mut u8) -> i32 {
             // SteamNetAuthenticationStatus_t: availability, then a 256-byte message.
             if !out.is_null() {
+                // SAFETY: Non-null `out` points to a 260-byte `SteamNetAuthenticationStatus_t` buffer.
                 unsafe {
                     std::ptr::write_bytes(out, 0, 260);
                     *(out as *mut i32) = AVAILABLE;

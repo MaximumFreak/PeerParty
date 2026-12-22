@@ -400,12 +400,15 @@ fn real(name: &str) -> Option<usize> {
 /// C++ method returns it through a hidden pointer (`real_friend_by_index`).
 macro_rules! real_call {
     ($name:literal, fn(usize $(, $t:ty)*) -> $r:ty, $default:expr, $this:expr $(, $arg:expr)*) => {
+        // SAFETY: `real_method` checks whether `$this` is a wrapped stand-in with a real vtable entry.
         if unsafe { crate::steam::obj::real_method($this, method_of($name)) }.is_some() {
             call_real!($this, method_of($name), fn($($t),*) -> $r, $default $(, $arg)*)
         } else {
             match real($name) {
                 Some(f) => {
+                    // SAFETY: `f` is the resolved `steam_api` export matching the declared `extern "C"` signature.
                     let f: unsafe extern "C" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(f) };
+                    // SAFETY: Passes the unwrapped interface pointer and caller arguments to the real export.
                     unsafe { f(unwrap($this) $(, $arg)*) }
                 }
                 None => $default,
@@ -450,6 +453,7 @@ pub use user::{
 // ---- events -> Steam callbacks ----
 
 pub fn bytes<T>(v: &T) -> Vec<u8> {
+    // SAFETY: Caller passes a plain `#[repr(C)]` callback payload struct with no padding invariants violated by reading bytes.
     unsafe { std::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }.to_vec()
 }
 

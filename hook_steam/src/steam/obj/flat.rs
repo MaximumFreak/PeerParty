@@ -65,12 +65,17 @@ pub(super) fn flat_method(name: &str) -> Option<&str> {
 
 /// The stand-in's own method `name` (PeerParty's, or the stub to the real one), when
 /// `this` is a stand-in whose version has that method.
+///
+/// # Safety
+/// If `this` is registered in `STATE.reals`, it must point to a live `Proxy` with a valid vtable.
 pub(super) unsafe fn member(this: usize, name: &str) -> Option<usize> {
     if !STATE.reals.read().contains_key(&this) {
         return None;
     }
+    // SAFETY: `this` is a registered stand-in key in `STATE.reals`, which only stores leaked `Proxy` allocations.
     let proxy = unsafe { &*(this as *const Proxy) };
     let i = stand_in_slot(proxy.version, name)?;
+    // SAFETY: `stand_in_slot` returned an in-bounds slot index for `proxy.vtable`.
     Some(unsafe { *proxy.vtable.add(i) })
 }
 
@@ -124,10 +129,12 @@ crate::sys::ffi::ffi_fn! {
         let Some((_, real, method)) = methods.get(i) else {
             return 0;
         };
+        // SAFETY: `this` is the flat-API `self` pointer supplied by the caller.
         if let Some(f) = unsafe { member(this, method) } {
             return f;
         }
         if !saved_this.is_null() {
+            // SAFETY: trampoline passes a valid stack slot pointer for `saved_this`.
             unsafe { *saved_this = unwrap(this) };
         }
         *real
@@ -145,10 +152,12 @@ crate::sys::ffi::ffi_fn! {
         let Some((_, real, method)) = methods.get(i) else {
             return 0;
         };
+        // SAFETY: `this` is the flat-API `self` pointer supplied by the caller.
         if let Some(f) = unsafe { member(this, method) } {
             return 1 << 32 | f as u64;
         }
         if !saved_this.is_null() {
+            // SAFETY: trampoline passes a valid stack slot pointer for `saved_this`.
             unsafe { *saved_this = unwrap(this) };
         }
         *real as u64
@@ -167,6 +176,7 @@ pub(super) unsafe fn make_flat_thunks(n: usize) -> usize {
         return 0;
     }
     const ARGS: u8 = 24; // dwords copied
+    // SAFETY: emits valid flat-API trampoline stubs into executable memory.
     unsafe {
         exec_block(n, FLAT_THUNK, |i| {
             // push ebp; mov ebp,esp; lea eax,[ebp+8]; push eax; push i; push dword [ebp+8]
@@ -212,6 +222,7 @@ pub(super) unsafe fn make_flat_thunks(n: usize) -> usize {
         return 0;
     }
     let xmm = [(0x44u8, 0x20u8), (0x4C, 0x30), (0x54, 0x40), (0x5C, 0x50)];
+    // SAFETY: emits valid flat-API trampoline stubs into executable memory.
     unsafe {
         exec_block(n, FLAT_THUNK, |i| {
             // push rcx; push rdx; push r8; push r9; sub rsp,0x68 (aligned for the call)
@@ -247,8 +258,10 @@ macro_rules! flat_returns_id {
     ($fn:ident, $old:ident, $flat:literal, $method:literal $(, $a:ident: $t:ty)*) => {
         crate::sys::ffi::ffi_fn! {
             pub(super) unsafe extern "C" fn $old(out: *mut u64, this: usize $(, $a: $t)*) -> *mut u64 {
+                // SAFETY: forwards to the register-returning wrapper with the same `this` and args.
                 let id = unsafe { $fn(this $(, $a)*) };
                 if !out.is_null() {
+                    // SAFETY: caller provides a writable hidden sret pointer for CSteamID when non-null.
                     unsafe { out.write_unaligned(id) };
                 }
                 out
@@ -257,6 +270,7 @@ macro_rules! flat_returns_id {
 
         crate::sys::ffi::ffi_fn! {
             pub(super) unsafe extern "C" fn $fn(this: usize $(, $a: $t)*) -> u64 {
+                // SAFETY: `this` is a Steam interface pointer supplied by the caller.
                 if let Some(f) = unsafe { member(this, $method) } {
                     let mut id = 0u64;
                     call_vmethod!(f, this, fn(*mut u64 $(, $t)*) -> *mut u64, &mut id $(, $a)*);
@@ -319,6 +333,7 @@ crate::sys::ffi::ffi_fn! {
         if is_stand_in(this) {
             let ip = crate::steam::gs::SteamIpAddress::ipv4(crate::steam::gs::public_ip_v4());
             if !out.is_null() {
+                // SAFETY: caller provides a writable hidden sret pointer when non-null.
                 unsafe { out.write_unaligned(ip) };
             }
             return out;
@@ -332,10 +347,14 @@ crate::sys::ffi::ffi_fn! {
             let f: unsafe extern "C" fn(
                 *mut crate::steam::gs::SteamIpAddress,
                 usize,
-            ) -> *mut crate::steam::gs::SteamIpAddress = unsafe { std::mem::transmute(real) };
+            ) -> *mut crate::steam::gs::SteamIpAddress =
+                // SAFETY: `real` is the resolved `SteamAPI_ISteamGameServer_GetPublicIP` export.
+                unsafe { std::mem::transmute(real) };
+            // SAFETY: forwards to the real export with the unwrapped `this` pointer.
             return unsafe { f(out, unwrap(this)) };
         }
         if !out.is_null() {
+            // SAFETY: caller provides a writable hidden sret pointer when non-null.
             unsafe { out.write_unaligned(crate::steam::gs::SteamIpAddress::ipv4(0)) };
         }
         out
@@ -354,7 +373,9 @@ crate::sys::ffi::ffi_fn! {
             .get()
             .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
         {
+            // SAFETY: `real` is the resolved `SteamAPI_ISteamGameServer_GetPublicIP` export.
             let f: unsafe extern "C" fn(usize) -> u32 = unsafe { std::mem::transmute(real) };
+            // SAFETY: forwards to the real export with the unwrapped `this` pointer.
             return unsafe { f(unwrap(this)) };
         }
         0

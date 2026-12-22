@@ -12,6 +12,7 @@ use crate::sys::vtable::vmethod;
 /// -1 for one that isn't an XInput controller): a stand-in's real object's own method,
 /// else steam_api's flat function, found beside the hooked read `sibling`.
 pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i32> {
+    // SAFETY: `real_method` checks whether `this` is a wrapped stand-in with a real vtable entry.
     if unsafe { crate::steam::obj::real_method(this, "GetGamepadIndexForController") }.is_some() {
         return Some(call_real!(
             this,
@@ -26,7 +27,9 @@ pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i3
         &sibling[..sibling.len() - method_of(sibling).len()]
     );
     let f = flat_beside(sibling, &flat)?;
+    // SAFETY: `f` is the resolved `GetGamepadIndexForController` flat export.
     let f: unsafe extern "C" fn(usize, u64) -> i32 = unsafe { std::mem::transmute(f) };
+    // SAFETY: Passes the unwrapped interface pointer and controller handle to the real export.
     Some(unsafe { f(unwrap(this), input) })
 }
 
@@ -48,10 +51,12 @@ pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
         let mut m = std::ptr::null_mut();
         let flags =
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        // SAFETY: `at` is a live export address from `REAL`; `m` is a valid out-pointer.
         if unsafe { GetModuleHandleExW(flags, at as *const u16, &mut m) } == 0 {
             return None;
         }
         let name = CString::new(want).ok()?;
+        // SAFETY: `m` is a valid module handle and `name` is NUL-terminated.
         unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize)
     });
     let mut found = crate::steam::lock_sdk(&FOUND, "steam.lan.input.found");
@@ -65,6 +70,7 @@ pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
 /// read through the real object's own `GetConnectedControllers` or the sibling flat export.
 pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
     let mut handles = [0u64; 16];
+    // SAFETY: `real_method` checks whether `this` is a wrapped stand-in with a real vtable entry.
     let n = if unsafe { crate::steam::obj::real_method(this, "GetConnectedControllers") }.is_some()
     {
         call_real!(
@@ -82,7 +88,9 @@ pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
         let Some(f) = real(&flat).or_else(|| flat_beside(sibling, &flat)) else {
             return Vec::new();
         };
+        // SAFETY: `f` is the resolved `GetConnectedControllers` flat export.
         let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
+        // SAFETY: `handles` is writable for `STEAM_INPUT_MAX_COUNT` (16) `u64` entries.
         unsafe { f(unwrap(this), handles.as_mut_ptr()) }
     };
     let n = usize::try_from(n).unwrap_or(0).min(handles.len());
@@ -96,12 +104,14 @@ pub(super) fn filter_connected(this: usize, sibling: &str, handles_out: *mut u64
         return n;
     }
     let count = (n as usize).min(16);
+    // SAFETY: `read_unaligned_vec` rejects null pointers and caps the read at 16 handles.
     let Some(all) = (unsafe { crate::sys::ffi::read_unaligned_vec(handles_out, count, 16) }) else {
         return n;
     };
     let mut kept = 0usize;
     for &handle in &all {
         if crate::input::steam_input_visible(handle, |h| gamepad_index(this, sibling, h), &all) {
+            // SAFETY: `kept < count <= n`, so `handles_out.add(kept)` is inside the caller's buffer.
             unsafe { handles_out.add(kept).write_unaligned(handle) };
             kept += 1;
         }
@@ -131,8 +141,10 @@ pub(super) fn held(this: usize, sibling: &str, input: u64) -> bool {
 /// split-screen copy, so does every controller's but its own.
 pub(super) fn digital(name: &str, this: usize, input: u64, action: u64) -> u16 {
     let Some(f) = real(name) else { return 0 };
+    // SAFETY: `f` is the resolved `GetDigitalActionData` flat export.
     let f: unsafe extern "C" fn(usize, u64, u64) -> u16 = unsafe { std::mem::transmute(f) };
     // The real object: a stand-in's methods would gate the read a second time.
+    // SAFETY: Passes the unwrapped interface pointer and action handles to the real export.
     let r = unsafe { f(unwrap(this), input, action) };
     if held(this, name, input) {
         r & 0xFF00
@@ -148,14 +160,18 @@ pub(super) fn analog(name: &str, out: *mut u8, this: usize, input: u64, action: 
     let Some(f) = real(name) else {
         // No real one to ask: at rest, as the C++ path answers (`v_input_analog`).
         if !out.is_null() {
+            // SAFETY: Non-null `out` is the caller's 16-byte `InputAnalogActionData_t` return slot.
             unsafe { std::ptr::write_bytes(out, 0, 16) };
         }
         return out;
     };
+    // SAFETY: `f` is the resolved `GetAnalogActionData` flat export.
     let f: unsafe extern "C" fn(*mut u8, usize, u64, u64) -> *mut u8 =
         unsafe { std::mem::transmute(f) };
+    // SAFETY: Forwards the hidden return pointer, unwrapped object, and action handles to the real export.
     let r = unsafe { f(out, unwrap(this), input, action) };
     if !r.is_null() && held(this, name, input) {
+        // SAFETY: Non-null `r` points to the 16-byte `InputAnalogActionData_t`; bytes 4..12 are `x` and `y`.
         unsafe { std::ptr::write_bytes(r.add(4), 0, 8) };
     }
     r
@@ -190,6 +206,7 @@ vmethod! {
         let r = call_real!(this, "GetDigitalActionData", fn(*mut u8, u64, u64) -> *mut u8, std::ptr::null_mut(), out, input, action);
         let r = if r.is_null() && !out.is_null() {
             // No such method: nothing pressed, not active.
+            // SAFETY: Non-null `out` is the caller's 2-byte `InputDigitalActionData_t` return slot.
             unsafe { std::ptr::write_bytes(out, 0, 2) };
             out
         } else {
@@ -197,6 +214,7 @@ vmethod! {
         };
         // bState, then bActive (kept).
         if !r.is_null() && held(this, "SteamAPI_ISteamInput_GetDigitalActionData", input) {
+            // SAFETY: Non-null `r` points to the returned `InputDigitalActionData_t` (`bState` at offset 0).
             unsafe { *r = 0 };
         }
         r
@@ -207,12 +225,14 @@ vmethod! {
     fn v_input_analog(this: usize, out: *mut u8, input: u64, action: u64) -> *mut u8 {
         let r = call_real!(this, "GetAnalogActionData", fn(*mut u8, u64, u64) -> *mut u8, std::ptr::null_mut(), out, input, action);
         let r = if r.is_null() && !out.is_null() {
+            // SAFETY: Non-null `out` is the caller's 16-byte `InputAnalogActionData_t` return slot.
             unsafe { std::ptr::write_bytes(out, 0, 16) };
             out
         } else {
             r
         };
         if !r.is_null() && held(this, "SteamAPI_ISteamInput_GetAnalogActionData", input) {
+            // SAFETY: Non-null `r` points to the 16-byte `InputAnalogActionData_t`; bytes 4..12 are `x` and `y`.
             unsafe { std::ptr::write_bytes(r.add(4), 0, 8) };
         }
         r
@@ -228,7 +248,9 @@ macro_rules! input_iface_shims {
         crate::sys::ffi::ffi_fn! {
             $vis_c unsafe extern "C" fn $connected(this: usize, handles_out: *mut u64) -> i32 {
                 let Some(f) = real($exp_c) else { return 0 };
+                // SAFETY: `f` is the resolved `GetConnectedControllers` flat export.
                 let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
+                // SAFETY: Forwards the unwrapped interface pointer and caller buffer to the real export.
                 let n = unsafe { f(unwrap(this), handles_out) };
                 filter_connected(this, $exp_c, handles_out, n)
             }
