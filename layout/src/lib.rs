@@ -67,10 +67,6 @@ pub const PLAYER_COLORS: [Color32; 16] = [
 ];
 
 /// Accent RGBA bytes `[r, g, b, a]` for player `i`.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "used only on Windows targets")
-)]
 pub fn player_accent_rgba(i: usize) -> [u8; 4] {
     let c = PLAYER_COLORS[i % PLAYER_COLORS.len()];
     [c.r(), c.g(), c.b(), 255]
