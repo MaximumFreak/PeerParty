@@ -34,6 +34,7 @@ mod window;
 // The SDK layers.
 mod accelbyte;
 mod beamable;
+mod bethesda;
 mod blaze;
 mod braincloud;
 mod coherence;

@@ -75,6 +75,8 @@ pub enum Front {
     BrainCloud,
     /// WB Games Hydra REST, Realtime WebSocket, and UDP rollback stand-in (hydra/).
     Hydra,
+    /// Bethesda.net REST and Notification WebSocket stand-in (bethesda/).
+    Bethesda,
     /// Vivox voice chat (vivox.rs), drained from the game's message polling.
     Vivox,
     /// ODIN Voice (4Players) native C SDK stand-in (odin/), drained from its pump thread.
@@ -97,7 +99,7 @@ pub enum Front {
 
 impl Front {
     /// All front ends in canonical registration order.
-    pub const ALL: [Front; 28] = [
+    pub const ALL: [Front; 29] = [
         Front::Eos,
         Front::Steam,
         Front::Party,
@@ -117,6 +119,7 @@ impl Front {
         Front::Pragma,
         Front::BrainCloud,
         Front::Hydra,
+        Front::Bethesda,
         Front::Vivox,
         Front::Odin,
         Front::Gfwl,
@@ -150,6 +153,7 @@ impl Front {
             Front::Pragma => "Pragma",
             Front::BrainCloud => "BrainCloud",
             Front::Hydra => "Hydra",
+            Front::Bethesda => "Bethesda",
             Front::Vivox => "Vivox",
             Front::Odin => "Odin",
             Front::Gfwl => "Gfwl",

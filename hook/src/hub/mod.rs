@@ -36,6 +36,7 @@ pub static DNS: &[&DnsService] = &[
     &crate::pragma::DNS,
     &crate::braincloud::DNS,
     &crate::hydra::DNS,
+    &crate::bethesda::DNS,
     &crate::xboxlive::DNS,
     &crate::photon::DNS,
     &crate::demonware::DNS,
@@ -68,6 +69,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::pragma::HTTPS,
     &crate::braincloud::HTTPS,
     &crate::hydra::HTTPS,
+    &crate::bethesda::HTTPS,
     &crate::playfab::HTTPS,
 ];
 
@@ -182,6 +184,8 @@ mod tests {
             ("api.pragma.gg", "pragma"),
             ("social.pragmaplatform.com", "pragma"),
             ("wb-hydra.wbgames.com", "hydra"),
+            ("api.bethesda.net", "bethesda"),
+            ("prod-notification-websocket.bethesda.net", "bethesda"),
             ("api.braincloudservers.com", "braincloud"),
             ("sharedprod.braincloudservers.com", "braincloud"),
             ("social.xboxlive.com", "xboxlive"),

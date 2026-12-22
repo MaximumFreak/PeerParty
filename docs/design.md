@@ -824,6 +824,19 @@ has no game or SDK code in it.
 - Commerce and store endpoints return `503` (`LEGAL.md`).
 - `PEERPARTY_SKIP=hydra` or `PEERPARTY_MODE_HYDRA=official` turns it off.
 
+### Bethesda.net (`hook/src/bethesda/`)
+
+- Local stand-in for Bethesda.net HTTPS/HTTP REST endpoints and notification WebSocket
+  upgrades across `bethesda.net` and `*.bethesda.net` (`api.bethesda.net`,
+  `cert-api.bethesda.net`, `titlestorage.bethesda.net`,
+  `prod-notification-websocket.bethesda.net`, `cert-notification-websocket.bethesda.net`).
+- Covers local identity and account routes (`/login/*`, `/cdp-user/auth`, `/accounts/*`,
+  `/game-account/*`, `/legal_documents/*`), LAN-backed presence and friends
+  (`/presence/v1/*`, `/social/v3/friends/*`), auxiliary non-commerce endpoints, and
+  RFC 6455 notification WebSockets (`/notification/v1/system`).
+- Commerce, entitlement, fulfillment, and wallet endpoints return `503` (`LEGAL.md`).
+- `PEERPARTY_SKIP=bethesda` or `PEERPARTY_MODE_BETHESDA=official` turns it off.
+
 ## Trust for the local HTTPS service
 
 The local service (`hook_playfab/src/playfab/api.rs`, `tls.rs`) uses a self-signed certificate
