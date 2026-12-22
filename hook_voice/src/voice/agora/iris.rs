@@ -172,10 +172,8 @@ crate::sys::ffi::ffi_fn! {
             return;
         }
         let mut st = crate::sys::lock(&STATE);
-        if let Some(cb) = st.event_handler_handles.remove(&(handle as usize)) {
-            st.active_event_callbacks
-                .retain(|&c| !std::ptr::fn_addr_eq(c, cb));
-        }
+        st.event_handler_handles.remove(&(handle as usize));
+        st.active_event_handlers.remove(&(handle as usize));
     }
 }
 
@@ -236,7 +234,7 @@ crate::sys::ffi::ffi_fn! {
                 buffers,
                 lengths,
             );
-            (ret, res, st.active_event_callbacks.clone(), evs)
+            (ret, res, st.active_callbacks(), evs)
         };
 
         write_result_buf(param.result, &result_json);
@@ -573,8 +571,16 @@ crate::sys::ffi::ffi_fn! {
         let sample_count = (f.samples_per_channel as usize)
             .saturating_mul(f.channels as usize)
             .min(96_000);
-        // SAFETY: Caller supplies `samples_per_channel * channels` 16-bit PCM samples.
-        let samples = unsafe { std::slice::from_raw_parts(f.buffer as *const i16, sample_count) };
+        let mut samples = vec![0i16; sample_count];
+        // SAFETY: Caller supplies `sample_count * 2` bytes of 16-bit PCM; copying as
+        // raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                f.buffer as *const u8,
+                samples.as_mut_ptr() as *mut u8,
+                sample_count * 2,
+            );
+        }
         let rooms: Vec<String> = {
             let st = crate::sys::lock(&STATE);
             st.channels.values().map(|c| c.room_name.clone()).collect()
@@ -582,7 +588,7 @@ crate::sys::ffi::ffi_fn! {
         let voice_frame = Frame {
             rate: f.samples_per_sec as u32,
             channels: f.channels as u32,
-            samples: samples.to_vec(),
+            samples,
         };
         for room in rooms {
             if let Some(lan) = crate::net::lan() {
@@ -613,11 +619,21 @@ crate::sys::ffi::ffi_fn! {
         let sample_count = (f.samples_per_channel as usize)
             .saturating_mul(f.channels as usize)
             .min(96_000);
-        // SAFETY: Caller supplies writable 16-bit PCM buffer for `sample_count` samples.
-        let out = unsafe { std::slice::from_raw_parts_mut(f.buffer as *mut i16, sample_count) };
-        let mut st = crate::sys::lock(&STATE);
-        for slot in out.iter_mut() {
-            *slot = st.pull_ring.pop_front().unwrap_or(0);
+        let mut out = vec![0i16; sample_count];
+        {
+            let mut st = crate::sys::lock(&STATE);
+            for slot in out.iter_mut() {
+                *slot = st.pull_ring.pop_front().unwrap_or(0);
+            }
+        }
+        // SAFETY: Caller supplies writable buffer for `sample_count * 2` bytes; copying
+        // as raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                out.as_ptr() as *const u8,
+                f.buffer as *mut u8,
+                sample_count * 2,
+            );
         }
         0
     }

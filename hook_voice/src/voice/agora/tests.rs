@@ -155,6 +155,57 @@ fn call_iris_api_lifecycle_and_events() {
     assert!(!st.initialized);
 }
 
+#[test]
+fn shared_event_handler_callback_survives_single_unregister() {
+    use super::state::IrisRtcCEventParam;
+
+    unsafe extern "C" fn shared_cb(_param: *const IrisRtcCEventParam) {}
+
+    let mut st = AgoraState::default();
+    st.event_handler_handles.insert(1, shared_cb);
+    st.event_handler_handles.insert(2, shared_cb);
+
+    let h1 = std::ptr::without_provenance_mut::<std::ffi::c_void>(1);
+    let h2 = std::ptr::without_provenance_mut::<std::ffi::c_void>(2);
+    handle_call(
+        &mut st,
+        0x1234,
+        "RtcEngine_registerEventHandler",
+        "{}",
+        &[h1],
+        &[],
+    );
+    handle_call(
+        &mut st,
+        0x1234,
+        "RtcEngine_registerEventHandler",
+        "{}",
+        &[h2],
+        &[],
+    );
+    assert_eq!(st.active_callbacks().len(), 1);
+
+    handle_call(
+        &mut st,
+        0x1234,
+        "RtcEngine_unregisterEventHandler",
+        "{}",
+        &[h1],
+        &[],
+    );
+    assert_eq!(st.active_callbacks().len(), 1);
+
+    handle_call(
+        &mut st,
+        0x1234,
+        "RtcEngine_unregisterEventHandler",
+        "{}",
+        &[h2],
+        &[],
+    );
+    assert!(st.active_callbacks().is_empty());
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn iris_exports_resolve_and_struct_sizes_match_abi() {
