@@ -108,12 +108,18 @@ fn handle_auxiliary(clean_path: &str) -> Option<(u16, Json)> {
                 ("uris", Json::Arr(Vec::new())),
             ]),
         )),
-        "/titlestorage/v1/products/my-product/platforms" => {
-            Some((200, Json::obj(vec![("platforms", Json::Arr(Vec::new()))])))
-        }
         "/cms/v2/message" => Some((200, Json::obj(vec![("messages", Json::Arr(Vec::new()))]))),
         "/starcore/status" => Some((200, Json::obj(vec![("status", Json::str("ok"))]))),
         "/log/v3/collect_logdata" => Some((200, Json::obj(vec![("accepted", Json::Bool(true))]))),
+        _ if clean_path.starts_with("/titlestorage/v1/products/") => {
+            if clean_path.ends_with("/platforms") {
+                Some((200, Json::obj(vec![("platforms", Json::Arr(Vec::new()))])))
+            } else if clean_path.contains("/slots") {
+                Some((200, Json::obj(vec![("slots", Json::Arr(Vec::new()))])))
+            } else {
+                Some((200, Json::obj(vec![])))
+            }
+        }
         _ => None,
     }
 }
