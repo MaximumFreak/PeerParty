@@ -125,30 +125,31 @@ fn handle_auxiliary(clean_path: &str) -> Option<(u16, Json)> {
 }
 
 fn dispatch(method: &str, path: &str, req: &Request, body: &Json) -> (u16, Json) {
-    let clean = auth::normalize_path(path);
-    if auth::is_refused_path(&clean) {
+    let normalized = auth::normalize_path(path);
+    let clean = auth::strip_beam_prefix(&normalized);
+    if auth::is_refused_path(clean) {
         return auth::commerce_unavailable();
     }
 
-    if let Some(resp) = auth::handle_login(&clean, req) {
+    if let Some(resp) = auth::handle_login(clean, req) {
         return resp;
     }
-    if let Some(resp) = auth::handle_accounts(&clean, req) {
+    if let Some(resp) = auth::handle_accounts(clean, req) {
         return resp;
     }
-    if let Some(resp) = auth::handle_game_account(&clean, req) {
+    if let Some(resp) = auth::handle_game_account(clean, req) {
         return resp;
     }
-    if let Some(resp) = auth::handle_legal_documents(&clean) {
+    if let Some(resp) = auth::handle_legal_documents(clean) {
         return resp;
     }
-    if let Some(resp) = social::handle_presence(method, &clean, body) {
+    if let Some(resp) = social::handle_presence(method, clean, body) {
         return resp;
     }
-    if let Some(resp) = social::handle_friends(&clean, body) {
+    if let Some(resp) = social::handle_friends(clean, body) {
         return resp;
     }
-    if let Some(resp) = handle_auxiliary(&clean) {
+    if let Some(resp) = handle_auxiliary(clean) {
         return resp;
     }
 
