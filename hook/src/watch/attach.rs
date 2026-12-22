@@ -389,6 +389,9 @@ fn attach_winhttp(m: &Mod, exports: &[pe::Export]) {
             );
         }
     }
+    if crate::net::enabled() {
+        let _ = crate::net::winhttp_guard::attach(exports);
+    }
 }
 
 fn attach_wininet(m: &Mod, exports: &[pe::Export]) {

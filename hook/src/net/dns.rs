@@ -12,7 +12,7 @@ use peerparty_core::sync::traced::Mutex;
 use std::sync::OnceLock;
 
 use crate::log;
-use crate::sys::detour::DetourSlot;
+use crate::sys::detour::{DetourSlot, RewrapSlot};
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::sys::pe::Export;
 use crate::sys::read;
@@ -80,9 +80,9 @@ type InternedTexts = Vec<(String, &'static std::ffi::CStr, &'static [u16])>;
 /// Armed Winsock / `dnsapi` detours (`DetourSlot`) and `DnsRecordCopyEx` handle (`OnceLock`,
 /// write-once at attach, lock-free on read).
 struct DnsHooks {
-    gai: DetourSlot<GetAddrInfoA>,
-    gaiw: DetourSlot<GetAddrInfoW>,
-    gaiexw: DetourSlot<GetAddrInfoExW>,
+    gai: RewrapSlot<GetAddrInfoA>,
+    gaiw: RewrapSlot<GetAddrInfoW>,
+    gaiexw: RewrapSlot<GetAddrInfoExW>,
     dnsa: DetourSlot<DnsQueryA>,
     dnsw: DetourSlot<DnsQueryW>,
     gaiexa: DetourSlot<GetAddrInfoExA>,
@@ -95,9 +95,9 @@ struct DnsHooks {
 impl DnsHooks {
     const fn new() -> Self {
         Self {
-            gai: DetourSlot::new(),
-            gaiw: DetourSlot::new(),
-            gaiexw: DetourSlot::new(),
+            gai: RewrapSlot::new(),
+            gaiw: RewrapSlot::new(),
+            gaiexw: RewrapSlot::new(),
             dnsa: DetourSlot::new(),
             dnsw: DetourSlot::new(),
             gaiexa: DetourSlot::new(),
@@ -256,17 +256,19 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "getaddrinfo", |addr| {
         // SAFETY: `addr` is the `getaddrinfo` export matching `GetAddrInfoA`'s signature.
         let target: GetAddrInfoA = unsafe { std::mem::transmute(addr) };
-        arm(&HOOKS.gai, target, detour_gai, "getaddrinfo")
+        HOOKS.gai.arm(target, detour_gai, "dns", "getaddrinfo")
     });
     n += hook_one(exports, "GetAddrInfoW", |addr| {
         // SAFETY: `addr` is the `GetAddrInfoW` export matching `GetAddrInfoW`'s signature.
         let target: GetAddrInfoW = unsafe { std::mem::transmute(addr) };
-        arm(&HOOKS.gaiw, target, detour_gaiw, "GetAddrInfoW")
+        HOOKS.gaiw.arm(target, detour_gaiw, "dns", "GetAddrInfoW")
     });
     n += hook_one(exports, "GetAddrInfoExW", |addr| {
         // SAFETY: `addr` is the `GetAddrInfoExW` export matching `GetAddrInfoExW`'s signature.
         let target: GetAddrInfoExW = unsafe { std::mem::transmute(addr) };
-        arm(&HOOKS.gaiexw, target, detour_gaiexw, "GetAddrInfoExW")
+        HOOKS
+            .gaiexw
+            .arm(target, detour_gaiexw, "dns", "GetAddrInfoExW")
     });
     n += hook_one(exports, "GetAddrInfoExA", |addr| {
         // SAFETY: `addr` is the `GetAddrInfoExA` export matching `GetAddrInfoExA`'s signature.
@@ -458,6 +460,25 @@ pub fn answered_here(host: &str) -> bool {
         return false;
     };
     crate::https::server().is_some_and(|ip| ip.to_string() == to)
+}
+
+/// Whether `host` is redirected by PeerParty (local HTTPS stand-in, LAN Photon, or vLAN).
+pub fn is_redirected(host: &str) -> bool {
+    redirect(host).is_some()
+}
+
+/// Re-wraps Winsock DNS exports if a later module overwrote PeerParty's prologues.
+pub fn rewrap_patched() -> usize {
+    let a = HOOKS
+        .gai
+        .rewrap_if_overwritten(detour_gai_outer, "dns", "getaddrinfo");
+    let b = HOOKS
+        .gaiw
+        .rewrap_if_overwritten(detour_gaiw_outer, "dns", "GetAddrInfoW");
+    let c = HOOKS
+        .gaiexw
+        .rewrap_if_overwritten(detour_gaiexw_outer, "dns", "GetAddrInfoExW");
+    usize::from(a) + usize::from(b) + usize::from(c)
 }
 
 /// Whether `host` is one of a service PeerParty stands in for, answered here or not.
@@ -703,6 +724,11 @@ unsafe fn dns_query_impl<C: DnsChar>(
     rc
 }
 
+thread_local! {
+    /// Set while an outer cooperative DNS detour chains through a third-party patch.
+    static IN_DNS_OUTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_gai(
         node: *const i8,
@@ -711,8 +737,31 @@ crate::sys::ffi::ffi_fn! {
         result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = HOOKS.gai.get() else { return 11001 };
+        if IN_DNS_OUTER.with(|f| f.get()) {
+            // SAFETY: Inner pass-through while outer detour chains through a third-party hook.
+            return unsafe { hook.call(node, service, hints, result) };
+        }
         // SAFETY: Forwards caller-provided Winsock arguments directly to the real `getaddrinfo`.
         unsafe { gai_impl("dns getaddrinfo", node, service, result, |n| hook.call(n, service, hints, result)) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gai_outer(
+        node: *const i8,
+        service: *const i8,
+        hints: *const core::ffi::c_void,
+        result: *mut *mut u8,
+    ) -> i32  {
+        let Some(hook) = HOOKS.gai.get() else { return 11001 };
+        if !node.is_null() && redirect(&host_a(node)).is_some() {
+            // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
+            return unsafe { gai_impl("dns getaddrinfo", node, service, result, |n| hook.call(n, service, hints, result)) };
+        }
+        crate::sys::detour::with_reentry_guard(&IN_DNS_OUTER, || {
+            // SAFETY: Non-PeerParty host chains through the third-party DNS hook.
+            HOOKS.gai.call_chained(11001, |next| unsafe { next.call(node, service, hints, result) })
+        })
     }
 }
 
@@ -724,31 +773,79 @@ crate::sys::ffi::ffi_fn! {
         result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiw.get() else { return 11001 };
+        if IN_DNS_OUTER.with(|f| f.get()) {
+            // SAFETY: Inner pass-through while outer detour chains through a third-party hook.
+            return unsafe { hook.call(node, service, hints, result) };
+        }
         // SAFETY: Forwards caller-provided Winsock arguments directly to the real `GetAddrInfoW`.
         unsafe { gai_impl("dns GetAddrInfoW", node, service, result, |n| hook.call(n, service, hints, result)) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn detour_gaiexw(
-        name: *const u16,
+    unsafe extern "system" fn detour_gaiw_outer(
+        node: *const u16,
         service: *const u16,
-        namespace: u32,
-        nsp: *mut core::ffi::c_void,
         hints: *const core::ffi::c_void,
         result: *mut *mut u8,
-        timeout: *mut core::ffi::c_void,
-        overlapped: *mut core::ffi::c_void,
-        completion: *mut core::ffi::c_void,
-        handle: *mut *mut core::ffi::c_void,
+    ) -> i32  {
+        let Some(hook) = HOOKS.gaiw.get() else { return 11001 };
+        if !node.is_null() && redirect(&host_w(node)).is_some() {
+            // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
+            return unsafe { gai_impl("dns GetAddrInfoW", node, service, result, |n| hook.call(n, service, hints, result)) };
+        }
+        crate::sys::detour::with_reentry_guard(&IN_DNS_OUTER, || {
+            // SAFETY: Non-PeerParty host chains through the third-party DNS hook.
+            HOOKS.gaiw.call_chained(11001, |next| unsafe { next.call(node, service, hints, result) })
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gaiexw(
+        name: *const u16, service: *const u16, namespace: u32,
+        nsp: *mut core::ffi::c_void, hints: *const core::ffi::c_void, result: *mut *mut u8,
+        timeout: *mut core::ffi::c_void, overlapped: *mut core::ffi::c_void,
+        completion: *mut core::ffi::c_void, handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiexw.get() else { return 11001 };
+        if IN_DNS_OUTER.with(|f| f.get()) {
+            // SAFETY: Inner pass-through while outer detour chains through a third-party hook.
+            return unsafe {
+                hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
+            };
+        }
         // SAFETY: Forwards caller-provided Winsock arguments directly to the real `GetAddrInfoExW`.
         unsafe {
             gaiex_impl("dns GetAddrInfoExW", name, service, result, overlapped, |n| {
                 hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
             })
         }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gaiexw_outer(
+        name: *const u16, service: *const u16, namespace: u32,
+        nsp: *mut core::ffi::c_void, hints: *const core::ffi::c_void, result: *mut *mut u8,
+        timeout: *mut core::ffi::c_void, overlapped: *mut core::ffi::c_void,
+        completion: *mut core::ffi::c_void, handle: *mut *mut core::ffi::c_void,
+    ) -> i32  {
+        let Some(hook) = HOOKS.gaiexw.get() else { return 11001 };
+        if !name.is_null() && redirect(&host_w(name)).is_some() {
+            // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
+            return unsafe {
+                gaiex_impl("dns GetAddrInfoExW", name, service, result, overlapped, |n| {
+                    hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
+                })
+            };
+        }
+        crate::sys::detour::with_reentry_guard(&IN_DNS_OUTER, || {
+            // SAFETY: Non-PeerParty host chains through the third-party DNS hook.
+            HOOKS.gaiexw.call_chained(11001, |next| unsafe {
+                next.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
+            })
+        })
     }
 }
 
@@ -856,10 +953,7 @@ crate::sys::ffi::ffi_fn! {
                     Err(code) => (code, std::ptr::null_mut()),
                 };
                 // SAFETY: `res` is non-null and writable per `DnsQueryEx` contract.
-                unsafe {
-                    (*res).status = status;
-                    (*res).records = records;
-                }
+                unsafe { ((*res).status, (*res).records) = (status, records) };
                 return status;
             }
         }
@@ -883,10 +977,7 @@ crate::sys::ffi::ffi_fn! {
                     Err(code) => (code, std::ptr::null_mut()),
                 };
                 // SAFETY: `res` is non-null and writable per `DnsQueryEx` contract.
-                unsafe {
-                    (*res).status = status;
-                    (*res).records = records;
-                }
+                unsafe { ((*res).status, (*res).records) = (status, records) };
                 return status;
             }
         }
