@@ -80,11 +80,14 @@ impl TlsStream {
         let mut incoming = Vec::new();
         if let Err(e) = handshake(&mut sock, &mut ctx, false, &mut incoming) {
             if ctx.dwLower != 0 || ctx.dwUpper != 0 {
+                // SAFETY: `ctx` is an initialized owned SChannel context being cleaned up on error.
                 unsafe { DeleteSecurityContext(&ctx) };
             }
             return Err(e);
         }
+        // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
         let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
+        // SAFETY: `ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
         let rc = unsafe {
             QueryContextAttributesW(
                 &ctx,
@@ -93,6 +96,7 @@ impl TlsStream {
             )
         };
         if rc != SEC_E_OK {
+            // SAFETY: `ctx` is an initialized owned SChannel context being cleaned up on error.
             unsafe { DeleteSecurityContext(&ctx) };
             return Err(io::Error::other(format!("QueryContextAttributes {rc:#x}")));
         }
@@ -226,6 +230,7 @@ fn handshake(
             let mut out_bufs = [buf(SECBUFFER_TOKEN, ptr::null_mut(), 0)];
             let mut out_desc = desc(&mut out_bufs);
             let mut attrs = 0u32;
+            // SAFETY: `cert.credentials`, `ctx`, `in_desc`, `out_desc`, and `attrs` are valid for the duration of the call.
             let rc = unsafe {
                 AcceptSecurityContext(
                     &cert.credentials,
@@ -246,10 +251,12 @@ fn handshake(
             }
             let out = out_bufs[0];
             if out.cbBuffer > 0 && !out.pvBuffer.is_null() {
+                // SAFETY: SChannel allocated `out.pvBuffer` with `out.cbBuffer` initialized bytes.
                 let token = unsafe {
                     std::slice::from_raw_parts(out.pvBuffer as *const u8, out.cbBuffer as usize)
                 };
                 let sent = sock.write_all(token);
+                // SAFETY: `out.pvBuffer` was allocated by `AcceptSecurityContext` (`ASC_REQ_ALLOCATE_MEMORY`) and is freed once here.
                 unsafe { FreeContextBuffer(out.pvBuffer) };
                 sent?;
             }
@@ -352,6 +359,7 @@ impl TlsStream {
                 buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
             ];
             let d = desc(&mut bufs);
+            // SAFETY: `self.ctx` is an initialized SChannel context and `d` describes `self.incoming` for in-place decryption.
             let rc = unsafe { DecryptMessage(&self.ctx, &d, 0, ptr::null_mut()) };
             match rc {
                 SEC_E_OK => {
@@ -361,6 +369,7 @@ impl TlsStream {
                     let mut extra = None;
                     for b in &bufs {
                         if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
+                            // SAFETY: `DecryptMessage` returned `SEC_E_OK` with a valid data slice inside `self.incoming`.
                             self.plain.extend_from_slice(unsafe {
                                 std::slice::from_raw_parts(
                                     b.pvBuffer as *const u8,
@@ -378,6 +387,7 @@ impl TlsStream {
                             self.incoming.truncate(n);
                         }
                         Some((at, n)) => {
+                            // SAFETY: SChannel returned an extra buffer of `n` valid bytes.
                             self.incoming =
                                 unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec()
                         }
@@ -406,6 +416,7 @@ impl TlsStream {
                     let mut extra = Vec::new();
                     for b in &bufs {
                         if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
+                            // SAFETY: `DecryptMessage` returned a valid data slice inside `self.incoming`.
                             self.plain.extend_from_slice(unsafe {
                                 std::slice::from_raw_parts(
                                     b.pvBuffer as *const u8,
@@ -413,6 +424,7 @@ impl TlsStream {
                                 )
                             });
                         } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
+                            // SAFETY: `DecryptMessage` returned a valid extra slice inside `self.incoming`.
                             extra = unsafe {
                                 std::slice::from_raw_parts(
                                     b.pvBuffer as *const u8,
@@ -449,7 +461,9 @@ impl TlsStream {
                         let _ = self.sock.set_nonblocking(true);
                     }
                     res?;
+                    // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
                     let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
+                    // SAFETY: `self.ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
                     if unsafe {
                         QueryContextAttributesW(
                             &self.ctx,
@@ -497,15 +511,18 @@ impl Write for TlsStream {
         let base = self.outgoing.as_mut_ptr();
         let mut bufs = [
             buf(SECBUFFER_STREAM_HEADER, base, header),
+            // SAFETY: `self.outgoing` was resized to `header + chunk.len() + trailer`, so `header` is in bounds.
             buf(SECBUFFER_DATA, unsafe { base.add(header) }, chunk.len()),
             buf(
                 SECBUFFER_STREAM_TRAILER,
+                // SAFETY: `self.outgoing` was resized to `header + chunk.len() + trailer`, so `header + chunk.len()` is in bounds.
                 unsafe { base.add(header + chunk.len()) },
                 trailer,
             ),
             buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
         ];
         let d = desc(&mut bufs);
+        // SAFETY: `self.ctx` is an initialized SChannel context and `d` describes disjoint writable regions of `self.outgoing`.
         let rc = unsafe { EncryptMessage(&self.ctx, 0, &d, 0) };
         if rc != SEC_E_OK {
             self.outgoing.clear();
@@ -531,8 +548,10 @@ impl Write for TlsStream {
 
 impl Drop for TlsStream {
     fn drop(&mut self) {
+        // SAFETY: `self.ctx` is owned by this `TlsStream` and deleted once on drop.
         unsafe { DeleteSecurityContext(&self.ctx) };
         if let Some((creds, _)) = &self.client {
+            // SAFETY: `creds` is owned by this `TlsStream` and freed once on drop.
             unsafe { FreeCredentialsHandle(creds) };
         }
     }

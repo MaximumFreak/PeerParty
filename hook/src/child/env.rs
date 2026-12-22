@@ -102,15 +102,18 @@ pub(super) unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
     let mut at = block;
     loop {
         let len = (0..)
+            // SAFETY: Caller guarantees `block` is a valid double-NUL-terminated environment block.
             .take_while(|&i| unsafe { *at.add(i) }.into() != 0)
             .count();
         if len == 0 {
             break;
         }
+        // SAFETY: We scanned `len` initialized elements before the NUL terminator.
         let entry = unsafe { std::slice::from_raw_parts(at, len) };
         if !is_companion_strip(entry) {
             entries.push(entry.to_vec());
         }
+        // SAFETY: Advances past the entry and its NUL terminator inside the double-NUL-terminated block.
         at = unsafe { at.add(len + 1) };
     }
     for (k, v) in extras {
@@ -143,16 +146,21 @@ pub(super) fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]
     let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
     if env != 0 {
         return Some(if unicode {
+            // SAFETY: Non-null caller-provided Unicode environment block for `CreateProcessInternalW`.
             Block::Wide(unsafe { companion_block(env as *const u16, extras, push_wide) })
         } else {
+            // SAFETY: Non-null caller-provided ANSI environment block for `CreateProcessInternalW`.
             Block::Ansi(unsafe { companion_block(env as *const u8, extras, push_ansi) })
         });
     }
+    // SAFETY: `GetEnvironmentStringsW` has no preconditions and returns null on failure.
     let own = unsafe { GetEnvironmentStringsW() };
     if own.is_null() {
         return None;
     }
+    // SAFETY: `own` is a valid non-null double-NUL-terminated UTF-16 block owned until `FreeEnvironmentStringsW`.
     let block = unsafe { companion_block(own as *const u16, extras, push_wide) };
+    // SAFETY: `own` was returned by `GetEnvironmentStringsW` and is freed once here.
     unsafe { FreeEnvironmentStringsW(own) };
     Some(Block::Wide(block))
 }
@@ -168,21 +176,26 @@ pub(super) unsafe fn filter_block<T: Copy + Into<u32>>(block: *const T) -> Optio
     let mut at = block;
     loop {
         let len = (0..)
+            // SAFETY: Caller guarantees `block` is a valid double-NUL-terminated environment block.
             .take_while(|&i| unsafe { *at.add(i) }.into() != 0)
             .count();
         if len == 0 {
             break;
         }
+        // SAFETY: We scanned `len` initialized elements before the NUL terminator.
         let entry = unsafe { std::slice::from_raw_parts(at, len) };
         if is_ours(entry) {
             dropped = true;
         } else {
             out.extend_from_slice(entry);
+            // SAFETY: Element at offset `len` is the entry's NUL terminator within the block.
             out.push(unsafe { *at.add(len) });
         }
+        // SAFETY: Advances past the entry and its NUL terminator inside the double-NUL-terminated block.
         at = unsafe { at.add(len + 1) };
     }
     // The block's end: an empty entry (two NULs for an empty block).
+    // SAFETY: `at` points to the terminating NUL entry of the environment block.
     let nul = unsafe { *at };
     if out.is_empty() {
         out.push(nul);
@@ -199,16 +212,21 @@ pub(super) fn scrubbed_env(env: usize, unicode: bool) -> Option<Block> {
     };
     if env != 0 {
         return if unicode {
+            // SAFETY: Non-null caller-provided Unicode environment block for `CreateProcessInternalW`.
             unsafe { filter_block(env as *const u16) }.map(Block::Wide)
         } else {
+            // SAFETY: Non-null caller-provided ANSI environment block for `CreateProcessInternalW`.
             unsafe { filter_block(env as *const u8) }.map(Block::Ansi)
         };
     }
+    // SAFETY: `GetEnvironmentStringsW` has no preconditions and returns null on failure.
     let own = unsafe { GetEnvironmentStringsW() };
     if own.is_null() {
         return None;
     }
+    // SAFETY: `own` is a valid non-null double-NUL-terminated UTF-16 block owned until `FreeEnvironmentStringsW`.
     let block = unsafe { filter_block(own as *const u16) };
+    // SAFETY: `own` was returned by `GetEnvironmentStringsW` and is freed once here.
     unsafe { FreeEnvironmentStringsW(own) };
     block.map(Block::Wide)
 }

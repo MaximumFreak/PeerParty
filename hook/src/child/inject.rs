@@ -7,6 +7,7 @@ fn own_path() -> Option<Vec<u16>> {
         GetModuleFileNameW, GetModuleHandleExW,
     };
     let mut m = std::ptr::null_mut();
+    // SAFETY: `own_path` is a valid code address inside this module and `m` is a valid local out-pointer.
     let ok = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -20,6 +21,7 @@ fn own_path() -> Option<Vec<u16>> {
     let mut cap = 1024usize;
     loop {
         let mut buf = vec![0u16; cap];
+        // SAFETY: `m` is a valid module handle from `GetModuleHandleExW` and `buf` holds `buf.len()` writable UTF-16 units.
         let n = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if n == 0 {
             return None;
@@ -40,6 +42,7 @@ fn own_path() -> Option<Vec<u16>> {
 fn is_x86(process: usize) -> Option<bool> {
     use windows_sys::Win32::System::Threading::IsWow64Process2;
     let (mut proc_machine, mut native) = (0u16, 0u16);
+    // SAFETY: `process` is a valid process handle and both machine out-pointers are valid locals.
     if unsafe { IsWow64Process2(process as _, &mut proc_machine, &mut native) } == 0 {
         return None;
     }
@@ -219,6 +222,7 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
     }
     let path = own_path().ok_or("own path unknown")?;
     let bytes: Vec<u8> = path.iter().flat_map(|u| u.to_le_bytes()).collect();
+    // SAFETY: `pi.process` is a valid suspended child process handle with `PROCESS_VM_OPERATION` access.
     let remote = unsafe {
         VirtualAllocEx(
             pi.process as _,
@@ -234,9 +238,13 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
             std::io::Error::last_os_error()
         ));
     }
-    let free_remote = || unsafe {
-        VirtualFreeEx(pi.process as _, remote, 0, MEM_RELEASE);
+    let free_remote = || {
+        // SAFETY: `remote` was allocated by `VirtualAllocEx` in `pi.process` and is freed only on failure paths before APC execution.
+        unsafe {
+            VirtualFreeEx(pi.process as _, remote, 0, MEM_RELEASE);
+        }
     };
+    // SAFETY: `remote` holds at least `bytes.len()` writable bytes in `pi.process` and `bytes` is readable for `bytes.len()` bytes.
     if unsafe {
         WriteProcessMemory(
             pi.process as _,
@@ -252,6 +260,7 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
         return Err(format!("writing the path failed: {err}"));
     }
     let k32: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `k32` and the procedure name are NUL-terminated; `GetModuleHandleW` returns a valid module or null.
     let Some(load) = (unsafe {
         GetProcAddress(
             GetModuleHandleW(k32.as_ptr()),
@@ -261,7 +270,9 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
         free_remote();
         return Err("no LoadLibraryW".into());
     };
+    // SAFETY: `LoadLibraryW` accepts a single pointer-sized argument (`*const u16`) matching `PAPCFUNC`'s ABI.
     let apc: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(load) };
+    // SAFETY: `pi.thread` is the suspended child's main thread handle and `remote` holds a NUL-terminated UTF-16 DLL path.
     if unsafe { QueueUserAPC(Some(apc), pi.thread as _, remote as usize) } == 0 {
         let err = std::io::Error::last_os_error();
         free_remote();

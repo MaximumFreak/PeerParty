@@ -127,6 +127,7 @@ pub(super) fn detect_package_roots() -> Vec<String> {
         return Vec::new();
     }
     let k32: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `k32` and the procedure name are NUL-terminated; `GetModuleHandleW` returns a valid module or null (which `GetProcAddress` rejects).
     let Some(f) = (unsafe {
         GetProcAddress(
             GetModuleHandleW(k32.as_ptr()),
@@ -135,10 +136,12 @@ pub(super) fn detect_package_roots() -> Vec<String> {
     }) else {
         return Vec::new();
     };
+    // SAFETY: `GetCurrentPackagePath` has the `extern "system" fn(*mut u32, *mut u16) -> i32` signature.
     let get: unsafe extern "system" fn(*mut u32, *mut u16) -> i32 =
         unsafe { std::mem::transmute(f) };
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
+    // SAFETY: `len` points to `buf`'s capacity in UTF-16 units and `buf` is writable.
     if unsafe { get(&mut len, buf.as_mut_ptr()) } != 0 {
         return Vec::new();
     }
@@ -164,9 +167,11 @@ pub(super) fn long_wstr(p: *const u16) -> String {
         return String::new();
     }
     let mut n = 0;
+    // SAFETY: Caller supplies a NUL-terminated UTF-16 string pointer (or null, checked above).
     while n < 32768 && unsafe { *p.add(n) } != 0 {
         n += 1;
     }
+    // SAFETY: We scanned `n` initialized UTF-16 units before the NUL terminator (or 32,768 cap).
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
 }
 
@@ -229,11 +234,13 @@ fn with_exe(p: &str) -> String {
 pub(super) fn long_path_name(s: &str) -> Option<String> {
     use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
     let src = wide(s);
+    // SAFETY: `src` is NUL-terminated UTF-16; passing null and length 0 queries the required buffer size.
     let need = unsafe { GetLongPathNameW(src.as_ptr(), std::ptr::null_mut(), 0) } as usize;
     if need == 0 || need > 32768 {
         return None;
     }
     let mut buf = vec![0u16; need];
+    // SAFETY: `src` is NUL-terminated UTF-16 and `buf` holds `buf.len()` writable UTF-16 units.
     let got =
         unsafe { GetLongPathNameW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if got == 0 || got >= buf.len() {

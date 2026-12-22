@@ -46,6 +46,7 @@ impl TlsStream {
     /// Runs the client side of a handshake with `host` (its name goes out as SNI and is
     /// what the server's certificate must name).
     pub fn connect(mut sock: TcpStream, host: &str) -> io::Result<TlsStream> {
+        // SAFETY: `SCHANNEL_CRED` is a plain Win32 C struct for which all-zeroes is valid.
         let mut sc: SCHANNEL_CRED = unsafe { std::mem::zeroed() };
         sc.dwVersion = 4;
         // No client certificate offered; the server's checked by Schannel and below.
@@ -54,6 +55,7 @@ impl TlsStream {
             dwLower: 0,
             dwUpper: 0,
         };
+        // SAFETY: `UNISP_NAME_W` is a valid constant package name, `sc` is initialized, and `creds` is a valid local out-pointer.
         let rc = unsafe {
             AcquireCredentialsHandleW(
                 ptr::null(),
@@ -81,7 +83,9 @@ impl TlsStream {
         let done = client_handshake(&mut sock, &creds, &target, &mut ctx, false, &mut incoming)
             .and_then(|()| check_server(&ctx, host));
         let sizes = done.and_then(|()| {
+            // SAFETY: `SecPkgContext_StreamSizes` is a plain Win32 C struct for which all-zeroes is valid.
             let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
+            // SAFETY: `ctx` is an initialized SChannel context and `sizes` is a valid writable out-pointer.
             let rc = unsafe {
                 QueryContextAttributesW(
                     &ctx,
@@ -111,8 +115,10 @@ impl TlsStream {
             }),
             Err(e) => {
                 if ctx.dwLower != 0 || ctx.dwUpper != 0 {
+                    // SAFETY: `ctx` is an initialized owned SChannel context being cleaned up on error.
                     unsafe { DeleteSecurityContext(&ctx) };
                 }
+                // SAFETY: `creds` is an initialized owned credential handle being cleaned up on error.
                 unsafe { FreeCredentialsHandle(&creds) };
                 Err(e)
             }
@@ -147,6 +153,7 @@ pub(crate) fn client_handshake(
         let mut out_bufs = [buf(SECBUFFER_TOKEN, ptr::null_mut(), 0)];
         let mut out_desc = desc(&mut out_bufs);
         let mut attrs = 0u32;
+        // SAFETY: `creds`, `target`, `ctx`, `in_desc`, `out_desc`, and `attrs` are valid for the duration of the call.
         let rc = unsafe {
             InitializeSecurityContextW(
                 creds,
@@ -170,10 +177,12 @@ pub(crate) fn client_handshake(
         have_ctx = true;
         let out = out_bufs[0];
         if out.cbBuffer > 0 && !out.pvBuffer.is_null() {
+            // SAFETY: SChannel allocated `out.pvBuffer` with `out.cbBuffer` initialized bytes.
             let token = unsafe {
                 std::slice::from_raw_parts(out.pvBuffer as *const u8, out.cbBuffer as usize)
             };
             let sent = sock.write_all(token);
+            // SAFETY: `out.pvBuffer` was allocated by `InitializeSecurityContextW` (`ISC_REQ_ALLOCATE_MEMORY`) and is freed once here.
             unsafe { FreeContextBuffer(out.pvBuffer) };
             sent?;
         }
@@ -204,6 +213,7 @@ pub(crate) fn client_handshake(
 /// policy, as .NET checks it), and isn't PeerParty's own.
 fn check_server(ctx: &SecHandle, host: &str) -> io::Result<()> {
     let mut cert: *const CERT_CONTEXT = ptr::null();
+    // SAFETY: `ctx` is an initialized SChannel context and `cert` is a valid writable out-pointer.
     let rc = unsafe {
         QueryContextAttributesW(
             ctx,
@@ -219,6 +229,7 @@ fn check_server(ctx: &SecHandle, host: &str) -> io::Result<()> {
     } else {
         ssl_policy(cert, host)
     };
+    // SAFETY: `cert` is an owned certificate context returned by `QueryContextAttributesW` and freed once here.
     unsafe { CertFreeCertificateContext(cert) };
     verdict
 }
@@ -234,9 +245,11 @@ struct SslPolicy {
 /// Windows' SSL policy verdict on `cert` for `host`: chain built with the default
 /// engine, then checked (0 = trusted).
 fn ssl_policy(cert: *const CERT_CONTEXT, host: &str) -> io::Result<()> {
+    // SAFETY: `CERT_CHAIN_PARA` is a plain Win32 C struct for which all-zeroes is valid before setting `cbSize`.
     let mut para: CERT_CHAIN_PARA = unsafe { std::mem::zeroed() };
     para.cbSize = std::mem::size_of::<CERT_CHAIN_PARA>() as u32;
     let mut chain = ptr::null_mut();
+    // SAFETY: `cert` is a valid non-null certificate context, `para` is initialized, and `chain` is a valid out-pointer.
     let built = unsafe {
         CertGetCertificateChain(
             ptr::null_mut(),
@@ -264,9 +277,12 @@ fn ssl_policy(cert: *const CERT_CONTEXT, host: &str) -> io::Result<()> {
         dwFlags: 0,
         pvExtraPolicyPara: &mut ssl as *mut _ as *mut _,
     };
+    // SAFETY: `CERT_CHAIN_POLICY_STATUS` is a plain Win32 C struct for which all-zeroes is valid before setting `cbSize`.
     let mut status: CERT_CHAIN_POLICY_STATUS = unsafe { std::mem::zeroed() };
     status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
+    // SAFETY: `chain`, `policy`, `ssl`, `name`, and `status` are all valid and live for the duration of the call.
     let ok = unsafe { CertVerifyCertificateChainPolicy(4 as _, chain, &policy, &mut status) };
+    // SAFETY: `chain` is an owned chain context returned by `CertGetCertificateChain` and freed once here.
     unsafe { CertFreeCertificateChain(chain) };
     match (ok, status.dwError) {
         (0, _) => Err(io::Error::other(os_error(

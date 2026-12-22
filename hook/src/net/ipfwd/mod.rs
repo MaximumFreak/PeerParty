@@ -107,12 +107,14 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "connect", |a| {
         let ok = arm(
             &HOOKS.connect,
+            // SAFETY: `a` is the `connect` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), Connect>(a) },
             ws2::detour_connect,
             "connect",
         );
         if ok {
             let mut bytes = [0u8; 14];
+            // SAFETY: `a` points to executable code of `connect`, at least 14 bytes after detour patching.
             unsafe {
                 std::ptr::copy_nonoverlapping(a as *const u8, bytes.as_mut_ptr(), bytes.len())
             };
@@ -123,6 +125,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "WSAConnect", |a| {
         arm(
             &HOOKS.wsaconnect,
+            // SAFETY: `a` is the `WSAConnect` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), WsaConnect>(a) },
             ws2::detour_wsaconnect,
             "WSAConnect",
@@ -131,6 +134,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "sendto", |a| {
         arm(
             &HOOKS.sendto,
+            // SAFETY: `a` is the `sendto` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), SendTo>(a) },
             ws2::detour_sendto,
             "sendto",
@@ -139,6 +143,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "WSASendTo", |a| {
         arm(
             &HOOKS.wsasendto,
+            // SAFETY: `a` is the `WSASendTo` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), WsaSendTo>(a) },
             ws2::detour_wsasendto,
             "WSASendTo",
@@ -147,6 +152,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "recvfrom", |a| {
         arm(
             &HOOKS.recvfrom,
+            // SAFETY: `a` is the `recvfrom` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), RecvFrom>(a) },
             ws2::detour_recvfrom,
             "recvfrom",
@@ -155,6 +161,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "WSARecvFrom", |a| {
         arm(
             &HOOKS.wsarecvfrom,
+            // SAFETY: `a` is the `WSARecvFrom` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), WsaRecvFrom>(a) },
             ws2::detour_wsarecvfrom,
             "WSARecvFrom",
@@ -163,6 +170,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "accept", |a| {
         arm(
             &HOOKS.accept,
+            // SAFETY: `a` is the `accept` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), Accept>(a) },
             ws2::detour_accept,
             "accept",
@@ -171,6 +179,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "WSAAccept", |a| {
         arm(
             &HOOKS.wsaaccept,
+            // SAFETY: `a` is the `WSAAccept` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), WsaAccept>(a) },
             ws2::detour_wsaaccept,
             "WSAAccept",
@@ -179,6 +188,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "getpeername", |a| {
         arm(
             &HOOKS.getpeername,
+            // SAFETY: `a` is the `getpeername` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), GetPeerName>(a) },
             ws2::detour_getpeername,
             "getpeername",
@@ -187,6 +197,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "WSAIoctl", |a| {
         arm(
             &HOOKS.wsaioctl,
+            // SAFETY: `a` is the `WSAIoctl` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), WsaIoctl>(a) },
             ext::detour_wsaioctl,
             "WSAIoctl",
@@ -195,6 +206,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "WSAGetOverlappedResult", |a| {
         arm(
             &HOOKS.wsagetresult,
+            // SAFETY: `a` is the `WSAGetOverlappedResult` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), WsaGetResult>(a) },
             pending::detour_wsagetresult,
             "WSAGetOverlappedResult",
@@ -204,17 +216,30 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         n += hook_one(exports, "closesocket", |a| {
             arm(
                 &HOOKS.closesocket,
+                // SAFETY: `a` is the `closesocket` export from `ws2_32.dll`.
                 unsafe { std::mem::transmute::<*const (), CloseSocket>(a) },
                 ws2::detour_closesocket,
                 "closesocket",
             )
         });
     }
+    n += hook_completion_and_waits(exports);
+    // GetOverlappedResult(Ex): shared dispatcher in `overlapped` notifies both ipfwd and input::hid.
+    n += crate::overlapped::install();
+    if n > 0 && ipfwd_on {
+        spawn_forwarder();
+    }
+    n
+}
+
+fn hook_completion_and_waits(exports: &[Export]) -> usize {
+    let mut n = 0;
     // IO completion ports and thread-pool IO live in kernelbase (kernel32's call there).
     if let Some(kb) = module("kernelbase.dll") {
         if let Some(a) = proc_addr(kb, c"GetQueuedCompletionStatus") {
             n += usize::from(arm(
                 &HOOKS.getqueued,
+                // SAFETY: `a` is `GetQueuedCompletionStatus` from `kernelbase.dll`.
                 unsafe { std::mem::transmute::<usize, GetQueued>(a) },
                 pending::detour_getqueued,
                 "GetQueuedCompletionStatus",
@@ -223,6 +248,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         if let Some(a) = proc_addr(kb, c"GetQueuedCompletionStatusEx") {
             n += usize::from(arm(
                 &HOOKS.getqueued_ex,
+                // SAFETY: `a` is `GetQueuedCompletionStatusEx` from `kernelbase.dll`.
                 unsafe { std::mem::transmute::<usize, GetQueuedEx>(a) },
                 pending::detour_getqueued_ex,
                 "GetQueuedCompletionStatusEx",
@@ -231,6 +257,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         if let Some(a) = proc_addr(kb, c"CreateThreadpoolIo") {
             n += usize::from(arm(
                 &HOOKS.create_tp_io,
+                // SAFETY: `a` is `CreateThreadpoolIo` from `kernelbase.dll`.
                 unsafe { std::mem::transmute::<usize, CreateTpIo>(a) },
                 pending::detour_create_tp_io,
                 "CreateThreadpoolIo",
@@ -240,6 +267,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         if let Some(a) = proc_addr(kb, c"WaitForSingleObject") {
             n += usize::from(arm(
                 &HOOKS.wait_one,
+                // SAFETY: `a` is `WaitForSingleObject` from `kernelbase.dll`.
                 unsafe { std::mem::transmute::<usize, WaitOne>(a) },
                 wait::detour_wait_one,
                 "WaitForSingleObject",
@@ -248,6 +276,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         if let Some(a) = proc_addr(kb, c"WaitForSingleObjectEx") {
             n += usize::from(arm(
                 &HOOKS.wait_one_ex,
+                // SAFETY: `a` is `WaitForSingleObjectEx` from `kernelbase.dll`.
                 unsafe { std::mem::transmute::<usize, WaitOneEx>(a) },
                 wait::detour_wait_one_ex,
                 "WaitForSingleObjectEx",
@@ -256,6 +285,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         if let Some(a) = proc_addr(kb, c"WaitForMultipleObjects") {
             n += usize::from(arm(
                 &HOOKS.wait_many,
+                // SAFETY: `a` is `WaitForMultipleObjects` from `kernelbase.dll`.
                 unsafe { std::mem::transmute::<usize, WaitMany>(a) },
                 wait::detour_wait_many,
                 "WaitForMultipleObjects",
@@ -264,6 +294,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         if let Some(a) = proc_addr(kb, c"WaitForMultipleObjectsEx") {
             n += usize::from(arm(
                 &HOOKS.wait_many_ex,
+                // SAFETY: `a` is `WaitForMultipleObjectsEx` from `kernelbase.dll`.
                 unsafe { std::mem::transmute::<usize, WaitManyEx>(a) },
                 wait::detour_wait_many_ex,
                 "WaitForMultipleObjectsEx",
@@ -273,6 +304,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += hook_one(exports, "WSAWaitForMultipleEvents", |a| {
         arm(
             &HOOKS.wsa_wait,
+            // SAFETY: `a` is the `WSAWaitForMultipleEvents` export from `ws2_32.dll`.
             unsafe { std::mem::transmute::<*const (), WsaWaitEvents>(a) },
             wait::detour_wsa_wait,
             "WSAWaitForMultipleEvents",
@@ -283,67 +315,69 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         if let Some(a) = proc_addr(k32, c"BindIoCompletionCallback") {
             n += usize::from(arm(
                 &HOOKS.bind_io,
+                // SAFETY: `a` is `BindIoCompletionCallback` from `kernel32.dll`.
                 unsafe { std::mem::transmute::<usize, BindIo>(a) },
                 pending::detour_bind_io,
                 "BindIoCompletionCallback",
             ));
         }
         let kb = module("kernelbase.dll").and_then(|kb| proc_addr(kb, c"CreateThreadpoolIo"));
+        // SAFETY: `a` is the resolved `CreateThreadpoolIo` export address in `kernel32.dll`.
         if let Some(a) = proc_addr(k32, c"CreateThreadpoolIo").map(|a| unsafe { past_jump(a) })
             && Some(a) != kb
         {
             n += usize::from(arm(
                 &HOOKS.create_tp_io_k32,
+                // SAFETY: `a` is the resolved `CreateThreadpoolIo` target in `kernel32.dll`.
                 unsafe { std::mem::transmute::<usize, CreateTpIo>(a) },
                 pending::detour_create_tp_io_k32,
                 "kernel32 CreateThreadpoolIo",
             ));
         }
     }
-    // GetOverlappedResult(Ex): shared dispatcher in `overlapped` notifies both ipfwd and input::hid.
-    n += crate::overlapped::install();
-    if n > 0 && ipfwd_on {
-        STATE.set_starting(true);
-        if std::thread::Builder::new()
-            .name("peerparty-ipfwd-start".into())
-            .spawn(|| {
-                // Internet play needs the LAN now (a typed-IP game has nothing else to start
-                // it), once this process is the game rather than its starter; otherwise it
-                // waits for whatever starts it (a game SDK, or native-LAN socket activity in
-                // virtual LAN mode), so a dedicated server still says it's one first.
-                let lan = if internet_configured() {
-                    lan_once_the_game()
-                } else {
-                    loop {
-                        if let Some(l) = crate::net::lan_if_started() {
-                            break Some(l);
-                        }
-                        if crate::net::vlan::lan_wanted() {
-                            break lan_once_the_game();
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(250));
-                    }
-                };
-                let Some(lan) = lan else {
-                    STATE.set_starting(false);
-                    return;
-                };
-                let f = Forwarder::new(lan.clone(), Some(crate::net::pump), core_log);
-                if crate::net::vlan::active() {
-                    crate::net::vlan::sync_forwarder(&f);
-                }
-                f.ensure_pump();
-                if STATE.set_fwd(f).is_ok() {
-                    log!("ipfwd: on; games that ask for an IP reach internet players at their 198.18.x.y address (overlay: Internet), and other PCs' Photon servers are reached over PeerParty");
-                }
-                STATE.set_starting(false);
-            })
-            .is_err()
-        {
-            STATE.set_starting(false);
-        }
-    }
     n
+}
+
+fn spawn_forwarder() {
+    STATE.set_starting(true);
+    if std::thread::Builder::new()
+        .name("peerparty-ipfwd-start".into())
+        .spawn(|| {
+            // Internet play needs the LAN now (a typed-IP game has nothing else to start
+            // it), once this process is the game rather than its starter; otherwise it
+            // waits for whatever starts it (a game SDK, or native-LAN socket activity in
+            // virtual LAN mode), so a dedicated server still says it's one first.
+            let lan = if internet_configured() {
+                lan_once_the_game()
+            } else {
+                loop {
+                    if let Some(l) = crate::net::lan_if_started() {
+                        break Some(l);
+                    }
+                    if crate::net::vlan::lan_wanted() {
+                        break lan_once_the_game();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+            };
+            let Some(lan) = lan else {
+                STATE.set_starting(false);
+                return;
+            };
+            let f = Forwarder::new(lan.clone(), Some(crate::net::pump), core_log);
+            if crate::net::vlan::active() {
+                crate::net::vlan::sync_forwarder(&f);
+            }
+            f.ensure_pump();
+            if STATE.set_fwd(f).is_ok() {
+                log!("ipfwd: on; games that ask for an IP reach internet players at their 198.18.x.y address (overlay: Internet), and other PCs' Photon servers are reached over PeerParty");
+            }
+            STATE.set_starting(false);
+        })
+        .is_err()
+    {
+        STATE.set_starting(false);
+    }
 }
 
 /// How long a process with no game SDK waits before it takes itself for the game, with
@@ -408,15 +442,21 @@ pub fn event(ev: &Event) {
 fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 module name valid for the call.
     let m = unsafe { GetModuleHandleW(wide.as_ptr()) };
     (!m.is_null()).then_some(m)
 }
 
 /// Where a function that starts with a `jmp rel32` (kernel32's exports that lead to
 /// their code elsewhere in kernel32) really starts; else `a`.
+///
+/// # Safety
+/// `a` must point to readable executable code of a function (at least 5 bytes if it starts with `0xE9`).
 unsafe fn past_jump(a: usize) -> usize {
     let p = a as *const u8;
+    // SAFETY: Caller guarantees `a` points to readable function code.
     if unsafe { *p } == 0xE9 {
+        // SAFETY: Caller guarantees at least 5 readable bytes when the opcode is `jmp rel32`.
         let rel = unsafe { std::ptr::read_unaligned(p.add(1).cast::<i32>()) };
         return (a as isize + 5 + rel as isize) as usize;
     }

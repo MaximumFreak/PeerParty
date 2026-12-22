@@ -224,9 +224,8 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertEqual(wg.detect_unsafe_policy(g.root, "ui_kit"), "forbid")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "shell_ui"), "forbid (prod)")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "steamos"), "deny")
-        for m in ("base", "protocol", "vk_proto", "core", "rt", "hook_rt", "scan"):
+        for m in ("base", "protocol", "vk_proto", "core", "rt", "hook_rt", "scan", "hook"):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "documented")
-        self.assertEqual(wg.detect_unsafe_policy(g.root, "hook"), "confined")
 
         map_path = g.root / wg.ARCHITECTURE_MAP_REL
         self.assertTrue(map_path.is_file(), f"Missing {wg.ARCHITECTURE_MAP_REL}")

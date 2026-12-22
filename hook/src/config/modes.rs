@@ -175,6 +175,7 @@ fn steam_running() -> bool {
     let val: Vec<u16> = "pid".encode_utf16().chain(Some(0)).collect();
     let mut pid = 0u32;
     let mut len = 4u32;
+    // SAFETY: `key` and `val` are NUL-terminated UTF-16; `pid` and `len` are valid writable 4-byte locals.
     let rc = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -191,26 +192,32 @@ fn steam_running() -> bool {
 
 fn process_alive(pid: u32) -> bool {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: `OpenProcess` takes only plain integer flags and a PID.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return false;
     }
     let mut code = 0u32;
+    // SAFETY: `h` is a valid non-null process handle and `code` is a valid local out-pointer.
     let ok =
         unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(h, &mut code) } != 0;
+    // SAFETY: `h` is an owned handle opened by `OpenProcess` and closed once here.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
     ok && code == 259 // STILL_ACTIVE
 }
 
 fn process_running(exe: &str) -> bool {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    // SAFETY: `CreateToolhelp32Snapshot` with `TH32CS_SNAPPROCESS` takes no pointers.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap as isize == -1 {
         return false;
     }
+    // SAFETY: `PROCESSENTRY32W` is a plain Win32 C struct where all-zeroes is valid before setting `dwSize`.
     let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
     let mut found = false;
+    // SAFETY: `snap` is a valid snapshot handle and `e` is initialized with `dwSize`.
     let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
     while ok {
         let n = e
@@ -222,8 +229,10 @@ fn process_running(exe: &str) -> bool {
             found = true;
             break;
         }
+        // SAFETY: `snap` is a valid snapshot handle and `e` holds the previous entry.
         ok = unsafe { Process32NextW(snap, &mut e) } != 0;
     }
+    // SAFETY: `snap` is an owned snapshot handle closed once here.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(snap) };
     found
 }

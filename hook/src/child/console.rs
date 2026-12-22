@@ -19,6 +19,7 @@ pub(super) fn hidden_console(flags: u32, split: bool, has_console: bool) -> Opti
 /// Whether this process has a console (shown or not).
 pub(super) fn has_console() -> bool {
     let mut pid = 0u32;
+    // SAFETY: `pid` is a valid writable buffer with length 1.
     unsafe { windows_sys::Win32::System::Console::GetConsoleProcessList(&mut pid, 1) != 0 }
 }
 

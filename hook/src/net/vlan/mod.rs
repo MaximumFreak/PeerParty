@@ -21,11 +21,14 @@
 //! set and not skipped (`PEERPARTY_SKIP=vlan`), including in Official Servers mode.
 
 mod board;
+mod caller;
+mod ext_udp;
 mod hooks;
 mod routing;
 #[cfg(test)]
 mod tests;
 
+pub use caller::caller_is_peerparty;
 pub use hooks::{attach_iphlpapi, attach_winsock};
 pub use routing::{
     ConnectAction, UdpSendAction, fix_interface_list, local_dns_ip, plan_udp_send, rewrite_connect,
@@ -64,8 +67,9 @@ use crate::log;
 use crate::sys::pe::Export;
 
 use board::{claim_slot, open_board, register_in_board, unregister_from_board, with_snapshot};
+use caller::{public_synthetic_hostname, real_hostname, real_interfaces};
+use ext_udp::get_or_alloc_ext_alias;
 use hooks::HOOKS as VLAN_HOOKS;
-use routing::get_or_alloc_ext_alias;
 
 pub const MAX_SLOTS: usize = 16;
 const MAX_SLOT_PIDS: usize = 4;
@@ -129,10 +133,12 @@ struct BoardMapping {
 
 // SAFETY: Access to `ptr` is always serialized through the named Windows mutex `mutex`.
 unsafe impl Send for BoardMapping {}
+// SAFETY: Access to `ptr` is always serialized through the named Windows mutex `mutex`.
 unsafe impl Sync for BoardMapping {}
 
 impl Drop for BoardMapping {
     fn drop(&mut self) {
+        // SAFETY: Each pointer/handle is owned solely by this `BoardMapping` and cleaned up once on drop.
         unsafe {
             if !self.ptr.is_null() {
                 UnmapViewOfFile(
@@ -402,6 +408,7 @@ pub fn overlapped_sink_addr() -> Option<SocketAddrV4> {
             return None;
         };
         let small: i32 = 4096;
+        // SAFETY: `sock` is a valid bound UDP socket and `&small` points to a 4-byte `i32`.
         unsafe {
             setsockopt(
                 sock.as_raw_socket() as usize,
@@ -698,114 +705,6 @@ pub(crate) fn slot_of_backing(ip: Ipv4Addr) -> Option<usize> {
     }
 }
 
-/// Returns `(base, end)` of `peerparty_hook.dll` in memory (cached once).
-fn hook_image_range() -> (usize, usize) {
-    *RUNTIME.hook_range.get_or_init(|| {
-        let mut m = std::ptr::null_mut();
-        let flags =
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-        if unsafe { GetModuleHandleExW(flags, hook_image_range as *const () as *const u16, &mut m) }
-            == 0
-            || m.is_null()
-        {
-            return (0, 0);
-        }
-        let base = m as usize;
-        // Read SizeOfImage from the PE optional header (offset 0x50 from PE signature).
-        let size = unsafe {
-            let e_lfanew = std::ptr::read_unaligned((base + 0x3c) as *const u32) as usize;
-            std::ptr::read_unaligned((base + e_lfanew + 0x50) as *const u32) as usize
-        };
-        (base, base.saturating_add(size))
-    })
-}
-
-fn is_system_net_module(addr: usize) -> bool {
-    let mut m = std::ptr::null_mut();
-    let flags =
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    if unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } == 0 || m.is_null() {
-        return false;
-    }
-    let base = m as usize;
-    if let Some((_, is_net)) = crate::sys::lock_order::lock_ordered(
-        &RUNTIME.module_net_cache,
-        crate::sys::lock_order::LockLevel::Net,
-        "vlan.module_net_cache",
-    )
-    .iter()
-    .find(|(b, _)| *b == base)
-    {
-        return *is_net;
-    }
-    let mut buf = [0u16; 260];
-    let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let name = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
-    let file = name.rsplit('\\').next().unwrap_or(&name);
-    let is_net = matches!(
-        file,
-        "ws2_32.dll"
-            | "mswsock.dll"
-            | "iphlpapi.dll"
-            | "dnsapi.dll"
-            | "nsi.dll"
-            | "winnsi.dll"
-            | "fwpuclnt.dll"
-    );
-    let mut cache = crate::sys::lock_order::lock_ordered(
-        &RUNTIME.module_net_cache,
-        crate::sys::lock_order::LockLevel::Net,
-        "vlan.module_net_cache",
-    );
-    if cache.len() < 128 {
-        cache.push((base, is_net));
-    }
-    is_net
-}
-
-/// Whether the immediate non-Winsock caller of a hooked control-plane API is inside
-/// `peerparty_hook.dll` (PeerParty's own mesh, forwarder, HTTPS, STUN, DHT or IPC),
-/// rather than the game (even when the game is running inside an SDK callback we invoked).
-#[inline(never)]
-pub fn caller_is_peerparty() -> bool {
-    if bypassed() {
-        return true;
-    }
-    if game_caller() {
-        return false;
-    }
-    let (base, end) = hook_image_range();
-    if base == 0 {
-        return false;
-    }
-    let mut frames = [std::ptr::null_mut(); 10];
-    // Skip `caller_is_peerparty` itself (`frames[0]` is our `#[inline(never)]` detour,
-    // `frames[1]` is the detour's caller).
-    let n = unsafe {
-        RtlCaptureStackBackTrace(
-            1,
-            frames.len() as u32,
-            frames.as_mut_ptr(),
-            std::ptr::null_mut(),
-        )
-    } as usize;
-    let start = 1.min(n);
-    for &f in &frames[start..n] {
-        let a = f as usize;
-        if a == 0 {
-            return false;
-        }
-        if a >= base && a < end {
-            return true;
-        }
-        if is_system_net_module(a) {
-            continue;
-        }
-        return false;
-    }
-    false
-}
-
 fn peer_id_for_slot(dir: &std::path::Path, slot: u32, dedicated: bool) -> PeerId {
     if dedicated {
         let server_idx = ((MAX_SLOTS - 1) as u32).saturating_sub(slot);
@@ -918,134 +817,4 @@ pub fn sync_forwarder(f: &Arc<Forwarder>) {
 
 fn state() -> Option<&'static State> {
     RUNTIME.state.get()?.as_ref()
-}
-
-/// Synthetic RFC-safe hostname used in Public Sessions mode so games that put
-/// `gethostname()` into LAN server names don't leak the PC's computer name.
-fn public_synthetic_hostname(peer: &PeerId) -> Option<String> {
-    if crate::config::HookConfig::global().net.public != Some(true) {
-        return None;
-    }
-    let raw = std::env::var(peerparty_protocol::env::PUBLIC_NAME)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("player-{}", &peer.hex()[..6]));
-    let clean: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(24)
-        .collect();
-    Some(if clean.is_empty() {
-        format!("player-{}", &peer.hex()[..6])
-    } else {
-        clean
-    })
-}
-
-fn real_hostname() -> String {
-    let mut buf = [0u16; 256];
-    let mut len = buf.len() as u32;
-    let ok = unsafe {
-        windows_sys::Win32::System::SystemInformation::GetComputerNameExW(
-            windows_sys::Win32::System::SystemInformation::ComputerNameDnsHostname,
-            buf.as_mut_ptr(),
-            &mut len,
-        )
-    };
-    if ok != 0 && len > 0 {
-        String::from_utf16_lossy(&buf[..len as usize])
-    } else {
-        String::new()
-    }
-}
-
-/// Lazily snapshots the PC's real non-loopback IPv4 addresses and directed subnet
-/// broadcasts outside the Windows loader lock, calling the unhooked `GetAdaptersAddresses`.
-fn real_interfaces(st: &State) -> (&[Ipv4Addr], &[Ipv4Addr]) {
-    if let Some((ips, subs)) = st.real_ifaces.get() {
-        return (ips, subs);
-    }
-    if crate::watch::in_loader() {
-        return (&[], &[]);
-    }
-    let (ips, subs) = st.real_ifaces.get_or_init(|| {
-        let _bypass = BypassGuard::enter();
-        snapshot_real_interfaces()
-    });
-    (ips, subs)
-}
-
-fn snapshot_real_interfaces() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-        GetAdaptersAddresses,
-    };
-    let mut ips = Vec::new();
-    let mut subnets = Vec::new();
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    let mut len = 16384u32;
-    // Use a `u64`-backed buffer so `IP_ADAPTER_ADDRESSES_LH` is always 8-byte aligned.
-    let mut buf = vec![0u64; (len as usize).div_ceil(size_of::<u64>())];
-    let call_gaa = |buf: &mut [u64], len: &mut u32| -> u32 {
-        match VLAN_HOOKS.get_adapters_addresses.get() {
-            Some(real) => unsafe {
-                real.call(
-                    AF_INET as u32,
-                    flags,
-                    std::ptr::null_mut(),
-                    buf.as_mut_ptr().cast(),
-                    len,
-                )
-            },
-            None => unsafe {
-                GetAdaptersAddresses(
-                    AF_INET as u32,
-                    flags,
-                    std::ptr::null_mut(),
-                    buf.as_mut_ptr().cast(),
-                    len,
-                )
-            },
-        }
-    };
-    let mut rc = call_gaa(&mut buf, &mut len);
-    if rc == 111 && len > 0 && len <= 1_048_576 {
-        buf.resize((len as usize).div_ceil(size_of::<u64>()), 0);
-        rc = call_gaa(&mut buf, &mut len);
-    }
-    if rc == 0 {
-        let mut p = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        while !p.is_null() {
-            let a = unsafe { &*p };
-            if a.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
-                let mut u = a.FirstUnicastAddress;
-                while !u.is_null() {
-                    let ua = unsafe { &*u };
-                    if !ua.Address.lpSockaddr.is_null()
-                        && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32
-                    {
-                        let sin =
-                            unsafe { ua.Address.lpSockaddr.cast::<SOCKADDR_IN>().read_unaligned() };
-                        if sin.sin_family == AF_INET {
-                            let ip =
-                                Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes());
-                            if !ip.is_loopback() && !ip.is_unspecified() && !ips.contains(&ip) {
-                                ips.push(ip);
-                            }
-                            if ua.OnLinkPrefixLength > 0 && ua.OnLinkPrefixLength < 32 {
-                                let mask = !0u32 << (32 - ua.OnLinkPrefixLength);
-                                let bcast = Ipv4Addr::from(u32::from(ip) | !mask);
-                                if !subnets.contains(&bcast) {
-                                    subnets.push(bcast);
-                                }
-                            }
-                        }
-                    }
-                    u = ua.Next;
-                }
-            }
-            p = a.Next;
-        }
-    }
-    (ips, subnets)
 }

@@ -678,339 +678,11 @@ fn ensure_config_scanned() {
     });
 }
 
-fn is_text_config_ext(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "json" | "ini" | "cfg" | "xml" | "yaml" | "yml" | "toml" | "env" | "properties" | "txt"
-    )
-}
-
-fn collect_config_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if out.len() >= MAX_SCAN_FILES {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if out.len() >= MAX_SCAN_FILES {
-            break;
-        }
-        let path = entry.path();
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_file() {
-            if is_text_config_ext(&path)
-                && entry
-                    .metadata()
-                    .is_ok_and(|m| m.len() > 0 && m.len() <= MAX_SCAN_FILE_BYTES)
-            {
-                out.push(path);
-            }
-        } else if ft.is_dir() && depth > 0 {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            // Only descend into standard config/asset folders (skip huge runtime/save/cache trees).
-            if name == "config"
-                || name == "streamingassets"
-                || name.ends_with("_data")
-                || name.starts_with("data_")
-            {
-                collect_config_files(&path, depth - 1, out);
-            } else if depth >= 2 {
-                // Unreal games often keep `<GameName>/Config/*.ini` one level below the root.
-                let nested_config = path.join("Config");
-                if nested_config.is_dir() {
-                    collect_config_files(&nested_config, 1, out);
-                }
-            }
-        }
-    }
-}
-
-/// Extracts candidate self-hosted BaaS `(Service, host)` pairs from a single text config file.
-pub fn extract_hosts_from_config_text(
-    file_name_lower: &str,
-    text: &str,
-    active: &[Service],
-) -> Vec<(Service, String)> {
-    let mut out = Vec::new();
-    let mut section_service: Option<Service> = None;
-
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line.starts_with(';')
-            || line.starts_with("//")
-        {
-            continue;
-        }
-        // Track INI section headers like `[/Script/AccelByteUe4Sdk.AccelByteSettings]` or `[Nakama]`.
-        if line.starts_with('[') && line.ends_with(']') {
-            let sec = line.to_ascii_lowercase();
-            section_service = active.iter().copied().find(|s| sec.contains(s.name()));
-            continue;
-        }
-
-        let mut consider = |raw_key: &str, raw_val: &str| {
-            let key = raw_key
-                .trim()
-                .trim_matches(|c| c == '"' || c == '\'')
-                .to_ascii_lowercase();
-            if key.is_empty() || key.len() > 64 {
-                return;
-            }
-            let val = raw_val
-                .trim()
-                .trim_end_matches(',')
-                .trim()
-                .trim_matches(|c| c == '"' || c == '\'');
-            if val.is_empty() || val.len() > 512 {
-                return;
-            }
-            let Some(svc) = match_config_key(file_name_lower, section_service, &key, active) else {
-                return;
-            };
-            let candidate = if let Some((h, _)) = split_http_url(val) {
-                h
-            } else {
-                val
-            };
-            if let Some(clean) = sanitize_learned_host(candidate)
-                && !out.iter().any(|(s, h)| *s == svc && h == &clean)
-            {
-                out.push((svc, clean));
-            }
-        };
-
-        // Handle JSON lines (including single-line/minified and nested JSON objects) first.
-        let mut matched_json = false;
-        if line.contains('"') && line.contains(':') {
-            for (k, v) in extract_json_string_pairs(line) {
-                matched_json = true;
-                consider(k, v);
-            }
-        }
-        if !matched_json && let Some((raw_key, raw_val)) = split_kv(line) {
-            consider(raw_key, raw_val);
-        }
-    }
-    out
-}
-
-/// Extracts `"key": "value"` string pairs from a JSON line (including minified or nested objects).
-fn extract_json_string_pairs(line: &str) -> Vec<(&str, &str)> {
-    let mut pairs = Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let Some(k_open) = bytes[i..].iter().position(|&b| b == b'"') else {
-            break;
-        };
-        let k_start = i + k_open + 1;
-        let Some(k_end) = find_json_string_end(bytes, k_start) else {
-            break;
-        };
-        let key = &line[k_start..k_end];
-        let mut j = k_end + 1;
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        if j < bytes.len() && bytes[j] == b':' {
-            j += 1;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'"' {
-                let v_start = j + 1;
-                if let Some(v_end) = find_json_string_end(bytes, v_start) {
-                    pairs.push((key, &line[v_start..v_end]));
-                    i = v_end + 1;
-                    continue;
-                }
-                break;
-            }
-        }
-        i = j;
-    }
-    pairs
-}
-
-fn find_json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut i = start;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn split_kv(line: &str) -> Option<(&str, &str)> {
-    // Prefer `=` for INI/env/properties unless a JSON `"key": "value"` comes first.
-    let eq = line.find('=');
-    let colon = line.find(':');
-    match (eq, colon) {
-        (Some(e), Some(c)) => {
-            if c < e && line[..c].contains('"') {
-                Some((&line[..c], &line[c + 1..]))
-            } else {
-                Some((&line[..e], &line[e + 1..]))
-            }
-        }
-        (Some(e), None) => Some((&line[..e], &line[e + 1..])),
-        (None, Some(c)) => Some((&line[..c], &line[c + 1..])),
-        (None, None) => None,
-    }
-}
-
-fn is_generic_host_key(key: &str) -> bool {
-    matches!(
-        key,
-        "host"
-            | "hostname"
-            | "serverhost"
-            | "server_host"
-            | "serverurl"
-            | "server_url"
-            | "baseurl"
-            | "base_url"
-            | "apiurl"
-            | "api_url"
-            | "endpoint"
-            | "url"
-            | "routingurl"
-            | "backendaddress"
-            | "backend_address"
-            | "socialbackend"
-            | "gamebackend"
-    )
-}
-
-fn match_config_key(
-    file_name_lower: &str,
-    section_service: Option<Service>,
-    key: &str,
-    active: &[Service],
-) -> Option<Service> {
-    // 1. Explicit service-specific key names (work in any config file).
-    for &svc in active {
-        let hit = match svc {
-            Service::Nakama => {
-                matches!(
-                    key,
-                    "nakamahost"
-                        | "nakama_host"
-                        | "nakamaurl"
-                        | "nakama_url"
-                        | "nakamaserver"
-                        | "nakama_server"
-                        | "nakamaendpoint"
-                )
-            }
-            Service::AccelByte => {
-                matches!(
-                    key,
-                    "iamserverurl"
-                        | "lobbyserverurl"
-                        | "sessionserverurl"
-                        | "matchmakingserverurl"
-                        | "accelbyteurl"
-                        | "accelbyte_url"
-                        | "accelbytebaseurl"
-                )
-            }
-            Service::Colyseus => {
-                matches!(
-                    key,
-                    "colyseusurl"
-                        | "colyseus_url"
-                        | "colyseushost"
-                        | "colyseus_host"
-                        | "colyseusendpoint"
-                        | "colyseus_endpoint"
-                        | "colyseusserver"
-                )
-            }
-            Service::BrainCloud => {
-                matches!(key, "braincloudurl" | "braincloud_url" | "braincloudhost")
-            }
-            Service::Beamable => {
-                matches!(
-                    key,
-                    "beamableurl" | "beamable_url" | "beamablehost" | "beamable_host"
-                )
-            }
-            Service::LootLocker => {
-                matches!(
-                    key,
-                    "lootlockerurl" | "lootlocker_url" | "lootlockerhost" | "lootlocker_host"
-                )
-            }
-            Service::Pragma => {
-                matches!(
-                    key,
-                    "pragmaurl"
-                        | "pragma_url"
-                        | "pragmahost"
-                        | "socialbackend"
-                        | "gamebackend"
-                        | "backendaddress"
-                )
-            }
-        };
-        if hit {
-            return Some(svc);
-        }
-    }
-
-    // 2. Generic host/URL key inside a service-named INI section or service-named config file.
-    if is_generic_host_key(key) {
-        if let Some(svc) = section_service {
-            return Some(svc);
-        }
-        if let Some(svc) = active
-            .iter()
-            .copied()
-            .find(|s| file_name_lower.contains(s.name()))
-        {
-            return Some(svc);
-        }
-    }
-
-    None
-}
-
-/// Scans bounded text config files in `game_dir` for self-hosted BaaS hostnames.
-pub fn scan_game_dir_configs(game_dir: &Path, active: &[Service]) -> Vec<(Service, String)> {
-    let mut files = Vec::new();
-    collect_config_files(game_dir, 2, &mut files);
-    let mut out = Vec::new();
-    for path in files {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let fname = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        for (svc, host) in extract_hosts_from_config_text(&fname, &text, active) {
-            if !out.iter().any(|(s, h)| *s == svc && h == &host) {
-                out.push((svc, host));
-            }
-        }
-    }
-    out
-}
+#[path = "learn_scan.rs"]
+mod learn_scan;
+#[cfg(test)]
+use learn_scan::extract_hosts_from_config_text;
+pub use learn_scan::scan_game_dir_configs;
 
 // ---- Layer 1: WinHTTP & WinINet pre-DNS detours ----
 
@@ -1042,6 +714,7 @@ crate::sys::ffi::ffi_fn! {
         port: u16,
         reserved: u32,
     ) -> usize {
+        // SAFETY: `orig` is the real `WinHttpConnect` detour target; forwards caller arguments verbatim.
         let h = WINHTTP_CONNECT.call_or(0, |orig| unsafe {
             orig.call(session, server, port, reserved)
         });
@@ -1073,6 +746,7 @@ crate::sys::ffi::ffi_fn! {
                 inspect_host_and_target(&host, &path, "winhttp");
             }
         }
+        // SAFETY: `orig` is the real `WinHttpOpenRequest` detour target; forwards caller arguments verbatim.
         WINHTTP_OPEN.call_or(0, |orig| unsafe {
             orig.call(connection, verb, object, version, referrer, accept, flags)
         })
@@ -1090,6 +764,7 @@ crate::sys::ffi::ffi_fn! {
         flags: u32,
         context: usize,
     ) -> usize {
+        // SAFETY: `orig` is the real `InternetConnectA` detour target; forwards caller arguments verbatim.
         let h = WININET_CONNECT_A.call_or(0, |orig| unsafe {
             orig.call(internet, server, port, user, pass, service, flags, context)
         });
@@ -1114,6 +789,7 @@ crate::sys::ffi::ffi_fn! {
         flags: u32,
         context: usize,
     ) -> usize {
+        // SAFETY: `orig` is the real `InternetConnectW` detour target; forwards caller arguments verbatim.
         let h = WININET_CONNECT_W.call_or(0, |orig| unsafe {
             orig.call(internet, server, port, user, pass, service, flags, context)
         });
@@ -1146,6 +822,7 @@ crate::sys::ffi::ffi_fn! {
                 inspect_host_and_target(&host, &path, "wininet");
             }
         }
+        // SAFETY: `orig` is the real `HttpOpenRequestA` detour target; forwards caller arguments verbatim.
         WININET_OPEN_A.call_or(0, |orig| unsafe {
             orig.call(connect, verb, object, version, referrer, accept, flags, context)
         })
@@ -1171,6 +848,7 @@ crate::sys::ffi::ffi_fn! {
                 inspect_host_and_target(&host, &path, "wininet");
             }
         }
+        // SAFETY: `orig` is the real `HttpOpenRequestW` detour target; forwards caller arguments verbatim.
         WININET_OPEN_W.call_or(0, |orig| unsafe {
             orig.call(connect, verb, object, version, referrer, accept, flags, context)
         })
@@ -1244,227 +922,5 @@ pub fn attach_wininet(exports: &[Export]) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splits_http_and_ws_urls_safely() {
-        assert_eq!(
-            split_http_url("https://nk.example.test:7350/v2/account/authenticate/device?create=1"),
-            Some((
-                "nk.example.test:7350",
-                "/v2/account/authenticate/device?create=1"
-            ))
-        );
-        assert_eq!(
-            split_http_url("http://nk.example.test:7350/v2/account"),
-            Some(("nk.example.test:7350", "/v2/account"))
-        );
-        assert_eq!(
-            split_http_url("wss://user:pass@nk.example.test/ws?token=abc"),
-            Some(("nk.example.test", "/ws?token=abc"))
-        );
-        assert_eq!(
-            split_http_url("HTTPS://API.EXAMPLE.TEST/iam/v3/oauth/token"),
-            Some(("API.EXAMPLE.TEST", "/iam/v3/oauth/token"))
-        );
-        assert_eq!(split_http_url("ftp://files.example.test/a"), None);
-        assert_eq!(split_http_url("https:///no-host"), None);
-    }
-
-    #[test]
-    fn matches_all_baas_signatures_with_sdk_gating() {
-        let all_on = |_| true;
-        assert_eq!(
-            match_signature("/v2/account/authenticate/steam?create=true", all_on),
-            Some(Service::Nakama)
-        );
-        assert_eq!(
-            match_signature("/v2/account", all_on),
-            Some(Service::Nakama)
-        );
-        assert_eq!(
-            match_signature("/v2/rpc/my_rpc", all_on),
-            Some(Service::Nakama)
-        );
-        assert_eq!(
-            match_signature("/ws?lang=en&status=true&token=abc", all_on),
-            Some(Service::Nakama)
-        );
-        assert_eq!(match_signature("/ws?lang=en", all_on), None);
-        assert_eq!(match_signature("/v2/accounts", all_on), None);
-
-        assert_eq!(
-            match_signature("/dispatcherv2", all_on),
-            Some(Service::BrainCloud)
-        );
-        assert_eq!(
-            match_signature("/matchmake/joinOrCreate/room", all_on),
-            Some(Service::Colyseus)
-        );
-        assert_eq!(
-            match_signature("/matchmake/join/room", all_on),
-            Some(Service::Colyseus)
-        );
-        assert_eq!(
-            match_signature("/iam/v3/oauth/token", all_on),
-            Some(Service::AccelByte)
-        );
-        assert_eq!(
-            match_signature("/game/v2/session/guest", all_on),
-            Some(Service::LootLocker)
-        );
-        assert_eq!(
-            match_signature("/basic/accounts/me", all_on),
-            Some(Service::Beamable)
-        );
-        assert_eq!(
-            match_signature("/v1/account/auth", all_on),
-            Some(Service::Pragma)
-        );
-
-        let only_colyseus = |s| s == Service::Colyseus;
-        assert_eq!(match_signature("/v2/account", only_colyseus), None);
-        assert_eq!(
-            match_signature("/matchmake/joinOrCreate/r", only_colyseus),
-            Some(Service::Colyseus)
-        );
-    }
-
-    #[test]
-    fn sanitizes_rejects_localhost_ips_wildcards_and_single_labels() {
-        assert_eq!(
-            sanitize_learned_host("NK.Example.Test:7350."),
-            Some("nk.example.test".to_string())
-        );
-        assert_eq!(sanitize_learned_host("localhost"), None);
-        assert_eq!(sanitize_learned_host("api.localhost"), None);
-        assert_eq!(sanitize_learned_host("127.0.0.1:443"), None);
-        assert_eq!(sanitize_learned_host("192.168.1.10"), None);
-        assert_eq!(sanitize_learned_host("[::1]:7350"), None);
-        assert_eq!(sanitize_learned_host("*.example.test"), None);
-        assert_eq!(sanitize_learned_host("intranet"), None);
-        assert_eq!(sanitize_learned_host("bad..host.test"), None);
-        assert_eq!(sanitize_learned_host("bad/host.test"), None);
-    }
-
-    #[test]
-    fn extracts_hosts_from_unreal_ini_and_unity_json_configs() {
-        let ini = "\
-[/Script/AccelByteUe4Sdk.AccelByteSettings]
-BaseUrl=https://studio.selfhosted.test/
-IamServerUrl=https://iam.selfhosted.test/iam
-[OtherSection]
-BaseUrl=https://unrelated.example.test/
-";
-        let found = extract_hosts_from_config_text("defaultengine.ini", ini, &[Service::AccelByte]);
-        assert_eq!(
-            found,
-            vec![
-                (Service::AccelByte, "studio.selfhosted.test".to_string()),
-                (Service::AccelByte, "iam.selfhosted.test".to_string()),
-            ]
-        );
-
-        let json = r#"{
-            "host": "nk.my-studio.test:7350",
-            "unrelated": "https://cdn.example.test"
-        }"#;
-        let found_nk =
-            extract_hosts_from_config_text("nakama_config.json", json, &[Service::Nakama]);
-        assert_eq!(
-            found_nk,
-            vec![(Service::Nakama, "nk.my-studio.test".to_string())]
-        );
-
-        // Generic file name ignores generic `host` key, only matches explicit keys.
-        let found_generic =
-            extract_hosts_from_config_text("settings.json", json, &[Service::Nakama]);
-        assert!(found_generic.is_empty());
-    }
-
-    #[test]
-    fn scans_game_dir_configs_including_unreal_and_unity_subdirs() {
-        let dir = std::env::temp_dir().join(format!("peerparty-cfgscan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let unreal_cfg = dir.join("MyGame").join("Config");
-        let unity_sa = dir.join("MyGame_Data").join("StreamingAssets");
-        std::fs::create_dir_all(&unreal_cfg).unwrap();
-        std::fs::create_dir_all(&unity_sa).unwrap();
-        std::fs::write(
-            unreal_cfg.join("DefaultEngine.ini"),
-            "[/Script/AccelByteUe4Sdk.AccelByteSettings]\nBaseUrl=https://ags.custom.test\n",
-        )
-        .unwrap();
-        std::fs::write(
-            unity_sa.join("nakama.json"),
-            r#"{"serverHost":"nk.custom.test:7350"}"#,
-        )
-        .unwrap();
-        // Binary file with .pak extension must be ignored.
-        std::fs::write(dir.join("game.pak"), b"nakamaHost=bad.ignored.test").unwrap();
-
-        let found = scan_game_dir_configs(&dir, &[Service::AccelByte, Service::Nakama]);
-        assert!(found.contains(&(Service::AccelByte, "ags.custom.test".to_string())));
-        assert!(found.contains(&(Service::Nakama, "nk.custom.test".to_string())));
-        assert!(!found.iter().any(|(_, h)| h == "bad.ignored.test"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn persists_deduplicates_and_bounds_config_json() {
-        let dir = std::env::temp_dir().join(format!("peerparty-learn-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("config.json");
-
-        assert!(persist_host(&path, "nk1.example.test").unwrap());
-        assert!(!persist_host(&path, "nk1.example.test").unwrap());
-        assert!(persist_host(&path, "nk2.example.test").unwrap());
-
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            parse_existing_hosts(&text),
-            vec!["nk1.example.test", "nk2.example.test"]
-        );
-
-        for i in 0..MAX_HOSTS + 5 {
-            let _ = persist_host(&path, &format!("h{i}.example.test"));
-        }
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(parse_existing_hosts(&text).len(), MAX_HOSTS);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn generation_bumps_only_when_new_host_is_recorded() {
-        let host = format!("gen-test-{}.example.test", std::process::id());
-        let before = generation();
-        assert!(record_learned(Service::Nakama, &host));
-        let after_first = generation();
-        assert!(after_first > before);
-        assert!(is_learned("nakama", &host));
-        assert!(is_any_learned(&host));
-        assert!(needs_dynamic_cert(&host));
-        assert!(!record_learned(Service::Nakama, &host));
-        assert_eq!(generation(), after_first);
-    }
-
-    #[test]
-    fn pending_probe_negative_caches_non_matching_requests() {
-        let host = format!("telemetry-probe-{}.example.test", std::process::id());
-        {
-            let mut pending = crate::sys::lock(&STATE.pending_probes);
-            pending.insert(host.clone());
-            HAS_PENDING_PROBES.store(true, Ordering::Release);
-        }
-        assert!(is_pending_probe(&host));
-        assert!(needs_dynamic_cert(&host));
-        // Non-matching path removes from pending and negative-caches it.
-        assert_eq!(resolve_probe(&host, "/v1/telemetry/ping"), None);
-        assert!(!is_pending_probe(&host));
-        assert!(is_rejected_probe(&host));
-        assert!(crate::sys::lock(&STATE.rejected_probes).contains(&host));
-    }
-}
+#[path = "learn_tests.rs"]
+mod tests;

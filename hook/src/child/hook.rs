@@ -74,6 +74,7 @@ crate::sys::ffi::ffi_fn! {
         // `peerparty.exe --attach`) is just started.
         thread_local!(static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
         if INSIDE.with(|i| i.replace(true)) {
+            // SAFETY: Forwards caller-provided `CreateProcessInternalW` arguments unchanged to the original function.
             return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
         }
         struct Leave;
@@ -102,8 +103,10 @@ crate::sys::ffi::ffi_fn! {
                         Block::Wide(b) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
                         Block::Ansi(b) => (b.as_ptr() as usize, flags),
                     };
+                    // SAFETY: `block` stays alive across the call and all other arguments are forwarded from the caller.
                     return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
                 }
+                // SAFETY: Forwards caller-provided `CreateProcessInternalW` arguments unchanged to the original function.
                 return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
             }
         };
@@ -134,11 +137,13 @@ crate::sys::ffi::ffi_fn! {
             Some(Block::Ansi(b)) => (b.as_ptr() as usize, flags),
             None => (env, flags),
         };
+        // SAFETY: `companion_block` (if any) stays alive across the call and all other arguments are forwarded from the caller.
         let ok = unsafe { real.call(token, app, cmd, pa, ta, inherit, child_flags | CREATE_SUSPENDED, child_env, dir, si, pi, new_token) };
         if ok == 0 || pi.is_null() {
             return ok;
         }
         let _err = LastErrorGuard::new();
+        // SAFETY: `CreateProcessInternalW` succeeded and `pi` was verified non-null, so it holds an initialized `ProcessInformation`.
         let info = unsafe { &*pi };
         // Made before the child can run (`--attach` may resume it). The helper has no pipe
         // to give (its game connects at once), and a companion server leaves the parent's
@@ -169,10 +174,12 @@ crate::sys::ffi::ffi_fn! {
             }
             Err(e) => {
                 if let Some(event) = event {
+                    // SAFETY: `event` is an owned event handle returned by `make_follow_event` and is closed once here.
                     unsafe { windows_sys::Win32::Foundation::CloseHandle(event as _) };
                     // Nothing will claim its grant: left listed, this starter would look
                     // pending (`starter_pending`) for the whole run.
                     if let Some(g) = STATE.remove_grant(info.pid) {
+                        // SAFETY: `g` was removed from `STATE` and this is its sole owner.
                         unsafe { windows_sys::Win32::Foundation::CloseHandle(g as _) };
                     }
                 }
@@ -180,6 +187,7 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         if !asked_suspended {
+            // SAFETY: `info.thread` is the valid suspended main thread handle from `CreateProcessInternalW`.
             unsafe { windows_sys::Win32::System::Threading::ResumeThread(info.thread as _) };
         }
         ok

@@ -1,0 +1,165 @@
+use super::*;
+
+/// The record dnsapi makes from ours reads back as an A record for the name and
+/// address, and frees as any DnsQuery answer does.
+#[test]
+fn an_answer_is_a_record_dnsapi_made() {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let lib: Vec<u16> = "dnsapi.dll".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `lib` is a NUL-terminated UTF-16 DLL name.
+    let m = unsafe { LoadLibraryW(lib.as_ptr()) };
+    assert!(!m.is_null());
+    // SAFETY: `m` is `dnsapi.dll` and `DnsRecordCopyEx` matches `RecordCopyEx`.
+    let copy: RecordCopyEx = unsafe {
+        std::mem::transmute(GetProcAddress(m, c"DnsRecordCopyEx".as_ptr().cast()).unwrap())
+    };
+    // SAFETY: `m` is `dnsapi.dll` and `DnsFree` matches the `(ptr, free_type)` signature.
+    let free: unsafe extern "system" fn(*mut core::ffi::c_void, u32) =
+        unsafe { std::mem::transmute(GetProcAddress(m, c"DnsFree".as_ptr().cast()).unwrap()) };
+    let name: Vec<u16> = "titleid.playfabapi.com"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let r = a_record(
+        copy,
+        std::net::Ipv4Addr::new(127, 80, 1, 2),
+        name.as_ptr().cast(),
+        CHARSET_UNICODE,
+    )
+    .expect("a record");
+    // SAFETY: `a_record` returned a non-null `DnsRecord` allocated by `DnsRecordCopyEx`.
+    let rec = unsafe { &*r };
+    assert_eq!((rec.ty, rec.data_len), (DNS_TYPE_A, 4));
+    assert_eq!(rec.ip.to_ne_bytes(), [127, 80, 1, 2]);
+    assert_ne!(rec.name, name.as_ptr().cast(), "the name is dnsapi's copy");
+    assert_eq!(
+        read::wstr(rec.name as usize).as_deref(),
+        Some("titleid.playfabapi.com")
+    );
+    // DnsFreeRecordList.
+    // SAFETY: `r` was allocated by `DnsRecordCopyEx` and is freed once here.
+    unsafe { free(r.cast(), 1) };
+}
+
+#[test]
+fn extract_dns_record_v4s_collects_routable_a_records_and_stops_on_loops() {
+    let mut r3 = DnsRecord {
+        next: std::ptr::null_mut(),
+        name: std::ptr::null(),
+        ty: DNS_TYPE_A,
+        data_len: 4,
+        flags: 0,
+        ttl: 60,
+        reserved: 0,
+        ip: u32::from_ne_bytes([198, 51, 100, 7]),
+    };
+    let mut r2 = DnsRecord {
+        next: &mut r3,
+        name: std::ptr::null(),
+        ty: DNS_TYPE_AAAA,
+        data_len: 16,
+        flags: 0,
+        ttl: 60,
+        reserved: 0,
+        ip: u32::from_ne_bytes([1, 2, 3, 4]),
+    };
+    let r1 = DnsRecord {
+        next: &mut r2,
+        name: std::ptr::null(),
+        ty: DNS_TYPE_A,
+        data_len: 4,
+        flags: 0,
+        ttl: 60,
+        reserved: 0,
+        ip: u32::from_ne_bytes([127, 0, 0, 1]),
+    };
+    assert_eq!(
+        extract_dns_record_v4s(&r1),
+        vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]
+    );
+    assert!(extract_dns_record_v4s(std::ptr::null()).is_empty());
+
+    // Self-referential list terminates cleanly.
+    r3.next = &mut r3;
+    assert_eq!(
+        extract_dns_record_v4s(&r3),
+        vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]
+    );
+}
+
+#[test]
+fn host_readers_distinguish_null_from_empty_string_and_preserve_null_in_gai() {
+    assert_eq!(host_a(std::ptr::null()), "-");
+    assert_eq!(host_a(c"".as_ptr()), "");
+    assert_eq!(host_w(std::ptr::null()), "-");
+    let empty_w: [u16; 1] = [0];
+    assert_eq!(host_w(empty_w.as_ptr()), "");
+
+    // `getaddrinfo(NULL, ...)` (e.g. AI_PASSIVE wildcard bind) must always forward NULL.
+    let mut saw_null = false;
+    // SAFETY: Calling `gai_impl` with null node/result pointers and a static C string service.
+    let rc = unsafe {
+        gai_impl(
+            "test gai",
+            std::ptr::null::<i8>(),
+            c"8080".as_ptr(),
+            std::ptr::null_mut(),
+            |n| {
+                saw_null = n.is_null();
+                0
+            },
+        )
+    };
+    assert_eq!(rc, 0);
+    assert!(saw_null);
+
+    // WinSock `gethostbyname(NULL)` resolves the local host (same as `""`), so map NULL to `""`.
+    assert_eq!(ghbn_lookup_host(std::ptr::null(), "-"), "");
+    assert_eq!(ghbn_lookup_host(c"".as_ptr(), ""), "");
+    assert_eq!(
+        ghbn_lookup_host(c"example.com".as_ptr(), "example.com"),
+        "example.com"
+    );
+}
+
+#[test]
+fn extract_hostent_v4s_filters_loopback_unspecified_and_non_v4() {
+    let a_lo: [u8; 4] = [127, 0, 0, 1];
+    let a_zero: [u8; 4] = [0, 0, 0, 0];
+    let a_pub: [u8; 4] = [198, 51, 100, 42];
+    let list: [*const u8; 4] = [
+        a_lo.as_ptr(),
+        a_zero.as_ptr(),
+        a_pub.as_ptr(),
+        std::ptr::null(),
+    ];
+    let he = HostEnt {
+        name: std::ptr::null(),
+        aliases: std::ptr::null(),
+        addrtype: AF_INET,
+        length: 4,
+        addr_list: list.as_ptr(),
+    };
+    assert_eq!(
+        extract_hostent_v4s((&he as *const HostEnt).cast()),
+        vec![std::net::Ipv4Addr::new(198, 51, 100, 42)]
+    );
+    assert!(extract_hostent_v4s(std::ptr::null()).is_empty());
+
+    let he_v6 = HostEnt {
+        addrtype: 23,
+        length: 16,
+        ..he
+    };
+    assert!(extract_hostent_v4s((&he_v6 as *const HostEnt).cast()).is_empty());
+}
+
+#[test]
+fn interned_rejects_interior_nul_and_deduplicates_valid_ips() {
+    assert!(interned("127.0.0.1\0bad".into()).is_none());
+    let (a1, w1) = interned("127.80.1.9".into()).expect("valid ip");
+    let (a2, w2) = interned("127.80.1.9".into()).expect("cached ip");
+    assert_eq!(a1.as_ptr(), a2.as_ptr());
+    assert_eq!(w1.as_ptr(), w2.as_ptr());
+    assert_eq!(a1.to_str().unwrap(), "127.80.1.9");
+}

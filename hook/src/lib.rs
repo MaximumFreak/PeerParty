@@ -2,6 +2,8 @@
 //! each one's multiplayer calls PeerParty's backend (watch.rs). A loaded EasyAntiCheat or
 //! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos/mod.rs).
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 // Shared infrastructure (re-exported from `peerparty_hook_rt` where extracted).
 pub use peerparty_hook_rt::{log, log_gap, log_throttled, util};
 mod config;
@@ -92,6 +94,7 @@ fn pin_self() {
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
     };
     let mut pinned: HMODULE = std::ptr::null_mut();
+    // SAFETY: `DllMain` is a valid code address inside this module and `pinned` is a valid local out-pointer.
     unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -128,14 +131,16 @@ fn loaded() {
     use windows_sys::Win32::System::Threading::{
         EVENT_MODIFY_STATE, GetCurrentProcessId, OpenEventW, SetEvent,
     };
-    let name: Vec<u16> = format!("Local\\peerparty-loaded-{}", unsafe {
-        GetCurrentProcessId()
-    })
-    .encode_utf16()
-    .chain(Some(0))
-    .collect();
+    // SAFETY: `GetCurrentProcessId` has no preconditions and always succeeds.
+    let pid = unsafe { GetCurrentProcessId() };
+    let name: Vec<u16> = format!("Local\\peerparty-loaded-{pid}")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: `name` is NUL-terminated UTF-16 and lives for the duration of the call.
     let e = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
     if !e.is_null() {
+        // SAFETY: `e` is a valid non-null event handle opened with `EVENT_MODIFY_STATE` and is closed once here.
         unsafe {
             SetEvent(e);
             CloseHandle(e);

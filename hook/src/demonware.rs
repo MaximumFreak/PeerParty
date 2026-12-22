@@ -57,10 +57,12 @@ mod tests {
             .into_iter()
             .find(|(_, n)| n.eq_ignore_ascii_case("sspicli.dll"))
             .expect("sspicli loaded");
+        // SAFETY: `sspicli.0` is a loaded module base address from `watch::modules`.
         let table = unsafe { crate::sys::pe::exports(sspicli.0 as *const u8).unwrap() };
         assert_eq!(super::schannel::attach(&table.code), 6);
         super::set_active();
         let try_host = |host: &str| -> std::io::Result<()> {
+            // SAFETY: `SCHANNEL_CRED` is a C struct where all-zero is a valid initial state.
             let mut sc: SCHANNEL_CRED = unsafe { std::mem::zeroed() };
             sc.dwVersion = SCHANNEL_CRED_VERSION;
             sc.dwFlags = SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_REVOCATION_CHECK_CHAIN;
@@ -68,6 +70,7 @@ mod tests {
                 dwLower: 0,
                 dwUpper: 0,
             };
+            // SAFETY: All pointers reference valid stack/static data for the duration of the call.
             let rc = unsafe {
                 AcquireCredentialsHandleW(
                     std::ptr::null(),
@@ -98,6 +101,7 @@ mod tests {
                 false,
                 &mut incoming,
             );
+            // SAFETY: `creds` was acquired successfully above and is freed once here.
             unsafe { FreeCredentialsHandle(&creds) };
             r
         };

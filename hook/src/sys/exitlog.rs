@@ -44,7 +44,10 @@ static PREV_FILTER: AtomicUsize = AtomicUsize::new(0);
 pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
     let mut n = 0;
     let ntdll: Vec<u16> = "ntdll.dll".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `ntdll` is a NUL-terminated UTF-16 module name live for the call.
     let m = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ntdll.as_ptr()) };
+    // SAFETY: `m` is the loaded `ntdll.dll` handle (or null, which `GetProcAddress` rejects), and
+    // the symbol name is a static NUL-terminated C string.
     if let Some(f) = unsafe {
         windows_sys::Win32::System::LibraryLoader::GetProcAddress(
             m,
@@ -52,6 +55,7 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
         )
     } {
         // It never returns; declared returning nothing so the detour can carry on to it.
+        // SAFETY: `RtlExitUserProcess` has the `extern "system" fn(u32)` ABI.
         let target: unsafe extern "system" fn(u32) = unsafe { std::mem::transmute(f) };
         n += arm(
             &HOOKS.exit,
@@ -60,6 +64,7 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
         );
     }
     if let Some(e) = kernelbase.iter().find(|e| e.name == "TerminateProcess") {
+        // SAFETY: `TerminateProcess` matches the `Terminate` signature.
         let target: Terminate = unsafe { std::mem::transmute(e.addr) };
         n += arm(&HOOKS.terminate, target, terminate_hook as Terminate);
     }
@@ -68,6 +73,7 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
             .iter()
             .find(|e| e.name == "SetUnhandledExceptionFilter")
         {
+            // SAFETY: `SetUnhandledExceptionFilter` matches the `SetUnhandledFilter` signature.
             let target: SetUnhandledFilter = unsafe { std::mem::transmute(e.addr) };
             arm(
                 &HOOKS.set_filter,
@@ -83,8 +89,11 @@ pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
         let prev_addr = if armed > 0 {
             HOOKS
                 .set_filter
+                // SAFETY: Calling the saved original `SetUnhandledExceptionFilter` with our valid
+                // `extern "system"` filter function pointer.
                 .call_or(0, |h| unsafe { h.call(self_addr) })
         } else {
+            // SAFETY: Installing our valid `extern "system"` unhandled exception filter.
             unsafe {
                 windows_sys::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(
                     unhandled_exception_filter,
@@ -113,6 +122,8 @@ fn format_addr(addr: usize) -> String {
         GetModuleFileNameW, GetModuleHandleExW,
     };
     let mut m = std::ptr::null_mut();
+    // SAFETY: With `FROM_ADDRESS | UNCHANGED_REFCOUNT`, `addr` is treated as an opaque address
+    // and `m` is a valid out-parameter.
     let ok = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -124,6 +135,8 @@ fn format_addr(addr: usize) -> String {
         return format!("{addr:#x}");
     }
     let mut buf = [0u16; 260];
+    // SAFETY: `m` is a valid module handle from `GetModuleHandleExW`, and `buf` has length
+    // `buf.len()`.
     let len = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if len == 0 {
         return format!("{addr:#x}");
@@ -136,6 +149,7 @@ fn format_addr(addr: usize) -> String {
 /// "module+offset" for each return address on the caller's stack.
 fn stack() -> String {
     let mut frames = [std::ptr::null_mut(); 40];
+    // SAFETY: `frames` is a writable slice of `frames.len()` pointers; hash output is null.
     let n = unsafe {
         windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(
             2,
@@ -190,7 +204,9 @@ fn read_code_bytes(addr: usize) -> String {
     if addr == 0 {
         return String::new();
     }
+    // SAFETY: `MEMORY_BASIC_INFORMATION` is a plain Win32 struct valid when zero-initialized.
     let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `addr` is non-zero and `mbi` is a writable output buffer of its exact size.
     let queried = unsafe {
         VirtualQuery(
             addr as *const core::ffi::c_void,
@@ -221,6 +237,8 @@ fn read_code_bytes(addr: usize) -> String {
     }
     let mut buf = [0u8; 16];
     let mut read = 0usize;
+    // SAFETY: `GetCurrentProcess` returns the current process pseudo-handle, `addr` lies in a
+    // committed readable region of at least `avail` bytes, and `buf` has length >= `avail`.
     let ok = unsafe {
         ReadProcessMemory(
             GetCurrentProcess(),
@@ -241,6 +259,7 @@ fn format_regs(ctx: *const windows_sys::Win32::System::Diagnostics::Debug::CONTE
     if ctx.is_null() {
         return String::new();
     }
+    // SAFETY: `ctx` is non-null and points to the valid exception `CONTEXT` provided by Windows.
     let c = unsafe { &*ctx };
     format!(
         " rip={:#x} rsp={:#x} rbp={:#x} rax={:#x} rbx={:#x} rcx={:#x} rdx={:#x} rsi={:#x} rdi={:#x} r8={:#x} r9={:#x} r10={:#x} r11={:#x} r12={:#x} r13={:#x} r14={:#x} r15={:#x}",
@@ -269,6 +288,7 @@ fn format_regs(ctx: *const windows_sys::Win32::System::Diagnostics::Debug::CONTE
     if ctx.is_null() {
         return String::new();
     }
+    // SAFETY: `ctx` is non-null and points to the valid exception `CONTEXT` provided by Windows.
     let c = unsafe { &*ctx };
     format!(
         " eip={:#x} esp={:#x} ebp={:#x} eax={:#x} ebx={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x}",
@@ -286,12 +306,18 @@ crate::sys::ffi::ffi_fn! {
         info: *const windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
     ) -> i32 {
         if !LOGGING_CRASH.swap(true, Ordering::AcqRel) && !info.is_null() {
+            // SAFETY: `info` was just checked to be non-null and is supplied by the OS dispatcher.
             let rec = unsafe { (*info).ExceptionRecord };
+            // SAFETY: `info` was just checked to be non-null and is supplied by the OS dispatcher.
             let ctx = unsafe { (*info).ContextRecord };
             if !rec.is_null() {
+                // SAFETY: `rec` was just checked to be non-null and is valid for the filter call.
                 let code = unsafe { (*rec).ExceptionCode } as u32;
+                // SAFETY: `rec` was just checked to be non-null and is valid for the filter call.
                 let addr = unsafe { (*rec).ExceptionAddress } as usize;
+                // SAFETY: `rec` was just checked to be non-null and is valid for the filter call.
                 let num_params = unsafe { (*rec).NumberParameters } as usize;
+                // SAFETY: `rec` was just checked to be non-null and is valid for the filter call.
                 let info_arr = unsafe { &(*rec).ExceptionInformation };
                 let params = &info_arr[..num_params.min(info_arr.len())];
                 let access = format_access(code, params);
@@ -307,7 +333,9 @@ crate::sys::ffi::ffi_fn! {
         let prev = PREV_FILTER.load(Ordering::Acquire);
         let self_addr = unhandled_exception_filter as UnhandledFilter as usize;
         if prev != 0 && prev != self_addr {
+            // SAFETY: `prev` was captured from the previous unhandled exception filter.
             let f: UnhandledFilter = unsafe { std::mem::transmute(prev) };
+            // SAFETY: Forwarding the OS-provided `info` pointer to the chained filter.
             unsafe { f(info) }
         } else {
             windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_CONTINUE_SEARCH
@@ -380,6 +408,7 @@ crate::sys::ffi::ffi_fn! {
         }
         crate::net::on_exit();
         crate::saves::screen_ini::on_exit();
+        // SAFETY: Forwarding to the original `RtlExitUserProcess` detour target.
         HOOKS.exit.call_or((), |h| unsafe { h.call(code) });
     }
 }
@@ -388,6 +417,8 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn terminate_hook(process: usize, code: u32) -> i32 {
         {
             let _err = LastErrorGuard::new();
+            // SAFETY: `process` is the handle passed to `TerminateProcess`; `GetProcessId` safely
+            // returns 0 for invalid handles.
             let me = process == usize::MAX || unsafe { windows_sys::Win32::System::Threading::GetProcessId(process as _) } == std::process::id();
             if me && code != 0 {
                 log!("exit: the process terminates itself with code {code} ({code:#x}); called from {}", stack());
@@ -397,6 +428,7 @@ crate::sys::ffi::ffi_fn! {
                 crate::saves::screen_ini::on_exit();
             }
         }
+        // SAFETY: Forwarding the original arguments to `TerminateProcess`.
         HOOKS.terminate.call_or(0, |h| unsafe { h.call(process, code) })
     }
 }

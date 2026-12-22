@@ -124,6 +124,7 @@ fn a_receive_waited_for_by_its_event_is_collected() {
     ov[0] = STATUS_PENDING;
     ov[OV_EVENT / size_of::<usize>()] = 0x1234;
     let at = ov.as_mut_ptr() as usize;
+    // SAFETY: `ov` is a valid zeroed OVERLAPPED buffer with `event` populated.
     assert_eq!(unsafe { ov_event(at as *mut u8) }, 0x1234);
     let from = [0u8; 16];
     PENDING.note_pending(
@@ -145,9 +146,12 @@ fn a_receive_waited_for_by_its_event_is_collected() {
     PENDING.completed_by_events(&[0x1234]);
     assert!(!PENDING.contains(at), "finished and waited for");
     let hs = [7usize, 8, 9];
+    // SAFETY: `hs` holds 3 valid usize entries matching `count = 3`.
     assert_eq!(unsafe { signalled(1, 3, hs.as_ptr(), false) }, [8]);
+    // SAFETY: `hs` holds 3 valid usize entries matching `count = 3`.
     assert_eq!(unsafe { signalled(0, 3, hs.as_ptr(), true) }, [7, 8, 9]);
     assert!(
+        // SAFETY: `hs` holds 3 valid usize entries matching `count = 3`.
         unsafe { signalled(258, 3, hs.as_ptr(), false) }.is_empty(),
         "WAIT_TIMEOUT"
     );
@@ -160,13 +164,16 @@ fn addresses_parse_and_rewrite_in_their_own_family() {
     v4[0..2].copy_from_slice(&AF_INET.to_le_bytes());
     v4[2..4].copy_from_slice(&7777u16.to_be_bytes());
     v4[4..8].copy_from_slice(&[198, 18, 3, 4]);
+    // SAFETY: `v4` is a valid 16-byte sockaddr_in buffer.
     let (a, v6) = unsafe { parse(v4.as_ptr(), 16) }.unwrap();
     assert_eq!(
         (a, v6),
         (SocketAddrV4::new(Ipv4Addr::new(198, 18, 3, 4), 7777), false)
     );
     let to = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 50000);
+    // SAFETY: `v4` is a valid 16-byte sockaddr_in buffer.
     let b = unsafe { rewritten(v4.as_ptr(), 16, to, false) };
+    // SAFETY: `b` is a valid 16-byte sockaddr_in buffer returned by `rewritten`.
     assert_eq!(unsafe { parse(b.as_ptr(), 16) }, Some((to, false)));
 
     let mut v6 = [0u8; 28];
@@ -174,18 +181,24 @@ fn addresses_parse_and_rewrite_in_their_own_family() {
     v6[2..4].copy_from_slice(&7777u16.to_be_bytes());
     v6[8..24].copy_from_slice(&Ipv4Addr::new(198, 19, 1, 2).to_ipv6_mapped().octets());
     assert_eq!(
+        // SAFETY: `v6` is a valid 28-byte sockaddr_in6 buffer.
         unsafe { parse(v6.as_ptr(), 28) },
         Some((SocketAddrV4::new(Ipv4Addr::new(198, 19, 1, 2), 7777), true))
     );
+    // SAFETY: `v6` is a valid 28-byte sockaddr_in6 buffer.
     let b = unsafe { rewritten(v6.as_ptr(), 28, to, true) };
+    // SAFETY: `b` is a valid 28-byte sockaddr_in6 buffer returned by `rewritten`.
     assert_eq!(unsafe { parse(b.as_ptr(), 28) }, Some((to, true)));
     assert_eq!(&b[0..2], &AF_INET6.to_le_bytes());
 
     // A real IPv6 address, a short buffer and null are left alone.
     let mut real6 = v6;
     real6[8..24].copy_from_slice(&std::net::Ipv6Addr::LOCALHOST.octets());
+    // SAFETY: `real6` is a valid 28-byte sockaddr_in6 buffer.
     assert_eq!(unsafe { parse(real6.as_ptr(), 28) }, None);
+    // SAFETY: `v4` has at least 8 readable bytes.
     assert_eq!(unsafe { parse(v4.as_ptr(), 8) }, None);
+    // SAFETY: `parse` explicitly handles null pointers by returning `None`.
     assert_eq!(unsafe { parse(std::ptr::null(), 16) }, None);
 }
 
@@ -195,6 +208,7 @@ fn parse_addr_and_rewritten_addr_handle_ipv6_loopback() {
     v6[0..2].copy_from_slice(&AF_INET6.to_le_bytes());
     v6[2..4].copy_from_slice(&4567u16.to_be_bytes());
     v6[8..24].copy_from_slice(&std::net::Ipv6Addr::LOCALHOST.octets());
+    // SAFETY: `v6` is a valid 28-byte sockaddr_in6 buffer.
     let parsed = unsafe { parse_addr(v6.as_ptr(), 28) };
     assert_eq!(
         parsed,
@@ -214,8 +228,10 @@ fn parse_addr_and_rewritten_addr_handle_ipv6_loopback() {
         0,
         0,
     ));
+    // SAFETY: `v6` is a valid 28-byte sockaddr_in6 buffer.
     let out = unsafe { rewritten_addr(v6.as_ptr(), 28, target, true) }.unwrap();
     assert_eq!(
+        // SAFETY: `out` is a valid 28-byte sockaddr_in6 buffer returned by `rewritten_addr`.
         unsafe { parse_addr(out.as_ptr(), 28) },
         Some((target, true))
     );
@@ -239,11 +255,16 @@ fn gather_wsabufs_combines_slices_and_enforces_limit() {
             buf: b.as_ptr(),
         },
     ];
+    // SAFETY: `bufs` holds 3 valid `WsaBuf` descriptors pointing to live slices or null with len 0.
     let got = unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 64) };
     assert_eq!(got.as_deref(), Some(&b"hello world"[..]));
+    // SAFETY: `bufs` holds 3 valid `WsaBuf` descriptors.
     assert!(unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 5) }.is_none());
+    // SAFETY: `bufs` holds 3 valid `WsaBuf` descriptors.
     assert_eq!(unsafe { wsabufs_total_len(bufs.as_ptr().cast(), 3) }, 11);
+    // SAFETY: `wsabufs_total_len` explicitly checks for null and returns 0.
     assert_eq!(unsafe { wsabufs_total_len(std::ptr::null(), 3) }, 0);
+    // SAFETY: `count` is 0, so no elements are dereferenced.
     assert_eq!(unsafe { wsabufs_total_len(bufs.as_ptr().cast(), 0) }, 0);
 
     // Total length does not cap at broadcast payload limits and saturates on overflow.
@@ -258,6 +279,7 @@ fn gather_wsabufs_combines_slices_and_enforces_limit() {
         },
     ];
     assert_eq!(
+        // SAFETY: `large` holds 2 valid `WsaBuf` structs; `wsabufs_total_len` only reads `len`.
         unsafe { wsabufs_total_len(large.as_ptr().cast(), 2) },
         65_507
     );
@@ -272,6 +294,7 @@ fn gather_wsabufs_combines_slices_and_enforces_limit() {
         },
     ];
     assert_eq!(
+        // SAFETY: `overflow` holds 2 valid `WsaBuf` structs; `wsabufs_total_len` only reads `len`.
         unsafe { wsabufs_total_len(overflow.as_ptr().cast(), 2) },
         u32::MAX
     );
@@ -296,11 +319,13 @@ fn peerparty_connect_in_vlan_mode_still_reaches_ipfwd_target() {
     stand_in[2..4].copy_from_slice(&9093u16.to_be_bytes());
     stand_in[4..8].copy_from_slice(&[198, 19, 1, 2]);
     let fwd_listener = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 54321);
+    // SAFETY: `stand_in` is a valid 16-byte sockaddr_in buffer.
     let expected = unsafe { rewritten(stand_in.as_ptr(), 16, fwd_listener, false) };
 
     // In split-screen (vlan active), a PeerParty caller dialing a 198.18/15 stand-in
     // (such as Photon's wss:// proxy) must still mark the socket as own AND reach the
     // ipfwd target resolver instead of returning early before connect_target/tcp_target.
+    // SAFETY: `stand_in` is a valid 16-byte sockaddr_in buffer.
     let plan = unsafe {
         plan_connect_with(fake_sock, stand_in.as_ptr(), 16, true, true, true, || {
             Some(expected)
@@ -315,6 +340,7 @@ fn peerparty_connect_in_vlan_mode_still_reaches_ipfwd_target() {
     lan[0..2].copy_from_slice(&AF_INET.to_le_bytes());
     lan[2..4].copy_from_slice(&9093u16.to_be_bytes());
     lan[4..8].copy_from_slice(&[192, 168, 1, 50]);
+    // SAFETY: `lan` is a valid 16-byte sockaddr_in buffer.
     let pass = unsafe {
         plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, || {
             tcp_target(lan.as_ptr(), 16)
@@ -367,6 +393,7 @@ fn completed_invokes_fixer_even_without_forwarder() {
     assert!(
         PENDING
             .completed_with(11, true, |s, ptr, len| {
+                // SAFETY: `completed_with` supplies a valid pointer to the pending entry's length.
                 fixed = Some((s, ptr as usize, unsafe { *len }));
             })
             .is_some()
@@ -586,6 +613,7 @@ fn scoped_guard_resets_state_and_recovers_after_panic() {
         lan[0..2].copy_from_slice(&AF_INET.to_le_bytes());
         lan[2..4].copy_from_slice(&9093u16.to_be_bytes());
         lan[4..8].copy_from_slice(&[192, 168, 1, 50]);
+        // SAFETY: `lan` is a valid 16-byte sockaddr_in buffer.
         let _ =
             unsafe { plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, || None) };
         assert!(crate::net::vlan::is_own_socket(fake_sock));

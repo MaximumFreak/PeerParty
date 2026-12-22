@@ -37,10 +37,14 @@ const WSAMSG_SIZE: usize = if cfg!(target_pointer_width = "64") {
 };
 
 /// WSAMSG's name and namelen (the first two fields).
+///
+/// # Safety
+/// If `msg` is non-null, it must point to a valid readable `WSAMSG` structure.
 unsafe fn msg_name(msg: *const u8) -> (*mut u8, *mut i32) {
     if msg.is_null() {
         return (std::ptr::null_mut(), std::ptr::null_mut());
     }
+    // SAFETY: Caller guarantees `msg` points to a valid `WSAMSG` when non-null.
     unsafe {
         (
             std::ptr::read_unaligned(msg.cast::<*mut u8>()),
@@ -50,17 +54,25 @@ unsafe fn msg_name(msg: *const u8) -> (*mut u8, *mut i32) {
 }
 
 /// WSAMSG's lpBuffers and dwBufferCount (offsets 2*ptr and 3*ptr on both x64 and x86).
+///
+/// # Safety
+/// If `msg` is non-null, it must point to a valid readable `WSAMSG` structure.
 unsafe fn msg_buffers(msg: *const u8) -> (*const u8, u32) {
     if msg.is_null() {
         return (std::ptr::null(), 0);
     }
+    // SAFETY: Caller guarantees `msg` points to a valid `WSAMSG` when non-null.
     let bufs =
         unsafe { std::ptr::read_unaligned(msg.add(2 * size_of::<usize>()).cast::<*const u8>()) };
+    // SAFETY: `dwBufferCount` sits at offset `3 * sizeof(usize)` in `WSAMSG`.
     let count = unsafe { std::ptr::read_unaligned(msg.add(3 * size_of::<usize>()).cast::<u32>()) };
     (bufs, count)
 }
 
 /// Calls `f` with a stack copy of `WSAMSG` whose `name`/`namelen` point to `addr`/`len`.
+///
+/// # Safety
+/// `msg` must point to a valid readable `WSAMSG` of `WSAMSG_SIZE` bytes.
 unsafe fn with_wsamsg_addr<R>(
     msg: *const u8,
     addr: *const u8,
@@ -68,6 +80,7 @@ unsafe fn with_wsamsg_addr<R>(
     f: impl FnOnce(*const u8) -> R,
 ) -> R {
     let mut copy = [0u8; WSAMSG_SIZE];
+    // SAFETY: Caller guarantees `msg` is readable for `WSAMSG_SIZE` bytes; `copy` is a local array of the same size.
     unsafe {
         std::ptr::copy_nonoverlapping(msg, copy.as_mut_ptr(), WSAMSG_SIZE);
         std::ptr::write_unaligned(copy.as_mut_ptr().cast::<*const u8>(), addr);
@@ -95,11 +108,13 @@ crate::sys::ffi::ffi_fn! {
             return -1;
         };
         PENDING.overlapped_reused(ov as usize);
+        // SAFETY: Forwarding original `WSAIoctl` arguments to the hooked real function.
         let r = unsafe {
             real.call(s, code, inbuf, inlen, outbuf, outlen, returned, ov, done)
         };
         if r == 0 && crate::net::vlan::active() && !crate::net::vlan::caller_is_peerparty() {
             let _err = LastErrorGuard::new();
+            // SAFETY: `real.call` succeeded so `outbuf` and `returned` hold the Winsock output.
             unsafe { crate::net::vlan::fix_interface_list(code, outbuf, returned) };
         }
         if r == 0
@@ -108,8 +123,10 @@ crate::sys::ffi::ffi_fn! {
             && inlen >= 16
             && !outbuf.is_null()
             && outlen as usize >= std::mem::size_of::<usize>()
+            // SAFETY: Checked `inbuf` is non-null and `inlen >= 16`.
             && unsafe { std::slice::from_raw_parts(inbuf, 16) } == WSAID_CONNECTEX
         {
+            // SAFETY: Checked `outbuf` is non-null and `outlen >= sizeof(usize)`.
             let real = unsafe { std::ptr::read_unaligned(outbuf.cast::<usize>()) };
             // Another provider's ConnectEx (rare: a layered provider on some sockets) is
             // left as it is; ours can only stand in for one.
@@ -117,6 +134,7 @@ crate::sys::ffi::ffi_fn! {
                 && real != detour_connectex as *const () as usize
                 && *HOOKS.real_connectex.get_or_init(|| real) == real
             {
+                // SAFETY: Checked `outbuf` is non-null and `outlen >= sizeof(usize)`.
                 unsafe {
                     std::ptr::write_unaligned(
                         outbuf.cast::<usize>(),
@@ -133,6 +151,7 @@ crate::sys::ffi::ffi_fn! {
             && !outbuf.is_null()
             && outlen as usize >= size_of::<usize>()
         {
+            // SAFETY: Checked `inbuf` is non-null and `inlen >= 16`.
             let id = unsafe { std::slice::from_raw_parts(inbuf, 16) };
             let (slot, ours) = if id == WSAID_WSARECVMSG {
                 (&HOOKS.real_recvmsg, detour_recvmsg as *const () as usize)
@@ -146,8 +165,10 @@ crate::sys::ffi::ffi_fn! {
             } else {
                 return r;
             };
+            // SAFETY: Checked `outbuf` is non-null and `outlen >= sizeof(usize)`.
             let real = unsafe { std::ptr::read_unaligned(outbuf.cast::<usize>()) };
             if real != 0 && real != ours && *slot.get_or_init(|| real) == real {
+                // SAFETY: Checked `outbuf` is non-null and `outlen >= sizeof(usize)`.
                 unsafe { std::ptr::write_unaligned(outbuf.cast::<usize>(), ours) };
             }
         }
@@ -169,18 +190,23 @@ crate::sys::ffi::ffi_fn! {
         let Some(real_addr) = HOOKS.real_connectex.get().copied() else {
             return 0;
         };
+        // SAFETY: `HOOKS.real_connectex` was saved from `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER, WSAID_CONNECTEX)`.
         let real = unsafe { std::mem::transmute::<usize, ConnectEx>(real_addr) };
         PENDING.overlapped_reused(ov as usize);
         let vlan_active = crate::net::vlan::active();
         let own = vlan_active && crate::net::vlan::caller_is_peerparty();
+        // SAFETY: Forwarding the caller's socket and address buffer from `ConnectEx`.
         match unsafe {
             plan_connect_with(s, name, len, vlan_active, own, true, || tcp_target(name, len))
         } {
+            // SAFETY: Forwarding original `ConnectEx` arguments to the real function.
             ConnectPlan::Pass => unsafe { real(s, name, len, send, send_len, sent, ov) },
+            // SAFETY: `buf` is a 28-byte local sockaddr and length is clamped to `ADDR_MAX`.
             ConnectPlan::Rewrite(buf) => unsafe {
                 real(s, buf.as_ptr(), len.min(ADDR_MAX), send, send_len, sent, ov)
             },
             ConnectPlan::Refuse(err) => {
+                // SAFETY: `WSASetLastError` sets the calling thread's Winsock error code.
                 unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
                 0
             }
@@ -201,15 +227,19 @@ crate::sys::ffi::ffi_fn! {
         let Some(real_addr) = HOOKS.real_recvmsg.get().copied() else {
             return -1;
         };
+        // SAFETY: `HOOKS.real_recvmsg` was saved from `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER, WSAID_WSARECVMSG)`.
         let real = unsafe { std::mem::transmute::<usize, WsaRecvMsg>(real_addr) };
+        // SAFETY: Caller passed a valid `WSAMSG` pointer to `WSARecvMsg`.
         let (from, fromlen) = unsafe { msg_name(msg) };
         let track = !ov.is_null()
             && !from.is_null()
             && (STATE.fwd().is_some() || crate::net::vlan::active());
         let mut routine = done;
         if track {
+            // SAFETY: `from` is non-null inside a valid `WSAMSG`; `fromlen` points to its `namelen` field.
             let cap = unsafe { *fromlen };
             let orig = (!done.is_null())
+                // SAFETY: Non-null `done` is the caller's `LPWSAOVERLAPPED_COMPLETION_ROUTINE`.
                 .then(|| unsafe { std::mem::transmute::<*mut u8, Completion>(done) });
             PENDING.note_pending(
                 ov as usize,
@@ -218,6 +248,7 @@ crate::sys::ffi::ffi_fn! {
                     from: from as usize,
                     cap,
                     routine: orig,
+                    // SAFETY: `ov` is non-null and `ov_event` checks readability before dereferencing.
                     event: unsafe { ov_event(ov) },
                 },
             );
@@ -228,10 +259,12 @@ crate::sys::ffi::ffi_fn! {
         } else {
             PENDING.overlapped_reused(ov as usize);
         }
+        // SAFETY: Forwarding `WSARecvMsg` arguments with our optional completion routine shim.
         let r = unsafe { real(s, msg, got, ov, routine) };
         let err = LastErrorGuard::new();
         if r == 0 {
             if !from.is_null() && (!track || PENDING.take_pending(ov as usize).is_some()) {
+                // SAFETY: `from` and `fromlen` belong to the completed `WSARecvMsg` buffer.
                 unsafe { fix_from(s, from, fromlen) };
             }
         } else if track && err.saved() != WSA_IO_PENDING as u32 {
@@ -259,12 +292,17 @@ crate::sys::ffi::ffi_fn! {
         let Some(real_addr) = HOOKS.real_sendmsg.get().copied() else {
             return -1;
         };
+        // SAFETY: `HOOKS.real_sendmsg` was saved from `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER, WSAID_WSASENDMSG)`.
         let real = unsafe { std::mem::transmute::<usize, WsaSendMsg>(real_addr) };
         PENDING.overlapped_reused(ov as usize);
+        // SAFETY: Caller passed a valid `WSAMSG` pointer to `WSASendMsg`.
         let (to, len) = unsafe { msg_name(msg) };
+        // SAFETY: `len` points to `WSAMSG.namelen` when non-null.
         let len = if len.is_null() { 0 } else { unsafe { *len } };
+        // SAFETY: Caller passed a valid `WSAMSG` pointer to `WSASendMsg`.
         let (bufs, count) = unsafe { msg_buffers(msg) };
         let own_udp = resolve_udp_own_in_detour(s, to);
+        // SAFETY: Forwarding validated `WSASendMsg` pointers and buffers through `dispatch_udp_send`.
         unsafe {
             dispatch_udp_send(
                 s,
@@ -310,7 +348,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(real_addr) = HOOKS.real_getacceptexsockaddrs.get().copied() else {
             return;
         };
+        // SAFETY: `HOOKS.real_getacceptexsockaddrs` was saved from `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER, WSAID_GETACCEPTEXSOCKADDRS)`.
         let real = unsafe { std::mem::transmute::<usize, GetAcceptExSockaddrs>(real_addr) };
+        // SAFETY: Forwarding original `GetAcceptExSockaddrs` arguments to the real function.
         unsafe {
             real(
                 buf,
@@ -325,14 +365,18 @@ crate::sys::ffi::ffi_fn! {
         };
         let _err = LastErrorGuard::new();
         if crate::net::vlan::active() && !local_sa.is_null() && !local_sa_len.is_null() {
+            // SAFETY: Checked `local_sa` is non-null and populated by `real`.
             let sa = unsafe { *local_sa };
             if !sa.is_null() {
+                // SAFETY: `sa` and `local_sa_len` point to the local sockaddr output of `GetAcceptExSockaddrs`.
                 unsafe { crate::net::vlan::rewrite_local_addr(INVALID_SOCKET, sa, local_sa_len) };
             }
         }
         if !remote_sa.is_null() && !remote_sa_len.is_null() {
+            // SAFETY: Checked `remote_sa` is non-null and populated by `real`.
             let sa = unsafe { *remote_sa };
             if !sa.is_null() {
+                // SAFETY: `sa` and `remote_sa_len` point to the remote sockaddr output of `GetAcceptExSockaddrs`.
                 unsafe { fix_accepted_peer(INVALID_SOCKET, sa, remote_sa_len) };
             }
         }

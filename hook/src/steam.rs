@@ -102,6 +102,7 @@ mod tests {
         }
         unsafe extern "C" fn fake_analog(out: *mut u8, _: usize, _: u64, _: u64) -> *mut u8 {
             let v: [u8; 16] = [3, 0, 0, 0, 0, 0, 0x80, 0x3F, 0, 0, 0x80, 0xBF, 1, 0, 0, 0];
+            // SAFETY: Test caller passes a valid 16-byte writable buffer `out`.
             unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, 16) };
             out
         }
@@ -118,7 +119,9 @@ mod tests {
         }
         let read = || {
             let mut a = [0u8; 16];
+            // SAFETY: `fake_digital` is registered above with matching ABI.
             let d = unsafe { peerparty_hook_steam::test_util::input_digital(1, 2, 3) };
+            // SAFETY: `a` is a valid 16-byte buffer and `fake_analog` is registered above.
             unsafe { peerparty_hook_steam::test_util::input_analog(a.as_mut_ptr(), 1, 2, 3) };
             (d, a)
         };
@@ -144,6 +147,7 @@ mod tests {
         crate::demonware::set_active();
         let mut included = vec![0x31u8; 24];
         included.extend_from_slice(b"Player\0");
+        // SAFETY: `included` is valid for `included.len()` readable bytes.
         let call = unsafe {
             peerparty_hook_steam::test_util::encrypted_ticket_requested(
                 included.as_ptr(),
@@ -160,6 +164,7 @@ mod tests {
         let mut buf = [0u8; 0x200];
         let mut len = 0u32;
         assert_eq!(
+            // SAFETY: `buf` is writable for `buf.len()` bytes and `len` is valid.
             unsafe {
                 peerparty_hook_steam::test_util::encrypted_ticket(
                     buf.as_mut_ptr(),
@@ -174,6 +179,7 @@ mod tests {
         assert_eq!(p.name, "Player");
         // Too small a buffer is refused, not overrun.
         assert_eq!(
+            // SAFETY: `buf` is writable for at least 8 bytes and `len` is valid.
             unsafe {
                 peerparty_hook_steam::test_util::encrypted_ticket(buf.as_mut_ptr(), 8, &mut len)
             },
@@ -181,9 +187,21 @@ mod tests {
         );
     }
 
-    vmethod! { fn fake_digital_v(_this: usize, out: *mut u8, _i: u64, _a: u64) -> *mut u8 { unsafe { *out = 1; *out.add(1) = 1 }; out } }
-    vmethod! { fn fake_stat_0(_this: usize, _id: u64, _n: *const c_char, out: *mut u8) -> bool { unsafe { *out = 10 }; true } }
-    vmethod! { fn fake_stat_1(_this: usize, _id: u64, _n: *const c_char, out: *mut u8) -> bool { unsafe { *out = 11 }; true } }
+    vmethod! { fn fake_digital_v(_this: usize, out: *mut u8, _i: u64, _a: u64) -> *mut u8 {
+        // SAFETY: Test caller passes a valid 2-byte writable buffer `out`.
+        unsafe { *out = 1; *out.add(1) = 1 };
+        out
+    } }
+    vmethod! { fn fake_stat_0(_this: usize, _id: u64, _n: *const c_char, out: *mut u8) -> bool {
+        // SAFETY: Test caller passes a valid writable byte pointer `out`.
+        unsafe { *out = 10 };
+        true
+    } }
+    vmethod! { fn fake_stat_1(_this: usize, _id: u64, _n: *const c_char, out: *mut u8) -> bool {
+        // SAFETY: Test caller passes a valid writable byte pointer `out`.
+        unsafe { *out = 11 };
+        true
+    } }
 
     #[test]
     fn cpp_steam_input_reads_rest_and_overloads_keep_their_slots() {
@@ -205,12 +223,16 @@ mod tests {
         let real = Box::leak(Box::new(vt.as_ptr() as usize)) as *const usize as usize;
         let proxy = peerparty_hook_steam::test_util::wrap(real, v);
         assert_ne!(proxy, real, "ISteamInput is a stand-in");
+        // SAFETY: `proxy` points to a leaked object whose first word is a valid vtable pointer.
         let pvt = unsafe { *(proxy as *const *const usize) };
+        // SAFETY: Vtable slot `at` holds a `Digital` method matching this target's ABI.
         let f: Digital = unsafe { std::mem::transmute(*pvt.add(at)) };
         let mut d = [0u8; 2];
+        // SAFETY: `proxy` and `d` are valid for the duration of the call.
         unsafe { f(proxy, d.as_mut_ptr(), 1, 2) };
         assert_eq!(d, [1, 1]);
         crate::overlay::set_visible_for_test(true);
+        // SAFETY: `proxy` and `d` are valid for the duration of the call.
         unsafe { f(proxy, d.as_mut_ptr(), 1, 2) };
         crate::overlay::set_visible_for_test(false);
         assert_eq!(d, [0, 1], "released while the overlay shows, still active");
@@ -226,15 +248,19 @@ mod tests {
         let real = Box::leak(Box::new(vt.as_ptr() as usize)) as *const usize as usize;
         let proxy = peerparty_hook_steam::test_util::wrap(real, v);
         assert_ne!(proxy, real, "ISteamUserStats is a stand-in");
+        // SAFETY: `proxy` points to a leaked object whose first word is a valid vtable pointer.
         let pvt = unsafe { *(proxy as *const *const usize) };
         for (i, want) in [(a, 10u8), (b, 11)] {
+            // SAFETY: Vtable slot `i` holds a `Stat` method matching this target's ABI.
             let f: Stat = unsafe { std::mem::transmute(*pvt.add(i)) };
             assert_ne!(
+                // SAFETY: `i` is a valid index within the test vtable.
                 unsafe { *pvt.add(i) },
                 crate::sys::vtable::forward_stub(i).unwrap(),
                 "PeerParty's method in slot {i}"
             );
             let mut out = 0u8;
+            // SAFETY: `proxy`, the C string literal, and `out` are valid for the call.
             assert!(unsafe { f(proxy, 5, c"x".as_ptr(), &mut out) });
             assert_eq!(out, want, "slot {i} reached its own real overload");
         }

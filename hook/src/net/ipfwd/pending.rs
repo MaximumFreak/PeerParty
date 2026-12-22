@@ -59,11 +59,15 @@ pub(super) fn nt_status_ok(internal: usize) -> bool {
 }
 
 /// The event an OVERLAPPED names (0 for none or one we can't read).
+///
+/// # Safety
+/// If `ov` is non-null, it is checked with `sys::read::readable` before reading `hEvent`.
 pub(super) unsafe fn ov_event(ov: *mut u8) -> usize {
     if ov.is_null() || !crate::sys::read::readable(ov as usize, OV_EVENT + size_of::<usize>()) {
         return 0;
     }
     // The low bit only says "no completion port packet" for that call.
+    // SAFETY: Verified `ov` is non-null and readable for `OV_EVENT + sizeof(usize)` bytes.
     unsafe { std::ptr::read_unaligned(ov.add(OV_EVENT).cast::<usize>()) & !1 }
 }
 
@@ -316,6 +320,7 @@ impl PendingState {
 
     /// An overlapped receive finished (`ok`: successfully): its sender is fixed.
     pub(super) fn completed(&self, ov: usize, ok: bool) -> Option<Pending> {
+        // SAFETY: `finish_pending` checks `from` readability for `cap` bytes before calling `fix_from`.
         self.completed_with(ov, ok, |s, from, fromlen| unsafe {
             fix_from(s, from, fromlen)
         })
@@ -334,6 +339,7 @@ impl PendingState {
     /// A completion on socket `s`: only a receive noted on that socket is taken.
     pub(super) fn completed_on(&self, s: usize, ov: usize, ok: bool) -> Option<Pending> {
         let p = self.take_pending_on(s, ov)?;
+        // SAFETY: `finish_pending` checks `from` readability for `cap` bytes before calling `fix_from`.
         Some(finish_pending(p, ok, |sock, from, fromlen| unsafe {
             fix_from(sock, from, fromlen)
         }))
@@ -356,6 +362,7 @@ impl PendingState {
         };
         for ov in candidates {
             if crate::sys::read::readable(ov, size_of::<usize>()) {
+                // SAFETY: Verified `ov` is readable for `sizeof(usize)` bytes; volatile read observes completion status.
                 let st = unsafe { std::ptr::read_volatile(ov as *const usize) };
                 if st != STATUS_PENDING {
                     self.completed(ov, nt_status_ok(st));
@@ -432,6 +439,7 @@ pub fn overlapped_result(ov: usize, ok: bool) {
 fn socket_like(h: usize) -> bool {
     use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
     let _err = LastErrorGuard::new();
+    // SAFETY: `GetFileType` accepts any handle value after rejecting 0 and INVALID_HANDLE_VALUE.
     h != 0 && h != usize::MAX && unsafe { GetFileType(h as _) } == FILE_TYPE_PIPE
 }
 
@@ -443,6 +451,10 @@ pub(super) fn should_wrap_io(
     callback != 0 && active && is_socket()
 }
 
+/// Wraps a `CreateThreadpoolIo` callback so completed receives fix their sender before the game runs.
+///
+/// # Safety
+/// Arguments must be forwarded directly from a `CreateThreadpoolIo` call, with `callback` pointing to a valid `PTP_WIN32_IO_CALLBACK` when non-zero.
 unsafe fn wrap_tp_io(
     slot: &DetourSlot<CreateTpIo>,
     file: usize,
@@ -458,13 +470,17 @@ unsafe fn wrap_tp_io(
         STATE.fwd().is_some() || crate::net::vlan::active(),
         || socket_like(file),
     ) {
+        // SAFETY: Forwarding original `CreateThreadpoolIo` arguments to the hooked real function.
         return unsafe { real.call(file, callback, context, env) };
     }
+    // SAFETY: Caller guarantees non-zero `callback` is a valid `TpIoCallback` function pointer.
     let callback = unsafe { std::mem::transmute::<usize, TpIoCallback>(callback) };
     let wrap = Box::into_raw(Box::new(TpWrap { callback, context }));
+    // SAFETY: Calling real `CreateThreadpoolIo` with `tp_io_shim` and our heap-allocated `TpWrap` context.
     let io = unsafe { real.call(file, tp_io_shim as *const () as usize, wrap as usize, env) };
     if io == 0 {
         // Not made: nothing will call it.
+        // SAFETY: `real.call` failed so `wrap` was never handed to the thread pool and can be dropped.
         drop(unsafe { Box::from_raw(wrap) });
     }
     io
@@ -480,6 +496,7 @@ crate::sys::ffi::ffi_fn! {
         context: usize,
         env: usize,
     ) -> usize {
+        // SAFETY: Forwarding original `CreateThreadpoolIo` arguments to `wrap_tp_io`.
         unsafe { wrap_tp_io(&HOOKS.create_tp_io, file, callback, context, env) }
     }
 }
@@ -491,6 +508,7 @@ crate::sys::ffi::ffi_fn! {
         context: usize,
         env: usize,
     ) -> usize {
+        // SAFETY: Forwarding original `kernel32!CreateThreadpoolIo` arguments to `wrap_tp_io`.
         unsafe { wrap_tp_io(&HOOKS.create_tp_io_k32, file, callback, context, env) }
     }
 }
@@ -504,8 +522,10 @@ crate::sys::ffi::ffi_fn! {
         bytes: usize,
         io: usize,
     ) {
+        // SAFETY: `context` is the leaked `Box<TpWrap>` installed by `wrap_tp_io`.
         let w = unsafe { &*(context as *const TpWrap) };
         PENDING.completed(ov as usize, result == 0);
+        // SAFETY: Invoking the original game callback with its saved context and completion parameters.
         unsafe { (w.callback)(instance, w.context, ov, result, bytes, io) };
     }
 }
@@ -526,14 +546,17 @@ crate::sys::ffi::ffi_fn! {
             STATE.fwd().is_some() || crate::net::vlan::active(),
             || socket_like(file),
         ) {
+            // SAFETY: Forwarding original `BindIoCompletionCallback` arguments to the hooked real function.
             return unsafe { real.call(file, routine, flags) };
         }
         if *HOOKS.bind_routine.get_or_init(|| routine) != routine {
             if !HOOKS.bind_second_routine_said.swap(true, Ordering::Relaxed) {
                 log!("ipfwd: BindIoCompletionCallback with a second routine: its receives keep a loopback sender");
             }
+            // SAFETY: Forwarding original `BindIoCompletionCallback` arguments to the hooked real function.
             return unsafe { real.call(file, routine, flags) };
         }
+        // SAFETY: Installing `bind_shim` in place of the single saved `bind_routine`.
         unsafe { real.call(file, bind_shim as *const () as usize, flags) }
     }
 }
@@ -544,9 +567,11 @@ crate::sys::ffi::ffi_fn! {
         let Some(routine) = HOOKS.bind_routine.get().copied() else {
             return;
         };
+        // SAFETY: `HOOKS.bind_routine` was saved from `BindIoCompletionCallback` as `LPOVERLAPPED_COMPLETION_ROUTINE`.
         let f = unsafe {
             std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32, *mut u8)>(routine)
         };
+        // SAFETY: Forwarding the completion parameters to the original routine.
         unsafe { f(err, bytes, ov) };
     }
 }
@@ -561,6 +586,7 @@ crate::sys::ffi::ffi_fn! {
         // The sender, unless another way of collecting it fixed it already.
         PENDING.completed(ov as usize, err == 0);
         if let Some(f) = PENDING.take_routine(ov as usize) {
+            // SAFETY: Invoking the original `LPWSAOVERLAPPED_COMPLETION_ROUTINE` saved for `ov`.
             unsafe { f(err, bytes, ov, flags) };
         }
     }
@@ -577,8 +603,10 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.getqueued.get() else {
             return 0;
         };
+        // SAFETY: Forwarding original `GetQueuedCompletionStatus` arguments to the hooked real function.
         let r = unsafe { real.call(port, bytes, key, ov, ms) };
         if PENDING.any_pending() && !ov.is_null() {
+            // SAFETY: Checked `ov` is non-null and populated by `real.call`.
             let o = unsafe { *ov };
             if !o.is_null() {
                 let _err = LastErrorGuard::new();
@@ -601,10 +629,13 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.getqueued_ex.get() else {
             return 0;
         };
+        // SAFETY: Forwarding original `GetQueuedCompletionStatusEx` arguments to the hooked real function.
         let r = unsafe { real.call(port, entries, count, removed, ms, alertable) };
         if r != 0 && PENDING.any_pending() && !entries.is_null() && !removed.is_null() {
             let _err = LastErrorGuard::new();
+            // SAFETY: `real.call` succeeded and `removed` is non-null; clamped to `count`.
             let n = unsafe { *removed }.min(count) as usize;
+            // SAFETY: `entries` holds at least `n` initialized `OverlappedEntry` items written by `real.call`.
             for e in unsafe { std::slice::from_raw_parts(entries, n) } {
                 PENDING.completed(e.ov as usize, nt_status_ok(e.internal));
             }
@@ -624,6 +655,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.wsagetresult.get() else {
             return 0;
         };
+        // SAFETY: Forwarding original `WSAGetOverlappedResult` arguments to the hooked real function.
         let r = unsafe { real.call(s, ov, bytes, wait, flags) };
         if PENDING.any_pending() {
             let err = LastErrorGuard::new();

@@ -37,6 +37,7 @@ pub fn clean_code(s: &str) -> Option<String> {
 
 /// The clipboard's text, if it has any.
 pub fn clipboard_text() -> Option<String> {
+    // SAFETY: Standard Win32 clipboard read sequence; locks only valid non-null handle returned by `GetClipboardData`, bounds read by `GlobalSize`, and unlocks/closes on exit.
     unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             return None;
@@ -63,6 +64,7 @@ pub fn clipboard_text() -> Option<String> {
 /// Puts `text` on the clipboard.
 pub fn set_clipboard(text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: Standard Win32 clipboard write sequence; copies exactly `wide.len()` UTF-16 units into the newly allocated buffer, transfers ownership to `SetClipboardData` on success, and frees on failure.
     unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             return false;
@@ -105,6 +107,7 @@ fn key(vk: u16, scan: u16, flags: u32) -> INPUT {
 }
 
 fn send(inputs: &[INPUT]) {
+    // SAFETY: `inputs` is a valid contiguous slice of `INPUT` structs with matching element size.
     unsafe {
         SendInput(
             inputs.len() as u32,
@@ -115,6 +118,7 @@ fn send(inputs: &[INPUT]) {
 }
 
 fn scan(vk: u32) -> u16 {
+    // SAFETY: `MapVirtualKeyW` takes only plain integer values.
     unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) as u16 }
 }
 
@@ -125,6 +129,7 @@ fn type_char(c: char) {
     let mut utf16 = [0u16; 2];
     let units = c.encode_utf16(&mut utf16);
     let found = if units.len() == 1 {
+        // SAFETY: `VkKeyScanW` takes only a plain UTF-16 code unit.
         unsafe { VkKeyScanW(units[0]) }
     } else {
         -1
@@ -142,6 +147,7 @@ fn type_char(c: char) {
         return;
     }
     // Caps Lock flips what Shift does to letters.
+    // SAFETY: `GetKeyState` takes only a virtual key code.
     let caps = unsafe { GetKeyState(i32::from(VK_CAPITAL)) } & 1 != 0;
     let shift = (mods & 1 != 0) != (caps && c.is_ascii_alphabetic());
     let shift_scan = scan(u32::from(VK_SHIFT));
@@ -162,6 +168,7 @@ fn game_in_front() -> bool {
         GetForegroundWindow, GetWindowThreadProcessId,
     };
     let mut pid = 0u32;
+    // SAFETY: `GetForegroundWindow` returns a window handle or null, and `pid` is a valid writable local.
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
     pid == std::process::id()
 }
@@ -183,6 +190,7 @@ fn post_char(hwnd: usize, c: char) {
     let mut utf16 = [0u16; 2];
     let units = c.encode_utf16(&mut utf16);
     let found = if units.len() == 1 {
+        // SAFETY: `VkKeyScanW` takes only a plain UTF-16 code unit.
         unsafe { VkKeyScanW(units[0]) }
     } else {
         -1
@@ -199,6 +207,7 @@ fn post_char(hwnd: usize, c: char) {
     let shift_sc = scan(u32::from(VK_SHIFT));
     let mark = peerparty_protocol::session::FORWARDED_KEY;
     let h = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: `PostMessageW` validates `h` and takes only integer `wParam`/`lParam` arguments.
     unsafe {
         if shift {
             PostMessageW(
@@ -287,6 +296,7 @@ mod tests {
     /// Shift goes down around an uppercase letter or `_`, not around the rest.
     #[test]
     fn shifted_characters_need_shift() {
+        // SAFETY: `VkKeyScanW` takes only a plain UTF-16 code unit.
         let scan = |c: char| unsafe { VkKeyScanW(c as u16) };
         assert!(!shifted(-1));
         assert!(shifted(0x0141), "Shift+A, as VkKeyScanW gives it");

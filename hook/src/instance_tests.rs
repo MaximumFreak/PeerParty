@@ -1,0 +1,131 @@
+use super::*;
+
+use crate::sys::win::wide;
+
+#[test]
+fn renames_only_single_instance_mutexes_once() {
+    // SAFETY: `GetCurrentProcessId` is always safe to call and returns this process's ID.
+    let pid = unsafe { GetCurrentProcessId() };
+    let unity = wide("Some Studio-SingleInstanceMutex-SomeGameApp");
+    let got = rename(unity.as_ptr(), "test", false).expect("renamed");
+    let got = String::from_utf16(&got[..got.len() - 1]).unwrap();
+    assert_eq!(
+        got,
+        format!("Some Studio-SingleInstanceMutex-SomeGameApp-peerparty-{pid}")
+    );
+    assert!(rename(wide(&got).as_ptr(), "test", false).is_none());
+    assert!(rename(wide("Local\\SomethingElse").as_ptr(), "test", false).is_none());
+    assert!(single_instance("Global\\SpaceGame_Instance", "launcher"));
+    assert!(single_instance("engine_singleton_mutex", "spacegame"));
+    assert!(single_instance("SpaceGameRunning", "spacegame"));
+    assert!(
+        !single_instance("Steam3Master_SharedMemLock", "steam3master"),
+        "a store's own"
+    );
+    assert!(!single_instance("Global\\EOSOverlayInstance", "spacegame"));
+    assert!(!single_instance("DBWinMutex", "spacegame"));
+    assert!(!single_instance("Local\\RenderLock", "spacegame"));
+    assert!(rename(std::ptr::null(), "test", true).is_none());
+    // A program named `game` doesn't make Windows' GameInput or Game Bar objects its own.
+    assert!(!single_instance("Local\\GameInputRedistSvcMutex", "game"));
+    assert!(!single_instance("GameBarPresenceWriter", "game"));
+    assert!(single_instance("Local\\GameLauncherRunning", "game"));
+    assert!(
+        !single_instance("Local\\peerparty-frame-7-0102", "frame"),
+        "PeerParty's own mappings"
+    );
+    // An object remembered from a prior Create* in this process is renamed case-insensitively
+    // (treating Local\Foo and Foo as the same session-local object, while keeping Global\ distinct).
+    remember_renamed("Local\\CustomSyncLock");
+    assert!(was_renamed_by_us("local\\customsynclock"));
+    assert!(was_renamed_by_us("CustomSyncLock"));
+    assert!(!was_renamed_by_us("Global\\CustomSyncLock"));
+    let again = rename(wide("CustomSyncLock").as_ptr(), "test", true).expect("renamed via own");
+    let again = String::from_utf16(&again[..again.len() - 1]).unwrap();
+    assert_eq!(again, format!("CustomSyncLock-peerparty-{pid}"));
+    // Failed Create* calls do not populate RENAMED.
+    let fail_name = wide("NeverCreatedLock");
+    note_created(fail_name.as_ptr(), true, 0);
+    assert!(!was_renamed_by_us("NeverCreatedLock"));
+}
+
+#[test]
+fn pid_detection_skips_per_process_names_only() {
+    assert!(contains_pid("Local\\SM0:7108:168:WilStaging_02", 7108));
+    assert!(contains_pid("Crashpad_7108_Lock", 7108));
+    assert!(contains_pid("7108", 7108));
+    assert!(!contains_pid("Local\\SM0:11124:168:WilStaging_02", 7108));
+    assert!(!contains_pid(
+        "Global\\{52817108-3561-4705-820a-2b3b78be92ba}",
+        7108
+    ));
+    assert!(!contains_pid("engine_7108x_mutex", 7108));
+    assert!(!contains_pid("app_42_lock", 42));
+}
+
+#[test]
+fn caller_classification_isolates_game_modules_only() {
+    let dirs = vec![r"c:\games\space game\".to_string()];
+    assert_eq!(
+        classify_path(r"c:\games\space game\spacegame.exe", &dirs),
+        Caller::Game
+    );
+    assert_eq!(
+        classify_path(r"c:\games\space game\bin\launcher.dll", &dirs),
+        Caller::Game
+    );
+    assert_eq!(
+        classify_path(r"c:\windows\system32\kernelbase.dll", &dirs),
+        Caller::Passed
+    );
+    assert_eq!(
+        classify_path(r"c:\windows\syswow64\kernel32.dll", &dirs),
+        Caller::Passed
+    );
+    assert_eq!(
+        classify_path(r"c:\games\space game\vcruntime140.dll", &dirs),
+        Caller::Passed
+    );
+    assert_eq!(
+        classify_path(r"c:\windows\system32\d3d9.dll", &dirs),
+        Caller::Other
+    );
+    assert_eq!(
+        classify_path(
+            r"c:\windows\system32\driverstore\filerepository\nv\nvd3dum.dll",
+            &dirs
+        ),
+        Caller::Other
+    );
+    assert_eq!(
+        classify_path(r"c:\games\space game\bin\steam_api.dll", &dirs),
+        Caller::Other
+    );
+    assert_eq!(
+        classify_path(r"c:\games\space game\bin\libcef.dll", &dirs),
+        Caller::Other
+    );
+    assert_eq!(
+        classify_path(r"c:\program files (x86)\steam\steamclient.dll", &dirs),
+        Caller::Other
+    );
+}
+
+#[test]
+fn noting_a_found_object_keeps_the_games_last_error() {
+    assert!(shared_on_purpose("Local\\Steam3Master_SharedMemLock"));
+    assert!(!shared_on_purpose("Local\\{0F2A}Lock"));
+    let name = wide("Local\\SomeGameStartupLock");
+    for (err, open) in [(ERROR_ALREADY_EXISTS, false), (0, true), (5, false)] {
+        // SAFETY: `SetLastError` only updates thread-local Win32 error state.
+        unsafe { SetLastError(err) };
+        found("CreateMutexW", name.as_ptr(), false, 1, open);
+        // SAFETY: `GetLastError` only reads thread-local Win32 error state.
+        assert_eq!(unsafe { GetLastError() }, err);
+    }
+    // SAFETY: `SetLastError` only updates thread-local Win32 error state.
+    unsafe { SetLastError(ERROR_ALREADY_EXISTS) };
+    found("CreateMutexW", std::ptr::null(), false, 1, false);
+    // SAFETY: `GetLastError` only reads thread-local Win32 error state.
+    assert_eq!(unsafe { GetLastError() }, ERROR_ALREADY_EXISTS);
+}
