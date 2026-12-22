@@ -123,6 +123,14 @@ jobs:
           command: check licenses bans sources advisories
           arguments: --locked
 
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+
+      - name: Run cargo-machete (unused dependencies)
+        run: cargo machete
+
   win-core:
     name: Windows Tests (core)
     needs: changes
