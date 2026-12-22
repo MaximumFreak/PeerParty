@@ -98,6 +98,7 @@ struct ComGuard(bool);
 impl Drop for ComGuard {
     fn drop(&mut self) {
         if self.0 {
+            // SAFETY: Balances the successful `CoInitializeEx` call on this thread.
             unsafe { CoUninitialize() };
         }
     }
@@ -115,15 +116,19 @@ fn hook_existing() -> usize {
         return 0;
     };
     // Initialize COM on fresh worker threads (S_OK or S_FALSE: this call's to undo).
+    // SAFETY: Standard ole32 COM initialization with null reserved pointer off the loader lock.
     let _com = ComGuard(unsafe { CoInitializeEx(std::ptr::null(), 0) } >= 0);
     let create = |instance: isize, version: u32, iid: &[u8; 16], out: &mut usize| -> i32 {
         match DETOURS.create.get() {
+            // SAFETY: Calls the real `DirectInput8Create` trampoline with valid stack out-pointer.
             Some(h) => unsafe { h.call(instance, version, iid, out, 0) },
+            // SAFETY: `export` is the `DirectInput8Create` address from `dinput8.dll` matching `Create`.
             None => unsafe {
                 std::mem::transmute::<usize, Create>(export)(instance, version, iid, out, 0)
             },
         }
     };
+    // SAFETY: `GetModuleHandleW(null)` returns the current executable module handle with no ownership transfer.
     let instance =
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) }
             as isize;
@@ -138,7 +143,9 @@ fn hook_existing() -> usize {
         // IDirectInput8::CreateDevice (slot 3), the real one when hooked.
         let mut dev_ptr = 0usize;
         let made = match real_create_device(di) {
+            // SAFETY: `di` is a live `IDirectInput8` pointer; calls the real `CreateDevice` trampoline.
             Some(h) => unsafe { h.call(di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0) },
+            // SAFETY: Slot 3 of `IDirectInput8` matches `CreateDevice`.
             None => unsafe {
                 std::mem::transmute::<usize, CreateDevice>(slot(di, 3))(
                     di,
@@ -272,6 +279,7 @@ fn hook_device_slots(v: [usize; 8]) -> usize {
 
 fn finish_create_di(hr: i32, out: *mut usize, label: &str, suffix: &str) -> i32 {
     if hr >= 0 && !out.is_null() {
+        // SAFETY: `out` is non-null and the real DirectInput creation call succeeded.
         let di = unsafe { *out };
         if di != 0 {
             let n = hook_input_object(di);
@@ -292,6 +300,7 @@ crate::sys::ffi::ffi_fn! {
         iid: *const [u8; 16],
         out: *mut usize,
     ) -> i32 {
+        // SAFETY: Forwards the caller's `DllGetClassObject` arguments to the real export.
         let hr = DETOURS
             .class_object
             .call_or(E_FAIL, |h| unsafe { h.call(clsid, iid, out) });
@@ -299,11 +308,15 @@ crate::sys::ffi::ffi_fn! {
             && !clsid.is_null()
             && !iid.is_null()
             && !out.is_null()
+            // SAFETY: `out`, `clsid`, and `iid` are non-null and `DllGetClassObject` succeeded.
             && unsafe { *out } != 0
+            // SAFETY: `clsid` is non-null and points to a 16-byte GUID per COM ABI.
             && unsafe { *clsid } == CLSID_DIRECTINPUT8
+            // SAFETY: `iid` is non-null and points to a 16-byte GUID per COM ABI.
             && unsafe { *iid } == IID_ICLASSFACTORY
             && !DETOURS.class_create.is_armed()
         {
+            // SAFETY: `out` is non-null and holds a live `IClassFactory` pointer.
             let factory = unsafe { *out };
             // IClassFactory::CreateInstance is slot 3.
             arm_detour(
@@ -328,9 +341,11 @@ crate::sys::ffi::ffi_fn! {
         iid: *const [u8; 16],
         out: *mut usize,
     ) -> i32 {
+        // SAFETY: Forwards the caller's `IClassFactory::CreateInstance` arguments to the real method.
         let hr = DETOURS
             .class_create
             .call_or(E_FAIL, |h| unsafe { h.call(this, outer, iid, out) });
+        // SAFETY: `iid` is non-null and points to a 16-byte GUID per COM ABI.
         if hr >= 0 && !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
             return finish_create_di(
                 hr,
@@ -345,7 +360,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
+        // SAFETY: Forwards the caller's `DirectInput8Create` arguments to the real export.
         let hr = DETOURS.create.call_or(E_FAIL, |h| unsafe { h.call(instance, version, iid, out, outer) });
+        // SAFETY: `iid` is non-null and points to a 16-byte GUID per DirectInput ABI.
         if !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
             return finish_create_di(hr, out, "DirectInput8Create", "IDirectInput8 methods hooked (its devices' once the first is made)");
         }
@@ -355,6 +372,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
+        // SAFETY: Forwards the caller's `DirectInputCreateEx` arguments to the real export.
         let hr = DETOURS.create_ex.call_or(E_FAIL, |h| unsafe { h.call(instance, version, iid, out, outer) });
         finish_create_di(hr, out, "DirectInputCreateEx", "IDirectInput methods hooked")
     }
@@ -362,6 +380,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_a(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
+        // SAFETY: Forwards the caller's `DirectInputCreateA` arguments to the real export.
         let hr = DETOURS.create_a.call_or(E_FAIL, |h| unsafe { h.call(instance, version, out, outer) });
         finish_create_di(hr, out, "DirectInputCreateA", "IDirectInput methods hooked")
     }
@@ -369,6 +388,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_w(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
+        // SAFETY: Forwards the caller's `DirectInputCreateW` arguments to the real export.
         let hr = DETOURS.create_w.call_or(E_FAIL, |h| unsafe { h.call(instance, version, out, outer) });
         finish_create_di(hr, out, "DirectInputCreateW", "IDirectInput methods hooked")
     }
@@ -385,15 +405,20 @@ pub(super) fn is_enum_joystick_candidate(dev_type: u32) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_one(inst: *const u8, rf: usize) -> i32 {
+        // SAFETY: `enum_devices` passes `&mut ctx` as `rf` for the duration of the synchronous `EnumDevices` call.
         let ctx = unsafe { &mut *(rf as *mut EnumCtx) };
         // DIDEVICEINSTANCE: dwSize, guidInstance (4), guidProduct (20), dwDevType (36).
+        // SAFETY: DirectInput guarantees `inst` points to a valid `DIDEVICEINSTANCE` struct (dwDevType at offset 36).
         let ty = unsafe { *(inst.add(36) as *const u32) };
+        // SAFETY: `guidInstance` sits at offset 4 inside the valid `DIDEVICEINSTANCE` struct.
         if is_enum_joystick_candidate(ty) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
             ctx.dropped += 1;
             // DIENUM_CONTINUE.
             return 1;
         }
+        // SAFETY: `ctx.callback` is the original non-null `LPDIENUMDEVICESCALLBACK` supplied to `EnumDevices`.
         let f: unsafe extern "system" fn(*const u8, usize) -> i32 = unsafe { std::mem::transmute(ctx.callback) };
+        // SAFETY: Invokes the caller's original enumeration callback with its `ctx.context`.
         unsafe { f(inst, ctx.context) }
     }
 }
@@ -447,6 +472,7 @@ fn is_dinput_carrier_anchor(info: &Dev, guid: *const [u8; 16]) -> bool {
         return (anchor.inst != 0 && h.inst == anchor.inst)
             || (anchor.key != 0 && h.key == anchor.key);
     }
+    // SAFETY: Checked `!guid.is_null()`, and `guid` points to a valid 16-byte GUID.
     !guid.is_null() && allow_standby_guid(unsafe { &*guid })
 }
 
@@ -460,6 +486,7 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
         return false;
     };
     let mut d = 0usize;
+    // SAFETY: `ctx.di` is a live `IDirectInput` interface and `guid` is valid for the duration of `enum_one`.
     if unsafe { real.call(ctx.di, guid, &mut d, 0) } < 0 || d == 0 {
         return false;
     }
@@ -488,6 +515,7 @@ fn enum_devices(i: usize, this: usize, kind: u32, cb: usize, rf: usize, flags: u
         return E_FAIL;
     };
     if cb == 0 || !matches!(topology(), Policy::Virtual(_)) {
+        // SAFETY: Forwards the caller's `EnumDevices` arguments to the real method.
         return unsafe { h.call(this, kind, cb, rf, flags) };
     }
     let mut ctx = EnumCtx {
@@ -496,6 +524,7 @@ fn enum_devices(i: usize, this: usize, kind: u32, cb: usize, rf: usize, flags: u
         di: this,
         dropped: 0,
     };
+    // SAFETY: `enum_one` matches `LPDIENUMDEVICESCALLBACK`, and `ctx` outlives the synchronous `EnumDevices` call.
     let hr = unsafe {
         h.call(
             this,
@@ -530,10 +559,13 @@ fn create_device(
     let Some(h) = DETOURS.create_device.hooks[i].get() else {
         return E_FAIL;
     };
+    // SAFETY: Forwards the caller's `CreateDevice` arguments to the real method.
     let hr = unsafe { h.call(this, guid, out, outer) };
+    // SAFETY: `out` is non-null and the real `CreateDevice` call succeeded.
     if hr < 0 || out.is_null() || unsafe { *out } == 0 {
         return hr;
     }
+    // SAFETY: Checked `out` is non-null and holds a non-zero live device pointer.
     let made = unsafe { *out };
     let n = hook_device_object(made);
     if n > 0 {
@@ -586,6 +618,7 @@ fn create_device(
                 hid.pid
             );
             release(made);
+            // SAFETY: `out` is non-null and writable; clearing it after releasing `made`.
             unsafe { *out = 0 };
             return DIERR_DEVICENOTREG;
         }

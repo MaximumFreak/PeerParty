@@ -157,11 +157,14 @@ crate::sys::ffi::ffi_fn! {
         let Some(h) = DETOURS.pos_ex.get() else { return JOYERR_UNPLUGGED };
         let joy = which(id);
         match joy {
+            // SAFETY: Forwards the caller's `joyGetPosEx` arguments verbatim to the real entry point.
             Joy::Real => unsafe { h.call(id, info) },
             Joy::Absent => JOYERR_UNPLUGGED,
             Joy::Rest | Joy::Pad(_) => {
                 // JOYINFOEX: dwSize, dwFlags, then the words `pack_ex` fills.
+                // SAFETY: Caller passes a valid `JOYINFOEX*` (or null); if null or too small, forward verbatim.
                 if info.is_null() || unsafe { *info } < 52 {
+                    // SAFETY: Forwards the caller's `joyGetPosEx` arguments verbatim.
                     return unsafe { h.call(id, info) };
                 }
                 let words = pack_ex(match &joy {
@@ -169,6 +172,7 @@ crate::sys::ffi::ffi_fn! {
                     _ => None,
                 });
                 for (i, w) in words.into_iter().enumerate() {
+                    // SAFETY: `*info >= 52` guarantees indices `2..11` (bytes `8..44`) are within `JOYINFOEX`.
                     unsafe { *info.add(2 + i) = w };
                 }
                 JOYERR_NOERROR
@@ -182,10 +186,12 @@ crate::sys::ffi::ffi_fn! {
         let Some(h) = DETOURS.pos.get() else { return JOYERR_UNPLUGGED };
         let joy = which(id);
         match joy {
+            // SAFETY: Forwards the caller's `joyGetPos` arguments verbatim to the real entry point.
             Joy::Real => unsafe { h.call(id, info) },
             Joy::Absent => JOYERR_UNPLUGGED,
             Joy::Rest | Joy::Pad(_) => {
                 if info.is_null() {
+                    // SAFETY: Forwards the null pointer to the real `joyGetPos` for its standard error code.
                     return unsafe { h.call(id, info) };
                 }
                 let w = pack_ex(match &joy {
@@ -194,6 +200,7 @@ crate::sys::ffi::ffi_fn! {
                 });
                 // JOYINFO: X, Y, Z, buttons (the first four).
                 for (i, v) in [w[0], w[1], w[2], w[6] & 0xF].into_iter().enumerate() {
+                    // SAFETY: Non-null `info` points to a writable `JOYINFO` (4 `u32` words).
                     unsafe { *info.add(i) = v };
                 }
                 JOYERR_NOERROR
@@ -217,6 +224,7 @@ fn fill_standby_caps(out: *mut u8, size: u32, wide: bool) -> bool {
     if out.is_null() || (size as usize) < min_size {
         return false;
     }
+    // SAFETY: Caller passes a writable `JOYCAPS` buffer of at least `size` bytes (`size >= min_size`).
     let buf = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
     buf.fill(0);
     // Microsoft Xbox 360 Controller VID/PID.
@@ -264,6 +272,7 @@ fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide
         if joy == Joy::Absent {
             return JOYERR_UNPLUGGED;
         }
+        // SAFETY: Forwards the caller's `joyGetDevCaps` arguments verbatim to the real entry point.
         let rc = unsafe { h.call(id, caps, size) };
         if rc != JOYERR_NOERROR
             && matches!(joy, Joy::Rest | Joy::Pad(_))
@@ -273,6 +282,7 @@ fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide
         }
         return rc;
     }
+    // SAFETY: Forwards the `UINT_PTR(-1)` control-panel query verbatim to the real entry point.
     unsafe { h.call(id, caps, size) }
 }
 

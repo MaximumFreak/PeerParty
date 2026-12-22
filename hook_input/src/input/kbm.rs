@@ -253,12 +253,14 @@ crate::sys::ffi::ffi_fn! {
                 if suppress_key_state_hotkey(vkey, real_shift_down) {
                     return 0;
                 }
+                // SAFETY: Forwards `vkey` verbatim to the hooked `GetAsyncKeyState`.
                 GLOBALS.detours.kbm.async_key.call_or(0, |h| unsafe { h.call(vkey) })
             }
             KbmPolicy::BlockAll => {
                 if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
                     0
                 } else {
+                    // SAFETY: Forwards `vkey` verbatim to the hooked `GetAsyncKeyState`.
                     let answer = GLOBALS.detours.kbm.async_key.call_or(0, |h| unsafe { h.call(vkey) });
                     note_key_answer(0, vkey, answer);
                     answer
@@ -292,6 +294,7 @@ pub(super) fn toggle_of(vkey: i32) -> i16 {
         .kbm
         .key_state
         .get()
+        // SAFETY: Forwards a lock-key virtual key code verbatim to the hooked `GetKeyState`.
         .map_or(0, |h| unsafe { h.call(vkey) })
         & 1
 }
@@ -306,12 +309,14 @@ crate::sys::ffi::ffi_fn! {
                 if suppress_key_state_hotkey(vkey, real_shift_down) {
                     return 0;
                 }
+                // SAFETY: Forwards `vkey` verbatim to the hooked `GetKeyState`.
                 GLOBALS.detours.kbm.key_state.call_or(0, |h| unsafe { h.call(vkey) })
             }
             KbmPolicy::BlockAll => {
                 if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
                     toggle_of(vkey)
                 } else {
+                    // SAFETY: Forwards `vkey` verbatim to the hooked `GetKeyState`.
                     let answer = GLOBALS.detours.kbm.key_state.call_or(0, |h| unsafe { h.call(vkey) });
                     note_key_answer(1, vkey, answer);
                     answer
@@ -363,22 +368,28 @@ crate::sys::ffi::ffi_fn! {
         }
         match policy() {
             Policy::PassThrough => {
+                // SAFETY: Forwards the caller's 256-byte `GetKeyboardState` buffer pointer verbatim.
                 let rc = GLOBALS.detours.kbm.keyboard_state.call_or(0, |h| unsafe { h.call(out) });
                 if rc != 0 {
+                    // SAFETY: `out` is non-null and Win32 `GetKeyboardState` requires a writable 256-byte buffer.
                     mask_keyboard_state_hotkeys(unsafe { std::slice::from_raw_parts_mut(out, 256) }, real_shift_down);
                 }
                 rc
             }
             Policy::BlockAll => {
                 if shm::attached() {
+                    // SAFETY: `out` is non-null and writable for 256 bytes per `GetKeyboardState` contract.
                     unsafe { std::ptr::write_bytes(out, 0, 256) };
                     for vk in [0x14, 0x90, 0x91] {
+                        // SAFETY: `vk` is in `0..256`, within the caller's 256-byte buffer.
                         unsafe { *out.add(vk) = toggle_of(vk as i32) as u8 };
                     }
                     1
                 } else {
+                    // SAFETY: Forwards the caller's 256-byte `GetKeyboardState` buffer pointer verbatim.
                     let rc = GLOBALS.detours.kbm.keyboard_state.call_or(0, |h| unsafe { h.call(out) });
                     if rc != 0 {
+                        // SAFETY: `out` is non-null and writable for 256 bytes per `GetKeyboardState` contract.
                         let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
                         mask_keyboard_state_hotkeys(buf, real_shift_down);
                         if overlay::visible() {
@@ -399,6 +410,7 @@ crate::sys::ffi::ffi_fn! {
                 if !KBM_STATE.told_keyboard_state.swap(true, Ordering::Relaxed) {
                     log!("input: the game reads GetKeyboardState (keyboard active={})", snap.keyboard.active);
                 }
+                // SAFETY: `out` is non-null and writable for 256 bytes per `GetKeyboardState` contract.
                 let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
                 for (vk, slot) in buf.iter_mut().enumerate() {
                     *slot = if virtual_async_key_state(vk as i32, &snap) < 0 { 0x80 } else { 0 } | toggle_of(vk as i32) as u8;
@@ -424,7 +436,9 @@ pub(super) const OFF_WINDOW: (i32, i32) = (-32000, -32000);
 /// Calls the real (unhooked) Win32 `GetCursorPos` directly.
 pub(super) fn real_cursor_pos(pt: *mut POINT) -> i32 {
     match GLOBALS.detours.kbm.cursor_pos.get() {
+        // SAFETY: Forwards `pt` verbatim to the hooked `GetCursorPos`.
         Some(h) => unsafe { h.call(pt) },
+        // SAFETY: Forwards `pt` verbatim to Win32 `GetCursorPos`.
         None => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(pt) },
     }
 }
@@ -443,6 +457,7 @@ crate::sys::ffi::ffi_fn! {
         {
             if snap.mouse.active {
                 let (x, y) = cursor::now(&snap);
+                // SAFETY: `pt` is a non-null writable `POINT` pointer from `GetCursorPos`.
                 unsafe {
                     (*pt).x = x;
                     (*pt).y = y;
@@ -457,14 +472,17 @@ crate::sys::ffi::ffi_fn! {
             cursor::reset_anchor_base();
             let last = KBM_STATE.last_cursor.load(Ordering::Relaxed);
             let (x, y) = if last != u64::MAX { (last as u32 as i32, (last >> 32) as u32 as i32) } else { OFF_WINDOW };
+            // SAFETY: `pt` is a non-null writable `POINT` pointer from `GetCursorPos`.
             unsafe {
                 (*pt).x = x;
                 (*pt).y = y;
             }
             return 1;
         }
+        // SAFETY: Forwards `pt` verbatim to the hooked `GetCursorPos`.
         let rc = GLOBALS.detours.kbm.cursor_pos.call_or(0, |h| unsafe { h.call(pt) });
         if block_all && rc != 0 && !pt.is_null() {
+            // SAFETY: `GetCursorPos` returned non-zero with a non-null `pt`.
             let at = unsafe { *pt };
             note_cursor_answer(at.x, at.y);
         }
@@ -512,6 +530,7 @@ crate::sys::ffi::ffi_fn! {
             .detours
             .kbm
             .send_input
+            // SAFETY: Forwards the caller's `SendInput` arguments verbatim when not contained.
             .call_or(0, |h| unsafe { h.call(c_inputs, p_inputs, cb_size) })
     }
 }
@@ -553,8 +572,11 @@ mod tests {
             ..Default::default()
         }));
         let dummy = [0u8; 40];
+        // SAFETY: Under `Policy::Virtual`, `send_input` returns without dereferencing `p_inputs`.
         let accepted = unsafe { send_input(2, dummy.as_ptr(), 40) };
+        // SAFETY: Under `Policy::Virtual`, `send_input` handles null `p_inputs` without dereferencing it.
         let rejected_null = unsafe { send_input(2, std::ptr::null(), 40) };
+        // SAFETY: Under `Policy::Virtual`, `send_input` handles zero count without dereferencing `p_inputs`.
         let rejected_zero = unsafe { send_input(0, dummy.as_ptr(), 40) };
         *test_policy().lock() = None;
 

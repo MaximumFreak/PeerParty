@@ -23,12 +23,16 @@ const ANALOG_MATCH_TOL: f32 = 0.15;
 /// A reading's `IGameInputDevice` pointer (AddRef'd; caller must `release`), through the
 /// v0 reading interface (`GetDevice`, slot 6) or v4 fallback (`GetDevice`, slot 5).
 pub(super) fn raw_device_of(reading: usize) -> Option<usize> {
+    // SAFETY: Queries `reading` for the v0 or v4 `IGameInputReading` COM interface.
     let (r, slot_idx) = unsafe { query(reading, &IID_READING_V0) }
         .map(|r| (r, 6))
+        // SAFETY: Fallback query for v4 `IGameInputReading` COM interface.
         .or_else(|| unsafe { query(reading, &IID_READING_V4) }.map(|r| (r, 5)))?;
+    // SAFETY: `r` is a live `IGameInputReading` pointer with `GetDevice` at `slot_idx`.
     let get: unsafe extern "system" fn(usize, *mut usize) =
         unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(slot_idx)) };
     let mut dev = 0usize;
+    // SAFETY: `r` is live and `dev` is a writable stack out-pointer.
     unsafe { get(r, &mut dev) };
     release(r);
     (dev != 0).then_some(dev)
@@ -45,13 +49,16 @@ pub(super) fn device_of(reading: usize) -> Option<usize> {
 
 /// `IGameInputReading::GetInputKind` (slot 3 on both v0 and v4).
 pub(super) fn reading_input_kind(reading: usize) -> u32 {
+    // SAFETY: Queries `reading` for the v0 or v4 `IGameInputReading` interface.
     let Some(r) =
         (unsafe { query(reading, &IID_READING_V0).or_else(|| query(reading, &IID_READING_V4)) })
     else {
         return 0;
     };
+    // SAFETY: Slot 3 on both v0 and v4 `IGameInputReading` is `GetInputKind`.
     let get: unsafe extern "system" fn(usize) -> u32 =
         unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(3)) };
+    // SAFETY: `r` is a live `IGameInputReading` interface pointer.
     let kind = unsafe { get(r) };
     release(r);
     kind
@@ -60,12 +67,17 @@ pub(super) fn reading_input_kind(reading: usize) -> u32 {
 /// `IGameInputDevice`'s supported `GameInputKind` bitmask (v0 `GetDeviceInfo` slot 3, or
 /// v4 `GetSupportedInput` slot 12).
 pub(super) fn device_supported_input(device: usize) -> Option<u32> {
+    // SAFETY: Queries `device` for `IGameInputDevice` v0.
     if let Some(d) = unsafe { query(device, &IID_DEVICE_V0) } {
+        // SAFETY: Slot 3 on v0 `IGameInputDevice` is `GetDeviceInfo`.
         let get_info: unsafe extern "system" fn(usize) -> *const u8 =
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(3)) };
+        // SAFETY: `d` is a live v0 `IGameInputDevice` pointer.
         let info = unsafe { get_info(d) };
         let supported = if !info.is_null() {
+            // SAFETY: `GameInputDeviceInfo` begins with `uint16_t infoSize`.
             let info_size = unsafe { *(info as *const u16) };
+            // SAFETY: Checked `info_size >= 108`, so `supportedInput` at offset 104 is in bounds.
             (info_size >= 108).then(|| unsafe { *(info.add(104) as *const u32) })
         } else {
             None
@@ -75,9 +87,12 @@ pub(super) fn device_supported_input(device: usize) -> Option<u32> {
             return supported;
         }
     }
+    // SAFETY: Queries `device` for `IGameInputDevice` v4.
     if let Some(d) = unsafe { query(device, &IID_DEVICE_V4) } {
+        // SAFETY: Slot 12 on v4 `IGameInputDevice` is `GetSupportedInput`.
         let get_supported: unsafe extern "system" fn(usize) -> u32 =
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(12)) };
+        // SAFETY: `d` is a live v4 `IGameInputDevice` pointer.
         let supported = unsafe { get_supported(d) };
         release(d);
         return Some(supported);
@@ -95,10 +110,13 @@ pub(super) fn device_is_controller(device: usize) -> bool {
 /// slot 19, or `v1::GetDeviceInfo` slot 3 `pnpPath`). Returns `None` on v0-only runtimes
 /// or when the device reports no path.
 pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
+    // SAFETY: Queries `device` for `IGameInputDevice` v4.
     if let Some(d) = unsafe { query(device, &IID_DEVICE_V4) } {
+        // SAFETY: Slot 19 on v4 `IGameInputDevice` is `GetPnpPath`.
         let get_pnp: unsafe extern "system" fn(usize, u32, *mut u8) -> u32 =
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(19)) };
         let mut buf = [0u8; 512];
+        // SAFETY: `buf` is writable for `buf.len()` bytes.
         let n = unsafe { get_pnp(d, buf.len() as u32, buf.as_mut_ptr()) };
         let key = if n > 0 && (n as usize) <= buf.len() {
             let slice = &buf[..n as usize];
@@ -109,6 +127,7 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
                 .filter(|&k| k != 0)
         } else if (n as usize) > buf.len() && n <= 4096 {
             let mut big = vec![0u8; n as usize];
+            // SAFETY: `big` is allocated with length `n`.
             let n2 = unsafe { get_pnp(d, n, big.as_mut_ptr()) };
             if n2 > 0 && (n2 as usize) <= big.len() {
                 let slice = &big[..n2 as usize];
@@ -128,12 +147,16 @@ pub(super) fn device_pnp_key(device: usize) -> Option<u64> {
             return key;
         }
     }
+    // SAFETY: Queries `device` for `IGameInputDevice` v1.
     if let Some(d) = unsafe { query(device, &IID_DEVICE_V1) } {
+        // SAFETY: Slot 3 on v1 `IGameInputDevice` is `GetDeviceInfo`.
         let get_info: unsafe extern "system" fn(usize, *mut *const DeviceInfoV1Prefix) -> i32 =
             unsafe { std::mem::transmute(*(*(d as *const *const usize)).add(3)) };
         let mut info: *const DeviceInfoV1Prefix = std::ptr::null();
+        // SAFETY: `d` is live and `info` is a writable stack out-pointer.
         let hr = unsafe { get_info(d, &mut info) };
         let key = if hr >= 0 && !info.is_null() {
+            // SAFETY: `info` is non-null and points to a valid `GameInputDeviceInfo` prefix.
             let p = unsafe { (*info).pnp_path };
             if !p.is_null() {
                 crate::sys::read::utf8(p as usize, 4096)
@@ -200,12 +223,16 @@ pub(super) fn own_kbm_reading(reading: usize, kind_hint: u32, snap: &InputSnapsh
 /// A reading's gamepad state (`GetGamepadState`, slot 22 of v0 or slot 18 of v4); `None`
 /// for a reading that isn't a gamepad's.
 pub(super) fn gamepad_state(reading: usize) -> Option<GamepadState> {
+    // SAFETY: Queries `reading` for v0 `IGameInputReading`.
     let (r, slot_idx) = unsafe { query(reading, &IID_READING_V0) }
         .map(|r| (r, 22))
+        // SAFETY: Fallback query for v4 `IGameInputReading`.
         .or_else(|| unsafe { query(reading, &IID_READING_V4) }.map(|r| (r, 18)))?;
+    // SAFETY: `slot_idx` is `GetGamepadState` on the matching interface version.
     let get: unsafe extern "system" fn(usize, *mut GamepadState) -> bool =
         unsafe { std::mem::transmute(*(*(r as *const *const usize)).add(slot_idx)) };
     let mut s = GamepadState::default();
+    // SAFETY: `r` is live and `s` is a writable stack out-struct.
     let ok = unsafe { get(r, &mut s) };
     release(r);
     ok.then_some(s)
@@ -217,22 +244,29 @@ pub(super) fn gamepad_state(reading: usize) -> Option<GamepadState> {
 pub(super) fn controller_has_input(reading: usize) -> bool {
     // v0: buttonCount=10, buttonState=11, switchCount=12, switchState=13.
     // v4: buttonCount=8, buttonState=9, switchCount=10, switchState=11.
+    // SAFETY: Queries `reading` for v0 or v4 `IGameInputReading`.
     let (r, btn_cnt_slot, btn_state_slot, sw_cnt_slot, sw_state_slot) =
         if let Some(r) = unsafe { query(reading, &IID_READING_V0) } {
             (r, 10, 11, 12, 13)
+        // SAFETY: Fallback query for v4 `IGameInputReading`.
         } else if let Some(r) = unsafe { query(reading, &IID_READING_V4) } {
             (r, 8, 9, 10, 11)
         } else {
             return false;
         };
+    // SAFETY: `r` is a live COM interface pointer whose first word is its vtable pointer.
     let vt = unsafe { *(r as *const *const usize) };
+    // SAFETY: `btn_cnt_slot` is `GetControllerButtonCount` on the queried interface version.
     let get_btn_cnt: unsafe extern "system" fn(usize) -> u32 =
         unsafe { std::mem::transmute(*vt.add(btn_cnt_slot)) };
+    // SAFETY: `r` is live.
     let btn_cnt = (unsafe { get_btn_cnt(r) } as usize).min(64);
     if btn_cnt > 0 {
+        // SAFETY: `btn_state_slot` is `GetControllerButtonState`.
         let get_btn_state: unsafe extern "system" fn(usize, u32, *mut bool) -> u32 =
             unsafe { std::mem::transmute(*vt.add(btn_state_slot)) };
         let mut buttons = [false; 64];
+        // SAFETY: `buttons` is writable for `btn_cnt <= 64` booleans.
         let got = (unsafe { get_btn_state(r, btn_cnt as u32, buttons.as_mut_ptr()) } as usize)
             .min(btn_cnt);
         if buttons[..got].iter().any(|&b| b) {
@@ -240,13 +274,17 @@ pub(super) fn controller_has_input(reading: usize) -> bool {
             return true;
         }
     }
+    // SAFETY: `sw_cnt_slot` is `GetControllerSwitchCount`.
     let get_sw_cnt: unsafe extern "system" fn(usize) -> u32 =
         unsafe { std::mem::transmute(*vt.add(sw_cnt_slot)) };
+    // SAFETY: `r` is live.
     let sw_cnt = (unsafe { get_sw_cnt(r) } as usize).min(8);
     if sw_cnt > 0 {
+        // SAFETY: `sw_state_slot` is `GetControllerSwitchState`.
         let get_sw_state: unsafe extern "system" fn(usize, u32, *mut u32) -> u32 =
             unsafe { std::mem::transmute(*vt.add(sw_state_slot)) };
         let mut switches = [0u32; 8];
+        // SAFETY: `switches` is writable for `sw_cnt <= 8` `u32` values.
         let got =
             (unsafe { get_sw_state(r, sw_cnt as u32, switches.as_mut_ptr()) } as usize).min(sw_cnt);
         if switches[..got].iter().any(|&sw| sw != 0) {
@@ -482,6 +520,7 @@ pub(super) fn note_seen_device(dev_id: usize, device: usize, timestamp: u64, sta
                 s.timestamp = timestamp;
                 s.status = status;
             } else if seen.len() < 32 {
+                // SAFETY: `device` is a live `IGameInputDevice` pointer retained in `STATE.seen_devices`.
                 unsafe { add_ref(device) };
                 seen.push(SeenDevice {
                     id: dev_id,

@@ -138,21 +138,33 @@ static EVENT_PROXY_VTBL: EventProxyVtbl = EventProxyVtbl {
     invoke: proxy_invoke,
 };
 
+/// Calls `IUnknown::AddRef` on `obj` if non-zero.
+///
+/// # Safety
+/// If non-zero, `obj` must be a valid, live COM interface pointer.
 pub(super) unsafe fn add_ref_raw(obj: usize) {
     if obj != 0 {
+        // SAFETY: Caller guarantees `obj` is a valid COM interface pointer; slot 1 is `AddRef`.
         let f: unsafe extern "system" fn(usize) -> u32 =
             unsafe { std::mem::transmute(slot(obj, 1)) };
+        // SAFETY: `obj` is a valid live COM interface pointer.
         unsafe { f(obj) };
     }
 }
 
+/// Calls `IUnknown::QueryInterface` on `obj` for `iid`, returning `0` on failure or null `obj`.
+///
+/// # Safety
+/// If non-zero, `obj` must be a valid, live COM interface pointer.
 pub(super) unsafe fn query_interface_raw(obj: usize, iid: &[u8; 16]) -> usize {
     if obj == 0 {
         return 0;
     }
+    // SAFETY: Caller guarantees `obj` is a valid COM interface pointer; slot 0 is `QueryInterface`.
     let qi: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
         unsafe { std::mem::transmute(slot(obj, 0)) };
     let mut out = 0usize;
+    // SAFETY: `obj`, `iid`, and `&mut out` satisfy the `QueryInterface` ABI contract.
     if unsafe { qi(obj, iid, &mut out) } >= 0 {
         out
     } else {
@@ -165,17 +177,21 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return -2147467261i32; // E_POINTER
         }
+        // SAFETY: `out` is non-null and writable per `QueryInterface`.
         unsafe { *out = 0 };
         if this.is_null() || iid.is_null() {
             return -2147467262i32; // E_NOINTERFACE
         }
+        // SAFETY: `iid` is non-null and points to a 16-byte GUID.
         let want = unsafe { *iid };
+        // SAFETY: `this` is a live `EventProxy` COM pointer allocated by `wrap_event_handler`.
         let p = unsafe { &*this };
         // Only answer IIDs backed by our 4-slot vtable, and only claim `IAgileObject` when
         // the wrapped delegate is itself agile (so STA delegates keep apartment marshaling).
         let accept = want == IID_IUNKNOWN
             || want == p.expected_iid
             || (want == IID_IAGILEOBJECT && {
+                // SAFETY: `p.inner` is a live AddRef'd COM delegate pointer.
                 let probe = unsafe { query_interface_raw(p.inner, &IID_IAGILEOBJECT) };
                 if probe != 0 {
                     release(probe);
@@ -185,7 +201,9 @@ crate::sys::ffi::ffi_fn! {
                 }
             });
         if accept {
+            // SAFETY: `this` is a live `EventProxy` pointer.
             unsafe { proxy_add_ref(this) };
+            // SAFETY: `out` is non-null and writable.
             unsafe { *out = this as usize };
             0
         } else {
@@ -199,6 +217,7 @@ crate::sys::ffi::ffi_fn! {
         if this.is_null() {
             return 0;
         }
+        // SAFETY: `this` is a live `EventProxy` allocated by `wrap_event_handler`.
         unsafe { (*this).refs.fetch_add(1, Ordering::Relaxed) + 1 }
     }
 }
@@ -208,8 +227,10 @@ crate::sys::ffi::ffi_fn! {
         if this.is_null() {
             return 0;
         }
+        // SAFETY: `this` is a live `EventProxy` allocated by `wrap_event_handler`.
         let prev = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) };
         if prev == 1 {
+            // SAFETY: Reference count hit zero; `this` was allocated via `Box::into_raw`.
             let boxed = unsafe { Box::from_raw(this) };
             release(boxed.inner);
             0
@@ -224,6 +245,7 @@ crate::sys::ffi::ffi_fn! {
         if this.is_null() {
             return -2147467259i32; // E_FAIL
         }
+        // SAFETY: `this` is a live `EventProxy` pointer held by the caller during `Invoke`.
         let p = unsafe { &*this };
         if item != 0 {
             (p.on_item)(item);
@@ -231,8 +253,10 @@ crate::sys::ffi::ffi_fn! {
         if p.inner == 0 {
             return 0;
         }
+        // SAFETY: `p.inner` is a live `ITypedEventHandler` delegate; slot 3 is `Invoke`.
         let f: unsafe extern "system" fn(usize, usize, usize) -> i32 =
             unsafe { std::mem::transmute(slot(p.inner, 3)) };
+        // SAFETY: Forwards `Invoke(sender, item)` to the wrapped delegate.
         unsafe { f(p.inner, sender, item) }
     }
 }
@@ -245,6 +269,7 @@ pub(super) fn wrap_event_handler(
     if inner == 0 {
         return 0;
     }
+    // SAFETY: `inner` is a live WinRT event handler delegate being retained by `EventProxy`.
     unsafe { add_ref_raw(inner) };
     Box::into_raw(Box::new(EventProxy {
         vtbl: &EVENT_PROXY_VTBL,
@@ -256,27 +281,38 @@ pub(super) fn wrap_event_handler(
 }
 
 /// Queries `IWeakReferenceSource::GetWeakReference` on a WinRT COM object (`0` if unsupported).
+///
+/// # Safety
+/// If non-zero, `obj` must be a valid, live WinRT COM object pointer.
 pub(super) unsafe fn get_weak_ref(obj: usize) -> usize {
+    // SAFETY: Caller guarantees `obj` is a valid WinRT COM object pointer.
     let src = unsafe { query_interface_raw(obj, &IID_IWEAK_REFERENCE_SOURCE) };
     if src == 0 {
         return 0;
     }
+    // SAFETY: `src` is a live `IWeakReferenceSource`; slot 3 is `GetWeakReference`.
     let get_weak: unsafe extern "system" fn(usize, *mut usize) -> i32 =
         unsafe { std::mem::transmute(slot(src, 3)) };
     let mut weak = 0usize;
+    // SAFETY: `src` is live and `&mut weak` is a valid writable out-pointer.
     let ok = unsafe { get_weak(src, &mut weak) } >= 0;
     release(src);
     if ok { weak } else { 0 }
 }
 
 /// Returns `true` iff the WinRT object referenced by `IWeakReference` `weak` is still alive.
+///
+/// # Safety
+/// If non-zero, `weak` must be a valid, live `IWeakReference` COM pointer.
 pub(super) unsafe fn weak_ref_alive(weak: usize) -> bool {
     if weak == 0 {
         return false;
     }
+    // SAFETY: Caller guarantees `weak` is a live `IWeakReference`; slot 3 is `Resolve`.
     let resolve: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
         unsafe { std::mem::transmute(slot(weak, 3)) };
     let mut resolved = 0usize;
+    // SAFETY: `weak` is live and `&IID_IINSPECTABLE` / `&mut resolved` satisfy `Resolve`.
     let hr = unsafe { resolve(weak, &IID_IINSPECTABLE, &mut resolved) };
     if hr >= 0 && resolved != 0 {
         release(resolved);
@@ -286,16 +322,23 @@ pub(super) unsafe fn weak_ref_alive(weak: usize) -> bool {
     }
 }
 
+/// Returns the first item of an `IVectorView<T>` (`view`), or `None` if empty or invalid.
+///
+/// # Safety
+/// If non-zero, `view` must be a valid, live `IVectorView<T>` COM pointer.
 pub(super) unsafe fn first_in_view(view: usize) -> Option<usize> {
     if view == 0 {
         return None;
     }
+    // SAFETY: Caller guarantees `view` is a live `IVectorView`; slot 7 is `get_Size`.
     let size: unsafe extern "system" fn(usize, *mut u32) -> i32 =
         unsafe { std::mem::transmute(slot(view, 7)) };
+    // SAFETY: Caller guarantees `view` is a live `IVectorView`; slot 6 is `GetAt`.
     let at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
         unsafe { std::mem::transmute(slot(view, 6)) };
     let mut n = 0u32;
     let mut item = 0usize;
+    // SAFETY: `view` is live, `&mut n` / `&mut item` are valid out-pointers, and `n > 0` guards `GetAt(0)`.
     let found = unsafe { size(view, &mut n) } >= 0
         && n > 0
         && unsafe { at(view, 0, &mut item) } >= 0
@@ -303,16 +346,24 @@ pub(super) unsafe fn first_in_view(view: usize) -> Option<usize> {
     found.then_some(item)
 }
 
+/// Calls vector-view getter slot `getter` on `statics` and returns the first element, if any.
+///
+/// # Safety
+/// If non-zero, `statics` must be a valid, live WinRT statics COM pointer whose vtable slot
+/// `getter` returns an `IVectorView<T>*`.
 pub(super) unsafe fn first_of(statics: usize, getter: usize) -> Option<usize> {
     if statics == 0 {
         return None;
     }
+    // SAFETY: Caller guarantees `statics` is live and `getter` is a valid `IVectorView` getter slot.
     let get: unsafe extern "system" fn(usize, *mut usize) -> i32 =
         unsafe { std::mem::transmute(slot(statics, getter)) };
     let mut view = 0usize;
+    // SAFETY: `statics` is live and `&mut view` is a valid writable out-pointer.
     if unsafe { get(statics, &mut view) } < 0 || view == 0 {
         return None;
     }
+    // SAFETY: `view` was returned by the getter with a live reference.
     let item = unsafe { first_in_view(view) };
     release(view);
     item

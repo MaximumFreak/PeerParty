@@ -148,7 +148,9 @@ pub fn read_kbm_fast() -> Option<(
     if v.is_null() {
         return None;
     }
+    // SAFETY: Views are heap-allocated once and never freed during process lifetime.
     let (base, size) = unsafe { ((*v).base, (*v).size) };
+    // SAFETY: `open` validated the mapping alignment, size, and magic.
     let header = unsafe { InputHeader::from_raw(base as *const u8, size) }?;
     let mode = header.mode();
     if mode != InputMode::Virtual {
@@ -156,6 +158,7 @@ pub fn read_kbm_fast() -> Option<(
     }
     let flags = header.flags.load(Ordering::Acquire);
     let kb = if size >= FAST_KB_OFFSET + FAST_KB_SIZE
+        // SAFETY: Mapping stays live for process lifetime and size covers `FastKeyboardBlock`.
         && let Some(fk) = unsafe { FastKeyboardBlock::from_mapping(base as *const u8, size) }
         && let Some(k) = fk.read()
     {
@@ -164,6 +167,7 @@ pub fn read_kbm_fast() -> Option<(
         read_from(header)?.keyboard
     };
     let mouse = if size >= FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE
+        // SAFETY: Mapping stays live for process lifetime and size covers `FastMouseBlock`.
         && let Some(fm) = unsafe { FastMouseBlock::from_mapping(base as *const u8, size) }
         && let Some(m) = fm.read()
     {
@@ -225,6 +229,7 @@ pub fn cursor_channel() -> Option<&'static CursorChannel> {
     if v.is_null() {
         return None;
     }
+    // SAFETY: Views are heap-allocated once and never freed during process lifetime.
     let (base, size, writable) = unsafe { ((*v).base, (*v).size, (*v).writable) };
     if !writable || size < CURSOR_CHANNEL_OFFSET + CURSOR_CHANNEL_SIZE {
         return None;
@@ -243,6 +248,7 @@ pub fn cursor_bitmap() -> Option<&'static CursorBitmapSlot> {
     if v.is_null() {
         return None;
     }
+    // SAFETY: Views are heap-allocated once and never freed during process lifetime.
     let (base, size, writable) = unsafe { ((*v).base, (*v).size, (*v).writable) };
     if !writable || size < CURSOR_BITMAP_OFFSET + CURSOR_BITMAP_SLOT_SIZE {
         return None;
@@ -260,10 +266,12 @@ pub fn fast_mouse() -> Option<&'static FastMouseBlock> {
     if v.is_null() {
         return None;
     }
+    // SAFETY: Views are heap-allocated once and never freed during process lifetime.
     let (base, size, writable) = unsafe { ((*v).base, (*v).size, (*v).writable) };
     if !writable || size < FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE {
         return None;
     }
+    // SAFETY: Mapping stays live for process lifetime and size covers `FastMouseBlock`.
     unsafe { FastMouseBlock::from_mapping(base as *const u8, size) }
 }
 
@@ -276,7 +284,9 @@ pub fn compositor_hwnd() -> u64 {
     if v.is_null() {
         return 0;
     }
+    // SAFETY: Views are heap-allocated once and never freed during process lifetime.
     let (base, size) = unsafe { ((*v).base, (*v).size) };
+    // SAFETY: `open` validated the mapping alignment, size, and magic.
     let Some(h) = (unsafe { InputHeader::from_raw(base as *const u8, size) }) else {
         return 0;
     };
@@ -296,6 +306,7 @@ pub fn read() -> Option<InputSnapshot> {
     if v.is_null() {
         return None;
     }
+    // SAFETY: Views are heap-allocated once and never freed during process lifetime.
     let (base, size) = unsafe { ((*v).base, (*v).size) };
     // SAFETY: `open` validated alignment, size, and magic, and views stay mapped.
     let header = unsafe { InputHeader::from_raw(base as *const u8, size) }?;
@@ -304,18 +315,21 @@ pub fn read() -> Option<InputSnapshot> {
         return Some(snap);
     }
     if size >= FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE
+        // SAFETY: Mapping stays live for process lifetime and size covers `FastMouseBlock`.
         && let Some(fm) = unsafe { FastMouseBlock::from_mapping(base as *const u8, size) }
         && let Some(m) = fm.read()
     {
         snap.mouse = m;
     }
     if size >= FAST_KB_OFFSET + FAST_KB_SIZE
+        // SAFETY: Mapping stays live for process lifetime and size covers `FastKeyboardBlock`.
         && let Some(fk) = unsafe { FastKeyboardBlock::from_mapping(base as *const u8, size) }
         && let Some(k) = fk.read()
     {
         snap.keyboard = k;
     }
     if size >= MULTI_PADS_OFFSET + MULTI_PADS_SIZE
+        // SAFETY: Mapping stays live for process lifetime and size covers `MultiPadsBlock`.
         && let Some(mp) = unsafe { MultiPadsBlock::from_mapping(base as *const u8, size) }
     {
         let pseq = mp.pad_seq.load(Ordering::Acquire);
@@ -497,12 +511,14 @@ fn open(name: &str) -> Option<(usize, usize, bool)> {
         None => {
             let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
             let (map, access, writable) = {
+                // SAFETY: `wide` is NUL-terminated UTF-16.
                 let rw =
                     unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, wide.as_ptr()) };
                 if !rw.is_null() {
                     (rw, FILE_MAP_READ | FILE_MAP_WRITE, true)
                 } else {
                     (
+                        // SAFETY: `wide` is NUL-terminated UTF-16.
                         unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) },
                         FILE_MAP_READ,
                         false,
@@ -512,7 +528,9 @@ fn open(name: &str) -> Option<(usize, usize, bool)> {
             if map.is_null() {
                 return None;
             }
+            // SAFETY: `map` is a valid file mapping handle returned by `OpenFileMappingW`.
             let view = unsafe { MapViewOfFile(map, access, 0, 0, 0) };
+            // SAFETY: `map` is no longer needed once mapped.
             unsafe { windows_sys::Win32::Foundation::CloseHandle(map) };
             (view.Value as usize, usize::MAX, writable)
         }
@@ -520,7 +538,9 @@ fn open(name: &str) -> Option<(usize, usize, bool)> {
     if base == 0 {
         return None;
     }
+    // SAFETY: `MEMORY_BASIC_INFORMATION` is a plain Win32 struct where all-zero is valid.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `base` is non-null mapped address and `info` has exact struct size.
     let got = unsafe {
         VirtualQuery(
             base as *const _,
@@ -536,6 +556,7 @@ fn open(name: &str) -> Option<(usize, usize, bool)> {
     // SAFETY: mapped and readable for `size` bytes.
     let header = unsafe { InputHeader::from_raw(base as *const u8, size) };
     if !header.is_some_and(InputHeader::valid_magic) {
+        // SAFETY: `base` was mapped by `MapViewOfFile` above and is not yet published.
         unsafe {
             windows_sys::Win32::System::Memory::UnmapViewOfFile(
                 windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
@@ -554,11 +575,13 @@ fn open_mapping(name: &str) -> Option<(usize, usize, bool)> {
     };
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let (map, access, writable) = {
+        // SAFETY: `wide` is NUL-terminated UTF-16.
         let rw = unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, wide.as_ptr()) };
         if !rw.is_null() {
             (rw, FILE_MAP_READ | FILE_MAP_WRITE, true)
         } else {
             (
+                // SAFETY: `wide` is NUL-terminated UTF-16.
                 unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) },
                 FILE_MAP_READ,
                 false,
@@ -568,7 +591,9 @@ fn open_mapping(name: &str) -> Option<(usize, usize, bool)> {
     if map.is_null() {
         return None;
     }
+    // SAFETY: `map` is a valid file mapping handle returned by `OpenFileMappingW`.
     let view = unsafe { MapViewOfFile(map, access, 0, 0, 0) };
+    // SAFETY: `map` is no longer needed once mapped.
     unsafe { windows_sys::Win32::Foundation::CloseHandle(map) };
     Some((view.Value as usize, usize::MAX, writable))
 }
@@ -588,6 +613,7 @@ fn map_file(path: &str) -> Option<(usize, usize, bool)> {
     };
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     let (file, writable) = {
+        // SAFETY: `wide` is NUL-terminated UTF-16 and all handle/security args are null.
         let rw = unsafe {
             CreateFileW(
                 wide.as_ptr(),
@@ -602,6 +628,7 @@ fn map_file(path: &str) -> Option<(usize, usize, bool)> {
         if rw != INVALID_HANDLE_VALUE {
             (rw, true)
         } else {
+            // SAFETY: `wide` is NUL-terminated UTF-16 and all handle/security args are null.
             let ro = unsafe {
                 CreateFileW(
                     wide.as_ptr(),
@@ -620,8 +647,10 @@ fn map_file(path: &str) -> Option<(usize, usize, bool)> {
         return None;
     }
     let mut len = 0i64;
+    // SAFETY: `file` is a valid file handle and `len` is a writable stack out-pointer.
     let sized = unsafe { GetFileSizeEx(file, &mut len) } != 0 && len >= INPUT_BLOCK_SIZE as i64;
     let map = if sized {
+        // SAFETY: `file` is valid and `sized` verified its length covers `INPUT_BLOCK_SIZE`.
         unsafe {
             CreateFileMappingW(
                 file,
@@ -639,10 +668,12 @@ fn map_file(path: &str) -> Option<(usize, usize, bool)> {
     } else {
         std::ptr::null_mut()
     };
+    // SAFETY: `file` is no longer needed once the mapping is created (or failed).
     unsafe { CloseHandle(file) };
     if map.is_null() {
         return None;
     }
+    // SAFETY: `map` is a valid file mapping handle returned by `CreateFileMappingW`.
     let view = unsafe {
         MapViewOfFile(
             map,
@@ -656,6 +687,7 @@ fn map_file(path: &str) -> Option<(usize, usize, bool)> {
             0,
         )
     };
+    // SAFETY: `map` is no longer needed once mapped.
     unsafe { CloseHandle(map) };
     Some((
         view.Value as usize,
@@ -699,6 +731,7 @@ mod tests {
         };
         writer.publish(&want);
         let bytes: Vec<u8> = (0..INPUT_BLOCK_SIZE / 4)
+            // SAFETY: `writer` is a live `InputHeader` covering `INPUT_BLOCK_SIZE` bytes of aligned `u32` words.
             .flat_map(|i| unsafe {
                 (*(&writer as *const InputHeader as *const u32).add(i)).to_le_bytes()
             })
@@ -713,10 +746,12 @@ mod tests {
         .to_env_string();
         let (base, size, _writable) = open(&backing).expect("file input block maps");
         assert_eq!(size, INPUT_BLOCK_SIZE);
+        // SAFETY: `open` returned a valid mapped `InputHeader` of `INPUT_BLOCK_SIZE` bytes.
         let reader = unsafe { InputHeader::from_raw(base as *const u8, size) }.unwrap();
         let got = read_from(reader).unwrap();
         assert_eq!(got.mode, InputMode::Virtual);
         assert_eq!(got.pad, want.pad);
+        // SAFETY: `base` was mapped by `open` above and is no longer referenced.
         unsafe {
             windows_sys::Win32::System::Memory::UnmapViewOfFile(
                 windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
@@ -883,6 +918,7 @@ mod tests {
         // Reclaim leaked test View allocations.
         let v = shm.view.swap(std::ptr::null_mut(), Ordering::AcqRel);
         if !v.is_null() {
+            // SAFETY: `v` was allocated via `Box::into_raw(Box::new(View { .. }))` inside `attach_with`.
             let _ = unsafe { Box::from_raw(v) };
         }
     }

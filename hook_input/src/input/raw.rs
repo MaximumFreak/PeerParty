@@ -134,6 +134,7 @@ pub(super) fn raw_device_info(
             && let Some(d) = device::of_raw(dev)
             && device::is_others(&d, &snap)
         {
+            // SAFETY: Setting thread-local last error before returning failure sentinel.
             unsafe {
                 windows_sys::Win32::Foundation::SetLastError(
                     windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE,
@@ -142,6 +143,7 @@ pub(super) fn raw_device_info(
             return u32::MAX;
         }
     }
+    // SAFETY: Forwards the caller's `GetRawInputDeviceInfo` arguments to the real export.
     unsafe { real.call(dev, cmd, data, size) }
 }
 
@@ -206,6 +208,7 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32, size: u32) -> u32 {
         let Some(real) = GLOBALS.detours.raw.list.get() else { return u32::MAX };
         if LISTING.with(|l| l.replace(true)) {
+            // SAFETY: Reentrant call forwards directly to the real `GetRawInputDeviceList`.
             return unsafe { real.call(list, count, size) };
         }
         struct Done;
@@ -215,9 +218,11 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         let _done = Done;
+        // SAFETY: Outside virtual topology, forwards directly to the real `GetRawInputDeviceList`.
         let Policy::Virtual(snap) = topology() else { return unsafe { real.call(list, count, size) } };
         GLOBALS.raw_counters.raw_list_probes.fetch_add(1, Ordering::Relaxed);
         if count.is_null() || size as usize != size_of::<RawDevice>() {
+            // SAFETY: Invalid buffer arguments are delegated to the real `GetRawInputDeviceList`.
             return unsafe { real.call(list, count, size) };
         }
         // Every device there is, then the ones this copy may see.
@@ -225,11 +230,14 @@ crate::sys::ffi::ffi_fn! {
         let mut fetched = false;
         for _ in 0..4 {
             let mut n = 0u32;
+            // SAFETY: Queries required device count with null output list.
             if unsafe { real.call(std::ptr::null_mut(), &mut n, size) } == u32::MAX {
+                // SAFETY: Forwards caller arguments when querying device count fails.
                 return unsafe { real.call(list, count, size) };
             }
             all = vec![RawDevice { handle: 0, kind: 0 }; n as usize + 4];
             let mut room = all.len() as u32;
+            // SAFETY: `all` has capacity `room` `RawDevice` entries.
             let got = unsafe { real.call(all.as_mut_ptr(), &mut room, size) };
             if got != u32::MAX {
                 all.truncate(got as usize);
@@ -239,6 +247,7 @@ crate::sys::ffi::ffi_fn! {
             all.clear();
         }
         if !fetched {
+            // SAFETY: Retry loop exhausted; forwards caller arguments to the real export.
             return unsafe { real.call(list, count, size) };
         }
         let standby_anchor = if device::needs_carrier_anchor(&snap) {
@@ -330,14 +339,19 @@ crate::sys::ffi::ffi_fn! {
         }
         let n = all.len() as u32;
         if list.is_null() {
+            // SAFETY: Checked `count` is non-null.
             unsafe { *count = n };
             return 0;
         }
+        // SAFETY: Checked `count` is non-null.
         if unsafe { *count } < n {
+            // SAFETY: Checked `count` is non-null; reports required element count.
             unsafe { *count = n };
+            // SAFETY: Sets thread-local error for undersized caller buffer.
             unsafe { windows_sys::Win32::Foundation::SetLastError(ERROR_INSUFFICIENT_BUFFER) };
             return u32::MAX;
         }
+        // SAFETY: Caller buffer `list` has room for at least `n == all.len()` `RawDevice` entries.
         unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), list, all.len()) };
         n
     }
@@ -379,6 +393,7 @@ pub(super) fn finalize_raw_input_data(
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_input_data(h: isize, cmd: u32, data: *mut u8, size: *mut u32, header: u32) -> u32 {
         let Some(d) = GLOBALS.detours.raw.data.get() else { return u32::MAX };
+        // SAFETY: Forwards the caller's `GetRawInputData` arguments to the real export.
         let rc = unsafe { d.call(h, cmd, data, size, header) };
         if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
             return rc;
@@ -386,11 +401,13 @@ crate::sys::ffi::ffi_fn! {
         let err = crate::sys::win::LastErrorGuard::new();
         // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
         // is: `GetRawInputData` converts it).
+        // SAFETY: `data` is non-null and the real `GetRawInputData` wrote `rc` bytes into it.
         let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
         let kept = keep_raw(report, RAW_HEADER);
         let res = finalize_raw_input_data(report, RAW_HEADER, rc, kept);
         if res == u32::MAX {
             err.disarm();
+            // SAFETY: Sets thread-local error for a suppressed raw input report.
             unsafe {
                 windows_sys::Win32::Foundation::SetLastError(
                     windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE,
@@ -594,6 +611,7 @@ pub(super) fn wow64() -> bool {
             return false;
         }
         let mut wow = 0i32;
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle and `wow` is a writable stack out-pointer.
         let ok = unsafe {
             windows_sys::Win32::System::Threading::IsWow64Process(
                 windows_sys::Win32::System::Threading::GetCurrentProcess(),
@@ -649,13 +667,16 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_input_buffer(data: *mut u8, size: *mut u32, header: u32) -> u32 {
         let Some(d) = GLOBALS.detours.raw.buffer.get() else { return u32::MAX };
         if data.is_null() || size.is_null() {
+            // SAFETY: Null buffer/size arguments are forwarded to the real `GetRawInputBuffer`.
             return unsafe { d.call(data, size, header) };
         }
         let pol = policy();
         if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
+            // SAFETY: Passthrough forwards directly to the real `GetRawInputBuffer`.
             return unsafe { d.call(data, size, header) };
         }
         let err = crate::sys::win::LastErrorGuard::new();
+        // SAFETY: Checked `size` is non-null.
         let capacity = unsafe { *size };
         let layout = batch_layout();
         let mut noted = false;
@@ -663,7 +684,9 @@ crate::sys::ffi::ffi_fn! {
             capacity,
             MAX_BUFFER_DRAIN_ITERS,
             |cap| {
+                // SAFETY: Checked `size` is non-null; restores caller buffer capacity before each fetch.
                 unsafe { *size = cap };
+                // SAFETY: Forwards caller buffer and header size to the real `GetRawInputBuffer`.
                 unsafe { d.call(data, size, header) }
             },
             |n| {
@@ -673,6 +696,7 @@ crate::sys::ffi::ffi_fn! {
                     });
                     noted = true;
                 }
+                // SAFETY: `data` holds `capacity` bytes populated with `n` `RAWINPUT` blocks by the real call.
                 unsafe {
                     filter_batch(data, capacity as usize, n, layout, |report, hdr| {
                         keep_raw_with(report, hdr, &pol)
@@ -711,6 +735,7 @@ pub(super) unsafe fn filter_batch(
         if read.checked_add(header).is_none_or(|end| end > room) {
             break;
         }
+        // SAFETY: `read + header <= room` with `header >= 8`, so bytes `read + 4..read + 8` are in bounds.
         let raw = unsafe { std::slice::from_raw_parts(data.add(read + 4), 4) };
         let len = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
         let Some(read_end) = read.checked_add(len) else {
@@ -719,9 +744,11 @@ pub(super) unsafe fn filter_batch(
         if len < header || read_end > room {
             break;
         }
+        // SAFETY: `read + len <= room` verified above.
         let report = unsafe { std::slice::from_raw_parts_mut(data.add(read), len) };
         if keep(report, header) {
             if write != read {
+                // SAFETY: `write <= read` and both regions of length `len` lie inside `room` bytes of `data`.
                 unsafe { std::ptr::copy(data.add(read), data.add(write), len) };
             }
             kept += 1;

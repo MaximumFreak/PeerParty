@@ -268,6 +268,7 @@ impl DeviceRelay {
             entry.2 = status;
             false
         } else {
+            // SAFETY: `device` is a live `IGameInputDevice` pointer being retained in `self.announced`.
             unsafe { add_ref(device) };
             ann.push((dev_id, device, status));
             true
@@ -355,6 +356,7 @@ impl HeldReadings {
         if self.epoch != seen_epoch || self.find(kind, device).is_some() {
             return false;
         }
+        // SAFETY: `r` is a live `IGameInputReading` COM pointer being retained in `self.entries`.
         unsafe { add_ref(r) };
         self.entries.push((kind, device, r));
         true
@@ -425,12 +427,14 @@ impl GameInputState {
         for (raw, arc) in dev_relays {
             arc.stopped.store(true, Ordering::Release);
             arc.wait_idle();
+            // SAFETY: `raw` was produced by `Arc::into_raw` when registering the relay, and `wait_idle` has finished.
             drop(unsafe { Arc::from_raw(raw as *const DeviceRelay) });
             drop(arc);
         }
         let relays: Vec<(u64, usize)> = self.relays.lock().drain(..).collect();
         for (_, ptr) in relays {
             if ptr != 0 {
+                // SAFETY: `ptr` was allocated by `Box::into_raw(Box::new(Relay { .. }))` when registering the relay.
                 drop(unsafe { Box::from_raw(ptr as *mut Relay) });
             }
         }

@@ -37,23 +37,32 @@ fn ui_navigation_reads_the_pad() {
 fn first(class: &str, iid: &[u8; 16]) -> Option<usize> {
     let combase = module("combase.dll")?;
     let get = |n: &std::ffi::CStr| proc_addr(combase, n.as_ptr().cast());
+    // SAFETY: `RoInitialize` in `combase.dll` matches this `extern "system"` signature.
     let init: unsafe extern "system" fn(i32) -> i32 =
         unsafe { std::mem::transmute(get(c"RoInitialize")?) };
+    // SAFETY: `WindowsCreateString` in `combase.dll` matches `CreateString`.
     let create_string: CreateString = unsafe { std::mem::transmute(get(c"WindowsCreateString")?) };
+    // SAFETY: `WindowsDeleteString` in `combase.dll` matches `DeleteString`.
     let delete_string: DeleteString = unsafe { std::mem::transmute(get(c"WindowsDeleteString")?) };
+    // SAFETY: `RoGetActivationFactory` in `combase.dll` matches `Factory`.
     let factory: Factory = unsafe { std::mem::transmute(get(c"RoGetActivationFactory")?) };
+    // SAFETY: Initializes WinRT as multithreaded (RO_INIT_MULTITHREADED = 1) on the test thread.
     unsafe { init(1) };
     let wide: Vec<u16> = class.encode_utf16().collect();
     let mut hs = 0usize;
+    // SAFETY: `wide` is valid UTF-16 for `wide.len()` code units and `hs` is a valid out-pointer.
     if unsafe { create_string(wide.as_ptr(), wide.len() as u32, &mut hs) } < 0 {
         return None;
     }
     let mut s = 0usize;
+    // SAFETY: `hs` is a valid HSTRING, `iid` is a valid 16-byte IID, and `s` is a valid out-pointer.
     let hr = unsafe { factory(hs, iid, &mut s) };
+    // SAFETY: `hs` was created by `WindowsCreateString` above and is not used after this call.
     unsafe { delete_string(hs) };
     if hr < 0 {
         return None;
     }
+    // SAFETY: `s` is a valid WinRT statics interface returned by `RoGetActivationFactory`.
     let c = unsafe { first_of(s, 10) };
     release(s);
     c
@@ -69,6 +78,7 @@ fn hooks_sit_where_the_metadata_says() {
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 DLL name.
     unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
     install();
     let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
@@ -85,21 +95,27 @@ fn hooks_sit_where_the_metadata_says() {
         STATE.detours.gamepad.is_armed() && STATE.detours.vibration.is_armed(),
         "gamepad reading and vibration hooked"
     );
+    // SAFETY: `pad` is a live `IGamepad` whose vtable slot 8 matches `GamepadReading`.
     let read: GamepadReading = unsafe { std::mem::transmute(slot(pad, 8)) };
     let mut r = [0u8; 64];
+    // SAFETY: `pad` is live and `r` is a valid 64-byte writable reading buffer.
     assert!(unsafe { read(pad, r.as_mut_ptr()) } >= 0);
+    // SAFETY: `pad` is a live `IGamepad` whose vtable slot 7 matches `PutVibration`.
     let vibrate: PutVibration = unsafe { std::mem::transmute(slot(pad, 7)) };
     assert!(
+        // SAFETY: `pad` is live and `Vibration::default()` is passed by value as expected.
         unsafe { vibrate(pad, Vibration::default()) } >= 0,
         "no vibration, through the hook"
     );
     // get_Vibration (slot 6) reads back what was put.
+    // SAFETY: `pad` is a live `IGamepad` whose vtable slot 6 matches this signature.
     let get: unsafe extern "system" fn(usize, *mut Vibration) -> i32 =
         unsafe { std::mem::transmute(slot(pad, 6)) };
     let mut v = Vibration {
         left: 9.0,
         ..Default::default()
     };
+    // SAFETY: `pad` is live and `&mut v` is a valid writable `Vibration` out-pointer.
     assert!(unsafe { get(pad, &mut v) } >= 0);
     assert_eq!(v.left, 0.0);
     release(pad);
@@ -108,8 +124,10 @@ fn hooks_sit_where_the_metadata_says() {
         &IID_NAV_STATICS,
     ) {
         assert!(STATE.detours.nav.is_armed(), "UI navigation hooked");
+        // SAFETY: `nav` is a live `IUINavigationController` whose vtable slot 6 matches `GamepadReading`.
         let read: GamepadReading = unsafe { std::mem::transmute(slot(nav, 6)) };
         let mut r = [0u8; 16];
+        // SAFETY: `nav` is live and `r` is a valid 16-byte writable reading buffer.
         assert!(unsafe { read(nav, r.as_mut_ptr()) } >= 0);
         release(nav);
     }

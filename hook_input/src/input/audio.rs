@@ -214,6 +214,7 @@ pub fn install() {
         return;
     }
     let spawned = std::thread::Builder::new().name("peerparty-audio".into()).spawn(|| {
+        // SAFETY: Runs on a dedicated worker thread outside the loader lock.
         let n = unsafe { install_on_own_thread() };
         if n > 0 {
             log!("input: sound devices: {n} enumerator calls hooked (other players' controllers' sound devices are left out)");
@@ -225,10 +226,16 @@ pub fn install() {
     }
 }
 
+/// Initializes COM on a worker thread, creates an `IMMDeviceEnumerator`, and hooks its vtable.
+///
+/// # Safety
+/// Must be called off the Windows loader lock on a thread where `CoInitializeEx`/`CoUninitialize` is safe.
 unsafe fn install_on_own_thread() -> usize {
     // S_OK or S_FALSE: this call's to undo.
+    // SAFETY: Standard ole32 COM initialization with null reserved pointer off the loader lock.
     let inited = unsafe { CoInitializeEx(std::ptr::null(), 0) } >= 0;
     let mut e = 0usize;
+    // SAFETY: Valid CLSID/IID constants and writable stack out-pointer `e`.
     let n = if unsafe {
         CoCreateInstance(
             &CLSID_MM_ENUMERATOR,
@@ -247,6 +254,7 @@ unsafe fn install_on_own_thread() -> usize {
         0
     };
     if inited {
+        // SAFETY: Balances the successful `CoInitializeEx` call on this thread.
         unsafe { CoUninitialize() };
     }
     n
@@ -279,6 +287,7 @@ fn hook_enumerator(e: usize) -> usize {
         // real call: the hooked one may leave some out).
         let mut coll = 0usize;
         match DETOURS.enum_endpoints.get() {
+            // SAFETY: `e` is a live `IMMDeviceEnumerator` and `coll` is a writable out-pointer.
             Some(h) => unsafe { h.call(e, 2, 0xF, &mut coll) },
             None => vcall!(e, 3, fn(u32, u32, *mut usize) -> i32, 2, 0xF, &mut coll),
         };
@@ -306,10 +315,14 @@ crate::sys::ffi::ffi_fn! {
     /// factory's `CreateInstance` is hooked, which hooks the enumerator it makes. COM calls
     /// this once the DLL has loaded, outside the loader lock.
     unsafe extern "system" fn class_object(clsid: *const Guid, iid: *const Guid, out: *mut usize) -> i32 {
+        // SAFETY: Forwards the caller's `DllGetClassObject` arguments to the real export.
         let hr = DETOURS.class_object.call_or(E_NOTFOUND, |h| unsafe { h.call(clsid, iid, out) });
+        // SAFETY: `out` and `clsid` are non-null and `DllGetClassObject` succeeded.
         if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid }.same(&CLSID_MM_ENUMERATOR) && !DETOURS.create.is_armed() {
+            // SAFETY: `out` is non-null and holds a live `IClassFactory` pointer.
             let factory = unsafe { *out };
             // IClassFactory::CreateInstance is slot 3.
+            // SAFETY: `factory` is a live COM interface pointer with `CreateInstance` at vtable slot 3.
             let at = unsafe { *(*(factory as *const *const usize)).add(3) };
             arm(&DETOURS.create, at, create_instance as CreateInstance, "mmdevapi IClassFactory::CreateInstance");
         }
@@ -319,8 +332,11 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_instance(this: usize, outer: usize, iid: *const Guid, out: *mut usize) -> i32 {
+        // SAFETY: Forwards the caller's `IClassFactory::CreateInstance` arguments to the real method.
         let hr = DETOURS.create.call_or(E_NOTFOUND, |h| unsafe { h.call(this, outer, iid, out) });
+        // SAFETY: `out` is non-null and `CreateInstance` succeeded.
         if hr >= 0 && !out.is_null() && unsafe { *out } != 0 && !DETOURS.enum_endpoints.is_armed() && crate::window::in_pane() {
+            // SAFETY: `out` is non-null and holds a live COM object pointer.
             let made = unsafe { *out };
             let mut e = 0usize;
             // The enumerator interface, whichever the game asked for.
@@ -405,18 +421,22 @@ fn container_of_interface(path: &[u16]) -> Option<[u8; 16]> {
     type NodeProp =
         unsafe extern "system" fn(u32, *const Key, *mut u32, *mut u8, *mut u32, u32) -> u32;
     let m = module("cfgmgr32.dll")?;
+    // SAFETY: Export address from `cfgmgr32.dll` matches `CM_Get_Device_Interface_PropertyW`.
     let iface: IfaceProp = unsafe {
         std::mem::transmute(proc_addr(
             m,
             c"CM_Get_Device_Interface_PropertyW".as_ptr().cast(),
         )?)
     };
+    // SAFETY: Export address from `cfgmgr32.dll` matches `CM_Locate_DevNodeW`.
     let locate: Locate =
         unsafe { std::mem::transmute(proc_addr(m, c"CM_Locate_DevNodeW".as_ptr().cast())?) };
+    // SAFETY: Export address from `cfgmgr32.dll` matches `CM_Get_DevNode_PropertyW`.
     let node: NodeProp =
         unsafe { std::mem::transmute(proc_addr(m, c"CM_Get_DevNode_PropertyW".as_ptr().cast())?) };
     let mut id = [0u16; 512];
     let (mut ty, mut size) = (0u32, (id.len() * 2) as u32);
+    // SAFETY: `path` is NUL-terminated and `id` is writable for `size` bytes.
     if unsafe {
         iface(
             path.as_ptr(),
@@ -431,11 +451,13 @@ fn container_of_interface(path: &[u16]) -> Option<[u8; 16]> {
         return None;
     }
     let mut inst = 0u32;
+    // SAFETY: `id` holds a NUL-terminated instance ID written by `CM_Get_Device_Interface_PropertyW`.
     if unsafe { locate(&mut inst, id.as_ptr(), 0) } != 0 {
         return None;
     }
     let mut guid = [0u8; 16];
     let mut size = 16u32;
+    // SAFETY: `guid` is writable for 16 bytes and `inst` is a valid devnode handle.
     (unsafe {
         node(
             inst,
@@ -472,15 +494,18 @@ fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
     release(store);
     let p = v.value[0] as usize;
     let out = match (ok, v.vt) {
+        // SAFETY: `v.vt == 72` (`VT_CLSID`) guarantees `p` points to a valid 16-byte GUID until `PropVariantClear`.
         (true, 72) if p != 0 => (Some(unsafe { *(p as *const [u8; 16]) }), None),
         (true, 31) if p != 0 => {
             let s = p as *const u16;
             let mut n = 0;
+            // SAFETY: `v.vt == 31` (`VT_LPWSTR`) guarantees `s` is a NUL-terminated UTF-16 string; bounded to 512 chars.
             while unsafe { *s.add(n) } != 0 && n < 512 {
                 n += 1;
             }
             (
                 None,
+                // SAFETY: `s` is readable for `n` `u16` elements verified above.
                 Some(String::from_utf16_lossy(unsafe {
                     std::slice::from_raw_parts(s, n)
                 })),
@@ -488,6 +513,7 @@ fn endpoint_prop(dev: usize, key: &Key) -> (Option<[u8; 16]>, Option<String>) {
         }
         _ => (None, None),
     };
+    // SAFETY: `v` was initialized and populated by `IPropertyStore::GetValue`.
     unsafe { PropVariantClear(&mut v) };
     out
 }
@@ -544,10 +570,13 @@ fn endpoint_id(dev: usize) -> Option<String> {
         return None;
     }
     let mut n = 0;
+    // SAFETY: `IMMDevice::GetId` returns a NUL-terminated UTF-16 COM string; bounded to 512 chars.
     while unsafe { *p.add(n) } != 0 && n < 512 {
         n += 1;
     }
+    // SAFETY: `p` is readable for `n` `u16` elements verified above.
     let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+    // SAFETY: `p` was allocated by COM task allocator in `IMMDevice::GetId`.
     unsafe { CoTaskMemFree(p.cast()) };
     Some(s)
 }
@@ -573,10 +602,12 @@ fn left_out(dev: usize) {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_endpoints(this: usize, flow: u32, mask: u32, out: *mut usize) -> i32 {
+        // SAFETY: Forwards the caller's `EnumAudioEndpoints` arguments to the real method.
         let hr = DETOURS.enum_endpoints.call_or(E_NOTFOUND, |h| unsafe { h.call(this, flow, mask, out) });
         if hr < 0 || out.is_null() {
             return hr;
         }
+        // SAFETY: `out` is non-null and `EnumAudioEndpoints` succeeded.
         let coll = unsafe { *out };
         let mut filtered = lock_state(&STATE.filtered, "input.audio.filtered");
         filtered.retain(|(c, _)| *c != coll);
@@ -591,11 +622,13 @@ crate::sys::ffi::ffi_fn! {
             return hr;
         }
         let mut n = 0u32;
+        // SAFETY: `coll` is a live `IMMDeviceCollection` and `n` is a writable out-pointer.
         unsafe { count.call(coll, &mut n) };
         let has_pulse_default = if steer_wine {
             let mut found = false;
             for i in 0..n {
                 let mut dev = 0usize;
+                // SAFETY: `coll` is live and `dev` is a writable out-pointer.
                 if unsafe { item.call(coll, i, &mut dev) } < 0 || dev == 0 {
                     continue;
                 }
@@ -623,6 +656,7 @@ crate::sys::ffi::ffi_fn! {
         let mut kept = Vec::with_capacity(n as usize);
         for i in 0..n {
             let mut dev = 0usize;
+            // SAFETY: `coll` is live and `dev` is a writable out-pointer.
             if unsafe { item.call(coll, i, &mut dev) } < 0 || dev == 0 {
                 kept.push(i);
                 continue;
@@ -662,10 +696,13 @@ crate::sys::ffi::ffi_fn! {
     /// The default endpoint, unless it's another player's controller's: then the first
     /// endpoint of its flow left for this copy (none: not found).
     unsafe extern "system" fn default_endpoint(this: usize, flow: u32, role: u32, out: *mut usize) -> i32 {
+        // SAFETY: Forwards the caller's `GetDefaultAudioEndpoint` arguments to the real method.
         let hr = DETOURS.default.call_or(E_NOTFOUND, |h| unsafe { h.call(this, flow, role, out) });
+        // SAFETY: `out` is non-null and `GetDefaultAudioEndpoint` succeeded.
         if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
             return hr;
         }
+        // SAFETY: `out` is non-null and holds a live `IMMDevice` pointer.
         let dev = unsafe { *out };
         let containers = others_containers();
         if !hidden(dev, &containers) {
@@ -673,17 +710,21 @@ crate::sys::ffi::ffi_fn! {
         }
         left_out(dev);
         release(dev);
+        // SAFETY: `out` is non-null; clears it after releasing the hidden device.
         unsafe { *out = 0 };
         // The active endpoints of `flow` (DEVICE_STATE_ACTIVE), through the hooks: the
         // first one left.
         let mut coll = 0usize;
+        // SAFETY: `this` is a live `IMMDeviceEnumerator` and `coll` is a writable out-pointer.
         if unsafe { enum_endpoints(this, flow, 1, &mut coll) } < 0 || coll == 0 {
             return E_NOTFOUND;
         }
         let mut first = 0usize;
         let mut n = 0u32;
+        // SAFETY: `coll` is a live `IMMDeviceCollection` and `n` is a writable out-pointer.
         unsafe { get_count(coll, &mut n) };
         if n > 0 {
+            // SAFETY: `coll` is live with `n > 0` and `first` is a writable out-pointer.
             unsafe { item(coll, 0, &mut first) };
         }
         lock_state(&STATE.filtered, "input.audio.filtered").retain(|(c, _)| *c != coll);
@@ -696,6 +737,7 @@ crate::sys::ffi::ffi_fn! {
         crate::log::throttled_key(("input: audio default", &name), 1, |_| {
             log!("input: sound devices: the default one is another player's controller's: \"{name}\" instead");
         });
+        // SAFETY: `out` is non-null; returns the replacement `IMMDevice`.
         unsafe { *out = first };
         0
     }
@@ -703,15 +745,19 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_device(this: usize, id: *const u16, out: *mut usize) -> i32 {
+        // SAFETY: Forwards the caller's `GetDevice` arguments to the real method.
         let hr = DETOURS.get_device.call_or(E_NOTFOUND, |h| unsafe { h.call(this, id, out) });
+        // SAFETY: `out` is non-null and `GetDevice` succeeded.
         if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
             return hr;
         }
+        // SAFETY: `out` is non-null and holds a live `IMMDevice` pointer.
         let dev = unsafe { *out };
         let containers = others_containers();
         if hidden(dev, &containers) {
             left_out(dev);
             release(dev);
+            // SAFETY: `out` is non-null; clears it after releasing the hidden device.
             unsafe { *out = 0 };
             return E_NOTFOUND;
         }
@@ -726,6 +772,7 @@ crate::sys::ffi::ffi_fn! {
             && let Some(def_fn) = DETOURS.default.get()
         {
             let mut def = 0usize;
+            // SAFETY: `this` is a live `IMMDeviceEnumerator` and `def` is a writable out-pointer.
             if unsafe { def_fn.call(this, 0, 0, &mut def) } >= 0 && def != 0 {
                 if endpoint_prop(def, &FRIENDLY_NAME)
                     .1
@@ -736,6 +783,7 @@ crate::sys::ffi::ffi_fn! {
                         log!("input: sound devices: steering non-default winepulse GetDevice render lookup to default PulseAudio Output");
                     });
                     release(dev);
+                    // SAFETY: `out` is non-null; returns the steered default render endpoint.
                     unsafe { *out = def };
                     return 0;
                 }
@@ -748,12 +796,14 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_count(coll: usize, n: *mut u32) -> i32 {
+        // SAFETY: Forwards the caller's `GetCount` arguments to the real method.
         let hr = DETOURS.count.call_or(E_NOTFOUND, |h| unsafe { h.call(coll, n) });
         if hr >= 0
             && !n.is_null()
             && !bypassed()
             && let Some(k) = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
         {
+            // SAFETY: Checked `n` is non-null; writes the filtered endpoint count.
             unsafe { *n = k as u32 };
         }
         hr
@@ -764,14 +814,18 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn item(coll: usize, i: u32, out: *mut usize) -> i32 {
         let Some(real) = DETOURS.item.get() else { return E_NOTFOUND };
         if bypassed() {
+            // SAFETY: Forwards `Item` unfiltered when bypassed.
             return unsafe { real.call(coll, i, out) };
         }
         let mapped = lock_state(&STATE.filtered, "input.audio.filtered").iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
         match mapped {
+            // SAFETY: Collection is not filtered; forwards the original index.
             None => unsafe { real.call(coll, i, out) },
+            // SAFETY: `j` is a valid underlying index stored during `enum_endpoints`.
             Some(Some(j)) => unsafe { real.call(coll, j, out) },
             Some(None) => {
                 if !out.is_null() {
+                    // SAFETY: Checked `out` is non-null; clears it on out-of-range index.
                     unsafe { *out = 0 };
                 }
                 E_INVALIDARG

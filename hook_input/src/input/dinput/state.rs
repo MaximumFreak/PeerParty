@@ -266,10 +266,12 @@ pub(super) static STATE: DirectInputState = DirectInputState::new();
 /// the COM object before `IDirectInputDevice::Release` may even be hooked.
 pub(super) fn probe_dev(this: usize) -> Dev {
     type GetCaps = unsafe extern "system" fn(usize, *mut [u32; 11]) -> i32;
+    // SAFETY: `this` is a live `IDirectInputDevice8` COM pointer whose vtable slot 3 is `GetCapabilities`.
     let caps: GetCaps = unsafe { std::mem::transmute(slot(this, 3)) };
     let mut c = [0u32; 11];
     c[0] = 44;
     // DIDEVCAPS.dwDevType's low byte (DI8DEVTYPE_* and legacy DIDEVTYPE_*).
+    // SAFETY: `this` is a live `IDirectInputDevice8` pointer and `&mut c` is a 44-byte initialized `DIDEVCAPS`.
     let (dev_type, mut kind) = if unsafe { caps(this, &mut c) } < 0 {
         (0, Kind::Other)
     } else {
@@ -282,6 +284,7 @@ pub(super) fn probe_dev(this: usize) -> Dev {
         (c[2], kind)
     };
     type GetProperty = unsafe extern "system" fn(usize, usize, *mut PropPath) -> i32;
+    // SAFETY: `this` is a live `IDirectInputDevice8` COM pointer whose vtable slot 5 is `GetProperty`.
     let get: GetProperty = unsafe { std::mem::transmute(slot(this, 5)) };
     let mut p = PropPath {
         size: size_of::<PropPath>() as u32,
@@ -293,6 +296,7 @@ pub(super) fn probe_dev(this: usize) -> Dev {
     };
     let (hid, xinput_side) = if kind != Kind::Keyboard
         && kind != Kind::Mouse
+        // SAFETY: `this` is a live `IDirectInputDevice8` pointer and `&mut p` is a valid initialized `DIPROPGUIDANDPATH`.
         && unsafe { get(this, DIPROP_GUIDANDPATH, &mut p) } >= 0
     {
         let n = p

@@ -44,6 +44,7 @@ fn relays_count_what_reaches_the_game() {
     let kb_v0 = relay_for(game_v0 as CallbackV0 as usize, 0, KEYBOARD);
     let pad = relay_for(game as Callback as usize, 0, GAMEPAD);
     take_reached();
+    // SAFETY: `kb`, `mouse`, and `kb_v0` are live relays pointing to valid test callbacks.
     unsafe {
         relay(1, kb, 0);
         relay(1, mouse, 0);
@@ -51,6 +52,7 @@ fn relays_count_what_reaches_the_game() {
     }
     assert_eq!(take_reached(), [0, 0, 0], "hidden: nothing counted");
     crate::overlay::set_visible_for_test(true);
+    // SAFETY: `kb`, `mouse`, `kb_v0`, and `pad` are live relays pointing to valid test callbacks.
     unsafe {
         relay(1, kb, 0);
         relay(1, kb, 0);
@@ -195,28 +197,35 @@ fn fake_vt() -> *const [usize; 11] {
 }
 
 unsafe extern "system" fn fake_qi(this: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+    // SAFETY: `iid` is a valid pointer to a 16-byte IID provided by the caller.
     let id = unsafe { *iid };
     if id == IID_UNKNOWN || id == IID_DEVICE_V0 {
+        // SAFETY: `this` is a valid `FakeDevice` pointer.
         unsafe { fake_addref(this) };
+        // SAFETY: `out` is a valid writable out-pointer provided by the caller.
         unsafe { *out = this };
         0
     } else {
+        // SAFETY: `out` is a valid writable out-pointer provided by the caller.
         unsafe { *out = 0 };
         0x8000_4002_u32 as i32
     }
 }
 
 unsafe extern "system" fn fake_addref(this: usize) -> u32 {
+    // SAFETY: `this` is a valid `FakeDevice` pointer.
     let d = unsafe { &*(this as *const FakeDevice) };
     d.refs.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 unsafe extern "system" fn fake_release(this: usize) -> u32 {
+    // SAFETY: `this` is a valid `FakeDevice` pointer.
     let d = unsafe { &*(this as *const FakeDevice) };
     d.refs.fetch_sub(1, Ordering::SeqCst).saturating_sub(1)
 }
 
 unsafe extern "system" fn fake_get_info(this: usize) -> *const u8 {
+    // SAFETY: `this` is a valid `FakeDevice` pointer.
     let d = unsafe { &*(this as *const FakeDevice) };
     d.info.as_ptr()
 }
@@ -282,8 +291,11 @@ fn device_relay_filters_and_replays_own_controller_only() {
     STATE.device_relays.lock().push((raw, arc.clone()));
 
     // Keyboard passes through immediately; both gamepads are held while OWN is unknown.
+    // SAFETY: `raw` is a live `DeviceRelay` Arc pointer and `kb_ptr`/`a_ptr`/`b_ptr` are valid `FakeDevice` pointers.
     unsafe { device_relay(0x99, raw, kb_ptr, 1, DEVICE_CONNECTED, 0) };
+    // SAFETY: Same live `raw` relay and valid `FakeDevice` pointer `a_ptr`.
     unsafe { device_relay(0x99, raw, a_ptr, 2, DEVICE_CONNECTED, 0) };
+    // SAFETY: Same live `raw` relay and valid `FakeDevice` pointer `b_ptr`.
     unsafe { device_relay(0x99, raw, b_ptr, 3, DEVICE_CONNECTED, 0) };
     assert_eq!(*EVENTS.lock(), vec![(kb_ptr, DEVICE_CONNECTED, 0)]);
 
@@ -336,6 +348,7 @@ fn versions_and_callbacks() {
     STATE.reset();
     for dll in ["GameInput.dll", "GameInputRedist.dll"] {
         let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 DLL name.
         unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
     }
     let found = versions();
@@ -373,12 +386,14 @@ fn versions_and_callbacks() {
     let keys = relay_for(game as Callback as usize, 0x1234, KEYBOARD | MOUSE);
     take_reached();
     crate::overlay::set_visible_for_test(true);
+    // SAFETY: `r` is a live relay created by `relay_for`.
     unsafe { relay(1, r, 0) };
     assert_eq!(
         CALLS.load(Ordering::SeqCst),
         0,
         "held back while the overlay shows"
     );
+    // SAFETY: `keys` is a live relay created by `relay_for`.
     unsafe { relay(1, keys, 0) };
     assert_eq!(
         CALLS.load(Ordering::SeqCst),
@@ -391,21 +406,29 @@ fn versions_and_callbacks() {
         "and are counted as reaching the game, the held controller relay not"
     );
     crate::overlay::set_visible_for_test(false);
+    // SAFETY: `r` is a live relay created by `relay_for`.
     unsafe { relay(1, r, 0) };
     assert_eq!(CALLS.load(Ordering::SeqCst), 2);
 
     if found.iter().any(|f| f.api == Api::V1To3) {
         let m = module("gameinputredist.dll").unwrap();
+        // SAFETY: `GameInputInitialize` in `gameinputredist.dll` matches the `Initialize` signature.
         let init: Initialize = unsafe {
             std::mem::transmute(proc_addr(m, c"GameInputInitialize".as_ptr().cast()).unwrap())
         };
         let mut gi = 0usize;
+        // SAFETY: `IID_LATER[2]` is a valid 16-byte IID and `gi` is a valid out-pointer.
         if unsafe { init(&IID_LATER[2], &mut gi) } >= 0 && gi != 0 {
+            // SAFETY: `gi` is a valid COM interface pointer returned by `GameInputInitialize`.
             let vt = unsafe { *(gi as *const *const usize) };
+            // SAFETY: Vtable slot 7 on `IGameInput` v1..v3 matches `Register`.
             let reg: Register = unsafe { std::mem::transmute(*vt.add(7)) };
+            // SAFETY: Vtable slot 8 on `IGameInput` v1..v3 matches `RegisterDevice`.
             let reg_dev: RegisterDevice = unsafe { std::mem::transmute(*vt.add(8)) };
+            // SAFETY: Vtable slot 12 on `IGameInput` v1..v3 matches `Unregister`.
             let unreg: Unregister = unsafe { std::mem::transmute(*vt.add(12)) };
             let mut token = 0u64;
+            // SAFETY: `gi` is live, `game` matches `Callback`, and `token` is a valid out-pointer.
             let hr = unsafe { reg(gi, 0, 0x10, 0x1234, game as Callback as usize, &mut token) };
             eprintln!("RegisterReadingCallback: {hr:#x}, token {token:#x}");
             assert!(hr >= 0 && token != 0);
@@ -413,6 +436,7 @@ fn versions_and_callbacks() {
                 STATE.relays.lock().iter().any(|(t, _)| *t == token),
                 "its relay kept by its token"
             );
+            // SAFETY: `gi` is live and `token` was returned by `RegisterReadingCallback`.
             assert!(unsafe { unreg(gi, token) });
             assert!(
                 !STATE.relays.lock().iter().any(|(t, _)| *t == token),
@@ -421,6 +445,7 @@ fn versions_and_callbacks() {
 
             unsafe extern "system" fn dev_cb(_: u64, _: usize, _: usize, _: u64, _: u32, _: u32) {}
             let mut dtoken = 0u64;
+            // SAFETY: `gi` is live, `dev_cb` matches `DeviceCallback`, and `dtoken` is a valid out-pointer.
             let hr = unsafe {
                 reg_dev(
                     gi,
@@ -444,6 +469,7 @@ fn versions_and_callbacks() {
                     .iter()
                     .any(|(_, a)| a.token.load(Ordering::Acquire) == dtoken)
             );
+            // SAFETY: `gi` is live and `dtoken` was returned by `RegisterDeviceCallback`.
             assert!(unsafe { unreg(gi, dtoken) });
             assert!(
                 !STATE
@@ -469,6 +495,7 @@ fn readings_say_their_device() {
     let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
     for dll in ["GameInput.dll", "GameInputRedist.dll"] {
         let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 DLL name.
         unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
     }
     let Some(m) = module("gameinput.dll") else {
@@ -483,10 +510,13 @@ fn readings_say_their_device() {
     {
         return;
     }
+    // SAFETY: `gi` is a valid COM interface pointer returned by `GameInputCreate`.
     let vt = unsafe { *(gi as *const *const usize) };
+    // SAFETY: Vtable slot 4 on `IGameInput` v0 matches `Current`.
     let current: Current = unsafe { std::mem::transmute(*vt.add(4)) };
     let mut r = 0usize;
     // The hook's own detour isn't in the way: no policy but PassThrough here.
+    // SAFETY: `gi` is live and `r` is a valid out-pointer.
     let hr = unsafe { current(gi, KEYBOARD, 0, &mut r) };
     eprintln!("GameInput keyboard reading: {hr:#x}");
     if hr >= 0 && r != 0 {
@@ -495,10 +525,13 @@ fn readings_say_their_device() {
         assert!(dev.is_some(), "a reading answers the v0 reading interface");
         assert_eq!(gamepad_state(r), None, "a keyboard's isn't a gamepad's");
         // Also verify `device_is_controller` identifies the keyboard as non-controller.
+        // SAFETY: `r` is a live COM reading interface pointer.
         if let Some(rv0) = unsafe { query(r, &IID_READING_V0) } {
+            // SAFETY: `rv0` is a live `IGameInputReading` v0 interface whose vtable slot 6 is `GetDevice`.
             let get: unsafe extern "system" fn(usize, *mut usize) =
                 unsafe { std::mem::transmute(*(*(rv0 as *const *const usize)).add(6)) };
             let mut raw_dev = 0usize;
+            // SAFETY: `rv0` is live and `raw_dev` is a valid out-pointer.
             unsafe { get(rv0, &mut raw_dev) };
             release(rv0);
             if raw_dev != 0 {
@@ -537,10 +570,12 @@ fn device_relay_record_announced_deduplicates_atomically() {
         -1
     }
     unsafe extern "system" fn add_ref_fn(this: usize) -> u32 {
+        // SAFETY: `this` is a valid `FakeObj` pointer.
         let o = unsafe { &*(this as *const FakeObj) };
         (o.refs.fetch_add(1, Ordering::Relaxed) + 1) as u32
     }
     unsafe extern "system" fn release_fn(this: usize) -> u32 {
+        // SAFETY: `this` is a valid `FakeObj` pointer.
         let o = unsafe { &*(this as *const FakeObj) };
         (o.refs.fetch_sub(1, Ordering::Relaxed) - 1) as u32
     }
@@ -589,10 +624,12 @@ fn held_readings_rejects_stale_insert_after_hidden_bump() {
         -1
     }
     unsafe extern "system" fn add_ref_fn(this: usize) -> u32 {
+        // SAFETY: `this` is a valid `FakeReading` pointer.
         let o = unsafe { &*(this as *const FakeReading) };
         (o.refs.fetch_add(1, Ordering::Relaxed) + 1) as u32
     }
     unsafe extern "system" fn release_fn(this: usize) -> u32 {
+        // SAFETY: `this` is a valid `FakeReading` pointer.
         let o = unsafe { &*(this as *const FakeReading) };
         (o.refs.fetch_sub(1, Ordering::Relaxed) - 1) as u32
     }
@@ -649,10 +686,13 @@ fn v4_device_pnp_key_and_kbm_filter() {
         supported: u32,
     }
     unsafe extern "system" fn qi(this: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+        // SAFETY: `iid` is a valid 16-byte IID pointer provided by the caller.
         if unsafe { *iid == IID_DEVICE_V4 } {
+            // SAFETY: `out` is a valid writable out-pointer provided by the caller.
             unsafe { *out = this };
             0
         } else {
+            // SAFETY: `out` is a valid writable out-pointer provided by the caller.
             unsafe { *out = 0 };
             -1
         }
@@ -661,10 +701,12 @@ fn v4_device_pnp_key_and_kbm_filter() {
         1
     }
     unsafe extern "system" fn get_supported(this: usize) -> u32 {
+        // SAFETY: `this` is a valid `FakeV4Device` pointer.
         unsafe { (*(this as *const FakeV4Device)).supported }
     }
     unsafe extern "system" fn get_pnp(_: usize, cap: u32, buf: *mut u8) -> u32 {
         let n = (cap as usize).min(PATH.len());
+        // SAFETY: `buf` is a caller-provided writable buffer of at least `cap` bytes.
         unsafe { std::ptr::copy_nonoverlapping(PATH.as_ptr(), buf, n) };
         n as u32
     }
@@ -723,10 +765,13 @@ fn non_gamepad_v4_reading_detects_button_and_switch_activity() {
         sw_pos: u32,
     }
     unsafe extern "system" fn qi(this: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+        // SAFETY: `iid` is a valid 16-byte IID pointer provided by the caller.
         if unsafe { *iid == IID_READING_V4 } {
+            // SAFETY: `out` is a valid writable out-pointer provided by the caller.
             unsafe { *out = this };
             0
         } else {
+            // SAFETY: `out` is a valid writable out-pointer provided by the caller.
             unsafe { *out = 0 };
             -1
         }
@@ -738,8 +783,10 @@ fn non_gamepad_v4_reading_detects_button_and_switch_activity() {
         2
     }
     unsafe extern "system" fn btn_state(this: usize, cap: u32, out: *mut bool) -> u32 {
+        // SAFETY: `this` is a valid `FakeV4Reading` pointer.
         let r = unsafe { &*(this as *const FakeV4Reading) };
         if cap >= 2 {
+            // SAFETY: `out` is a caller-provided writable buffer with room for at least 2 `bool`s.
             unsafe {
                 *out = false;
                 *out.add(1) = r.btn_pressed;
@@ -753,8 +800,10 @@ fn non_gamepad_v4_reading_detects_button_and_switch_activity() {
         1
     }
     unsafe extern "system" fn sw_state(this: usize, cap: u32, out: *mut u32) -> u32 {
+        // SAFETY: `this` is a valid `FakeV4Reading` pointer.
         let r = unsafe { &*(this as *const FakeV4Reading) };
         if cap >= 1 {
+            // SAFETY: `out` is a caller-provided writable buffer with room for at least 1 `u32`.
             unsafe { *out = r.sw_pos };
             1
         } else {

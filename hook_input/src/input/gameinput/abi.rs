@@ -168,21 +168,35 @@ pub(super) struct Found {
     pub(super) vt: *const usize,
 }
 
+/// Calls `IUnknown::QueryInterface` on `obj` for `iid`, returning the new interface pointer on success.
+///
+/// # Safety
+/// `obj` must be a valid, live COM interface pointer whose vtable slot 0 is `IUnknown::QueryInterface`.
 pub(super) unsafe fn query(obj: usize, iid: &[u8; 16]) -> Option<usize> {
+    // SAFETY: Caller guarantees `obj` is a valid COM interface pointer with a readable vtable pointer.
     let vt = unsafe { *(obj as *const *const usize) };
+    // SAFETY: `vt[0]` is `IUnknown::QueryInterface` on all COM interfaces.
     let qi: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
         unsafe { std::mem::transmute(*vt) };
     let mut out = 0usize;
+    // SAFETY: `obj`, `iid`, and `&mut out` match the `QueryInterface` ABI contract.
     (unsafe { qi(obj, iid, &mut out) } >= 0 && out != 0).then_some(out)
 }
 
+/// Calls `IUnknown::AddRef` on `obj`.
+///
+/// # Safety
+/// `obj` must be a valid, live COM interface pointer whose vtable slot 1 is `IUnknown::AddRef`.
 pub(super) unsafe fn add_ref(obj: usize) {
+    // SAFETY: Caller guarantees `obj` is a valid COM interface pointer; vtable slot 1 is `AddRef`.
     let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(slot(obj, 1)) };
+    // SAFETY: `obj` is a valid live COM interface pointer.
     unsafe { f(obj) };
 }
 
 /// An object's identity: its IUnknown (the same whichever interface it's asked through).
 pub(super) fn identity(obj: usize) -> Option<usize> {
+    // SAFETY: Caller passes a live GameInput COM object pointer.
     let u = unsafe { query(obj, &IID_UNKNOWN) }?;
     release(u);
     Some(u)
