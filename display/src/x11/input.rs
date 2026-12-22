@@ -170,16 +170,21 @@ impl WakePipe {
         let mut fds = [-1 as c_int; 2];
         #[cfg(target_os = "linux")]
         {
-            if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+            // SAFETY: `fds` is a valid writable 2-element `c_int` array.
+            let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+            if rc != 0 {
                 return None;
             }
         }
         #[cfg(not(target_os = "linux"))]
         {
-            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            // SAFETY: `fds` is a valid writable 2-element `c_int` array.
+            let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+            if rc != 0 {
                 return None;
             }
             for &fd in &fds {
+                // SAFETY: `fd` was just returned by `libc::pipe` and is open.
                 unsafe {
                     let fl = libc::fcntl(fd, libc::F_GETFL);
                     if fl >= 0 {
@@ -200,6 +205,7 @@ impl WakePipe {
 
     pub(super) fn wake(&self) {
         let b: u8 = 1;
+        // SAFETY: `self.write_fd` is owned by `self` and `b` is valid for a 1-byte read.
         unsafe {
             let _ = libc::write(self.write_fd, (&b as *const u8).cast(), 1);
         }
@@ -207,12 +213,19 @@ impl WakePipe {
 
     pub fn drain(&self) {
         let mut buf = [0u8; 64];
-        while unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+        loop {
+            // SAFETY: `self.read_fd` is owned by `self` and `buf` is valid for `buf.len()` bytes.
+            let n = unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+        }
     }
 }
 
 impl Drop for WakePipe {
     fn drop(&mut self) {
+        // SAFETY: `read_fd` and `write_fd` are uniquely owned by `self` and closed once on drop.
         unsafe {
             libc::close(self.read_fd);
             libc::close(self.write_fd);
@@ -228,6 +241,7 @@ mod tests {
     fn wake_pipe_sets_cloexec_and_nonblock() {
         let pipe = WakePipe::new().expect("WakePipe::new");
         for fd in [pipe.read_fd, pipe.write_fd] {
+            // SAFETY: `fd` is owned by `pipe` and remains open for the duration of this test.
             let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
             assert_ne!(fd_flags, -1);
             assert_ne!(
@@ -235,6 +249,7 @@ mod tests {
                 0,
                 "WakePipe fd must have FD_CLOEXEC set"
             );
+            // SAFETY: `fd` is owned by `pipe` and remains open for the duration of this test.
             let status_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
             assert_ne!(status_flags, -1);
             assert_ne!(

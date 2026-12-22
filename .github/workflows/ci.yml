@@ -333,7 +333,7 @@ jobs:
           if ($appArgs.Count -eq 0) { throw "No app workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @appArgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "app clippy failed" }
-          $docAllow = @("peerparty_rt", "peerparty_scan", "peerparty_sys", "peerparty_ui_kit", "peerparty_layout", "peerparty_overlay", "peerparty_steamos", "peerparty_perf")
+          $docAllow = @("peerparty_rt", "peerparty_scan", "peerparty_sys", "peerparty_ui_kit", "peerparty_display", "peerparty_layout", "peerparty_overlay", "peerparty_steamos", "peerparty_perf")
           $docArgs = @()
           foreach ($pkg in (($env:APP_PKGS -split '\s+') | Where-Object { $_ -and ($docAllow -contains $_) })) {
             $docArgs += @("-p", $pkg)
@@ -643,7 +643,7 @@ jobs:
           DOC_ARGS=()
           for pkg in $CORE_PKGS $LINUX_PKGS; do
             case "$pkg" in
-              peerparty_base|peerparty_protocol|peerparty_vk_proto|peerparty_core|peerparty_rt|peerparty_scan|peerparty_sys|peerparty_ui_kit|peerparty_layout|peerparty_overlay|peerparty_steamos|peerparty_perf)
+              peerparty_base|peerparty_protocol|peerparty_vk_proto|peerparty_core|peerparty_rt|peerparty_scan|peerparty_sys|peerparty_ui_kit|peerparty_display|peerparty_layout|peerparty_overlay|peerparty_steamos|peerparty_perf)
                 DOC_ARGS+=(-p "$pkg")
                 ;;
             esac

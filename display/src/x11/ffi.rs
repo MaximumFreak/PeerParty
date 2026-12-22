@@ -158,7 +158,9 @@ pub(super) struct X {
 
 struct Lib(*mut c_void);
 
+// SAFETY: `X` holds function pointers loaded from libX11 with XInitThreads called once.
 unsafe impl Send for X {}
+// SAFETY: `X` holds function pointers loaded from libX11 with XInitThreads called once.
 unsafe impl Sync for X {}
 
 /// Serializes one-shot helper X11 connections (`xwayland_focus_belongs_to_session`,
@@ -176,68 +178,31 @@ impl X {
         peerparty_rt::linux_display::init_x11_threads();
         let lib = [c"libX11.so.6", c"libX11.so"]
             .iter()
-            .map(|n| unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) })
+            .map(|n| {
+                // SAFETY: `n` is a static NUL-terminated library name.
+                unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) }
+            })
             .find(|h| !h.is_null())?;
         let lib = Lib(lib);
         macro_rules! f {
             ($n:literal) => {{
+                // SAFETY: `lib.0` is a live `libX11` handle and `$n` is a NUL-terminated symbol.
                 let p = unsafe { libc::dlsym(lib.0, $n.as_ptr()) };
                 if p.is_null() {
                     return None;
                 }
+                // SAFETY: libX11 exports match the declared C ABI function pointer signatures.
                 unsafe { std::mem::transmute::<*mut c_void, _>(p) }
             }};
         }
-        let lookup_p = unsafe { libc::dlsym(lib.0, c"XLookupKeysym".as_ptr()) };
-        let lookup_keysym = (!lookup_p.is_null()).then(|| unsafe { std::mem::transmute(lookup_p) });
-        let focus_p = unsafe { libc::dlsym(lib.0, c"XGetInputFocus".as_ptr()) };
-        let get_input_focus = (!focus_p.is_null()).then(|| unsafe { std::mem::transmute(focus_p) });
-        let tree_p = unsafe { libc::dlsym(lib.0, c"XQueryTree".as_ptr()) };
-        let query_tree = (!tree_p.is_null()).then(|| unsafe { std::mem::transmute(tree_p) });
-        let free_p = unsafe { libc::dlsym(lib.0, c"XFree".as_ptr()) };
-        let xfree = (!free_p.is_null()).then(|| unsafe { std::mem::transmute(free_p) });
-        let err_p = unsafe { libc::dlsym(lib.0, c"XSetErrorHandler".as_ptr()) };
-        let set_error_handler = (!err_p.is_null()).then(|| unsafe { std::mem::transmute(err_p) });
-        let bmp_p = unsafe { libc::dlsym(lib.0, c"XCreateBitmapFromData".as_ptr()) };
-        let create_bitmap_from_data =
-            (!bmp_p.is_null()).then(|| unsafe { std::mem::transmute(bmp_p) });
-        let pcur_p = unsafe { libc::dlsym(lib.0, c"XCreatePixmapCursor".as_ptr()) };
-        let create_pixmap_cursor =
-            (!pcur_p.is_null()).then(|| unsafe { std::mem::transmute(pcur_p) });
-        let fpm_p = unsafe { libc::dlsym(lib.0, c"XFreePixmap".as_ptr()) };
-        let free_pixmap = (!fpm_p.is_null()).then(|| unsafe { std::mem::transmute(fpm_p) });
-        let dcur_p = unsafe { libc::dlsym(lib.0, c"XDefineCursor".as_ptr()) };
-        let define_cursor = (!dcur_p.is_null()).then(|| unsafe { std::mem::transmute(dcur_p) });
-        let ucur_p = unsafe { libc::dlsym(lib.0, c"XUndefineCursor".as_ptr()) };
-        let undefine_cursor = (!ucur_p.is_null()).then(|| unsafe { std::mem::transmute(ucur_p) });
-        let fcur_p = unsafe { libc::dlsym(lib.0, c"XFreeCursor".as_ptr()) };
-        let free_cursor = (!fcur_p.is_null()).then(|| unsafe { std::mem::transmute(fcur_p) });
-        let send_p = unsafe { libc::dlsym(lib.0, c"XSendEvent".as_ptr()) };
-        let send_event = (!send_p.is_null()).then(|| unsafe { std::mem::transmute(send_p) });
-        let trans_p = unsafe { libc::dlsym(lib.0, c"XTranslateCoordinates".as_ptr()) };
-        let translate_coordinates =
-            (!trans_p.is_null()).then(|| unsafe { std::mem::transmute(trans_p) });
-        let gwp_p = unsafe { libc::dlsym(lib.0, c"XGetWindowProperty".as_ptr()) };
-        let get_window_property = (!gwp_p.is_null()).then(|| unsafe { std::mem::transmute(gwp_p) });
-        let del_p = unsafe { libc::dlsym(lib.0, c"XDeleteProperty".as_ptr()) };
-        let delete_property = (!del_p.is_null()).then(|| unsafe { std::mem::transmute(del_p) });
-        let conn_p = unsafe { libc::dlsym(lib.0, c"XConnectionNumber".as_ptr()) };
-        let connection_number = (!conn_p.is_null()).then(|| unsafe { std::mem::transmute(conn_p) });
-        let warp_p = unsafe { libc::dlsym(lib.0, c"XWarpPointer".as_ptr()) };
-        let warp_pointer = (!warp_p.is_null()).then(|| unsafe { std::mem::transmute(warp_p) });
-        let raise_p = unsafe { libc::dlsym(lib.0, c"XRaiseWindow".as_ptr()) };
-        let raise_window = (!raise_p.is_null()).then(|| unsafe { std::mem::transmute(raise_p) });
-        let lower_p = unsafe { libc::dlsym(lib.0, c"XLowerWindow".as_ptr()) };
-        let lower_window = (!lower_p.is_null()).then(|| unsafe { std::mem::transmute(lower_p) });
-        let iconify_p = unsafe { libc::dlsym(lib.0, c"XIconifyWindow".as_ptr()) };
-        let iconify_window =
-            (!iconify_p.is_null()).then(|| unsafe { std::mem::transmute(iconify_p) });
-        let set_focus_p = unsafe { libc::dlsym(lib.0, c"XSetInputFocus".as_ptr()) };
-        let set_input_focus =
-            (!set_focus_p.is_null()).then(|| unsafe { std::mem::transmute(set_focus_p) });
-        let attrs_p = unsafe { libc::dlsym(lib.0, c"XGetWindowAttributes".as_ptr()) };
-        let get_window_attributes =
-            (!attrs_p.is_null()).then(|| unsafe { std::mem::transmute(attrs_p) });
+        macro_rules! opt {
+            ($n:literal) => {{
+                // SAFETY: `lib.0` is a live `libX11` handle and `$n` is a NUL-terminated symbol.
+                let p = unsafe { libc::dlsym(lib.0, $n.as_ptr()) };
+                // SAFETY: libX11 exports match the declared C ABI function pointer signatures.
+                (!p.is_null()).then(|| unsafe { std::mem::transmute(p) })
+            }};
+        }
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -255,31 +220,31 @@ impl X {
             set_protocols: f!(c"XSetWMProtocols"),
             change_property: f!(c"XChangeProperty"),
             map: f!(c"XMapWindow"),
-            raise_window,
-            lower_window,
-            iconify_window,
-            set_input_focus,
-            get_window_attributes,
+            raise_window: opt!(c"XRaiseWindow"),
+            lower_window: opt!(c"XLowerWindow"),
+            iconify_window: opt!(c"XIconifyWindow"),
+            set_input_focus: opt!(c"XSetInputFocus"),
+            get_window_attributes: opt!(c"XGetWindowAttributes"),
             flush: f!(c"XFlush"),
             pending: f!(c"XPending"),
             next_event: f!(c"XNextEvent"),
-            lookup_keysym,
-            get_input_focus,
-            query_tree,
-            xfree,
-            set_error_handler,
-            create_bitmap_from_data,
-            create_pixmap_cursor,
-            free_pixmap,
-            define_cursor,
-            undefine_cursor,
-            free_cursor,
-            send_event,
-            translate_coordinates,
-            get_window_property,
-            delete_property,
-            connection_number,
-            warp_pointer,
+            lookup_keysym: opt!(c"XLookupKeysym"),
+            get_input_focus: opt!(c"XGetInputFocus"),
+            query_tree: opt!(c"XQueryTree"),
+            xfree: opt!(c"XFree"),
+            set_error_handler: opt!(c"XSetErrorHandler"),
+            create_bitmap_from_data: opt!(c"XCreateBitmapFromData"),
+            create_pixmap_cursor: opt!(c"XCreatePixmapCursor"),
+            free_pixmap: opt!(c"XFreePixmap"),
+            define_cursor: opt!(c"XDefineCursor"),
+            undefine_cursor: opt!(c"XUndefineCursor"),
+            free_cursor: opt!(c"XFreeCursor"),
+            send_event: opt!(c"XSendEvent"),
+            translate_coordinates: opt!(c"XTranslateCoordinates"),
+            get_window_property: opt!(c"XGetWindowProperty"),
+            delete_property: opt!(c"XDeleteProperty"),
+            connection_number: opt!(c"XConnectionNumber"),
+            warp_pointer: opt!(c"XWarpPointer"),
             _lib: lib,
         })
     }
@@ -299,6 +264,7 @@ pub(super) fn ensure_nonfatal_x11_errors(x: &X) {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
         if let Some(set_handler) = x.set_error_handler {
+            // SAFETY: Installs a process-wide non-fatal Xlib error handler returning 0.
             unsafe { set_handler(Some(ignore_x11_error)) };
         }
     });
@@ -315,6 +281,7 @@ pub(super) fn create_blank_cursor(x: &X, dpy: *mut Display, win: Window) -> Curs
         return 0;
     };
     let zero_bits: [c_char; 1] = [0];
+    // SAFETY: `dpy` and `win` are valid X11 handles and `zero_bits` has 1 byte for a 1x1 bitmap.
     let pm = unsafe { create_bmp(dpy, win, zero_bits.as_ptr(), 1, 1) };
     if pm == 0 {
         return 0;
@@ -327,7 +294,9 @@ pub(super) fn create_blank_cursor(x: &X, dpy: *mut Display, win: Window) -> Curs
         flags: 0,
         pad: 0,
     };
+    // SAFETY: `dpy`, `pm`, and `color` pointers are valid for the cursor creation call.
     let cursor = unsafe { create_cur(dpy, pm, pm, &mut color, &mut color, 0, 0) };
+    // SAFETY: `pm` is no longer needed after `XCreatePixmapCursor` and is freed once.
     unsafe { free_pm(dpy, pm) };
     cursor
 }
@@ -351,6 +320,7 @@ pub(super) fn read_cardinal_property_raw(
     let mut nitems: c_ulong = 0;
     let mut bytes_after: c_ulong = 0;
     let mut prop: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `dpy` is a valid X11 display and all out-pointers live for the call.
     let status = unsafe {
         get_prop(
             dpy,
@@ -370,8 +340,11 @@ pub(super) fn read_cardinal_property_raw(
     if status != 0 || prop.is_null() {
         return None;
     }
-    let val =
-        (actual_format == 32 && nitems >= 1).then(|| unsafe { *(prop.cast::<c_ulong>()) as u32 });
+    let val = (actual_format == 32 && nitems >= 1).then(|| {
+        // SAFETY: `XGetWindowProperty` returns `c_ulong`-aligned data for format 32 with `nitems >= 1`.
+        unsafe { *(prop.cast::<c_ulong>()) as u32 }
+    });
+    // SAFETY: `prop` was allocated by `XGetWindowProperty` and is freed once via `XFree`.
     unsafe { xfree(prop.cast()) };
     val
 }
@@ -405,6 +378,7 @@ pub(super) fn window_has_atom(
     let mut nitems: c_ulong = 0;
     let mut bytes_after: c_ulong = 0;
     let mut prop: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `dpy` is a valid X11 display and all out-pointers live for the call.
     let status = unsafe {
         get_prop(
             dpy,
@@ -425,11 +399,13 @@ pub(super) fn window_has_atom(
         return false;
     }
     let found = if actual_format == 32 && nitems > 0 {
+        // SAFETY: Format 32 `ATOM[]` data holds `nitems` `Atom` (`c_ulong`) entries.
         let slice = unsafe { std::slice::from_raw_parts(prop.cast::<Atom>(), nitems as usize) };
         slice.contains(&target)
     } else {
         false
     };
+    // SAFETY: `prop` was allocated by `XGetWindowProperty` and is freed once via `XFree`.
     unsafe { xfree(prop.cast()) };
     found
 }
@@ -648,18 +624,30 @@ fn xinerama_fns() -> Option<&'static XineramaFns> {
     FNS.get_or_init(|| {
         let lib = [c"libXinerama.so.1", c"libXinerama.so"]
             .iter()
-            .map(|n| unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) })
+            .map(|n| {
+                // SAFETY: `n` is a static NUL-terminated library name.
+                unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) }
+            })
             .find(|h| !h.is_null())?;
         // Intentionally keep libXinerama mapped for process lifetime: Xinerama* registers
         // an XextAddDisplay close_display hook on `dpy` that runs on `XCloseDisplay`.
+        // SAFETY: `lib` is a live `libXinerama` handle and symbol names are NUL-terminated.
         let is_active_p = unsafe { libc::dlsym(lib, c"XineramaIsActive".as_ptr()) };
+        // SAFETY: `lib` is a live `libXinerama` handle and symbol names are NUL-terminated.
         let query_p = unsafe { libc::dlsym(lib, c"XineramaQueryScreens".as_ptr()) };
         if is_active_p.is_null() || query_p.is_null() {
             return None;
         }
+        // SAFETY: libXinerama exports match the declared C ABI function pointer signatures.
+        let (is_active, query_screens) = unsafe {
+            (
+                std::mem::transmute(is_active_p),
+                std::mem::transmute(query_p),
+            )
+        };
         Some(XineramaFns {
-            is_active: unsafe { std::mem::transmute(is_active_p) },
-            query_screens: unsafe { std::mem::transmute(query_p) },
+            is_active,
+            query_screens,
         })
     })
     .as_ref()
@@ -674,30 +662,36 @@ pub(super) fn xinerama_monitor_index(
 ) -> Option<usize> {
     let xfree = x.xfree?;
     let fns = xinerama_fns()?;
-    if unsafe { (fns.is_active)(dpy) } == 0 {
+    // SAFETY: `dpy` is a valid open X11 display connection.
+    let active = unsafe { (fns.is_active)(dpy) };
+    if active == 0 {
         return None;
     }
     let mut count: c_int = 0;
+    // SAFETY: `dpy` is valid and `count` is a valid out-pointer.
     let ptr = unsafe { (fns.query_screens)(dpy, &mut count) };
     if ptr.is_null() {
         return None;
     }
     if count <= 0 {
+        // SAFETY: `ptr` was allocated by `XineramaQueryScreens` and is freed once via `XFree`.
         unsafe { xfree(ptr.cast()) };
         return None;
     }
-    let screens: Vec<(i32, i32, u32, u32)> =
-        unsafe { std::slice::from_raw_parts(ptr, count as usize) }
-            .iter()
-            .map(|s| {
-                (
-                    i32::from(s.x_org),
-                    i32::from(s.y_org),
-                    u32::try_from(s.width).unwrap_or(0),
-                    u32::try_from(s.height).unwrap_or(0),
-                )
-            })
-            .collect();
+    // SAFETY: `XineramaQueryScreens` returned `count` valid `XineramaScreenInfo` entries.
+    let raw_screens = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
+    let screens: Vec<(i32, i32, u32, u32)> = raw_screens
+        .iter()
+        .map(|s| {
+            (
+                i32::from(s.x_org),
+                i32::from(s.y_org),
+                u32::try_from(s.width).unwrap_or(0),
+                u32::try_from(s.height).unwrap_or(0),
+            )
+        })
+        .collect();
+    // SAFETY: `ptr` was allocated by `XineramaQueryScreens` and is freed once via `XFree`.
     unsafe { xfree(ptr.cast()) };
     match_xinerama_monitor(&screens, target)
 }
@@ -715,6 +709,8 @@ pub(super) fn send_ewmh_client_message(
         return;
     };
     let mut raw = [0 as c_long; 24];
+    // SAFETY: `raw` is 24 `c_long` words (matching `XEvent` size and alignment), and `dpy`/`root`
+    // are valid X11 handles for the synchronous `XSendEvent` call.
     unsafe {
         std::ptr::write(
             raw.as_mut_ptr().cast::<XClientMessageEvent>(),
