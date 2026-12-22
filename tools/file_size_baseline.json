@@ -32,8 +32,6 @@
   "hook_eos/src/eos/rtc.rs": 1599,
   "hook_eos/src/eos/sessions.rs": 2474,
   "hook_eos/src/eos/users.rs": 1746,
-  "hook_gfwl/src/gfwl/ordinals.rs": 1564,
-  "hook_gfwl/src/gfwl/state.rs": 1412,
   "hook_input/src/input/cursor.rs": 1993,
   "hook_input/src/input/device.rs": 1904,
   "hook_input/src/input/dinput/tests.rs": 1158,

@@ -1,5 +1,7 @@
 //! In-memory Games for Windows Live (`xlive.dll`) stand-in and ordinal dispatch layer for PeerParty.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) use peerparty_hook_rt::{log, sys};
 
 pub(crate) use peerparty_hook_rt::host::{child, net, saves};
