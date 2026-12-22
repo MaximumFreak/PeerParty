@@ -348,12 +348,13 @@ fn recv_chunk_with_fds_into(
             unsafe {
                 if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
                     let hdr_len = libc::CMSG_LEN(0) as usize;
-                    #[cfg_attr(
-                        target_env = "gnu",
-                        expect(
-                            clippy::unnecessary_cast,
-                            reason = "cmsg_len width differs between glibc and musl"
-                        )
+                    #[expect(
+                        clippy::allow_attributes,
+                        reason = "cmsg_len width differs between glibc and musl"
+                    )]
+                    #[allow(
+                        clippy::unnecessary_cast,
+                        reason = "cmsg_len width differs between glibc and musl"
                     )]
                     let data_len = ((*cmsg).cmsg_len as usize).saturating_sub(hdr_len);
                     let count = data_len / std::mem::size_of::<RawFd>();

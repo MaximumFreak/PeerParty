@@ -86,13 +86,11 @@ impl AudioMixer {
         AudioMixer::default()
     }
 
-    #[cfg_attr(unix, expect(dead_code, reason = "used only on non-Unix targets"))]
     pub fn is_muted(&self, pid: u32) -> bool {
         pid != 0 && self.muted.contains(&pid)
     }
 
     /// Toggles mute for `pid` and returns the new muted state.
-    #[cfg_attr(unix, expect(dead_code, reason = "used only on non-Unix targets"))]
     pub fn toggle(&mut self, pid: u32) -> bool {
         if pid == 0 {
             return false;
@@ -103,7 +101,6 @@ impl AudioMixer {
     }
 
     /// Sets whether process `pid` is muted.
-    #[cfg_attr(unix, expect(dead_code, reason = "used only on non-Unix targets"))]
     pub fn set_muted(&mut self, pid: u32, mute: bool) {
         if pid == 0 {
             return;

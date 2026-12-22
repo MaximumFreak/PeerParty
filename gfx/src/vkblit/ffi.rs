@@ -264,7 +264,6 @@ pub struct DeviceFns {
     pub core: RawDeviceCoreFns,
     pub create_pool: PfnCreateFlaggedWords,
     pub begin: PfnBeginCmdBufferWords,
-    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     pub(super) copy_to_buffer: PfnCmdCopyImageToBuffer,
     pub(super) blit: PfnCmdBlitImage,
     pub(super) clear: PfnCmdClearColorImage,
