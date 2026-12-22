@@ -169,6 +169,7 @@ impl OverlayInputState {
         if !self.woken.swap(true, Ordering::Relaxed) {
             let host = self.host.load(Ordering::Relaxed);
             if host != 0 {
+                // SAFETY: `host` is a thread ID captured from `GetCurrentThreadId` on the host thread.
                 unsafe { PostThreadMessageW(host, WAKE, 0, 0) };
             }
         }
@@ -281,6 +282,7 @@ fn mouse_button(msg: u32, data: u32) -> Option<(usize, bool)> {
 const STALLED_MS: u64 = 1500;
 
 fn now_ms() -> u64 {
+    // SAFETY: `GetTickCount64` has no preconditions and is thread-safe.
     unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
 }
 
@@ -304,9 +306,9 @@ const WAKE: u32 = WM_APP + 3;
 
 /// Starts the hook thread (idle until `capture(true)`).
 pub fn start() {
-    STATE
-        .host
-        .store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    // SAFETY: `GetCurrentThreadId` has no preconditions.
+    let tid = unsafe { GetCurrentThreadId() };
+    STATE.host.store(tid, Ordering::Relaxed);
     if STATE.thread.load(Ordering::Relaxed) != 0 {
         return;
     }
@@ -358,11 +360,12 @@ pub fn allow_global_key_poll() -> bool {
 /// Disabled while local compositor `WM_*` fallback is active (pinned KB/M on another monitor)
 /// so pressing `Esc` on another monitor's keyboard never dismisses `ShellUi` or `LayoutStudio`.
 pub fn global_esc_down() -> bool {
-    allow_global_key_poll()
-        && (unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) }
-            as u16
-            & 0x8000
-            != 0)
+    if !allow_global_key_poll() {
+        return false;
+    }
+    // SAFETY: `GetAsyncKeyState` has no preconditions.
+    let state = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) };
+    state as u16 & 0x8000 != 0
 }
 
 /// Enqueues a mouse/wheel event from the compositor window's local `WM_*` fallback path.
@@ -403,6 +406,7 @@ pub fn capture(on: bool) {
     }
     let t = STATE.thread.load(Ordering::Relaxed);
     if t != 0 {
+        // SAFETY: `t` is the hook thread's ID created by `start`.
         unsafe { PostThreadMessageW(t, if on { INSTALL } else { REMOVE }, 0, 0) };
     }
 }
@@ -433,6 +437,7 @@ pub fn watch_hotkeys(vks: &[u32]) {
     }
     let t = STATE.thread.load(Ordering::Relaxed);
     if t != 0 {
+        // SAFETY: `t` is the hook thread's ID created by `start`.
         unsafe { PostThreadMessageW(t, if on { INSTALL_KEYS } else { REMOVE }, 0, 0) };
     }
 }
@@ -469,30 +474,46 @@ pub fn pending() -> bool {
 
 fn run(tx: std::sync::mpsc::Sender<u32>) {
     // A message queue must exist before anyone posts to this thread.
+    // SAFETY: `MSG` is a plain Win32 POD struct where all-zeroes is valid.
     let mut msg: MSG = unsafe { std::mem::zeroed() };
+    // SAFETY: `msg` is a valid mutable `MSG` pointer; `PM_NOREMOVE` ensures a queue exists.
     unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
-    let _ = tx.send(unsafe { GetCurrentThreadId() });
+    // SAFETY: `GetCurrentThreadId` has no preconditions.
+    let tid = unsafe { GetCurrentThreadId() };
+    let _ = tx.send(tid);
+    // SAFETY: Null retrieves the current executable module handle.
     let module = unsafe { GetModuleHandleW(std::ptr::null()) };
     let (mut kb, mut mouse): (HHOOK, HHOOK) = (std::ptr::null_mut(), std::ptr::null_mut());
-    while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+    loop {
+        // SAFETY: `msg` is a valid mutable `MSG` pointer for this thread's message queue.
+        let gm = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
+        if gm <= 0 {
+            break;
+        }
         match msg.message {
             INSTALL if kb.is_null() => {
                 let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                // SAFETY: `p` is a valid mutable `POINT` output buffer.
                 unsafe { GetCursorPos(&mut p) };
                 STATE.reset_hook_latches(p.x, p.y, true);
+                // SAFETY: `keyboard` has the `HOOKPROC` ABI and `module` is valid for process lifetime.
                 kb = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0) };
+                // SAFETY: `mouse_proc` has the `HOOKPROC` ABI and `module` is valid for process lifetime.
                 mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
             }
             // The overlay opened while the hotkeys were watched: the mouse too.
             INSTALL if mouse.is_null() => {
                 let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                // SAFETY: `p` is a valid mutable `POINT` output buffer.
                 unsafe { GetCursorPos(&mut p) };
                 // Alt is only followed while the overlay takes keys: a release missed
                 // while it was closed (Alt+Tab away) mustn't leave it held.
                 STATE.reset_hook_latches(p.x, p.y, false);
+                // SAFETY: `mouse_proc` has the `HOOKPROC` ABI and `module` is valid for process lifetime.
                 mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
             }
             INSTALL_KEYS if kb.is_null() => {
+                // SAFETY: `keyboard` has the `HOOKPROC` ABI and `module` is valid for process lifetime.
                 kb = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0) };
             }
             REMOVE => {
@@ -500,18 +521,23 @@ fn run(tx: std::sync::mpsc::Sender<u32>) {
                 let keys_wanted =
                     STATE.on.load(Ordering::Relaxed) || STATE.watching.load(Ordering::Relaxed);
                 if !kb.is_null() && !keys_wanted {
+                    // SAFETY: `kb` is a non-null hook handle returned by `SetWindowsHookExW` on this thread.
                     unsafe { UnhookWindowsHookEx(kb) };
                     kb = std::ptr::null_mut();
                 }
                 if !mouse.is_null() && !STATE.on.load(Ordering::Relaxed) {
+                    // SAFETY: `mouse` is a non-null hook handle returned by `SetWindowsHookExW` on this thread.
                     unsafe { UnhookWindowsHookEx(mouse) };
                     mouse = std::ptr::null_mut();
                 }
             }
-            _ => unsafe {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            },
+            _ => {
+                // SAFETY: `msg` was populated by `GetMessageW` on this thread.
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
         }
     }
 }
@@ -527,22 +553,26 @@ const VK_GAMEPAD_FIRST: u32 = 0xC3;
 const VK_GAMEPAD_LAST: u32 = 0xDA;
 
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+    // SAFETY: Hook callback forwards Windows-supplied `(code, w, l)` and guards unwinding across FFI.
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         keyboard_inner(code, w, l)
-    }))
-    .unwrap_or_else(|_| unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) })
+    }));
+    res.unwrap_or_else(|_| {
+        // SAFETY: Passing through to the next hook with the original arguments is valid.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+    })
 }
 
 unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && watching() {
+        // SAFETY: For `WH_KEYBOARD_LL` with `code == HC_ACTION`, Windows guarantees `l` points to `KBDLLHOOKSTRUCT`.
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let vk = k.vkCode & 0xFF;
-        let shift =
-            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) }
-                as u16
-                & 0x8000
-                != 0;
+        // SAFETY: `GetAsyncKeyState` has no preconditions.
+        let shift_state =
+            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) };
+        let shift = shift_state as u16 & 0x8000 != 0;
         if down && shift && STATE.hotkeys[vk as usize].load(Ordering::Relaxed) {
             STATE.taken[vk as usize].store(true, Ordering::Relaxed);
             STATE.hotkey_hit.store(vk, Ordering::Relaxed);
@@ -555,6 +585,7 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
     }
     if code == HC_ACTION as i32 && taking() {
+        // SAFETY: For `WH_KEYBOARD_LL` with `code == HC_ACTION`, Windows guarantees `l` points to `KBDLLHOOKSTRUCT`.
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let vk = k.vkCode;
@@ -580,18 +611,24 @@ unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
         }
     }
+    // SAFETY: Passing through to the next hook with the original arguments is valid.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+    // SAFETY: Hook callback forwards Windows-supplied `(code, w, l)` and guards unwinding across FFI.
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         mouse_proc_inner(code, w, l)
-    }))
-    .unwrap_or_else(|_| unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) })
+    }));
+    res.unwrap_or_else(|_| {
+        // SAFETY: Passing through to the next hook with the original arguments is valid.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+    })
 }
 
 unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && taking() {
+        // SAFETY: For `WH_MOUSE_LL` with `code == HC_ACTION`, Windows guarantees `l` points to `MSLLHOOKSTRUCT`.
         let m = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
         let hw = STATE.hw_cursor.load(Ordering::Acquire);
         if w as u32 == WM_MOUSEMOVE && hw {
@@ -601,6 +638,7 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 x: m.pt.x,
                 y: m.pt.y,
             });
+            // SAFETY: Passing through to the next hook with the original arguments is valid.
             return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
         }
         if hw && STATE.hw_bounds_set.load(Ordering::Acquire) {
@@ -616,6 +654,7 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     !down && STATE.buttons_taken[b].load(Ordering::Relaxed)
                 });
                 if !release_taken {
+                    // SAFETY: Passing through to the next hook with the original arguments is valid.
                     return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
                 }
             }
@@ -625,6 +664,7 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 STATE.buttons_taken[b].store(true, Ordering::Relaxed);
             } else if !STATE.buttons_taken[b].swap(false, Ordering::Relaxed) {
                 // Down before the overlay opened: its release isn't the overlay's.
+                // SAFETY: Passing through to the next hook with the original arguments is valid.
                 return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
             }
         }
@@ -660,6 +700,7 @@ unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         return 1;
     }
+    // SAFETY: Passing through to the next hook with the original arguments is valid.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
 }
 

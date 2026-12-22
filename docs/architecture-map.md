@@ -32,7 +32,7 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `input` | `peerparty_input` | `confined` | `base`, `protocol`, `rt` | 8 | — |
+| `input` | `peerparty_input` | `documented` | `base`, `protocol`, `rt` | 8 | — |
 | `gfx` | `peerparty_gfx` | `confined` | `base`, `input`, `protocol`, `rt`, `vk_proto` | 7 | — |
 | `sys` | `peerparty_sys` | `documented` | `base`, `protocol`, `rt` | 7 | — |
 | `ui_kit` | `peerparty_ui_kit` | `forbid` | `base`, `input`, `rt`, `sys` | 7 | — |

@@ -244,7 +244,9 @@ impl Pads {
     pub(super) fn poll_xinput_slot(&mut self, get: GetStateFn, pad: u32, live: &mut Vec<Live>) {
         let i = pad as usize;
         let mut s = [0u8; STATE_LEN];
-        let ok = unsafe { get(pad, &mut s) } == 0;
+        // SAFETY: `get` is a loaded `XInputGetState` pointer and `s` is a valid `STATE_LEN`-byte output buffer.
+        let rc = unsafe { get(pad, &mut s) };
+        let ok = rc == 0;
         self.connected[i] = ok;
         if !ok {
             self.tried[i] = Some(Instant::now());
@@ -845,7 +847,9 @@ impl Pads {
         if let Some(get) = self.xinput {
             for pad in 0..4u32 {
                 let mut s = [0u8; STATE_LEN];
-                if unsafe { get(pad, &mut s) } == 0 {
+                // SAFETY: `get` is a loaded `XInputGetState` pointer and `s` is a valid `STATE_LEN`-byte output buffer.
+                let rc = unsafe { get(pad, &mut s) };
+                if rc == 0 {
                     x_count += 1;
                     out.push((format!("XInput slot {pad}"), from_xinput(&s).with_stick()));
                 }
