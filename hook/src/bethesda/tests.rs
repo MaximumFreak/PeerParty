@@ -163,14 +163,97 @@ fn strictly_refuses_commerce_entitlement_and_wallet_endpoints() {
     for path in [
         "/entitlements/v1/user",
         "/entitlements",
+        "/ENTITLEMENTS/",
+        "/%65ntitlements",
+        "/%2565ntitlements",
+        "/entitlements%2fv1/user",
+        "/./entitlements",
+        "/login/../entitlements",
         "/fulfillment/orders",
+        "/fulfillment%2forders",
         "/ugc-content/refresh-entitlement",
+        "/ugc-content//refresh-entitlement",
         "/wallet/user_wallets",
         "/wallet/user_wallets?currency=all",
+        "/wallet/user_wallets#frag",
+        "/wallet\\user_wallets",
+        "/wallet/user_wallets%3ffoo=bar",
     ] {
         let resp = handle(&make_req("GET", "api.bethesda.net", path, &[], ""));
         assert_eq!(resp.status, 503, "expected 503 for {path}");
     }
+}
+
+#[test]
+fn refuses_commerce_paths_on_ws_upgrade_and_oversized_ping() {
+    struct MemIo {
+        input: Cursor<Vec<u8>>,
+        output: Vec<u8>,
+    }
+    impl std::io::Read for MemIo {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.input.read(buf)
+        }
+    }
+    impl std::io::Write for MemIo {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.output.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let refused_ws = make_req(
+        "GET",
+        "prod-notification-websocket.bethesda.net",
+        "/%65ntitlements/v1/user",
+        &[
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("Sec-WebSocket-Version", "13"),
+        ],
+        "",
+    );
+    let mut io = MemIo {
+        input: Cursor::new(Vec::new()),
+        output: Vec::new(),
+    };
+    ws::serve_stream(&mut io, &refused_ws, Vec::new(), |_, _: Duration| {});
+    let out = String::from_utf8_lossy(&io.output);
+    assert!(
+        out.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "expected 503 on refused WS upgrade, got: {out}"
+    );
+
+    let ok_ws = make_req(
+        "GET",
+        "prod-notification-websocket.bethesda.net",
+        "/notification/v1/system",
+        &[
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("Sec-WebSocket-Version", "13"),
+        ],
+        "",
+    );
+    let mut io2 = MemIo {
+        input: Cursor::new(Vec::new()),
+        output: Vec::new(),
+    };
+    let big_ping = frame(OP_PING, &[b'x'; 126]);
+    ws::serve_stream(&mut io2, &ok_ws, big_ping, |_, _: Duration| {});
+    let hs_end = io2
+        .output
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("handshake end")
+        + 4;
+    let (_, op, _, _) = parse_frame(&io2.output[hs_end..]).expect("close frame");
+    assert_eq!(op, OP_CLOSE);
 }
 
 #[test]
