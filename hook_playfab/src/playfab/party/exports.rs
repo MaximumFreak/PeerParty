@@ -110,6 +110,8 @@ mod shared {
     macro_rules! carried_not {
         ($keys:ident, $get:ident, $set:ident, $what:literal) => {
             crate::sys::ffi::ffi_fn! {
+                /// # Safety
+                /// If `count` or `items` is non-null, it must be valid for writing.
                 pub(super) unsafe extern "system" fn $keys(
                     h: usize,
                     count: *mut u32,
@@ -118,22 +120,32 @@ mod shared {
                     trace(concat!("Party", $what, "GetSharedPropertyKeys"), || {
                         format!("{h:#x}: none")
                     });
+                    // SAFETY: Caller guarantees `count` and `items` are valid for writes if non-null.
                     unsafe { no_items(h, count, items) }
                 }
             }
             crate::sys::ffi::ffi_fn! {
+                /// # Safety
+                /// If `key` is non-null it must point to a NUL-terminated C string; if
+                /// `value` is non-null it must be valid for writing a `DataBuffer`.
                 pub(super) unsafe extern "system" fn $get(
                     h: usize,
                     key: *const c_char,
                     value: *mut DataBuffer,
                 ) -> u32 {
                     trace(concat!("Party", $what, "GetSharedProperty"), || {
+                        // SAFETY: Caller guarantees `key` is a readable C string if non-null.
                         format!("{h:#x} key={:?}: none", unsafe { text(key) })
                     });
+                    // SAFETY: Caller guarantees `key` and `value` satisfy `no_property`'s contract.
                     unsafe { no_property(h, key, value) }
                 }
             }
             crate::sys::ffi::ffi_fn! {
+                /// # Safety
+                /// If `keys` is non-null it must point to at least `n` (clamped to 16)
+                /// string pointers; if `values` is non-null it must point to at least `n`
+                /// (clamped to 16) readable `DataBuffer` entries.
                 pub(super) unsafe extern "system" fn $set(
                     h: usize,
                     n: u32,
@@ -142,16 +154,18 @@ mod shared {
                 ) -> u32 {
                     trace(concat!("Party", $what, "SetSharedProperties"), || {
                         let set: Vec<String> = (0..n.min(16) as usize)
-                            .map(|i| unsafe {
+                            .map(|i| {
                                 let k = if keys.is_null() {
                                     String::new()
                                 } else {
-                                    text(keys.add(i).read_unaligned())
+                                    // SAFETY: Caller guarantees `keys` holds at least `n.min(16)` readable pointers.
+                                    unsafe { text(keys.add(i).read_unaligned()) }
                                 };
                                 let len = if values.is_null() {
                                     0
                                 } else {
-                                    values.add(i).read_unaligned().len
+                                    // SAFETY: Caller guarantees `values` holds at least `n.min(16)` readable `DataBuffer`s.
+                                    unsafe { values.add(i).read_unaligned().len }
                                 };
                                 format!("{k:?}={len}B")
                             })
@@ -172,64 +186,98 @@ mod shared {
 
 pf_getter! {
     /// No such property: an empty PARTY_DATA_BUFFER (all of it, pointer and size).
+    ///
+    /// # Safety
+    /// If `value` is non-null, it must be valid for writing a `DataBuffer`.
     pub(super) no_property(_0: usize, _1: *const c_char, value: *mut DataBuffer) -> u32 => {
+        // SAFETY: Caller guarantees `value` is valid for writes if non-null.
         unsafe { put(value, DataBuffer { buffer: 0, len: 0 }) };
         OK
     };
+    /// # Safety
+    /// If `a` or `b` is non-null, it must be valid for writing a `usize`.
     pub(super) two_nulls(a: *mut usize, b: *mut usize) -> u32 => {
+        // SAFETY: Caller guarantees `a` and `b` are valid for writes if non-null.
         unsafe { put(a, 0); put(b, 0); }
         OK
     };
+    /// # Safety
+    /// If `mode` is non-null, it must be valid for writing a `u32`.
     pub(super) party_get_work_mode(_0: usize, _1: u32, mode: *mut u32) -> u32 => {
+        // SAFETY: Caller guarantees `mode` is valid for writes if non-null.
         unsafe { put(mode, 0) };
         OK
     };
+    /// # Safety
+    /// If `mask` is non-null, it must be valid for writing a `u64`.
     pub(super) party_get_affinity(_0: u32, mask: *mut u64) -> u32 => {
+        // SAFETY: Caller guarantees `mask` is valid for writes if non-null.
         unsafe { put(mask, u64::MAX) };
         OK
     };
+    /// # Safety
+    /// If `count` or `regions` is non-null, it must be valid for writing.
     pub(super) party_get_regions(_0: usize, count: *mut u32, regions: *mut usize) -> u32 => {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
+        // SAFETY: Caller guarantees `count` and `regions` are valid for writes if non-null.
         unsafe {
             put(count, s.regions.len() as u32);
             put(regions, if s.regions.is_empty() { 0 } else { s.regions.as_ptr() as usize });
         }
         OK
     };
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `usize`.
     pub(super) party_get_local_device(_0: usize, out: *mut usize) -> u32 => {
         let d = crate::playfab::lock_sdk(&STATE, "playfab.party.state").local_device;
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, d) };
         OK
     };
+    /// # Safety
+    /// If `count` or `out` is non-null, it must be valid for writing.
     pub(super) party_get_local_users(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let users: Vec<usize> = s.users.keys().copied().filter(|u| !s.forgotten(*u)).collect();
         let (n, p) = s.list("users", users);
+        // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe { put(count, n); put(out, p); }
         OK
     };
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `*const c_char`.
     pub(super) party_local_user_get_entity_id(user: usize, out: *mut *const c_char) -> u32 => {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(u) = s.users.get(&user) else { return E_BAD_HANDLE; };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, u.entity.as_ptr()) };
         OK
     };
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `*const c_char`.
     pub(super) party_local_user_get_entity_type(user: usize, out: *mut *const c_char) -> u32 => {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let Some(u) = s.users.get(&user) else { return E_BAD_HANDLE; };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, u.entity_type.as_ptr()) };
         OK
     };
+    /// # Safety
+    /// If `count` or `out` is non-null, it must be valid for writing.
     pub(super) party_get_networks(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let nets: Vec<usize> = s.networks.keys().copied().filter(|n| !s.forgotten(*n)).collect();
         let (n, p) = s.list("networks", nets);
+        // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe { put(count, n); put(out, p); }
         OK
     };
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null it must be valid for writing a `usize`; in unified mode
+    /// `first` must point to a valid `PartyInitConfig`, otherwise to a C string title ID.
     pub(super) unsafe extern "system" fn party_initialize(first: usize, out: *mut usize) -> u32 {
         let unified = UNIFIED.load(Ordering::Relaxed);
         if unified && first == 0 {
@@ -254,6 +302,7 @@ crate::sys::ffi::ffi_fn! {
             detail: 0,
         });
         drop(s);
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, PARTY_HANDLE) };
         let lan = net::lan().is_some();
         log!("party-lan PartyInitialize title={title} unified={unified} lan={lan}");
@@ -282,6 +331,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `out` is non-null, it must be valid for writing a `*const c_char`.
     pub(super) unsafe extern "system" fn party_get_error_message(err: u32, out: *mut *const c_char) -> u32 {
         let msg: &'static std::ffi::CStr = match err {
             OK => c"Success",
@@ -293,12 +344,15 @@ crate::sys::ffi::ffi_fn! {
             E_NETWORK_GONE => c"The network no longer exists",
             _ => c"Invalid argument",
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, msg.as_ptr()) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `count` or `changes` is non-null, it must be valid for writing.
     pub(super) unsafe extern "system" fn party_start_processing(
         _0: usize,
         count: *mut u32,
@@ -319,6 +373,7 @@ crate::sys::ffi::ffi_fn! {
                 .map(|b| {
                     b.changes
                         .iter()
+                        // SAFETY: Every queued change starts with a `u32` type tag inside `_data`.
                         .map(|c| unsafe { *(c.ptr as *const u32) })
                         .filter(|t| *t != ENDPOINT_MESSAGE_RECEIVED && *t != DATA_BUFFERS_RETURNED)
                         .collect()
@@ -328,6 +383,7 @@ crate::sys::ffi::ffi_fn! {
                 trace("state changes", || format!("{kinds:?}"));
             }
         }
+        // SAFETY: Caller guarantees `count` and `changes` are valid for writes if non-null.
         unsafe {
             put(count, n);
             put(changes, p);
@@ -341,6 +397,9 @@ pub(super) static TICKS: AtomicUsize = AtomicUsize::new(0);
 crate::sys::ffi::ffi_fn! {
     /// The game returns some or all of the changes it got (from one batch or several, in
     /// any order); each must come back once.
+    ///
+    /// # Safety
+    /// If `count > 0`, `changes` must be non-null and readable for `count` `usize` entries.
     pub(super) unsafe extern "system" fn party_finish_processing(_0: usize, count: u32, changes: *const usize) -> u32 {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if count == 0 {
@@ -351,6 +410,7 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_ARG;
         }
         let returned: Vec<usize> = (0..count as usize)
+            // SAFETY: Caller guarantees `changes` holds at least `count` readable entries.
             .map(|i| unsafe { changes.add(i).read_unaligned() })
             .collect();
         s.finish_batch(&returned);
@@ -361,6 +421,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     /// Standalone SDK v1: `(handle, entity_id: *const c_char, token: *const c_char, out: *mut usize)`.
     /// Unified SDK v2: `(handle, entity_handle: PFEntityHandle, out: *mut usize)`.
+    ///
+    /// # Safety
+    /// In v1 mode, `arg1` must be a readable C string (or null) and `arg3` a writable
+    /// `*mut usize`; in v2 mode, `arg1` must be a valid `PFEntityHandle` and `arg2` a
+    /// writable `*mut usize`.
     pub(super) unsafe extern "system" fn party_create_local_user(
         _0: usize,
         arg1: usize,
@@ -373,6 +438,7 @@ crate::sys::ffi::ffi_fn! {
             };
             (id, ty, arg2 as *mut usize)
         } else {
+            // SAFETY: In v1 mode, caller guarantees `arg1` is null or a readable C string.
             let entity = unsafe { text(arg1 as *const c_char) };
             (entity, "title_player_account".to_string(), arg3)
         };
@@ -387,6 +453,7 @@ crate::sys::ffi::ffi_fn! {
                 entity_type: cstring(&entity_type),
             },
         );
+        // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
         unsafe { put(out, h) };
         log!("party-lan local user {entity} ({entity_type})");
         OK
@@ -394,6 +461,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// `entity` and `entity_type` must be null or readable NUL-terminated C strings;
+    /// `out` must be null or valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_create_local_user_with_entity_type(
         _0: usize,
         entity: *const c_char,
@@ -404,7 +474,9 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return E_BAD_ARG;
         }
+        // SAFETY: Caller guarantees `entity` and `entity_type` are readable C strings if non-null.
         let entity = unsafe { text(entity) };
+        // SAFETY: Caller guarantees `entity_type` is a readable C string if non-null.
         let ty = unsafe { text(entity_type) };
         let ty = if ty.is_empty() {
             "title_player_account".to_string()
@@ -419,6 +491,7 @@ crate::sys::ffi::ffi_fn! {
                 entity_type: cstring(&ty),
             },
         );
+        // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
         unsafe { put(out, h) };
         log!("party-lan local user {entity} ({ty})");
         OK
@@ -446,6 +519,10 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// Non-null input pointers (`config`, `invitation`) must be valid for reads (with
+    /// readable C strings inside `invitation`); non-null output pointers (`descriptor_out`,
+    /// `applied_invitation` of at least `INVITATION_ID_BUFFER` bytes) must be valid for writes.
     pub(super) unsafe extern "system" fn party_create_new_network(
         _0: usize,
         user: usize,
@@ -470,11 +547,13 @@ crate::sys::ffi::ffi_fn! {
                 direct_peer: 0,
             }
         } else {
+            // SAFETY: Caller guarantees `config` is valid for reads when non-null.
             unsafe { config.read_unaligned() }
         };
         let invitation_id = if invitation.is_null() {
             String::new()
         } else {
+            // SAFETY: Caller guarantees `invitation` and its `identifier` string are valid when non-null.
             unsafe { text((*invitation).identifier as *const c_char) }
         };
         let invitation_id = if invitation_id.is_empty() {
@@ -482,7 +561,9 @@ crate::sys::ffi::ffi_fn! {
         } else {
             invitation_id
         };
+        // SAFETY: Caller guarantees `invitation` satisfies `invitation_entities`'s contract.
         let entities = unsafe { invitation_entities(invitation) };
+        // SAFETY: Caller guarantees `invitation` is valid for reads when non-null.
         let revocability = if invitation.is_null() { 0 } else { unsafe { (*invitation).revocability } };
         let guid = new_guid();
         let mut lobby = Lobby::new(NS);
@@ -501,9 +582,11 @@ crate::sys::ffi::ffi_fn! {
             return E_UNSUPPORTED;
         }
         let descriptor = descriptor_for(&guid);
+        // SAFETY: Caller guarantees `descriptor_out` is valid for writes if non-null.
         unsafe { put(descriptor_out, descriptor) };
         if !applied_invitation.is_null() {
             let bytes: [u8; INVITATION_ID_BUFFER] = fixed(&invitation_id);
+            // SAFETY: Caller guarantees `applied_invitation` has room for `INVITATION_ID_BUFFER` bytes.
             unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), applied_invitation.cast(), bytes.len())
             };
@@ -537,6 +620,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `descriptor` is non-null, it must be valid for reading a `Descriptor`; if
+    /// `out` is non-null, it must be valid for writing a `usize`.
     pub(super) unsafe extern "system" fn party_connect_to_network(
         _0: usize,
         descriptor: *const Descriptor,
@@ -549,6 +635,7 @@ crate::sys::ffi::ffi_fn! {
         if descriptor.is_null() {
             return E_BAD_ARG;
         }
+        // SAFETY: Checked non-null; caller guarantees `descriptor` is valid for reads.
         let descriptor = unsafe { descriptor.read_unaligned() };
         let guid = fixed_str(&descriptor.id);
         if guid.is_empty() {
@@ -556,6 +643,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         if let Some(h) = s.network_of_guid(&guid) {
+            // SAFETY: Caller guarantees `out` is valid for writes if non-null.
             unsafe { put(out, h) };
             return OK;
         }
@@ -593,6 +681,7 @@ crate::sys::ffi::ffi_fn! {
                 connect_async: async_id,
             },
         );
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, h) };
         let me = crate::playfab::entity_id();
         if !invitation.is_empty() {
@@ -617,25 +706,35 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If non-null, `descriptor` must point to a valid `Descriptor` and `out` must have
+    /// space for at least `text.len() + 1` bytes (up to 449 bytes).
     pub(super) unsafe extern "system" fn party_serialize_descriptor(descriptor: *const Descriptor, out: *mut c_char) -> u32 {
         if descriptor.is_null() || out.is_null() {
             return E_BAD_ARG;
         }
+        // SAFETY: Checked non-null; caller guarantees `descriptor` is valid for reads.
         let guid = fixed_str(unsafe { &(*descriptor).id });
         let text = format!("{DESCRIPTOR_PREFIX}{guid}");
         let bytes: [u8; 449] = fixed(&text);
+        // SAFETY: Caller guarantees `out` has capacity for the serialized descriptor bytes.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast(), (text.len() + 1).min(bytes.len())) };
         OK
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    /// If `text_in` is non-null, it must point to a readable NUL-terminated C string; if
+    /// `out` is non-null, it must be valid for writing a `Descriptor`.
     pub(super) unsafe extern "system" fn party_deserialize_descriptor(text_in: *const c_char, out: *mut Descriptor) -> u32 {
+        // SAFETY: Caller guarantees `text_in` is a readable C string if non-null.
         let text = unsafe { text(text_in) };
         let Some(guid) = text.strip_prefix(DESCRIPTOR_PREFIX).filter(|g| !g.is_empty()) else {
             log!("party-lan descriptor not from peerparty: {text}");
             return E_BAD_ARG;
         };
+        // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, descriptor_for(guid)) };
         OK
     }

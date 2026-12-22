@@ -78,14 +78,25 @@ macro_rules! pf_stubs {
             pub(super) extern "system" fn ok2(_0: usize, _1: usize) -> $ret { $ok }
         }
         crate::sys::ffi::ffi_fn! {
+            /// # Safety
+            ///
+            /// `count` and `items`, if non-null, must point to writable storage for `u32` and
+            /// `usize` respectively.
             pub(super) unsafe extern "system" fn no_items(_0: usize, count: *mut u32, items: *mut usize) -> $ret {
+                // SAFETY: `put` checks for null before writing; caller guarantees valid writable
+                // pointers when non-null.
                 unsafe { put(count, 0); put(items, 0); }
                 $ok
             }
         }
         crate::sys::ffi::ffi_fn! {
+            /// # Safety
+            ///
+            /// `out`, if non-null, must point to writable storage for a `usize`.
             pub(super) unsafe extern "system" fn get_custom_context(obj: usize, out: *mut usize) -> $ret {
                 let v = crate::sys::lock(&$state).contexts.get(&obj).copied().unwrap_or(0);
+                // SAFETY: `put` checks for null before writing; caller guarantees valid writable
+                // storage when non-null.
                 unsafe { put(out, v) };
                 $ok
             }
@@ -363,6 +374,7 @@ pub(crate) fn imports_playfab_core(base: usize) -> bool {
     if base == 0 {
         return false;
     }
+    // SAFETY: Caller supplies a loaded module base address from the process loader.
     unsafe { crate::sys::pe::imports(base as *const u8) }
         .into_iter()
         .any(|imp| imp.dll.to_ascii_lowercase().starts_with("playfabcore"))
@@ -382,6 +394,8 @@ pub(crate) fn read_init_title(first: usize, unified: bool) -> String {
         if !crate::sys::read::readable(first, std::mem::size_of::<usize>()) {
             return None;
         }
+        // SAFETY: `readable` confirmed at least `size_of::<usize>()` readable bytes at `first`,
+        // and `read_unaligned` avoids alignment requirements.
         let ptr = unsafe { (first as *const usize).read_unaligned() };
         crate::sys::read::cstr(ptr).filter(|s| !s.is_empty())
     };
@@ -406,9 +420,14 @@ pub(crate) fn resolve_entity_handle(entity_handle: usize) -> Option<(String, Str
     let size_addr = ENTITY_KEY_SIZE_FN.load(Ordering::Acquire);
     let key_addr = ENTITY_KEY_FN.load(Ordering::Acquire);
     if size_addr != 0 && key_addr != 0 {
+        // SAFETY: `size_addr` and `key_addr` are loaded from `PFEntityGetEntityKeySize` and
+        // `PFEntityGetEntityKey` exports of `PlayFabCore.dll` with matching system ABI.
         let get_size = unsafe { std::mem::transmute::<usize, EntityKeySizeFn>(size_addr) };
+        // SAFETY: `key_addr` was captured from the `PFEntityGetEntityKey` export matching
+        // `EntityKeyFn`.
         let get_key = unsafe { std::mem::transmute::<usize, EntityKeyFn>(key_addr) };
         let mut size: usize = 0;
+        // SAFETY: `entity_handle` is non-zero and `&mut size` is valid writable storage.
         let hr = unsafe { get_size(entity_handle, &mut size) };
         let min_size = std::mem::size_of::<CoreEntityKey>();
         if hr < 0 || size < min_size || size > 4096 {
@@ -417,6 +436,8 @@ pub(crate) fn resolve_entity_handle(entity_handle: usize) -> Option<(String, Str
         let words = size.div_ceil(std::mem::size_of::<usize>());
         let mut buf = vec![0usize; words];
         let mut key_ptr: *const CoreEntityKey = std::ptr::null();
+        // SAFETY: `buf` is sized to at least `size` bytes, `key_ptr` is valid writable storage,
+        // and the optional written-size out-parameter accepts null.
         let hr = unsafe {
             get_key(
                 entity_handle,
@@ -432,6 +453,8 @@ pub(crate) fn resolve_entity_handle(entity_handle: usize) -> Option<(String, Str
         {
             return None;
         }
+        // SAFETY: `key_ptr` is non-null and `readable` confirmed `size_of::<CoreEntityKey>()`
+        // readable bytes; `read_unaligned` avoids alignment requirements.
         let k = unsafe { std::ptr::read_unaligned(key_ptr) };
         let id = if k.id.is_null() {
             String::new()

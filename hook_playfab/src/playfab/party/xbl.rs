@@ -50,6 +50,7 @@ struct Change {
     free: Box<dyn FnOnce() + Send>,
 }
 
+// SAFETY: `ptr` points into heap storage owned exclusively by `free`, which drops it on the caller's thread.
 unsafe impl Send for Change {}
 
 #[derive(Default)]
@@ -75,6 +76,7 @@ const MAX_BATCHES: usize = 16;
 /// Upper bound on Xbox Live user IDs per entity-id query.
 const MAX_XUID_QUERY: u32 = 1024;
 
+// SAFETY: All raw pointers in `State` are owned by `Change` / `Box<ChatUser>` and synchronized behind `S`.
 unsafe impl Send for State {}
 
 static S: Mutex<Option<State>> = Mutex::new("playfab.party.xbl.s", None);
@@ -147,6 +149,7 @@ fn push<T: Send + 'static>(change: T) {
     with(|s| {
         s.queue.push_back(Change {
             ptr: ptr as *const u32,
+            // SAFETY: `addr` came from `Box::into_raw(b)` for the same `T` and this closure runs once.
             free: Box::new(move || drop(unsafe { Box::from_raw(addr as *mut T) })),
         })
     });
@@ -165,6 +168,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return BAD;
         }
+        // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
         unsafe { *out = handle() };
         log!("party-xbl initialized");
         OK
@@ -212,6 +216,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_two(a: *mut usize, b: *mut usize) -> PartyError {
         for p in [a, b] {
             if !p.is_null() {
+                // SAFETY: Checked non-null; caller guarantees `p` is valid for writes.
                 unsafe { *p = 0 };
             }
         }
@@ -222,6 +227,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_affinity(_thread: u32, mask: *mut u64) -> PartyError {
         if !mask.is_null() {
+            // SAFETY: Checked non-null; caller guarantees `mask` is valid for writes.
             unsafe { *mask = 0 };
         }
         OK
@@ -283,6 +289,7 @@ crate::sys::ffi::ffi_fn! {
             s.lists.clear();
             let batch: Vec<Change> = s.queue.drain(..).collect();
             let ptrs: Vec<*const u32> = batch.iter().map(|c| c.ptr).collect();
+            // SAFETY: Checked non-null; caller guarantees `count` and `changes` are valid for writes.
             unsafe {
                 *count = ptrs.len() as u32;
                 *changes = if ptrs.is_empty() { std::ptr::null() } else { ptrs.as_ptr() };
@@ -313,6 +320,7 @@ crate::sys::ffi::ffi_fn! {
             if changes.is_null() || count as usize > held {
                 return None;
             }
+            // SAFETY: Checked non-null and bounded by `held`; caller guarantees `changes` holds `count` entries.
             let returned: Vec<*const u32> = (0..count as usize).map(|i| unsafe { changes.add(i).read_unaligned() }).collect();
             let mut done = Vec::new();
             for p in returned {
@@ -361,6 +369,7 @@ crate::sys::ffi::ffi_fn! {
             h
         });
         if !out.is_null() {
+            // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
             unsafe { *out = h };
         }
         publish_xuid(xuid);
@@ -390,6 +399,7 @@ crate::sys::ffi::ffi_fn! {
             h
         });
         if !out.is_null() {
+            // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
             unsafe { *out = h };
         }
         OK
@@ -414,6 +424,7 @@ crate::sys::ffi::ffi_fn! {
                 s.lists.remove(0);
             }
             let list = s.handles.clone();
+            // SAFETY: Checked non-null; caller guarantees `count` and `users` are valid for writes.
             unsafe {
                 *count = list.len() as u32;
                 *users = if list.is_empty() { std::ptr::null() } else { list.as_ptr() };
@@ -437,6 +448,7 @@ struct LoginCompleted {
     _keep: (CString, CString),
 }
 
+// SAFETY: `entity` and `token` point into `_keep`, which is owned by this struct and stays live until drop.
 unsafe impl Send for LoginCompleted {}
 
 crate::sys::ffi::ffi_fn! {
@@ -482,6 +494,7 @@ struct EntityIdsCompleted {
     _keep: (Vec<Mapping>, Vec<CString>),
 }
 
+// SAFETY: `sandbox` is `'static`, and `mappings` / `entity` pointers point into `_keep`.
 unsafe impl Send for EntityIdsCompleted {}
 
 const XUID_KEY: &str = "peerparty:xuid";
@@ -511,6 +524,7 @@ crate::sys::ffi::ffi_fn! {
         if (count > 0 && xuids.is_null()) || count > MAX_XUID_QUERY {
             return BAD;
         }
+        // SAFETY: Checked non-null for `count > 0` and bounded by `MAX_XUID_QUERY`.
         let ids: Vec<u64> = (0..count as usize).map(|i| unsafe { xuids.add(i).read_unaligned() }).collect();
         let mut strings = Vec::new();
         let mut maps = Vec::new();
@@ -555,6 +569,7 @@ crate::sys::ffi::ffi_fn! {
         let local = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.local));
         match (local, out.is_null()) {
             (Some(l), false) => {
+                // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
                 unsafe { *out = u8::from(l) };
                 OK
             }
@@ -568,6 +583,7 @@ crate::sys::ffi::ffi_fn! {
         let x = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.xuid));
         match (x, out.is_null()) {
             (Some(x), false) => {
+                // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
                 unsafe { *out = x };
                 OK
             }
@@ -593,6 +609,7 @@ crate::sys::ffi::ffi_fn! {
         let c = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.context));
         match (c, out.is_null()) {
             (Some(c), false) => {
+                // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
                 unsafe { *out = c };
                 OK
             }
@@ -607,6 +624,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() || !find_local(user) {
             return BAD;
         }
+        // SAFETY: Checked non-null; caller guarantees `out` has space for the 92-byte settings struct.
         unsafe {
             std::ptr::write_bytes(out, 0, 2 + 85 + 1 + 4);
             let lang = b"en-US";
@@ -625,6 +643,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let xuid = with(|s| s.users.iter().find(|u| user_ptr(u) == target).map(|u| u.xuid));
         let (mask, reason) = xuid.map_or((crate::hub::accounts::XBOX_ALL_CHAT, 0), crate::hub::accounts::xbox_chat_permission);
+        // SAFETY: Checked non-null; caller guarantees `out` has room for 2 `u32` fields.
         unsafe {
             *out = mask;
             *out.add(1) = reason;
@@ -638,6 +657,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() || !find_local(user) {
             return BAD;
         }
+        // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
         unsafe { *out = 0 };
         OK
     }
@@ -648,6 +668,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return BAD;
         }
+        // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
         unsafe { *out = if error == OK { c"Success".as_ptr() } else { c"peerparty: the call failed".as_ptr() } };
         let _: *const c_void = std::ptr::null();
         OK
@@ -674,6 +695,7 @@ mod tests {
 
     #[test]
     fn chat_users_and_state_changes() {
+        // SAFETY: Test passes valid local pointers and reads back state changes emitted by `start`.
         unsafe {
             let mut h = 0usize;
             assert_eq!(initialize(0, std::ptr::null(), &mut h), OK);

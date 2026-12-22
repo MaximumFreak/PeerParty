@@ -223,6 +223,7 @@ fn arrangement_names_the_creator() {
         "t1+t2",
         &[("AAAA".into(), "{}".into()), ("BBBB".into(), "{}".into())],
     );
+    // SAFETY: `m` keeps the arrangement CString alive for the duration of this call.
     let s = unsafe { text(m.details.arrangement as *const c_char) };
     assert_eq!(s, "LBA-AAAA-t1+t2");
     let (creator, rest) = s
@@ -250,6 +251,7 @@ fn batches_preserves_forget_in_flight_across_skipped_finish() {
 #[test]
 fn pairs_rejects_implausible_count() {
     // Must not dereference bogus pointers when count exceeds the sanity bound.
+    // SAFETY: `pairs` checks `count > MAX_PAIRS` before dereferencing `keys` or `values`.
     let res = unsafe { pairs(u32::MAX, 1, 1) };
     assert!(res.is_empty());
 }
@@ -357,6 +359,7 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
         if handle != 0xBEEF {
             return -1;
         }
+        // SAFETY: Test caller passes a valid `&mut usize` stack slot for `size`.
         unsafe { *size = std::mem::size_of::<MockKey>() };
         0
     }
@@ -371,6 +374,8 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
             return -1;
         }
         let slot = buf.cast::<MockKey>();
+        // SAFETY: `buf` is aligned for `usize`, holds at least `size_of::<MockKey>()` bytes,
+        // and `key` points to a valid stack slot.
         unsafe {
             *slot = MockKey {
                 id: c"MP-UNIFIED-1".as_ptr(),
@@ -396,12 +401,14 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
     };
     let mut handle: usize = 0;
     assert_eq!(
+        // SAFETY: `cfg` and `handle` are valid live stack variables for the duration of the call.
         unsafe { exports::mp_initialize(&cfg as *const MpInitConfig as usize, &mut handle) },
         S_OK
     );
     assert_eq!(handle, MP_HANDLE);
 
     let mut restricted: u8 = 1;
+    // SAFETY: `restricted` is a valid writable `u8` stack variable.
     assert_eq!(unsafe { exports::zero_byte_out(0, &mut restricted) }, S_OK);
     assert_eq!(restricted, 0);
 
@@ -411,6 +418,7 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
     );
     let mut status: u32 = 0;
     assert_eq!(
+        // SAFETY: `status` is a valid writable `u32` stack variable.
         unsafe { exports::mp_listener_status_with_entity_handle(handle, 0xBEEF, &mut status) },
         S_OK
     );
@@ -420,6 +428,7 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
         S_OK
     );
     assert_eq!(
+        // SAFETY: `status` is a valid writable `u32` stack variable.
         unsafe { exports::mp_listener_status_with_entity_handle(handle, 0xBEEF, &mut status) },
         S_OK
     );
@@ -435,6 +444,7 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
     UNIFIED.store(false, Ordering::Relaxed);
     let mut handle_v1: usize = 0;
     assert_eq!(
+        // SAFETY: The static C string and `handle_v1` are valid for the duration of the call.
         unsafe { exports::mp_initialize(c"1234".as_ptr() as usize, &mut handle_v1) },
         S_OK
     );
@@ -460,6 +470,7 @@ fn unified_sdk_v2_mp_init_and_listener_with_entity_handle() {
 
     // Undersized PFEntityGetEntityKeySize result is rejected cleanly.
     unsafe extern "system" fn mock_tiny_size(_handle: usize, size: *mut usize) -> i32 {
+        // SAFETY: Test caller passes a valid `&mut usize` stack slot for `size`.
         unsafe { *size = 4 };
         0
     }

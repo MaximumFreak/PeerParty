@@ -21,7 +21,11 @@ fn lobby_leave_impl(lobby: usize, who: Option<(String, String)>, ctx: usize) -> 
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    ///
+    /// `user`, if non-null, must point to a readable `EntityKey` with valid UTF-8 string pointers.
     pub(super) unsafe extern "system" fn lobby_leave(lobby: usize, user: *const EntityKey, ctx: usize) -> i32 {
+        // SAFETY: Caller guarantees `user` is null or a readable `EntityKey`.
         let who = unsafe { entity_in(user) };
         lobby_leave_impl(lobby, who, ctx)
     }
@@ -41,6 +45,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// # Safety
+///
+/// `prop_keys` (and non-zero `prop_values`) must point to at least `prop_count` readable
+/// NUL-terminated UTF-8 string pointers.
 unsafe fn lobby_add_member_impl(
     lobby: usize,
     entity: (String, String),
@@ -58,6 +66,7 @@ unsafe fn lobby_add_member_impl(
         return E_INVALIDARG;
     }
     let id = l.id.clone();
+    // SAFETY: Caller guarantees `prop_keys` and non-zero `prop_values` hold `prop_count` readable strings.
     let props = unsafe { pairs(prop_count, prop_keys, prop_values) };
     let set: Vec<Attr> = props
         .iter()
@@ -93,6 +102,10 @@ unsafe fn lobby_add_member_impl(
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    ///
+    /// `user` must point to a readable `EntityKey`; `prop_keys` and non-zero `prop_values` must
+    /// point to at least `prop_count` readable NUL-terminated UTF-8 string pointers.
     pub(super) unsafe extern "system" fn lobby_add_member(
         lobby: usize,
         user: *const EntityKey,
@@ -101,14 +114,20 @@ crate::sys::ffi::ffi_fn! {
         prop_values: usize,
         ctx: usize,
     ) -> i32 {
+        // SAFETY: Caller guarantees `user` is null or a readable `EntityKey`.
         let Some(entity) = (unsafe { entity_in(user) }) else {
             return E_INVALIDARG;
         };
+        // SAFETY: Caller guarantees the property arrays hold `prop_count` readable string pointers.
         unsafe { lobby_add_member_impl(lobby, entity, prop_count, prop_keys, prop_values, ctx) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    ///
+    /// `prop_keys` and non-zero `prop_values` must point to at least `prop_count` readable
+    /// NUL-terminated UTF-8 string pointers.
     pub(super) unsafe extern "system" fn lobby_add_member_with_entity_handle(
         lobby: usize,
         user: usize,
@@ -120,6 +139,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(entity) = crate::playfab::resolve_entity_handle(user) else {
             return E_INVALIDARG;
         };
+        // SAFETY: Caller guarantees the property arrays hold `prop_count` readable string pointers.
         unsafe { lobby_add_member_impl(lobby, entity, prop_count, prop_keys, prop_values, ctx) }
     }
 }
@@ -519,6 +539,10 @@ pub(super) fn apply(
     }
 }
 
+/// # Safety
+///
+/// `update`, if non-null, must point to a readable `DataUpdate` with valid nested pointers;
+/// `member_update`, if non-null, must point to a readable `MemberDataUpdate` with valid arrays.
 unsafe fn lobby_post_update_impl(
     lobby: usize,
     who: Option<(String, String)>,
@@ -539,21 +563,26 @@ unsafe fn lobby_post_update_impl(
     let member_changes = if member_update.is_null() {
         Vec::new()
     } else {
+        // SAFETY: Caller guarantees `member_update` points to a readable `MemberDataUpdate`.
         let m = unsafe { &*member_update };
+        // SAFETY: Caller guarantees `m.keys` and non-zero `m.values` hold `m.count` readable strings.
         unsafe { pairs(m.count, m.keys, m.values) }
     };
     let mut result = S_OK;
     let mut edited = None;
     let mut promote = None;
     if !update.is_null() {
+        // SAFETY: Caller guarantees `update` points to a readable `DataUpdate`.
         let u = unsafe { &*update };
         if !lan.is_owner(&id) {
             result = E_ACCESSDENIED;
         } else if let Some(mut lobby_now) = lan.lobby(&id) {
             if u.max_members != 0 {
+                // SAFETY: Non-zero `u.max_members` points to a readable `u32` per the PlayFab ABI.
                 lobby_now.max_members = unsafe { *(u.max_members as *const u32) }.clamp(2, 128);
             }
             if u.access != 0 {
+                // SAFETY: Non-zero `u.access` points to a readable `u32` per the PlayFab ABI.
                 let access = unsafe { *(u.access as *const u32) };
                 lobby_now.permission = permission_of(access);
                 peerparty_core::set_attr(
@@ -562,16 +591,20 @@ unsafe fn lobby_post_update_impl(
                 );
             }
             if u.lock != 0 {
+                // SAFETY: Non-zero `u.lock` points to a readable `u32` per the PlayFab ABI.
                 let lock = unsafe { *(u.lock as *const u32) };
                 peerparty_core::set_attr(
                     &mut lobby_now.attrs,
                     str_attr("lock".into(), &lock.to_string(), true),
                 );
             }
+            // SAFETY: Caller guarantees `u.search_*` and `u.lobby_*` hold valid readable string arrays.
             let search = unsafe { pairs(u.search_count, u.search_keys, u.search_values) };
+            // SAFETY: Caller guarantees `u.lobby_keys` and non-zero `u.lobby_values` hold `u.lobby_count` strings.
             let props = unsafe { pairs(u.lobby_count, u.lobby_keys, u.lobby_values) };
             apply(&mut lobby_now.attrs, "s:", true, &search);
             apply(&mut lobby_now.attrs, "l:", false, &props);
+            // SAFETY: Caller guarantees `u.new_owner` is null or a readable `EntityKey`.
             if let Some((owner, _)) = unsafe { entity_in(u.new_owner as *const EntityKey) } {
                 promote = View::of(&lobby_now)
                     .members
@@ -633,6 +666,10 @@ unsafe fn lobby_post_update_impl(
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    ///
+    /// `user`, `update`, and `member_update`, if non-null, must point to readable ABI structs
+    /// with valid nested string pointers.
     pub(super) unsafe extern "system" fn lobby_post_update(
         lobby: usize,
         user: *const EntityKey,
@@ -640,12 +677,18 @@ crate::sys::ffi::ffi_fn! {
         member_update: *const MemberDataUpdate,
         ctx: usize,
     ) -> i32 {
+        // SAFETY: Caller guarantees `user` is null or a readable `EntityKey`.
         let who = unsafe { entity_in(user) };
+        // SAFETY: Caller guarantees `update` and `member_update` are null or valid readable structs.
         unsafe { lobby_post_update_impl(lobby, who, update, member_update, ctx) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    ///
+    /// `update` and `member_update`, if non-null, must point to readable ABI structs with
+    /// valid nested string pointers.
     pub(super) unsafe extern "system" fn lobby_post_update_with_entity_handle(
         lobby: usize,
         user: usize,
@@ -656,13 +699,18 @@ crate::sys::ffi::ffi_fn! {
         let Some(who) = crate::playfab::resolve_entity_handle(user) else {
             return E_INVALIDARG;
         };
+        // SAFETY: Caller guarantees `update` and `member_update` are null or valid readable structs.
         unsafe { lobby_post_update_impl(lobby, Some(who), update, member_update, ctx) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    ///
+    /// `target`, if non-null, must point to a readable `EntityKey` with valid UTF-8 string pointers.
     pub(super) unsafe extern "system" fn lobby_force_remove(lobby: usize, target: *const EntityKey, _prevent_rejoin: u8, ctx: usize) -> i32 {
         let Some(lan) = net::lan() else { return E_FAIL };
+        // SAFETY: Caller guarantees `target` is null or a readable `EntityKey`.
         let Some(target) = (unsafe { entity_in(target) }) else { return E_INVALIDARG };
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
@@ -736,12 +784,17 @@ fn lobby_send_invite_impl(
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    ///
+    /// `sender` and `invitee`, if non-null, must point to readable `EntityKey` structs with
+    /// valid UTF-8 string pointers.
     pub(super) unsafe extern "system" fn lobby_send_invite(
         lobby: usize,
         sender: *const EntityKey,
         invitee: *const EntityKey,
         ctx: usize,
     ) -> i32 {
+        // SAFETY: Caller guarantees `sender` and `invitee` are null or readable `EntityKey` structs.
         let (Some(from), Some(to)) = (unsafe { entity_in(sender) }, unsafe { entity_in(invitee) }) else {
             return E_INVALIDARG;
         };
@@ -750,12 +803,16 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    /// # Safety
+    ///
+    /// `invitee`, if non-null, must point to a readable `EntityKey` with valid UTF-8 string pointers.
     pub(super) unsafe extern "system" fn lobby_send_invite_with_entity_handle(
         lobby: usize,
         sender: usize,
         invitee: *const EntityKey,
         ctx: usize,
     ) -> i32 {
+        // SAFETY: Caller guarantees `invitee` is null or a readable `EntityKey`.
         let (Some(from), Some(to)) = (
             crate::playfab::resolve_entity_handle(sender),
             unsafe { entity_in(invitee) },

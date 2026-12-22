@@ -17,7 +17,6 @@
   "hook_photon/src/photon/host.rs::start": 416,
   "hook_photon/src/photon/quantum.rs::handle_protocol": 497,
   "hook_photon/src/photon/server/game_server.rs::on_raise_event": 393,
-  "hook_playfab/src/playfab/api.rs::handle": 283,
   "hook_shift/src/shift/discovery.rs::post_auth_services": 255,
   "hook_steam/src/steam/gns/sockets.rs::sockets_table": 326,
   "hook_steam/src/steam/mm.rs::matchmaking": 358,

@@ -591,7 +591,7 @@ impl State {
     }
 }
 
-// Only plain data and handles; raw pointers are kept as usize.
+// SAFETY: Only plain data and handles are stored; raw pointers are kept as usize.
 unsafe impl Send for State {}
 
 static STATE: LazyLock<peerparty_core::sync::traced::Mutex<State>> = LazyLock::new(|| {
@@ -727,6 +727,8 @@ fn cstring(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
+/// # Safety
+/// If `p` is non-null, it must point to a readable NUL-terminated C string.
 unsafe fn text(p: *const c_char) -> String {
     if p.is_null() {
         String::new()
@@ -736,22 +738,32 @@ unsafe fn text(p: *const c_char) -> String {
 }
 
 /// The entity ids an invitation configuration names (none: it's for anyone).
+///
+/// # Safety
+/// If `c` is non-null, it must point to a valid `InvitationConfig`, and if its
+/// `entity_ids` pointer is non-null it must point to `entity_count` (clamped to
+/// 1024) valid `*const c_char` pointers (each null or NUL-terminated).
 unsafe fn invitation_entities(c: *const InvitationConfig) -> Vec<String> {
     if c.is_null() {
         return Vec::new();
     }
+    // SAFETY: Caller guarantees `c` is valid for reads when non-null.
     let (n, p) = unsafe { ((*c).entity_count, (*c).entity_ids as *const *const c_char) };
     if p.is_null() {
         return Vec::new();
     }
     (0..n.min(1024) as usize)
+        // SAFETY: Caller guarantees `p` holds at least `n.min(1024)` valid string pointers.
         .map(|i| unsafe { text(*p.add(i)) })
         .filter(|e| !e.is_empty())
         .collect()
 }
 
+/// # Safety
+/// If `out` is non-null, it must be valid for writing a `T` (possibly unaligned).
 unsafe fn put<T>(out: *mut T, v: T) {
     if !out.is_null() {
+        // SAFETY: Caller guarantees `out` is valid for unaligned writes when non-null.
         unsafe { out.write_unaligned(v) };
     }
 }
@@ -789,9 +801,12 @@ impl State {
         const { assert!(!std::mem::needs_drop::<T>() && std::mem::align_of::<T>() <= 8) };
         let mut data = change_room(std::mem::size_of::<T>());
         let at = data.as_mut_ptr() as *mut T;
+        // SAFETY: `change_room` allocates 8-byte-aligned zeroed storage sized for `T`
+        // plus `UNION_ROOM`, and the const assert ensures `align_of::<T>() <= 8`.
         unsafe { at.write(c) };
         let t: Vec<usize> = texts.iter().map(|t| t.as_ptr() as usize).collect();
         fix(
+            // SAFETY: `at` was just initialized with `c` and is exclusively borrowed here.
             unsafe { &mut *at },
             bytes.as_ptr() as usize,
             ptrs.as_ptr() as usize,
