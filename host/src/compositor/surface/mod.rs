@@ -47,7 +47,6 @@ pub(super) struct FocusedPointerUpdate<'a> {
     pub(super) cursor_bmp: Option<&'a CursorBitmapSlot>,
 }
 
-#[expect(dead_code, reason = "shared config fields used per platform backend")]
 pub(super) struct PaneFallbackLayout {
     pub(super) monitor_bounds: Option<MonitorBounds>,
     pub(super) display_pane: Option<PaneRect>,

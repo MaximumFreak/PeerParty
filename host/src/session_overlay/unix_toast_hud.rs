@@ -244,7 +244,10 @@ impl UnixToastHudRenderer {
 
 /// Computes a stable cache key for a monitor's active Unix corner toasts, or `None` when
 /// no pane on that monitor has visible corner toasts to composite.
-#[cfg_attr(unix, expect(dead_code, reason = "used only on non-Unix targets"))]
+#[cfg_attr(
+    all(unix, not(test)),
+    expect(dead_code, reason = "used only on non-Unix or in unit tests")
+)]
 pub(super) fn unix_monitor_toast_key(
     mon_w: u32,
     mon_h: u32,

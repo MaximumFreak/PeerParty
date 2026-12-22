@@ -21,7 +21,6 @@ impl CompositorWindow {
 
     /// Picks up any output window's resize/move/DPI changes and runtime monitor hotplug
     /// or dock/undock topology changes. Returns whether panes or monitors changed.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     pub fn tick(&mut self) -> bool {
         self.tick_with_poll(true)
     }

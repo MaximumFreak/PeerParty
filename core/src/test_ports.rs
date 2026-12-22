@@ -121,7 +121,7 @@ fn ephemeral() -> &'static [(u32, u32)] {
 /// `netsh int ipv4 show dynamicport`'s answer: the start port, then the number of ports,
 /// each after a colon.
 #[cfg_attr(
-    not(windows),
+    all(not(windows), not(test)),
     expect(dead_code, reason = "used only on Windows targets")
 )]
 fn parse_netsh(text: &str) -> Option<(u32, u32)> {
