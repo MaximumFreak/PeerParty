@@ -1146,6 +1146,7 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
     # Parse SDKS entries.
     https_expected: set[str] = set()
     invites_expected: set[str] = set()
+    sdk_layers: set[str] = set()
     sdk_ids: list[str] = []
     for entry in sdks_body.split("SdkEntry {")[1:]:
         id_m = re.search(r'\bsdk\(\s*"([^"]+)"', entry)
@@ -1155,8 +1156,10 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         sdk_ids.append(sid)
         layer_m = re.search(r'\blayer:\s*Some\("([^"]+)"\)', entry)
         slayer = layer_m.group(1) if layer_m else None
-        if slayer is not None and slayer not in layer_set:
-            errors.append(f"protocol/src/catalog.rs: SDK `{sid}` references unknown layer `{slayer}`")
+        if slayer is not None:
+            sdk_layers.add(slayer)
+            if slayer not in layer_set:
+                errors.append(f"protocol/src/catalog.rs: SDK `{sid}` references unknown layer `{slayer}`")
         if re.search(r"\buses_https:\s*true\b", entry) and slayer is not None:
             https_expected.add(slayer)
         if re.search(r"\bis_lobby_carrier:\s*true\b", entry) and slayer is not None:
@@ -1225,6 +1228,22 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         missing_labels = sorted(set(wvariants) - set(wlabeled))
         if missing_labels:
             errors.append(f"hook/src/watch/sdk.rs: label() missing {', '.join(missing_labels)}")
+
+    # Verify every SDK layer in protocol/src/catalog.rs has a heading in docs/design.md.
+    design_path = root / "docs" / "design.md"
+    if not design_path.is_file():
+        errors.append("catalog sync: missing required file docs/design.md")
+    else:
+        design_text = design_path.read_text(encoding="utf-8")
+        front_ends_m = re.search(r"(?ms)^## Front ends\b(.*?)(?=^## |\Z)", design_text)
+        section_text = front_ends_m.group(1) if front_ends_m else design_text
+        headings = re.findall(r"(?m)^###\s+(.+)$", section_text)
+        headings_lower = "\n".join(headings).lower()
+        for slayer in sorted(sdk_layers):
+            if not re.search(rf"\b{re.escape(slayer)}\b|hook_{re.escape(slayer)}\b", headings_lower):
+                errors.append(
+                    f"docs/design.md: Front ends section missing documentation heading for SDK layer `{slayer}`"
+                )
 
     return errors
 
