@@ -290,7 +290,7 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(mock_run.call_count, 2)
         wslpath_call = mock_run.call_args_list[0].args[0]
-        self.assertEqual(wslpath_call[:4], [r"C:\Windows\System32\wsl.exe", "wslpath", "-a", "-u"])
+        self.assertEqual(wslpath_call[:5], [r"C:\Windows\System32\wsl.exe", "--", "wslpath", "-a", "-u"])
         dispatch_call = mock_run.call_args_list[1].args[0]
         self.assertEqual(
             dispatch_call,
@@ -361,6 +361,35 @@ class VerifyPlanTests(unittest.TestCase):
         mock_wsl.assert_not_called()
         mock_run_steps.assert_called_once()
         self.assertEqual(mock_run_steps.call_args.kwargs["platform_name"], "linux")
+
+    def test_main_win32_on_linux_errors_without_dry_run(self) -> None:
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "posix"),
+            mock.patch.object(verify.sys, "platform", "linux"),
+            mock.patch.object(verify, "run_steps") as mock_run_steps,
+            contextlib.redirect_stderr(err_buf),
+        ):
+            rc = verify.main(["--platform", "win32", "--all"])
+        self.assertEqual(rc, 1)
+        mock_run_steps.assert_not_called()
+        self.assertIn("--platform win32", err_buf.getvalue())
+        self.assertIn("--dry-run", err_buf.getvalue())
+
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "posix"),
+            mock.patch.object(verify.sys, "platform", "linux"),
+            mock.patch.object(verify, "run_steps") as mock_run_steps,
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc = verify.main(["--platform", "win32", "--all", "--json"])
+        self.assertEqual(rc, 1)
+        mock_run_steps.assert_not_called()
+        data = json.loads(out_buf.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["platform"], "win32")
+        self.assertIn("--platform win32", data["error"])
 
 
 if __name__ == "__main__":

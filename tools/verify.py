@@ -496,9 +496,11 @@ def resolve_target_platform(
 def map_path_to_wsl(path: pathlib.Path, wsl_exe: str) -> str | None:
     """Translate a host path into a WSL POSIX path using `wslpath`."""
     res = subprocess.run(
-        [wsl_exe, "wslpath", "-a", "-u", str(path)],
+        [wsl_exe, "--", "wslpath", "-a", "-u", str(path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if res.returncode != 0:
         return None
@@ -625,6 +627,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.dry_run and target_platform == "linux" and host_platform.startswith("win"):
         return dispatch_to_wsl(root, args, as_json=args.as_json)
+    if not args.dry_run and target_platform.startswith("win") and not host_platform.startswith("win"):
+        return _emit_error(
+            f"Cannot execute --platform {target_platform} verification on host platform "
+            f"`{host_platform}`. Run on Windows or pass `--platform {target_platform} --dry-run` "
+            "to preview the plan.",
+            platform_name=target_platform,
+            as_json=args.as_json,
+        )
 
     graph = wg.load_workspace(root)
     run_all = bool(args.all)
