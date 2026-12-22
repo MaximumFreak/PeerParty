@@ -140,12 +140,5 @@
   "steamos/src/lib.rs": 1626,
   "ui_kit/src/nav.rs": 1143,
   "ui_kit/src/shell_chrome.rs": 1590,
-  "ui_kit/src/widgets.rs": 1621,
-  "vk_layer/src/capture.rs": 1337,
-  "vk_layer/src/gl/imp/capture.rs": 1027,
-  "vk_layer/src/gl/imp/vk_alloc.rs": 1036,
-  "vk_layer/src/ipc.rs": 1235,
-  "vk_layer/src/linux/swapchain.rs": 2066,
-  "vk_layer/src/linux/virtual_hook_tests.rs": 2276,
-  "vk_layer/src/virtual_swapchain.rs": 1520
+  "ui_kit/src/widgets.rs": 1621
 }

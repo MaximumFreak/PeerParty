@@ -17,6 +17,7 @@ fn mono_us() -> u64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
+    // SAFETY: `ts` is a valid, exclusively borrowed `libc::timespec` out-parameter.
     unsafe {
         libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
     }
@@ -36,6 +37,7 @@ fn futex_wait_us(addr: *const u32, expected: u32, timeout_us: u64) {
     };
     // Must use shared `FUTEX_WAIT` (not `FUTEX_WAIT_PRIVATE`) because `RingHeader` is
     // `MAP_SHARED` across the compositor and game processes.
+    // SAFETY: `addr` points to a mapped `AtomicU32` inside `PaceRing`'s `MAP_SHARED` region and `ts` lives for the syscall.
     unsafe {
         libc::syscall(
             libc::SYS_futex,
@@ -55,7 +57,9 @@ pub(crate) struct PaceRing {
     len: usize,
 }
 
+// SAFETY: `PaceRing` owns an immutable read-only `MAP_SHARED` mapping whose header fields are atomic.
 unsafe impl Send for PaceRing {}
+// SAFETY: Concurrent reads of atomic header fields through a read-only `MAP_SHARED` mapping are sound.
 unsafe impl Sync for PaceRing {}
 
 impl PaceRing {
@@ -63,12 +67,15 @@ impl PaceRing {
     /// Returns `None` if `fstat`/`mmap` fails, the file is shorter than `BLOCK_SIZE`, or
     /// the header magic/version is invalid.
     pub(crate) fn from_fd(fd: OwnedFd) -> Option<Self> {
+        // SAFETY: `libc::stat` is a plain-old-data C struct valid as all zeroes before `fstat` populates it.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is a live `OwnedFd` and `st` is a valid mutable `libc::stat`.
         if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0
             || st.st_size < BLOCK_SIZE as libc::off_t
         {
             return None;
         }
+        // SAFETY: `fd` was verified to be at least `BLOCK_SIZE` bytes; mapping it read-only is safe.
         let ptr = unsafe {
             libc::mmap(
                 ptr::null_mut(),
@@ -82,9 +89,11 @@ impl PaceRing {
         if ptr == libc::MAP_FAILED || ptr.is_null() {
             return None;
         }
+        // SAFETY: `mmap` succeeded for `BLOCK_SIZE` readable bytes.
         let valid = unsafe { RingHeader::from_raw(ptr as *const u8, BLOCK_SIZE) }
             .is_some_and(|h| h.valid());
         if !valid {
+            // SAFETY: `ptr` was returned by `mmap` with length `BLOCK_SIZE` and is not referenced again.
             unsafe {
                 libc::munmap(ptr, BLOCK_SIZE);
             }
@@ -98,12 +107,14 @@ impl PaceRing {
 
     #[inline]
     pub(crate) fn header(&self) -> &RingHeader {
+        // SAFETY: `self.ptr` stays mapped for `self.len` bytes until `Drop` and was validated in `from_fd`.
         unsafe { RingHeader::from_raw(self.ptr, self.len) }.expect("validated PaceRing header")
     }
 }
 
 impl Drop for PaceRing {
     fn drop(&mut self) {
+        // SAFETY: `self.ptr` and `self.len` come from a successful `mmap` in `from_fd` and are unmapped once here.
         unsafe {
             libc::munmap(self.ptr as *mut libc::c_void, self.len);
         }
@@ -162,7 +173,9 @@ mod tests {
         path: std::path::PathBuf,
     }
 
+    // SAFETY: Test-only `MAP_SHARED` mapping whose header fields are accessed atomically.
     unsafe impl Send for TestHostRing {}
+    // SAFETY: Concurrent test access only uses atomic header operations on the mapped region.
     unsafe impl Sync for TestHostRing {}
 
     impl TestHostRing {
@@ -177,6 +190,7 @@ mod tests {
                 .open(&path)
                 .expect("create ring file");
             file.set_len(4096).expect("size ring file");
+            // SAFETY: `file` is sized to 4096 bytes and mapped for the lifetime of `TestHostRing`.
             let ptr = unsafe {
                 libc::mmap(
                     ptr::null_mut(),
@@ -193,18 +207,22 @@ mod tests {
                 path,
             });
             host.header().init();
+            // SAFETY: `file` is an open file descriptor.
             let dup = unsafe { libc::dup(file.as_raw_fd()) };
             assert!(dup >= 0);
+            // SAFETY: `dup` is a freshly duplicated valid file descriptor transferred to `OwnedFd`.
             let pace = PaceRing::from_fd(unsafe { OwnedFd::from_raw_fd(dup) }).expect("map pace");
             (host, pace)
         }
 
         fn header(&self) -> &RingHeader {
+            // SAFETY: `self.ptr` is mapped for 4096 bytes (`>= BLOCK_SIZE`) until `Drop`.
             unsafe { RingHeader::from_raw(self.ptr, BLOCK_SIZE) }.unwrap()
         }
 
         fn signal_pace(&self) {
             self.header().bump_pace_seq();
+            // SAFETY: `pace_seq_ptr()` points to a live atomic u32 inside the `MAP_SHARED` region.
             unsafe {
                 libc::syscall(
                     libc::SYS_futex,
@@ -221,6 +239,7 @@ mod tests {
 
     impl Drop for TestHostRing {
         fn drop(&mut self) {
+            // SAFETY: `self.ptr` was returned by `mmap(..., 4096, ...)` in `new` and is unmapped once.
             unsafe {
                 libc::munmap(self.ptr as *mut libc::c_void, 4096);
             }
@@ -305,8 +324,10 @@ mod tests {
             .truncate(true)
             .open(&short_path)
             .expect("create short file");
+        // SAFETY: `f` is an open file descriptor.
         let dup = unsafe { libc::dup(f.as_raw_fd()) };
         assert!(dup >= 0);
+        // SAFETY: `dup` is a freshly duplicated valid file descriptor transferred to `OwnedFd`.
         assert!(PaceRing::from_fd(unsafe { OwnedFd::from_raw_fd(dup) }).is_none());
         let _ = std::fs::remove_file(&short_path);
     }

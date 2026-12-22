@@ -232,20 +232,5 @@
   "host/src/compositor/win/maintain.rs": 30,
   "host/src/compositor/win/mod.rs": 33,
   "host/src/gamebar.rs": 1,
-  "host/src/platform/win.rs": 11,
-  "vk_layer/src/capture.rs": 43,
-  "vk_layer/src/ffi.rs": 4,
-  "vk_layer/src/gl/imp/capture.rs": 58,
-  "vk_layer/src/gl/imp/export.rs": 47,
-  "vk_layer/src/gl/imp/hooks.rs": 11,
-  "vk_layer/src/gl/imp/symbols.rs": 41,
-  "vk_layer/src/gl/imp/vk_alloc.rs": 76,
-  "vk_layer/src/ipc.rs": 10,
-  "vk_layer/src/linux/dispatch.rs": 4,
-  "vk_layer/src/linux/lifecycle.rs": 23,
-  "vk_layer/src/linux/mod.rs": 3,
-  "vk_layer/src/linux/swapchain.rs": 55,
-  "vk_layer/src/pace.rs": 9,
-  "vk_layer/src/virtual_swapchain.rs": 21,
-  "vk_layer/src/vram.rs": 1
+  "host/src/platform/win.rs": 11
 }

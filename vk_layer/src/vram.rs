@@ -25,5 +25,6 @@ pub(crate) fn vram_share() -> Option<u32> {
 /// fair share (`PEERPARTY_VRAM_SHARE`).
 pub(crate) fn clamp_vulkan_budget(props: *mut vk::VkPhysicalDeviceMemoryProperties2) {
     let Some(n) = vram_share() else { return };
+    // SAFETY: Caller supplies a valid `VkPhysicalDeviceMemoryProperties2` pointer from the Vulkan driver/app.
     let _ = unsafe { clamp_vulkan_budget_with(props, n) };
 }

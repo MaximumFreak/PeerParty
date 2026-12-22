@@ -50,10 +50,5 @@
   "steamos/src/handoff/mod.rs::run_resume_handoff": 389,
   "ui_kit/src/icons.rs::glyph_alpha": 251,
   "ui_kit/src/icons.rs::paint": 489,
-  "ui_kit/src/shell_chrome.rs::sparkline": 260,
-  "vk_layer/src/capture.rs::allocate_dmabuf_slot": 263,
-  "vk_layer/src/gl/imp/export.rs::create_egl_capture": 276,
-  "vk_layer/src/gl/imp/vk_alloc.rs::new": 376,
-  "vk_layer/src/linux/lifecycle.rs::create_device": 272,
-  "vk_layer/src/linux/swapchain.rs::queue_present_khr": 281
+  "ui_kit/src/shell_chrome.rs::sparkline": 260
 }

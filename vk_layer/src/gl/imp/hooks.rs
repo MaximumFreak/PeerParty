@@ -25,6 +25,7 @@ unsafe fn query_glx_size(dpy: *mut c_void, drawable: usize, glx: &GlxFuncs) -> O
     if let Some(query) = glx.query_drawable {
         let mut w = 0u32;
         let mut h = 0u32;
+        // SAFETY: Caller supplies a valid X11 `Display` and GLX `drawable`; `w`/`h` are valid out-parameters.
         unsafe {
             query(dpy, drawable, GLX_WIDTH, &mut w);
             query(dpy, drawable, GLX_HEIGHT, &mut h);
@@ -41,6 +42,7 @@ unsafe fn query_glx_size(dpy: *mut c_void, drawable: usize, glx: &GlxFuncs) -> O
         let mut h = 0u32;
         let mut bw = 0u32;
         let mut depth = 0u32;
+        // SAFETY: Caller supplies a valid X11 `Display` and drawable; all out-parameters are valid local variables.
         if unsafe {
             x_geo(
                 dpy, drawable, &mut root, &mut x, &mut y, &mut w, &mut h, &mut bw, &mut depth,
@@ -54,8 +56,10 @@ unsafe fn query_glx_size(dpy: *mut c_void, drawable: usize, glx: &GlxFuncs) -> O
     }
     let get_iv_p = resolve_gl_symbol(c"glGetIntegerv", false);
     if !get_iv_p.is_null() {
+        // SAFETY: `glGetIntegerv` matches `PfnGlGetIntegerv` per the OpenGL ABI.
         let get_iv: PfnGlGetIntegerv = unsafe { std::mem::transmute(get_iv_p) };
         let mut vp = [0i32; 4];
+        // SAFETY: A GLX context is current and `vp` has 4 `GLint` elements as required by `GL_VIEWPORT`.
         unsafe { get_iv(GL_VIEWPORT, vp.as_mut_ptr()) };
         if let (Ok(w), Ok(h)) = (u32::try_from(vp[2]), u32::try_from(vp[3]))
             && (1..=MAX_DIMENSION).contains(&w)
@@ -86,6 +90,7 @@ ffi_fn! {
     /// Intercepts `glXSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXSwapBuffers(dpy: *mut c_void, drawable: usize) {
+        // SAFETY: Caller satisfies the `glXSwapBuffers` C ABI contract.
         unsafe {
             let outer = !IN_GL_SWAP.with(|f| f.replace(true));
             let _guard = outer.then_some(SwapGuard);
@@ -134,6 +139,7 @@ ffi_fn! {
     /// before the allocator can reuse the context pointer address.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXDestroyContext(dpy: *mut c_void, ctx: *mut c_void) {
+        // SAFETY: Caller satisfies the `glXDestroyContext` C ABI contract.
         unsafe {
             let detached = if !ctx.is_null() && gl_layer_enabled() {
                 take_context_capture(ctx as usize)
@@ -156,6 +162,7 @@ ffi_fn! {
     /// `glXDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXGetProcAddress(proc_name: *const c_char) -> *mut c_void {
+        // SAFETY: Caller satisfies the `glXGetProcAddress` C ABI contract; `proc_name` is read with `bounded_cstr`.
         unsafe {
             if gl_layer_enabled()
                 && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)
@@ -178,6 +185,7 @@ ffi_fn! {
     /// `glXDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXGetProcAddressARB(proc_name: *const c_char) -> *mut c_void {
+        // SAFETY: Caller satisfies the `glXGetProcAddressARB` C ABI contract; `proc_name` is read with `bounded_cstr`.
         unsafe {
             if gl_layer_enabled()
                 && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)
@@ -201,6 +209,7 @@ ffi_fn! {
     /// Intercepts `eglSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn eglSwapBuffers(dpy: *mut c_void, surface: *mut c_void) -> u32 {
+        // SAFETY: Caller satisfies the `eglSwapBuffers` C ABI contract.
         unsafe {
             let outer = !IN_GL_SWAP.with(|f| f.replace(true));
             let _guard = outer.then_some(SwapGuard);
@@ -250,6 +259,7 @@ ffi_fn! {
     /// resources before the allocator can reuse the context pointer address.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn eglDestroyContext(dpy: *mut c_void, ctx: *mut c_void) -> u32 {
+        // SAFETY: Caller satisfies the `eglDestroyContext` C ABI contract.
         unsafe {
             let detached = if !ctx.is_null() && gl_layer_enabled() {
                 take_context_capture(ctx as usize)
@@ -271,6 +281,7 @@ ffi_fn! {
     /// `eglDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn eglGetProcAddress(proc_name: *const c_char) -> *mut c_void {
+        // SAFETY: Caller satisfies the `eglGetProcAddress` C ABI contract; `proc_name` is read with `bounded_cstr`.
         unsafe {
             if gl_layer_enabled()
                 && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)

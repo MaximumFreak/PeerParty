@@ -25,7 +25,9 @@ pub(crate) unsafe fn bounded_cstr<'a>(ptr: *const c_char, max_bytes: usize) -> O
     let p = ptr.cast::<u8>();
     let limit = (usize::MAX - (p as usize)).min(max_bytes);
     for i in 0..limit {
+        // SAFETY: Caller guarantees `ptr` is readable through the first NUL or `max_bytes`, and `i < limit <= max_bytes`.
         if unsafe { p.add(i).read() } == 0 {
+            // SAFETY: Bytes `0..=i` were just read without hitting unmapped memory and end in NUL.
             let bytes = unsafe { std::slice::from_raw_parts(p, i + 1) };
             return CStr::from_bytes_with_nul(bytes).ok();
         }
@@ -119,6 +121,7 @@ macro_rules! ffi_fn {
         $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
+            // SAFETY: Caller satisfies the safety contract documented on the outer extern entry point.
             $crate::ffi::catch_ffi($fallback, || unsafe { inner($($a),*) })
         }
     };
@@ -135,6 +138,7 @@ macro_rules! ffi_fn {
         $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
+            // SAFETY: Caller satisfies the safety contract documented on the outer extern entry point.
             $crate::ffi::catch_ffi($crate::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
         }
     };
@@ -180,9 +184,13 @@ mod tests {
 
     #[test]
     fn ffi_fn_catches_panics_and_returns_fallback() {
+        // SAFETY: `guarded_default` and `guarded_custom` have no raw-pointer preconditions.
         assert_eq!(unsafe { guarded_default(21) }, 42);
+        // SAFETY: Tests panic-catching fallback with negative input.
         assert_eq!(unsafe { guarded_default(-1) }, 0);
+        // SAFETY: No pointer preconditions.
         assert_eq!(unsafe { guarded_custom(21) }, 22);
+        // SAFETY: Tests custom panic-catching fallback with negative input.
         assert_eq!(unsafe { guarded_custom(-1) }, -3);
     }
 
@@ -200,18 +208,24 @@ mod tests {
 
     #[test]
     fn bounded_cstr_checks_null_and_bounds() {
+        // SAFETY: Null pointer is explicitly handled by `bounded_cstr`.
         assert_eq!(unsafe { bounded_cstr(std::ptr::null(), 16) }, None);
         let s = b"hello\0";
         let p = s.as_ptr().cast::<c_char>();
+        // SAFETY: `s` is valid for 6 bytes and `bounded_cstr` rejects `max_bytes == 0`.
         assert_eq!(unsafe { bounded_cstr(p, 0) }, None);
+        // SAFETY: `s` is valid for 6 bytes; scanning 5 bytes hits no NUL and returns `None`.
         assert_eq!(unsafe { bounded_cstr(p, 5) }, None);
+        // SAFETY: `bounded_cstr` rejects `max_bytes > isize::MAX` before dereferencing.
         assert_eq!(unsafe { bounded_cstr(p, (isize::MAX as usize) + 1) }, None);
         assert_eq!(
+            // SAFETY: `s` is valid for 6 bytes and NUL-terminated at index 5.
             unsafe { bounded_cstr(p, 6) }.and_then(|c| c.to_str().ok()),
             Some("hello")
         );
         let empty = b"\0";
         assert_eq!(
+            // SAFETY: `empty` is valid for 1 byte and NUL-terminated at index 0.
             unsafe { bounded_cstr(empty.as_ptr().cast::<c_char>(), 1) }
                 .and_then(|c| c.to_str().ok()),
             Some("")
