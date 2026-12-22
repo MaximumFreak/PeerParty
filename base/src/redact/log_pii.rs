@@ -50,7 +50,7 @@ impl LogPii {
             .into_iter()
             .filter_map(var)
             .collect();
-        #[cfg_attr(not(unix), allow(unused_mut, reason = "used only on Unix targets"))]
+        #[cfg_attr(not(unix), expect(unused_mut, reason = "used only on Unix targets"))]
         let mut hosts: Vec<String> = ["COMPUTERNAME", "HOSTNAME"]
             .into_iter()
             .filter_map(var)
