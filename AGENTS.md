@@ -99,9 +99,11 @@ The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
 
 - Fast local CI-parity check: `python tools/verify.py` checks only affected crates (hygiene,
   `tools` unit tests, `rustfmt`, `clippy`, non-test `peerparty` binary check, and tests);
-  pass `--all` for the full workspace, `--dry-run` to preview the plan, `--fix` to format,
-  regenerate `docs/architecture-map.md`, and tighten baselines first, or `--json` for
-  structured step results.
+  pass `--all` for the full workspace, `--dry-run` to preview the plan, `--linux` (or
+  `--platform {auto,win32,linux}`) to target the Linux CI-parity plan (dispatches via WSL
+  on Windows when not `--dry-run`), `--fix` to format, regenerate
+  `docs/architecture-map.md`, and tighten baselines first, or `--json` for structured step
+  results.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
   pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `app/build.rs`
