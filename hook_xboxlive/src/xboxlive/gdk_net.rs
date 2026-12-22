@@ -443,6 +443,9 @@ fn dispatch_user_token(
         }
         (u, utf16, policy)
     };
+    if async_block != 0 {
+        super::state().ui.take_token_sig(async_block);
+    }
     let hr = call_orig();
     if hr < 0 && policy == TokenPolicy::Fallback {
         let _err = LastErrorGuard::new();
@@ -555,8 +558,10 @@ crate::sys::ffi::ffi_fn! {
         if !hint.is_null() && crate::xboxlive::wanted() {
             // SAFETY: `hint` was checked non-null and points to caller-owned `ConnectivityHint`.
             let h = unsafe { &mut *hint };
-            let orig_level = h.connectivity_level;
-            let orig_init = h.network_initialized;
+            if hr < 0 {
+                *h = ConnectivityHint::default();
+            }
+            let (orig_level, orig_init) = (h.connectivity_level, h.network_initialized);
             if hr < 0
                 || h.network_initialized == 0
                 || h.connectivity_level < CONNECTIVITY_INTERNET_ACCESS
@@ -598,27 +603,28 @@ fn read_url_with_kind(url: usize, utf16_hint: bool) -> (String, bool) {
     if utf16_hint {
         return (crate::sys::read::wstr(url).unwrap_or_default(), true);
     }
-    // Check if the first code unit looks like ASCII UTF-16LE (`ch != 0`, next byte `0`).
-    let mut head = [0u8; 2];
-    if crate::sys::read::readable(url, 2) {
-        // SAFETY: `readable` verified 2 bytes are readable at `url`.
-        unsafe { std::ptr::copy_nonoverlapping(url as *const u8, head.as_mut_ptr(), 2) };
-        if head[0] != 0 && head[1] == 0 {
+    // Check if the first two code units look like ASCII UTF-16LE (avoids misclassifying 1-char UTF-8).
+    let mut head = [0u8; 4];
+    if crate::sys::read::readable(url, 4) {
+        // SAFETY: `readable` verified 4 bytes are readable at `url`.
+        unsafe { std::ptr::copy_nonoverlapping(url as *const u8, head.as_mut_ptr(), 4) };
+        if head[0] != 0 && head[1] == 0 && head[2] != 0 && head[3] == 0 {
             return (crate::sys::read::wstr(url).unwrap_or_default(), true);
         }
     }
-    (crate::sys::read::cstr(url).unwrap_or_default(), false)
+    (crate::sys::read::utf8(url, 512).unwrap_or_default(), false)
 }
 
 /// Completes `XNetworkingQuerySecurityInformationForUrl*Async` via `XAsyncRun` for
 /// PeerParty's own Xbox Live stand-in hosts so `XCurl`/`libHttpClient` proceed to
 /// PeerParty's local HTTPS server.
 fn take_sec_info(url: &str, async_block: usize) -> Option<i32> {
-    if async_block == 0 || !crate::xboxlive::wanted() {
+    if async_block == 0 {
         return None;
     }
     let host = url_host(url);
-    if !super::is_host(host) {
+    if !crate::xboxlive::wanted() || !super::is_host(host) {
+        super::state().ui.take_sec_info(async_block);
         return None;
     }
     super::state().ui.mark_sec_info(async_block);
@@ -975,5 +981,17 @@ mod tests {
         let sig_raw = unsafe { std::slice::from_raw_parts(data.signature, 2) };
         assert_eq!(sig_raw, &[0, 0]);
         assert_eq!(super::super::state().ui.token_sig_utf16(block), None);
+    }
+
+    #[test]
+    fn read_url_handles_utf8_and_utf16_edge_cases() {
+        let u = |b: &[u8]| read_url_with_kind(b.as_ptr() as usize, false);
+        assert_eq!(u(b"a\0\0\0"), ("a".into(), false));
+        assert_eq!(u(b"\0\0\0\0"), (String::new(), false));
+        let utf8 = "https://social.xboxlive.com/q?x=caf\u{e9}\0";
+        assert_eq!(u(utf8.as_bytes()), (utf8[..utf8.len() - 1].into(), false));
+        let w: Vec<u16> = "https://social.xboxlive.com/\0".encode_utf16().collect();
+        let got = read_url_with_kind(w.as_ptr() as usize, false);
+        assert_eq!(got, ("https://social.xboxlive.com/".into(), true));
     }
 }
