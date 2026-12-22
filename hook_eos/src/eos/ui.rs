@@ -121,6 +121,7 @@ fn user(o: *const LocalUserOptions) -> usize {
     if o.is_null() {
         0
     } else {
+        // SAFETY: `o` is non-null and points to a caller-provided `LocalUserOptions` struct.
         unsafe { (*o).LocalUserId }
     }
 }
@@ -129,6 +130,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn show_friends(_h: usize, o: *const LocalUserOptions, cd: usize, cb: usize) {
         let local = user(o);
         let r = if crate::overlay::page("friends", None) { SUCCESS } else { NOT_CONFIGURED };
+        // SAFETY: `cb` is the game's EOS completion callback for `CompletionId`.
         later(move || unsafe { call(cb, &CompletionId { ResultCode: r, ClientData: cd, Id: local }) });
     }
 }
@@ -137,6 +139,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn hide_friends(_h: usize, o: *const LocalUserOptions, cd: usize, cb: usize) {
         let local = user(o);
         crate::overlay::close();
+        // SAFETY: `cb` is the game's EOS completion callback for `CompletionId`.
         later(move || unsafe { call(cb, &CompletionId { ResultCode: SUCCESS, ClientData: cd, Id: local }) });
     }
 }
@@ -149,9 +152,15 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn show_profile(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
-        let (local, target) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).TargetUserId) } };
+        let (local, target) = if o.is_null() {
+            (0, 0)
+        } else {
+            // SAFETY: `o` is non-null and points to a caller-provided `LocalTargetOptions` struct.
+            unsafe { ((*o).LocalUserId, (*o).TargetUserId) }
+        };
         let peer = ids::peer_of_epic(target);
         let r = if crate::overlay::page("profile", peer) { SUCCESS } else { NOT_CONFIGURED };
+        // SAFETY: `cb` is the game's EOS completion callback for `CompletionTwoIds`.
         later(move || unsafe { call(cb, &CompletionTwoIds { ResultCode: r, ClientData: cd, First: local, Second: target }) });
     }
 }
@@ -179,6 +188,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` is non-null and points to a caller-provided `PauseOptions` struct.
         STATE.paused.store(unsafe { (*o).bIsPaused } != 0, Ordering::Relaxed);
         SUCCESS
     }
@@ -200,6 +210,7 @@ crate::sys::ffi::ffi_fn! {
         }
         STATE
             .notification_location
+            // SAFETY: `o` is non-null and points to a caller-provided `DisplayPreferenceOptions` struct.
             .store(unsafe { (*o).NotificationLocation }, Ordering::Relaxed);
         SUCCESS
     }
@@ -218,6 +229,7 @@ crate::sys::ffi::ffi_fn! {
         }
         STATE
             .toggle_key
+            // SAFETY: `o` is non-null and points to a caller-provided `KeyCombinationOptions` struct.
             .store(unsafe { (*o).KeyCombination }, Ordering::Relaxed);
         SUCCESS
     }
@@ -239,6 +251,7 @@ crate::sys::ffi::ffi_fn! {
         }
         STATE
             .toggle_button
+            // SAFETY: `o` is non-null and points to a caller-provided `ButtonCombinationOptions` struct.
             .store(unsafe { (*o).ButtonCombination }, Ordering::Relaxed);
         SUCCESS
     }
@@ -266,6 +279,7 @@ pub(crate) fn overlay_visible(on: bool) {
                 bIsVisible: i32::from(on),
                 bIsExclusiveInput: i32::from(on),
             };
+            // SAFETY: `f` was registered via `EOS_UI_AddNotifyDisplaySettingsUpdated` for `DisplaySettingsInfo`.
             unsafe { call(f, &info) };
         });
     });
@@ -311,6 +325,7 @@ mod tests {
     fn overlay_pause_preferences_and_toggle_bindings_round_trip() {
         let _guard = super::super::test_lock();
         assert_eq!(
+            // SAFETY: Null options pointer is checked before dereferencing.
             unsafe { pause_overlay(0, std::ptr::null()) },
             INVALID_PARAMETERS
         );
@@ -322,43 +337,57 @@ mod tests {
             ApiVersion: 1,
             bIsPaused: 0,
         };
+        // SAFETY: `pause_on` is a valid stack `PauseOptions`.
         assert_eq!(unsafe { pause_overlay(0, &pause_on) }, SUCCESS);
+        // SAFETY: `is_overlay_paused` ignores both arguments.
         assert_eq!(unsafe { is_overlay_paused(0, 0) }, 1);
+        // SAFETY: `pause_off` is a valid stack `PauseOptions`.
         assert_eq!(unsafe { pause_overlay(0, &pause_off) }, SUCCESS);
+        // SAFETY: `is_overlay_paused` ignores both arguments.
         assert_eq!(unsafe { is_overlay_paused(0, 0) }, 0);
 
         let pref = DisplayPreferenceOptions {
             ApiVersion: 1,
             NotificationLocation: 2,
         };
+        // SAFETY: `pref` is a valid stack `DisplayPreferenceOptions`.
         assert_eq!(unsafe { set_display_preference(0, &pref) }, SUCCESS);
+        // SAFETY: `get_notification_location` ignores its handle argument.
         assert_eq!(unsafe { get_notification_location(0) }, 2);
 
         let key = KeyCombinationOptions {
             ApiVersion: 1,
             KeyCombination: 0x10028,
         };
+        // SAFETY: `key` is a valid stack `KeyCombinationOptions`.
         assert_eq!(unsafe { set_toggle_key(0, &key) }, SUCCESS);
+        // SAFETY: `get_toggle_key` ignores both arguments.
         assert_eq!(unsafe { get_toggle_key(0, 0) }, 0x10028);
+        // SAFETY: `is_valid_combination` operates only on the integer value.
         assert_eq!(unsafe { is_valid_combination(0, 0x10028) }, 1);
+        // SAFETY: `is_valid_combination` operates only on the integer value.
         assert_eq!(unsafe { is_valid_combination(0, 0) }, 0);
 
         let btn = ButtonCombinationOptions {
             ApiVersion: 1,
             ButtonCombination: 0x10,
         };
+        // SAFETY: `btn` is a valid stack `ButtonCombinationOptions`.
         assert_eq!(unsafe { set_toggle_button(0, &btn) }, SUCCESS);
+        // SAFETY: `get_toggle_button` ignores both arguments.
         assert_eq!(unsafe { get_toggle_button(0, 0) }, 0x10);
     }
 
     #[test]
     fn toggle_key_and_hide_friends_complete_cleanly() {
         let _guard = super::super::test_lock();
+        // SAFETY: `success` ignores both arguments.
         assert_eq!(unsafe { success(0, 0) }, SUCCESS);
         static GOT_RES: AtomicI32 = AtomicI32::new(-1);
         static GOT_CD: AtomicUsize = AtomicUsize::new(0);
         static GOT_ID: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "system" fn cb(info: *const CompletionId) {
+            // SAFETY: `hide_friends` passes a valid `&CompletionId`.
             let info = unsafe { &*info };
             GOT_RES.store(info.ResultCode, Ordering::SeqCst);
             GOT_CD.store(info.ClientData, Ordering::SeqCst);
@@ -368,6 +397,7 @@ mod tests {
             ApiVersion: 1,
             LocalUserId: 0x42,
         };
+        // SAFETY: `opts` is valid for the call and `cb` matches `CompletionId`.
         unsafe { hide_friends(0, &opts, 0x99, cb as *const () as usize) };
         super::super::run_later();
         assert_eq!(GOT_RES.load(Ordering::SeqCst), SUCCESS);
@@ -375,6 +405,7 @@ mod tests {
         assert_eq!(GOT_ID.load(Ordering::SeqCst), 0x42);
 
         // Null options still completes with Id = 0.
+        // SAFETY: Null options pointer is handled safely and `cb` matches `CompletionId`.
         unsafe { hide_friends(0, std::ptr::null(), 0x77, cb as *const () as usize) };
         super::super::run_later();
         assert_eq!(GOT_ID.load(Ordering::SeqCst), 0);
@@ -387,11 +418,13 @@ mod tests {
         static LAST_VIS: AtomicI32 = AtomicI32::new(-1);
         static LAST_EXCL: AtomicI32 = AtomicI32::new(-1);
         unsafe extern "system" fn on_display(info: *const DisplaySettingsInfo) {
+            // SAFETY: `overlay_visible` passes a valid `&DisplaySettingsInfo`.
             let info = unsafe { &*info };
             CALLS.fetch_add(1, Ordering::SeqCst);
             LAST_VIS.store(info.bIsVisible, Ordering::SeqCst);
             LAST_EXCL.store(info.bIsExclusiveInput, Ordering::SeqCst);
         }
+        // SAFETY: `on_display` matches the `DisplaySettingsInfo` callback signature.
         let id = unsafe { notify_display(0, 0, 0x123, on_display as *const () as usize) };
         assert_ne!(id, 0);
         overlay_visible(true);
@@ -416,6 +449,7 @@ mod tests {
             (0, 0)
         );
 
+        // SAFETY: `id` was returned by `notify_display`.
         unsafe { remove_notify(0, id) };
         overlay_visible(true);
         super::super::run_later();

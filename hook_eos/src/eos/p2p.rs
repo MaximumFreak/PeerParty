@@ -65,10 +65,14 @@ pub fn resolve(name: &str) -> Option<usize> {
 }
 
 /// A socket name: 1-32 characters before the NUL.
+///
+/// # Safety
+/// If `s` is non-null, it must point to a readable `abi::SocketId`.
 unsafe fn socket_name(s: *const abi::SocketId) -> Option<String> {
     if s.is_null() {
         return None;
     }
+    // SAFETY: Caller guarantees non-null `s` points to a readable `abi::SocketId`.
     let raw = unsafe { &(*s).SocketName };
     let end = raw.iter().position(|&b| b == 0)?;
     (end > 0).then(|| String::from_utf8_lossy(&raw[..end]).into_owned())
@@ -95,6 +99,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` is non-null and points to an EOS `SendPacketOptions` struct (v1 fields).
         let (api_version, local_user, remote_user, socket_ptr, channel, data_len, data_ptr, allow_delayed) = unsafe {
             (
                 std::ptr::addr_of!((*o).ApiVersion).read(),
@@ -107,6 +112,7 @@ crate::sys::ffi::ffi_fn! {
                 std::ptr::addr_of!((*o).bAllowDelayedDelivery).read(),
             )
         };
+        // SAFETY: `socket_ptr` comes from the game-supplied `SendPacketOptions`.
         let Some(socket) = (unsafe { socket_name(socket_ptr) }) else {
             return INVALID_PARAMETERS;
         };
@@ -122,6 +128,7 @@ crate::sys::ffi::ffi_fn! {
         if data_len > abi::P2P_MAX_PACKET_SIZE {
             return LIMIT_EXCEEDED;
         }
+        // SAFETY: `data_ptr` is non-null when `data_len > 0` and bounded by `P2P_MAX_PACKET_SIZE`.
         let Some(data) = (unsafe {
             crate::sys::ffi::bounded_bytes(data_ptr, data_len as usize, abi::P2P_MAX_PACKET_SIZE as usize)
         }) else {
@@ -129,8 +136,10 @@ crate::sys::ffi::ffi_fn! {
         };
         // A game from before the reliability field never asked to lose packets.
         let reliable = api_version < abi::SENDPACKET_RELIABILITY
+            // SAFETY: `api_version >= SENDPACKET_RELIABILITY` guarantees `Reliability` is present.
             || unsafe { std::ptr::addr_of!((*o).Reliability).read() } != 0;
         let auto_accept = api_version < abi::SENDPACKET_DISABLE_AUTO_ACCEPT
+            // SAFETY: `api_version >= SENDPACKET_DISABLE_AUTO_ACCEPT` guarantees the field is present.
             || unsafe { std::ptr::addr_of!((*o).bDisableAutoAcceptConnection).read() } == 0;
         let r = lan.send(
             remote,
@@ -151,11 +160,18 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Reads an optional `RequestedChannel` pointer gated by `version >= cutoff`.
+///
+/// # Safety
+/// When `version >= cutoff`, `field` must be valid to read a `*const u8`, and if that
+/// inner pointer is non-null it must point to a readable `u8`.
 unsafe fn requested_channel(version: i32, cutoff: i32, field: *const *const u8) -> Option<u8> {
     if version < cutoff {
         return None;
     }
+    // SAFETY: `version >= cutoff` guarantees `field` is within the caller's struct.
     let p = unsafe { field.read() };
+    // SAFETY: Non-null `p` points to a caller-supplied `u8` channel value.
     (!p.is_null()).then(|| unsafe { *p })
 }
 
@@ -180,6 +196,7 @@ crate::sys::ffi::ffi_fn! {
         {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` is non-null and points to an EOS `ReceivePacketOptions` struct.
         let (api_version, local_user, max_data_size) = unsafe {
             (
                 std::ptr::addr_of!((*o).ApiVersion).read(),
@@ -193,6 +210,7 @@ crate::sys::ffi::ffi_fn! {
         if max_data_size > 0 && out_data.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` is non-null; `requested_channel` checks `api_version` before reading the field.
         let channel = unsafe {
             requested_channel(
                 api_version,
@@ -205,6 +223,7 @@ crate::sys::ffi::ffi_fn! {
         };
         // A short buffer truncates; the packet is consumed either way.
         let n = p.data.len().min(max_data_size as usize);
+        // SAFETY: All output pointers were checked non-null above, and `n <= max_data_size`.
         unsafe {
             *out_peer = ids::puid(p.peer);
             out_socket.write(socket_id(&p.socket));
@@ -230,6 +249,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() || out.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` is non-null and points to an EOS `PacketSizeOptions` struct.
         let (api_version, local_user) = unsafe {
             (
                 std::ptr::addr_of!((*o).ApiVersion).read(),
@@ -239,6 +259,7 @@ crate::sys::ffi::ffi_fn! {
         if !is_me(local_user) {
             return INVALID_USER;
         }
+        // SAFETY: `o` is non-null; `requested_channel` checks `api_version` before reading the field.
         let channel = unsafe {
             requested_channel(
                 api_version,
@@ -248,6 +269,7 @@ crate::sys::ffi::ffi_fn! {
         };
         match lan.next_packet_size_where(channel, is_eos_socket) {
             Some(n) => {
+                // SAFETY: `out` was checked non-null above.
                 unsafe { *out = n as u32 };
                 SUCCESS
             }
@@ -261,10 +283,16 @@ fn is_eos_socket(name: &str) -> bool {
     !name.contains(':')
 }
 
+/// Parses an optional `abi::SocketId` pointer, returning `Ok(None)` for null and
+/// `Err(INVALID_PARAMETERS)` for a non-null but malformed socket name.
+///
+/// # Safety
+/// If `s` is non-null, it must point to a readable `abi::SocketId`.
 unsafe fn optional_socket(s: *const abi::SocketId) -> Result<Option<String>, i32> {
     if s.is_null() {
         return Ok(None);
     }
+    // SAFETY: Caller guarantees non-null `s` points to a readable `abi::SocketId`.
     unsafe { socket_name(s) }
         .map(Some)
         .ok_or(INVALID_PARAMETERS)
@@ -278,12 +306,15 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null above.
         if !is_me(unsafe { (*o).LocalUserId }) {
             return INVALID_USER;
         }
+        // SAFETY: `o` was checked non-null above.
         let Some(peer) = ids::peer_of_puid(unsafe { (*o).RemoteUserId }) else {
             return INVALID_USER;
         };
+        // SAFETY: `o` was checked non-null above; `socket_name` handles null `SocketId`.
         let Some(socket) = (unsafe { socket_name((*o).SocketId) }) else {
             return INVALID_PARAMETERS;
         };
@@ -301,12 +332,15 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null above.
         if !is_me(unsafe { (*o).LocalUserId }) {
             return INVALID_USER;
         }
+        // SAFETY: `o` was checked non-null above.
         let Some(peer) = ids::peer_of_puid(unsafe { (*o).RemoteUserId }) else {
             return INVALID_USER;
         };
+        // SAFETY: `o` was checked non-null above; `optional_socket` handles null `SocketId`.
         let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
             return INVALID_PARAMETERS;
         };
@@ -323,9 +357,11 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null above.
         if !is_me(unsafe { (*o).LocalUserId }) {
             return INVALID_USER;
         }
+        // SAFETY: `o` was checked non-null above; `socket_name` handles null `SocketId`.
         let Some(socket) = (unsafe { socket_name((*o).SocketId) }) else {
             return INVALID_PARAMETERS;
         };
@@ -334,10 +370,15 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Registers a P2P notification listener optionally filtered by `o.SocketId`.
+///
+/// # Safety
+/// If `o` is non-null, it must point to a readable `abi::LocalSocketOptions`.
 unsafe fn notify(kind: Kind, o: *const abi::LocalSocketOptions, cd: usize, f: usize) -> u64 {
     let socket = if o.is_null() {
         None
     } else {
+        // SAFETY: Caller guarantees non-null `o` points to a readable `LocalSocketOptions`.
         let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
             return 0;
         };
@@ -353,6 +394,7 @@ crate::sys::ffi::ffi_fn! {
         cd: usize,
         f: usize,
     ) -> u64 {
+        // SAFETY: `o` is forwarded from the EOS caller to `notify`.
         unsafe { notify(Kind::P2PRequest, o, cd, f) }
     }
 }
@@ -364,6 +406,7 @@ crate::sys::ffi::ffi_fn! {
         cd: usize,
         f: usize,
     ) -> u64 {
+        // SAFETY: `o` is forwarded from the EOS caller to `notify`.
         unsafe { notify(Kind::P2PEstablished, o, cd, f) }
     }
 }
@@ -375,6 +418,7 @@ crate::sys::ffi::ffi_fn! {
         cd: usize,
         f: usize,
     ) -> u64 {
+        // SAFETY: `o` is forwarded from the EOS caller to `notify`.
         unsafe { notify(Kind::P2PClosed, o, cd, f) }
     }
 }
@@ -386,6 +430,7 @@ crate::sys::ffi::ffi_fn! {
         cd: usize,
         f: usize,
     ) -> u64 {
+        // SAFETY: `o` is forwarded from the EOS caller to `notify`.
         unsafe { notify(Kind::P2PInterrupted, o, cd, f) }
     }
 }
@@ -413,6 +458,7 @@ crate::sys::ffi::ffi_fn! {
                 // EOS_NAT_Open
                 NATType: 1,
             };
+            // SAFETY: `cb` is the game-supplied completion callback and `info` lives for the call.
             unsafe { call(cb, &info) };
         });
     }
@@ -426,6 +472,7 @@ crate::sys::ffi::ffi_fn! {
         if !STATE.nat_queried.load(Ordering::Relaxed) {
             return NOT_FOUND;
         }
+        // SAFETY: `out` was checked non-null above.
         unsafe { *out = 1 };
         SUCCESS
     }
@@ -436,6 +483,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null above.
         STATE.relay.store(unsafe { (*o).Value }, Ordering::Relaxed);
         SUCCESS
     }
@@ -446,6 +494,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `out` was checked non-null above.
         unsafe { *out = STATE.relay.load(Ordering::Relaxed) };
         SUCCESS
     }
@@ -456,6 +505,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null above.
         *super::lock_sdk(&STATE.ports, "eos.p2p.ports") = unsafe { ((*o).Port, (*o).MaxAdditionalPortsToTry) };
         SUCCESS
     }
@@ -467,6 +517,7 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         let (p, n) = *super::lock_sdk(&STATE.ports, "eos.p2p.ports");
+        // SAFETY: Both `port` and `extra` were checked non-null above.
         unsafe {
             *port = p;
             *extra = n;
@@ -480,6 +531,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null above.
         *super::lock_sdk(&STATE.queue_limits, "eos.p2p.queue_limits") = unsafe {
             (
                 (*o).IncomingPacketQueueMaxSizeBytes,
@@ -497,6 +549,7 @@ crate::sys::ffi::ffi_fn! {
         }
         let (count, bytes) = lan().map_or((0, 0), |l| l.inbox_size());
         let (max_in, max_out) = *super::lock_sdk(&STATE.queue_limits, "eos.p2p.queue_limits");
+        // SAFETY: `out` was checked non-null above.
         unsafe {
             out.write(abi::PacketQueueInfo {
                 IncomingPacketQueueMaxSizeBytes: max_in,
@@ -519,9 +572,11 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null above.
         if !is_me(unsafe { (*o).LocalUserId }) {
             return INVALID_USER;
         }
+        // SAFETY: `o` was checked non-null above.
         let remote = unsafe { (*o).RemoteUserId };
         let peer = if remote == 0 {
             None
@@ -531,6 +586,7 @@ crate::sys::ffi::ffi_fn! {
             };
             Some(p)
         };
+        // SAFETY: `o` was checked non-null above; `optional_socket` handles null `SocketId`.
         let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
             return INVALID_PARAMETERS;
         };
@@ -556,6 +612,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     RemoteUserId: ids::puid(*peer),
                     SocketId: &sid,
                 };
+                // SAFETY: `f` is a registered `P2PRequest` callback and `info` lives for the call.
                 unsafe { call(f, &info) };
             });
         }
@@ -572,6 +629,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     ConnectionType: 0,
                     NetworkType: 1,
                 };
+                // SAFETY: `f` is a registered `P2PEstablished` callback and `info` lives for the call.
                 unsafe { call(f, &info) };
             });
         }
@@ -590,6 +648,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                         RemoteUserId: ids::puid(*peer),
                         SocketId: &sid,
                     };
+                    // SAFETY: `f` is a registered `P2PInterrupted` callback and `info` lives for the call.
                     unsafe { call(f, &info) };
                 });
             }
@@ -606,6 +665,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     SocketId: &sid,
                     Reason: code,
                 };
+                // SAFETY: `f` is a registered `P2PClosed` callback and `info` lives for the call.
                 unsafe { call(f, &info) };
             });
         }
@@ -614,444 +674,5 @@ pub fn on_event(lan: &Lan, ev: &Event) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use peerparty_core::PeerId;
-    use std::sync::atomic::AtomicUsize;
-
-    #[test]
-    fn resolve_covers_p2p_exports_and_rejects_unknown() {
-        for name in [
-            "EOS_P2P_SendPacket",
-            "EOS_P2P_ReceivePacket",
-            "EOS_P2P_GetNextReceivedPacketSize",
-            "EOS_P2P_AcceptConnection",
-            "EOS_P2P_CloseConnection",
-            "EOS_P2P_CloseConnections",
-            "EOS_P2P_AddNotifyPeerConnectionRequest",
-            "EOS_P2P_AddNotifyPeerConnectionEstablished",
-            "EOS_P2P_AddNotifyPeerConnectionClosed",
-            "EOS_P2P_AddNotifyPeerConnectionInterrupted",
-            "EOS_P2P_AddNotifyIncomingPacketQueueFull",
-            "EOS_P2P_RemoveNotifyPeerConnectionClosed",
-            "EOS_P2P_QueryNATType",
-            "EOS_P2P_GetNATType",
-            "EOS_P2P_SetRelayControl",
-            "EOS_P2P_GetRelayControl",
-            "EOS_P2P_SetPortRange",
-            "EOS_P2P_GetPortRange",
-            "EOS_P2P_SetPacketQueueSize",
-            "EOS_P2P_GetPacketQueueInfo",
-            "EOS_P2P_ClearPacketQueue",
-        ] {
-            assert!(resolve(name).is_some(), "missing {name}");
-        }
-        assert!(resolve("EOS_P2P_Unknown").is_none());
-    }
-
-    #[test]
-    fn socket_name_and_socket_id_enforce_nul_and_max_length() {
-        assert_eq!(unsafe { socket_name(std::ptr::null()) }, None);
-
-        let empty = abi::SocketId {
-            ApiVersion: 1,
-            SocketName: [0; abi::SOCKET_NAME_SIZE],
-        };
-        assert_eq!(unsafe { socket_name(&empty) }, None);
-
-        // Unterminated 33-byte array must be rejected safely.
-        let unterminated = abi::SocketId {
-            ApiVersion: 1,
-            SocketName: [b'A'; abi::SOCKET_NAME_SIZE],
-        };
-        assert_eq!(unsafe { socket_name(&unterminated) }, None);
-
-        // 32-char name fits with trailing NUL.
-        let max_name = "a".repeat(32);
-        let sid = socket_id(&max_name);
-        assert_eq!(sid.ApiVersion, abi::P2P_SOCKETID_API);
-        assert_eq!(sid.SocketName[32], 0);
-        assert_eq!(
-            unsafe { socket_name(&sid) }.as_deref(),
-            Some(max_name.as_str())
-        );
-
-        // Overlong name truncates cleanly to 32 bytes + NUL.
-        let long_sid = socket_id(&"z".repeat(60));
-        assert_eq!(long_sid.SocketName[32], 0);
-        assert_eq!(
-            unsafe { socket_name(&long_sid) }.as_deref(),
-            Some("z".repeat(32).as_str())
-        );
-    }
-
-    #[test]
-    fn optional_socket_and_is_eos_socket_and_requested_channel() {
-        assert_eq!(unsafe { optional_socket(std::ptr::null()) }, Ok(None));
-        let valid = socket_id("GameSock");
-        assert_eq!(
-            unsafe { optional_socket(&valid) },
-            Ok(Some("GameSock".into()))
-        );
-        let empty = abi::SocketId {
-            ApiVersion: 1,
-            SocketName: [0; abi::SOCKET_NAME_SIZE],
-        };
-        assert_eq!(unsafe { optional_socket(&empty) }, Err(INVALID_PARAMETERS));
-
-        assert!(is_eos_socket("GameSock"));
-        assert!(!is_eos_socket("steam:123"));
-        assert!(!is_eos_socket("voice:room"));
-
-        // Version below cutoff ignores pointer entirely (even a sentinel non-null address).
-        let bogus_ptr: *const u8 = 0x10 as *const u8;
-        assert_eq!(unsafe { requested_channel(1, 2, &bogus_ptr) }, None);
-        let null_ptr: *const u8 = std::ptr::null();
-        assert_eq!(unsafe { requested_channel(2, 2, &null_ptr) }, None);
-        let ch: u8 = 7;
-        let ch_ptr: *const u8 = &ch;
-        assert_eq!(unsafe { requested_channel(2, 2, &ch_ptr) }, Some(7));
-    }
-
-    #[test]
-    fn nat_relay_ports_and_queue_settings_round_trip_and_guard_nulls() {
-        let _guard = super::super::test_lock();
-        // Relay control.
-        assert_eq!(
-            unsafe { set_relay(0, std::ptr::null()) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe { get_relay(0, 0, std::ptr::null_mut()) },
-            INVALID_PARAMETERS
-        );
-        let relay_in = abi::I32Options {
-            ApiVersion: 1,
-            Value: 2,
-        };
-        let mut relay_out = 0;
-        assert_eq!(unsafe { set_relay(0, &relay_in) }, SUCCESS);
-        assert_eq!(unsafe { get_relay(0, 0, &mut relay_out) }, SUCCESS);
-        assert_eq!(relay_out, 2);
-
-        // Port range.
-        assert_eq!(
-            unsafe { set_ports(0, std::ptr::null()) },
-            INVALID_PARAMETERS
-        );
-        let mut port = 0u16;
-        let mut extra = 0u16;
-        assert_eq!(
-            unsafe { get_ports(0, 0, std::ptr::null_mut(), &mut extra) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe { get_ports(0, 0, &mut port, std::ptr::null_mut()) },
-            INVALID_PARAMETERS
-        );
-        let ports_in = abi::PortRangeOptions {
-            ApiVersion: 1,
-            Port: 8888,
-            MaxAdditionalPortsToTry: 12,
-        };
-        assert_eq!(unsafe { set_ports(0, &ports_in) }, SUCCESS);
-        assert_eq!(unsafe { get_ports(0, 0, &mut port, &mut extra) }, SUCCESS);
-        assert_eq!((port, extra), (8888, 12));
-
-        // Queue limits and info.
-        assert_eq!(
-            unsafe { set_queue_size(0, std::ptr::null()) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe { queue_info(0, 0, std::ptr::null_mut()) },
-            INVALID_PARAMETERS
-        );
-        let q_in = abi::PacketQueueSizeOptions {
-            ApiVersion: 1,
-            IncomingPacketQueueMaxSizeBytes: 65_536,
-            OutgoingPacketQueueMaxSizeBytes: 32_768,
-        };
-        assert_eq!(unsafe { set_queue_size(0, &q_in) }, SUCCESS);
-        let mut info = abi::PacketQueueInfo {
-            IncomingPacketQueueMaxSizeBytes: 0,
-            IncomingPacketQueueCurrentSizeBytes: 99,
-            IncomingPacketQueueCurrentPacketCount: 99,
-            OutgoingPacketQueueMaxSizeBytes: 0,
-            OutgoingPacketQueueCurrentSizeBytes: 99,
-            OutgoingPacketQueueCurrentPacketCount: 99,
-        };
-        assert_eq!(unsafe { queue_info(0, 0, &mut info) }, SUCCESS);
-        assert_eq!(info.IncomingPacketQueueMaxSizeBytes, 65_536);
-        assert_eq!(info.OutgoingPacketQueueMaxSizeBytes, 32_768);
-
-        // NAT query and get.
-        assert_eq!(
-            unsafe { get_nat(0, 0, std::ptr::null_mut()) },
-            INVALID_PARAMETERS
-        );
-        static NAT_RES: AtomicI32 = AtomicI32::new(-1);
-        static NAT_TYPE: AtomicI32 = AtomicI32::new(-1);
-        unsafe extern "system" fn on_nat(info: *const abi::NatTypeInfo) {
-            let info = unsafe { &*info };
-            NAT_RES.store(info.ResultCode, Ordering::SeqCst);
-            NAT_TYPE.store(info.NATType, Ordering::SeqCst);
-        }
-        unsafe { query_nat(0, 0, 0x55, on_nat as *const () as usize) };
-        super::super::run_later();
-        assert_eq!(NAT_RES.load(Ordering::SeqCst), SUCCESS);
-        assert_eq!(NAT_TYPE.load(Ordering::SeqCst), 1);
-        let mut nat = 0;
-        assert_eq!(unsafe { get_nat(0, 0, &mut nat) }, SUCCESS);
-        assert_eq!(nat, 1);
-    }
-
-    #[test]
-    fn ffi_entry_points_return_no_connection_without_lan() {
-        assert_eq!(unsafe { send_packet(0, std::ptr::null()) }, NO_CONNECTION);
-        assert_eq!(
-            unsafe {
-                receive_packet(
-                    0,
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            },
-            NO_CONNECTION
-        );
-        assert_eq!(
-            unsafe { next_packet_size(0, std::ptr::null(), std::ptr::null_mut()) },
-            NO_CONNECTION
-        );
-        assert_eq!(
-            unsafe { accept_connection(0, std::ptr::null()) },
-            NO_CONNECTION
-        );
-        assert_eq!(
-            unsafe { close_connection(0, std::ptr::null()) },
-            NO_CONNECTION
-        );
-        assert_eq!(
-            unsafe { close_connections(0, std::ptr::null()) },
-            NO_CONNECTION
-        );
-        assert_eq!(unsafe { clear_queue(0, std::ptr::null()) }, NO_CONNECTION);
-    }
-
-    #[test]
-    fn on_event_dispatches_p2p_notifications_with_socket_filtering() {
-        let _guard = super::super::test_lock();
-        let lan = Lan::start(peerparty_core::Options {
-            game: format!("test:eos_p2p:{}", std::process::id()),
-            identity: peerparty_core::Identity::ephemeral("eos-p2p"),
-            discovery_port: peerparty_core::test_ports::claim(1),
-            extra_targets: Vec::new(),
-            log: |_| {},
-            internet: None,
-            public: None,
-            lan_discovery: false,
-            public_voice: None,
-        })
-        .expect("start lan");
-
-        static REQ_COUNT: AtomicUsize = AtomicUsize::new(0);
-        static EST_COUNT: AtomicUsize = AtomicUsize::new(0);
-        static INT_COUNT: AtomicUsize = AtomicUsize::new(0);
-        static CLOSED_REASON: AtomicI32 = AtomicI32::new(0);
-        static CLOSED_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-        unsafe extern "system" fn on_req(_: *const abi::ConnectionInfo) {
-            REQ_COUNT.fetch_add(1, Ordering::SeqCst);
-        }
-        unsafe extern "system" fn on_est(_: *const abi::ConnectionEstablishedInfo) {
-            EST_COUNT.fetch_add(1, Ordering::SeqCst);
-        }
-        unsafe extern "system" fn on_int(_: *const abi::ConnectionInfo) {
-            INT_COUNT.fetch_add(1, Ordering::SeqCst);
-        }
-        unsafe extern "system" fn on_closed(info: *const abi::ConnectionClosedInfo) {
-            CLOSED_COUNT.fetch_add(1, Ordering::SeqCst);
-            CLOSED_REASON.store(unsafe { (*info).Reason }, Ordering::SeqCst);
-        }
-
-        let target_sid = socket_id("GameOnly");
-        let filter_opts = abi::LocalSocketOptions {
-            ApiVersion: 1,
-            LocalUserId: 0,
-            SocketId: &target_sid,
-        };
-        let id_req = unsafe { notify_request(0, &filter_opts, 1, on_req as *const () as usize) };
-        let id_est =
-            unsafe { notify_established(0, std::ptr::null(), 2, on_est as *const () as usize) };
-        let id_int =
-            unsafe { notify_interrupted(0, std::ptr::null(), 3, on_int as *const () as usize) };
-        let id_cls =
-            unsafe { notify_closed(0, std::ptr::null(), 4, on_closed as *const () as usize) };
-
-        let peer = PeerId([0x33; 16]);
-        // Non-EOS socket (contains ':') is ignored completely.
-        on_event(
-            &lan,
-            &Event::ChanRequest {
-                peer,
-                socket: "steam:99".into(),
-            },
-        );
-        on_event(
-            &lan,
-            &Event::ChanOpen {
-                peer,
-                socket: "steam:99".into(),
-            },
-        );
-        assert_eq!(
-            (
-                REQ_COUNT.load(Ordering::SeqCst),
-                EST_COUNT.load(Ordering::SeqCst)
-            ),
-            (0, 0)
-        );
-
-        // Socket filter on request listener rejects mismatched socket, accepts matching socket.
-        on_event(
-            &lan,
-            &Event::ChanRequest {
-                peer,
-                socket: "OtherSock".into(),
-            },
-        );
-        assert_eq!(REQ_COUNT.load(Ordering::SeqCst), 0);
-        on_event(
-            &lan,
-            &Event::ChanRequest {
-                peer,
-                socket: "GameOnly".into(),
-            },
-        );
-        assert_eq!(REQ_COUNT.load(Ordering::SeqCst), 1);
-
-        on_event(
-            &lan,
-            &Event::ChanOpen {
-                peer,
-                socket: "GameOnly".into(),
-            },
-        );
-        assert_eq!(EST_COUNT.load(Ordering::SeqCst), 1);
-
-        // CloseReason::ByLocal -> Reason 1, no interrupted event.
-        on_event(
-            &lan,
-            &Event::ChanClosed {
-                peer,
-                socket: "GameOnly".into(),
-                reason: CloseReason::ByLocal,
-            },
-        );
-        assert_eq!(
-            (
-                CLOSED_COUNT.load(Ordering::SeqCst),
-                CLOSED_REASON.load(Ordering::SeqCst),
-                INT_COUNT.load(Ordering::SeqCst)
-            ),
-            (1, 1, 0)
-        );
-
-        // CloseReason::ByPeer -> Reason 2, no interrupted event.
-        on_event(
-            &lan,
-            &Event::ChanClosed {
-                peer,
-                socket: "GameOnly".into(),
-                reason: CloseReason::ByPeer,
-            },
-        );
-        assert_eq!(
-            (
-                CLOSED_COUNT.load(Ordering::SeqCst),
-                CLOSED_REASON.load(Ordering::SeqCst),
-                INT_COUNT.load(Ordering::SeqCst)
-            ),
-            (2, 2, 0)
-        );
-
-        // CloseReason::Lost -> fires interrupted AND closed with Reason 3.
-        on_event(
-            &lan,
-            &Event::ChanClosed {
-                peer,
-                socket: "GameOnly".into(),
-                reason: CloseReason::Lost,
-            },
-        );
-        assert_eq!(
-            (
-                CLOSED_COUNT.load(Ordering::SeqCst),
-                CLOSED_REASON.load(Ordering::SeqCst),
-                INT_COUNT.load(Ordering::SeqCst)
-            ),
-            (3, 3, 1)
-        );
-
-        for id in [id_req, id_est, id_int, id_cls] {
-            unsafe { remove_notify(0, id) };
-        }
-    }
-
-    #[test]
-    fn socket_id_truncates_at_utf8_boundary() {
-        // 12 * 3 = 36 bytes > 32 max payload -> 10 CJK chars (30 bytes) + NUL.
-        let s = socket_id(&"日".repeat(12));
-        let end = s.SocketName.iter().position(|&b| b == 0).unwrap();
-        assert_eq!(end, 30);
-        assert_eq!(
-            std::str::from_utf8(&s.SocketName[..end]),
-            Ok("日".repeat(10).as_str())
-        );
-    }
-
-    #[test]
-    fn notify_rejects_invalid_non_null_socket_id_instead_of_wildcard() {
-        let _guard = super::super::test_lock();
-        unsafe extern "system" fn dummy(_info: *const abi::ConnectionInfo) {}
-        let cb = dummy as *const () as usize;
-
-        // Empty SocketName must return 0 (EOS_INVALID_NOTIFICATIONID).
-        let empty = abi::SocketId {
-            ApiVersion: abi::P2P_SOCKETID_API,
-            SocketName: [0; abi::SOCKET_NAME_SIZE],
-        };
-        let opts_empty = abi::LocalSocketOptions {
-            ApiVersion: 1,
-            LocalUserId: 0,
-            SocketId: &empty,
-        };
-        assert_eq!(unsafe { notify_request(0, &opts_empty, 0, cb) }, 0);
-
-        // Unterminated SocketName must return 0.
-        let unterminated = abi::SocketId {
-            ApiVersion: abi::P2P_SOCKETID_API,
-            SocketName: [b'A'; abi::SOCKET_NAME_SIZE],
-        };
-        let opts_unterm = abi::LocalSocketOptions {
-            ApiVersion: 1,
-            LocalUserId: 0,
-            SocketId: &unterminated,
-        };
-        assert_eq!(unsafe { notify_request(0, &opts_unterm, 0, cb) }, 0);
-
-        // Null SocketId registers a valid wildcard listener.
-        let opts_wild = abi::LocalSocketOptions {
-            ApiVersion: 1,
-            LocalUserId: 0,
-            SocketId: std::ptr::null(),
-        };
-        let wild_id = unsafe { notify_request(0, &opts_wild, 0, cb) };
-        assert_ne!(wild_id, 0);
-        unsafe { remove_notify(0, wild_id) };
-    }
-}
+#[path = "p2p_tests.rs"]
+mod tests;

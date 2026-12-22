@@ -248,12 +248,18 @@ fn target(o: *const UsersOptions) -> Option<PeerId> {
     if o.is_null() {
         return None;
     }
+    // SAFETY: `o` was checked non-null and points to a caller-provided `UsersOptions`.
     ids::peer_of_epic(unsafe { (*o).TargetUserId })
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn query_presence(_h: usize, o: *const UsersOptions, cd: usize, cb: usize) {
-        let (local, remote) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).TargetUserId) } };
+        let (local, remote) = if o.is_null() {
+            (0, 0)
+        } else {
+            // SAFETY: `o` is non-null and points to a caller-provided `UsersOptions`.
+            unsafe { ((*o).LocalUserId, (*o).TargetUserId) }
+        };
         let r = match target(o) {
             Some(p) if presence_of(p).is_some() => SUCCESS,
             Some(_) => NOT_FOUND,
@@ -266,6 +272,7 @@ crate::sys::ffi::ffi_fn! {
                 LocalUserId: local,
                 TargetUserId: remote,
             };
+            // SAFETY: `cb` is the game's EOS completion callback for `QueryInfo`.
             unsafe { call(cb, &info) };
         });
     }
@@ -282,6 +289,7 @@ crate::sys::ffi::ffi_fn! {
         if out.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `out` was checked non-null and caller guarantees it is writable.
         unsafe { *out = 0 };
         let Some(peer) = target(o) else {
             return INVALID_PARAMETERS;
@@ -317,6 +325,7 @@ crate::sys::ffi::ffi_fn! {
             records: Vec<DataRecord>,
         }
         let p = hand_out(Block { info, records }, keep) as *mut Block;
+        // SAFETY: `p` is the freshly allocated `Block` registered in `STATE.owned` and `out` is non-null.
         unsafe {
             (*p).info.Records = if (*p).records.is_empty() {
                 std::ptr::null()
@@ -344,6 +353,7 @@ crate::sys::ffi::ffi_fn! {
         let m = Box::new(super::lock_sdk(&STATE.mine, "eos.presence.mine").clone());
         let k = &*m as *const Mine as usize;
         super::lock_sdk(&STATE.edits, "eos.presence.edits").insert(k, m);
+        // SAFETY: `out` was checked non-null and caller guarantees it is writable.
         unsafe { *out = k };
         SUCCESS
     }
@@ -361,6 +371,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null and points to a caller-provided `I32Options`.
         let s = unsafe { (*o).Value };
         if !(0..=4).contains(&s) {
             return 3008; // EOS_Presence_StatusInvalid
@@ -377,6 +388,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null and `o.Value` is read via `ids::text`.
         let t = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
         with_edit(h, |m| {
             m.rich = Some(t);
@@ -390,6 +402,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null and `o.Value` is read via `ids::text`.
         let j = unsafe { text((*o).Value as *const c_char) }.filter(|s| !s.is_empty());
         with_edit(h, |m| {
             m.join = j;
@@ -398,17 +411,26 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Reads up to 1024 `(Key, Value)` pairs from a caller-provided `RecordsOptions`.
+///
+/// # Safety
+/// If non-null, `o` must point to a readable `RecordsOptions` whose `Records` array is valid
+/// for `RecordsCount` entries when `bounded_slice` accepts the pointer and count.
 unsafe fn records(o: *const RecordsOptions) -> Option<Vec<(String, Option<String>)>> {
     if o.is_null() {
         return None;
     }
+    // SAFETY: `o` was checked non-null and caller guarantees it is readable.
     let o = unsafe { &*o };
     let count = usize::try_from(o.RecordsCount).ok()?;
+    // SAFETY: `bounded_slice` validates pointer nullness and the upper bound of 1024 entries.
     let rs = unsafe { crate::sys::ffi::bounded_slice(o.Records, count, 1024) }?;
     Some(
         rs.iter()
             .filter_map(|r| {
+                // SAFETY: Caller guarantees each `DataRecord.Key` is null or a readable C string.
                 let k = unsafe { text(r.Key) }?;
+                // SAFETY: Caller guarantees each `DataRecord.Value` is null or a readable C string.
                 Some((k, unsafe { text(r.Value) }))
             })
             .collect(),
@@ -417,6 +439,7 @@ unsafe fn records(o: *const RecordsOptions) -> Option<Vec<(String, Option<String
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn mod_set_data(h: usize, o: *const RecordsOptions) -> i32 {
+        // SAFETY: `o` is forwarded from the EOS caller to `records`, which checks null and bounds.
         let Some(rs) = (unsafe { records(o) }) else {
             return INVALID_PARAMETERS;
         };
@@ -435,6 +458,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` was checked non-null and points to a caller-provided `RecordsOptions`.
         let o = unsafe { &*o };
         #[repr(C)]
         struct RecordId {
@@ -444,11 +468,13 @@ crate::sys::ffi::ffi_fn! {
         let Ok(count) = usize::try_from(o.RecordsCount) else {
             return INVALID_PARAMETERS;
         };
+        // SAFETY: `bounded_slice` validates nullness and bounds `count <= 1024`.
         let Some(ids) = (unsafe {
             crate::sys::ffi::bounded_slice(o.Records as *const RecordId, count, 1024)
         }) else {
             return INVALID_PARAMETERS;
         };
+        // SAFETY: Caller guarantees each `RecordId.Key` is null or a readable C string.
         let keys: Vec<String> = ids.iter().filter_map(|r| unsafe { text(r.Key) }).collect();
         with_edit(h, |m| {
             for k in keys {
@@ -473,7 +499,12 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_presence(_h: usize, o: *const SetPresenceOptions, cd: usize, cb: usize) {
-        let (local, edit) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).Modification) } };
+        let (local, edit) = if o.is_null() {
+            (0, 0)
+        } else {
+            // SAFETY: `o` is non-null and points to a caller-provided `SetPresenceOptions`.
+            unsafe { ((*o).LocalUserId, (*o).Modification) }
+        };
         let new = super::lock_sdk(&STATE.edits, "eos.presence.edits").get(&edit).map(|m| (**m).clone());
         let r = match new {
             Some(m) => {
@@ -493,6 +524,7 @@ crate::sys::ffi::ffi_fn! {
                 LocalUserId: local,
                 RichPresenceResultCode: r,
             };
+            // SAFETY: `cb` is the game's EOS completion callback for `SetPresenceInfo`.
             unsafe { call(cb, &info) };
         });
         // Our own presence changed too.
@@ -516,6 +548,8 @@ crate::sys::ffi::ffi_fn! {
             return NOT_FOUND;
         };
         let need = join.len() as i32 + 1;
+        // SAFETY: `len` was checked non-null and caller guarantees `buf` holds at least `need`
+        // writable bytes when non-null and `*len >= need`.
         unsafe {
             if buf.is_null() || *len < need {
                 *len = need;
@@ -557,6 +591,7 @@ fn changed(peer: PeerId) {
             LocalUserId: ids::epic(me),
             PresenceUserId: ids::epic(peer),
         };
+        // SAFETY: `f` was registered via `EOS_Presence_AddNotifyOnPresenceChanged`.
         unsafe { call(f, &info) };
     });
 }
@@ -599,6 +634,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     TargetUserId: ids::epic(*from),
                     UiEventId: ui,
                 };
+                // SAFETY: `f` was registered via `EOS_Presence_AddNotifyJoinGameAccepted`.
                 unsafe { call(f, &info) };
             });
         }
@@ -607,337 +643,5 @@ pub fn on_event(lan: &Lan, ev: &Event) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn presence_round_trips_through_lan_keys() {
-        let mut m = Mine {
-            status: Some(2),
-            rich: Some("In the lobby".into()),
-            join: Some("lobby=abc".into()),
-            ..Default::default()
-        };
-        m.data.insert("level".into(), "3".into());
-        let kv = to_keys(&m);
-        assert!(
-            kv.iter().all(|(k, _)| k.starts_with(PREFIX)),
-            "Steam never sees these"
-        );
-        let back = from_keys(&kv);
-        assert_eq!(back.status, Some(2));
-        assert_eq!(back.rich.as_deref(), Some("In the lobby"));
-        assert_eq!(back.join.as_deref(), Some("lobby=abc"));
-        assert_eq!(back.data.get("level").map(String::as_str), Some("3"));
-    }
-
-    /// What another player sent is held to the SDK's limits before the game sees it.
-    #[test]
-    fn received_presence_keeps_to_the_sdks_limits() {
-        let mut kv: Vec<(String, String)> = (0..100)
-            .map(|n| (format!("{DATA}k{n:03}"), "v".to_string()))
-            .collect();
-        kv.push((format!("{DATA}{}", "x".repeat(65)), "long key".into()));
-        kv.push((KEY_RICH.into(), "é".repeat(200)));
-        kv.push((KEY_JOIN.into(), "j".repeat(5000)));
-        let m = from_keys(&kv);
-        assert_eq!(m.data.len(), MAX_DATA_KEYS);
-        assert!(m.data.keys().all(|k| k.len() <= MAX_KEY_LEN));
-        let rich = m.rich.unwrap();
-        assert!(
-            rich.len() <= MAX_VALUE_LEN && rich.chars().all(|c| c == 'é'),
-            "cut at a character"
-        );
-        assert_eq!(m.join.unwrap().len(), MAX_VALUE_LEN);
-    }
-
-    #[test]
-    fn info_matches_the_sdk() {
-        let p = size_of::<usize>();
-        assert_eq!(std::mem::offset_of!(Info, UserId), 8);
-        assert_eq!(std::mem::offset_of!(Info, ProductId), 8 + p);
-        assert_eq!(
-            std::mem::offset_of!(JoinGameAcceptedInfo, UiEventId),
-            (4 * p).max(16)
-        );
-    }
-
-    #[test]
-    fn presence_modification_validation_and_record_bounds() {
-        assert_eq!(
-            unsafe { create_modification(0, 0, std::ptr::null_mut()) },
-            INVALID_PARAMETERS
-        );
-        let mut mh = 0usize;
-        assert_eq!(unsafe { create_modification(0, 0, &mut mh) }, SUCCESS);
-        assert_ne!(mh, 0);
-
-        // Status range 0..=4 valid, outside returns 3008 (StatusInvalid).
-        assert_eq!(
-            unsafe { mod_set_status(mh, std::ptr::null()) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe {
-                mod_set_status(
-                    mh,
-                    &super::super::abi::I32Options {
-                        ApiVersion: 1,
-                        Value: -1,
-                    },
-                )
-            },
-            3008
-        );
-        assert_eq!(
-            unsafe {
-                mod_set_status(
-                    mh,
-                    &super::super::abi::I32Options {
-                        ApiVersion: 1,
-                        Value: 5,
-                    },
-                )
-            },
-            3008
-        );
-        assert_eq!(
-            unsafe {
-                mod_set_status(
-                    mh,
-                    &super::super::abi::I32Options {
-                        ApiVersion: 1,
-                        Value: 1,
-                    },
-                )
-            },
-            SUCCESS
-        );
-
-        assert_eq!(
-            unsafe {
-                mod_set_rich_text(
-                    mh,
-                    &super::super::abi::PtrOptions {
-                        ApiVersion: 1,
-                        Value: c"Playing".as_ptr() as usize,
-                    },
-                )
-            },
-            SUCCESS
-        );
-        assert_eq!(
-            unsafe {
-                mod_set_join_info(
-                    mh,
-                    &super::super::abi::PtrOptions {
-                        ApiVersion: 1,
-                        Value: c"room=1".as_ptr() as usize,
-                    },
-                )
-            },
-            SUCCESS
-        );
-        assert_eq!(
-            crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
-                .join
-                .as_deref(),
-            Some("room=1")
-        );
-        // Empty join info clears it.
-        assert_eq!(
-            unsafe {
-                mod_set_join_info(
-                    mh,
-                    &super::super::abi::PtrOptions {
-                        ApiVersion: 1,
-                        Value: c"".as_ptr() as usize,
-                    },
-                )
-            },
-            SUCCESS
-        );
-        assert!(
-            crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
-                .join
-                .is_none()
-        );
-
-        // Set and delete data, including zero-count with null ptr, negative count, and overflow count.
-        let rec = DataRecord {
-            ApiVersion: 1,
-            Key: c"map".as_ptr(),
-            Value: c"desert".as_ptr(),
-        };
-        assert_eq!(
-            unsafe {
-                mod_set_data(
-                    mh,
-                    &RecordsOptions {
-                        ApiVersion: 1,
-                        RecordsCount: 1,
-                        Records: &rec,
-                    },
-                )
-            },
-            SUCCESS
-        );
-        assert_eq!(
-            crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
-                .data
-                .get("map")
-                .map(String::as_str),
-            Some("desert")
-        );
-        assert_eq!(
-            unsafe {
-                mod_set_data(
-                    mh,
-                    &RecordsOptions {
-                        ApiVersion: 1,
-                        RecordsCount: 0,
-                        Records: std::ptr::null(),
-                    },
-                )
-            },
-            SUCCESS
-        );
-        assert_eq!(
-            unsafe {
-                mod_set_data(
-                    mh,
-                    &RecordsOptions {
-                        ApiVersion: 1,
-                        RecordsCount: -1,
-                        Records: &rec,
-                    },
-                )
-            },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe {
-                mod_set_data(
-                    mh,
-                    &RecordsOptions {
-                        ApiVersion: 1,
-                        RecordsCount: 1,
-                        Records: std::ptr::null(),
-                    },
-                )
-            },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe {
-                mod_set_data(
-                    mh,
-                    &RecordsOptions {
-                        ApiVersion: 1,
-                        RecordsCount: i32::MAX,
-                        Records: &rec,
-                    },
-                )
-            },
-            INVALID_PARAMETERS
-        );
-
-        assert_eq!(
-            unsafe {
-                mod_delete_data(
-                    mh,
-                    &RecordsOptions {
-                        ApiVersion: 1,
-                        RecordsCount: -1,
-                        Records: &rec,
-                    },
-                )
-            },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe {
-                mod_delete_data(
-                    mh,
-                    &RecordsOptions {
-                        ApiVersion: 1,
-                        RecordsCount: i32::MAX,
-                        Records: &rec,
-                    },
-                )
-            },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe {
-                mod_delete_data(
-                    mh,
-                    &RecordsOptions {
-                        ApiVersion: 1,
-                        RecordsCount: 1,
-                        Records: &rec,
-                    },
-                )
-            },
-            SUCCESS
-        );
-        assert!(
-            !crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
-                .data
-                .contains_key("map")
-        );
-
-        assert_eq!(unsafe { mod_ignore(mh, 0) }, SUCCESS);
-        unsafe { mod_release(mh) };
-        assert_eq!(unsafe { mod_ignore(mh, 0) }, INVALID_PARAMETERS);
-    }
-
-    #[test]
-    fn presence_ffi_null_guards_and_from_keys_edge_cases() {
-        let mut out = 0usize;
-        assert_eq!(unsafe { has_presence(0, std::ptr::null()) }, 0);
-        assert_eq!(
-            unsafe { copy_presence(0, std::ptr::null(), &mut out) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe { copy_presence(0, std::ptr::null(), std::ptr::null_mut()) },
-            INVALID_PARAMETERS
-        );
-        let mut len = 10;
-        assert_eq!(
-            unsafe { get_join_info(0, std::ptr::null(), std::ptr::null_mut(), &mut len) },
-            INVALID_PARAMETERS
-        );
-        assert_eq!(
-            unsafe {
-                get_join_info(
-                    0,
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            },
-            INVALID_PARAMETERS
-        );
-
-        // Foreign keys and invalid status are ignored; updating an existing key at MAX_DATA_KEYS works.
-        let mut kv: Vec<(String, String)> = (0..MAX_DATA_KEYS)
-            .map(|n| (format!("{DATA}k{n:02}"), "v1".into()))
-            .collect();
-        kv.push(("steam:status".into(), "ignored".into()));
-        kv.push((KEY_STATUS.into(), "not-a-number".into()));
-        kv.push((format!("{DATA}k00"), "v2".into()));
-        let m = from_keys(&kv);
-        assert_eq!(m.status, None);
-        assert_eq!(m.data.len(), MAX_DATA_KEYS);
-        assert_eq!(m.data.get("k00").map(String::as_str), Some("v2"));
-
-        // Invite join info is clamped to MAX_VALUE_LEN at a UTF-8 boundary and NUL-free.
-        let long_utf8 = "é".repeat(200);
-        let c_join = join_info_cstr(&long_utf8);
-        assert!(c_join.as_bytes().len() <= MAX_VALUE_LEN);
-        assert!(c_join.to_str().unwrap().chars().all(|c| c == 'é'));
-        assert_eq!(join_info_cstr("a\0b").to_str().unwrap(), "ab");
-    }
-}
+#[path = "presence_tests.rs"]
+mod tests;

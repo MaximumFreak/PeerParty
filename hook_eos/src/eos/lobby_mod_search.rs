@@ -1,0 +1,516 @@
+//! EOS Lobby invites, modification, search, and details handle operations.
+
+use std::ffi::c_char;
+
+use peerparty_core::{Attr, Filter, Lobby, LobbyError, Op, Permission, Value};
+
+use super::super::abi::{self, result::*};
+use super::super::ids::{self, text};
+use super::super::shared_handles::{
+    AttrCopy, eos_count_fn, eos_fn, hand_out_details as insert_details, handle_key,
+};
+use super::super::{hand_out, lan, later, owned_str, trace};
+use super::{H, ModObj, NS, call, complete, hand_out_attr, lobby_error};
+
+// ---- invites ----
+
+pub(super) fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
+    // SAFETY: `out` is checked non-null inside `insert_details` and caller passes valid out-pointer.
+    unsafe {
+        insert_details(
+            &mut super::super::lock_sdk(&H, "eos.lobby.h").details,
+            lobby,
+            out,
+        )
+    }
+}
+
+eos_fn! {
+    pub(super) send_invite(_h: usize, o: *const abi::SendInviteOptions, cd: usize, cb: usize) => {
+        let (id, target) = if o.is_null() {
+            (String::new(), None)
+        } else {
+            // SAFETY: `o` is checked non-null; `LobbyId` is read as an optional NUL-terminated C string.
+            unsafe { (text((*o).LobbyId).unwrap_or_default(), ids::peer_of_puid((*o).TargetUserId)) }
+        };
+        let lobby = lan().and_then(|l| l.lobby(&id));
+        let r = match (lan(), lobby, target) {
+            (Some(l), Some(lobby), Some(t)) => {
+                let connect = crate::invite::connect_of(crate::net::Front::Steam);
+                if l.invite(Some(t), &connect, Some(&lobby)) > 0 { SUCCESS } else { NOT_FOUND }
+            }
+            (_, None, _) => NOT_FOUND,
+            _ => INVALID_USER,
+        };
+        trace("EOS_Lobby_SendInvite", || format!("{id} -> {target:?} {r}"));
+        complete(cb, cd, r, &id);
+    };
+    pub(super) reject_invite(_h: usize, o: *const abi::RejectInviteOptions, cd: usize, cb: usize) => {
+        // SAFETY: `o` is checked non-null before reading `InviteId` as an optional C string.
+        let id = (!o.is_null()).then(|| unsafe { text((*o).InviteId) }).flatten().unwrap_or_default();
+        let r = super::super::lock_sdk(&H, "eos.lobby.h").invites.reject(&id);
+        complete(cb, cd, r, &id);
+    };
+    pub(super) invite_id_by_index(_h: usize, o: *const abi::IndexOptions, buf: *mut c_char, len: *mut i32) -> i32 => {
+        // SAFETY: `copy_id_by_index` validates `o`, `buf`, and `len` per EOS ABI contract.
+        unsafe { super::super::lock_sdk(&H, "eos.lobby.h").invites.copy_id_by_index(o, buf, len) }
+    };
+    pub(super) copy_by_invite(_h: usize, o: *const abi::PtrOptions, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above; `Value` points to an optional C string.
+        let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
+        let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+        match h.invites.by_invite_id(&id) {
+            // SAFETY: `out` is a valid non-null out-pointer checked above.
+            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
+            None => NOT_FOUND,
+        }
+    };
+    pub(super) copy_by_ui_event(_h: usize, o: *const abi::UiEventIdOptions, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above.
+        let ev = unsafe { (*o).UiEventId };
+        let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+        match h.invites.by_ui_event(ev) {
+            // SAFETY: `out` is a valid non-null out-pointer checked above.
+            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
+            None => NOT_FOUND,
+        }
+    };
+}
+
+// ---- modification ----
+
+fn with_mod(handle: usize, f: impl FnOnce(&mut ModObj) -> i32) -> i32 {
+    match super::super::lock_sdk(&H, "eos.lobby.h")
+        .mods
+        .get_mut(&handle)
+    {
+        Some(m) => f(m),
+        None => INVALID_PARAMETERS,
+    }
+}
+
+eos_fn! {
+    pub(super) update_lobby_modification(_h: usize, o: *const abi::LobbyIdOptions, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above; `LobbyId` is read as an optional C string.
+        let id = unsafe { text((*o).LobbyId) }.unwrap_or_default();
+        let Some(lobby) = lan().and_then(|l| l.lobby(&id)) else {
+            return NOT_FOUND;
+        };
+        let m = Box::new(ModObj {
+            lobby_id: id,
+            edited: lobby,
+            lobby_changed: false,
+            member_set: Vec::new(),
+            member_remove: Vec::new(),
+        });
+        let k = handle_key(&*m);
+        super::super::lock_sdk(&H, "eos.lobby.h").mods.insert(k, m);
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = k };
+        SUCCESS
+    };
+    pub(super) mod_set_bucket(h: usize, o: *const abi::PtrOptions) -> i32 => {
+        // SAFETY: `o` is checked non-null before reading `Value` as an optional C string.
+        let Some(b) = (!o.is_null()).then(|| unsafe { text((*o).Value as *const c_char) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        with_mod(h, |m| { m.edited.bucket = b; m.lobby_changed = true; SUCCESS })
+    };
+    pub(super) mod_set_permission(h: usize, o: *const abi::I32Options) -> i32 => {
+        if o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `o` is checked non-null above.
+        let Some(p) = u8::try_from(unsafe { (*o).Value }).ok().and_then(Permission::from_u8) else {
+            return INVALID_PARAMETERS;
+        };
+        with_mod(h, |m| { m.edited.permission = p; m.lobby_changed = true; SUCCESS })
+    };
+    pub(super) mod_set_max_members(h: usize, o: *const abi::U32Options) -> i32 => {
+        if o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `o` is checked non-null above.
+        let n = unsafe { (*o).Value };
+        with_mod(h, |m| { m.edited.max_members = n.max(1); m.lobby_changed = true; SUCCESS })
+    };
+    pub(super) mod_set_invites(h: usize, o: *const abi::I32Options) -> i32 => {
+        if o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `o` is checked non-null above.
+        let allow = unsafe { (*o).Value } != 0;
+        with_mod(h, |m| { m.edited.allow_invites = allow; m.lobby_changed = true; SUCCESS })
+    };
+    pub(super) mod_ignore(h: usize, _o: usize) -> i32 => with_mod(h, |_| SUCCESS);
+    pub(super) mod_add_attribute(h: usize, o: *const abi::AddAttributeOptions) -> i32 => {
+        // SAFETY: `o` is checked non-null before reading `Attribute` and `Visibility`.
+        let Some(a) = (!o.is_null()).then(|| unsafe { AttrCopy::read((*o).Attribute, (*o).Visibility) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        crate::log!("eos-lan lobby attribute {} = {:?} ({})", a.key, a.value, if a.public { "public" } else { "private" });
+        if ours(&a) { return INVALID_PARAMETERS; }
+        with_mod(h, |m| { peerparty_core::set_attr(&mut m.edited.attrs, a); m.lobby_changed = true; SUCCESS })
+    };
+    pub(super) mod_remove_attribute(h: usize, o: *const abi::KeyOptions) -> i32 => {
+        // SAFETY: `o` is checked non-null before reading `Key` as an optional C string.
+        let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        if k.starts_with(char::from(1)) { return INVALID_PARAMETERS; }
+        with_mod(h, |m| { peerparty_core::remove_attr(&mut m.edited.attrs, &k); m.lobby_changed = true; SUCCESS })
+    };
+    pub(super) mod_add_member_attribute(h: usize, o: *const abi::AddAttributeOptions) -> i32 => {
+        // SAFETY: `o` is checked non-null before reading `Attribute` and `Visibility`.
+        let Some(a) = (!o.is_null()).then(|| unsafe { AttrCopy::read((*o).Attribute, (*o).Visibility) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        with_mod(h, |m| {
+            m.member_remove.retain(|k| !k.eq_ignore_ascii_case(&a.key));
+            peerparty_core::set_attr(&mut m.member_set, a);
+            SUCCESS
+        })
+    };
+    pub(super) mod_remove_member_attribute(h: usize, o: *const abi::KeyOptions) -> i32 => {
+        // SAFETY: `o` is checked non-null before reading `Key` as an optional C string.
+        let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        with_mod(h, |m| { peerparty_core::remove_attr(&mut m.member_set, &k); m.member_remove.push(k); SUCCESS })
+    };
+    pub(super) update_lobby(_h: usize, o: *const abi::UpdateLobbyOptions, cd: usize, cb: usize) => {
+        let m = (!o.is_null())
+            .then(|| {
+                let h = super::super::lock_sdk(&H, "eos.lobby.h");
+                // SAFETY: `o` is checked non-null above.
+                h.mods.get(&unsafe { (*o).LobbyModificationHandle }).map(|m| (
+                    m.lobby_id.clone(),
+                    m.lobby_changed.then(|| m.edited.clone()),
+                    m.member_set.clone(),
+                    m.member_remove.clone(),
+                ))
+            })
+            .flatten();
+        let Some((id, edited, set, remove)) = m else {
+            return complete(cb, cd, INVALID_PARAMETERS, "");
+        };
+        let r = lan().map_or(Err(LobbyError::NotFound), |l| l.update(&id, edited.as_ref(), &set, &remove));
+        trace("EOS_Lobby_UpdateLobby", || format!("{id} lobby={} member_set={} -> {r:?}", edited.is_some(), set.len()));
+        complete(cb, cd, r.map_or_else(lobby_error, |_| SUCCESS), &id);
+    };
+}
+
+// ---- search ----
+
+fn filter_matches(f: &Filter, key: &str, op: Op) -> bool {
+    match f {
+        Filter::Attr {
+            key: k, op: fop, ..
+        } => k.eq_ignore_ascii_case(key) && *fop == op,
+        Filter::Bucket { op: fop, .. } => key.eq_ignore_ascii_case("bucket") && *fop == op,
+        Filter::MinMembers(_) => key.eq_ignore_ascii_case("mincurrentmembers"),
+        Filter::MinSlots(_) => key.eq_ignore_ascii_case("minslotsavailable"),
+    }
+}
+
+eos_fn! {
+    pub(super) create_search(_h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
+        // SAFETY: `SearchStore::create` checks `o` and `out` for null before dereferencing.
+        unsafe { super::super::lock_sdk(&H, "eos.lobby.h").search.create(NS, o, out) }
+    };
+    pub(super) search_set_lobby_id(h: usize, o: *const abi::PtrOptions) -> i32 => {
+        // SAFETY: `o` is checked non-null before reading `Value` as an optional C string.
+        let id = (!o.is_null()).then(|| unsafe { text((*o).Value as *const c_char) }).flatten();
+        super::super::lock_sdk(&H, "eos.lobby.h").search.set_id(h, id)
+    };
+    pub(super) search_set_target(h: usize, o: *const abi::PtrOptions) -> i32 => {
+        // SAFETY: `SearchStore::set_target` checks `o` for null before dereferencing.
+        unsafe { super::super::lock_sdk(&H, "eos.lobby.h").search.set_target(h, o) }
+    };
+    pub(super) search_set_parameter(h: usize, o: *const abi::SetParameterOptions) -> i32 => {
+        // SAFETY: `o` is checked non-null before reading `Parameter`.
+        let Some(a) = (!o.is_null()).then(|| unsafe { AttrCopy::read((*o).Parameter, abi::VISIBILITY_PUBLIC) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        // SAFETY: `o` was verified non-null above.
+        let op = AttrCopy::op(unsafe { (*o).ComparisonOp });
+        let as_int = |v: &Value| match v {
+            Value::Int(i) => *i,
+            Value::Double(d) => *d as i64,
+            _ => 0,
+        };
+        let filter = match a.key.to_ascii_lowercase().as_str() {
+            "bucket" => Filter::Bucket { op, value: a.value.text() },
+            "mincurrentmembers" => Filter::MinMembers(as_int(&a.value)),
+            "minslotsavailable" => Filter::MinSlots(as_int(&a.value)),
+            _ => Filter::Attr { key: a.key.clone(), op, value: a.value.clone() },
+        };
+        let key = a.key;
+        super::super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {
+            s.query.filters.retain(|f| !filter_matches(f, &key, op));
+            s.query.filters.push(filter);
+            SUCCESS
+        })
+    };
+    pub(super) search_remove_parameter(h: usize, o: *const abi::RemoveParameterOptions) -> i32 => {
+        // SAFETY: `o` is checked non-null before reading `Key` as an optional C string.
+        let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        // SAFETY: `o` was verified non-null above.
+        let op = AttrCopy::op(unsafe { (*o).ComparisonOp });
+        super::super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {
+            let before = s.query.filters.len();
+            s.query.filters.retain(|f| !filter_matches(f, &k, op));
+            if s.query.filters.len() == before { NOT_FOUND } else { SUCCESS }
+        })
+    };
+    pub(super) search_set_max(h: usize, o: *const abi::U32Options) -> i32 => {
+        if o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `o` is checked non-null above.
+        let n = unsafe { (*o).Value };
+        if n == 0 || n > 200 { return INVALID_PARAMETERS; }
+        super::super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| { s.query.max_results = n; SUCCESS })
+    };
+    pub(super) search_find(h: usize, _o: usize, cd: usize, cb: usize) => {
+        let Some(lan) = lan() else {
+            return later(move || {
+                // SAFETY: `cb` is the game-supplied EOS completion callback for `search_find`.
+                unsafe { call(cb, &abi::Completion { ResultCode: NO_CONNECTION, ClientData: cd }) }
+            });
+        };
+        let err = {
+            let mut hs = super::super::lock_sdk(&H, "eos.lobby.h");
+            match hs.search.searches.get_mut(&h) {
+                Some(s) if s.searching => Some(ALREADY_PENDING),
+                Some(s) => {
+                    // Exactly one of: a lobby id, a member, or attribute parameters.
+                    let modes = s.query.lobby_id.is_some() as u8
+                        + s.query.member.is_some() as u8
+                        + (!s.query.filters.is_empty()) as u8;
+                    if modes != 1 {
+                        Some(INVALID_PARAMETERS)
+                    } else {
+                        s.searching = true;
+                        s.results.clear();
+                        let q = s.query.clone();
+                        trace("EOS_LobbySearch_Find", || format!("{q:?}"));
+                        let id = lan.search(q);
+                        hs.search.finds.insert(id, (h, cb, cd, ()));
+                        None
+                    }
+                }
+                None => Some(INVALID_PARAMETERS),
+            }
+        };
+        if let Some(r) = err {
+            later(move || {
+                // SAFETY: `cb` is the game-supplied EOS completion callback for `search_find`.
+                unsafe { call(cb, &abi::Completion { ResultCode: r, ClientData: cd }) }
+            });
+        }
+    };
+    pub(super) search_copy_result(h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        let mut hs = super::super::lock_sdk(&H, "eos.lobby.h");
+        // SAFETY: `o` is checked non-null above.
+        match unsafe { hs.search.get_result(h, o, INVALID_PARAMETERS) } {
+            // SAFETY: `out` is checked non-null above.
+            Ok(lobby) => unsafe { insert_details(&mut hs.details, lobby, out) },
+            Err(code) => code,
+        }
+    };
+    pub(super) copy_details_handle(_h: usize, o: *const abi::PtrOptions, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above; `Value` points to an optional C string.
+        let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
+        let Some(lobby) = lan().and_then(|l| l.lobby(&id)) else { return NOT_FOUND; };
+        hand_out_details(lobby, out)
+    };
+}
+
+// ---- details ----
+
+fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
+    match super::super::lock_sdk(&H, "eos.lobby.h").details.get(&h) {
+        Some(l) => f(l),
+        None => missing,
+    }
+}
+
+/// Lobby settings only CopyInfo reports, kept as attributes the game never sees (a key
+/// starting with a control character no game sets): the presence flag, the voice room,
+/// and whether a kicked member needs an invite to come back.
+pub(super) const FLAG_PRESENCE: &str = "\u{1}eos:presence";
+pub(super) const FLAG_RTC: &str = "\u{1}eos:rtc";
+pub(super) const FLAG_REJOIN: &str = "\u{1}eos:rejoin";
+
+/// Whether a lobby has a voice room (its creator asked for one).
+pub(crate) fn has_rtc_room(l: &Lobby) -> bool {
+    l.attr(FLAG_RTC).is_some()
+}
+
+fn ours(a: &Attr) -> bool {
+    a.key.starts_with('\u{1}')
+}
+
+fn game_attrs(l: &Lobby) -> Vec<&Attr> {
+    l.attrs.iter().filter(|a| !ours(a)).collect()
+}
+
+fn flag(l: &Lobby, key: &str) -> i32 {
+    l.attr(key).is_some() as i32
+}
+
+fn member_attrs(h: usize, target: usize) -> Option<Vec<Attr>> {
+    let peer = ids::peer_of_puid(target)?;
+    with_details(h, None, |l| l.member(peer).map(|m| m.attrs.clone()))
+}
+
+eos_count_fn! {
+    pub(super) invite_count(_h, _o) -> u32 => super::super::lock_sdk(&H, "eos.lobby.h").invites.count();
+    pub(super) search_count(h, _o) -> u32 => super::super::lock_sdk(&H, "eos.lobby.h").search.count(h);
+    pub(super) details_owner(h, _o) -> usize => with_details(h, 0, |l| ids::puid(l.owner));
+    pub(super) details_attr_count(h, _o) -> u32 => with_details(h, 0, |l| game_attrs(l).len() as u32);
+    pub(super) details_member_count(h, _o) -> u32 => with_details(h, 0, |l| l.members.len() as u32);
+}
+
+eos_fn! {
+    pub(super) details_copy_info(h: usize, _o: usize, out: *mut usize) -> i32 => {
+        if out.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        let Some(l) = with_details(h, None, |l| Some(l.clone())) else {
+            return INVALID_PARAMETERS;
+        };
+        let mut keep = Vec::new();
+        let info = abi::LobbyDetailsInfo {
+            ApiVersion: abi::LOBBYDETAILS_INFO_API,
+            LobbyId: owned_str(&mut keep, &l.id),
+            LobbyOwnerUserId: ids::puid(l.owner),
+            PermissionLevel: l.permission as i32,
+            AvailableSlots: l.open_slots(),
+            MaxMembers: l.max_members,
+            bAllowInvites: l.allow_invites as i32,
+            BucketId: owned_str(&mut keep, &l.bucket),
+            bAllowHostMigration: l.host_migration as i32,
+            bRTCRoomEnabled: flag(&l, FLAG_RTC),
+            bAllowJoinById: l.join_by_id as i32,
+            bRejoinAfterKickRequiresInvite: flag(&l, FLAG_REJOIN),
+            bPresenceEnabled: flag(&l, FLAG_PRESENCE),
+            AllowedPlatformIds: 0,
+            AllowedPlatformIdsCount: 0,
+        };
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = hand_out(info, keep) };
+        SUCCESS
+    };
+    pub(super) details_attr_by_index(h: usize, o: *const abi::U32Options, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above.
+        let i = unsafe { (*o).Value } as usize;
+        match with_details(h, None, |l| game_attrs(l).get(i).map(|a| (*a).clone())) {
+            Some(a) => {
+                // SAFETY: `out` is checked non-null above.
+                unsafe { *out = hand_out_attr(&a) };
+                SUCCESS
+            }
+            None => INVALID_PARAMETERS,
+        }
+    };
+    pub(super) details_attr_by_key(h: usize, o: *const abi::PtrOptions, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above; `Value` points to an optional C string.
+        let k = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
+        match with_details(h, None, |l| l.attr(&k).filter(|a| !ours(a)).cloned()) {
+            Some(a) => {
+                // SAFETY: `out` is checked non-null above.
+                unsafe { *out = hand_out_attr(&a) };
+                SUCCESS
+            }
+            None => {
+                let have = with_details(h, String::new(), |l| {
+                    game_attrs(l).iter().map(|a| a.key.as_str()).collect::<Vec<_>>().join(",")
+                });
+                crate::log!("eos-lan LobbyDetails attribute {k} not found (has: {have})");
+                NOT_FOUND
+            }
+        }
+    };
+    pub(super) details_member_by_index(h: usize, o: *const abi::U32Options) -> usize => {
+        if o.is_null() { return 0; }
+        // SAFETY: `o` is checked non-null above.
+        let i = unsafe { (*o).Value } as usize;
+        with_details(h, 0, |l| l.members.get(i).map_or(0, |m| ids::puid(m.id)))
+    };
+    pub(super) details_member_attr_count(h: usize, o: *const abi::PtrOptions) -> u32 => {
+        if o.is_null() { return 0; }
+        // SAFETY: `o` is checked non-null above.
+        member_attrs(h, unsafe { (*o).Value }).map_or(0, |a| a.len() as u32)
+    };
+    pub(super) details_member_attr_by_index(h: usize, o: *const abi::TargetAttrIndexOptions, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above.
+        let (target, i) = unsafe { ((*o).TargetUserId, (*o).AttrIndex as usize) };
+        match member_attrs(h, target).and_then(|a| a.get(i).cloned()) {
+            Some(a) => {
+                // SAFETY: `out` is checked non-null above.
+                unsafe { *out = hand_out_attr(&a) };
+                SUCCESS
+            }
+            None => INVALID_PARAMETERS,
+        }
+    };
+    pub(super) details_member_attr_by_key(h: usize, o: *const abi::TargetAttrKeyOptions, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above; `AttrKey` is read as an optional C string.
+        let (target, k) = unsafe { ((*o).TargetUserId, text((*o).AttrKey).unwrap_or_default()) };
+        match member_attrs(h, target).and_then(|a| peerparty_core::find_attr(&a, &k).cloned()) {
+            Some(a) => {
+                // SAFETY: `out` is checked non-null above.
+                unsafe { *out = hand_out_attr(&a) };
+                SUCCESS
+            }
+            None => NOT_FOUND,
+        }
+    };
+    pub(super) details_member_info(h: usize, o: *const abi::PtrOptions, out: *mut usize) -> i32 => {
+        if out.is_null() || o.is_null() { return INVALID_PARAMETERS; }
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = 0 };
+        // SAFETY: `o` is checked non-null above.
+        let target = unsafe { (*o).Value };
+        if member_attrs(h, target).is_none() { return NOT_FOUND; }
+        let info = abi::LobbyMemberInfo {
+            ApiVersion: abi::LOBBYDETAILS_MEMBERINFO_API,
+            UserId: target,
+            // EOS_OPT_Unknown; every LAN peer is on this platform.
+            Platform: 0,
+            bAllowsCrossplay: 1,
+        };
+        // SAFETY: `out` is checked non-null above.
+        unsafe { *out = hand_out(info, Vec::new()) };
+        SUCCESS
+    };
+}

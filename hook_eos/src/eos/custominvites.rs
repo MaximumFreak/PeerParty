@@ -285,6 +285,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` is non-null and points to a caller-provided `SetCustomInviteOptions`.
         let payload = unsafe { text((*o).Payload) }.unwrap_or_default();
         if payload.len() > MAX_PAYLOAD {
             return INVALID_PARAMETERS;
@@ -300,7 +301,9 @@ crate::sys::ffi::ffi_fn! {
         let (local, targets) = if o.is_null() {
             (0, Vec::new())
         } else {
+            // SAFETY: `o` is non-null and points to a caller-provided `SendCustomInviteOptions`.
             let o = unsafe { &*o };
+            // SAFETY: `TargetUserIds` / `TargetUserIdsCount` are bounded and validated by `read_unaligned_vec`.
             let targets = unsafe {
                 crate::sys::ffi::read_unaligned_vec(o.TargetUserIds, o.TargetUserIdsCount as usize, 1024)
             }
@@ -331,6 +334,7 @@ crate::sys::ffi::ffi_fn! {
                 TargetUserIds: if targets.is_empty() { std::ptr::null() } else { targets.as_ptr() },
                 TargetUserIdsCount: targets.len() as u32,
             };
+            // SAFETY: `cb` is the game's EOS completion callback for `SendCustomInviteInfo`.
             unsafe { call(cb, &info) };
         });
     }
@@ -341,6 +345,7 @@ crate::sys::ffi::ffi_fn! {
         if o.is_null() {
             return INVALID_PARAMETERS;
         }
+        // SAFETY: `o` is non-null and points to a caller-provided `FinalizeInviteOptions`.
         let id = unsafe { text((*o).CustomInviteId) }.unwrap_or_default();
         if super::lock_sdk(&S, "eos.custominvites.s").received.remove(&id).is_some() { SUCCESS } else { NOT_FOUND }
     }
@@ -350,6 +355,7 @@ fn local_target(o: *const LocalTargetOptions) -> (usize, usize) {
     if o.is_null() {
         (0, 0)
     } else {
+        // SAFETY: `o` is non-null and points to a caller-provided `LocalTargetOptions`.
         unsafe { ((*o).LocalUserId, (*o).TargetUserId) }
     }
 }
@@ -362,6 +368,7 @@ fn complete(cb: usize, cd: usize, r: i32, local: usize, target: usize) {
             First: local,
             Second: target,
         };
+        // SAFETY: `cb` is the game's EOS completion callback for `LocalTargetInfo`.
         unsafe { call(cb, &info) };
     });
 }
@@ -499,6 +506,7 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
     };
     if decision.received() {
         for_each_listener(Kind::CustomInviteReceived, None, |f, cd| {
+            // SAFETY: `f` was registered via `EOS_CustomInvites_AddNotifyCustomInviteReceived`.
             unsafe { call(f, &info(cd)) };
         });
     }
@@ -506,6 +514,7 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
         return;
     }
     for_each_listener(Kind::CustomInviteAccepted, None, |f, cd| {
+        // SAFETY: `f` was registered via `EOS_CustomInvites_AddNotifyCustomInviteAccepted`.
         unsafe { call(f, &info(cd)) };
     });
 }
@@ -531,6 +540,7 @@ fn receive_request(from: PeerId, connect: &str) {
                 FromUserId: ids::puid(from),
                 ToUserId: ids::puid(me),
             };
+            // SAFETY: `f` was registered via `EOS_CustomInvites_AddNotifyRequestToJoinReceived`.
             unsafe { call(f, &info) };
         });
     }
@@ -543,6 +553,7 @@ fn receive_request(from: PeerId, connect: &str) {
             TargetUserId: ids::puid(from),
             LocalUserId: ids::puid(me),
         };
+        // SAFETY: `f` was registered via `EOS_CustomInvites_AddNotifyRequestToJoinAccepted`.
         unsafe { call(f, &info) };
     });
 }
@@ -569,6 +580,7 @@ fn receive_response(from: PeerId, accepted: bool) {
                 RTJR_REJECTED
             },
         };
+        // SAFETY: `f` was registered via `EOS_CustomInvites_AddNotifyRequestToJoinResponseReceived`.
         unsafe { call(f, &info) };
     });
 }
@@ -704,6 +716,7 @@ mod tests {
             .payload
             .clone();
         assert_eq!(
+            // SAFETY: Null options pointer returns `INVALID_PARAMETERS`.
             unsafe { set_custom_invite(0, std::ptr::null()) },
             INVALID_PARAMETERS
         );
@@ -714,6 +727,7 @@ mod tests {
             LocalUserId: 0,
             Payload: exact.as_ptr(),
         };
+        // SAFETY: `ok_opts` is a valid stack struct with a live NUL-terminated payload.
         assert_eq!(unsafe { set_custom_invite(0, &ok_opts) }, SUCCESS);
 
         let too_long = std::ffi::CString::new("a".repeat(MAX_PAYLOAD + 1)).unwrap();
@@ -723,11 +737,13 @@ mod tests {
             Payload: too_long.as_ptr(),
         };
         assert_eq!(
+            // SAFETY: `bad_opts` is a valid stack struct with a live NUL-terminated payload.
             unsafe { set_custom_invite(0, &bad_opts) },
             INVALID_PARAMETERS
         );
 
         assert_eq!(
+            // SAFETY: Null options pointer returns `INVALID_PARAMETERS`.
             unsafe { finalize_invite(0, std::ptr::null()) },
             INVALID_PARAMETERS
         );
@@ -741,7 +757,9 @@ mod tests {
             CustomInviteId: cid.as_ptr(),
             ProcessingResult: SUCCESS,
         };
+        // SAFETY: `fin` is a valid stack struct with a live NUL-terminated `CustomInviteId`.
         assert_eq!(unsafe { finalize_invite(0, &fin) }, SUCCESS);
+        // SAFETY: `fin` is still valid; repeating finalization returns `NOT_FOUND`.
         assert_eq!(unsafe { finalize_invite(0, &fin) }, NOT_FOUND);
         crate::eos::lock_sdk(&S, "eos.custominvites.s").payload = prev_payload;
     }
@@ -754,13 +772,16 @@ mod tests {
         static SEND_RES: AtomicI32 = AtomicI32::new(-1);
         static RTJ_RES: AtomicI32 = AtomicI32::new(-1);
         unsafe extern "system" fn on_send(info: *const SendCustomInviteInfo) {
+            // SAFETY: `send_custom_invite` passes a valid `&SendCustomInviteInfo`.
             SEND_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
         }
         unsafe extern "system" fn on_rtj(info: *const LocalTargetInfo) {
+            // SAFETY: `complete` passes a valid `&LocalTargetInfo`.
             RTJ_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
         }
 
         // Null options and overflow count both produce INVALID_PARAMETERS.
+        // SAFETY: Null options pointer is handled safely and `on_send` matches the callback ABI.
         unsafe { send_custom_invite(0, std::ptr::null(), 1, on_send as *const () as usize) };
         super::super::run_later();
         assert_eq!(SEND_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
@@ -772,6 +793,7 @@ mod tests {
             TargetUserIds: &dummy,
             TargetUserIdsCount: u32::MAX,
         };
+        // SAFETY: `overflow` count is rejected by `read_unaligned_vec` without reading out of bounds.
         unsafe { send_custom_invite(0, &overflow, 2, on_send as *const () as usize) };
         super::super::run_later();
         assert_eq!(SEND_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
@@ -779,9 +801,11 @@ mod tests {
         // Request-to-join predicates and null/valid accept & reject.
         assert!(is_request(RTJ) && !is_response(RTJ));
         assert!(is_response(RTJ_ACCEPT) && is_response(RTJ_REJECT) && !is_request(RTJ_ACCEPT));
+        // SAFETY: `disable_request_to_join` ignores both arguments.
         assert_eq!(unsafe { disable_request_to_join(0, 0) }, SUCCESS);
         assert!(crate::eos::lock_sdk(&S, "eos.custominvites.s").rtj_disabled);
 
+        // SAFETY: Null options pointer is handled safely and `on_rtj` matches the callback ABI.
         unsafe { accept_request_to_join(0, std::ptr::null(), 3, on_rtj as *const () as usize) };
         super::super::run_later();
         assert_eq!(RTJ_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
@@ -791,9 +815,11 @@ mod tests {
             LocalUserId: 0,
             TargetUserId: ids::puid(PeerId([0x62; 16])),
         };
+        // SAFETY: `valid_target` is a valid stack struct and `on_rtj` matches the callback ABI.
         unsafe { accept_request_to_join(0, &valid_target, 4, on_rtj as *const () as usize) };
         super::super::run_later();
         assert_eq!(RTJ_RES.load(Ordering::SeqCst), SUCCESS);
+        // SAFETY: `valid_target` is a valid stack struct and `on_rtj` matches the callback ABI.
         unsafe { reject_request_to_join(0, &valid_target, 5, on_rtj as *const () as usize) };
         super::super::run_later();
         assert_eq!(RTJ_RES.load(Ordering::SeqCst), SUCCESS);
