@@ -4,7 +4,9 @@
 //! All of it happens under the process-wide hook lock (`hook::hook_lock`), so two
 //! layers arming at once never patch the same prologue together.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use retour::GenericDetour;
 
@@ -61,6 +63,165 @@ impl<T: retour::Function> Default for DetourSlot<T> {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Write-once detour slot that can cooperatively re-wrap a function if another module
+/// overwrites its prologue after PeerParty armed it.
+///
+/// - `inner` holds PeerParty's initial detour (its trampoline calls the real OS function).
+/// - `outer` is armed lazily via [`Self::rewrap_if_overwritten`] only when the target's
+///   entry bytes change after `inner` was armed (its trampoline chains into the later
+///   module's detour).
+pub struct RewrapSlot<T: retour::Function> {
+    inner: DetourSlot<T>,
+    outer: DetourSlot<T>,
+    target: AtomicUsize,
+    prologue: OnceLock<[u8; 14]>,
+}
+
+impl<T: retour::Function> RewrapSlot<T> {
+    /// Creates an empty, unarmed re-wrappable detour slot.
+    pub const fn new() -> Self {
+        Self {
+            inner: DetourSlot::new(),
+            outer: DetourSlot::new(),
+            target: AtomicUsize::new(0),
+            prologue: OnceLock::new(),
+        }
+    }
+
+    /// Returns `true` if the initial (`inner`) detour is armed.
+    #[inline]
+    pub fn is_armed(&self) -> bool {
+        self.inner.is_armed()
+    }
+
+    /// Returns `true` if a cooperative `outer` detour has been armed over a third-party patch.
+    #[inline]
+    pub fn is_outer_armed(&self) -> bool {
+        self.outer.is_armed()
+    }
+
+    /// Returns the 14-byte target prologue captured right after `inner` was armed.
+    #[inline]
+    pub fn inner_prologue(&self) -> Option<[u8; 14]> {
+        self.prologue.get().copied()
+    }
+
+    /// Returns a reference to the `inner` detour (whose trampoline calls the real OS function).
+    #[inline]
+    pub fn get(&self) -> Option<&GenericDetour<T>> {
+        self.inner.get()
+    }
+
+    /// Invokes `f` with the `inner` detour (the real, unpatched OS function).
+    #[inline]
+    pub fn call_real<R>(&self, fallback: R, f: impl FnOnce(&GenericDetour<T>) -> R) -> R {
+        self.inner.call_or(fallback, f)
+    }
+
+    /// Invokes `f` with the `outer` detour (chaining through the later third-party hook),
+    /// falling back to `inner` if `outer` is not armed.
+    #[inline]
+    pub fn call_chained<R>(&self, fallback: R, f: impl FnOnce(&GenericDetour<T>) -> R) -> R {
+        if let Some(outer) = self.outer.get() {
+            f(outer)
+        } else {
+            self.inner.call_or(fallback, f)
+        }
+    }
+
+    /// Returns `true` when `inner` is armed, `outer` is not yet armed, and the target's
+    /// first 14 bytes no longer match the prologue captured when `inner` was armed.
+    pub fn is_overwritten(&self) -> bool {
+        if !self.inner.is_armed() || self.outer.is_armed() {
+            return false;
+        }
+        let addr = self.target.load(Ordering::Acquire);
+        let Some(expected) = self.prologue.get() else {
+            return false;
+        };
+        if addr == 0 || !crate::sys::read::readable(addr, expected.len()) {
+            return false;
+        }
+        let mut now = [0u8; 14];
+        // SAFETY: `readable` verified 14 readable bytes at `addr`.
+        unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, now.as_mut_ptr(), now.len()) };
+        &now != expected
+    }
+}
+
+impl<T: retour::Function> Default for RewrapSlot<T> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> RewrapSlot<T>
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    /// Arms `inner_detour` on `target` without freezing other threads and snapshots the
+    /// resulting 14-byte entry prologue for later overwrite detection.
+    pub fn arm(&self, target: T, inner_detour: T, tag: &str, label: &str) -> bool {
+        let ok = self.inner.arm(target, inner_detour, tag, label);
+        if ok {
+            let addr = target.to_ptr() as usize;
+            self.target.store(addr, Ordering::Release);
+            if crate::sys::read::readable(addr, 14) {
+                let mut bytes = [0u8; 14];
+                // SAFETY: `readable` verified 14 readable bytes at `addr`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        addr as *const u8,
+                        bytes.as_mut_ptr(),
+                        bytes.len(),
+                    )
+                };
+                let _ = self.prologue.set(bytes);
+            }
+        }
+        ok
+    }
+
+    /// If another module overwrote the target's prologue after [`Self::arm`], installs
+    /// `outer_detour` on top (pausing other threads, or joining an active [`batch`]) so
+    /// PeerParty's local/LAN traffic can bypass third-party blockers while external calls
+    /// still chain cleanly through the other module.
+    pub fn rewrap_if_overwritten(&self, outer_detour: T, tag: &str, label: &str) -> bool {
+        if !self.is_overwritten() {
+            return false;
+        }
+        let addr = self.target.load(Ordering::Acquire);
+        let armed = self.outer.try_arm_at(addr, outer_detour, tag, label, true);
+        if armed == Armed::Hooked {
+            log!("{tag}: {label} was patched by another module; re-wrapped for PeerParty traffic");
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// RAII helper for marking a thread-local reentrancy flag while an `outer` detour chains
+/// into a third-party hook that may itself call back into PeerParty's `inner` detour.
+pub fn with_reentry_guard<R>(
+    flag: &'static std::thread::LocalKey<Cell<bool>>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Guard {
+        flag: &'static std::thread::LocalKey<Cell<bool>>,
+        prev: bool,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.flag.with(|c| c.set(self.prev));
+        }
+    }
+    let prev = flag.with(|c| c.replace(true));
+    let _guard = Guard { flag, prev };
+    f()
 }
 
 impl<T> DetourSlot<T>
@@ -629,5 +790,113 @@ mod tests {
             "test.swapped",
         );
         let _ = try_arm(&slot, target as F, doubled as F, "test", "blocked", false);
+    }
+
+    #[inline(never)]
+    extern "system" fn rewrap_target(a: u64, b: u64, c: u64) -> u64 {
+        let (a, b, c) = (
+            std::hint::black_box(a),
+            std::hint::black_box(b),
+            std::hint::black_box(c),
+        );
+        a.wrapping_mul(9_000_017).wrapping_add(b.rotate_left(5)) ^ c.wrapping_mul(19)
+    }
+
+    static REWRAP_SLOT: RewrapSlot<F> = RewrapSlot::new();
+    static REWRAP_THIRD: OnceLock<GenericDetour<F>> = OnceLock::new();
+    static REWRAP_INNER_HITS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static REWRAP_THIRD_HITS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    thread_local! {
+        static REWRAP_IN_OUTER: Cell<bool> = const { Cell::new(false) };
+    }
+
+    extern "system" fn rewrap_inner(a: u64, b: u64, c: u64) -> u64 {
+        if REWRAP_IN_OUTER.with(|f| f.get()) {
+            return REWRAP_SLOT.call_real(0, |h| h.call(a, b, c));
+        }
+        REWRAP_INNER_HITS.fetch_add(1, Ordering::Relaxed);
+        REWRAP_SLOT
+            .call_real(0, |h| h.call(a, b, c))
+            .wrapping_add(10)
+    }
+
+    extern "system" fn rewrap_third_party(a: u64, b: u64, c: u64) -> u64 {
+        REWRAP_THIRD_HITS.fetch_add(1, Ordering::Relaxed);
+        if a == 0 {
+            return 999;
+        }
+        REWRAP_THIRD
+            .get()
+            .map_or(0, |h| h.call(a, b, c))
+            .wrapping_add(100)
+    }
+
+    extern "system" fn rewrap_outer(a: u64, b: u64, c: u64) -> u64 {
+        if a == 0 {
+            return REWRAP_SLOT
+                .call_real(0, |h| h.call(a, b, c))
+                .wrapping_add(10);
+        }
+        with_reentry_guard(&REWRAP_IN_OUTER, || {
+            REWRAP_SLOT.call_chained(0, |h| h.call(a, b, c))
+        })
+    }
+
+    #[test]
+    fn rewrap_slot_bypasses_third_party_for_own_and_chains_for_other() {
+        let f = rewrap_target as F;
+        let base_local = rewrap_target(0, 2, 3);
+        let base_ext = rewrap_target(7, 2, 3);
+        if !REWRAP_SLOT.arm(f, rewrap_inner as F, "test", "rewrap_target") {
+            return;
+        }
+        assert!(REWRAP_SLOT.is_armed());
+        assert!(!REWRAP_SLOT.is_outer_armed());
+        assert!(!REWRAP_SLOT.is_overwritten());
+        assert_eq!(
+            std::hint::black_box(f)(0, 2, 3),
+            base_local.wrapping_add(10)
+        );
+
+        // Simulate a late-loaded third-party DLL overwriting our prologue.
+        let third_armed = try_arm(
+            &REWRAP_THIRD,
+            f,
+            rewrap_third_party as F,
+            "test",
+            "third_party",
+            false,
+        );
+        if third_armed != Armed::Hooked {
+            return;
+        }
+        assert!(REWRAP_SLOT.is_overwritten());
+        assert_eq!(std::hint::black_box(f)(0, 2, 3), 999);
+
+        // Cooperatively re-wrap on top of the third-party patch.
+        let rewrapped =
+            batch(|| REWRAP_SLOT.rewrap_if_overwritten(rewrap_outer as F, "test", "rewrap_target"));
+        assert!(rewrapped);
+        assert!(REWRAP_SLOT.is_outer_armed());
+        assert!(!REWRAP_SLOT.is_overwritten());
+
+        let inner_before = REWRAP_INNER_HITS.load(Ordering::Relaxed);
+        let third_before = REWRAP_THIRD_HITS.load(Ordering::Relaxed);
+
+        // Local/PeerParty traffic (`a == 0`) bypasses the third-party blocker.
+        assert_eq!(
+            std::hint::black_box(f)(0, 2, 3),
+            base_local.wrapping_add(10)
+        );
+        assert_eq!(REWRAP_THIRD_HITS.load(Ordering::Relaxed), third_before);
+
+        // External traffic (`a != 0`) chains through the third-party hook without
+        // double-running PeerParty's inner detour.
+        assert_eq!(std::hint::black_box(f)(7, 2, 3), base_ext.wrapping_add(100));
+        assert_eq!(REWRAP_THIRD_HITS.load(Ordering::Relaxed), third_before + 1);
+        assert_eq!(REWRAP_INNER_HITS.load(Ordering::Relaxed), inner_before);
     }
 }
