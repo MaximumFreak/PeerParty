@@ -18,17 +18,6 @@
   "hook_ugs/src/ugs/dtls.rs": 1306,
   "hook_ugs/src/ugs/lobby.rs": 1842,
   "hook_ugs/src/ugs/relay.rs": 1629,
-  "layout/src/draw.rs": 1475,
-  "layout/src/geometry.rs": 1163,
-  "layout/src/tests.rs": 1415,
-  "overlay/src/render.rs": 1500,
-  "overlay/src/rows.rs": 1069,
-  "overlay/src/tests_state.rs": 1127,
-  "protocol/src/catalog.rs": 1186,
-  "protocol/src/frame_ring.rs": 1017,
-  "protocol/src/ipc.rs": 1434,
-  "protocol/src/saves.rs": 1548,
-  "protocol/src/session.rs": 1485,
   "shell_ui/src/chrome.rs": 1498,
   "shell_ui/src/desktop/actions.rs": 1197,
   "shell_ui/src/desktop/game/details.rs": 1052,
@@ -40,8 +29,5 @@
   "shell_ui/src/lib.rs": 1460,
   "shell_ui/src/perf.rs": 1069,
   "shell_ui/src/tests.rs": 3890,
-  "shell_ui/src/tick.rs": 1417,
-  "ui_kit/src/nav.rs": 1143,
-  "ui_kit/src/shell_chrome.rs": 1590,
-  "ui_kit/src/widgets.rs": 1621
+  "shell_ui/src/tick.rs": 1417
 }
