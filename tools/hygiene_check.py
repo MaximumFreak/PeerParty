@@ -476,16 +476,25 @@ def check_unsafe_safety(
     *,
     headroom_slack: int = HEADROOM_SLACK,
     baseline_path: pathlib.Path | None = None,
+    require_empty_baseline: bool = False,
 ) -> list[str]:
     """Ratchet undocumented production `unsafe {` blocks against `unsafe_safety_baseline.json`."""
     bp = baseline_path if baseline_path is not None else (root / UNSAFE_SAFETY_BASELINE_REL)
     if not bp.is_file():
-        return []
-    baseline = json.loads(bp.read_text(encoding="utf-8"))
-    if not isinstance(baseline, dict):
-        return [f"{bp.as_posix()}: expected JSON object mapping path -> max_undocumented"]
+        if not require_empty_baseline:
+            return []
+        baseline: dict[str, object] = {}
+    else:
+        baseline = json.loads(bp.read_text(encoding="utf-8"))
+        if not isinstance(baseline, dict):
+            return [f"{bp.as_posix()}: expected JSON object mapping path -> max_undocumented"]
 
     errors: list[str] = []
+    if require_empty_baseline and baseline:
+        entries = ", ".join(sorted(baseline.keys()))
+        errors.append(
+            f"{UNSAFE_SAFETY_BASELINE_REL}: baseline must remain empty (0 entries; found {len(baseline)}: {entries})"
+        )
     actual: dict[str, int] = {}
     for member in sorted(members):
         src = root / member / "src"
@@ -1248,6 +1257,24 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_unsafe_policy(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Verify every workspace crate root declares an explicit unsafe-code policy (no `confined`)."""
+    tools_dir = str(pathlib.Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import workspace_graph as wg
+
+    errors: list[str] = []
+    for member in sorted(members):
+        if wg.detect_unsafe_policy(root, member) == "confined":
+            errors.append(
+                f"{member}: crate root lacks an explicit unsafe-code policy "
+                "(expected forbid(unsafe_code), deny(unsafe_code), or "
+                "deny(clippy::undocumented_unsafe_blocks, ...))"
+            )
+    return errors
+
+
 def check_architecture_map(root: pathlib.Path) -> list[str]:
     """Verify docs/architecture-map.md matches workspace_graph.render_architecture_map()."""
     tools_dir = str(pathlib.Path(__file__).resolve().parent)
@@ -1458,9 +1485,13 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     if size_errors:
         raise SystemExit("File size ratchet violations:\n" + "\n".join(size_errors))
 
-    safety_errors = check_unsafe_safety(root, members)
+    safety_errors = check_unsafe_safety(root, members, require_empty_baseline=True)
     if safety_errors:
         raise SystemExit("Undocumented unsafe block ratchet violations:\n" + "\n".join(safety_errors))
+
+    policy_errors = check_unsafe_policy(root, members)
+    if policy_errors:
+        raise SystemExit("Unsafe-code policy violations:\n" + "\n".join(policy_errors))
 
     fn_errors = check_fn_sizes(root, members)
     if fn_errors:
