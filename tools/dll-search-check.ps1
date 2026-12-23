@@ -5,7 +5,7 @@
 # Why: Windows looks beside an exe for most DLLs before it looks in System32, and
 # peerparty.exe is run from wherever it was downloaded to. A file named like a system DLL
 # in that folder would be loaded into it, and into the copy "Fix firewall" starts as
-# administrator. launcher\build.rs and `only_system_dlls` in launcher\src\main.rs keep
+# administrator. crates\app\app\build.rs and `only_system_dlls` in crates\app\app\src\main.rs keep
 # the folder out of the search; this shows whether they still do, after a dependency
 # starts naming a new DLL, say.
 #
@@ -87,7 +87,7 @@ foreach ($mode in $modes) {
 if ($taken.Count -gt 0) {
     Write-Host "peerparty.exe loads these from its own folder:" -ForegroundColor Red
     $taken | ForEach-Object { Write-Host "  $_" }
-    Write-Host "Add the DLL that names them to the delay-load list in launcher\build.rs (see the comment there)."
+    Write-Host "Add the DLL that names them to the delay-load list in crates\app\app\build.rs (see the comment there)."
     exit 1
 }
 Write-Host "peerparty.exe takes no DLL from its own folder."

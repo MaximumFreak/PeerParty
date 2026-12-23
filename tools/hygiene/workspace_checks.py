@@ -1,0 +1,364 @@
+"""Workspace structure, docs, script paths, CI, catalog, and parity hygiene checks."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+import tomllib
+
+from .common import (
+    CI_IMAGE_TAG_RE,
+    DOC_PATH_EXT_RE,
+    ROOT_DOC_FILES,
+    STALE_SCRIPT_PATH_RE,
+    _extract_rust_block,
+    _strip_rust_line_comments,
+)
+
+
+def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Verify repo-relative and shorthand crate paths in Markdown docs exist."""
+    leaf_to_member: dict[str, str] = {}
+    for m in members:
+        leaf = m.rsplit("/", 1)[-1]
+        if leaf != m:
+            leaf_to_member[leaf] = m
+    known_prefixes = set(members) | set(leaf_to_member.keys()) | {"crates", "tools", "tests", "vendor"}
+    prefixes = sorted(known_prefixes, key=len, reverse=True)
+    alt = "|".join(re.escape(p) for p in prefixes)
+    path_re = re.compile(rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}")
+    backtick_re = re.compile(r"`([A-Za-z0-9_./\\-]+/[A-Za-z0-9_./\\-]*)`")
+
+    def _path_exists(target: str) -> bool:
+        if (root / target).exists():
+            return True
+        if target in leaf_to_member and (root / leaf_to_member[target]).exists():
+            return True
+        if "/" in target:
+            top, rest = target.split("/", 1)
+            mapped = leaf_to_member.get(top)
+            if mapped and (root / mapped / rest).exists():
+                return True
+        return False
+
+    doc_files: list[pathlib.Path] = []
+    for name in ROOT_DOC_FILES:
+        p = root / name
+        if p.is_file():
+            doc_files.append(p)
+    for member in sorted(members):
+        p = root / member / "AGENTS.md"
+        if p.is_file():
+            doc_files.append(p)
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        doc_files.extend(sorted(docs_dir.rglob("*.md")))
+
+    errors: list[str] = []
+    for doc in doc_files:
+        rel_doc = doc.relative_to(root).as_posix()
+        for ln, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            seen: set[str] = set()
+            for m in path_re.finditer(line):
+                target = m.group(0).replace("\\", "/")
+                if target in seen:
+                    continue
+                seen.add(target)
+                if not _path_exists(target):
+                    errors.append(f"{rel_doc}:{ln}: broken path `{target}`")
+            for m in backtick_re.finditer(line):
+                raw = m.group(1).replace("\\", "/")
+                if any(tok in raw for tok in ("*", "<", ">", "...")) or raw.startswith("/"):
+                    continue
+                target = raw.rstrip("/")
+                if not target or target in seen or ".." in target.split("/"):
+                    continue
+                top = target.split("/", 1)[0]
+                if top not in known_prefixes:
+                    continue
+                seen.add(target)
+                if not _path_exists(target):
+                    errors.append(f"{rel_doc}:{ln}: broken path `{raw}`")
+    return errors
+
+
+def check_script_paths(root: pathlib.Path) -> list[str]:
+    """Flag stale `launcher/` or `launcher\\` path references in `tools/*.ps1` and `tools/*.py`."""
+    tools_dir = root / "tools"
+    if not tools_dir.is_dir():
+        return []
+    scripts = sorted(
+        f
+        for pattern in ("*.ps1", "*.py")
+        for f in tools_dir.glob(pattern)
+        if f.is_file() and not f.name.startswith("test_")
+    )
+    errors: list[str] = []
+    for f in scripts:
+        rel = f.relative_to(root).as_posix()
+        for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if STALE_SCRIPT_PATH_RE.search(line):
+                errors.append(f"{rel}:{ln}: stale launcher/ path reference ({line.strip()})")
+    return errors
+
+
+def check_empty_src_dirs(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Report empty subdirectories left inside any workspace member's src/ tree."""
+    empties: list[str] = []
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for d in sorted(p for p in src.rglob("*") if p.is_dir()):
+            if not any(d.iterdir()):
+                empties.append(d.relative_to(root).as_posix())
+    return empties
+
+
+def check_ci_image_tags(root: pathlib.Path) -> list[str]:
+    """Verify hardcoded peerparty-ci-linux:<tag> references match rust-toolchain.toml."""
+    toolchain = root / "rust-toolchain.toml"
+    if not toolchain.is_file():
+        return ["Missing rust-toolchain.toml"]
+    data = tomllib.loads(toolchain.read_text(encoding="utf-8"))
+    channel = data.get("toolchain", {}).get("channel", "")
+    if not channel:
+        return ["rust-toolchain.toml: missing [toolchain].channel"]
+
+    workflows_dir = root / ".github" / "workflows"
+    if not workflows_dir.is_dir():
+        return []
+
+    errors: list[str] = []
+    for wf in sorted(workflows_dir.glob("*.yml")):
+        rel = wf.relative_to(root).as_posix()
+        for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+            for m in CI_IMAGE_TAG_RE.finditer(line):
+                tag = m.group(1)
+                if tag == "latest" or "${{" in tag:
+                    continue
+                if tag != channel:
+                    errors.append(
+                        f"{rel}:{ln} pins peerparty-ci-linux:{tag}, expected {channel} (from rust-toolchain.toml)"
+                    )
+    return errors
+
+
+def _parse_hub_modules(hub_text: str, table_name: str) -> list[str]:
+    """Extract top-level module names from `pub static <table_name>: ... = &[ &crate::<mod>::... ];`."""
+    m = re.search(rf"pub\s+static\s+{re.escape(table_name)}\s*:[^=]+=\s*&\[", hub_text)
+    if not m:
+        return []
+    body = _extract_rust_block(hub_text[m.end() - 1:], "[")
+    if body is None:
+        return []
+    code = re.sub(r"//[^\n]*", "", body)
+    return re.findall(r"&crate::([a-z_][a-z0-9_]*)::", code)
+
+
+def check_catalog_sync(root: pathlib.Path) -> list[str]:
+    """Verify protocol/src/catalog.rs stays in sync with hub, watch, and detect/compat."""
+    errors: list[str] = []
+    catalog_path = root / "crates" / "core" / "protocol" / "src" / "catalog.rs"
+    hub_path = root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs"
+    detect_path = root / "crates" / "core" / "protocol" / "src" / "detect.rs"
+    watch_sdk_path = root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs"
+
+    for p in (catalog_path, hub_path, detect_path, watch_sdk_path):
+        if not p.is_file():
+            errors.append(f"catalog sync: missing required file {p.relative_to(root).as_posix()}")
+    if errors:
+        return errors
+
+    cat_text = _strip_rust_line_comments(catalog_path.read_text(encoding="utf-8"))
+    layers_body = _extract_rust_block(cat_text, "pub const LAYERS: &[LayerEntry] = &[")
+    sdks_body = _extract_rust_block(cat_text, "pub const SDKS: &[SdkEntry] = &[")
+    if layers_body is None:
+        return ["catalog sync: could not parse LAYERS in protocol/src/catalog.rs"]
+    if sdks_body is None:
+        return ["catalog sync: could not parse SDKS in protocol/src/catalog.rs"]
+
+    layer_ids: list[str] = []
+    for m in re.finditer(r'(?:service|general)\s*\(\s*"([^"]+)"|\bid:\s*"([^"]+)"', layers_body):
+        layer_ids.append(m.group(1) or m.group(2))
+    layer_set = set(layer_ids)
+    if len(layer_ids) != len(layer_set):
+        dups = sorted({x for x in layer_ids if layer_ids.count(x) > 1})
+        errors.append(f"protocol/src/catalog.rs: duplicate LAYERS ids: {', '.join(dups)}")
+
+    # Parse SDKS entries.
+    https_expected: set[str] = set()
+    invites_expected: set[str] = set()
+    sdk_layers: set[str] = set()
+    sdk_ids: list[str] = []
+    for entry in sdks_body.split("SdkEntry {")[1:]:
+        id_m = re.search(r'\bsdk\(\s*"([^"]+)"', entry)
+        if not id_m:
+            continue
+        sid = id_m.group(1)
+        sdk_ids.append(sid)
+        layer_m = re.search(r'\blayer:\s*Some\("([^"]+)"\)', entry)
+        slayer = layer_m.group(1) if layer_m else None
+        if slayer is not None:
+            sdk_layers.add(slayer)
+            if slayer not in layer_set:
+                errors.append(f"protocol/src/catalog.rs: SDK `{sid}` references unknown layer `{slayer}`")
+        if re.search(r"\buses_https:\s*true\b", entry) and slayer is not None:
+            https_expected.add(slayer)
+        if re.search(r"\bis_lobby_carrier:\s*true\b", entry) and slayer is not None:
+            invites_expected.add(slayer)
+
+    if len(sdk_ids) != len(set(sdk_ids)):
+        dups = sorted({x for x in sdk_ids if sdk_ids.count(x) > 1})
+        errors.append(f"protocol/src/catalog.rs: duplicate SDKS ids: {', '.join(dups)}")
+
+    # Verify hook/src/hub/mod.rs tables against catalog.rs.
+    hub_text = _strip_rust_line_comments(hub_path.read_text(encoding="utf-8"))
+    hub_https = set(_parse_hub_modules(hub_text, "HTTPS"))
+    hub_dns = set(_parse_hub_modules(hub_text, "DNS"))
+    hub_schannel = set(_parse_hub_modules(hub_text, "SCHANNEL"))
+    hub_invites = set(_parse_hub_modules(hub_text, "INVITES"))
+
+    for missing in sorted(https_expected - hub_https):
+        errors.append(f"hook/src/hub/mod.rs: HTTPS missing catalog uses_https layer `{missing}`")
+    for extra in sorted(hub_https - https_expected):
+        errors.append(f"hook/src/hub/mod.rs: HTTPS has layer `{extra}` not marked uses_https in catalog.rs")
+    for missing in sorted(hub_https - hub_dns):
+        errors.append(f"hook/src/hub/mod.rs: DNS missing HTTPS service `{missing}`")
+    for extra in sorted(hub_dns - layer_set):
+        errors.append(f"hook/src/hub/mod.rs: DNS has unknown catalog layer `{extra}`")
+    for extra in sorted(hub_schannel - hub_https):
+        errors.append(f"hook/src/hub/mod.rs: SCHANNEL has `{extra}` missing from HTTPS")
+    for missing in sorted(invites_expected - hub_invites):
+        errors.append(f"hook/src/hub/mod.rs: INVITES missing catalog is_lobby_carrier layer `{missing}`")
+    for extra in sorted(hub_invites - layer_set):
+        errors.append(f"hook/src/hub/mod.rs: INVITES has unknown catalog layer `{extra}`")
+
+    # Verify protocol/src/detect.rs (re-exported by scan/src/compat.rs).
+    detect_text = _strip_rust_line_comments(detect_path.read_text(encoding="utf-8"))
+    enum_body = _extract_rust_block(detect_text, "pub enum DetectedSdk {")
+    all_body = _extract_rust_block(detect_text, "pub const ALL: &[DetectedSdk] = &[")
+    layer_fn_m = re.search(r"pub\s+fn\s+layer\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", detect_text)
+    if enum_body is None or all_body is None or not layer_fn_m:
+        errors.append("protocol/src/detect.rs: could not parse DetectedSdk enum/ALL/layer()")
+    else:
+        variants = re.findall(r"(?m)^\s*([A-Z][A-Za-z0-9_]*)\s*,", enum_body)
+        all_variants = re.findall(r"DetectedSdk::([A-Z][A-Za-z0-9_]*)", all_body)
+        if set(variants) != set(all_variants):
+            missing = sorted(set(variants) - set(all_variants))
+            extra = sorted(set(all_variants) - set(variants))
+            if missing:
+                errors.append(f"protocol/src/detect.rs: DetectedSdk::ALL missing {', '.join(missing)}")
+            if extra:
+                errors.append(f"protocol/src/detect.rs: DetectedSdk::ALL has unknown {', '.join(extra)}")
+        layer_block = _extract_rust_block(detect_text[layer_fn_m.start():], "{") or ""
+        for var, lid in re.findall(r'DetectedSdk::([A-Z][A-Za-z0-9_]*)\s*=>\s*"([^"]+)"', layer_block):
+            if lid not in layer_set:
+                errors.append(f"protocol/src/detect.rs: DetectedSdk::{var} maps to unknown layer `{lid}`")
+
+    # Verify hook/src/watch/sdk.rs shares catalog anti-cheat list and labels every Sdk variant.
+    watch_text = _strip_rust_line_comments(watch_sdk_path.read_text(encoding="utf-8"))
+    if "catalog::is_anticheat_name" not in watch_text:
+        errors.append("hook/src/watch/sdk.rs: must delegate is_anticheat() to catalog::is_anticheat_name")
+    wsdk_body = _extract_rust_block(watch_text, "pub enum Sdk {")
+    wlabel_m = re.search(r"pub\s+fn\s+label\s*\(\s*sdk:\s*Sdk\s*\)\s*->\s*&'static\s+str\s*\{", watch_text)
+    if wsdk_body is None or not wlabel_m:
+        errors.append("hook/src/watch/sdk.rs: could not parse Sdk enum or label()")
+    else:
+        wvariants = re.findall(r"(?m)^\s*([A-Z][A-Za-z0-9_]*)\s*,", wsdk_body)
+        wlabel_block = _extract_rust_block(watch_text[wlabel_m.start():], "{") or ""
+        wlabeled = re.findall(r"Sdk::([A-Z][A-Za-z0-9_]*)\s*=>", wlabel_block)
+        missing_labels = sorted(set(wvariants) - set(wlabeled))
+        if missing_labels:
+            errors.append(f"hook/src/watch/sdk.rs: label() missing {', '.join(missing_labels)}")
+
+    # Verify every SDK layer in protocol/src/catalog.rs has a heading in docs/design.md.
+    design_path = root / "docs" / "design.md"
+    if not design_path.is_file():
+        errors.append("catalog sync: missing required file docs/design.md")
+    else:
+        design_text = design_path.read_text(encoding="utf-8")
+        front_ends_m = re.search(r"(?ms)^## Front ends\b(.*?)(?=^## |\Z)", design_text)
+        section_text = front_ends_m.group(1) if front_ends_m else design_text
+        headings = re.findall(r"(?m)^###\s+(.+)$", section_text)
+        headings_lower = "\n".join(headings).lower()
+        for slayer in sorted(sdk_layers):
+            if not re.search(rf"\b{re.escape(slayer)}\b|hook_{re.escape(slayer)}\b", headings_lower):
+                errors.append(
+                    f"docs/design.md: Front ends section missing documentation heading for SDK layer `{slayer}`"
+                )
+
+    return errors
+
+
+def check_architecture_map(root: pathlib.Path) -> list[str]:
+    """Verify docs/architecture-map.md matches workspace_graph.render_architecture_map()."""
+    tools_dir = str(pathlib.Path(__file__).resolve().parent.parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import workspace_graph as wg
+
+    map_path = root / wg.ARCHITECTURE_MAP_REL
+    if not map_path.is_file():
+        return [
+            f"Missing {wg.ARCHITECTURE_MAP_REL}; run `python tools/workspace_graph.py map --write`"
+        ]
+    expected = wg.render_architecture_map(wg.load_workspace(root))
+    actual = map_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    if actual != expected:
+        return [
+            f"Stale {wg.ARCHITECTURE_MAP_REL}; run `python tools/workspace_graph.py map --write`"
+        ]
+    return []
+
+
+def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Verify workspace_graph classification sets and build_support/workspace.rs stay in sync."""
+    tools_dir = str(pathlib.Path(__file__).resolve().parent.parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import workspace_graph as wg
+
+    errors: list[str] = []
+    member_names = {m.rsplit("/", 1)[-1] for m in members}
+    stale_app = sorted(wg.APP_MEMBERS - member_names)
+    if stale_app:
+        errors.append(
+            f"tools/workspace_graph.py: stale APP_MEMBERS entries not in Cargo.toml: {', '.join(stale_app)}"
+        )
+    stale_linux = sorted(wg.LINUX_ONLY_MEMBERS - member_names)
+    if stale_linux:
+        errors.append(
+            f"tools/workspace_graph.py: stale LINUX_ONLY_MEMBERS entries not in Cargo.toml: {', '.join(stale_linux)}"
+        )
+    overlap = sorted(wg.APP_MEMBERS & wg.LINUX_ONLY_MEMBERS)
+    if overlap:
+        errors.append(
+            f"tools/workspace_graph.py: overlap between APP_MEMBERS and LINUX_ONLY_MEMBERS: {', '.join(overlap)}"
+        )
+
+    ws_rs_path = root / "crates" / "app" / "app" / "build_support" / "workspace.rs"
+    if ws_rs_path.is_file():
+        ws_rs = ws_rs_path.read_text(encoding="utf-8")
+        m = re.search(r"const ROOT_WATCH_FILES: &\[&str\] = &\[(.*?)\];", ws_rs, re.S)
+        if not m:
+            errors.append(
+                "crates/app/app/build_support/workspace.rs: missing ROOT_WATCH_FILES constant"
+            )
+        else:
+            rs_watch = set(re.findall(r'"([^"]+)"', m.group(1)))
+            expected_watch = set(wg.HOOK_ROOT_FILES) | {"vendor"}
+            if rs_watch != expected_watch:
+                missing = sorted(expected_watch - rs_watch)
+                extra = sorted(rs_watch - expected_watch)
+                parts = []
+                if missing:
+                    parts.append(f"missing {missing}")
+                if extra:
+                    parts.append(f"extra {extra}")
+                errors.append(
+                    "crates/app/app/build_support/workspace.rs: ROOT_WATCH_FILES out of sync with "
+                    f"tools/workspace_graph.py HOOK_ROOT_FILES ({'; '.join(parts)})"
+                )
+    return errors

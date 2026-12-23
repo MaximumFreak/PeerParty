@@ -1009,6 +1009,63 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(doc_v["file"], "CONTRIBUTING.md")
             self.assertEqual(doc_v["line"], 1)
 
+    def test_check_raw_com_refcount(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            com_rs = root / "crates" / "core" / "base" / "src" / "com.rs"
+            com_rs.parent.mkdir(parents=True)
+            com_rs.write_text("fn ok(p: &Obj) { p.AddRef(); p.Release(); }\n", encoding="utf-8")
+
+            other_rs = root / "crates" / "hooks" / "hook_demo" / "src" / "bad.rs"
+            other_rs.parent.mkdir(parents=True)
+            other_rs.write_text(
+                "fn prod(p: &Obj) {\n"
+                "    p.AddRef();\n"
+                "    p.Release();\n"
+                "    p.release();\n"
+                '    let _ = "p.AddRef()";\n'
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn t(p: &Obj) { p.Release(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            hits = hc.check_raw_com_refcount(
+                root,
+                ["crates/core/base/src", "crates/hooks/hook_demo/src"],
+            )
+            self.assertEqual(
+                hits,
+                [
+                    "crates/hooks/hook_demo/src/bad.rs:2 p.AddRef();",
+                    "crates/hooks/hook_demo/src/bad.rs:3 p.Release();",
+                ],
+            )
+
+    def test_check_script_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tools = root / "tools"
+            tools.mkdir()
+            (tools / "ok.ps1").write_text("# crates\\app\\app\\build.rs\n", encoding="utf-8")
+            (tools / "bad.ps1").write_text(
+                "# see launcher\\build.rs\n",
+                encoding="utf-8",
+            )
+            (tools / "bad.py").write_text(
+                'PATH = "launcher/src/main.rs"\n',
+                encoding="utf-8",
+            )
+            (tools / "test_fixture.py").write_text(
+                'FIXTURE = "launcher/src/"\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_script_paths(root)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("tools/bad.ps1:1" in e for e in errs), errs)
+            self.assertTrue(any("tools/bad.py:1" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()
