@@ -400,7 +400,8 @@ pub fn run_session(
     // boot-pre-seated controllers before the game finishes its startup enumeration.
     host.poll_pads();
     let open = vec![false; host.instances.len()];
-    let pads_held = vec![false; host.instances.len()];
+    let initial_held = host.shell.ui.single_copy() && !host.in_front();
+    let pads_held = vec![initial_held; host.instances.len()];
     let virtual_cursors = host.multi_mouse_active();
     let focus_pane = host.focus_pane_projection(None, false);
     let pane_hwnds = host.pane_compositor_hwnds();

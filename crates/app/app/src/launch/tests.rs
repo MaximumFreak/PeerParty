@@ -728,6 +728,33 @@ fn solo_compositor_makes_a_lone_start_a_session_of_one() {
     assert_eq!(solo_session(&on, true, false, None), None, "in use");
 }
 
+#[cfg(not(windows))]
+#[test]
+fn solo_compositor_is_off_outside_windows() {
+    let on = store::GameOptions {
+        solo_compositor: true,
+        ..Default::default()
+    };
+    assert_eq!(solo_session(&on, true, false, Some(0)), None);
+}
+
+#[test]
+fn solo_fill_names_populates_third_and_later_slots() {
+    let prefs = Prefs {
+        third_name: "Robin".into(),
+        fourth_name: "Kim".into(),
+        ..Prefs::default()
+    };
+    let mut solo = SplitScreen {
+        instances: 3,
+        ..SplitScreen::default()
+    };
+    solo.fill_names(&prefs);
+    assert_eq!(solo.name(0), None);
+    assert_eq!(solo.name(1), None);
+    assert_eq!(solo.name(2), Some("Robin".into()));
+}
+
 /// The copy is the player the launch chose, in the first pane.
 #[cfg(windows)]
 #[test]

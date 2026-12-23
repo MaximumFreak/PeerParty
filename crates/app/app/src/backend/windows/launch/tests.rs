@@ -319,3 +319,45 @@ fn unified_launch_cancel_consumes_close_asked() {
     shell_state::set_unified_shell_mode(false);
     shell_state::reset_close_asked();
 }
+
+#[test]
+fn copy_spec_handles_multi_copy_dwm_and_mismatched_instance_slot() {
+    let split = SplitScreen {
+        instances: 2,
+        ..SplitScreen::default()
+    };
+    let mut env = ChildEnv::default();
+    env.set(penv::PLAYER_SLOT, "2");
+    let mut chosen = InstanceSpec::solo(InstanceId(0), 2);
+    chosen.identity_override = Some("Sam".into());
+    env.set(penv::INSTANCE, chosen.to_json().to_string());
+
+    // When count >= 2, PLAYER_SLOT and INSTANCE are ignored for slot/name selection.
+    let multi = copy_spec(&env, &split, 0, 2, false);
+    assert_eq!((multi.id.0, multi.slot), (0, 0));
+    assert_eq!(multi.identity_override, None);
+    assert!(multi.compositor_capture);
+    assert!(multi.focus_spoof);
+
+    // DWM mode disables compositor_capture; focus_spoof stays false for single copy.
+    let dwm_solo = copy_spec(&env, &split, 0, 1, true);
+    assert!(!dwm_solo.compositor_capture);
+    assert!(!dwm_solo.focus_spoof);
+    assert_eq!(dwm_solo.slot, 2);
+    assert_eq!(dwm_solo.identity_override.as_deref(), Some("Sam"));
+
+    // DWM mode keeps focus_spoof on when count >= 2.
+    let dwm_multi = copy_spec(&env, &split, 1, 2, true);
+    assert!(!dwm_multi.compositor_capture);
+    assert!(dwm_multi.focus_spoof);
+
+    // Mismatched PEERPARTY_INSTANCE.slot is ignored when count == 1.
+    let mut mismatched = ChildEnv::default();
+    mismatched.set(penv::PLAYER_SLOT, "2");
+    let mut wrong = InstanceSpec::solo(InstanceId(0), 1);
+    wrong.identity_override = Some("Wrong".into());
+    mismatched.set(penv::INSTANCE, wrong.to_json().to_string());
+    let spec = copy_spec(&mismatched, &split, 0, 1, false);
+    assert_eq!(spec.slot, 2);
+    assert_eq!(spec.identity_override, None);
+}

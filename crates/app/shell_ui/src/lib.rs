@@ -541,6 +541,9 @@ impl<S> ShellUi<S> {
     /// Says the session shows a single copy (before the shell first opens).
     pub fn set_single_copy(&mut self, single: bool) {
         self.single_copy = single;
+        if !self.tabs().contains(&self.tab) {
+            self.tab = ShellTab::Players;
+        }
     }
 
     pub fn single_copy(&self) -> bool {
