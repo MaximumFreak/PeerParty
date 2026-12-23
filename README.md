@@ -369,19 +369,55 @@ in [docs/usage.md](docs/usage.md).
 
 ## Build from source
 
-On Windows with rustup and the MSVC build tools: `rust-toolchain.toml` names the Rust
-version PeerParty is tested with, and rustup fetches it (with the 32-bit target for
-32-bit games' hook) the first time you build:
+`rust-toolchain.toml` names the Rust version PeerParty is tested with, and rustup
+fetches it the first time you build.
 
-```
-cargo build --release
+### Windows
+
+On Windows with rustup and the MSVC build tools (rustup also fetches the
+`i686-pc-windows-msvc` target for 32-bit games' hook):
+
+```powershell
+cargo build --release --locked -p peerparty
 ```
 
 `target\release\peerparty.exe` is the whole program: the build compiles the hook DLL for
 both architectures and embeds them. `cargo test --workspace` runs the unit and loopback
-tests; `tests\run_all.ps1` adds Photon's .NET client and the two-copy SDK tests, which
-use SDK DLLs copied from games you have installed ([docs/testing.md](docs/testing.md)).
-[AGENTS.md](AGENTS.md) has notes for contributors.
+tests (or run `tests\unit.ps1`, which sets `PEERPARTY_HOOKS=none` to skip rebuilding the
+embedded hook DLLs during unit tests); `tests\run_all.ps1` adds Photon's .NET client
+and the two-copy SDK tests, which use SDK DLLs copied from games you have installed
+([docs/testing.md](docs/testing.md)).
+
+### Linux / SteamOS
+
+On Linux with rustup and the system GUI/Vulkan development packages (the same commands
+CI runs in `.github/workflows/ci.yml` and `.github/workflows/release.yml`):
+
+```sh
+PEERPARTY_HOOKS=none cargo build --release --locked -p peerparty
+cargo build --release --locked -p peerparty_vk_layer
+```
+
+This builds `target/release/peerparty` and the Vulkan implicit capture layer
+`target/release/libpeerparty_vk_layer.so` (used for zero-copy DMA-BUF split-screen
+capture under Proton). Set `PEERPARTY_ICON_OUT=/path/to/peerparty.png` if you also want
+the build to emit the app icon. To run the headless runtime and Vulkan layer probes
+(requires `xvfb-run` and a Vulkan ICD such as Lavapipe):
+
+```sh
+python3 tests/linux_runtime_probe.py \
+  --peerparty target/release/peerparty \
+  --vk-layer target/release/libpeerparty_vk_layer.so
+```
+
+To run Linux-testable workspace crates without building Windows hooks:
+
+```sh
+PEERPARTY_HOOKS=none cargo test --locked $(python3 tools/workspace_graph.py linux-test-pkgs | xargs -n1 printf ' -p %s')
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for contributor
+guidelines, and `python tools/verify.py` for local CI-parity checks.
 
 ## Docs
 

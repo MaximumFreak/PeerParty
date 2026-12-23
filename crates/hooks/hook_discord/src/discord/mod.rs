@@ -118,24 +118,15 @@ pub(crate) unsafe fn create_core(
     let p = unsafe { &*params };
     let mut st = State::new(version, p.client_id);
     st.event_data = p.event_data as usize;
-    // SAFETY: Each event-table pointer is checked non-null and copied by value per contract.
-    st.user_events = unsafe { (!p.user_events.is_null()).then(|| *p.user_events) };
-    // SAFETY: Non-null `activity_events` is readable per caller contract.
-    st.activity_events = unsafe { (!p.activity_events.is_null()).then(|| *p.activity_events) };
-    // SAFETY: Non-null `relationship_events` is readable per caller contract.
-    st.relationship_events =
-        unsafe { (!p.relationship_events.is_null()).then(|| *p.relationship_events) };
-    // SAFETY: Non-null `lobby_events` is readable per caller contract.
-    st.lobby_events = unsafe { (!p.lobby_events.is_null()).then(|| *p.lobby_events) };
-    // SAFETY: Non-null `network_events` is readable per caller contract.
-    st.network_events = unsafe { (!p.network_events.is_null()).then(|| *p.network_events) };
-    // SAFETY: Non-null `overlay_events` is readable per caller contract.
-    st.overlay_events = unsafe { (!p.overlay_events.is_null()).then(|| *p.overlay_events) };
-    // SAFETY: Non-null `voice_events` is readable per caller contract.
-    st.voice_events = unsafe { (!p.voice_events.is_null()).then(|| *p.voice_events) };
-    // SAFETY: Non-null `achievement_events` is readable per caller contract.
-    st.achievement_events =
-        unsafe { (!p.achievement_events.is_null()).then(|| *p.achievement_events) };
+    // Store the caller's event-table pointers and read them lazily when callbacks fire,
+    // matching the real SDK: managed wrappers allocate these tables with uninitialized
+    // heap memory (e.g. `AllocHGlobal`) and populate them only after `DiscordCreate` returns.
+    st.user_events_ptr = p.user_events as usize;
+    st.activity_events_ptr = p.activity_events as usize;
+    st.relationship_events_ptr = p.relationship_events as usize;
+    st.lobby_events_ptr = p.lobby_events as usize;
+    st.network_events_ptr = p.network_events as usize;
+    st.overlay_events_ptr = p.overlay_events as usize;
 
     let state = Arc::new(Mutex::new("discord.state", st));
     let null_core = std::ptr::null_mut();
@@ -228,9 +219,9 @@ pub(crate) fn pump_core(core: &CoreObject) {
             st.bootstrapped = true;
             st.refresh_relationships();
             let event_data = st.event_data;
-            let user_events = st.user_events;
-            let rel_events = st.relationship_events;
-            let net_events = st.network_events;
+            let user_events = st.user_events();
+            let rel_events = st.relationship_events();
+            let net_events = st.network_events();
             let route = my_route_data();
             st.push_cb(move || {
                 if let Some(f) = user_events.and_then(|e| e.on_current_user_update) {
@@ -272,8 +263,8 @@ pub(crate) fn pump_core(core: &CoreObject) {
         if !pkts.is_empty() {
             let mut st = lock_sdk(&core.state, "discord.pump");
             let event_data = st.event_data;
-            let lobby_events = st.lobby_events;
-            let net_events = st.network_events;
+            let lobby_events = st.lobby_events();
+            let net_events = st.network_events();
             for pkt in pkts {
                 let sender_uid = discord_user_id(pkt.peer);
                 let sender_peer_id = network_peer_id(pkt.peer);
@@ -355,7 +346,7 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
     match ev {
         Event::PeerJoined(_) | Event::PeerLeft(_) => {
             st.refresh_relationships();
-            let rel_events = st.relationship_events;
+            let rel_events = st.relationship_events();
             st.push_cb(move || {
                 if let Some(f) = rel_events.and_then(|e| e.on_refresh) {
                     // SAFETY: Callback pointer and `event_data` come from the game's create params.
@@ -378,7 +369,7 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             let lid = local.id;
             st.lan_to_discord_lobby.insert(local.lan_id.clone(), lid);
             st.lobbies.insert(lid, local);
-            let lobby_events = st.lobby_events;
+            let lobby_events = st.lobby_events();
             st.push_cb(move || {
                 if let Some(f) = lobby_events.and_then(|e| e.on_lobby_update) {
                     // SAFETY: Callback pointer and `event_data` come from the game's create params.
@@ -413,7 +404,7 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
                     .insert(local.lan_id.clone(), local.id);
                 st.lobbies.insert(local.id, local);
             }
-            let lobby_events = st.lobby_events;
+            let lobby_events = st.lobby_events();
             st.push_cb(move || {
                 if let Some(f) = lobby_events.and_then(|e| e.on_member_update) {
                     // SAFETY: Callback pointer and `event_data` come from the game's create params.
@@ -435,7 +426,7 @@ fn handle_presence_changed(st: &mut State, peer: PeerId) {
     st.refresh_relationships();
     let uid = discord_user_id(peer);
     let rel = st.relationships.iter().find(|r| r.user_id == uid).cloned();
-    let rel_events = st.relationship_events;
+    let rel_events = st.relationship_events();
     let version = st.version;
     let app_id = st.client_id;
     if let Some(rel) = rel {
@@ -566,7 +557,7 @@ fn handle_member_status(st: &mut State, lobby: String, member: PeerId, status: M
             .insert(local.lan_id.clone(), local.id);
         st.lobbies.insert(local.id, local);
     }
-    let lobby_events = st.lobby_events;
+    let lobby_events = st.lobby_events();
     match status {
         MemberStatus::Joined => {
             st.push_cb(move || {
@@ -650,7 +641,7 @@ fn handle_invite(st: &mut State, from: PeerId, connect: String, lobby: Option<Lo
     st.ids.insert(sender_uid, from);
     st.pending_invites.insert(sender_uid, secret.clone());
 
-    let act_events = st.activity_events;
+    let act_events = st.activity_events();
     let version = st.version;
     let app_id = st.client_id;
     let mut act = ActivityData {
@@ -728,7 +719,7 @@ pub fn takes_joins() -> bool {
         return false;
     };
     let st = lock_sdk(&state, "discord.joins");
-    st.activity_events
+    st.activity_events()
         .is_some_and(|tbl| tbl.on_activity_join.is_some() || tbl.on_activity_invite.is_some())
 }
 
@@ -739,7 +730,7 @@ pub fn overlay_changed(visible: bool) {
         return;
     };
     let mut st = lock_sdk(&state, "discord.overlay");
-    let Some(events) = st.overlay_events else {
+    let Some(events) = st.overlay_events() else {
         return;
     };
     let event_data = st.event_data;

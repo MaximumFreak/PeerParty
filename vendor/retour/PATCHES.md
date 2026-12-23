@@ -1,0 +1,50 @@
+# Local Patches to `retour` 0.3.1
+
+This directory vendors `retour` 0.3.1 (BSD-2-Clause, see [LICENSE](LICENSE)) via
+`[patch.crates-io]` in the workspace `Cargo.toml`.
+
+PeerParty carries four local fixes over upstream `retour` 0.3.1:
+
+1. **Locate the real RIP-relative displacement offset**
+   - Files: `src/arch/x86/trampoline/disasm.rs`, `src/arch/x86/trampoline/mod.rs`
+   - Upstream assumed the relocated 4-byte RIP-relative displacement is always the
+     last four bytes of the instruction, which corrupts instructions with a trailing
+     immediate (for example, `cmp dword [rip+disp32], imm8`, `83 3D d32 ib`).
+   - Added `Instruction::rip_displacement_offset(&self, displacement: isize) -> Option<usize>`,
+     which scans `len.saturating_sub(8)..=len.checked_sub(4)?` for the unique match of
+     `(displacement as i32).to_le_bytes()` and returns `None` if ambiguous.
+   - `Builder::handle_rip_relative_instruction` now writes the adjusted displacement at
+     that offset (returning `Error::UnsupportedInstruction` if `None`).
+
+2. **Recover from poisoned mutex locks**
+   - Files: `src/arch/detour.rs`, `src/alloc/mod.rs`
+   - Switched `memory::POOL.lock()` (in `Detour::new` and `Detour::toggle`),
+     `self.0.lock()` (in `ThreadAllocator::allocate`), and `self.allocator.lock()`
+     (in `ExecutableMemory::drop`) to `.unwrap_or_else(|e| e.into_inner())`.
+   - If a disassembler panic occurs while a lock is held, subsequent detours in the
+     process can still be installed and torn down instead of permanently failing on a
+     poisoned mutex.
+
+3. **Disable detours on drop in release builds**
+   - File: `src/arch/detour.rs`
+   - Upstream only called `self.disable()` inside `debug_assert!`, which was compiled
+     out of release builds and left patched targets jumping to a freed trampoline.
+   - `impl Drop for Detour` now runs `let disabled = unsafe { self.disable() };`
+     unconditionally and checks the result with `debug_assert!(disabled.is_ok());`.
+
+4. **Allocation-free Windows `VirtualProtect` guard**
+   - File: `src/arch/detour.rs`
+   - On `#[cfg(windows)]`, `protect_patch_area` uses a local `protect::Guard` with
+     stack-only storage (`pages: [(usize, usize, u32); 4]`, `count: usize`) that calls
+     `VirtualProtect` directly per 4 KiB page and restores protections on drop, plus
+     `protect::flush_icache` calling `FlushInstructionCache`.
+   - This avoids `region::protect_with_handle`, which allocates a `Vec` on the process
+     heap and can deadlock when invoked while other threads are suspended.
+
+## Toolchain Compatibility Note
+
+- File: `src/macros.rs`
+- In `impl_hookable!`, `extern "cdecl"`, `extern "stdcall"`, and `extern "fastcall"`
+  are gated behind `#[cfg(target_arch = "x86")]`, and `extern "win64"` is gated
+  behind `#[cfg(target_arch = "x86_64")]`, so the crate compiles cleanly on current
+  `rustc` for both architectures.

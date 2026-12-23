@@ -5,3 +5,7 @@ __pycache__/
 *.pyc
 *.json.tmp
 *.conflict*
+
+# Local agent override files stay untracked
+AGENTS.override.md
+CLAUDE.local.md
