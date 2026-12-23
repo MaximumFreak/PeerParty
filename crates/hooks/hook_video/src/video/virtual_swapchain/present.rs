@@ -85,6 +85,7 @@ fn present_d3d11(
     ring: &mut Option<SharedD3d11Ring>,
     overlay: &mut Option<Option<d3d11::Renderer>>,
     last_returned_slot: &mut usize,
+    has_returned_buffer: bool,
     get_buffer_called_since_present: &mut bool,
     cached_rtv: &mut bool,
     copy_slot: &mut usize,
@@ -97,7 +98,7 @@ fn present_d3d11(
     hdr10: bool,
 ) -> Result<D3d11PresentResult, i32> {
     let is_msaa = ring.as_ref().is_some_and(|r| r.msaa_backbuffer.is_some());
-    if !is_msaa && !*get_buffer_called_since_present && ring.is_some() {
+    if !is_msaa && has_returned_buffer && !*get_buffer_called_since_present && ring.is_some() {
         *cached_rtv = true;
     }
     let use_copy_out = !is_msaa
@@ -277,6 +278,7 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 ring,
                 overlay,
                 last_returned_slot,
+                has_returned_buffer,
                 get_buffer_called_since_present,
                 cached_rtv,
                 copy_slot,
@@ -284,6 +286,7 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 ring,
                 overlay,
                 last_returned_slot,
+                *has_returned_buffer,
                 get_buffer_called_since_present,
                 cached_rtv,
                 copy_slot,
@@ -496,6 +499,7 @@ pub(super) fn resize_impl(
             Backend::D3d11 {
                 ring,
                 last_returned_slot,
+                has_returned_buffer,
                 get_buffer_called_since_present,
                 cached_rtv,
                 copy_slot,
@@ -520,6 +524,7 @@ pub(super) fn resize_impl(
                 // Drop old ring (waits briefly for GPU idle, releases cached overlay RTVs, retires NT handles).
                 *ring = Some(new_ring);
                 *last_returned_slot = 0;
+                *has_returned_buffer = false;
                 *get_buffer_called_since_present = false;
                 *cached_rtv = false;
                 *copy_slot = 1 % SLOTS;
