@@ -189,8 +189,12 @@ fn build_hooks(root: &Path, out: &Path) {
     }
 }
 
-/// The `build` folder OUT_DIR is in: `<profile>/build/<pkg>-<hash>/out` (Cargo up to
-/// 1.99), or `<profile>/build/<pkg>/<hash>/out` (1.100's build-dir layout).
+/// The `build` folder `OUT_DIR` lives inside:
+/// - `<profile>/build/<pkg>-<hash>/out` (Cargo through 1.99), or
+/// - `<profile>/build/<pkg>/<hash>/out` (Cargo 1.100+ `build-dir` layout).
+///
+/// Only the 2nd and 3rd ancestors of `OUT_DIR` are inspected so a parent workspace
+/// folder literally named `build` cannot be misidentified.
 fn build_dir_of(out: &Path) -> Option<&Path> {
     out.ancestors()
         .skip(2)
@@ -200,13 +204,23 @@ fn build_dir_of(out: &Path) -> Option<&Path> {
 
 /// The target directory, from `target/<profile>/build/...` or
 /// `target/<triple>/<profile>/build/...` (`build_dir_of`).
+///
+/// Falls back to `CARGO_TARGET_DIR` if a future Cargo `OUT_DIR` layout moves `build/`
+/// outside the expected ancestor depth.
 fn target_dir_of(out: &Path) -> Option<PathBuf> {
-    let up = build_dir_of(out)?.parent()?.parent()?;
-    let triple = env::var("TARGET").ok();
-    match up.file_name() {
-        Some(n) if triple.as_deref() == n.to_str() => up.parent().map(Path::to_path_buf),
-        _ => Some(up.to_path_buf()),
+    if let Some(up) = build_dir_of(out)
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    {
+        let triple = env::var("TARGET").ok();
+        return match up.file_name() {
+            Some(n) if triple.as_deref() == n.to_str() => up.parent().map(Path::to_path_buf),
+            _ => Some(up.to_path_buf()),
+        };
     }
+    env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .filter(|d| !d.as_os_str().is_empty())
 }
 
 /// The profile's output directory (`debug`, `release`, `testexe`): the folder that holds
