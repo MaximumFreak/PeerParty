@@ -29,11 +29,64 @@ pub use vdf::ensure_peerparty_gamepad_shortcut;
 #[cfg(test)]
 use vdf::{MAX_VDF_DEPTH, crc32_ieee};
 pub use vdf::{
-    VdfEntry, VdfValue, find_peerparty_shortcut_in_vdf, is_peerparty_shortcut, is_registered,
-    is_registered_in_steam_root, is_registered_in_vdf, parse_vdf_map,
+    VdfEntry, VdfError, VdfValue, find_peerparty_shortcut_in_vdf, is_peerparty_shortcut,
+    is_registered, is_registered_in_steam_root, is_registered_in_vdf, parse_vdf_map,
     set_peerparty_allow_desktop_config, steam_shortcut_appid, steam_shortcut_rungameid,
     upsert_shortcuts_vdf, write_vdf_map,
 };
+
+/// Error returned during SteamOS self-installation or binary synchronization.
+#[derive(Debug, thiserror::Error)]
+pub enum SteamosError {
+    #[error(transparent)]
+    Vdf(#[from] VdfError),
+    #[error("{path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("copy {src} -> {dst}: {source}")]
+    Copy {
+        src: String,
+        dst: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("install {path}: {source}")]
+    Install {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("symlink {path}: {source}")]
+    Symlink {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{path}: {source}")]
+    Image {
+        path: String,
+        #[source]
+        source: image::ImageError,
+    },
+    #[error("HOME is not set")]
+    HomeNotSet,
+    #[error("current_exe: {0}")]
+    CurrentExe(#[source] std::io::Error),
+    #[error("SteamOS Gaming Mode installation is only available on Linux/SteamOS")]
+    UnsupportedPlatform,
+}
+
+impl SteamosError {
+    fn io(path: &Path, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+}
 
 /// Serializes writes to `~/.local/share/peerparty` so startup auto-sync and a manual
 /// "Add to Steam Gaming Mode" click can never race on the install directory.
@@ -166,9 +219,9 @@ pub fn steam_user_dirs(steam_root: &Path) -> Vec<PathBuf> {
 
 // ---- Artwork generation (no committed PNGs) ----
 
-fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
+fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), SteamosError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| SteamosError::io(parent, e))?;
     }
     let tmp = unique_tmp_path(path);
     if let Err(e) = image::save_buffer_with_format(
@@ -180,15 +233,18 @@ fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
         image::ImageFormat::Png,
     ) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("{}: {e}", path.display()));
+        return Err(SteamosError::Image {
+            path: path.display().to_string(),
+            source: e,
+        });
     }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
+        SteamosError::io(path, e)
     })
 }
 
-fn write_artwork(install_dir: &Path, icon_dir: &Path) -> Result<(), String> {
+fn write_artwork(install_dir: &Path, icon_dir: &Path) -> Result<(), SteamosError> {
     let icon_px = icon_art::icon_rgba(256);
     write_png(&install_dir.join("peerparty.png"), &icon_px, 256, 256)?;
     write_png(&icon_dir.join("peerparty.png"), &icon_px, 256, 256)?;
@@ -241,17 +297,21 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), String> {
+fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), SteamosError> {
     if same_file(src, dst) {
         return Ok(());
     }
     if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| SteamosError::io(parent, e))?;
     }
     let tmp = unique_tmp_path(dst);
     if let Err(e) = fs::copy(src, &tmp) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("copy {} -> {}: {e}", src.display(), dst.display()));
+        return Err(SteamosError::Copy {
+            src: src.display().to_string(),
+            dst: dst.display().to_string(),
+            source: e,
+        });
     }
     #[cfg(unix)]
     {
@@ -263,7 +323,10 @@ fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), String> {
     let _ = executable;
     fs::rename(&tmp, dst).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("install {}: {e}", dst.display())
+        SteamosError::Install {
+            path: dst.display().to_string(),
+            source: e,
+        }
     })
 }
 
@@ -285,16 +348,16 @@ fn desktop_entry_content(install_dir: &Path) -> String {
     )
 }
 
-fn write_version_stamp(install_dir: &Path, build_id: &str) -> Result<(), String> {
+fn write_version_stamp(install_dir: &Path, build_id: &str) -> Result<(), SteamosError> {
     let dst = install_dir.join(VERSION_FILE);
     let tmp = unique_tmp_path(&dst);
     if let Err(e) = fs::write(&tmp, format!("{}\n", build_id.trim())) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("{}: {e}", tmp.display()));
+        return Err(SteamosError::io(&tmp, e));
     }
     fs::rename(&tmp, &dst).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", dst.display())
+        SteamosError::io(&dst, e)
     })
 }
 
@@ -381,7 +444,7 @@ pub fn sync_installed_binaries(
     current_exe: &Path,
     install_dir: &Path,
     build_id: &str,
-) -> Result<bool, String> {
+) -> Result<bool, SteamosError> {
     let _guard = INSTALL_LOCK.lock();
     sync_installed_binaries_locked(current_exe, install_dir, build_id)
 }
@@ -390,7 +453,7 @@ fn sync_installed_binaries_locked(
     current_exe: &Path,
     install_dir: &Path,
     build_id: &str,
-) -> Result<bool, String> {
+) -> Result<bool, SteamosError> {
     let installed_bin = install_dir.join("peerparty");
     copy_atomic(current_exe, &installed_bin, true)?;
 
@@ -417,7 +480,7 @@ fn sync_installed_binaries_locked(
 
 /// Installs PeerParty into `paths` (no root/sudo) and registers it in Steam's
 /// `shortcuts.vdf` when `paths.steam_root` is present.
-pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
+pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, SteamosError> {
     let _guard = INSTALL_LOCK.lock();
     for d in [
         &paths.install_dir,
@@ -425,7 +488,7 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
         &paths.apps_dir,
         &paths.icon_dir,
     ] {
-        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        fs::create_dir_all(d).map_err(|e| SteamosError::io(d, e))?;
     }
 
     let installed_bin = paths.install_dir.join("peerparty");
@@ -439,8 +502,10 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
         if fs::symlink_metadata(&link).is_ok() {
             let _ = fs::remove_file(&link);
         }
-        std::os::unix::fs::symlink(&installed_bin, &link)
-            .map_err(|e| format!("symlink {}: {e}", link.display()))?;
+        std::os::unix::fs::symlink(&installed_bin, &link).map_err(|e| SteamosError::Symlink {
+            path: link.display().to_string(),
+            source: e,
+        })?;
     }
 
     write_artwork(&paths.install_dir, &paths.icon_dir)?;
@@ -449,7 +514,7 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
     let desktop_tmp = unique_tmp_path(&desktop_path);
     if let Err(e) = fs::write(&desktop_tmp, desktop_entry_content(&paths.install_dir)) {
         let _ = fs::remove_file(&desktop_tmp);
-        return Err(format!("{}: {e}", desktop_path.display()));
+        return Err(SteamosError::io(&desktop_path, e));
     }
     #[cfg(unix)]
     {
@@ -458,7 +523,7 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
     }
     fs::rename(&desktop_tmp, &desktop_path).map_err(|e| {
         let _ = fs::remove_file(&desktop_tmp);
-        format!("{}: {e}", desktop_path.display())
+        SteamosError::io(&desktop_path, e)
     })?;
     #[cfg(unix)]
     {
@@ -484,8 +549,7 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
             let config_dir = user_dir.join("config");
             let vdf_path = config_dir.join("shortcuts.vdf");
             let existing = if vdf_path.is_file() {
-                let raw =
-                    fs::read(&vdf_path).map_err(|e| format!("{}: {e}", vdf_path.display()))?;
+                let raw = fs::read(&vdf_path).map_err(|e| SteamosError::io(&vdf_path, e))?;
                 if !raw.is_empty() {
                     let bak = config_dir.join("shortcuts.vdf.peerparty.bak");
                     if !bak.exists() {
@@ -498,20 +562,19 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
             };
             let (appid, out_bytes) =
                 upsert_shortcuts_vdf(existing.as_deref(), &exe_str, &dir_str, &icon_str)?;
-            fs::create_dir_all(&config_dir)
-                .map_err(|e| format!("{}: {e}", config_dir.display()))?;
+            fs::create_dir_all(&config_dir).map_err(|e| SteamosError::io(&config_dir, e))?;
             let tmp = unique_tmp_path(&vdf_path);
             if let Err(e) = fs::write(&tmp, &out_bytes) {
                 let _ = fs::remove_file(&tmp);
-                return Err(format!("{}: {e}", tmp.display()));
+                return Err(SteamosError::io(&tmp, e));
             }
             fs::rename(&tmp, &vdf_path).map_err(|e| {
                 let _ = fs::remove_file(&tmp);
-                format!("{}: {e}", vdf_path.display())
+                SteamosError::io(&vdf_path, e)
             })?;
 
             let grid_dir = config_dir.join("grid");
-            fs::create_dir_all(&grid_dir).map_err(|e| format!("{}: {e}", grid_dir.display()))?;
+            fs::create_dir_all(&grid_dir).map_err(|e| SteamosError::io(&grid_dir, e))?;
             let art_map = [
                 ("grid-capsule.png", format!("{appid}p.png")),
                 ("grid-wide.png", format!("{appid}.png")),
@@ -541,8 +604,10 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
 /// Resolves default user-local paths on Linux/SteamOS and runs `install_to`.
 #[cfg(unix)]
 pub fn install_self() -> Result<InstallReport, String> {
-    let home = peerparty_rt::os::linux::home().ok_or_else(|| "HOME is not set".to_string())?;
-    let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let home =
+        peerparty_rt::os::linux::home().ok_or_else(|| SteamosError::HomeNotSet.to_string())?;
+    let current_exe =
+        std::env::current_exe().map_err(|e| SteamosError::CurrentExe(e).to_string())?;
     let appimage_env = std::env::var_os("APPIMAGE")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -557,12 +622,12 @@ pub fn install_self() -> Result<InstallReport, String> {
         icon_dir: local_share.join("icons/hicolor/256x256/apps"),
         steam_root: find_steam_root(),
     };
-    install_to(&paths)
+    install_to(&paths).map_err(|e| e.to_string())
 }
 
 #[cfg(not(unix))]
 pub fn install_self() -> Result<InstallReport, String> {
-    Err("SteamOS Gaming Mode installation is only available on Linux/SteamOS".into())
+    Err(SteamosError::UnsupportedPlatform.to_string())
 }
 
 /// If PeerParty is already installed under `~/.local/share/peerparty` and the user launches
@@ -600,7 +665,11 @@ pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
     }
 
     let source_exe = source_exe_for_install(&current_exe, appimage_env.as_deref());
-    Some(sync_installed_binaries(&source_exe, &install_dir, &build_id).map(|_| build_id))
+    Some(
+        sync_installed_binaries(&source_exe, &install_dir, &build_id)
+            .map(|_| build_id)
+            .map_err(|e| e.to_string()),
+    )
 }
 
 #[cfg(not(unix))]

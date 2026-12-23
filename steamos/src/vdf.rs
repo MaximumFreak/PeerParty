@@ -27,22 +27,45 @@ pub struct VdfEntry {
     pub value: VdfValue,
 }
 
-fn read_cstr(data: &[u8], pos: &mut usize) -> Result<String, String> {
-    let rest = data
-        .get(*pos..)
-        .ok_or_else(|| "unexpected end of binary VDF".to_string())?;
+/// Error returned while parsing or updating binary `shortcuts.vdf`.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum VdfError {
+    #[error("unexpected end of binary VDF")]
+    UnexpectedEnd,
+    #[error("unterminated string in binary VDF")]
+    UnterminatedString,
+    #[error("binary VDF nesting exceeds maximum depth")]
+    MaxDepthExceeded,
+    #[error("truncated u32 for key {0:?}")]
+    TruncatedU32(String),
+    #[error("truncated 4-byte value for key {0:?}")]
+    Truncated4(String),
+    #[error("truncated 8-byte value for key {0:?}")]
+    Truncated8(String),
+    #[error("unsupported binary VDF type 0x{kind:02x} for key {key:?}")]
+    UnsupportedType { kind: u8, key: String },
+    #[error("unterminated binary VDF map (missing 0x08 sentinel)")]
+    UnterminatedMap,
+}
+
+fn read_cstr(data: &[u8], pos: &mut usize) -> Result<String, VdfError> {
+    let rest = data.get(*pos..).ok_or(VdfError::UnexpectedEnd)?;
     let rel = rest
         .iter()
         .position(|&b| b == 0)
-        .ok_or_else(|| "unterminated string in binary VDF".to_string())?;
+        .ok_or(VdfError::UnterminatedString)?;
     let s = String::from_utf8_lossy(&rest[..rel]).into_owned();
     *pos += rel + 1;
     Ok(s)
 }
 
-pub fn parse_vdf_map(data: &[u8], pos: &mut usize, depth: usize) -> Result<Vec<VdfEntry>, String> {
+pub fn parse_vdf_map(
+    data: &[u8],
+    pos: &mut usize,
+    depth: usize,
+) -> Result<Vec<VdfEntry>, VdfError> {
     if depth > MAX_VDF_DEPTH {
-        return Err("binary VDF nesting exceeds maximum depth".into());
+        return Err(VdfError::MaxDepthExceeded);
     }
     let mut items = Vec::new();
     while *pos < data.len() {
@@ -58,33 +81,29 @@ pub fn parse_vdf_map(data: &[u8], pos: &mut usize, depth: usize) -> Result<Vec<V
             0x02 => {
                 let bytes = data
                     .get(*pos..*pos + 4)
-                    .ok_or_else(|| format!("truncated u32 for key {key:?}"))?;
+                    .ok_or_else(|| VdfError::TruncatedU32(key.clone()))?;
                 *pos += 4;
                 VdfValue::U32(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
             }
             0x03 | 0x04 | 0x06 => {
                 let bytes = data
                     .get(*pos..*pos + 4)
-                    .ok_or_else(|| format!("truncated 4-byte value for key {key:?}"))?;
+                    .ok_or_else(|| VdfError::Truncated4(key.clone()))?;
                 *pos += 4;
                 VdfValue::Raw4(kind, [bytes[0], bytes[1], bytes[2], bytes[3]])
             }
             0x07 => {
                 let bytes = data
                     .get(*pos..*pos + 8)
-                    .ok_or_else(|| format!("truncated 8-byte value for key {key:?}"))?;
+                    .ok_or_else(|| VdfError::Truncated8(key.clone()))?;
                 *pos += 8;
                 VdfValue::Raw8(kind, std::array::from_fn(|i| bytes[i]))
             }
-            _ => {
-                return Err(format!(
-                    "unsupported binary VDF type 0x{kind:02x} for key {key:?}"
-                ));
-            }
+            _ => return Err(VdfError::UnsupportedType { kind, key }),
         };
         items.push(VdfEntry { key, value });
     }
-    Err("unterminated binary VDF map (missing 0x08 sentinel)".into())
+    Err(VdfError::UnterminatedMap)
 }
 
 pub fn write_vdf_map(items: &[VdfEntry], out: &mut Vec<u8>) {
@@ -256,7 +275,7 @@ pub fn upsert_shortcuts_vdf(
     exe_path: &str,
     start_dir: &str,
     icon_path: &str,
-) -> Result<(u32, Vec<u8>), String> {
+) -> Result<(u32, Vec<u8>), VdfError> {
     let mut kept: Vec<Vec<VdfEntry>> = Vec::new();
     if let Some(raw) = existing
         && !raw.is_empty()
@@ -357,7 +376,7 @@ pub fn find_peerparty_shortcut_in_vdf(raw: &[u8]) -> Option<(u32, Option<u32>)> 
 pub fn set_peerparty_allow_desktop_config(
     raw: &[u8],
     allow: u32,
-) -> Result<Option<(u32, Vec<u8>)>, String> {
+) -> Result<Option<(u32, Vec<u8>)>, VdfError> {
     if raw.is_empty() {
         return Ok(None);
     }

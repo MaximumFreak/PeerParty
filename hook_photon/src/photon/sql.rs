@@ -76,7 +76,41 @@ enum Tok {
     Op(&'static str),
 }
 
-fn tokens(s: &str) -> Result<Vec<Tok>, String> {
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SqlError {
+    #[error("bad number {0}")]
+    BadNumber(String),
+    #[error("unterminated string")]
+    UnterminatedString,
+    #[error("unterminated identifier")]
+    UnterminatedIdentifier,
+    #[error("empty identifier")]
+    EmptyIdentifier,
+    #[error("unexpected '{0}'")]
+    UnexpectedChar(char),
+    #[error("filter nested too deep")]
+    TooDeep,
+    #[error("expected '{0}'")]
+    ExpectedOp(&'static str),
+    #[error("expected NULL, TRUE or FALSE after IS")]
+    ExpectedIsOperand,
+    #[error("expected AND in BETWEEN")]
+    ExpectedAndInBetween,
+    #[error("expected LIKE, IN or BETWEEN after NOT")]
+    ExpectedNotOperand,
+    #[error("unexpected end")]
+    UnexpectedEnd,
+    #[error("unexpected '{0}'")]
+    UnexpectedOp(&'static str),
+    #[error("filter too long")]
+    TooLong,
+    #[error("expected BY after ORDER")]
+    ExpectedByAfterOrder,
+    #[error("unexpected {0}")]
+    UnexpectedToken(String),
+}
+
+fn tokens(s: &str) -> Result<Vec<Tok>, SqlError> {
     let b: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -105,14 +139,14 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
             }
             let text: String = b[start..i].iter().collect();
             out.push(Tok::Num(
-                text.parse().map_err(|_| format!("bad number {text}"))?,
+                text.parse().map_err(|_| SqlError::BadNumber(text))?,
             ));
         } else if c == '\'' || c == '"' {
             let mut text = String::new();
             i += 1;
             loop {
                 match b.get(i) {
-                    None => return Err("unterminated string".into()),
+                    None => return Err(SqlError::UnterminatedString),
                     Some(&q) if q == c && b.get(i + 1) == Some(&c) => {
                         text.push(c);
                         i += 2;
@@ -148,10 +182,10 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
             }
             if quoted {
                 if b.get(i) != Some(&close) {
-                    return Err("unterminated identifier".into());
+                    return Err(SqlError::UnterminatedIdentifier);
                 }
                 if i == start {
-                    return Err("empty identifier".into());
+                    return Err(SqlError::EmptyIdentifier);
                 }
             }
             out.push(Tok::Word(b[start..i].iter().collect()));
@@ -170,7 +204,7 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
                 let op = ["(", ")", ",", ";", "=", "<", ">", "+", "-", "*", "/", "%"]
                     .into_iter()
                     .find(|o| o.starts_with(c))
-                    .ok_or(format!("unexpected '{c}'"))?;
+                    .ok_or(SqlError::UnexpectedChar(c))?;
                 out.push(Tok::Op(op));
                 i += 1;
             }
@@ -214,10 +248,10 @@ struct P {
 }
 
 impl P {
-    fn deeper(&mut self) -> Result<(), String> {
+    fn deeper(&mut self) -> Result<(), SqlError> {
         self.depth += 1;
         if self.depth > MAX_NESTING {
-            Err("filter nested too deep".into())
+            Err(SqlError::TooDeep)
         } else {
             Ok(())
         }
@@ -242,15 +276,15 @@ impl P {
         self.i += yes as usize;
         yes
     }
-    fn expect_op(&mut self, o: &str) -> Result<(), String> {
+    fn expect_op(&mut self, o: &'static str) -> Result<(), SqlError> {
         if self.eat_op(o) {
             Ok(())
         } else {
-            Err(format!("expected '{o}'"))
+            Err(SqlError::ExpectedOp(o))
         }
     }
 
-    fn or(&mut self) -> Result<Expr, String> {
+    fn or(&mut self) -> Result<Expr, SqlError> {
         self.deeper()?;
         let mut e = self.and()?;
         while self.eat_word("OR") {
@@ -259,14 +293,14 @@ impl P {
         self.depth -= 1;
         Ok(e)
     }
-    fn and(&mut self) -> Result<Expr, String> {
+    fn and(&mut self) -> Result<Expr, SqlError> {
         let mut e = self.not()?;
         while self.eat_word("AND") {
             e = Expr::And(Box::new(e), Box::new(self.not()?));
         }
         Ok(e)
     }
-    fn not(&mut self) -> Result<Expr, String> {
+    fn not(&mut self) -> Result<Expr, SqlError> {
         if self.eat_word("NOT") {
             self.deeper()?;
             let e = self.not()?;
@@ -275,7 +309,7 @@ impl P {
         }
         self.cmp()
     }
-    fn cmp(&mut self) -> Result<Expr, String> {
+    fn cmp(&mut self) -> Result<Expr, SqlError> {
         let left = self.add()?;
         for o in ["=", "==", "!=", "<>", "<", "<=", ">", ">="] {
             if self.eat_op(o) {
@@ -298,7 +332,7 @@ impl P {
             if self.eat_word("FALSE") {
                 return Ok(Expr::IsBool(Box::new(left), false, negated));
             }
-            return Err("expected NULL, TRUE or FALSE after IS".into());
+            return Err(SqlError::ExpectedIsOperand);
         }
         let negated = self.eat_word("NOT");
         if self.eat_word("LIKE") {
@@ -321,7 +355,7 @@ impl P {
         if self.eat_word("BETWEEN") {
             let lo = self.add()?;
             if !self.eat_word("AND") {
-                return Err("expected AND in BETWEEN".into());
+                return Err(SqlError::ExpectedAndInBetween);
             }
             let hi = self.add()?;
             return Ok(Expr::Between(
@@ -332,11 +366,11 @@ impl P {
             ));
         }
         if negated {
-            return Err("expected LIKE, IN or BETWEEN after NOT".into());
+            return Err(SqlError::ExpectedNotOperand);
         }
         Ok(left)
     }
-    fn add(&mut self) -> Result<Expr, String> {
+    fn add(&mut self) -> Result<Expr, SqlError> {
         let mut e = self.mul()?;
         loop {
             let o = if self.eat_op("+") {
@@ -350,7 +384,7 @@ impl P {
         }
         Ok(e)
     }
-    fn mul(&mut self) -> Result<Expr, String> {
+    fn mul(&mut self) -> Result<Expr, SqlError> {
         let mut e = self.concat()?;
         loop {
             let o = if self.eat_op("*") {
@@ -366,14 +400,14 @@ impl P {
         }
         Ok(e)
     }
-    fn concat(&mut self) -> Result<Expr, String> {
+    fn concat(&mut self) -> Result<Expr, SqlError> {
         let mut e = self.unary()?;
         while self.eat_op("||") {
             e = Expr::Concat(Box::new(e), Box::new(self.unary()?));
         }
         Ok(e)
     }
-    fn unary(&mut self) -> Result<Expr, String> {
+    fn unary(&mut self) -> Result<Expr, SqlError> {
         let minus = self.op("-");
         if minus || self.op("+") {
             self.i += 1;
@@ -384,8 +418,8 @@ impl P {
         }
         self.primary()
     }
-    fn primary(&mut self) -> Result<Expr, String> {
-        let t = self.peek().cloned().ok_or("unexpected end")?;
+    fn primary(&mut self) -> Result<Expr, SqlError> {
+        let t = self.peek().cloned().ok_or(SqlError::UnexpectedEnd)?;
         self.i += 1;
         match t {
             Tok::Num(n) => Ok(Expr::Lit(V::Num(n))),
@@ -413,7 +447,7 @@ impl P {
                 Ok(Expr::Call(w.to_ascii_uppercase(), args))
             }
             Tok::Word(w) => Ok(Expr::Col(w)),
-            Tok::Op(o) => Err(format!("unexpected '{o}'")),
+            Tok::Op(o) => Err(SqlError::UnexpectedOp(o)),
         }
     }
 }
@@ -616,15 +650,15 @@ pub struct Filter {
 }
 
 impl Filter {
-    pub fn parse(text: &str) -> Result<Filter, String> {
+    pub fn parse(text: &str) -> Result<Filter, SqlError> {
         // A chain of ANDs or ORs is a tree as deep as it is long, which the token limit
         // bounds; brackets, NOTs and signs have their own.
         if text.len() > MAX_TOKENS * 16 {
-            return Err("filter too long".into());
+            return Err(SqlError::TooLong);
         }
         let toks = tokens(text)?;
         if toks.len() > MAX_TOKENS {
-            return Err("filter too long".into());
+            return Err(SqlError::TooLong);
         }
         let mut p = P {
             t: toks,
@@ -651,7 +685,7 @@ impl Filter {
             let mut order = Vec::new();
             if p.eat_word("ORDER") {
                 if !p.eat_word("BY") {
-                    return Err("expected BY after ORDER".into());
+                    return Err(SqlError::ExpectedByAfterOrder);
                 }
                 loop {
                     let e = p.or()?;
@@ -673,7 +707,7 @@ impl Filter {
             }
         }
         if let Some(t) = p.peek() {
-            return Err(format!("unexpected {t:?}"));
+            return Err(SqlError::UnexpectedToken(format!("{t:?}")));
         }
         Ok(Filter { clauses })
     }

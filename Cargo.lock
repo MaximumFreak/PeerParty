@@ -2194,6 +2194,7 @@ version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2229,6 +2230,7 @@ version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2471,6 +2473,7 @@ dependencies = [
  "peerparty_sys",
  "peerparty_ui_kit",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2486,6 +2489,7 @@ dependencies = [
  "peerparty_sys",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2499,6 +2503,7 @@ dependencies = [
  "peerparty_rt",
  "serde_json",
  "sha2",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 

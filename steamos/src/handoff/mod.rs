@@ -74,6 +74,40 @@ pub use ticket::{
 #[cfg(unix)]
 pub use ticket::{appliance_handoff_active, consume_pending_handoff_exec, runtime_dir};
 
+/// Error returned while preparing or executing a SteamOS multi-display handoff.
+#[derive(Debug, thiserror::Error)]
+pub enum HandoffError {
+    #[error("neither steamosctl nor steamos-session-select found")]
+    NoSessionSwitcher,
+    #[error("expected >= 2 physically connected displays, found {0}")]
+    NotEnoughDisplays(usize),
+    #[error("could not resolve PeerParty executable path")]
+    NoExecutablePath,
+    #[error("HOME / XDG_CONFIG_HOME is not set")]
+    NoConfigDir,
+    #[error("serialize handoff exec: {0}")]
+    SerializeExec(#[source] serde_json::Error),
+    #[error("serialize handoff ticket: {0}")]
+    SerializeTicket(#[source] serde_json::Error),
+    #[error("{path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    SwitchFailed(String),
+}
+
+impl HandoffError {
+    pub(super) fn io(path: &Path, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+}
+
 /// Initiates a seamless Gaming Mode -> Plasma multi-display handoff: writes the one-shot
 /// ticket + autostart hook + tmpfs Bare KWin Appliance drop-ins/unit, reloads `systemd --user`,
 /// then switches to Desktop Mode (`steamosctl switch-to-desktop-mode`, falling back to
@@ -84,15 +118,21 @@ pub fn initiate_handoff(
     args: Vec<String>,
     requires_steam_client: bool,
 ) -> Result<(), String> {
+    initiate_handoff_typed(game_name, args, requires_steam_client).map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn initiate_handoff_typed(
+    game_name: &str,
+    args: Vec<String>,
+    requires_steam_client: bool,
+) -> Result<(), HandoffError> {
     if !can_handoff_to_plasma() {
-        return Err("neither steamosctl nor steamos-session-select found".into());
+        return Err(HandoffError::NoSessionSwitcher);
     }
     let drm = peerparty_rt::linux_display::connected_drm_displays();
     if drm.len() < 2 {
-        return Err(format!(
-            "expected >= 2 physically connected displays, found {}",
-            drm.len()
-        ));
+        return Err(HandoffError::NotEnoughDisplays(drm.len()));
     }
     let connectors: Vec<ConnectorTarget> = drm.iter().map(ConnectorTarget::from).collect();
     let appimage = std::env::var_os("APPIMAGE")
@@ -100,9 +140,9 @@ pub fn initiate_handoff(
         .filter(|p| p.is_file());
     let cur_exe = std::env::current_exe().ok();
     let exe = handoff_exec_path(appimage.as_deref(), cur_exe.as_deref())
-        .ok_or_else(|| "could not resolve PeerParty executable path".to_string())?;
+        .ok_or(HandoffError::NoExecutablePath)?;
     let t_path = ticket_path();
-    let a_path = autostart_path().ok_or_else(|| "HOME / XDG_CONFIG_HOME is not set".to_string())?;
+    let a_path = autostart_path().ok_or(HandoffError::NoConfigDir)?;
     let ticket = HandoffTicket::new_with_steam(
         game_name.to_string(),
         args,
@@ -170,17 +210,17 @@ pub(crate) enum DuplicateSentinelState {
 
 /// Atomically replaces the appliance sentinel with `phase=running` and the owning PID so
 /// concurrent `--resume-handoff` invocations never observe a truncated or empty file.
-pub(crate) fn write_running_sentinel_atomic(rt: &Path, pid: u32) -> Result<(), String> {
+pub(crate) fn write_running_sentinel_atomic(rt: &Path, pid: u32) -> Result<(), HandoffError> {
     let dst = rt.join(APPLIANCE_SENTINEL_FILENAME);
     let tmp = crate::unique_tmp_path(&dst);
     let body = format!("phase=running\npid={pid}\n");
     if let Err(e) = fs::write(&tmp, body) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("{}: {e}", tmp.display()));
+        return Err(HandoffError::io(&tmp, e));
     }
     fs::rename(&tmp, &dst).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", dst.display())
+        HandoffError::io(&dst, e)
     })
 }
 

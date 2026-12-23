@@ -129,27 +129,20 @@ pub struct GameSavesData {
     pub players: Vec<SavePlayerInfo>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum SaveOpError {
+    #[error("Player {0} is running")]
     Running(u32),
+    #[error("Same player")]
     Same,
+    #[error("Invalid player {0}")]
     BadPlayer(u32),
+    #[error("{what} is too large ({mb} MB)")]
     TooBig { what: String, mb: u64 },
+    #[error("Backup not found: {0}")]
     NoBackup(String),
+    #[error("{0}")]
     Io(String),
-}
-
-impl std::fmt::Display for SaveOpError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SaveOpError::Running(p) => write!(f, "Player {p} is running"),
-            SaveOpError::Same => write!(f, "Same player"),
-            SaveOpError::BadPlayer(p) => write!(f, "Invalid player {p}"),
-            SaveOpError::TooBig { what, mb } => write!(f, "{what} is too large ({mb} MB)"),
-            SaveOpError::NoBackup(name) => write!(f, "Backup not found: {name}"),
-            SaveOpError::Io(e) => write!(f, "{e}"),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]

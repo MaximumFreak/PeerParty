@@ -35,6 +35,45 @@ use super::config::{self, InstanceDefaults, TitleFile};
 use crate::log;
 use crate::util::json::Json;
 
+/// Error returned when validating, reading, or writing harvested RallyHere title data.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HarvestError {
+    #[error(transparent)]
+    Config(#[from] config::ConfigError),
+    #[error("larger than {0} KiB")]
+    TooLarge(usize),
+    #[error("not UTF-8")]
+    InvalidUtf8,
+    #[error("not JSON")]
+    InvalidJson,
+    #[error("not an object")]
+    NotObject,
+    #[error("no templates object")]
+    NoTemplatesObject,
+    #[error("more than {0} templates")]
+    TooManyTemplates(usize),
+    #[error("no template validates")]
+    NoTemplateValidates,
+    #[error("no kvs object")]
+    NoKvsObject,
+    #[error("more than {0} entries")]
+    TooManyEntries(usize),
+    #[error("no regions list")]
+    NoRegionsList,
+    #[error("more than {0} regions")]
+    TooManyRegions(usize),
+    #[error("no region validates")]
+    NoRegionValidates,
+    #[error("no instance_startup_params or join_params object")]
+    NoInstanceObject,
+    #[error("more than {0} startup params")]
+    TooManyStartupParams(usize),
+    #[error("no folder ({0:?})")]
+    CreateDir(std::io::ErrorKind),
+    #[error("can't be written ({0:?})")]
+    Write(std::io::ErrorKind),
+}
+
 /// The largest answer kept, and the largest harvested file.
 pub const MAX_BODY: usize = config::MAX_FILE as usize;
 
@@ -212,7 +251,7 @@ pub fn filter(
     method: &str,
     path: &str,
     body: &[u8],
-) -> Result<Option<(Resource, Json)>, (Resource, String)> {
+) -> Result<Option<(Resource, Json)>, (Resource, HarvestError)> {
     let Some(route) = route(path).filter(|r| r.takes(method)) else {
         return Ok(None);
     };
@@ -220,15 +259,15 @@ pub fn filter(
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
-    let fail = |why: String| (r, why);
+    let fail = |why: HarvestError| (r, why);
     if body.len() > MAX_BODY {
-        return Err(fail(format!("larger than {} KiB", MAX_BODY / 1024)));
+        return Err(fail(HarvestError::TooLarge(MAX_BODY / 1024)));
     }
-    let text = std::str::from_utf8(body).map_err(|_| fail("not UTF-8".into()))?;
-    let root =
-        Json::parse(text.trim_start_matches('\u{feff}')).ok_or_else(|| fail("not JSON".into()))?;
+    let text = std::str::from_utf8(body).map_err(|_| fail(HarvestError::InvalidUtf8))?;
+    let root = Json::parse(text.trim_start_matches('\u{feff}'))
+        .ok_or_else(|| fail(HarvestError::InvalidJson))?;
     if !matches!(root, Json::Obj(_)) {
-        return Err(fail("not an object".into()));
+        return Err(fail(HarvestError::NotObject));
     }
     let value = match route {
         Route::Templates => templates(&root),
@@ -265,12 +304,12 @@ fn usable_key(k: &str) -> bool {
 
 /// `{"templates": {"<type>": {...}}}`: each template reduced to its known fields; one that
 /// doesn't validate is left out.
-fn templates(root: &Json) -> Result<Option<Json>, String> {
+fn templates(root: &Json) -> Result<Option<Json>, HarvestError> {
     let Json::Obj(all) = root.get("templates") else {
-        return Err("no templates object".into());
+        return Err(HarvestError::NoTemplatesObject);
     };
     if all.len() > config::MAX_TEMPLATES {
-        return Err(format!("more than {} templates", config::MAX_TEMPLATES));
+        return Err(HarvestError::TooManyTemplates(config::MAX_TEMPLATES));
     }
     let mut kept: Vec<(String, Json)> = Vec::new();
     for (name, t) in all.iter().filter(|(k, _)| usable_key(k)) {
@@ -284,7 +323,7 @@ fn templates(root: &Json) -> Result<Option<Json>, String> {
         return if all.is_empty() {
             Ok(None)
         } else {
-            Err("no template validates".into())
+            Err(HarvestError::NoTemplateValidates)
         };
     }
     let v = Json::Obj(kept);
@@ -295,9 +334,9 @@ fn templates(root: &Json) -> Result<Option<Json>, String> {
 /// `{"kvs": {...}, "kick_before_hint": ...}`: the string entries of `kvs`
 /// within the bounds. A flat object is not taken: an error body (`{"detail": "Not Found"}`)
 /// has that shape too.
-fn kv(root: &Json) -> Result<Option<Json>, String> {
+fn kv(root: &Json) -> Result<Option<Json>, HarvestError> {
     let Json::Obj(pairs) = root.get("kvs") else {
-        return Err("no kvs object".into());
+        return Err(HarvestError::NoKvsObject);
     };
     let mut kept: Vec<(String, Json)> = Vec::new();
     for (k, v) in pairs.iter().filter(|(k, _)| usable_key(k)) {
@@ -307,7 +346,7 @@ fn kv(root: &Json) -> Result<Option<Json>, String> {
         {
             kept.push((k.clone(), Json::str(s)));
             if kept.len() > config::MAX_KV {
-                return Err(format!("more than {} entries", config::MAX_KV));
+                return Err(HarvestError::TooManyEntries(config::MAX_KV));
             }
         }
     }
@@ -321,12 +360,12 @@ fn kv(root: &Json) -> Result<Option<Json>, String> {
 
 /// `{"regions": [...], "cursor": ...}`: each region reduced to its known fields; one that
 /// doesn't validate is left out.
-fn regions(root: &Json) -> Result<Option<Json>, String> {
+fn regions(root: &Json) -> Result<Option<Json>, HarvestError> {
     let Json::Arr(all) = root.get("regions") else {
-        return Err("no regions list".into());
+        return Err(HarvestError::NoRegionsList);
     };
     if all.len() > config::MAX_REGIONS {
-        return Err(format!("more than {} regions", config::MAX_REGIONS));
+        return Err(HarvestError::TooManyRegions(config::MAX_REGIONS));
     }
     let kept: Vec<Json> = all
         .iter()
@@ -336,7 +375,7 @@ fn regions(root: &Json) -> Result<Option<Json>, String> {
         return if all.is_empty() {
             Ok(None)
         } else {
-            Err("no region validates".into())
+            Err(HarvestError::NoRegionValidates)
         };
     }
     let v = Json::Arr(kept);
@@ -372,9 +411,9 @@ fn shape_key(k: &str) -> bool {
 }
 
 /// An object's keys, each value blanked (`""`), at most `config::MAX_KV`.
-fn blank_map(m: &[(String, Json)]) -> Result<Json, String> {
+fn blank_map(m: &[(String, Json)]) -> Result<Json, HarvestError> {
     if m.len() > config::MAX_KV {
-        return Err(format!("more than {} entries", config::MAX_KV));
+        return Err(HarvestError::TooManyEntries(config::MAX_KV));
     }
     let mut out: Vec<(String, Json)> = Vec::new();
     for (k, _) in m.iter().filter(|(k, _)| shape_key(k)) {
@@ -387,16 +426,16 @@ fn blank_map(m: &[(String, Json)]) -> Result<Json, String> {
 
 /// An instance's shape: the keys of `instance_startup_params` (a string or a map of
 /// strings each) and of `join_params` (its three known fields), every value blanked.
-fn instance(inst: &Json) -> Result<Json, String> {
+fn instance(inst: &Json) -> Result<Json, HarvestError> {
     let mut d = InstanceDefaults::default();
     let startup = inst.get("instance_startup_params");
     let join = inst.get("join_params");
     if !matches!(startup, Json::Obj(_)) && !matches!(join, Json::Obj(_)) {
-        return Err("no instance_startup_params or join_params object".into());
+        return Err(HarvestError::NoInstanceObject);
     }
     if let Json::Obj(p) = startup {
         if p.len() > config::MAX_KV {
-            return Err(format!("more than {} startup params", config::MAX_KV));
+            return Err(HarvestError::TooManyStartupParams(config::MAX_KV));
         }
         for (k, v) in p.iter().filter(|(k, _)| shape_key(k)) {
             if d.startup.iter().any(|(n, _)| n == k) {
@@ -449,7 +488,7 @@ fn merged(old: Vec<(String, Json)>, new: Vec<(String, Json)>) -> Vec<(String, Js
 
 /// Writes `v` (from `filter`) as `r`'s file in `dir`; an instance shape is merged with the
 /// file's. True when the file changed.
-pub fn keep(dir: &Path, r: Resource, v: Json) -> Result<bool, String> {
+pub fn keep(dir: &Path, r: Resource, v: Json) -> Result<bool, HarvestError> {
     // Two calls finishing at once on two threads of the game write one after the other.
     static WRITING: Mutex<()> = Mutex::new("rallyhere.harvest.writing", ());
     let _one = super::lock_sdk(&WRITING, "rallyhere.harvest.writing");
@@ -470,42 +509,42 @@ pub fn keep(dir: &Path, r: Resource, v: Json) -> Result<bool, String> {
     validate(r, &v)?;
     let text = v.to_string();
     if text.len() > MAX_BODY {
-        return Err(format!("larger than {} KiB", MAX_BODY / 1024));
+        return Err(HarvestError::TooLarge(MAX_BODY / 1024));
     }
     write_file(dir, r.file(), &text)
 }
 
-fn validate(r: Resource, v: &Json) -> Result<(), String> {
+fn validate(r: Resource, v: &Json) -> Result<(), HarvestError> {
     match r {
-        Resource::Templates => config::templates_value(v).map(drop),
-        Resource::Kv => config::kv_value(v).map(drop),
-        Resource::Regions => config::regions_value(v).map(drop),
-        Resource::Instance => config::instance_value(v).map(drop),
+        Resource::Templates => config::templates_value(v).map(drop).map_err(Into::into),
+        Resource::Kv => config::kv_value(v).map(drop).map_err(Into::into),
+        Resource::Regions => config::regions_value(v).map(drop).map_err(Into::into),
+        Resource::Instance => config::instance_value(v).map(drop).map_err(Into::into),
     }
 }
 
 /// `text` as `file` under `dir`, through a temporary file renamed over it, unless the file
 /// holds it already. True when written.
-fn write_file(dir: &Path, file: TitleFile, text: &str) -> Result<bool, String> {
+fn write_file(dir: &Path, file: TitleFile, text: &str) -> Result<bool, HarvestError> {
     let path = file.path(dir);
     if matches!(config::read_text(&path), Ok(Some(have)) if have == text) {
         return Ok(false);
     }
     let folder = dir.join(file.api);
-    std::fs::create_dir_all(&folder).map_err(|e| format!("no folder ({:?})", e.kind()))?;
-    super::write_atomic(&path, text).map_err(|e| format!("can't be written ({:?})", e.kind()))?;
+    std::fs::create_dir_all(&folder).map_err(|e| HarvestError::CreateDir(e.kind()))?;
+    super::write_atomic(&path, text).map_err(|e| HarvestError::Write(e.kind()))?;
     Ok(true)
 }
 
 /// `r`'s file in `dir`, as JSON: None when there is none, Err when it can't be used.
 /// The caller validates it.
-fn read(dir: &Path, r: Resource) -> Result<Option<Json>, String> {
+fn read(dir: &Path, r: Resource) -> Result<Option<Json>, HarvestError> {
     let Some(text) = config::read_text(&r.file().path(dir))? else {
         return Ok(None);
     };
     Json::parse(text.trim_start_matches('\u{feff}'))
         .map(Some)
-        .ok_or_else(|| "isn't valid JSON (or nests too deeply)".into())
+        .ok_or_else(|| HarvestError::Config(config::ConfigError::InvalidJson))
 }
 
 /// The title data the stand-in serves.
@@ -525,12 +564,14 @@ pub fn resolve(layers: &[(Option<&Path>, &str)]) -> TitleData {
     fn pick<T>(
         r: Resource,
         layers: &[(Option<&Path>, &str)],
-        typed: impl Fn(&Json) -> Result<T, String>,
+        typed: impl Fn(&Json) -> Result<T, config::ConfigError>,
         nothing: T,
     ) -> T {
         for (dir, from) in layers {
             let Some(dir) = dir else { continue };
-            match read(dir, r).and_then(|v| v.map(|v| typed(&v)).transpose()) {
+            match read(dir, r)
+                .and_then(|v| v.map(|v| typed(&v).map_err(HarvestError::from)).transpose())
+            {
                 Ok(Some(t)) => {
                     log!("rallyhere: {} from {from}\\{}", r.name(), r.file().shown());
                     return t;

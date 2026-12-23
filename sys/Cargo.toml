@@ -13,6 +13,7 @@ peerparty_rt = { path = "../rt" }
 peerparty_protocol = { path = "../protocol" }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true }
