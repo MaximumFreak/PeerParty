@@ -1,0 +1,65 @@
+[package]
+name = "peerparty_hook"
+description = "Injected into the game: watches SDK modules and hooks their exports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+peerparty_core = { path = "../../core/core" }
+peerparty_hook_accelbyte = { path = "../hook_accelbyte" }
+peerparty_hook_beamable = { path = "../hook_beamable" }
+peerparty_hook_blaze = { path = "../hook_blaze" }
+peerparty_hook_braincloud = { path = "../hook_braincloud" }
+peerparty_hook_coherence = { path = "../hook_coherence" }
+peerparty_hook_colyseus = { path = "../hook_colyseus" }
+peerparty_hook_demonware = { path = "../hook_demonware" }
+peerparty_hook_discord = { path = "../hook_discord" }
+peerparty_hook_eos = { path = "../hook_eos" }
+peerparty_hook_galaxy = { path = "../hook_galaxy" }
+peerparty_hook_gamespy = { path = "../hook_gamespy" }
+peerparty_hook_gfwl = { path = "../hook_gfwl" }
+peerparty_hook_hydra = { path = "../hook_hydra" }
+peerparty_hook_input = { path = "../hook_input" }
+peerparty_hook_lootlocker = { path = "../hook_lootlocker" }
+peerparty_hook_nakama = { path = "../hook_nakama" }
+peerparty_hook_normcore = { path = "../hook_normcore" }
+peerparty_hook_photon = { path = "../hook_photon" }
+peerparty_hook_playfab = { path = "../hook_playfab" }
+peerparty_hook_pragma = { path = "../hook_pragma" }
+peerparty_hook_pros = { path = "../hook_pros" }
+peerparty_hook_rallyhere = { path = "../hook_rallyhere" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_hook_saves = { path = "../hook_saves" }
+peerparty_hook_shift = { path = "../hook_shift" }
+peerparty_hook_steam = { path = "../hook_steam" }
+peerparty_hook_ubisoft = { path = "../hook_ubisoft" }
+peerparty_hook_ugs = { path = "../hook_ugs" }
+peerparty_hook_video = { path = "../hook_video" }
+peerparty_hook_voice = { path = "../hook_voice" }
+peerparty_hook_window = { path = "../hook_window" }
+peerparty_hook_xboxlive = { path = "../hook_xboxlive" }
+peerparty_protocol = { path = "../../core/protocol" }
+retour = { workspace = true }
+thiserror = { workspace = true }
+windows-sys = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { workspace = true }
+
+[dev-dependencies]
+# Tests claim their ports from core's allocator (core/src/test_ports.rs).
+peerparty_core = { path = "../../core/core", features = ["test-util"] }
+peerparty_hook_demonware = { path = "../hook_demonware", features = ["test-util"] }
+peerparty_hook_photon = { path = "../hook_photon", features = ["test-util"] }
+peerparty_hook_rallyhere = { path = "../hook_rallyhere", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+peerparty_hook_steam = { path = "../hook_steam", features = ["test-util"] }
+peerparty_hook_voice = { path = "../hook_voice", features = ["test-util"] }
+
+[lints]
+workspace = true

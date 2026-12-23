@@ -4,18 +4,18 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "base/**"
-      - "protocol/**"
-      - "vk_proto/**"
+      - "crates/core/base/**"
+      - "crates/core/protocol/**"
+      - "crates/core/vk_proto/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/miri.yml"
   push:
     branches: [main]
     paths:
-      - "base/**"
-      - "protocol/**"
-      - "vk_proto/**"
+      - "crates/core/base/**"
+      - "crates/core/protocol/**"
+      - "crates/core/vk_proto/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/miri.yml"

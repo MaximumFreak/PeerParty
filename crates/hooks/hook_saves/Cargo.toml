@@ -1,0 +1,19 @@
+[package]
+name = "peerparty_hook_saves"
+description = "Save-file isolation, VFS, registry, and screen-preference redirection layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+peerparty_core = { path = "../../core/core" }
+peerparty_hook_input = { path = "../hook_input" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_hook_window = { path = "../hook_window" }
+peerparty_protocol = { path = "../../core/protocol" }
+retour = { workspace = true }
+windows-sys = { workspace = true }
+
+[lints]
+workspace = true

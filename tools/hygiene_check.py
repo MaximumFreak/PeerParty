@@ -33,7 +33,7 @@ REQUIRED_FILES = (
     "SECURITY.md",
     "AGENTS.md",
     "THIRD-PARTY-NOTICES.md",
-    "hook_photon/src/photon/LICENSE-Luxon",
+    "crates/hooks/hook_photon/src/photon/LICENSE-Luxon",
     "vendor/retour/LICENSE",
 )
 
@@ -44,30 +44,30 @@ BANNED_EXTENSIONS = frozenset({
 })
 
 FFI_ALLOWLIST = frozenset({
-    ("hook/src/lib.rs", "DllMain"),
-    ("hook/src/curl/mod.rs", "setopt"),
-    ("hook/src/curl/mod.rs", "read_wrap"),
-    ("hook/src/curl/mod.rs", "write_wrap"),
-    ("hook/src/curl/mod.rs", "reset"),
-    ("hook/src/curl/mod.rs", "cleanup"),
-    ("hook/src/sys/swap.rs", "chained_get_proc"),
-    ("hook_rt/src/sys/hook/mod.rs", "on_enter"),
+    ("crates/hooks/hook/src/lib.rs", "DllMain"),
+    ("crates/hooks/hook/src/curl/mod.rs", "setopt"),
+    ("crates/hooks/hook/src/curl/mod.rs", "read_wrap"),
+    ("crates/hooks/hook/src/curl/mod.rs", "write_wrap"),
+    ("crates/hooks/hook/src/curl/mod.rs", "reset"),
+    ("crates/hooks/hook/src/curl/mod.rs", "cleanup"),
+    ("crates/hooks/hook/src/sys/swap.rs", "chained_get_proc"),
+    ("crates/hooks/hook_rt/src/sys/hook/mod.rs", "on_enter"),
 })
 
-ENV_ALLOWLIST = frozenset({"protocol/src/env.rs"})
+ENV_ALLOWLIST = frozenset({"crates/core/protocol/src/env.rs"})
 
 OWN_SOCKET_ALLOWLIST = frozenset({
     # Photon's game-facing server sockets intentionally accept peer traffic via the forwarder.
-    ("hook_photon/src/photon/host.rs", "tcp"),
-    ("hook_photon/src/photon/host.rs", "udp"),
+    ("crates/hooks/hook_photon/src/photon/host.rs", "tcp"),
+    ("crates/hooks/hook_photon/src/photon/host.rs", "udp"),
     # Ephemeral port-free check and route/source-IP probe (sockets dropped immediately).
-    ("hook_photon/src/photon/mod.rs", "udp"),
+    ("crates/hooks/hook_photon/src/photon/mod.rs", "udp"),
     # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
-    ("hook_steam/src/steam/gs/mod.rs", "udp"),
+    ("crates/hooks/hook_steam/src/steam/gs/mod.rs", "udp"),
     # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
-    ("hook_ubisoft/src/ubisoft/mod.rs", "udp"),
+    ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
     # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
-    ("hook_ugs/src/ugs/relay.rs", "udp"),
+    ("crates/hooks/hook_ugs/src/ugs/relay.rs", "udp"),
 })
 
 REDACT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
@@ -268,7 +268,7 @@ def check_bare_ffi(
 
 def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
     """Verify repo-relative file, directory, and extensionless paths in Markdown docs exist."""
-    known_prefixes = set(members) | {"tools", "tests", "vendor"}
+    known_prefixes = set(members) | {"crates", "tools", "tests", "vendor"}
     prefixes = sorted(known_prefixes, key=len, reverse=True)
     alt = "|".join(re.escape(p) for p in prefixes)
     path_re = re.compile(rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}")
@@ -1138,10 +1138,10 @@ def _parse_hub_modules(hub_text: str, table_name: str) -> list[str]:
 def check_catalog_sync(root: pathlib.Path) -> list[str]:
     """Verify protocol/src/catalog.rs stays in sync with hub, watch, and detect/compat."""
     errors: list[str] = []
-    catalog_path = root / "protocol" / "src" / "catalog.rs"
-    hub_path = root / "hook" / "src" / "hub" / "mod.rs"
-    detect_path = root / "protocol" / "src" / "detect.rs"
-    watch_sdk_path = root / "hook" / "src" / "watch" / "sdk.rs"
+    catalog_path = root / "crates" / "core" / "protocol" / "src" / "catalog.rs"
+    hub_path = root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs"
+    detect_path = root / "crates" / "core" / "protocol" / "src" / "detect.rs"
+    watch_sdk_path = root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs"
 
     for p in (catalog_path, hub_path, detect_path, watch_sdk_path):
         if not p.is_file():
@@ -1341,20 +1341,36 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
         if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
             raise SystemExit(f"{member}/Cargo.toml: missing license field")
 
-    disk_crates = sorted(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml"))
+    disk_crates = sorted(
+        {
+            *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
+            *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
+        }
+    )
     orphan_crates = sorted(set(disk_crates) - set(members))
     if orphan_crates:
         raise SystemExit(
-            "Top-level crate directories missing from Cargo.toml [workspace].members:\n"
+            "Workspace crate directories missing from Cargo.toml [workspace].members:\n"
             + "\n".join(orphan_crates)
         )
 
-    hook_members = sorted(m for m in members if m == "hook" or m.startswith("hook_"))
+    def _mname(m: str) -> str:
+        return m.rsplit("/", 1)[-1]
+
+    hook_members = sorted(m for m in members if _mname(m) == "hook" or _mname(m).startswith("hook_"))
     hook_src_dirs = [f"{m}/src" for m in hook_members]
-    vk_src_dirs = ["vk_layer/src"] if "vk_layer" in members else []
+    vk_members = [m for m in members if _mname(m) == "vk_layer"]
+    vk_src_dirs = [f"{m}/src" for m in vk_members]
     all_src_dirs = sorted(f"{m}/src" for m in members)
 
-    expected_scan_crates = {"base", "core", "protocol", "vk_proto", *hook_members}
+    core_member = next((m for m in members if _mname(m) == "core"), "crates/core/core")
+    hook_rt_src = next((f"{m}/src" for m in hook_members if _mname(m) == "hook_rt"), None)
+
+    expected_scan_names = {"base", "core", "protocol", "vk_proto"}
+    expected_scan_crates = {
+        *(m for m in members if _mname(m) in expected_scan_names),
+        *hook_members,
+    }
     missing_unwrap_coverage = sorted(
         m for m in expected_scan_crates if f"{m}/src" not in all_src_dirs
     )
@@ -1363,7 +1379,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
             "Workspace crates missing from brittle .unwrap() hygiene scan: "
             + ", ".join(missing_unwrap_coverage)
         )
-    if "hook_rt/src" not in hook_src_dirs:
+    if hook_rt_src is None or hook_rt_src not in hook_src_dirs:
         raise SystemExit("hook_rt/src missing from hook_src_dirs hygiene scan list")
 
     # Every production extern FFI entry point in hook*/src/ and vk_layer/src/ must be
@@ -1402,7 +1418,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     # Ban raw detour types in production hook*/src/ outside hook_rt/src/.
     raw_detours = []
     for src_rel in hook_src_dirs:
-        if src_rel == "hook_rt/src":
+        if src_rel == hook_rt_src:
             continue
         for f in sorted((root / src_rel).rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
@@ -1420,7 +1436,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
     # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex outside hook_rt/src/.
     untraced_mutexes = []
     for src_rel in hook_src_dirs:
-        if src_rel == "hook_rt/src":
+        if src_rel == hook_rt_src:
             continue
         for f in sorted((root / src_rel).rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
@@ -1517,7 +1533,7 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
             + "\n".join(own_errors)
         )
 
-    redact_errors = check_ip_redaction(root, ["core/src", *hook_src_dirs])
+    redact_errors = check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs])
     if redact_errors:
         raise SystemExit(
             "Unredacted peer address/IP in log!/note() (use redact::*):\n"
