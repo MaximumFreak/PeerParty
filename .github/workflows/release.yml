@@ -48,7 +48,7 @@ jobs:
       title: ${{ steps.meta.outputs.title }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
@@ -99,18 +99,18 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: release-win-dev-workspace
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
+        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
 
       - name: Run workspace tests
         shell: pwsh
@@ -126,13 +126,13 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: release-win-lto-hook-x64
 
@@ -143,7 +143,7 @@ jobs:
           profile: release
 
       - name: Upload x64 hook DLL
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-hook-x64
           path: hook-out/peerparty_hook64.dll
@@ -158,7 +158,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows, i686)
         uses: ./.github/actions/setup-rust-win
@@ -166,7 +166,7 @@ jobs:
           target: i686-pc-windows-msvc
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: release-win-lto-hook-x86
 
@@ -177,7 +177,7 @@ jobs:
           profile: release
 
       - name: Upload x86 hook DLL
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-hook-x86
           path: hook-out/peerparty_hook32.dll
@@ -194,18 +194,18 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
       - name: Download shipping hook DLLs
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: release-hook-x64
           path: hook-dlls
 
       - name: Download shipping x86 hook DLL
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: release-hook-x86
           path: hook-dlls
@@ -214,7 +214,7 @@ jobs:
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: release-win-lto-app
 
@@ -257,7 +257,7 @@ jobs:
           exe: target/release/peerparty.exe
 
       - name: Upload Windows release binary
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-windows
           path: dist-win/*
@@ -277,12 +277,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: release-linux-lto-app-v2
 
@@ -354,7 +354,7 @@ jobs:
             --vk-layer target/release/libpeerparty_vk_layer.so
 
       - name: Upload Linux release binary
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-linux-bin
           path: linux-out/*
@@ -370,16 +370,16 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Download Windows artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: release-windows
           path: release-assets
 
       - name: Download Linux binary
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: release-linux-bin
           path: linux-bin
@@ -389,7 +389,7 @@ jobs:
         uses: ./.github/actions/package-appimage
 
       - name: Generate build provenance attestations
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@8beda2b7ed98355c0e97c0a63bec38ae472e66c4 # v4
         with:
           subject-path: |
             release-assets/peerparty.exe

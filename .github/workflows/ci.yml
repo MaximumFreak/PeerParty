@@ -44,7 +44,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Repository hygiene checks
         run: |
@@ -64,7 +64,7 @@ jobs:
       - name: Check hook DLL cache
         id: hook_cache
         if: steps.plan.outputs.win_full_build == 'true'
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: hook-dlls
           key: hooks-testexe-v4-${{ steps.plan.outputs.hook_hash }}
@@ -78,10 +78,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Cache rustfmt toolchain
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.rustup/toolchains
           key: rustfmt-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
@@ -115,16 +115,16 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Run cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@2739ab21c6af9681b483ae4fe5f3d56604407b2b # v2
         with:
           command: check licenses bans sources advisories
           arguments: --locked
 
       - name: Install cargo-machete
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-machete
 
@@ -140,22 +140,22 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-win-dev-core
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
+        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
 
       - name: Run core & shared crate tests
         shell: pwsh
@@ -197,22 +197,22 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-win-dev-hook-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
+        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
 
       - name: Run hook crate tests
         shell: pwsh
@@ -243,7 +243,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
@@ -252,13 +252,13 @@ jobs:
           component: clippy
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-win-clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Run Clippy (core & hook x64/x86)
         shell: pwsh
@@ -316,7 +316,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
@@ -324,16 +324,16 @@ jobs:
           component: clippy
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-win-dev-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
+        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
 
       - name: Run app Clippy, non-test warning check, and tests
         shell: pwsh
@@ -379,19 +379,19 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-win-testexe-hook-x64-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Build and verify x64 hook DLL
         uses: ./.github/actions/build-win-hook
@@ -406,7 +406,7 @@ jobs:
         run: sccache --show-stats
 
       - name: Upload x64 hook DLL
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ci-hook-x64
           path: hook-out/peerparty_hook64.dll
@@ -422,7 +422,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Rust (Windows, i686)
         uses: ./.github/actions/setup-rust-win
@@ -430,13 +430,13 @@ jobs:
           target: i686-pc-windows-msvc
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-win-testexe-hook-x86-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Build and verify x86 hook DLL
         uses: ./.github/actions/build-win-hook
@@ -451,7 +451,7 @@ jobs:
         run: sccache --show-stats
 
       - name: Upload x86 hook DLL
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ci-hook-x86
           path: hook-out/peerparty_hook32.dll
@@ -472,12 +472,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Restore cached hook DLLs
         id: restore_hooks
         if: needs.changes.outputs.hooks_cached == 'true'
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: hook-dlls
           key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
@@ -485,14 +485,14 @@ jobs:
 
       - name: Download freshly built x64 hook DLL
         if: needs.changes.outputs.hooks_cached != 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: ci-hook-x64
           path: hook-dlls
 
       - name: Download freshly built x86 hook DLL
         if: needs.changes.outputs.hooks_cached != 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: ci-hook-x86
           path: hook-dlls
@@ -500,7 +500,7 @@ jobs:
       - name: Save hook DLLs to content-addressed cache
         if: needs.changes.outputs.hooks_cached != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: hook-dlls
           key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
@@ -527,13 +527,13 @@ jobs:
           target: ${{ steps.hooks_check.outputs.need_i686 }}
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-win-testexe-app-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Build app (with non-test warning check)
         shell: pwsh
@@ -581,7 +581,7 @@ jobs:
           exe: target/testexe/peerparty.exe
 
       - name: Upload peerparty.exe build artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: peerparty-exe
           path: target/testexe/peerparty.exe
@@ -603,16 +603,16 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-linux-dev-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Install headless Vulkan ICD (Lavapipe)
         if: >-
@@ -661,7 +661,7 @@ jobs:
           DOC_ARGS=()
           for pkg in $CORE_PKGS $LINUX_PKGS; do
             case "$pkg" in
-              peerparty_base|peerparty_protocol|peerparty_vk_proto|peerparty_core|peerparty_rt|peerparty_scan|peerparty_sys|peerparty_ui_kit|peerparty_display|peerparty_layout|peerparty_overlay|peerparty_steamos|peerparty_perf|peerparty_input|peerparty_gfx)
+              peerparty_base|peerparty_protocol|peerparty_vk_proto|peerparty_core|peerparty_hook_rt|peerparty_rt|peerparty_scan|peerparty_sys|peerparty_ui_kit|peerparty_display|peerparty_layout|peerparty_overlay|peerparty_steamos|peerparty_perf|peerparty_input|peerparty_gfx)
                 DOC_ARGS+=(-p "$pkg")
                 ;;
             esac
@@ -717,16 +717,16 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: ci-linux-testexe-app-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
 
       - name: Build Linux / SteamOS app and Vulkan capture layer (with non-test warning check)
         shell: bash
@@ -776,7 +776,7 @@ jobs:
             --vk-layer target/release/libpeerparty_vk_layer.so
 
       - name: Upload Linux app build artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: peerparty-linux-x86_64
           path: target/testexe/peerparty
@@ -784,7 +784,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Linux Vulkan capture layer artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: peerparty-linux-vk-layer
           path: target/release/libpeerparty_vk_layer.so
@@ -793,7 +793,7 @@ jobs:
 
       - name: Upload Linux AppImage icon
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: peerparty-linux-icon
           path: linux-out/peerparty.png
@@ -917,32 +917,32 @@ jobs:
 
       - name: Check out repository
         if: steps.guard.outputs.should_publish == 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Download Windows CI binary
         if: steps.guard.outputs.should_publish == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: peerparty-exe
           path: release-assets
 
       - name: Download Linux CI binary
         if: steps.guard.outputs.should_publish == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: peerparty-linux-x86_64
           path: linux-bin
 
       - name: Download Linux Vulkan capture layer
         if: steps.guard.outputs.should_publish == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: peerparty-linux-vk-layer
           path: linux-bin
 
       - name: Download Linux AppImage icon
         if: steps.guard.outputs.should_publish == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: peerparty-linux-icon
           path: linux-bin
