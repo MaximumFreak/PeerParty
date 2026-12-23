@@ -26,6 +26,7 @@ pub struct Ephemeral {
 }
 
 impl Ephemeral {
+    /// Generates a fresh ephemeral X25519 key pair and 16-byte nonce.
     pub fn new() -> Ephemeral {
         let secret = StaticSecret::from(random_array::<32>());
         let mut blob = [0u8; 48];
@@ -95,6 +96,7 @@ impl Keys {
         })
     }
 
+    /// Seals `plain` with associated data `ad` using the sending key and `counter`.
     pub fn seal(&self, counter: u64, ad: &[u8], plain: &[u8]) -> Vec<u8> {
         self.send
             .encrypt(
@@ -140,6 +142,7 @@ impl Keys {
         end + 16
     }
 
+    /// Opens `sealed` with associated data `ad` using the receiving key and `counter`.
     pub fn open(&self, counter: u64, ad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         self.recv
             .decrypt(
@@ -204,6 +207,7 @@ impl Replay {
         }
     }
 
+    /// Records packet counter `c` as seen in the replay window.
     pub fn commit(&mut self, c: u64) {
         match self.newest {
             None => {

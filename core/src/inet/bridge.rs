@@ -156,10 +156,12 @@ pub struct PipeReader {
 }
 
 impl PipeReader {
+    /// Sets the timeout for subsequent `read` calls.
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         self.read_timeout = timeout;
     }
 
+    /// Closes the read side and drops any buffered unread bytes.
     pub fn close(&self) {
         self.half.close_read();
     }
@@ -222,6 +224,7 @@ pub struct DirectControl {
 }
 
 impl DirectControl {
+    /// Closes the incoming pipe and marks the tunnel as EOF for graceful draining.
     pub fn shutdown(&self) {
         self.in_pipe.close_both();
         if !self.closed.load(Ordering::Relaxed) {
@@ -255,6 +258,7 @@ pub struct DirectWriter {
 }
 
 impl DirectWriter {
+    /// Sets the timeout for subsequent write calls when the stream buffer is full.
     pub fn set_write_timeout(&mut self, timeout: Option<Duration>) {
         self.write_timeout = timeout;
     }
@@ -386,10 +390,15 @@ pub type DgramTx = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 /// Direct in-process transport passed from `inet::bridge` to `Host::attach_tunnel`.
 pub struct DirectTunnel {
+    /// Synthetic loopback address identifying this tunneled connection.
     pub addr: SocketAddr,
+    /// Read end carrying incoming stream bytes from the remote peer.
     pub rx: PipeReader,
+    /// Write end forwarding outgoing stream bytes to the tunnel session.
     pub tx: DirectWriter,
+    /// Shared handle for signaling graceful shutdown.
     pub control: Arc<DirectControl>,
+    /// Callback sending unreliable mesh datagrams through the encrypted tunnel.
     pub dgram_tx: DgramTx,
 }
 

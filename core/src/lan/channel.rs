@@ -84,12 +84,14 @@ pub(super) const PUBLIC_INBOX_BYTES: usize = 8 << 20;
 /// is dropped (and says so).
 pub(super) const DELAYED_MAX_PACKETS: usize = 4096;
 pub(super) const DELAYED_MAX_BYTES: usize = 16 << 20;
+/// Lifecycle state of a peer channel on a socket.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChanState {
     /// We asked; waiting for the peer.
     Pending,
     /// The peer asked; waiting for the game.
     Requested,
+    /// Both sides agreed and data may flow.
     Open,
 }
 

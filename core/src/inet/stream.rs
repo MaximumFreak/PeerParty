@@ -37,17 +37,40 @@ struct Sent {
 /// One segment or acknowledgement to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Out {
-    Seg { seq: u32, data: Arc<[u8]> },
-    Ack { next: u32, sack: u64 },
+    /// Reliable stream data segment.
+    Seg {
+        /// Sequence number of this segment.
+        seq: u32,
+        /// Segment payload bytes.
+        data: Arc<[u8]>,
+    },
+    /// Cumulative and selective acknowledgement.
+    Ack {
+        /// Next expected in-order sequence number.
+        next: u32,
+        /// 64-bit selective acknowledgement bitmap starting at `next + 1`.
+        sack: u64,
+    },
 }
 
 /// Lightweight poll output referencing in-flight segment buffers without cloning or allocating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxItem {
-    Seg { seq: u32 },
-    Ack { next: u32, sack: u64 },
+    /// Reference to an in-flight segment buffer by sequence number.
+    Seg {
+        /// Sequence number of the segment to transmit.
+        seq: u32,
+    },
+    /// Cumulative and selective acknowledgement.
+    Ack {
+        /// Next expected in-order sequence number.
+        next: u32,
+        /// 64-bit selective acknowledgement bitmap starting at `next + 1`.
+        sack: u64,
+    },
 }
 
+/// Reliable, ordered byte-stream state machine layered over tunnel datagrams.
 pub struct Stream {
     queued: VecDeque<u8>,
     next_seq: u32,
@@ -107,6 +130,7 @@ impl Default for Stream {
 }
 
 impl Stream {
+    /// Appends `data` to the outbound stream send queue.
     pub fn write(&mut self, data: &[u8]) {
         self.queued.extend(data);
     }
@@ -122,10 +146,12 @@ impl Stream {
         !self.queued.is_empty() || self.fast_count > 0
     }
 
+    /// Returns `true` when no bytes are queued or awaiting acknowledgement.
     pub fn idle(&self) -> bool {
         self.queued.is_empty() && self.in_flight_count == 0
     }
 
+    /// Returns the current smoothed round-trip time estimate, if any.
     pub fn rtt(&self) -> Option<Duration> {
         self.srtt
     }
@@ -360,6 +386,7 @@ impl Stream {
         ready
     }
 
+    /// Processes a cumulative and selective acknowledgement, updating RTT and cwnd.
     pub fn on_ack(&mut self, next: u32, sack: u64, now: Instant) {
         let mut acked_new = 0usize;
         let mut sample = None;

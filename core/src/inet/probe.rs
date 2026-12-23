@@ -119,18 +119,27 @@ pub(super) fn set_mapping(sh: &Arc<Shared>, m: Option<portmap::Mapping>, why: Op
 /// What `probe` found out about this PC's internet connection.
 #[derive(Clone, Debug, Default)]
 pub struct Probe {
+    /// Local UDP port bound for the probe socket.
     pub local_port: u16,
+    /// STUN server hostname and mapped address returned (if any).
     pub stun: Vec<(String, Option<SocketAddr>)>,
+    /// Classified NAT behavior from the STUN responses.
     pub nat: Nat,
+    /// Observed port-allocation stride across STUN servers, if consistent.
     pub nat_stride: Option<i32>,
+    /// Number of resolved DHT bootstrap seed addresses.
     pub dht_seeds: usize,
+    /// Total valid DHT responses received during the probe.
     pub dht_replies: u64,
+    /// External address reported by agreeing DHT nodes, if any.
     pub dht_external: Option<SocketAddr>,
+    /// Number of DHT nodes the test topic was announced to.
     pub announced_to: usize,
     /// A second socket looked the test topic up and found the first socket's address.
     pub found_own_announce: bool,
     /// The router forwarded (and then stopped forwarding) a test port.
     pub port_mapped: bool,
+    /// Human-readable diagnostic lines produced by the probe.
     pub lines: Vec<String>,
 }
 

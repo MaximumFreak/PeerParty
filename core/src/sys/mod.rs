@@ -16,14 +16,18 @@ use std::path::PathBuf;
 /// Socket readiness events to watch in [`poll_tcp_pair`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PollInterest {
+    /// Watch for readability (incoming data, EOF, or error).
     pub read: bool,
+    /// Watch for writability (send buffer space or error).
     pub write: bool,
 }
 
 /// Socket readiness events reported by [`poll_tcp_pair`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PollReady {
+    /// Socket is readable (or hit EOF/error while watching reads).
     pub read: bool,
+    /// Socket is writable (or hit error while watching writes).
     pub write: bool,
 }
 

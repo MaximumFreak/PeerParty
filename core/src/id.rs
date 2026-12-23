@@ -46,8 +46,13 @@ use sha2::{Digest, Sha256};
 
 use crate::identity_key::IdentityKey;
 
+/// A stable 128-bit player identifier (the first 16 bytes of the SHA-256 hash of the
+/// player's public key).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub struct PeerId(pub [u8; 16]);
+pub struct PeerId(
+    /// Raw 16-byte peer identifier.
+    pub [u8; 16],
+);
 
 impl PeerId {
     /// The id of the player with this public key.
@@ -70,6 +75,7 @@ impl PeerId {
         crate::hex(&self.0)
     }
 
+    /// Parses a 32-character hexadecimal string into a `PeerId`.
     pub fn from_hex(s: &str) -> Option<Self> {
         crate::unhex(s).map(PeerId)
     }
@@ -87,10 +93,13 @@ impl fmt::Debug for PeerId {
     }
 }
 
+/// A claimed player or dedicated server identity and its backing slot lock.
 pub struct Identity {
     /// `PeerId::of_key` of `key`.
     pub id: PeerId,
+    /// Display name for this player or server copy.
     pub name: String,
+    /// Identity slot index on this machine (`u32::MAX` for ephemeral identities).
     pub slot: u32,
     /// A dedicated server's identity (`claim_server`): its slots are apart from players'.
     pub server: bool,

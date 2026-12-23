@@ -47,24 +47,35 @@ pub(super) const LINK_GRACE: Duration = Duration::from_secs(10);
 /// reach our end, and a peer that left would stay listed.
 pub(super) const TUNNEL_END_WAIT: Duration = Duration::from_secs(2);
 
+/// Status change reported for a member of a lobby.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberStatus {
+    /// The member joined the lobby.
     Joined,
+    /// The member left the lobby voluntarily.
     Left,
+    /// The member disconnected unexpectedly.
     Disconnected,
+    /// The lobby owner kicked the member.
     Kicked,
+    /// The member was promoted to lobby owner.
     Promoted,
+    /// The lobby was closed.
     Closed,
 }
 
+/// Reason a peer channel was closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseReason {
+    /// Closed by the local engine.
     ByLocal,
+    /// Closed by the remote peer.
     ByPeer,
     /// The peer's connection to us went away.
     Lost,
 }
 
+/// Event emitted by [`Lan::poll`].
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     target_pointer_width = "64",
@@ -74,74 +85,116 @@ pub enum CloseReason {
     )
 )]
 pub enum Event {
+    /// A peer connected and completed handshake.
     PeerJoined(PeerId),
+    /// A peer disconnected and did not return within the grace window.
     PeerLeft(PeerId),
+    /// A lobby search completed with matching lobbies.
     SearchDone {
+        /// Search identifier returned by [`Lan::search`].
         search: u64,
+        /// Matching lobbies returned by peers and ourselves.
         results: Vec<Lobby>,
     },
+    /// A lobby join attempt finished.
     JoinDone {
+        /// Lobby identifier that was joined or attempted.
         lobby: String,
+        /// Outcome of the join attempt.
         result: JoinResult,
     },
+    /// A lobby's metadata or attributes changed.
     LobbyUpdated {
+        /// Lobby identifier.
         lobby: String,
     },
+    /// A lobby member's membership status changed.
     MemberStatus {
+        /// Lobby identifier.
         lobby: String,
+        /// Affected member's `PeerId`.
         member: PeerId,
+        /// New membership status.
         status: MemberStatus,
     },
+    /// A lobby member's attributes changed.
     MemberUpdated {
+        /// Lobby identifier.
         lobby: String,
+        /// Affected member's `PeerId`.
         member: PeerId,
     },
+    /// A peer requested a channel on `socket`.
     ChanRequest {
+        /// Requesting peer's `PeerId`.
         peer: PeerId,
+        /// Socket name requested.
         socket: String,
     },
+    /// A channel with `peer` on `socket` is now open.
     ChanOpen {
+        /// Remote peer's `PeerId`.
         peer: PeerId,
+        /// Socket name that opened.
         socket: String,
     },
+    /// A channel with `peer` on `socket` closed.
     ChanClosed {
+        /// Remote peer's `PeerId`.
         peer: PeerId,
+        /// Socket name that closed.
         socket: String,
+        /// Why the channel closed.
         reason: CloseReason,
     },
     /// A peer's presence (rich presence) changed; read it with `Lan::presence`.
     PresenceChanged(PeerId),
     /// A peer asked us to join it.
     Invite {
+        /// Peer that sent the invite.
         from: PeerId,
+        /// Optional SDK connect string.
         connect: String,
+        /// Optional lobby snapshot attached to the invite.
         lobby: Option<Lobby>,
     },
 }
 
+/// Errors returned by lobby management calls on [`Lan`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LobbyError {
+    /// The named lobby does not exist locally.
     NotFound,
+    /// This copy is already in or joining the lobby.
     AlreadyIn,
     /// The lobby's owner isn't a peer we're connected to.
     OwnerUnknown,
+    /// The operation requires being the lobby owner.
     NotOwner,
+    /// The specified peer is not a member of the lobby.
     NotMember,
 }
 
+/// A received channel packet delivered to the game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packet {
+    /// Sender's `PeerId`.
     pub peer: PeerId,
+    /// Channel socket name.
     pub socket: Arc<str>,
+    /// Logical sub-channel number.
     pub channel: u8,
+    /// Raw payload bytes.
     pub data: Vec<u8>,
     /// Arrived over the connection's ordered, reliable stream (TCP), rather than as a
     /// datagram that may be lost or reordered.
     pub ordered: bool,
 }
 
+/// Outcome of calling [`Lan::send`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendResult {
+    /// Queued for transmission immediately.
     Sent,
     /// Held until the peer agrees (the caller allowed delayed delivery).
     Held,
@@ -154,9 +207,11 @@ pub enum SendResult {
 /// Where a channel with a peer stands, for SDKs that report a session's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChanInfo {
+    /// Current channel lifecycle state.
     pub state: ChanState,
     /// Packets held until it opens, and their bytes.
     pub held_packets: usize,
+    /// Total bytes held until the channel opens.
     pub held_bytes: usize,
 }
 
@@ -411,6 +466,7 @@ pub(super) struct State {
 /// PeerParty's proof at the end of a sign-in ticket (`Lan::auth_ticket`): magic, key,
 /// nonce, signature.
 pub const TICKET_MAGIC: &[u8; 4] = b"PPAT";
+/// Total byte length of a PeerParty auth ticket proof suffix.
 pub const TICKET_LEN: usize = 4 + 32 + 16 + 64;
 const MAX_TICKET_SCAN: usize = 4096;
 const MAX_TICKET_VERIFY_ATTEMPTS: usize = 8;

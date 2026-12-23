@@ -3,6 +3,7 @@
 //! A textbook implementation, checked against the standard's vectors below; nothing
 //! here relies on SHA-1 resisting collisions.
 
+/// Computes the 20-byte SHA-1 digest of `data`.
 pub fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [
         0x6745_2301,

@@ -116,6 +116,7 @@ pub struct Inet {
 const UDP_BUFFERS: i32 = 1 << 20;
 
 impl Inet {
+    /// Starts the internet layer sockets and background worker threads.
     pub fn start(cfg: Config, host: Arc<dyn Host>) -> io::Result<Inet> {
         let bind = if crate::loopback_only() {
             Ipv4Addr::LOCALHOST
@@ -293,10 +294,12 @@ impl Inet {
         Ok(inet)
     }
 
+    /// Returns the local UDP port bound by this internet layer instance.
     pub fn local_port(&self) -> u16 {
         self.sh.local_port
     }
 
+    /// Returns a redacted snapshot of the internet layer's current state.
     pub fn status(&self) -> Status {
         let mut st = Status {
             room: self.sh.cfg.room.fingerprint(),

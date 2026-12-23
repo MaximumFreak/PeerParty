@@ -215,10 +215,12 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 }
 
 impl Blocklist {
+    /// Default on-disk path for the public-session block list.
     pub fn default_path() -> Option<PathBuf> {
         local_dir().map(|d| d.join("blocked-players.txt"))
     }
 
+    /// Opens a block list backed by `path` (or in-memory when `None`).
     pub fn open(path: Option<PathBuf>) -> Blocklist {
         Blocklist::open_with(
             path,
@@ -245,10 +247,12 @@ impl Blocklist {
         )
     }
 
+    /// Default on-disk path for the friends-only allow list.
     pub fn friends_path() -> Option<PathBuf> {
         local_dir().map(|d| d.join("public-friends.txt"))
     }
 
+    /// Creates an empty in-memory block list not backed by disk.
     pub fn in_memory() -> Blocklist {
         Blocklist::open(None)
     }
@@ -286,6 +290,7 @@ impl Blocklist {
         true
     }
 
+    /// Returns `true` if the normalized fingerprint `fp` is present in the list.
     pub fn is_blocked(&self, fp: &str) -> bool {
         self.st.lock().set.contains_key(fp)
     }
@@ -332,6 +337,7 @@ impl Blocklist {
         Ok(true)
     }
 
+    /// Removes a fingerprint from the list, returning `true` if it was present.
     pub fn remove(&self, fp: &str) -> io::Result<bool> {
         let Some(fp) = normalize_fingerprint(fp) else {
             return Ok(false);
@@ -350,10 +356,12 @@ impl Blocklist {
         Ok(true)
     }
 
+    /// Returns the number of fingerprints currently in the list.
     pub fn len(&self) -> usize {
         self.st.lock().set.len()
     }
 
+    /// Returns `true` if the list contains no fingerprints.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -487,10 +495,12 @@ fn read_pins(p: &Path) -> Vec<(PeerId, [u8; KEY_LEN])> {
 }
 
 impl Pins {
+    /// Default on-disk path for remembered public-session peer keys.
     pub fn default_path() -> Option<PathBuf> {
         local_dir().map(|d| d.join("public-keys.txt"))
     }
 
+    /// Opens a key pin store backed by `path` (or in-memory when `None`).
     pub fn open(path: Option<PathBuf>) -> Pins {
         let pins = Pins {
             path,
@@ -500,6 +510,7 @@ impl Pins {
         pins
     }
 
+    /// Creates an empty in-memory pin store not backed by disk.
     pub fn in_memory() -> Pins {
         Pins::open(None)
     }
@@ -591,6 +602,7 @@ pub fn limit_key(ip: IpAddr) -> IpAddr {
 }
 
 impl RateLimit {
+    /// Creates a per-IP token bucket with the given `burst` capacity and refill rate (`per_sec`).
     pub fn new(burst: f32, per_sec: f32) -> RateLimit {
         RateLimit {
             map: HashMap::new(),
@@ -599,6 +611,7 @@ impl RateLimit {
         }
     }
 
+    /// Consumes one token for `ip` at `now`, returning `false` if rate-limited.
     pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
         let ip = limit_key(ip);
         if !self.map.contains_key(&ip) && self.map.len() >= MAX_TRACKED {
@@ -621,6 +634,7 @@ impl RateLimit {
         }
     }
 
+    /// Returns the number of source addresses currently tracked by the limiter.
     pub fn tracked(&self) -> usize {
         self.map.len()
     }
@@ -630,12 +644,17 @@ impl RateLimit {
 /// list, the key pins and the name to show (`None`: see `our_name`).
 #[derive(Clone)]
 pub struct PublicCfg {
+    /// Long-term identity signing key (`None`: loaded from the identity slot or generated).
     pub key: Option<Arc<IdentityKey>>,
+    /// Block list of rejected peer key fingerprints.
     pub blocked: Arc<Blocklist>,
+    /// Store of previously seen peer identity keys.
     pub pins: Arc<Pins>,
+    /// Optional display name shown to public peers.
     pub name: Option<String>,
     /// Fingerprints let in when `friends_only` (and never held back by a block cooldown).
     pub friends: Arc<Blocklist>,
+    /// When `true`, only keys listed in `friends` may connect.
     pub friends_only: bool,
 }
 

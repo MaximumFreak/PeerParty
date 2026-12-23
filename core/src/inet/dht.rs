@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
+/// Default public BitTorrent DHT bootstrap nodes.
 pub const BOOTSTRAP: &[&str] = &[
     "router.bittorrent.com:6881",
     "dht.transmissionbt.com:6881",
@@ -22,13 +23,18 @@ pub const BOOTSTRAP: &[&str] = &[
 /// A bencoded value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum B {
+    /// Bencoded signed integer.
     Int(i64),
+    /// Bencoded byte string.
     Bytes(Vec<u8>),
+    /// Bencoded list.
     List(Vec<B>),
+    /// Bencoded dictionary with lexicographically ordered keys.
     Dict(BTreeMap<Vec<u8>, B>),
 }
 
 impl B {
+    /// Appends the bencoded representation of `self` to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         match self {
             B::Int(i) => out.extend_from_slice(format!("i{i}e").as_bytes()),
@@ -54,6 +60,7 @@ impl B {
         }
     }
 
+    /// Encodes `self` into a newly allocated byte vector.
     pub fn to_vec(&self) -> Vec<u8> {
         let mut v = Vec::new();
         self.encode(&mut v);
@@ -67,6 +74,7 @@ impl B {
         rest.is_empty().then_some(v)
     }
 
+    /// Looks up `key` if `self` is a bencoded dictionary.
     pub fn get(&self, key: &str) -> Option<&B> {
         match self {
             B::Dict(d) => d.get(key.as_bytes()),
@@ -74,6 +82,7 @@ impl B {
         }
     }
 
+    /// Returns the inner byte slice if `self` is a bencoded byte string.
     pub fn bytes(&self) -> Option<&[u8]> {
         match self {
             B::Bytes(b) => Some(b),
@@ -82,6 +91,7 @@ impl B {
     }
 }
 
+/// Constructs a bencoded dictionary from string-keyed pairs.
 pub fn dict(pairs: Vec<(&str, B)>) -> B {
     B::Dict(
         pairs
@@ -152,6 +162,7 @@ pub fn compact(addr: &[u8]) -> Option<SocketAddr> {
     (port != 0 && !ip.is_unspecified()).then(|| SocketAddr::V4(SocketAddrV4::new(ip, port)))
 }
 
+/// Encodes an IPv4 socket address in BEP 5's 6-byte compact form.
 pub fn to_compact(addr: SocketAddrV4) -> [u8; 6] {
     let mut c = [0u8; 6];
     c[..4].copy_from_slice(&addr.ip().octets());
@@ -236,10 +247,15 @@ struct Pending {
 /// How a lookup went, for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Done {
+    /// Lookup identifier returned by `Dht::lookup`.
     pub id: u64,
+    /// 20-byte info-hash queried by the lookup.
     pub target: [u8; 20],
+    /// Number of DHT nodes that replied.
     pub replied: usize,
+    /// Number of peer addresses returned in `values`.
     pub values: usize,
+    /// Number of nodes we sent `announce_peer` to.
     pub announced: usize,
     /// Dead cached nodes dropped during this lookup.
     pub evicted: usize,
@@ -252,6 +268,7 @@ pub struct Done {
 /// An `announce_peer` due: to, topic, port, token, lookup id.
 type Announce = (SocketAddr, [u8; 20], u16, Vec<u8>, u64);
 
+/// Read-only BitTorrent mainline DHT client (BEP 5, BEP 42, BEP 43).
 pub struct Dht {
     id: [u8; 20],
     seeds: Vec<SocketAddr>,
@@ -293,6 +310,7 @@ fn public(addr: &SocketAddr) -> bool {
 }
 
 impl Dht {
+    /// Creates a new DHT client seeded with `seeds` and `cached` nodes.
     pub fn new(seeds: Vec<SocketAddr>, cached: Vec<([u8; 20], SocketAddr)>) -> Dht {
         Dht {
             id: super::crypto::random_array(),
@@ -312,6 +330,7 @@ impl Dht {
         }
     }
 
+    /// Replaces the bootstrap seed addresses used for new lookups.
     pub fn set_seeds(&mut self, seeds: Vec<SocketAddr>) {
         self.seeds = seeds;
     }
@@ -321,6 +340,7 @@ impl Dht {
         self.nodes.clone()
     }
 
+    /// Returns `true` if at least one lookup is currently in progress.
     pub fn busy(&self) -> bool {
         !self.lookups.is_empty()
     }
@@ -613,6 +633,7 @@ impl Dht {
         }
     }
 
+    /// Drains queued outbound DHT datagrams to send on the UDP socket.
     pub fn drain_out(&mut self) -> Vec<(SocketAddr, Vec<u8>)> {
         std::mem::take(&mut self.out)
     }
@@ -628,6 +649,7 @@ impl Dht {
 /// is the whole DHT, so lookups settle after one round.
 #[cfg(any(test, feature = "test-util"))]
 pub struct TestNode {
+    /// Synthetic 20-byte node identifier returned in DHT replies.
     pub id: [u8; 20],
     peers: HashMap<[u8; 20], Vec<SocketAddr>>,
 }

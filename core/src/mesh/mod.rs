@@ -60,6 +60,7 @@ use transport::{Transport, handshake};
 use crate::id::PeerId;
 use crate::wire::{Beacon, Msg, VERSION};
 
+/// Default UDP port for LAN discovery beacons.
 pub const DISCOVERY_PORT: u16 = 47590;
 const BEACON_EVERY: Duration = Duration::from_secs(1);
 /// How often the beacon thread looks at this PC's networks again (`subnet_broadcasts`).

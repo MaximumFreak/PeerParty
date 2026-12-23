@@ -19,6 +19,7 @@ const CHECK_CHARS: usize = 2;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const PREFIX: &str = "PP1";
 
+/// Shared 120-bit room secret encoded as a Crockford base32 code with a check suffix.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RoomCode {
     secret: [u8; SECRET_LEN],
@@ -87,6 +88,7 @@ fn check(secret: &[u8; SECRET_LEN]) -> [u8; CHECK_CHARS] {
 }
 
 impl RoomCode {
+    /// Generates a new cryptographically random room code.
     pub fn generate() -> RoomCode {
         let mut secret = [0u8; SECRET_LEN];
         super::crypto::random(&mut secret);
@@ -187,6 +189,7 @@ impl RoomCode {
         }
     }
 
+    /// Returns `true` if this is the shared public-sessions room code.
     pub fn is_public(&self) -> bool {
         // Worked out once: it's asked every few hundred milliseconds.
         static PUBLIC: std::sync::OnceLock<[u8; SECRET_LEN]> = std::sync::OnceLock::new();

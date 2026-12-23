@@ -227,6 +227,7 @@ impl Lan {
             .map(|h| h.lobby.clone())
     }
 
+    /// Returns whether this copy currently owns the lobby `id`.
     pub fn is_owner(&self, id: &str) -> bool {
         let s = self.inner.state.lock();
         s.lobbies.get(id).is_some_and(|h| h.role == Role::Hosting)
@@ -473,6 +474,7 @@ impl Lan {
         Ok(())
     }
 
+    /// Removes `target` from lobby `id` (owner only).
     pub fn kick(&self, id: &str, target: PeerId) -> Result<(), LobbyError> {
         let mut s = self.inner.state.lock();
         let held = s.lobbies.get_mut(id).ok_or(LobbyError::NotFound)?;
@@ -498,6 +500,7 @@ impl Lan {
         Ok(())
     }
 
+    /// Transfers ownership of lobby `id` to `target` (owner only).
     pub fn promote(&self, id: &str, target: PeerId) -> Result<(), LobbyError> {
         let mut s = self.inner.state.lock();
         let held = s.lobbies.get_mut(id).ok_or(LobbyError::NotFound)?;

@@ -5,6 +5,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+/// RFC 5389 STUN magic cookie bytes.
 pub const COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
 const BINDING_REQUEST: u16 = 0x0001;
 const BINDING_RESPONSE: u16 = 0x0101;
@@ -13,12 +14,14 @@ const XOR_MAPPED_ADDRESS: u16 = 0x0020;
 /// The pre-RFC 5389 number some old servers still use.
 const XOR_MAPPED_ADDRESS_OLD: u16 = 0x8020;
 
+/// Default public STUN servers queried to discover our mapped address and NAT type.
 pub const SERVERS: &[&str] = &[
     "stun.l.google.com:19302",
     "stun1.l.google.com:19302",
     "stun.cloudflare.com:3478",
 ];
 
+/// Encodes a 20-byte STUN Binding Request with transaction id `txid`.
 pub fn request(txid: &[u8; 12]) -> Vec<u8> {
     let mut b = Vec::with_capacity(20);
     b.extend_from_slice(&BINDING_REQUEST.to_be_bytes());
@@ -94,6 +97,7 @@ fn address(v: &[u8], xor: Option<&[u8]>) -> Option<SocketAddr> {
 /// What the answers say about our NAT.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Nat {
+    /// Not enough STUN responses to classify the NAT.
     #[default]
     Unknown,
     /// The internet sees our own address: no NAT in the way.
@@ -166,6 +170,7 @@ impl Nat {
         out
     }
 
+    /// Human-readable description of the classified NAT behavior.
     pub fn describe(self) -> &'static str {
         match self {
             Nat::Unknown => "unknown",

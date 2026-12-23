@@ -87,7 +87,9 @@ pub(super) fn voice_socket(socket: &str) -> bool {
 /// is turned on (`Lan::set_public_voice`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelKind {
+    /// General game/application traffic.
     Data,
+    /// Voice or party chat traffic (`rtc:*`).
     Voice,
 }
 
@@ -144,6 +146,7 @@ pub(super) fn cap_presence(kv: &mut Vec<(String, String)>) {
 /// namespace and refuses anything past that itself; every other lobby stays here.
 pub(super) const PUBLIC_ATTRS: usize = 100;
 pub(super) const PUBLIC_KEY_BYTES: usize = 256;
+/// Default maximum byte length of a public lobby attribute value.
 pub const PUBLIC_VALUE_BYTES: usize = 1000;
 /// The most `allow_longer_public_values` will grant one namespace.
 pub const PUBLIC_VALUE_BYTES_LONG: usize = 10_000;
