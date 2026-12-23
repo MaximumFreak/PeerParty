@@ -92,6 +92,43 @@ fn event_table_clear_after_create_is_observed_live() {
 }
 
 #[test]
+fn uninitialized_event_table_garbage_pointers_are_ignored() {
+    let _g = crate::test_guard();
+    // Simulate a caller passing uninitialized heap memory (both a valid RW heap
+    // address and an unmapped high address) in event tables that were never populated.
+    let heap_buf = Box::new([0u8; 64]);
+    let heap_addr = (&*heap_buf as *const [u8; 64]) as usize;
+    let unmapped = if cfg!(target_pointer_width = "64") {
+        0xffff_ffff_0000_0004u64 as usize
+    } else {
+        0xffff_0004usize
+    };
+    let mut user_ev = [heap_addr];
+    let mut rel_ev = [unmapped, heap_addr];
+    let mut net_ev = [heap_addr, unmapped];
+
+    let mut params = DiscordCreateParams {
+        client_id: 780,
+        user_events: user_ev.as_mut_ptr().cast(),
+        relationship_events: rel_ev.as_mut_ptr().cast(),
+        network_events: net_ev.as_mut_ptr().cast(),
+        ..Default::default()
+    };
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        // SAFETY: `params` and `core` are valid stack locals.
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    // SAFETY: `core` was initialized by `create_core` and is destroyed at the end of this block.
+    unsafe {
+        assert_eq!(((*core).run_callbacks)(core), DISCORD_RESULT_OK);
+        ((*core).destroy)(core);
+    }
+}
+
+#[test]
 fn overlay_toggle_reads_event_table_on_run_callbacks() {
     let _g = crate::test_guard();
     static TOGGLE_FIRED: AtomicBool = AtomicBool::new(false);
