@@ -10,8 +10,10 @@ pub use peerparty_protocol::detect::{
 };
 
 /// Maximum subfolder depth walked from a game's root folder (reaches Unreal's
-/// `Engine/Binaries/ThirdParty/Steamworks/<ver>/Win64` at depth 5).
-const MAX_DEPTH: usize = 5;
+/// `Engine/Binaries/ThirdParty/Steamworks/<ver>/Win64` at depth 5 and plugin SDK
+/// binaries such as `Game/Plugins/<Sdk>/Binaries/ThirdParty/<Lib>/Win64/Release`
+/// at depth 7).
+const MAX_DEPTH: usize = 7;
 
 /// Cap on directory entries visited per game so huge asset trees never stall scanning.
 const MAX_ENTRIES: usize = 4000;
@@ -218,20 +220,28 @@ mod tests {
         let root = temp_root("depth");
         let exe = root.join("SampleGame.exe");
         fs::write(&exe, b"MZ").unwrap();
-        // Depth 6 exceeds MAX_DEPTH (5).
-        let deep = root
+        // Depth 7 is within MAX_DEPTH (7) and must be discovered.
+        let at_limit = root
             .join("a")
             .join("b")
             .join("c")
             .join("d")
             .join("e")
-            .join("f");
-        fs::create_dir_all(&deep).unwrap();
-        fs::write(deep.join("steam_api64.dll"), b"").unwrap();
+            .join("f")
+            .join("g");
+        // Depth 8 exceeds MAX_DEPTH (7) and must be skipped.
+        let beyond = at_limit.join("h");
+        fs::create_dir_all(&beyond).unwrap();
+        fs::write(beyond.join("EOSSDK-Win64-Shipping.dll"), b"").unwrap();
 
         let info = inspect(&exe, &root);
         assert!(info.sdks.is_empty());
         assert!(!info.is_multiplayer_ready());
+
+        fs::write(at_limit.join("steam_api64.dll"), b"").unwrap();
+        let info = inspect(&exe, &root);
+        assert_eq!(info.sdks, vec![DetectedSdk::Steamworks]);
+        assert!(info.is_multiplayer_ready());
         let _ = fs::remove_dir_all(&root);
     }
 }

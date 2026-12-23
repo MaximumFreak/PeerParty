@@ -171,13 +171,14 @@ const MARKER: &str = "SingleInstanceMutex";
 /// Names of SDKs', Windows' and PeerParty's own objects, never renamed (lower case, as
 /// prefixes of the name after any `Global\` / `Local\`): a game's program name inside
 /// one (`game.exe` and `GameInput...`) doesn't make it a single-instance check.
-const NEVER: [&str; 14] = [
+const NEVER: [&str; 15] = [
     "steam",
     "valve",
     "galaxy",
     "gog",
     "eos",
     "epic",
+    "easyanticheat",
     "peerparty",
     "playfab",
     "msctf",
@@ -555,6 +556,9 @@ fn rename(name: *const u16, api: &str, by_caller: bool) -> Option<Vec<u16>> {
     // CreateMutexW may reach CreateMutexExW internally; rename only once.
     if text.is_empty() || text.contains("-peerparty-") {
         return None;
+    }
+    if crate::watch::sdk::is_anticheat_sync(&text) {
+        crate::watch::stop(&format!("anti-cheat sync object {text}"));
     }
     // SAFETY: `GetCurrentProcessId` is always safe to call.
     let pid = unsafe { GetCurrentProcessId() };
