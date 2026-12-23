@@ -12,10 +12,6 @@ pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys};
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) use peerparty_hook_rt::host::swap;
-#[cfg_attr(
-    not(target_arch = "x86_64"),
-    expect(unused_imports, reason = "used only on x86_64 targets")
-)]
 pub(crate) use peerparty_hook_rt::host::{ipc, net};
 
 /// Cross-SDK bridge wired by `peerparty_hook` for UGS activation checks.
@@ -33,10 +29,6 @@ pub(crate) mod ugs {
         peerparty_hook_rt::host::bridge::<super::UgsBridge>().is_some_and(|b| (b.wanted)())
     }
 }
-#[cfg_attr(
-    not(target_arch = "x86_64"),
-    expect(unused_imports, reason = "used only on x86_64 targets")
-)]
 pub(crate) use peerparty_hook_window as window;
 
 mod voice;
