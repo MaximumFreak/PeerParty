@@ -73,6 +73,11 @@ const DXGI_PRESENT_TEST: u32 = 0x1;
 const DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT: u32 = 0x1;
 const DXGI_MODE_ROTATION_IDENTITY: u32 = 1;
 
+/// Minimum swapchain dimension eligible for zero-copy virtualization.
+/// Smaller helper/probe swapchains (such as 1x1 dummy windows created on
+/// background threads) fall through to DXGI so they neither trigger
+/// `CreateSharedHandle` on unsuited devices nor displace the main ring.
+const MIN_DIMENSION: u32 = 16;
 const MAX_DIMENSION: u32 = 16_384;
 const GENERIC_ALL: u32 = 0x1000_0000;
 const STATE_COMMON: u32 = 0;

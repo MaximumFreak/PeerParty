@@ -77,6 +77,33 @@ fn eligibility_checks_flip_model_d3d12_descriptors() {
         !is_eligible_desc(&base, 0x1234, 1280, MAX_DIMENSION + 1),
         "oversized rejected"
     );
+    for (w, h) in [
+        (1, 1),
+        (2, 2),
+        (8, 8),
+        (MIN_DIMENSION - 1, MIN_DIMENSION - 1),
+        (1, 720),
+        (1280, 1),
+        (MIN_DIMENSION - 1, 720),
+        (1280, MIN_DIMENSION - 1),
+    ] {
+        assert!(
+            !is_eligible_desc(&base, 0x1234, w, h),
+            "D3D12 rejects tiny {w}x{h} dummy/probe swapchain"
+        );
+        assert!(
+            !is_eligible_d3d11_desc(&base, 0x1234, w, h),
+            "D3D11 rejects tiny {w}x{h} dummy/probe swapchain"
+        );
+    }
+    assert!(
+        is_eligible_desc(&base, 0x1234, MIN_DIMENSION, MIN_DIMENSION),
+        "D3D12 accepts MIN_DIMENSION boundary"
+    );
+    assert!(
+        is_eligible_d3d11_desc(&base, 0x1234, MIN_DIMENSION, MIN_DIMENSION),
+        "D3D11 accepts MIN_DIMENSION boundary"
+    );
 
     let mut msaa = base;
     msaa.sample_count = 4;
