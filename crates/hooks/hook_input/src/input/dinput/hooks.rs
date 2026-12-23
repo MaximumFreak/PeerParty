@@ -17,7 +17,8 @@ use super::device_hooks::{
 };
 use super::state::{DETOURS, Dev, Kind, STATE, allow_standby_guid, dev, probe_dev};
 use crate::input::{
-    GLOBALS, Policy, arm, arm_detour, device, hook_slot, module, proc_addr, release, slot, topology,
+    GLOBALS, Policy, arm, arm_detour, device, hook_slot, hook_target, module, proc_addr, release,
+    slot, topology,
 };
 use crate::log;
 use peerparty_protocol::input_shm::InputSnapshot;
@@ -143,8 +144,11 @@ fn hook_existing() -> usize {
         // IDirectInput8::CreateDevice (slot 3), the real one when hooked.
         let mut dev_ptr = 0usize;
         let made = match real_create_device(di) {
-            // SAFETY: `di` is a live `IDirectInput8` pointer; calls the real `CreateDevice` trampoline.
-            Some(h) => unsafe { h.call(di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0) },
+            // SAFETY: `target_di` matches `h`'s unwrapped `CreateDevice` implementation (either
+            // `di` itself or its inner COM object) and outlives this synchronous call.
+            Some((target_di, h)) => unsafe {
+                h.call(target_di, &GUID_SYS_KEYBOARD, &mut dev_ptr, 0)
+            },
             // SAFETY: Slot 3 of `IDirectInput8` matches `CreateDevice`.
             None => unsafe {
                 std::mem::transmute::<usize, CreateDevice>(slot(di, 3))(
@@ -177,16 +181,17 @@ fn hook_existing() -> usize {
     n
 }
 
-/// The hook of `di`'s interface's `CreateDevice` (its `call` is the real one), once hooked.
-fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>> {
-    let at = hook_slot(di, 3);
+/// The `(effective_this, hook)` of `di`'s interface's `CreateDevice` (its `call` is the
+/// real one), once hooked.
+fn real_create_device(di: usize) -> Option<(usize, &'static GenericDetour<CreateDevice>)> {
+    let (target_di, at) = hook_target(di, 3);
     let i = DETOURS
         .create_device
         .addrs
         .lock()
         .iter()
         .position(|a| *a == at)?;
-    DETOURS.create_device.hooks[i].get()
+    Some((target_di, DETOURS.create_device.hooks[i].get()?))
 }
 
 fn input_vtable_slots(di: usize) -> [usize; 2] {
@@ -482,12 +487,13 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     let Policy::Virtual(snap) = topology() else {
         return false;
     };
-    let Some(real) = real_create_device(ctx.di) else {
+    let Some((target_di, real)) = real_create_device(ctx.di) else {
         return false;
     };
     let mut d = 0usize;
-    // SAFETY: `ctx.di` is a live `IDirectInput` interface and `guid` is valid for the duration of `enum_one`.
-    if unsafe { real.call(ctx.di, guid, &mut d, 0) } < 0 || d == 0 {
+    // SAFETY: `target_di` matches `real`'s unwrapped `CreateDevice` implementation (either `ctx.di`
+    // itself or its inner COM object) and `guid` is valid for the duration of `enum_one`.
+    if unsafe { real.call(target_di, guid, &mut d, 0) } < 0 || d == 0 {
         return false;
     }
     let info = probe_dev(d);
