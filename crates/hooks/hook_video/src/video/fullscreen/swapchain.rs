@@ -225,14 +225,10 @@ pub fn install_dxgi(swap: usize) -> usize {
 
 /// A swap chain was made: what's known of the one before at its address goes (a
 /// fullscreen one's wish too: a windowed one made at the same address isn't it).
-fn made_swap(swap: usize, device: usize) {
+pub(super) fn made_swap(swap: usize, device: usize) {
     wanted(swap, false);
     crate::video::dxgi::forget(swap);
     crate::video::d3d12::note_swap(swap, device);
-    STATE
-        .atomics
-        .composition_refused
-        .store(false, Ordering::Relaxed);
 }
 
 /// Records a newly created swap chain, clearing stale state for its address before
@@ -244,6 +240,10 @@ pub(super) fn finish_create(
     dims: Option<(u32, u32, usize)>,
 ) {
     made_swap(swap, device);
+    STATE
+        .atomics
+        .composition_refused
+        .store(false, Ordering::Release);
     if want_fs {
         wanted(swap, true);
     }
@@ -553,9 +553,9 @@ crate::sys::ffi::ffi_fn! {
         out: *mut usize,
     ) -> i32 {
         let in_pane = crate::window::in_pane();
-        let refused = &STATE.atomics.composition_refused;
-        if let Some(hr) = reject_composition_swapchain(in_pane, refused.load(Ordering::Relaxed)) {
-            refused.store(true, Ordering::Relaxed);
+        let already_refused =
+            in_pane && STATE.atomics.composition_refused.swap(true, Ordering::AcqRel);
+        if let Some(hr) = reject_composition_swapchain(in_pane, already_refused) {
             if !out.is_null() {
                 // SAFETY: `out` was checked non-null above.
                 unsafe { out.write(0) };
@@ -567,14 +567,14 @@ crate::sys::ffi::ffi_fn! {
             .create_for_composition
             // SAFETY: `real` is the original `CreateSwapChainForComposition` trampoline; forwarding args verbatim.
             .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, output, out) });
-        if in_pane && hr >= 0 && !out.is_null() {
+        if hr >= 0 && !out.is_null() {
             // SAFETY: `out` is non-null and holds the swap chain the successful call returned.
             made_swap(unsafe { out.read() }, device);
-            // The game asks for another at each resize, still without a fallback.
-            refused.store(true, Ordering::Relaxed);
-            crate::log_throttled!(1, |_| {
-                log!("video: the game has no fallback for its composition swap chain: it gets one, and its frames are copied from it");
-            });
+            if in_pane {
+                crate::log_throttled!(1, |_| {
+                    log!("video: the game has no fallback for its composition swap chain: it gets one, and its frames are copied from it");
+                });
+            }
         }
         hr
     }
