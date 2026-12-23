@@ -48,6 +48,7 @@ DOC_CRATES_LINUX = frozenset({
     "peerparty_protocol",
     "peerparty_vk_proto",
     "peerparty_core",
+    "peerparty_hook_rt",
     "peerparty_rt",
     "peerparty_scan",
     "peerparty_sys",
@@ -59,6 +60,11 @@ DOC_CRATES_LINUX = frozenset({
     "peerparty_perf",
     "peerparty_input",
     "peerparty_gfx",
+})
+DOCTEST_CRATES = frozenset({
+    "peerparty_base",
+    "peerparty_protocol",
+    "peerparty_vk_proto",
 })
 
 
@@ -133,6 +139,14 @@ def detect_nextest() -> bool:
     return shutil.which("cargo-nextest") is not None
 
 
+def detect_cargo_deny() -> bool:
+    return shutil.which("cargo-deny") is not None
+
+
+def detect_cargo_machete() -> bool:
+    return shutil.which("cargo-machete") is not None
+
+
 def build_plan(
     graph: wg.WorkspaceGraph,
     *,
@@ -143,6 +157,11 @@ def build_plan(
     skip_tests: bool,
     has_nextest: bool,
     has_i686_target: bool,
+    no_cargo: bool = False,
+    has_cargo_deny: bool = False,
+    has_cargo_machete: bool = False,
+    skip_deny: bool = False,
+    skip_machete: bool = False,
     python_exe: str = sys.executable,
 ) -> tuple[dict[str, object], list[Step], list[str]]:
     """Build the ordered CI-parity verification step list without executing anything."""
@@ -166,9 +185,43 @@ def build_plan(
             "tools-tests",
             (python_exe, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py", "-v"),
         ),
-        Step("rustfmt", ("cargo", "fmt", "--all", "--", "--check")),
     ]
     warnings: list[str] = []
+
+    if no_cargo:
+        return plan, steps, warnings
+
+    steps.append(Step("rustfmt", ("cargo", "fmt", "--all", "--", "--check")))
+
+    if not skip_deny:
+        if has_cargo_deny:
+            steps.append(
+                Step(
+                    "cargo-deny",
+                    (
+                        "cargo",
+                        "deny",
+                        "check",
+                        "licenses",
+                        "bans",
+                        "sources",
+                        "advisories",
+                        "--locked",
+                    ),
+                )
+            )
+        else:
+            warnings.append(
+                "Skipping cargo-deny: `cargo-deny` is not installed on PATH."
+            )
+
+    if not skip_machete:
+        if has_cargo_machete:
+            steps.append(Step("cargo-machete", ("cargo", "machete")))
+        else:
+            warnings.append(
+                "Skipping cargo-machete: `cargo-machete` is not installed on PATH."
+            )
 
     is_windows = platform_name.startswith("win")
     is_linux = platform_name.startswith("linux")
@@ -314,6 +367,15 @@ def build_plan(
                         cargo_env,
                     )
                 )
+            doctest_pkgs = [p for p in core_pkgs if p in DOCTEST_CRATES]
+            if doctest_pkgs:
+                steps.append(
+                    Step(
+                        "doctests",
+                        ("cargo", "test", "--doc", "--locked", *_pkg_args(doctest_pkgs)),
+                        cargo_env,
+                    )
+                )
     elif is_linux:
         pkgs = [*core_pkgs, *linux_pkgs]
         if pkgs:
@@ -376,19 +438,37 @@ def build_plan(
                     cargo_env,
                 )
             )
+            doctest_pkgs = [p for p in pkgs if p in DOCTEST_CRATES]
+            if doctest_pkgs:
+                steps.append(
+                    Step(
+                        "doctests",
+                        ("cargo", "test", "--doc", "--locked", *_pkg_args(doctest_pkgs)),
+                        cargo_env,
+                    )
+                )
     else:
         warnings.append(f"Unsupported platform `{platform_name}`: ran hygiene, tools-tests, and rustfmt only.")
 
     return plan, steps, warnings
 
 
-def build_fix_steps(python_exe: str = sys.executable) -> list[Step]:
+def build_fix_steps(
+    python_exe: str = sys.executable,
+    *,
+    no_cargo: bool = False,
+) -> list[Step]:
     """Return auto-fix steps executed before verification when `--fix` is supplied."""
-    return [
-        Step("fix-fmt", ("cargo", "fmt", "--all")),
-        Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")),
-        Step("fix-baseline", (python_exe, "tools/hygiene_check.py", "--tighten-baseline")),
-    ]
+    steps: list[Step] = []
+    if not no_cargo:
+        steps.append(Step("fix-fmt", ("cargo", "fmt", "--all")))
+    steps.extend(
+        [
+            Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")),
+            Step("fix-baseline", (python_exe, "tools/hygiene_check.py", "--tighten-baseline")),
+        ]
+    )
+    return steps
 
 
 def _format_cmd(cmd: tuple[str, ...]) -> str:
@@ -533,6 +613,12 @@ def build_wsl_command(
         cmd.extend(["--base", args.base])
     if args.no_x86:
         cmd.append("--no-x86")
+    if args.no_cargo:
+        cmd.append("--no-cargo")
+    if args.skip_deny:
+        cmd.append("--skip-deny")
+    if args.skip_machete:
+        cmd.append("--skip-machete")
     if args.skip_tests:
         cmd.append("--skip-tests")
     if args.fix:
@@ -613,6 +699,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--base", default="origin/main", help="Git base ref for --changed (default: origin/main)")
     parser.add_argument("--no-x86", action="store_true", help="Skip i686-pc-windows-msvc clippy")
+    parser.add_argument(
+        "--no-cargo",
+        action="store_true",
+        help="Run only non-Cargo hygiene, tools tests, and fixes without invoking Cargo",
+    )
+    parser.add_argument("--skip-deny", action="store_true", help="Skip optional cargo-deny check")
+    parser.add_argument("--skip-machete", action="store_true", help="Skip optional cargo-machete check")
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
     parser.add_argument("--fix", action="store_true", help="Auto-format, regenerate architecture map, and tighten baselines before checks")
     parser.add_argument("--dry-run", action="store_true", help="Print planned steps without running them")
@@ -627,9 +720,9 @@ def main(argv: list[str] | None = None) -> int:
         force_linux=args.linux,
     )
 
-    if not args.dry_run and target_platform == "linux" and host_platform.startswith("win"):
+    if not args.no_cargo and not args.dry_run and target_platform == "linux" and host_platform.startswith("win"):
         return dispatch_to_wsl(root, args, as_json=args.as_json)
-    if not args.dry_run and target_platform.startswith("win") and not host_platform.startswith("win"):
+    if not args.no_cargo and not args.dry_run and target_platform.startswith("win") and not host_platform.startswith("win"):
         return _emit_error(
             f"Cannot execute --platform {target_platform} verification on host platform "
             f"`{host_platform}`. Run on Windows or pass `--platform {target_platform} --dry-run` "
@@ -641,10 +734,18 @@ def main(argv: list[str] | None = None) -> int:
     graph = wg.load_workspace(root)
     run_all = bool(args.all)
     changed_files = None if run_all else detect_changed_files(root, args.base)
-    has_nextest = detect_nextest()
-    has_i686 = (
-        not args.no_x86 and target_platform.startswith("win") and host_platform.startswith("win")
-    ) and detect_i686_target()
+    if args.no_cargo:
+        has_nextest = False
+        has_i686 = False
+        has_cargo_deny = False
+        has_cargo_machete = False
+    else:
+        has_nextest = detect_nextest()
+        has_i686 = (
+            not args.no_x86 and target_platform.startswith("win") and host_platform.startswith("win")
+        ) and detect_i686_target()
+        has_cargo_deny = False if args.skip_deny else detect_cargo_deny()
+        has_cargo_machete = False if args.skip_machete else detect_cargo_machete()
 
     plan, steps, warnings = build_plan(
         graph,
@@ -655,9 +756,14 @@ def main(argv: list[str] | None = None) -> int:
         skip_tests=args.skip_tests,
         has_nextest=has_nextest,
         has_i686_target=has_i686,
+        no_cargo=args.no_cargo,
+        has_cargo_deny=has_cargo_deny,
+        has_cargo_machete=has_cargo_machete,
+        skip_deny=args.skip_deny,
+        skip_machete=args.skip_machete,
     )
     if args.fix:
-        steps = [*build_fix_steps(), *steps]
+        steps = [*build_fix_steps(no_cargo=args.no_cargo), *steps]
 
     if args.dry_run:
         if args.as_json:

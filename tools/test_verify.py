@@ -34,6 +34,8 @@ class VerifyPlanTests(unittest.TestCase):
             skip_tests=False,
             has_nextest=True,
             has_i686_target=True,
+            skip_deny=True,
+            skip_machete=True,
             python_exe="python",
         )
         self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "rustfmt"])
@@ -49,6 +51,8 @@ class VerifyPlanTests(unittest.TestCase):
             skip_tests=False,
             has_nextest=True,
             has_i686_target=True,
+            skip_deny=True,
+            skip_machete=True,
             python_exe="python",
         )
         names = [s.name for s in steps]
@@ -72,6 +76,8 @@ class VerifyPlanTests(unittest.TestCase):
             skip_tests=True,
             has_nextest=False,
             has_i686_target=False,
+            skip_deny=True,
+            skip_machete=True,
             python_exe="python",
         )
         self.assertNotIn("clippy-x86", [s.name for s in steps])
@@ -89,6 +95,8 @@ class VerifyPlanTests(unittest.TestCase):
             skip_tests=False,
             has_nextest=False,
             has_i686_target=True,
+            skip_deny=True,
+            skip_machete=True,
             python_exe="python",
         )
         names = [s.name for s in steps]
@@ -104,6 +112,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "clippy-app",
                 "bin-check",
                 "tests",
+                "doctests",
             ],
         )
         by_name = {s.name: s for s in steps}
@@ -112,6 +121,10 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("-D", by_name["clippy-app"].cmd)
         self.assertIn("dead_code", by_name["clippy-app"].cmd)
         self.assertEqual(by_name["tests"].cmd[:2], ("cargo", "test"))
+        self.assertEqual(by_name["doctests"].cmd[:4], ("cargo", "test", "--doc", "--locked"))
+        self.assertIn("peerparty_base", by_name["doctests"].cmd)
+        self.assertIn("peerparty_protocol", by_name["doctests"].cmd)
+        self.assertIn("peerparty_vk_proto", by_name["doctests"].cmd)
 
     def test_linux_all_plans_linux_clippy_bin_check_and_tests(self) -> None:
         _, steps, warnings = verify.build_plan(
@@ -123,16 +136,29 @@ class VerifyPlanTests(unittest.TestCase):
             skip_tests=False,
             has_nextest=True,
             has_i686_target=False,
+            skip_deny=True,
+            skip_machete=True,
             python_exe="python3",
         )
         self.assertEqual(
             [s.name for s in steps],
-            ["hygiene", "tools-tests", "rustfmt", "clippy-linux", "doc-check", "bin-check", "tests"],
+            [
+                "hygiene",
+                "tools-tests",
+                "rustfmt",
+                "clippy-linux",
+                "doc-check",
+                "bin-check",
+                "tests",
+                "doctests",
+            ],
         )
         self.assertEqual(warnings, [])
         by_name = {s.name: s for s in steps}
         self.assertNotIn("peerparty_hook", by_name["tests"].cmd)
         self.assertIn("peerparty_vk_layer", by_name["tests"].cmd)
+        self.assertEqual(by_name["doctests"].cmd[:4], ("cargo", "test", "--doc", "--locked"))
+        self.assertIn("peerparty_base", by_name["doctests"].cmd)
 
     def test_rt_change_schedules_doc_check_on_windows_and_linux(self) -> None:
         _, win_steps, _ = verify.build_plan(
@@ -258,6 +284,8 @@ class VerifyPlanTests(unittest.TestCase):
             with (
                 mock.patch.object(verify.os, "name", "nt"),
                 mock.patch.object(verify, "detect_nextest", return_value=False),
+                mock.patch.object(verify, "detect_cargo_deny", return_value=False),
+                mock.patch.object(verify, "detect_cargo_machete", return_value=False),
                 mock.patch.object(verify, "detect_i686_target") as mock_i686,
                 contextlib.redirect_stdout(buf),
             ):
@@ -270,8 +298,109 @@ class VerifyPlanTests(unittest.TestCase):
             names = [s["name"] for s in data["steps"]]
             self.assertEqual(
                 names,
-                ["hygiene", "tools-tests", "rustfmt", "clippy-linux", "doc-check", "bin-check", "tests"],
+                [
+                    "hygiene",
+                    "tools-tests",
+                    "rustfmt",
+                    "clippy-linux",
+                    "doc-check",
+                    "bin-check",
+                    "tests",
+                    "doctests",
+                ],
             )
+            self.assertEqual(len(data["warnings"]), 2)
+            self.assertTrue(any("cargo-deny" in w for w in data["warnings"]))
+            self.assertTrue(any("cargo-machete" in w for w in data["warnings"]))
+
+    def test_no_cargo_plan_and_fix_steps(self) -> None:
+        _, steps, warnings = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=True,
+            skip_tests=False,
+            has_nextest=True,
+            has_i686_target=True,
+            no_cargo=True,
+            has_cargo_deny=True,
+            has_cargo_machete=True,
+            python_exe="python3",
+        )
+        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests"])
+        self.assertEqual(warnings, [])
+
+        fix_steps = verify.build_fix_steps("python3", no_cargo=True)
+        self.assertEqual([s.name for s in fix_steps], ["fix-map", "fix-baseline"])
+
+    def test_optional_cargo_deny_and_machete_plan(self) -> None:
+        _, steps_present, warnings_present = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["README.md"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            has_cargo_deny=True,
+            has_cargo_machete=True,
+            python_exe="python3",
+        )
+        self.assertEqual(
+            [s.name for s in steps_present],
+            ["hygiene", "tools-tests", "rustfmt", "cargo-deny", "cargo-machete"],
+        )
+        self.assertEqual(warnings_present, [])
+        by_name = {s.name: s for s in steps_present}
+        self.assertEqual(
+            by_name["cargo-deny"].cmd,
+            ("cargo", "deny", "check", "licenses", "bans", "sources", "advisories", "--locked"),
+        )
+        self.assertEqual(by_name["cargo-machete"].cmd, ("cargo", "machete"))
+
+        _, steps_missing, warnings_missing = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["README.md"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            has_cargo_deny=False,
+            has_cargo_machete=False,
+            python_exe="python3",
+        )
+        self.assertEqual([s.name for s in steps_missing], ["hygiene", "tools-tests", "rustfmt"])
+        self.assertEqual(len(warnings_missing), 2)
+
+    def test_doc_crates_linux_includes_hook_rt(self) -> None:
+        self.assertIn("peerparty_hook_rt", verify.DOC_CRATES_LINUX)
+
+    def test_main_no_cargo_skips_detectors_and_wsl(self) -> None:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "nt"),
+            mock.patch.object(verify, "dispatch_to_wsl") as mock_wsl,
+            mock.patch.object(verify, "detect_nextest") as mock_nextest,
+            mock.patch.object(verify, "detect_cargo_deny") as mock_deny,
+            mock.patch.object(verify, "detect_cargo_machete") as mock_machete,
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = verify.main(["--linux", "--fix", "--no-cargo", "--dry-run", "--json"])
+        self.assertEqual(rc, 0)
+        mock_wsl.assert_not_called()
+        mock_nextest.assert_not_called()
+        mock_deny.assert_not_called()
+        mock_machete.assert_not_called()
+        data = json.loads(buf.getvalue())
+        self.assertEqual(
+            [s["name"] for s in data["steps"]],
+            ["fix-map", "fix-baseline", "hygiene", "tools-tests"],
+        )
+        self.assertEqual(data["warnings"], [])
 
     def test_main_linux_on_windows_dispatches_to_wsl(self) -> None:
         def fake_run(cmd, **kwargs):
