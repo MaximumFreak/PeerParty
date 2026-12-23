@@ -14,7 +14,9 @@ use zeroize::Zeroize;
 use crate::id::PeerId;
 use crate::{hex, unhex};
 
+/// Length in bytes of an Ed25519 public key.
 pub const KEY_LEN: usize = 32;
+/// Length in bytes of an Ed25519 signature.
 pub const SIG_LEN: usize = 64;
 /// What a copy signs to prove its key to the copy it shakes hands with on the mesh.
 const HELLO_CONTEXT: &[u8] = b"peerparty mesh hello v3";
@@ -38,10 +40,12 @@ impl fmt::Debug for IdentityKey {
 }
 
 impl IdentityKey {
+    /// Generates a new random Ed25519 identity key.
     pub fn generate() -> IdentityKey {
         IdentityKey::from_seed(crate::crypto::random_array())
     }
 
+    /// Constructs an identity key from a 32-byte secret seed.
     pub fn from_seed(seed: [u8; 32]) -> IdentityKey {
         IdentityKey {
             key: SigningKey::from_bytes(&seed),
@@ -134,6 +138,7 @@ impl IdentityKey {
         self.sign(&hello_transcript(game, mine, to))
     }
 
+    /// Returns the 32-byte Ed25519 public key corresponding to this signing key.
     pub fn public(&self) -> [u8; KEY_LEN] {
         self.key.verifying_key().to_bytes()
     }
@@ -157,6 +162,7 @@ impl IdentityKey {
         self.sign(&app_transcript(context, msg))
     }
 
+    /// Returns the short shareable fingerprint for this identity key.
     pub fn fingerprint(&self) -> String {
         fingerprint(&self.public())
     }

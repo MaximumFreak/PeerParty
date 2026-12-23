@@ -68,8 +68,11 @@ pub fn choose_internet(on: bool) {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct TestIntervals {
+    /// Optional override for the mesh handshake timeout.
     pub handshake: Option<Duration>,
+    /// Optional override for the LAN upgrade retry interval.
     pub lan_upgrade_every: Option<Duration>,
+    /// Optional override for quiet session replacement delay.
     pub replace_quiet: Option<Duration>,
     /// LINK_GRACE (zero: a peer whose connection drops leaves at once).
     pub link_grace: Option<Duration>,
@@ -78,6 +81,7 @@ pub struct TestIntervals {
 }
 
 impl TestIntervals {
+    /// Production defaults (no overrides).
     pub const NONE: Self = Self {
         handshake: None,
         lan_upgrade_every: None,
@@ -108,6 +112,7 @@ pub struct TestTiming {
 
 #[cfg(any(test, feature = "test-util"))]
 impl TestTiming {
+    /// Installs `intervals` as the test timing overrides for the current thread.
     pub fn install(intervals: TestIntervals) -> Self {
         Self {
             prev: TEST_INTERVALS.with(|c| c.replace(intervals)),
@@ -140,12 +145,17 @@ pub(super) fn apply_test_intervals(cfg: &mut inet::Config, intervals: TestInterv
     }
 }
 
+/// Configuration used to start a [`Lan`] engine instance.
 pub struct Options {
     /// Peers only meet peers with the same game key (`"eos:<product id>"`).
     pub game: String,
+    /// Identity and slot lock claimed by this process.
     pub identity: Identity,
+    /// UDP port used for LAN discovery beacons.
     pub discovery_port: u16,
+    /// Extra unicast beacon targets for networks broadcast doesn't cross.
     pub extra_targets: Vec<SocketAddr>,
+    /// Logging callback for engine diagnostics.
     pub log: fn(&str),
     /// Internet play (a room code): off with `None`.
     pub internet: Option<inet::Config>,

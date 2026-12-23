@@ -13,15 +13,23 @@ use super::{DirectTunnel, Nat, REPLACE_QUIET, RoomCode, dht, disc, public, stun}
 /// Errors returned when parsing internet configuration from environment variables.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
+    /// `PEERPARTY_ROOM` was set to a value that failed room-code parsing.
     #[error("PEERPARTY_ROOM isn't a valid room code (peerparty --new-room makes one)")]
     InvalidRoomCode,
+    /// A port environment variable did not parse as a `u16`.
     #[error("{var}={value} isn't a port")]
-    InvalidPort { var: &'static str, value: String },
+    InvalidPort {
+        /// Name of the offending environment variable.
+        var: &'static str,
+        /// Raw value that failed to parse.
+        value: String,
+    },
 }
 
 /// What the internet layer does, from `PEERPARTY_ROOM` and friends or set by a test.
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Shared room code used for discovery and handshake authentication.
     pub room: RoomCode,
     /// Our UDP port (0: any). A fixed one can be forwarded on the router.
     pub port: u16,
@@ -29,6 +37,7 @@ pub struct Config {
     pub peers: Vec<String>,
     /// Use the public DHT.
     pub dht: bool,
+    /// DHT bootstrap nodes (`host:port`).
     pub bootstrap: Vec<String>,
     /// STUN servers ("host:port"); none skips STUN.
     pub stun: Vec<String>,
@@ -67,6 +76,7 @@ pub struct Config {
 }
 
 impl Config {
+    /// Creates a default internet configuration for `room`.
     pub fn new(room: RoomCode) -> Config {
         Config {
             room,
@@ -179,8 +189,11 @@ impl Config {
 
 /// What the internet layer needs from the engine.
 pub trait Host: Send + Sync + 'static {
+    /// Returns this peer's identifier.
     fn me(&self) -> PeerId;
+    /// Returns this peer's display name.
     fn name(&self) -> String;
+    /// Returns the active game identifier used for discovery.
     fn game(&self) -> String;
     /// Whether the mesh already has this peer (over the LAN, or a tunnel).
     fn knows(&self, id: PeerId) -> bool;
@@ -204,6 +217,7 @@ pub trait Host: Send + Sync + 'static {
     /// The tunnel's bridge has handed our mesh everything that came and closed its end
     /// of that mesh connection: the connection should end now, and is cut if it doesn't.
     fn tunnel_closed(&self, mesh: SocketAddr);
+    /// Appends a diagnostic line to the engine log.
     fn log(&self, line: &str);
 }
 
@@ -211,11 +225,13 @@ pub trait Host: Send + Sync + 'static {
 /// address: the engine (and so the overlay and games) never gets the peer's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tunnel {
+    /// Remote peer identifier.
     pub id: PeerId,
     /// A public session (else a room).
     pub public: bool,
     /// The player's key fingerprint (public sessions).
     pub key: Option<String>,
+    /// Sanitized display name of the remote peer.
     pub name: String,
 }
 
@@ -226,13 +242,17 @@ pub struct PeerStatus {
     pub tag: String,
     /// Its key fingerprint (public sessions).
     pub key: Option<String>,
+    /// Remote peer identifier once the handshake completes.
     pub id: Option<PeerId>,
+    /// Remote peer display name.
     pub name: String,
     /// The handshake finished.
     pub connected: bool,
     /// The mesh connection runs through this tunnel.
     pub bridged: bool,
+    /// Smoothed round-trip time estimate, if measured.
     pub rtt: Option<Duration>,
+    /// Total stream segments retransmitted to this peer.
     pub resent: u64,
     /// The tunnel runs over a direct IPv6 path (else IPv4).
     pub ipv6: bool,
@@ -240,6 +260,7 @@ pub struct PeerStatus {
     pub relayed: bool,
 }
 
+/// Redacted status snapshot of the running internet layer.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     /// The room's fingerprint (never its code).
@@ -250,10 +271,12 @@ pub struct Status {
     pub identity: Option<String>,
     /// Players on the block list.
     pub blocked: usize,
+    /// Local UDP port bound for internet traffic.
     pub local_port: u16,
     /// Whether we know our address on the internet (from STUN or the DHT), as logs
     /// show it: hidden but for the port unless debugging.
     pub public: Option<String>,
+    /// Classified NAT behavior from STUN answers.
     pub nat: Nat,
     /// Observed port-allocation stride across STUN servers (when symmetric NAT is consistent).
     pub nat_stride: Option<i32>,
@@ -261,8 +284,12 @@ pub struct Status {
     pub relay_connected: bool,
     /// The router forwarding our port: how, and the external port (never the address).
     pub port_map: Option<String>,
+    /// Total valid DHT responses received.
     pub dht_replies: u64,
+    /// Number of responsive DHT nodes currently cached.
     pub dht_nodes: usize,
+    /// Number of candidate peer addresses currently tracked.
     pub candidates: usize,
+    /// Per-peer tunnel status entries, sorted by redacted tag.
     pub peers: Vec<PeerStatus>,
 }

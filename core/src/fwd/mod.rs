@@ -323,6 +323,7 @@ impl Forwarder {
         self.refresh_relay_flags();
     }
 
+    /// Returns whether virtual LAN mode is currently enabled.
     pub fn vlan_mode(&self) -> bool {
         self.vlan_mode.load(Ordering::Relaxed)
     }
@@ -476,6 +477,7 @@ impl Forwarder {
         }
     }
 
+    /// Handles a LAN engine event relevant to forwarded channels or peers.
     pub fn event(&self, ev: &Event) {
         match ev {
             Event::ChanRequest { peer, socket } if socket.starts_with(PREFIX) => {

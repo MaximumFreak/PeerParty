@@ -4,11 +4,16 @@
 
 use crate::id::PeerId;
 
+/// A typed lobby or member attribute value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// Boolean attribute value.
     Bool(bool),
+    /// 64-bit signed integer attribute value.
     Int(i64),
+    /// 64-bit floating-point attribute value.
     Double(f64),
+    /// UTF-8 string attribute value.
     Str(String),
 }
 
@@ -21,6 +26,7 @@ impl Value {
         }
     }
 
+    /// Formats the attribute value as a string.
     pub fn text(&self) -> String {
         match self {
             Value::Bool(b) => b.to_string(),
@@ -31,20 +37,25 @@ impl Value {
     }
 }
 
+/// A key-value attribute attached to a lobby or member.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attr {
+    /// Attribute key (matched case-insensitively).
     pub key: String,
+    /// Attribute value.
     pub value: Value,
     /// Public attributes are visible to searchers; private ones only to members.
     pub public: bool,
 }
 
+/// Visibility and join permission level for a lobby.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
     /// Anyone may find it with an attribute search.
     Public = 0,
     /// Joinable through presence (a friend's "join game"), not listed in searches.
     Presence = 1,
+    /// Joinable only by invitation.
     InviteOnly = 2,
     /// Found and joined like a public one by everyone the player plays with (the LAN,
     /// a room), and closed like the other two to public players, who are strangers:
@@ -78,26 +89,39 @@ impl Permission {
     }
 }
 
+/// A member currently present in a lobby.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Member {
+    /// Peer ID of the member.
     pub id: PeerId,
+    /// Attributes attached to this member.
     pub attrs: Vec<Attr>,
 }
 
+/// Snapshot of a lobby's metadata, attributes, and members.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lobby {
+    /// Unique lobby identifier.
     pub id: String,
     /// Which front end and kind this is ("eos.lobby", "eos.session", "steam.lobby").
     pub namespace: String,
+    /// Peer ID of the current lobby owner.
     pub owner: PeerId,
     /// EOS's bucket id: a partition searches must name. Empty for SDKs without one.
     pub bucket: String,
+    /// Maximum number of members allowed in the lobby.
     pub max_members: u32,
+    /// Visibility and join permission level.
     pub permission: Permission,
+    /// Whether members may invite other peers.
     pub allow_invites: bool,
+    /// Whether ownership migrates to another member if the owner leaves.
     pub host_migration: bool,
+    /// Whether peers may join this lobby directly by ID.
     pub join_by_id: bool,
+    /// Lobby-level attributes.
     pub attrs: Vec<Attr>,
+    /// Current lobby members.
     pub members: Vec<Member>,
     /// Its owner's signed claim to it (see `Claim`); none in a lobby a front end made up
     /// to join by id.
@@ -193,6 +217,7 @@ fn transcript(key: &[u8; 32], id: &str, owner: PeerId, term: u64) -> Vec<u8> {
 }
 
 impl Lobby {
+    /// Creates an empty lobby in `namespace` with default settings.
     pub fn new(namespace: &str) -> Lobby {
         Lobby {
             id: String::new(),
@@ -210,18 +235,22 @@ impl Lobby {
         }
     }
 
+    /// Number of remaining open member slots.
     pub fn open_slots(&self) -> u32 {
         self.max_members.saturating_sub(self.members.len() as u32)
     }
 
+    /// Looks up a member by `PeerId`.
     pub fn member(&self, id: PeerId) -> Option<&Member> {
         self.members.iter().find(|m| m.id == id)
     }
 
+    /// Looks up a member mutably by `PeerId`.
     pub fn member_mut(&mut self, id: PeerId) -> Option<&mut Member> {
         self.members.iter_mut().find(|m| m.id == id)
     }
 
+    /// Looks up a lobby attribute by key (case-insensitive).
     pub fn attr(&self, key: &str) -> Option<&Attr> {
         find_attr(&self.attrs, key)
     }
@@ -242,6 +271,7 @@ pub fn find_attr<'a>(attrs: &'a [Attr], key: &str) -> Option<&'a Attr> {
     attrs.iter().find(|a| a.key.eq_ignore_ascii_case(key))
 }
 
+/// Inserts or replaces an attribute by key (case-insensitive).
 pub fn set_attr(attrs: &mut Vec<Attr>, attr: Attr) {
     match attrs
         .iter_mut()
@@ -252,6 +282,7 @@ pub fn set_attr(attrs: &mut Vec<Attr>, attr: Attr) {
     }
 }
 
+/// Removes any attribute matching `key` (case-insensitive); returns whether one was removed.
 pub fn remove_attr(attrs: &mut Vec<Attr>, key: &str) -> bool {
     let before = attrs.len();
     attrs.retain(|a| !a.key.eq_ignore_ascii_case(key));
@@ -268,41 +299,73 @@ pub fn elect(members: &[Member], leaving: PeerId) -> Option<PeerId> {
         .min()
 }
 
+/// Comparison operator used in lobby search filters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
+    /// Equal to.
     Eq,
+    /// Not equal to.
     Ne,
+    /// Greater than.
     Gt,
+    /// Greater than or equal to.
     Ge,
+    /// Less than.
     Lt,
+    /// Less than or equal to.
     Le,
     /// Sorts by closeness; never excludes.
     Distance,
     /// The value is a `;`-separated list; the attribute must be one of them.
     AnyOf,
+    /// Negation of [`Op::AnyOf`].
     NotAnyOf,
     /// The attribute (a string) contains the value.
     Contains,
 }
 
+/// A single filter predicate in a lobby search [`Query`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Filter {
-    Attr { key: String, op: Op, value: Value },
-    Bucket { op: Op, value: String },
+    /// Matches a public lobby attribute by key, operator, and value.
+    Attr {
+        /// Attribute key to compare.
+        key: String,
+        /// Comparison operator.
+        op: Op,
+        /// Value to compare against.
+        value: Value,
+    },
+    /// Matches the lobby bucket string.
+    Bucket {
+        /// Comparison operator.
+        op: Op,
+        /// Bucket string to compare against.
+        value: String,
+    },
+    /// Requires at least the given number of current members.
     MinMembers(i64),
+    /// Requires at least the given number of open member slots.
     MinSlots(i64),
 }
 
+/// Search parameters for discovering lobbies in a namespace.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Query {
+    /// Lobby namespace to search.
     pub namespace: String,
+    /// Optional specific lobby ID to match.
     pub lobby_id: Option<String>,
+    /// Optional member whose lobby to match.
     pub member: Option<PeerId>,
+    /// Filter predicates that matching lobbies must satisfy.
     pub filters: Vec<Filter>,
+    /// Maximum number of lobbies to return.
     pub max_results: u32,
 }
 
 impl Query {
+    /// Creates an unfiltered query for `namespace` with a default limit of 50 results.
     pub fn new(namespace: &str) -> Query {
         Query {
             namespace: namespace.into(),

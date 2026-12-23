@@ -17,34 +17,57 @@ use crate::id::PeerId;
 use crate::inet::public::{RateLimit, limit_key};
 use crate::own;
 
+/// Magic prefix (`"PR"`) identifying PeerParty relay datagrams.
 pub const RELAY_MAGIC: [u8; 2] = [0x50, 0x52]; // "PR"
+/// Relay wire protocol version.
 pub const RELAY_VER: u8 = 1;
+/// Default UDP port for standalone relay servers.
 pub const DEFAULT_PORT: u16 = 3479;
+/// Byte length of the common relay header (`[magic(2), ver(1), op(1)]`).
 pub const HEAD_LEN: usize = 4; // [magic(2), ver(1), op(1)]
 
+/// Opcode: request a stateless anti-spoofing cookie.
 pub const OP_CHALLENGE_REQ: u8 = 1;
+/// Opcode: server reply carrying the stateless cookie.
 pub const OP_CHALLENGE_ACK: u8 = 2;
+/// Opcode: register a peer routing token under a room tag.
 pub const OP_REGISTER: u8 = 3;
+/// Opcode: server confirmation of registration.
 pub const OP_REGISTERED: u8 = 4;
+/// Opcode: forward an encrypted payload to another registered peer token.
 pub const OP_FORWARD: u8 = 5;
+/// Opcode: request active peer tokens in the same room tag.
 pub const OP_LIST: u8 = 6;
+/// Opcode: server reply listing active peer tokens.
 pub const OP_PEERS: u8 = 7;
 
 /// Minimum `ChallengeReq` size: padded to exceed `ChallengeAck` (28 bytes) so an
 /// unauthenticated request can never amplify traffic.
 pub const CHALLENGE_REQ_LEN: usize = 32;
+/// Exact byte length of a `ChallengeAck` packet.
 pub const CHALLENGE_ACK_LEN: usize = HEAD_LEN + 8 + 16; // 28
+/// Exact byte length of a `Register` packet.
 pub const REGISTER_LEN: usize = HEAD_LEN + 16 + 16 + 8 + 16; // 60
+/// Exact byte length of a `Registered` packet.
 pub const REGISTERED_LEN: usize = HEAD_LEN + 8; // 12
+/// Header length preceding the encrypted payload in a `Forward` packet.
 pub const FORWARD_HEAD_LEN: usize = HEAD_LEN + 16 + 16 + 16; // 52
+/// Exact byte length of a `List` packet.
 pub const LIST_LEN: usize = HEAD_LEN + 16 + 16; // 36
 
+/// Maximum total byte size accepted for any relay UDP datagram.
 pub const MAX_RELAY_PACKET: usize = 1500;
+/// Maximum encrypted payload size inside a `Forward` packet.
 pub const MAX_RELAY_PAYLOAD: usize = MAX_RELAY_PACKET - FORWARD_HEAD_LEN;
+/// Maximum concurrent registrations retained by a relay server.
 pub const MAX_REGISTRATIONS: usize = 1024;
+/// Maximum active registrations allowed per source IP (or IPv6 `/64`).
 pub const MAX_PER_IP: usize = 16;
+/// Maximum peer tokens returned in a single `Peers` reply.
 pub const MAX_PEERS_LIST: usize = 32;
+/// How long an idle relay registration remains valid before expiring.
 pub const REG_TTL: Duration = Duration::from_secs(120);
+/// Validity lifetime of issued challenge cookies.
 pub const CHALLENGE_TTL: Duration = Duration::from_secs(10);
 
 /// Checks whether a UDP datagram starts with the PeerParty relay header.
@@ -69,39 +92,63 @@ pub fn synthetic_addr(token: &[u8; 16]) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::new(240, token[0], token[1], token[2]), port))
 }
 
+/// Decoded zero-knowledge relay protocol frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame<'a> {
+    /// Request for a stateless anti-spoofing cookie.
     ChallengeReq {
+        /// Client-chosen nonce echoed in `ChallengeAck`.
         nonce: [u8; 8],
     },
+    /// Server reply carrying a stateless cookie.
     ChallengeAck {
+        /// Echoed client nonce.
         nonce: [u8; 8],
+        /// Stateless cookie bound to the client address and nonce.
         cookie: [u8; 16],
     },
+    /// Register a peer routing token under a room tag.
     Register {
+        /// Opaque room identifier tag.
         room_tag: [u8; 16],
+        /// Opaque sender peer routing token.
         token: [u8; 16],
+        /// Client nonce echoed in `Registered`.
         nonce: [u8; 8],
+        /// Valid cookie from a prior `ChallengeAck`.
         cookie: [u8; 16],
     },
+    /// Server confirmation of a successful registration.
     Registered {
+        /// Echoed client nonce.
         nonce: [u8; 8],
     },
+    /// Forward an encrypted payload between two registered peer tokens.
     Forward {
+        /// Opaque room identifier tag.
         room_tag: [u8; 16],
+        /// Sender peer routing token.
         src: [u8; 16],
+        /// Recipient peer routing token.
         dst: [u8; 16],
+        /// Opaque encrypted tunnel payload.
         payload: &'a [u8],
     },
+    /// Request active peer routing tokens in the same room tag.
     List {
+        /// Opaque room identifier tag.
         room_tag: [u8; 16],
+        /// Requester's registered peer routing token.
         token: [u8; 16],
     },
+    /// Server reply containing active peer routing tokens in the room.
     Peers {
+        /// Active peer routing tokens excluding the requester.
         tokens: Vec<[u8; 16]>,
     },
 }
 
+/// Decodes a relay protocol frame from a raw UDP datagram.
 pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
     if !is_relay(d) || d.len() > MAX_RELAY_PACKET {
         return None;
@@ -178,6 +225,7 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
     }
 }
 
+/// Encodes a padded `ChallengeReq` packet carrying `nonce`.
 pub fn encode_challenge_req(nonce: &[u8; 8]) -> Vec<u8> {
     let mut b = vec![0u8; CHALLENGE_REQ_LEN];
     b[0] = RELAY_MAGIC[0];
@@ -188,6 +236,7 @@ pub fn encode_challenge_req(nonce: &[u8; 8]) -> Vec<u8> {
     b
 }
 
+/// Encodes a `ChallengeAck` reply echoing `nonce` with `cookie`.
 pub fn encode_challenge_ack(nonce: &[u8; 8], cookie: &[u8; 16]) -> Vec<u8> {
     let mut b = Vec::with_capacity(CHALLENGE_ACK_LEN);
     b.extend_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_CHALLENGE_ACK]);
@@ -196,6 +245,7 @@ pub fn encode_challenge_ack(nonce: &[u8; 8], cookie: &[u8; 16]) -> Vec<u8> {
     b
 }
 
+/// Encodes a `Register` packet for `token` under `room_tag` using `cookie`.
 pub fn encode_register(
     room_tag: &[u8; 16],
     token: &[u8; 16],
@@ -211,6 +261,7 @@ pub fn encode_register(
     b
 }
 
+/// Encodes a `Registered` confirmation echoing `nonce`.
 pub fn encode_registered(nonce: &[u8; 8]) -> Vec<u8> {
     let mut b = Vec::with_capacity(REGISTERED_LEN);
     b.extend_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_REGISTERED]);
@@ -218,6 +269,7 @@ pub fn encode_registered(nonce: &[u8; 8]) -> Vec<u8> {
     b
 }
 
+/// Encodes a `Forward` packet into `out`, returning the total byte length written.
 pub fn encode_forward_into(
     room_tag: &[u8; 16],
     src: &[u8; 16],
@@ -240,6 +292,7 @@ pub fn encode_forward_into(
     Some(total)
 }
 
+/// Encodes a `Forward` packet carrying an opaque encrypted `payload`.
 pub fn encode_forward(
     room_tag: &[u8; 16],
     src: &[u8; 16],
@@ -254,6 +307,7 @@ pub fn encode_forward(
     Some(b)
 }
 
+/// Encodes a `List` request for peer tokens sharing `room_tag`.
 pub fn encode_list(room_tag: &[u8; 16], token: &[u8; 16]) -> Vec<u8> {
     let mut b = Vec::with_capacity(LIST_LEN);
     b.extend_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_LIST]);
@@ -262,6 +316,7 @@ pub fn encode_list(room_tag: &[u8; 16], token: &[u8; 16]) -> Vec<u8> {
     b
 }
 
+/// Encodes a `Peers` reply containing up to `MAX_PEERS_LIST` peer tokens.
 pub fn encode_peers(tokens: &[[u8; 16]]) -> Vec<u8> {
     let count = tokens.len().min(MAX_PEERS_LIST);
     let mut b = Vec::with_capacity(HEAD_LEN + 1 + count * 16);
@@ -295,6 +350,7 @@ pub struct RelayServer {
 }
 
 impl RelayServer {
+    /// Binds a new zero-knowledge relay server to the UDP address `addr`.
     pub fn bind(addr: SocketAddr) -> io::Result<RelayServer> {
         let sock = UdpSocket::bind(addr)?;
         sock.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -309,10 +365,12 @@ impl RelayServer {
         })
     }
 
+    /// Returns the local UDP socket address this relay is bound to.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.sock.local_addr()
     }
 
+    /// Processes a single incoming datagram and returns any reply packets to send.
     pub fn handle_packet(
         &mut self,
         from: SocketAddr,
@@ -422,6 +480,7 @@ impl RelayServer {
         out
     }
 
+    /// Receives up to one datagram from the relay socket and sends any replies.
     pub fn step(&mut self, buf: &mut [u8]) {
         if let Ok((n, from)) = self.sock.recv_from(buf) {
             let replies = self.handle_packet(from, &buf[..n], Instant::now());
@@ -431,6 +490,7 @@ impl RelayServer {
         }
     }
 
+    /// Runs the relay receive/reply loop until `stop` becomes `true`.
     pub fn run(&mut self, stop: &AtomicBool) {
         let mut buf = vec![0u8; 2048];
         while !stop.load(Ordering::Relaxed) {

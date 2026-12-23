@@ -3,6 +3,7 @@
 use super::*;
 use crate::wire::Msg;
 
+/// Builds a MACed INIT handshake packet for `room` and ephemeral key `eph`.
 pub fn init(room: &RoomCode, eph: &crypto::Ephemeral) -> Vec<u8> {
     init_with(room, &eph.blob)
 }
@@ -18,6 +19,7 @@ pub fn init_with(room: &RoomCode, blob: &[u8; 48]) -> Vec<u8> {
     p
 }
 
+/// Encodes a `PeerInfo` handshake payload for tests.
 pub fn peer_info(id: PeerId, game: &str, name: &str) -> Vec<u8> {
     PeerInfo {
         id,
@@ -369,6 +371,7 @@ pub fn segment(
     self::data(room, eph, theirs, c, &f)
 }
 
+/// Builds a sealed CONFIRM handshake packet carrying `body`.
 pub fn confirm(
     room: &RoomCode,
     eph: &crypto::Ephemeral,

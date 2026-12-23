@@ -10,7 +10,11 @@
 //!
 //! Nothing here knows about any SDK.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub mod crypto;
 pub(crate) use peerparty_protocol::env;

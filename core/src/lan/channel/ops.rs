@@ -5,6 +5,7 @@ use super::*;
 impl Lan {
     // ---- channels ----
 
+    /// Sends `data` to `peer` on `(socket, channel)`.
     pub fn send(
         &self,
         peer: PeerId,
@@ -196,6 +197,7 @@ impl Lan {
             .is_some_and(|p| p.phase.is_live() && p.conn.udp_sequenced())
     }
 
+    /// Accepts or requests a channel with `peer` on `socket`.
     pub fn accept(&self, peer: PeerId, socket: &str) {
         let mut s = self.inner.state.lock();
         let key = (peer, socket.to_string());
@@ -277,10 +279,12 @@ impl Lan {
         }
     }
 
+    /// Returns the size of the next queued packet on `channel` (or any channel if `None`).
     pub fn next_packet_size(&self, channel: Option<u8>) -> Option<usize> {
         self.next_packet_size_where(channel, |_| true)
     }
 
+    /// Receives the oldest queued packet on `channel` (or any channel if `None`).
     pub fn receive(&self, channel: Option<u8>) -> Option<Packet> {
         self.receive_where(channel, |_| true)
     }
@@ -316,6 +320,7 @@ impl Lan {
         }
     }
 
+    /// Receives the oldest queued packet on `channel` whose socket matches `want`.
     pub fn receive_where(
         &self,
         channel: Option<u8>,

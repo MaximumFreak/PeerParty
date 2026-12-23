@@ -121,14 +121,19 @@ static GLOBAL: OnceLock<Lan> = OnceLock::new();
 /// Errors returned when blocking or unblocking a public player.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BlockError {
+    /// Public sessions are disabled.
     #[error("public sessions are off")]
     PublicOff,
+    /// The target peer is not currently connected.
     #[error("{0} isn't connected")]
     NotConnected(PeerId),
+    /// The target peer is not connected as a public player.
     #[error("{0} isn't a public player")]
     NotPublicPlayer(PeerId),
+    /// The connected public player has no recorded public key fingerprint.
     #[error("no key")]
     NoKey,
+    /// Persisting the blocklist update failed.
     #[error("{0}")]
     Store(String),
 }
@@ -157,6 +162,7 @@ impl Lan {
         Ok(GLOBAL.get_or_init(|| lan).clone())
     }
 
+    /// Starts the LAN engine with the given options and internet play enabled.
     pub fn start(opts: Options) -> io::Result<Lan> {
         Lan::start_with(opts, true)
     }
@@ -266,10 +272,12 @@ impl Lan {
         Ok(lan)
     }
 
+    /// Returns this copy's `PeerId`.
     pub fn me(&self) -> PeerId {
         self.inner.me
     }
 
+    /// Returns this copy's display name.
     pub fn name(&self) -> &str {
         &self.inner.name
     }
@@ -285,10 +293,12 @@ impl Lan {
         self.inner.server
     }
 
+    /// Returns the local TCP port the mesh listener is bound to.
     pub fn tcp_port(&self) -> u16 {
         self.port
     }
 
+    /// Lists currently connected peers as `(PeerId, display_name)` pairs.
     pub fn peers(&self) -> Vec<(PeerId, String)> {
         let s = self.inner.state.lock();
         s.peers
@@ -310,6 +320,7 @@ impl Lan {
         )
     }
 
+    /// Returns the display name of `id`, or `None` if not connected.
     pub fn peer_name(&self, id: PeerId) -> Option<String> {
         if id == self.inner.me {
             return Some(self.inner.name.clone());
@@ -779,6 +790,7 @@ impl Lan {
         (starts, gave_up)
     }
 
+    /// Drains all pending engine events since the previous call.
     pub fn poll(&self) -> Vec<Event> {
         let mut s = self.inner.state.lock();
         s.events.drain(..).collect()
@@ -796,6 +808,7 @@ impl Lan {
         s.post_all(&Msg::Presence { kv });
     }
 
+    /// Returns this copy's current presence key-value pairs.
     pub fn my_presence(&self) -> Vec<(String, String)> {
         self.inner.state.lock().my_presence.clone()
     }
