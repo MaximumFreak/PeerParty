@@ -12,10 +12,10 @@ peerparty_core = { path = "../../core/core" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_protocol = { path = "../../core/protocol" }
 # The first Quazal games compress their requests with zlib (quazal_classic.rs).
-miniz_oxide = "0.9"
+miniz_oxide = { workspace = true }
 # Demonware's encryption of 2009 (agora/crypto.rs).
-des = "0.8"
-tiger = "0.2"
+des = { workspace = true }
+tiger = { workspace = true }
 
 [dev-dependencies]
 peerparty_core = { path = "../../core/core", features = ["test-util"] }

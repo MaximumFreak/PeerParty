@@ -27,13 +27,4 @@ pub mod relay {
     pub use crate::ugs::relay::parse_connection_data;
 }
 
-#[cfg(test)]
-mod conformance_tests {
-    #[test]
-    fn baas_http_conformance() {
-        peerparty_hook_rt::conformance::assert_baas_http_conformance(
-            "conformance.example.test",
-            crate::handle,
-        );
-    }
-}
+peerparty_hook_rt::baas_conformance_test!(crate::handle);

@@ -42,13 +42,4 @@ pub mod session {
 #[cfg(feature = "test-util")]
 pub use crate::rallyhere::{config as rh_config, tests_support};
 
-#[cfg(test)]
-mod conformance_tests {
-    #[test]
-    fn baas_http_conformance() {
-        peerparty_hook_rt::conformance::assert_baas_http_conformance(
-            "conformance.example.test",
-            crate::handle,
-        );
-    }
-}
+peerparty_hook_rt::baas_conformance_test!(crate::handle);

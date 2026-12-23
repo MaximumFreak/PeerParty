@@ -10,14 +10,23 @@ pub(crate) use peerparty_hook_rt::{log, log_gap, log_throttled, sys};
 /// the shared `peerparty_hook_rt::host` traits.
 #[derive(Clone, Copy)]
 pub struct InputBridge {
+    /// Sends an IPC message from the hook to the PeerParty host process.
     pub ipc_send: fn(peerparty_protocol::ipc::HookMsg),
+    /// Installs overlapped I/O hooks and returns the count/result handle.
     pub overlapped_install: fn() -> usize,
+    /// Returns whether recent HID input reports from the overlay are still fresh.
     pub overlay_hid_reports_fresh: fn() -> bool,
+    /// Returns whether virtual controller input is temporarily held back by the overlay.
     pub overlay_pads_held_back: fn() -> bool,
+    /// Returns whether the caller is currently executing inside the OS loader lock.
     pub watch_in_loader: fn() -> bool,
+    /// Returns whether window focus is currently spoofed for the game.
     pub window_focus_spoofed: fn() -> bool,
+    /// Returns the current game window handle (`HWND`), or `0` if none is tracked.
     pub window_game_window: fn() -> usize,
+    /// Returns whether the game is currently running inside a split-screen pane.
     pub window_in_pane: fn() -> bool,
+    /// Returns the virtualized viewport size `(width, height)` for split-screen mode, if set.
     pub window_virtual_size: fn() -> Option<(u32, u32)>,
 }
 

@@ -16,17 +16,17 @@ test-util = ["peerparty_base/test-util"]
 peerparty_base = { path = "../base" }
 peerparty_protocol = { path = "../protocol" }
 # Internet play (src/inet): pure-Rust crypto, built for x64 and the 32-bit hook alike.
-chacha20poly1305 = "0.10"
+chacha20poly1305 = { workspace = true }
 # No precomputed base-point tables (dalek's default): about 50 KB in each of the app
 # and the two hooks, for key exchanges and signatures made once a connection or advert,
 # never per packet.
-x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+x25519-dalek = { workspace = true }
 sha2 = { workspace = true }
-hkdf = "0.12"
+hkdf = { workspace = true }
 # Public sessions: each player's long-term signing key (no precomputed tables either).
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+ed25519-dalek = { workspace = true }
 # Wipes key material we hold in plain arrays (the dalek and chacha types wipe their own).
-zeroize = "1"
+zeroize = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
