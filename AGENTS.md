@@ -11,7 +11,9 @@ the generated 4-tier matrix in `docs/architecture-map.md`). Scoped subsystem gui
 `crates/core/vk_layer/AGENTS.md`, `crates/hooks/hook/AGENTS.md`,
 `crates/hooks/hook_rt/AGENTS.md`, `crates/hooks/hook_video/AGENTS.md`,
 `crates/hooks/hook_steam/AGENTS.md`, `crates/hooks/hook_eos/AGENTS.md`,
-`crates/hooks/hook_photon/AGENTS.md`, `crates/app/app/AGENTS.md`,
+`crates/hooks/hook_photon/AGENTS.md`, `crates/hooks/hook_input/AGENTS.md`,
+`crates/hooks/hook_saves/AGENTS.md`, `crates/app/app/AGENTS.md`,
+`crates/app/rt/AGENTS.md`, `crates/app/input/AGENTS.md`, `crates/app/scan/AGENTS.md`,
 `crates/app/gfx/AGENTS.md`, `crates/app/host/AGENTS.md`, and
 `crates/app/shell_ui/AGENTS.md`:
 

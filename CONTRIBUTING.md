@@ -45,10 +45,8 @@ commands, and [docs/testing.md](docs/testing.md) for full test instructions.
 - Match surrounding naming and style; format edited code with `cargo fmt --all`.
 - Describe what you tested: automated checks run, plus the SDK version and setup
   (two PCs, two copies on one PC, or internet) for changes tests cannot cover.
-- Follow the hook and safety invariants in [AGENTS.md](AGENTS.md) (including
-  `ffi_fn!`, `DetourSlot`, `LastErrorGuard`, `traced::Mutex` with ascending
-  `LockLevel`, `ComPtr`/`ComRef`, centralized `peerparty_protocol::env::*` constants,
-  and avoiding brittle `.unwrap()` in production code).
+- See root [AGENTS.md § Architecture & Hook Invariants](AGENTS.md#architecture--hook-invariants)
+  for the canonical hook and safety invariants.
 
 ## Strict Rules
 
