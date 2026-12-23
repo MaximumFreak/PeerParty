@@ -284,7 +284,9 @@ pub struct InputHeader {
     /// Compositor pane projection metadata.
     pub pane: PaneWords,
     /// Reserved words, zero-initialized.
-    pub reserved: [AtomicU32; 9],
+    pub reserved: [AtomicU32; 8],
+    /// Primary pad's `non_xinput_slot + 1` (0 for none).
+    pub pad_non_xinput_slot: AtomicU32,
 }
 
 const _: () = assert!(std::mem::size_of::<InputHeader>() == INPUT_BLOCK_SIZE);
@@ -301,6 +303,7 @@ const _: () = assert!(std::mem::offset_of!(InputHeader, wheel) == 144);
 const _: () = assert!(std::mem::offset_of!(InputHeader, wheel.buttons) == 164);
 const _: () = assert!(std::mem::offset_of!(InputHeader, pane) == 176);
 const _: () = assert!(std::mem::offset_of!(InputHeader, reserved) == 220);
+const _: () = assert!(std::mem::offset_of!(InputHeader, pad_non_xinput_slot) == 252);
 
 /// Payload word helpers used strictly inside fenced seqlock write/read regions.
 fn put(word: &AtomicU32, v: u32) {
@@ -344,6 +347,7 @@ impl PadWords {
             xinput_slot: get(&self.xinput_slot)
                 .checked_sub(1)
                 .and_then(|k| u8::try_from(k).ok()),
+            non_xinput_slot: None,
             hid_key: u64::from(get(&self.hid_key_lo)) | (u64::from(get(&self.hid_key_hi)) << 32),
             wgi_id,
         }
@@ -395,6 +399,10 @@ impl InputHeader {
     fn set_words(&self, s: &InputSnapshot) {
         put(&self.flags, s.flags);
         self.pad.write(&s.pad);
+        put(
+            &self.pad_non_xinput_slot,
+            s.pad.non_xinput_slot.map_or(0, |k| u32::from(k) + 1),
+        );
         let (m, w) = (&s.mouse, &self.mouse);
         put(&w.active, u32::from(m.active));
         put(&w.cursor_x, m.cursor_x as u32);
@@ -438,11 +446,15 @@ impl InputHeader {
         for (v, word) in keys.iter_mut().zip(&k.keys) {
             *v = get(word);
         }
+        let mut pad = self.pad.read(0);
+        pad.non_xinput_slot = get(&self.pad_non_xinput_slot)
+            .checked_sub(1)
+            .and_then(|k| u8::try_from(k).ok());
         InputSnapshot {
             seq,
             mode: InputMode::from_u32(get(&self.mode)).unwrap_or_default(),
             flags: get(&self.flags),
-            pad: self.pad.read(0),
+            pad,
             pads: [VirtualPad::default(); MAX_PADS_PER_INSTANCE],
             pad_count: 0,
             pad_claim_mask: 0,
