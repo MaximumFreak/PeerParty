@@ -809,7 +809,7 @@ When a player drops out of a match, the game's logs say whose side gave up:
 ### Borderless window for a game played alone
 
 For a game that insists on exclusive fullscreen: on its page, under Advanced, "Window",
-turn on **Show in a borderless window** (shown when the game is set to one player), or use
+turn on **Show in a borderless window** (shown when the game isn't set to split screen), or use
 `--set solo_compositor=on|off` for one run. It is off by default, Windows only, and works
 however the game is started (the window, a shortcut, a `.bat`, Steam). The game is drawn
 in PeerParty's own window on the main monitor, so Alt+Tab and the overlay work and a
@@ -822,11 +822,13 @@ saved for the game's split screen (the in-game Performance tab saves there too).
 
 - Only Direct3D 9 to 12, OpenGL and Vulkan games can be shown. A DirectDraw or Direct3D 8
   game stays black: turn the switch off.
-- The game is told it keeps the focus, so it goes on running after Alt+Tab, and an XInput
-  controller may still act on it.
+- Each copy started outside split screen gets its own window: a second one opens in front of
+  the first, and Alt+Tab goes from one to the other. The keyboard, the mouse and the
+  controllers go to the copy in front only.
+- The game is told it keeps the focus, so it goes on running after Alt+Tab.
 - It adds up to a frame of latency.
-- `--split-screen` and `--multi-instance` ignore it. So do packaged Microsoft Store games,
-  and a start while the same player is already playing the game.
+- `--split-screen` ignores it. So do packaged Microsoft Store games, and a start while the
+  same player is already playing the game.
 
 ### Split screen
 

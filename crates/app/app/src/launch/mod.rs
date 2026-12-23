@@ -234,8 +234,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         } else {
             env.remove(penv::PLAYER_SLOT);
         }
-        let alone = l.split.is_none() && !l.multi_instance;
-        solo = solo_session(&game, alone, packaged, lone);
+        solo = solo_session(&game, l.split.is_none(), packaged, lone);
         Some(held)
     };
 
@@ -265,10 +264,10 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         .map_err(|e| log_failure(&log_dir, &exe, e))
 }
 
-/// The one-copy session `GameOptions::solo_compositor` asks of a start that would
-/// otherwise be a normal one (`alone`): the game in a borderless window on the main
-/// monitor, with its own picture settings. `lone` is the player whose saves the run
-/// holds. Decided here alone, so it holds however the game is started.
+/// The one-copy session `GameOptions::solo_compositor` asks of a start outside split screen
+/// (`alone`), the first copy or one more (`--multi-instance`): the game in a borderless
+/// window on the main monitor, with its own picture settings. `lone` is the player whose
+/// saves the run holds. Decided here alone, so it holds however the game is started.
 fn solo_session(
     game: &store::GameOptions,
     alone: bool,

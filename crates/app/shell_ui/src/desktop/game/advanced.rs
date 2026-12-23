@@ -30,7 +30,7 @@ impl App {
         if o.uses_split_screen() && g.source != Source::Xbox {
             advanced_split(ui, o);
         }
-        if cfg!(windows) && g.source != Source::Xbox && o.players == 1 {
+        if cfg!(windows) && g.source != Source::Xbox && !o.uses_split_screen() {
             advanced_window(ui, o);
         }
         self.advanced_program(ui, g, key, o, actions);
@@ -243,7 +243,7 @@ fn advanced_layers(ui: &mut egui::Ui, net: bool, o: &mut GameOptions) {
     }
 }
 
-/// How a game played alone is shown (`GameOptions::solo_compositor`).
+/// How a copy outside split screen is shown (`GameOptions::solo_compositor`).
 fn advanced_window(ui: &mut egui::Ui, o: &mut GameOptions) {
     widgets::section(ui, t!("game.window_title"));
     if split_toggle_row(

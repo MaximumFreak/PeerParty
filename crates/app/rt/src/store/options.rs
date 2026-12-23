@@ -126,7 +126,7 @@ pub struct GameOptions {
     pub shared_save_paths: Vec<String>,
     /// The player a lone copy plays as (1–16; 0 is player 1).
     pub play_as: u8,
-    /// A copy started alone runs as a one-copy session: the game in PeerParty's own
+    /// Each copy started outside split screen runs as a one-copy session: the game in PeerParty's own
     /// borderless window (Windows). Off by default, not written when off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub solo_compositor: bool,

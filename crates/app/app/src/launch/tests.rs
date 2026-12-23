@@ -719,7 +719,11 @@ fn solo_compositor_makes_a_lone_start_a_session_of_one() {
 
     let off = store::GameOptions::default();
     assert_eq!(solo_session(&off, true, false, Some(0)), None, "off");
-    assert_eq!(solo_session(&on, false, false, Some(0)), None, "not alone");
+    assert_eq!(
+        solo_session(&on, false, false, Some(0)),
+        None,
+        "split screen"
+    );
     assert_eq!(solo_session(&on, true, true, Some(0)), None, "packaged");
     assert_eq!(solo_session(&on, true, false, None), None, "in use");
 }
