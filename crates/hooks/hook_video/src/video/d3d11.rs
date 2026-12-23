@@ -359,8 +359,7 @@ impl Renderer {
         &self,
         texture: &ComPtr<ID3D11Texture2D>,
     ) -> Option<ComPtr<ID3D11RenderTargetView>> {
-        let d = texture.desc();
-        let format = match d.format {
+        let format = match texture.desc().format {
             27 => 28, // R8G8B8A8_TYPELESS -> UNORM
             90 => 87, // B8G8R8A8_TYPELESS -> UNORM
             92 => 88, // B8G8R8X8_TYPELESS -> UNORM
@@ -368,7 +367,16 @@ impl Renderer {
             9 => 10,  // R16G16B16A16_TYPELESS -> FLOAT
             f => f,
         };
-        let multisampled = d.sample_count > 1;
+        self.rtv_for_tex_format(texture, format)
+    }
+
+    /// A render target view for `texture` using an explicit typed `format`.
+    pub(super) fn rtv_for_tex_format(
+        &self,
+        texture: &ComPtr<ID3D11Texture2D>,
+        format: u32,
+    ) -> Option<ComPtr<ID3D11RenderTargetView>> {
+        let multisampled = texture.desc().sample_count > 1;
         let desc = RtvDesc {
             format,
             dimension: if multisampled { 6 } else { 4 },
