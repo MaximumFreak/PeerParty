@@ -7,7 +7,11 @@
 //! Unix domain socket (`SCM_RIGHTS`). When inactive or on any error, every hook fails
 //! open as a transparent pass-through and never panics across C FFI.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 #![cfg_attr(
     not(target_os = "linux"),
     expect(dead_code, unused_imports, reason = "used only on Linux targets")
