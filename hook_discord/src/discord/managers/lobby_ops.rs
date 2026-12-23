@@ -240,7 +240,7 @@ ffi_fn! {
             return;
         };
         let members = local.members.clone();
-        let events = st.lobby_events;
+        let events = st.lobby_events();
         let event_data = st.event_data;
         let me = my_user_id();
 
