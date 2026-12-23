@@ -1,0 +1,262 @@
+//! Tracks D3D11 virtual swapchain backbuffers allocated as `_TYPELESS` and supplies
+//! default typed view descriptors when callers pass `pDesc == NULL` to
+//! `ID3D11Device::CreateShaderResourceView` (slot 7), `CreateUnorderedAccessView`
+//! (slot 8), or `CreateRenderTargetView` (slot 9).
+//!
+//! Real DXGI swapchains allocate 8-bit UNORM/SRGB backbuffers as `_TYPELESS` so games
+//! can create `_UNORM_SRGB` views on an `_UNORM` swapchain, while still allowing
+//! `pDesc == NULL` (defaulting to the swapchain's typed format). Raw `_TYPELESS`
+//! `ID3D11Texture2D` resources reject `pDesc == NULL` with `E_INVALIDARG`; these hooks
+//! preserve exact DXGI backbuffer semantics.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use peerparty_base::com::ComPtr;
+use peerparty_base::com::d3d11::ID3D11Device;
+use peerparty_base::sync::traced::Mutex;
+
+use crate::sys::detour::DetourSlot;
+use crate::video::com::{self, RtvDesc};
+
+const E_FAIL: i32 = 0x8000_4005u32 as i32;
+const D3D11_DIMENSION_TEXTURE2D: u32 = 4;
+const D3D11_DIMENSION_TEXTURE2DMS: u32 = 6;
+
+/// `D3D11_SHADER_RESOURCE_VIEW_DESC` (2D / 2DMS).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct SrvDesc {
+    format: u32,
+    dimension: u32,
+    most_detailed_mip: u32,
+    mip_levels: u32,
+    pad: [u32; 2],
+}
+
+const _: () = assert!(std::mem::size_of::<SrvDesc>() == 24);
+
+/// `D3D11_UNORDERED_ACCESS_VIEW_DESC` (2D).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct UavDesc {
+    format: u32,
+    dimension: u32,
+    mip_slice: u32,
+    pad: [u32; 2],
+}
+
+const _: () = assert!(std::mem::size_of::<UavDesc>() == 20);
+
+type CreateSrvFn = unsafe extern "system" fn(usize, usize, *const SrvDesc, *mut usize) -> i32;
+type CreateUavFn = unsafe extern "system" fn(usize, usize, *const UavDesc, *mut usize) -> i32;
+type CreateRtvFn = unsafe extern "system" fn(usize, usize, *const RtvDesc, *mut usize) -> i32;
+
+#[derive(Clone, Copy, Debug)]
+struct BackbufferMeta {
+    typed_format: u32,
+    is_msaa: bool,
+}
+
+static SRV_HOOK: DetourSlot<CreateSrvFn> = DetourSlot::new();
+static UAV_HOOK: DetourSlot<CreateUavFn> = DetourSlot::new();
+static RTV_HOOK: DetourSlot<CreateRtvFn> = DetourSlot::new();
+static HAS_BACKBUFFERS: AtomicBool = AtomicBool::new(false);
+static BACKBUFFERS: Mutex<Vec<(usize, BackbufferMeta)>> =
+    Mutex::new("video.virtual_swapchain.d3d11_backbuffers", Vec::new());
+
+/// Maps 8-bit `UNORM` / `UNORM_SRGB` swapchain formats to their `_TYPELESS` family so
+/// callers can create either `_UNORM` or `_UNORM_SRGB` views on the backbuffer.
+pub(super) fn typeless_backbuffer_format(format: u32) -> u32 {
+    match format {
+        28 | 29 => 27, // R8G8B8A8_UNORM / _SRGB -> R8G8B8A8_TYPELESS
+        87 | 91 => 90, // B8G8R8A8_UNORM / _SRGB -> B8G8R8A8_TYPELESS
+        f => f,
+    }
+}
+
+pub(super) fn register(ptr: usize, typed_format: u32, is_msaa: bool) {
+    if ptr == 0 {
+        return;
+    }
+    let meta = BackbufferMeta {
+        typed_format,
+        is_msaa,
+    };
+    let mut table = crate::sys::lock(&BACKBUFFERS);
+    if let Some((_, entry)) = table.iter_mut().find(|(p, _)| *p == ptr) {
+        *entry = meta;
+    } else {
+        table.push((ptr, meta));
+    }
+    HAS_BACKBUFFERS.store(true, Ordering::Release);
+}
+
+pub(super) fn unregister(ptr: usize) {
+    if ptr == 0 {
+        return;
+    }
+    let mut table = crate::sys::lock(&BACKBUFFERS);
+    table.retain(|(p, _)| *p != ptr);
+    HAS_BACKBUFFERS.store(!table.is_empty(), Ordering::Release);
+}
+
+fn lookup(ptr: usize) -> Option<BackbufferMeta> {
+    if !HAS_BACKBUFFERS.load(Ordering::Acquire) {
+        return None;
+    }
+    let table = crate::sys::lock(&BACKBUFFERS);
+    table.iter().find(|(p, _)| *p == ptr).map(|(_, meta)| *meta)
+}
+
+/// Returns `true` when all three `ID3D11Device` view-creation hooks are armed.
+pub(super) fn hooks_installed() -> bool {
+    SRV_HOOK.is_armed() && UAV_HOOK.is_armed() && RTV_HOOK.is_armed()
+}
+
+/// Idempotently hooks `ID3D11Device::CreateShaderResourceView` (slot 7),
+/// `CreateUnorderedAccessView` (slot 8), and `CreateRenderTargetView` (slot 9).
+///
+/// Must be called with no locks held (`DetourSlot::try_arm_at` asserts this).
+pub(super) fn install(device: &ComPtr<ID3D11Device>) -> bool {
+    if hooks_installed() {
+        return true;
+    }
+    let raw = device.as_raw();
+    if !SRV_HOOK.is_armed() {
+        let addr = com::hook_slot(raw, 7);
+        let _ = SRV_HOOK.try_arm_at(
+            addr,
+            detour_create_srv as CreateSrvFn,
+            "present",
+            "ID3D11Device::CreateShaderResourceView",
+            true,
+        );
+    }
+    if !UAV_HOOK.is_armed() {
+        let addr = com::hook_slot(raw, 8);
+        let _ = UAV_HOOK.try_arm_at(
+            addr,
+            detour_create_uav as CreateUavFn,
+            "present",
+            "ID3D11Device::CreateUnorderedAccessView",
+            true,
+        );
+    }
+    if !RTV_HOOK.is_armed() {
+        let addr = com::hook_slot(raw, 9);
+        let _ = RTV_HOOK.try_arm_at(
+            addr,
+            detour_create_rtv as CreateRtvFn,
+            "present",
+            "ID3D11Device::CreateRenderTargetView",
+            true,
+        );
+    }
+    let ok = hooks_installed();
+    if !ok {
+        crate::log!(
+            "video: D3D11 virtual swapchain view hooks incomplete (srv={}, uav={}, rtv={}); using typed backbuffers",
+            SRV_HOOK.is_armed(),
+            UAV_HOOK.is_armed(),
+            RTV_HOOK.is_armed()
+        );
+    }
+    ok
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create_srv(
+        this: usize,
+        resource: usize,
+        desc: *const SrvDesc,
+        out: *mut usize,
+    ) -> i32 {
+        let mut effective = desc;
+        let storage;
+        if desc.is_null()
+            && resource != 0
+            && let Some(meta) = lookup(resource)
+        {
+            storage = SrvDesc {
+                format: meta.typed_format,
+                dimension: if meta.is_msaa {
+                    D3D11_DIMENSION_TEXTURE2DMS
+                } else {
+                    D3D11_DIMENSION_TEXTURE2D
+                },
+                most_detailed_mip: 0,
+                mip_levels: if meta.is_msaa { 0 } else { 1 },
+                pad: [0; 2],
+            };
+            effective = &storage;
+        }
+        SRV_HOOK.call_or(E_FAIL, |hook| {
+            // SAFETY: Forwarding to the original `CreateShaderResourceView` with either the
+            // caller's `desc` or our stack-local `storage` valid for the duration of the call.
+            unsafe { hook.call(this, resource, effective, out) }
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create_uav(
+        this: usize,
+        resource: usize,
+        desc: *const UavDesc,
+        out: *mut usize,
+    ) -> i32 {
+        let mut effective = desc;
+        let storage;
+        if desc.is_null()
+            && resource != 0
+            && let Some(meta) = lookup(resource)
+            && !meta.is_msaa
+        {
+            storage = UavDesc {
+                format: meta.typed_format,
+                dimension: D3D11_DIMENSION_TEXTURE2D,
+                mip_slice: 0,
+                pad: [0; 2],
+            };
+            effective = &storage;
+        }
+        UAV_HOOK.call_or(E_FAIL, |hook| {
+            // SAFETY: Forwarding to the original `CreateUnorderedAccessView` with either the
+            // caller's `desc` or our stack-local `storage` valid for the duration of the call.
+            unsafe { hook.call(this, resource, effective, out) }
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create_rtv(
+        this: usize,
+        resource: usize,
+        desc: *const RtvDesc,
+        out: *mut usize,
+    ) -> i32 {
+        let mut effective = desc;
+        let storage;
+        if desc.is_null()
+            && resource != 0
+            && let Some(meta) = lookup(resource)
+        {
+            storage = RtvDesc {
+                format: meta.typed_format,
+                dimension: if meta.is_msaa {
+                    D3D11_DIMENSION_TEXTURE2DMS
+                } else {
+                    D3D11_DIMENSION_TEXTURE2D
+                },
+                mip_slice: 0,
+                pad: [0; 2],
+            };
+            effective = &storage;
+        }
+        RTV_HOOK.call_or(E_FAIL, |hook| {
+            // SAFETY: Forwarding to the original `CreateRenderTargetView` with either the
+            // caller's `desc` or our stack-local `storage` valid for the duration of the call.
+            unsafe { hook.call(this, resource, effective, out) }
+        })
+    }
+}

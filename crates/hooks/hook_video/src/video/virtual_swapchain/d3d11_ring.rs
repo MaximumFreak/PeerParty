@@ -6,6 +6,7 @@ use peerparty_base::com::d3d11::{
 use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::HANDLE;
 
+use super::d3d11_views;
 use super::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS,
     D3D11_FENCE_FLAG_SHARED, D3D11_RESOURCE_MISC_SHARED_NT, DXGI_SHARED_RESOURCE_READ_WRITE,
@@ -30,6 +31,7 @@ pub(super) struct SharedD3d11Ring {
     width: u32,
     height: u32,
     pub(super) format: u32,
+    tex_format: u32,
     pub(super) last_signaled: u64,
 }
 
@@ -62,6 +64,11 @@ impl SharedD3d11Ring {
             );
             return None;
         };
+        let tex_format = if d3d11_views::hooks_installed() {
+            d3d11_views::typeless_backbuffer_format(format)
+        } else {
+            format
+        };
         let mut ring = Self {
             ctx,
             ctx4,
@@ -75,6 +82,7 @@ impl SharedD3d11Ring {
             width,
             height,
             format,
+            tex_format,
             last_signaled: 0,
         };
         if sample_count > 1 {
@@ -87,7 +95,7 @@ impl SharedD3d11Ring {
                 height,
                 mip_levels: 1,
                 array_size: 1,
-                format,
+                format: tex_format,
                 sample_count,
                 sample_quality,
                 usage: 0, // D3D11_USAGE_DEFAULT
@@ -105,12 +113,15 @@ impl SharedD3d11Ring {
                 Ok(t) => t,
                 Err(hr) => {
                     log!(
-                        "video: virtual DXGI swapchain (d3d11) MSAA {}x (q={sample_quality}, format {format}) backbuffer failed ({hr:#x}); falling back",
+                        "video: virtual DXGI swapchain (d3d11) MSAA {}x (q={sample_quality}, format {tex_format}) backbuffer failed ({hr:#x}); falling back",
                         sample_count
                     );
                     return None;
                 }
             };
+            if tex_format != format {
+                d3d11_views::register(msaa_tex.as_raw(), format, true);
+            }
             ring.msaa_backbuffer = Some(msaa_tex);
         }
         let mut bind_flags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -122,7 +133,7 @@ impl SharedD3d11Ring {
             height,
             mip_levels: 1,
             array_size: 1,
-            format,
+            format: tex_format,
             sample_count: 1,
             sample_quality: 0,
             usage: 0, // D3D11_USAGE_DEFAULT
@@ -150,6 +161,9 @@ impl SharedD3d11Ring {
                     return None;
                 }
             };
+            if tex_format != format {
+                d3d11_views::register(tex.as_raw(), format, false);
+            }
             *slot = Some(tex);
             ring.handles.push(h);
         }
@@ -206,6 +220,14 @@ impl SharedD3d11Ring {
 
 impl Drop for SharedD3d11Ring {
     fn drop(&mut self) {
+        if self.tex_format != self.format {
+            if let Some(t) = self.msaa_backbuffer.as_ref() {
+                d3d11_views::unregister(t.as_raw());
+            }
+            for t in self.textures.iter().flatten() {
+                d3d11_views::unregister(t.as_raw());
+            }
+        }
         if !wait_fence_idle(self.content.as_ref(), self.last_signaled) {
             log!(
                 "video: virtual DXGI swapchain (d3d11) GPU work didn't finish in 1 s; leaving textures alive"
