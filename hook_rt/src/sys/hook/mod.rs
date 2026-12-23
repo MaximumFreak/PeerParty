@@ -17,7 +17,9 @@ use crate::sys::read;
 
 /// Host-supplied hooks called on every logged export invocation.
 pub struct CallObserver {
+    /// Invoked with the export name on every intercepted call.
     pub on_call: fn(&str),
+    /// Checks whether `this_ptr` bypassed PeerParty's stand-in wrapper, returning the method label.
     pub check_bypass: fn(&str, usize) -> Option<String>,
 }
 
@@ -278,12 +280,17 @@ pub fn wx_block(size: usize) -> Option<(usize, usize)> {
     }
 }
 
+/// Result counts and sample errors returned by [`install`].
 pub struct Summary {
+    /// Number of exports hooked successfully.
     pub hooked: usize,
+    /// Number of exports that failed to hook.
     pub failed: usize,
+    /// Sample failure diagnostics (capped).
     pub samples: Vec<String>,
 }
 
+/// Runs `f` while holding the process-wide [`hook_lock`].
 #[inline]
 pub fn with_lock<R>(f: impl FnOnce() -> R) -> R {
     let _g = hook_lock();
@@ -663,6 +670,7 @@ fn wants_detail(name: &str) -> bool {
     )
 }
 
+/// Formats extra call-argument details for known Steamworks entry points.
 pub fn detail(name: &str, a: [usize; 7]) -> String {
     match name {
         "CreateInterface" | "SteamInternal_CreateInterface" => format!("ver={}", show(a[0])),

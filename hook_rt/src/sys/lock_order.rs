@@ -106,6 +106,8 @@ mod imp {
         }
     }
 
+    /// Records acquisition of `level` on the current thread and panics on reentrancy
+    /// or lock-order inversion.
     #[track_caller]
     #[inline]
     pub fn enter(level: LockLevel, name: &'static str) -> OrderGuard {
@@ -137,6 +139,7 @@ mod imp {
         }
     }
 
+    /// Panics if the current thread currently holds any tracked lock before `callout`.
     #[track_caller]
     #[inline]
     pub fn assert_no_locks_held(callout: &str) {
@@ -151,11 +154,13 @@ mod imp {
         });
     }
 
+    /// Number of tracked locks currently held by this thread.
     #[inline]
     pub fn held_depth() -> usize {
         HELD.try_with(|cell| cell.borrow().len()).unwrap_or(0)
     }
 
+    /// Whether the current thread currently holds a tracked lock at `level`.
     #[inline]
     pub fn is_held(level: LockLevel) -> bool {
         HELD.try_with(|cell| cell.borrow().iter().any(|&(lvl, _)| lvl == level))
@@ -173,19 +178,23 @@ mod imp {
     #[must_use]
     pub struct OrderGuard(PhantomData<*const ()>);
 
+    /// No-op release stand-in for tracking acquisition of `_level`.
     #[inline(always)]
     pub fn enter(_level: LockLevel, _name: &'static str) -> OrderGuard {
         OrderGuard(PhantomData)
     }
 
+    /// No-op release stand-in for asserting that no tracked locks are held.
     #[inline(always)]
     pub fn assert_no_locks_held(_callout: &str) {}
 
+    /// Always returns `0` in release builds where lock tracking is compiled out.
     #[inline(always)]
     pub fn held_depth() -> usize {
         0
     }
 
+    /// Always returns `false` in release builds where lock tracking is compiled out.
     #[inline(always)]
     pub fn is_held(_level: LockLevel) -> bool {
         false

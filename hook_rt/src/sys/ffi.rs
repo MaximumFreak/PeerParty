@@ -10,6 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Fallback values returned across an FFI boundary if a Rust panic is caught.
 pub trait FfiDefault {
+    /// Returns the safe fallback value for this FFI return type.
     fn ffi_default() -> Self;
 }
 

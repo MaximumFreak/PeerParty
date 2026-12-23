@@ -6,11 +6,12 @@
 
 use crate::sys::pe;
 
-/// The most bytes a pattern may have, and the fewest it must fix (not wildcards): a
-/// pattern of a few bytes matches by chance.
+/// Maximum byte length allowed in a scan pattern.
 pub const MAX_LEN: usize = 256;
+/// Minimum number of non-wildcard fixed bytes required in a scan pattern.
 pub const MIN_FIXED: usize = 6;
 
+/// Compiled byte signature with optional wildcard positions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {
     /// Each byte, None for a wildcard.
@@ -22,13 +23,16 @@ pub struct Pattern {
 /// Where a pattern matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
+    /// No match was found.
     Nowhere,
+    /// Exactly one match was found at this address.
     At(usize),
     /// In this many places (counting stops at a few).
     Many(usize),
 }
 
 impl Pattern {
+    /// Parses a whitespace-separated hex pattern with `?` / `??` wildcards.
     pub fn parse(text: &str) -> Result<Pattern, String> {
         let mut bytes = Vec::new();
         for token in text.split_whitespace() {

@@ -62,6 +62,7 @@ fn parse_auto_accept(v: &str) -> bool {
     )
 }
 
+/// Returns whether incoming invites are accepted automatically without prompting.
 pub fn auto_accept() -> bool {
     SETTINGS.ensure_init() == ON
 }
@@ -90,6 +91,7 @@ pub fn set(key: &str, value: &str) -> bool {
     true
 }
 
+/// Resets runtime settings to uninitialized for isolated unit tests.
 #[cfg(test)]
 pub fn reset_for_test() {
     SETTINGS.reset_for_test();

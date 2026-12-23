@@ -6,13 +6,18 @@ use std::io;
 /// Minimal HTTP/1.1 request representation shared between `hook::https` and SDK route handlers.
 #[derive(Clone, Debug)]
 pub struct Request {
+    /// HTTP method (for example `"GET"` or `"POST"`).
     pub method: String,
+    /// Request target path (and optional query string).
     pub path: String,
+    /// Raw request headers in wire order.
     pub headers: Vec<(String, String)>,
+    /// Decoded request body bytes.
     pub body: Vec<u8>,
 }
 
 impl Request {
+    /// Case-insensitive lookup for a request header.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -25,9 +30,13 @@ impl Request {
 /// header or binary-body side channels.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpResponse {
+    /// HTTP status code (for example `200`, `204`, or `404`).
     pub status: u16,
+    /// Value for the `Content-Type` header, or `""` to omit it.
     pub content_type: &'static str,
+    /// Additional response headers.
     pub headers: Vec<(String, String)>,
+    /// Response body bytes.
     pub body: Vec<u8>,
 }
 
@@ -129,6 +138,7 @@ pub struct Dechunk {
 }
 
 impl Dechunk {
+    /// Creates a new decoder that accepts at most `max` bytes of decoded body.
     pub fn new(max: usize) -> Dechunk {
         Dechunk {
             body: Vec::new(),
@@ -205,6 +215,7 @@ impl Dechunk {
         &self.body
     }
 
+    /// Consumes the decoder and returns the decoded body bytes.
     pub fn into_body(self) -> Vec<u8> {
         self.body
     }

@@ -34,6 +34,7 @@ pub struct WineInfo {
 }
 
 impl WineInfo {
+    /// Returns whether the process is running under Wine.
     pub fn is_wine(&self) -> bool {
         self.version.is_some()
     }
@@ -134,14 +135,17 @@ pub fn info() -> &'static WineInfo {
     INFO.get_or_init(|| detect_env(version(), |k| std::env::var(k).ok()))
 }
 
+/// Returns whether the process is running under Wine.
 pub fn is_wine() -> bool {
     info().is_wine()
 }
 
+/// Returns whether the process is running under Steam's Proton.
 pub fn is_proton() -> bool {
     info().proton
 }
 
+/// Returns whether the process is running inside Gamescope.
 pub fn is_gamescope() -> bool {
     info().gamescope
 }

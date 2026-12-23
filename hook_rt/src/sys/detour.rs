@@ -553,7 +553,9 @@ where
 /// loads, before the game runs in it), or a module already loaded (the game may be
 /// running in it: other threads are paused while each prologue is written).
 pub enum Source<'a> {
+    /// Export table read during module load before game threads execute in it.
     Exports(&'a [Export]),
+    /// Resolver callback for an already-loaded module whose threads may be running.
     Loaded(&'a dyn Fn(&std::ffi::CStr) -> Option<usize>),
 }
 
