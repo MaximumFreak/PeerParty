@@ -14,12 +14,23 @@ fn press(
     prefs: &mut Prefs,
     nav: Nav,
 ) -> Vec<Cmd> {
+    press_at(ctx, tex, o, prefs, nav, Instant::now())
+}
+
+fn press_at(
+    ctx: &egui::Context,
+    tex: &mut Textures,
+    o: &mut Overlay,
+    prefs: &mut Prefs,
+    nav: Nav,
+    now: Instant,
+) -> Vec<Cmd> {
     let input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
         ..Default::default()
     };
     let mut cmds = Vec::new();
-    let out = ctx.run_ui(input, |ui| o.frame(ui, nav, prefs, &mut cmds));
+    let out = ctx.run_ui(input, |ui| o.frame_at(ui, nav, prefs, &mut cmds, now));
     tex.apply(out.textures_delta);
     cmds
 }
@@ -142,8 +153,9 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
             },
         );
     }
+    let t0 = Instant::now();
     o.state = invites_state(&[(3, "Alex")], 0);
-    let cmds = press(
+    let cmds = press_at(
         &ctx,
         &mut tex,
         &mut o,
@@ -152,15 +164,34 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
             select: true,
             ..Nav::default()
         },
+        t0,
     );
     assert!(
         cmds.is_empty(),
         "Select acted at once on {:?}",
         o.rows()[o.sel].title
     );
-    std::thread::sleep(MOVED_HOLD + Duration::from_millis(50));
+    // Just before MOVED_HOLD expires, Select is still suppressed.
+    let before = t0 + MOVED_HOLD - Duration::from_millis(1);
+    let cmds = press_at(
+        &ctx,
+        &mut tex,
+        &mut o,
+        &mut prefs,
+        Nav {
+            select: true,
+            ..Nav::default()
+        },
+        before,
+    );
+    assert!(
+        cmds.is_empty(),
+        "Select acted before MOVED_HOLD expired on {:?}",
+        o.rows()[o.sel].title
+    );
+    let after = t0 + MOVED_HOLD + Duration::from_millis(1);
     while !o.rows()[o.sel].title.contains("Alex") {
-        press(
+        press_at(
             &ctx,
             &mut tex,
             &mut o,
@@ -169,9 +200,10 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
                 up: true,
                 ..Nav::default()
             },
+            after,
         );
     }
-    let cmds = press(
+    let cmds = press_at(
         &ctx,
         &mut tex,
         &mut o,
@@ -180,6 +212,7 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
             select: true,
             ..Nav::default()
         },
+        after,
     );
     assert_eq!(accepted(&cmds), Some(3));
 }

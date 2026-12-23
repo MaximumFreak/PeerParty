@@ -122,7 +122,7 @@ impl LoopState {
                 "session: compositor frame waitable timed out (rc={rc:#x}, count={})",
                 self.wait_timeouts
             );
-            eprintln!("peerparty: {msg}");
+            peerparty_rt::logging::shell_note(&msg);
             note_all(&self.panes, &msg);
         }
         if !any_gpu_wait
@@ -382,8 +382,8 @@ impl LoopState {
                 .find_map(|p| p.failed_on)
                 .filter(|l| self.failed_luid != Some(*l))
         {
-            eprintln!(
-                "peerparty: session: the copies' frames are on another graphics adapter now; the window's device moves there"
+            peerparty_rt::logging::shell_note(
+                "session: the copies' frames are on another graphics adapter now; the window's device moves there",
             );
             reset_gpu(&mut self.panes);
             self.gpu = None;
@@ -422,7 +422,9 @@ impl LoopState {
                 set_live(shared, &self.panes, false);
                 return true;
             }
-            eprintln!("peerparty: session: the window can be seen again; drawing resumes");
+            peerparty_rt::logging::shell_note(
+                "session: the window can be seen again; drawing resumes",
+            );
             note_all(
                 &self.panes,
                 "session: the window can be seen again; drawing resumes",
@@ -523,7 +525,7 @@ impl LoopState {
             if self.stall_logs <= 5 {
                 let msg =
                     format!("session: compositor Present stalled for {present_ms} ms (hr={hr:#x})");
-                eprintln!("peerparty: {msg}");
+                peerparty_rt::logging::shell_note(&msg);
                 note_all(&self.panes, &msg);
             }
             if !any_gpu_wait
@@ -591,7 +593,7 @@ impl LoopState {
                     "session: the window's swap chain couldn't be resized; making a new device (time {})",
                     self.lost
                 );
-                eprintln!("peerparty: {msg}");
+                peerparty_rt::logging::shell_note(&msg);
                 note_all(&self.panes, &msg);
             }
             self.drop_device(shared);
@@ -645,7 +647,7 @@ impl LoopState {
         }
         if self.pause_on_occluded && hr == DXGI_STATUS_OCCLUDED && self.occluded.is_none() {
             let msg = "session: the window can't be seen (the screen is locked, or a full-screen window covers it); nothing is drawn until it can";
-            eprintln!("peerparty: {msg}");
+            peerparty_rt::logging::shell_note(msg);
             note_all(&self.panes, msg);
             self.occluded = Some(std::time::Instant::now());
             set_live(shared, &self.panes, false);
@@ -657,7 +659,7 @@ impl LoopState {
             let msg = format!(
                 "session: the window's graphics device was lost ({hr:#x}); making a new one"
             );
-            eprintln!("peerparty: {msg}");
+            peerparty_rt::logging::shell_note(&msg);
             note_all(&self.panes, &msg);
             self.dirty = false;
             self.drop_device(shared);
@@ -676,7 +678,7 @@ impl LoopState {
             let msg = format!(
                 "session: the window's graphics device was lost signalling release fence ({lost_hr:#x}); making a new one"
             );
-            eprintln!("peerparty: {msg}");
+            peerparty_rt::logging::shell_note(&msg);
             note_all(&self.panes, &msg);
             self.dirty = false;
             self.drop_device(shared);
@@ -748,7 +750,7 @@ pub(super) fn run(
             let msg = format!(
                 "session: the window's graphics device was lost opening pane surfaces ({removed_hr:#x}); making a new one"
             );
-            eprintln!("peerparty: {msg}");
+            peerparty_rt::logging::shell_note(&msg);
             note_all(&state.panes, &msg);
             state.drop_device(shared);
             continue;

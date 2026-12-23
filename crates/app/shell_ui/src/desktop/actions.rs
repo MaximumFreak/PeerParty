@@ -374,7 +374,9 @@ impl App {
             return;
         }
         self.window.hidden_for_session = true;
-        eprintln!("peerparty: ui: yielding Gamescope launcher focus while child session runs");
+        peerparty_rt::logging::shell_note(
+            "ui: yielding Gamescope launcher focus while child session runs",
+        );
         self.backend.set_gamescope_app_focus(false);
     }
 
@@ -460,8 +462,8 @@ impl App {
             self.settings_sync.base = loaded.clone();
             self.settings_sync.saver.set_base(loaded);
             if games_changed {
-                eprintln!(
-                    "peerparty: settings: game options changed in ui.json by another PeerParty (a session's Layout Studio, say): taken in"
+                peerparty_rt::logging::shell_note(
+                    "settings: game options changed in ui.json by another PeerParty (a session's Layout Studio, say): taken in",
                 );
             }
         }
@@ -572,7 +574,9 @@ impl App {
                 widgets::set_nav_mode(true);
             }
             self.window.invalidate_couch_zoom();
-            eprintln!("peerparty: ui: session ended; restored Gamescope launcher window");
+            peerparty_rt::logging::shell_note(
+                "ui: session ended; restored Gamescope launcher window",
+            );
             self.backend.set_gamescope_app_focus(true);
             self.ctx
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));

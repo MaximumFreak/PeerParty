@@ -99,7 +99,10 @@ impl AudioMixer {
         self.set_muted(pid, mute);
         mute
     }
+}
 
+#[cfg(windows)]
+impl AudioMixer {
     /// Sets whether process `pid` is muted.
     pub fn set_muted(&mut self, pid: u32, mute: bool) {
         if pid == 0 {
@@ -110,127 +113,132 @@ impl AudioMixer {
         } else {
             self.muted.remove(&pid);
         }
-        #[cfg(windows)]
         win::apply_pid_mute(pid, mute);
-        #[cfg(unix)]
-        self.router.set_pid_muted(pid, mute);
     }
 
-    /// Slot-aware mute query: on Unix uses the slot's tracked mute state (immune to
-    /// Wine's Windows-PID overwrite), on Windows queries by `pid`.
-    pub fn is_slot_muted(&self, slot: usize, pid: u32) -> bool {
-        #[cfg(unix)]
-        {
-            if let Some(m) = self.router.is_slot_muted(slot) {
-                return m;
-            }
-        }
-        let _ = slot;
+    /// Slot-aware mute query: on Windows queries by `pid`.
+    pub fn is_slot_muted(&self, _slot: usize, pid: u32) -> bool {
         self.is_muted(pid)
     }
 
-    /// Slot-aware mute toggle: updates both `muted` PID tracking and Unix slot routing.
-    pub fn toggle_slot(&mut self, slot: usize, pid: u32) -> bool {
-        #[cfg(unix)]
-        {
-            let mute = !self.is_slot_muted(slot, pid);
-            if pid != 0 {
-                if mute {
-                    self.muted.insert(pid);
-                } else {
-                    self.muted.remove(&pid);
-                }
-            }
-            self.router.set_slot_muted(slot, mute);
-            mute
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = slot;
-            self.toggle(pid)
-        }
+    /// Slot-aware mute toggle: on Windows delegates to [`Self::toggle`].
+    pub fn toggle_slot(&mut self, _slot: usize, pid: u32) -> bool {
+        self.toggle(pid)
     }
 
     /// Re-applies active mutes (a game that starts audio lazily after launch opens its
     /// audio session after the user may already have muted it). Batches all muted PIDs
-    /// into one off-thread COM / `pactl` pass instead of blocking the host thread.
+    /// into one off-thread COM pass instead of blocking the host thread.
     pub fn refresh(&self) {
-        #[cfg(windows)]
-        {
-            if self.muted.is_empty() {
-                return;
-            }
-            let pids: Vec<u32> = self.muted.iter().copied().collect();
-            win::apply_pids_mute_async(pids, true);
+        if self.muted.is_empty() {
+            return;
         }
-        #[cfg(unix)]
-        {
-            self.router.wake();
-        }
+        let pids: Vec<u32> = self.muted.iter().copied().collect();
+        win::apply_pids_mute_async(pids, true);
     }
 
     /// Updates tracked PID when a starter process hands off to the real game process.
     pub fn follow_pid(&mut self, old: u32, new: u32) {
         if old != new && self.muted.remove(&old) && new != 0 {
             self.muted.insert(new);
-            #[cfg(windows)]
             win::apply_pid_mute(new, true);
-            #[cfg(unix)]
+        }
+    }
+}
+
+#[cfg(unix)]
+impl AudioMixer {
+    /// Sets whether process `pid` is muted.
+    pub fn set_muted(&mut self, pid: u32, mute: bool) {
+        if pid == 0 {
+            return;
+        }
+        if mute {
+            self.muted.insert(pid);
+        } else {
+            self.muted.remove(&pid);
+        }
+        self.router.set_pid_muted(pid, mute);
+    }
+
+    /// Slot-aware mute query: on Unix uses the slot's tracked mute state (immune to
+    /// Wine's Windows-PID overwrite), falling back to `pid`.
+    pub fn is_slot_muted(&self, slot: usize, pid: u32) -> bool {
+        if let Some(m) = self.router.is_slot_muted(slot) {
+            return m;
+        }
+        self.is_muted(pid)
+    }
+
+    /// Slot-aware mute toggle: updates both `muted` PID tracking and Unix slot routing.
+    pub fn toggle_slot(&mut self, slot: usize, pid: u32) -> bool {
+        let mute = !self.is_slot_muted(slot, pid);
+        if pid != 0 {
+            if mute {
+                self.muted.insert(pid);
+            } else {
+                self.muted.remove(&pid);
+            }
+        }
+        self.router.set_slot_muted(slot, mute);
+        mute
+    }
+
+    /// Wakes the Unix audio worker to re-apply active mutes and routing.
+    pub fn refresh(&self) {
+        self.router.wake();
+    }
+
+    /// Updates tracked PID when a starter process hands off to the real game process.
+    pub fn follow_pid(&mut self, old: u32, new: u32) {
+        if old != new && self.muted.remove(&old) && new != 0 {
+            self.muted.insert(new);
             self.router.follow_pid(old, new);
         }
     }
 
     /// Configures per-display routing mode and optional initial per-slot targets (Unix).
-    #[cfg(unix)]
     pub fn configure_routing(&mut self, per_display: bool, targets: Vec<SlotAudioTarget>) {
         self.router.configure(per_display, targets);
     }
 
     /// Registers a launched split-screen slot's real Linux host `launch_pid` and current
     /// display connector name (e.g. `eDP-1`, `HDMI-A-1`).
-    #[cfg(unix)]
     pub fn register_slot(&mut self, slot: usize, launch_pid: u32, monitor_name: Option<String>) {
         self.router.register_slot(slot, launch_pid, monitor_name);
     }
 
     /// Updates the current display connector names for all slots (after layout change or hotplug).
-    #[cfg(unix)]
     pub fn update_slot_monitors(&mut self, monitors: Vec<Option<String>>) {
         self.router.update_slot_monitors(monitors);
     }
 
     /// Live toggle for per-display routing in the Unified Shell.
-    #[cfg(unix)]
     pub fn set_per_display(&mut self, on: bool) {
         self.router.set_per_display(on);
     }
 
     /// Cycles slot `slot`'s audio output through Auto (Display) -> Default -> each available sink.
-    #[cfg(unix)]
     pub fn cycle_slot_target(&mut self, slot: usize) -> SlotAudioTarget {
         self.router.cycle_slot_target(slot)
     }
 
     /// Whether per-display routing is currently enabled.
-    #[cfg(unix)]
     pub fn per_display_enabled(&self) -> bool {
         self.router.per_display_enabled()
     }
 
     /// Non-blocking snapshot of selectable PipeWire sinks for the Unified Shell.
-    #[cfg(unix)]
     pub fn available_sinks(&self) -> Vec<AudioSinkOption> {
         self.router.available_sinks()
     }
 
     /// Compact label describing slot `slot`'s current audio output for Unified Shell & Overlay.
-    #[cfg(unix)]
     pub fn slot_output_label(&self, slot: usize) -> String {
         self.router.slot_output_label(slot)
     }
 
     /// Pops any pending fallback toast (e.g. when a pinned Bluetooth headset disconnects).
-    #[cfg(unix)]
     pub fn take_fallback_toast(&self) -> Option<String> {
         self.router.take_fallback_toast()
     }

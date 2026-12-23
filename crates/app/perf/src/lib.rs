@@ -316,7 +316,18 @@ impl PerfMonitor {
         diag: DiagContext,
         mode: SampleMode,
     ) -> &PerfSnapshot {
-        let now = Instant::now();
+        self.sample_with_mode_at(instances, target_hz, monitor_hz, diag, mode, Instant::now())
+    }
+
+    pub(crate) fn sample_with_mode_at(
+        &mut self,
+        instances: &[PerfInstanceInput],
+        target_hz: u32,
+        monitor_hz: &[u32],
+        diag: DiagContext,
+        mode: SampleMode,
+        now: Instant,
+    ) -> &PerfSnapshot {
         let upgrading_mode = mode == SampleMode::Full && self.last_mode == SampleMode::SystemOnly;
         if !upgrading_mode
             && self
