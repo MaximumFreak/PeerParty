@@ -1,15 +1,22 @@
 //! Export table of a module that is already mapped. RVAs are applied to the
 //! loaded base; this is not a parser for files on disk.
 
+/// A single executable export entry resolved from a mapped PE image.
 #[derive(Clone)]
 pub struct Export {
+    /// Exported symbol name.
     pub name: String,
+    /// Virtual address of the exported function in the current process.
     pub addr: *const (),
 }
 
+/// Summary of exports parsed from a mapped PE image.
 pub struct ExportTable {
+    /// Executable code exports found in the image.
     pub code: Vec<Export>,
+    /// Number of forwarder exports skipped.
     pub forwarders: usize,
+    /// Number of non-executable or malformed exports skipped.
     pub skipped: usize,
 }
 
@@ -374,8 +381,11 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
     }
 }
 
+/// A named import entry discovered in a mapped PE image's IAT.
 pub struct Import {
+    /// Imported DLL name.
     pub dll: String,
+    /// Imported function name.
     pub name: String,
     /// The import address table entry the loader filled in.
     pub slot: *mut usize,
@@ -383,8 +393,11 @@ pub struct Import {
     pub unbound: usize,
 }
 
+/// An ordinal import entry discovered in a mapped PE image's IAT.
 pub struct OrdinalImport {
+    /// Imported ordinal number.
     pub ordinal: u16,
+    /// Pointer to the import address table slot for this ordinal.
     pub slot: *mut usize,
 }
 

@@ -53,10 +53,12 @@ pub(crate) fn watch_in_loader() -> bool {
 
 /// Non-poisoning mutexes accepted by [`lock`].
 pub trait Lockable {
+    /// Guard type returned when the lock is acquired.
     type Guard<'a>
     where
         Self: 'a;
 
+    /// Acquires the lock without propagating mutex poisoning.
     #[track_caller]
     fn lock_nonpoison(&self) -> Self::Guard<'_>;
 }

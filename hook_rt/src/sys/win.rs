@@ -157,9 +157,13 @@ pub fn writable(p: usize, len: usize) -> bool {
 /// Win32 `OVERLAPPED` layout shared between `hook::overlapped` and `hook_input::hid`.
 #[repr(C)]
 pub struct Overlapped {
+    /// OS-internal status code (`Internal`).
     pub internal: usize,
+    /// OS-internal byte count transferred (`InternalHigh`).
     pub internal_high: usize,
+    /// File offset for overlapped I/O (`Offset` / `OffsetHigh`).
     pub offset: u64,
+    /// Event handle signaled when the operation completes (`hEvent`).
     pub event: usize,
 }
 

@@ -68,6 +68,7 @@ pub fn ctime(secs: i64) -> String {
     )
 }
 
+/// Current UTC time formatted with [`iso`].
 pub fn now_iso() -> String {
     iso(SystemTime::now())
 }

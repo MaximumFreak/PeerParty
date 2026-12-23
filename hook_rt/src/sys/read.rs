@@ -47,6 +47,7 @@ pub fn utf8(p: usize, max: usize) -> Option<String> {
     None
 }
 
+/// Lossy UTF-16 string read from `p` (up to 512 code units), or `None` if unreadable.
 pub fn wstr(p: usize) -> Option<String> {
     let end = region_end(p)?;
     let mut units = Vec::new();
@@ -94,10 +95,12 @@ pub fn steam_version_blob(p: usize) -> Option<String> {
     }
 }
 
+/// Formats a 4-byte IPv4 address slice as dotted decimal.
 pub fn ipv4(b: &[u8]) -> String {
     format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
 }
 
+/// Formats a 16-byte IPv6 address slice as colon-separated hex groups.
 pub fn ipv6(b: &[u8]) -> String {
     (0..8)
         .map(|i| format!("{:x}", u16::from_be_bytes([b[i * 2], b[i * 2 + 1]])))

@@ -126,8 +126,11 @@ pub fn load_custom_hosts(env_hosts: &[String], store_dir: Option<&Path>) -> Vec<
 /// Built-in apex, subdomain suffix, and exclusion rules for a BaaS service.
 #[derive(Clone, Copy, Debug)]
 pub struct HostRules<'a> {
+    /// Exact hostnames matched by default.
     pub apexes: &'a [&'a str],
+    /// Subdomain suffixes (including the leading dot) matched by default.
     pub suffixes: &'a [&'a str],
+    /// Exact or wildcard patterns excluded from the built-in match unless overridden.
     pub excluded: &'a [&'a str],
 }
 

@@ -83,6 +83,7 @@ impl LogState {
 
 static STATE: LogState = LogState::new();
 
+/// Clears sharded throttle and gap deduplication tables for isolated unit tests.
 #[cfg(test)]
 pub fn reset_throttle_for_test() {
     STATE.reset_throttle_for_test();
@@ -100,6 +101,7 @@ thread_local! {
     static WRITING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Opens the per-run hook log file in `PEERPARTY_LOG_DIR`, or `<dll_dir>/logs` when unset.
 pub fn open(dll_dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
     let dir = crate::config::HookConfig::global()
         .log
@@ -236,6 +238,7 @@ fn line_sync(log: &Log, entry: RawEntry) {
     write_batch(&log.file, &batch);
 }
 
+/// Writes a formatted line to the hook log, queuing asynchronously once [`enable_async`] runs.
 #[inline(never)]
 pub fn line(args: fmt::Arguments) {
     let Some(log) = STATE.log.get() else { return };
@@ -479,6 +482,7 @@ fn throttle_hash(
     (count <= first || count.is_power_of_two()).then_some(count)
 }
 
+/// Formats and writes a single line to the PeerParty hook log.
 #[macro_export]
 macro_rules! log {
     ($($t:tt)*) => { $crate::log::line(format_args!($($t)*)) };

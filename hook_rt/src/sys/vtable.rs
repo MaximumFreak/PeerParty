@@ -74,31 +74,38 @@ pub struct Names {
 }
 
 impl Names {
+    /// Creates a vtable name view backed by a shared string `pool` and slot index slice `ix`.
     pub const fn new(pool: &'static [&'static str], ix: &'static [u16]) -> Self {
         Names { pool, ix }
     }
 
+    /// Returns the number of slots in this layout.
     pub fn len(self) -> usize {
         self.ix.len()
     }
 
+    /// Returns whether this layout has no slots.
     pub fn is_empty(self) -> bool {
         self.ix.is_empty()
     }
 
+    /// Returns the method name at slot `i`, if in bounds.
     pub fn get(self, i: usize) -> Option<&'static &'static str> {
         self.pool.get(*self.ix.get(i)? as usize)
     }
 
+    /// Iterates over method names in vtable slot order.
     pub fn iter(self) -> NamesIter {
         self.into_iter()
     }
 
+    /// Returns whether this layout contains a slot named `name`.
     pub fn contains(self, name: &str) -> bool {
         self.iter().any(|n| *n == name)
     }
 }
 
+/// Iterator over method names in a [`Names`] vtable layout.
 pub type NamesIter = std::iter::Map<
     std::iter::Zip<std::slice::Iter<'static, u16>, std::iter::Repeat<&'static [&'static str]>>,
     fn((&'static u16, &'static [&'static str])) -> &'static &'static str,

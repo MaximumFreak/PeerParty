@@ -9,7 +9,9 @@ pub use crate::util::http::{HttpResponse, Request};
 /// Timeouts for an outbound HTTPS pass-through request.
 #[derive(Clone, Copy, Debug)]
 pub struct Waits {
+    /// TCP/TLS connect timeout.
     pub connect: Duration,
+    /// Response read timeout after sending the request.
     pub answer: Duration,
 }
 
@@ -40,7 +42,9 @@ impl InviteDecision {
 /// Network / SDK front ends registered with the shared LAN event bus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Front {
+    /// Epic Online Services front end.
     Eos,
+    /// Steamworks API front end.
     Steam,
     /// PlayFab Party (party.rs), drained from the game's Party polling.
     Party,
@@ -70,6 +74,7 @@ pub enum Front {
     Normcore,
     /// Colyseus HTTP matchmaker and WebSocket room relay (colyseus/), drained from their own thread.
     Colyseus,
+    /// Pragma backend stand-in.
     Pragma,
     /// brainCloud /dispatcherv2 and RTT WebSocket stand-in (braincloud/), drained from its own thread.
     BrainCloud,

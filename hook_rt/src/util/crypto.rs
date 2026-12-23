@@ -30,6 +30,7 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+/// Computes the SHA-256 digest of `data` (FIPS 180-4).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
@@ -141,6 +142,7 @@ pub struct Aes {
     rk: Vec<[u8; 16]>,
 }
 
+/// Backwards-compatible alias for [`Aes`].
 pub type Aes256 = Aes;
 
 impl Aes {
@@ -182,6 +184,7 @@ impl Aes {
         Aes { rk }
     }
 
+    /// Encrypts a single 16-byte block in place.
     pub fn encrypt_block(&self, b: &mut [u8; 16]) {
         let (s, _) = sbox();
         let last = self.rk.len() - 1;
@@ -204,6 +207,7 @@ impl Aes {
         }
     }
 
+    /// Decrypts a single 16-byte block in place.
     pub fn decrypt_block(&self, b: &mut [u8; 16]) {
         let (_, inv) = sbox();
         let last = self.rk.len() - 1;
@@ -245,6 +249,7 @@ impl Aes {
         buf
     }
 
+    /// Decrypts AES-CBC ciphertext with a caller-provided IV and removes PKCS#7 padding.
     pub fn decrypt_cbc_iv(&self, iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
         if data.is_empty() || !data.len().is_multiple_of(16) {
             return None;
@@ -273,6 +278,7 @@ impl Aes {
         self.encrypt_cbc_iv(&[0u8; 16], data)
     }
 
+    /// Decrypts AES-CBC ciphertext with a zero IV and removes PKCS#7 padding.
     pub fn decrypt_cbc(&self, data: &[u8]) -> Option<Vec<u8>> {
         self.decrypt_cbc_iv(&[0u8; 16], data)
     }
@@ -354,6 +360,7 @@ fn gf128_mul(x: u128, y: u128) -> u128 {
 
 // ---------------------------------------------------------------- HMAC-SHA256
 
+/// Computes the HMAC-SHA256 tag for `data` under `key` (RFC 2104).
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut k = [0u8; 64];
     if key.len() > 64 {

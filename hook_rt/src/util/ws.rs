@@ -7,9 +7,13 @@ use std::io::{self, Read};
 
 /// Text frames (Wire's).
 pub const OP_TEXT: u8 = 1;
+/// Binary frames.
 pub const OP_BINARY: u8 = 2;
+/// Connection close control frame.
 pub const OP_CLOSE: u8 = 8;
+/// Ping control frame.
 pub const OP_PING: u8 = 9;
+/// Pong control frame.
 pub const OP_PONG: u8 = 10;
 
 /// RFC 6455 section 1.3's GUID, appended to the client's key.

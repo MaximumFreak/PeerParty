@@ -31,8 +31,11 @@ use crate::util::json::Json;
 /// A function a hooks file can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
+    /// `curl_easy_setopt` pattern hook target.
     CurlEasySetopt,
+    /// `curl_easy_cleanup` pattern hook target.
     CurlEasyCleanup,
+    /// `curl_easy_reset` pattern hook target.
     CurlEasyReset,
 }
 
@@ -56,6 +59,7 @@ impl Function {
         ),
     ];
 
+    /// Returns the function's short log name.
     pub fn name(self) -> &'static str {
         Function::ALL
             .iter()
@@ -69,11 +73,14 @@ impl Function {
 pub struct ModuleHooks {
     /// Lowercase hex.
     pub sha256: Option<String>,
+    /// Optional PE file version string (`"a.b.c.d"`) that this entry applies to.
     pub file_version: Option<String>,
+    /// Pattern lists grouped by target function.
     pub functions: Vec<(Function, Vec<Pattern>)>,
 }
 
 impl ModuleHooks {
+    /// Returns the configured byte patterns for `f`, or an empty slice if none exist.
     pub fn patterns(&self, f: Function) -> &[Pattern] {
         self.functions
             .iter()

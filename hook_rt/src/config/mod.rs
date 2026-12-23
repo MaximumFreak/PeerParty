@@ -60,11 +60,13 @@ pub struct NetworkConfig {
     pub skip: Vec<String>,
     /// `PEERPARTY_MODE_<SDK>`: each service's mode as written, by lowercase id.
     pub modes: Vec<(String, String)>,
-    /// `PEERPARTY_ROOM` (non-empty) and `PEERPARTY_PUBLIC`: internet play.
+    /// `PEERPARTY_ROOM` (non-empty): internet room code.
     pub room: Option<String>,
+    /// `PEERPARTY_PUBLIC`: whether public internet play is enabled.
     pub public: Option<bool>,
-    /// `PEERPARTY_VOICE`, `PEERPARTY_VOICE_AEC`.
+    /// `PEERPARTY_VOICE`: whether voice chat is enabled.
     pub voice: Option<bool>,
+    /// `PEERPARTY_VOICE_AEC`: whether acoustic echo cancellation is enabled.
     pub voice_aec: Option<bool>,
 }
 
@@ -89,97 +91,140 @@ pub struct SplitScreenConfig {
 /// Save-file isolation, seeding, watching, and path override settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavesConfig {
-    /// `PEERPARTY_COPY_SAVES` (set at all), `PEERPARTY_STEAM_SAVES`,
-    /// `PEERPARTY_SEPARATE_SAVES`.
+    /// `PEERPARTY_COPY_SAVES` (set at all): copy saves into the isolated slot directory.
     pub copy_saves: bool,
+    /// `PEERPARTY_STEAM_SAVES`: isolate Steam cloud/remote saves per slot.
     pub steam_saves: Option<bool>,
+    /// `PEERPARTY_SEPARATE_SAVES`: redirect local save paths per slot.
     pub separate_saves: Option<bool>,
     /// `PEERPARTY_SAVE_GAME`: the game's id for its players' saves.
     pub save_game: Option<String>,
-    /// `PEERPARTY_SAVE_SEED`, `PEERPARTY_SAVE_WATCH`.
+    /// `PEERPARTY_SAVE_SEED`: seed new slot saves from the main save directory.
     pub save_seed: bool,
+    /// `PEERPARTY_SAVE_WATCH`: watch and report save directory accesses.
     pub save_watch: bool,
-    /// `PEERPARTY_SAVE_PATHS`, `PEERPARTY_SHARED_SAVE_PATHS`: full paths.
+    /// `PEERPARTY_SAVE_PATHS`: explicit per-slot save path overrides.
     pub save_paths: Vec<String>,
+    /// `PEERPARTY_SHARED_SAVE_PATHS`: paths kept shared across slots.
     pub shared_save_paths: Vec<String>,
 }
 
 /// Per-SDK stand-in toggles, hosts, Steam overrides, and test store directories.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SdkConfig {
-    /// The services' own switches: `PEERPARTY_PHOTON`, `_PLAYFAB`, `_UGS`, `_RALLYHERE`,
-    /// `_XBL`, `_DEMONWARE`, `_SHIFT`, `_VIVOX`.
+    /// `PEERPARTY_PHOTON`: Photon stand-in toggle.
     pub photon: Option<bool>,
+    /// `PEERPARTY_PLAYFAB`: PlayFab stand-in toggle.
     pub playfab: Option<bool>,
+    /// `PEERPARTY_UGS`: Unity Gaming Services stand-in toggle.
     pub ugs: Option<bool>,
+    /// `PEERPARTY_RALLYHERE`: RallyHere stand-in toggle.
     pub rallyhere: Option<bool>,
     /// `PEERPARTY_RALLYHERE_HOSTS`: the RallyHere API's hosts, as written (empty when unset).
     pub rallyhere_hosts: Vec<String>,
+    /// `PEERPARTY_NAKAMA`: Nakama stand-in toggle.
     pub nakama: Option<bool>,
     /// `PEERPARTY_NAKAMA_HOSTS`: custom Nakama API/WebSocket hosts, as written (empty when unset).
     pub nakama_hosts: Vec<String>,
+    /// `PEERPARTY_ACCELBYTE`: AccelByte stand-in toggle.
     pub accelbyte: Option<bool>,
     /// `PEERPARTY_ACCELBYTE_HOSTS`: custom AccelByte API/WebSocket hosts, as written (empty when unset).
     pub accelbyte_hosts: Vec<String>,
+    /// `PEERPARTY_PROS`: PROS/Hydra stand-in toggle.
     pub pros: Option<bool>,
     /// `PEERPARTY_PROS_HOSTS`: custom PROS/Hydra hosts, as written (empty when unset).
     pub pros_hosts: Vec<String>,
+    /// `PEERPARTY_COHERENCE`: coherence stand-in toggle.
     pub coherence: Option<bool>,
     /// `PEERPARTY_COHERENCE_HOSTS`: custom coherence Cloud/API hosts, as written (empty when unset).
     pub coherence_hosts: Vec<String>,
+    /// `PEERPARTY_LOOTLOCKER`: LootLocker stand-in toggle.
     pub lootlocker: Option<bool>,
     /// `PEERPARTY_LOOTLOCKER_HOSTS`: custom LootLocker Game API hosts, as written (empty when unset).
     pub lootlocker_hosts: Vec<String>,
+    /// `PEERPARTY_BEAMABLE`: Beamable stand-in toggle.
     pub beamable: Option<bool>,
     /// `PEERPARTY_BEAMABLE_HOSTS`: custom Beamable API hosts, as written (empty when unset).
     pub beamable_hosts: Vec<String>,
+    /// `PEERPARTY_NORMCORE`: Normcore stand-in toggle.
     pub normcore: Option<bool>,
     /// `PEERPARTY_NORMCORE_HOSTS`: custom Normcore matcher hosts, as written (empty when unset).
     pub normcore_hosts: Vec<String>,
+    /// `PEERPARTY_COLYSEUS`: Colyseus stand-in toggle.
     pub colyseus: Option<bool>,
     /// `PEERPARTY_COLYSEUS_HOSTS`: custom Colyseus hosts, as written (empty when unset).
     pub colyseus_hosts: Vec<String>,
+    /// `PEERPARTY_PRAGMA`: Pragma stand-in toggle.
     pub pragma: Option<bool>,
+    /// `PEERPARTY_PRAGMA_HOSTS`: custom Pragma hosts, as written (empty when unset).
     pub pragma_hosts: Vec<String>,
+    /// `PEERPARTY_BRAINCLOUD`: brainCloud stand-in toggle.
     pub braincloud: Option<bool>,
+    /// `PEERPARTY_BRAINCLOUD_HOSTS`: custom brainCloud hosts, as written (empty when unset).
     pub braincloud_hosts: Vec<String>,
+    /// `PEERPARTY_HYDRA`: Hydra stand-in toggle.
     pub hydra: Option<bool>,
+    /// `PEERPARTY_HYDRA_HOSTS`: custom Hydra hosts, as written (empty when unset).
     pub hydra_hosts: Vec<String>,
+    /// `PEERPARTY_XBL`: Xbox Live stand-in toggle.
     pub xbl: Option<bool>,
+    /// `PEERPARTY_DEMONWARE`: Demonware stand-in toggle.
     pub demonware: Option<bool>,
+    /// `PEERPARTY_SHIFT`: SHiFT stand-in toggle.
     pub shift: Option<bool>,
+    /// `PEERPARTY_BLAZE`: EA Blaze stand-in toggle.
     pub blaze: Option<bool>,
+    /// `PEERPARTY_UBISOFT`: Ubisoft Connect stand-in toggle.
     pub ubisoft: Option<bool>,
+    /// `PEERPARTY_GAMESPY`: GameSpy stand-in toggle.
     pub gamespy: Option<bool>,
+    /// `PEERPARTY_VIVOX`: Vivox stand-in toggle.
     pub vivox: Option<bool>,
+    /// `PEERPARTY_ODIN`: ODIN Voice stand-in toggle.
     pub odin: Option<bool>,
+    /// `PEERPARTY_AGORA`: Agora RTC stand-in toggle.
     pub agora: Option<bool>,
     /// `PEERPARTY_XBL_REAL`: pass the privacy calls on to the real Xbox Live.
     pub xbl_real: Option<bool>,
-    /// `PEERPARTY_STEAM_ACCOUNTS`: each PC's SteamID its own, `PEERPARTY_STEAM_DUMP`.
+    /// `PEERPARTY_STEAM_ACCOUNTS`: each PC's SteamID its own.
     pub steam_accounts: Option<bool>,
+    /// `PEERPARTY_STEAM_DUMP`: optional dump setting for Steam diagnostics.
     pub steam_dump: String,
     /// `PEERPARTY_STEAM_WEB`: PeerParty answers Steam's Web API host (steam/web.rs).
     pub steam_web: Option<bool>,
     /// `PEERPARTY_PHOTON_IP`: a loopback address for the Photon servers (tests).
     pub photon_ip: Option<std::net::Ipv4Addr>,
-    /// The stand-ins' folders, for tests: `PEERPARTY_PLAYFAB_DIR`, `_UGS_DIR`,
-    /// `_RALLYHERE_DIR`, `_GALAXY_DIR`, `_DEMONWARE_DIR` (non-empty).
+    /// `PEERPARTY_PLAYFAB_DIR`: test store directory override.
     pub playfab_dir: Option<PathBuf>,
+    /// `PEERPARTY_UGS_DIR`: test store directory override.
     pub ugs_dir: Option<PathBuf>,
+    /// `PEERPARTY_RALLYHERE_DIR`: test store directory override.
     pub rallyhere_dir: Option<PathBuf>,
+    /// `PEERPARTY_NAKAMA_DIR`: test store directory override.
     pub nakama_dir: Option<PathBuf>,
+    /// `PEERPARTY_ACCELBYTE_DIR`: test store directory override.
     pub accelbyte_dir: Option<PathBuf>,
+    /// `PEERPARTY_PROS_DIR`: test store directory override.
     pub pros_dir: Option<PathBuf>,
+    /// `PEERPARTY_COHERENCE_DIR`: test store directory override.
     pub coherence_dir: Option<PathBuf>,
+    /// `PEERPARTY_LOOTLOCKER_DIR`: test store directory override.
     pub lootlocker_dir: Option<PathBuf>,
+    /// `PEERPARTY_BEAMABLE_DIR`: test store directory override.
     pub beamable_dir: Option<PathBuf>,
+    /// `PEERPARTY_NORMCORE_DIR`: test store directory override.
     pub normcore_dir: Option<PathBuf>,
+    /// `PEERPARTY_COLYSEUS_DIR`: test store directory override.
     pub colyseus_dir: Option<PathBuf>,
+    /// `PEERPARTY_PRAGMA_DIR`: test store directory override.
     pub pragma_dir: Option<PathBuf>,
+    /// `PEERPARTY_BRAINCLOUD_DIR`: test store directory override.
     pub braincloud_dir: Option<PathBuf>,
+    /// `PEERPARTY_HYDRA_DIR`: test store directory override.
     pub hydra_dir: Option<PathBuf>,
+    /// `PEERPARTY_GALAXY_DIR`: test store directory override.
     pub galaxy_dir: Option<PathBuf>,
+    /// `PEERPARTY_DEMONWARE_DIR`: test store directory override.
     pub demonware_dir: Option<PathBuf>,
 }
 
@@ -190,12 +235,17 @@ pub struct LoggingConfig {
     pub log_dir: Option<PathBuf>,
     /// `PEERPARTY_PATTERNS_DIR`: the pattern files' folder (hooks.rs) in place of the usual one.
     pub patterns_dir: Option<PathBuf>,
-    /// `PEERPARTY_PHOTON_TRACE`, `PEERPARTY_XBL_TRACE`, `PEERPARTY_SHIFT_TRACE`: log every message.
+    /// `PEERPARTY_PHOTON_TRACE`: log every Photon message.
     pub photon_trace: bool,
+    /// `PEERPARTY_XBL_TRACE`: log every Xbox Live message.
     pub xbl_trace: bool,
+    /// `PEERPARTY_SHIFT_TRACE`: log every SHiFT message.
     pub shift_trace: bool,
+    /// `PEERPARTY_BLAZE_TRACE`: log every Blaze message.
     pub blaze_trace: bool,
+    /// `PEERPARTY_UBISOFT_TRACE`: log every Ubisoft message.
     pub ubisoft_trace: bool,
+    /// `PEERPARTY_GAMESPY_TRACE`: log every GameSpy message.
     pub gamespy_trace: bool,
     /// `PEERPARTY_HTTP_TRACE`: log the game's HTTP calls to known services (curl/).
     pub http_trace: bool,
@@ -206,11 +256,17 @@ pub struct LoggingConfig {
 /// unset or says neither.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HookConfig {
+    /// Process identity, launcher wiring, and child-following settings.
     pub process: ProcessConfig,
+    /// Network mode, layer skips, internet room/public play, and voice settings.
     pub net: NetworkConfig,
+    /// Multi-instance, split-screen slot, and resource-cap settings.
     pub split: SplitScreenConfig,
+    /// Save-file isolation, seeding, watching, and path override settings.
     pub saves: SavesConfig,
+    /// Per-SDK stand-in toggles, hosts, and test store directory overrides.
     pub sdk: SdkConfig,
+    /// Logging, pattern directory, and protocol tracing settings.
     pub log: LoggingConfig,
 }
 
@@ -513,66 +569,82 @@ impl HookConfig {
             .or_else(|| cached.cloned())
     }
 
+    /// Returns the PlayFab test store directory override (`PEERPARTY_PLAYFAB_DIR`).
     pub fn playfab_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::PLAYFAB_DIR, self.sdk.playfab_dir.as_ref())
     }
 
+    /// Returns the UGS test store directory override (`PEERPARTY_UGS_DIR`).
     pub fn ugs_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::UGS_DIR, self.sdk.ugs_dir.as_ref())
     }
 
+    /// Returns the RallyHere test store directory override (`PEERPARTY_RALLYHERE_DIR`).
     pub fn rallyhere_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::RALLYHERE_DIR, self.sdk.rallyhere_dir.as_ref())
     }
 
+    /// Returns the Nakama test store directory override (`PEERPARTY_NAKAMA_DIR`).
     pub fn nakama_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::NAKAMA_DIR, self.sdk.nakama_dir.as_ref())
     }
 
+    /// Returns the AccelByte test store directory override (`PEERPARTY_ACCELBYTE_DIR`).
     pub fn accelbyte_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::ACCELBYTE_DIR, self.sdk.accelbyte_dir.as_ref())
     }
 
+    /// Returns the PROS test store directory override (`PEERPARTY_PROS_DIR`).
     pub fn pros_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::PROS_DIR, self.sdk.pros_dir.as_ref())
     }
 
+    /// Returns the coherence test store directory override (`PEERPARTY_COHERENCE_DIR`).
     pub fn coherence_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::COHERENCE_DIR, self.sdk.coherence_dir.as_ref())
     }
 
+    /// Returns the LootLocker test store directory override (`PEERPARTY_LOOTLOCKER_DIR`).
     pub fn lootlocker_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::LOOTLOCKER_DIR, self.sdk.lootlocker_dir.as_ref())
     }
 
+    /// Returns the Beamable test store directory override (`PEERPARTY_BEAMABLE_DIR`).
     pub fn beamable_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::BEAMABLE_DIR, self.sdk.beamable_dir.as_ref())
     }
 
+    /// Returns the Normcore test store directory override (`PEERPARTY_NORMCORE_DIR`).
     pub fn normcore_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::NORMCORE_DIR, self.sdk.normcore_dir.as_ref())
     }
 
+    /// Returns the Colyseus test store directory override (`PEERPARTY_COLYSEUS_DIR`).
     pub fn colyseus_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::COLYSEUS_DIR, self.sdk.colyseus_dir.as_ref())
     }
 
+    /// Returns the Pragma test store directory override (`PEERPARTY_PRAGMA_DIR`).
     pub fn pragma_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::PRAGMA_DIR, self.sdk.pragma_dir.as_ref())
     }
 
+    /// Returns the brainCloud test store directory override (`PEERPARTY_BRAINCLOUD_DIR`).
     pub fn braincloud_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::BRAINCLOUD_DIR, self.sdk.braincloud_dir.as_ref())
     }
 
+    /// Returns the Hydra test store directory override (`PEERPARTY_HYDRA_DIR`).
     pub fn hydra_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::HYDRA_DIR, self.sdk.hydra_dir.as_ref())
     }
 
+    /// Returns the Galaxy test store directory override (`PEERPARTY_GALAXY_DIR`).
     pub fn galaxy_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
     }
 
+    /// Returns the Demonware test store directory override (`PEERPARTY_DEMONWARE_DIR`).
     pub fn demonware_dir(&self) -> Option<PathBuf> {
         Self::live_dir(env::DEMONWARE_DIR, self.sdk.demonware_dir.as_ref())
     }
