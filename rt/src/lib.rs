@@ -14,6 +14,7 @@ pub mod display;
 pub mod game_state;
 pub mod i18n;
 pub use peerparty_protocol::icon_art;
+mod launch_inputs;
 pub mod launch_types;
 pub mod linux_display;
 pub mod logging;
