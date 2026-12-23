@@ -23,6 +23,7 @@ from .common import (
     UNSAFE_SAFETY_BASELINE_REL,
     _mask_rust_literals,
     _scan_fn_delims,
+    is_test_file,
     iter_prod_lines,
 )
 
@@ -43,7 +44,7 @@ def check_bare_ffi(
             continue
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel:
+            if is_test_file(f, rel):
                 continue
             raw_lines = f.read_text(encoding="utf-8").splitlines()
             prod_lines = [""] * len(raw_lines)
@@ -77,7 +78,7 @@ def check_raw_com_refcount(
             continue
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            if rel in allowlist or "test" in f.name or "/tests/" in rel:
+            if rel in allowlist or is_test_file(f, rel):
                 continue
             for line_no, line, code in iter_prod_lines(f):
                 if RAW_COM_REFCOUNT_RE.search(_mask_rust_literals(code)):
@@ -183,7 +184,7 @@ def check_file_sizes(
         elif limit - actual[rel] > headroom_slack:
             errors.append(
                 f"{FILE_SIZE_BASELINE_REL}: stale headroom for `{rel}` "
-                f"(actual={actual[rel]}, ceiling={limit}; run `python tools/hygiene_check.py --tighten-baseline`)"
+                f"(actual={actual[rel]}, ceiling={limit}; run `python3 tools/hygiene_check.py --tighten-baseline`)"
             )
     return errors
 
@@ -215,7 +216,7 @@ def tighten_file_size_baseline(
 def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> int:
     """Count production `unsafe {` blocks lacking a nearby `SAFETY:` comment."""
     rel_posix = rel if rel is not None else path.as_posix()
-    if "test" in path.name or "/tests/" in rel_posix:
+    if is_test_file(path, rel_posix):
         return 0
     lines = path.read_text(encoding="utf-8").splitlines()
     count = 0
@@ -288,7 +289,7 @@ def check_unsafe_safety(
         elif limit - actual[rel] > headroom_slack:
             errors.append(
                 f"{UNSAFE_SAFETY_BASELINE_REL}: stale headroom for `{rel}` "
-                f"(actual={actual[rel]}, ceiling={limit}; run `python tools/hygiene_check.py --tighten-baseline`)"
+                f"(actual={actual[rel]}, ceiling={limit}; run `python3 tools/hygiene_check.py --tighten-baseline`)"
             )
     return errors
 
@@ -324,7 +325,7 @@ def scan_long_fns(
 ) -> dict[str, int]:
     """Return `{rel::fn_name: max_line_span}` for production functions exceeding `max_lines`."""
     rel_posix = rel if rel is not None else path.as_posix()
-    if "test" in path.name or "/tests/" in rel_posix:
+    if is_test_file(path, rel_posix):
         return {}
     depth = 0
     pending: list[object] | None = None  # [name, start_line, paren_depth]
@@ -420,7 +421,7 @@ def check_fn_sizes(
         elif limit - actual[key] > headroom_slack:
             errors.append(
                 f"{FN_SIZE_BASELINE_REL}: stale headroom for `{key}` "
-                f"(actual={actual[key]}, ceiling={limit}; run `python tools/hygiene_check.py --tighten-baseline`)"
+                f"(actual={actual[key]}, ceiling={limit}; run `python3 tools/hygiene_check.py --tighten-baseline`)"
             )
     return errors
 

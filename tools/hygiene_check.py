@@ -90,6 +90,7 @@ from hygiene import (  # noqa: E402, F401
     check_unsafe_safety,
     check_workspace_parity,
     count_undocumented_unsafe,
+    is_test_file,
     iter_prod_lines,
     scan_long_fns,
     tighten_file_size_baseline,
@@ -235,7 +236,7 @@ def check_repo(
                 continue
             for f in sorted(src_dir.rglob("*.rs")):
                 rel = f.relative_to(root).as_posix()
-                if "test" in f.name or "/tests/" in rel:
+                if is_test_file(f, rel):
                     continue
                 for i, line, code in iter_prod_lines(f):
                     if BRITTLE_UNWRAP_RE.search(code):
@@ -256,7 +257,7 @@ def check_repo(
                 continue
             for f in sorted(src_dir.rglob("*.rs")):
                 rel = f.relative_to(root).as_posix()
-                if "test" in f.name or "/tests/" in rel:
+                if is_test_file(f, rel):
                     continue
                 for i, line, code in iter_prod_lines(f):
                     if RAW_DETOUR_RE.search(code):
@@ -277,7 +278,7 @@ def check_repo(
                 continue
             for f in sorted(src_dir.rglob("*.rs")):
                 rel = f.relative_to(root).as_posix()
-                if "test" in f.name or "/tests/" in rel:
+                if is_test_file(f, rel):
                     continue
                 buf_start = None
                 buf_parts: list[str] = []
@@ -328,7 +329,7 @@ def check_repo(
                 continue
             for f in sorted(src_dir.rglob("*.rs")):
                 rel = f.relative_to(root).as_posix()
-                if rel in ENV_ALLOWLIST or "test" in f.name or "/tests/" in rel:
+                if rel in ENV_ALLOWLIST or is_test_file(f, rel):
                     continue
                 for i, line, code in iter_prod_lines(f):
                     if ENV_LIT_RE.search(code):
@@ -360,13 +361,13 @@ def check_repo(
             "file-size",
             "File size ratchet violations",
             check_file_sizes(root, members, require_empty_baseline=True),
-            "python tools/hygiene_check.py --tighten-baseline",
+            "python3 tools/hygiene_check.py --tighten-baseline",
         )
         record(
             "unsafe-safety",
             "Undocumented unsafe block ratchet violations",
             check_unsafe_safety(root, members, require_empty_baseline=True),
-            "python tools/hygiene_check.py --tighten-baseline",
+            "python3 tools/hygiene_check.py --tighten-baseline",
         )
         record(
             "unsafe-policy",
@@ -377,7 +378,7 @@ def check_repo(
             "fn-size",
             "Function size ratchet violations",
             check_fn_sizes(root, members, require_empty_baseline=True),
-            "python tools/hygiene_check.py --tighten-baseline",
+            "python3 tools/hygiene_check.py --tighten-baseline",
         )
         record(
             "own-socket",
@@ -399,7 +400,7 @@ def check_repo(
             "architecture-map",
             "Architecture map drift",
             check_architecture_map(root),
-            "python tools/workspace_graph.py map --write",
+            "python3 tools/workspace_graph.py map --write",
         )
 
     if as_json:

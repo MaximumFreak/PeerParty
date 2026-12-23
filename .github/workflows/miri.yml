@@ -54,21 +54,21 @@ jobs:
 
       - name: Install nightly Rust with Miri
         run: |
-          rustup toolchain install nightly --component miri --profile minimal
-          rustup +nightly component add rust-src
-          cargo +nightly miri setup
+          rustup toolchain install nightly-2026-12-01 --component miri --profile minimal
+          rustup +nightly-2026-12-01 component add rust-src
+          cargo +nightly-2026-12-01 miri setup
 
       - name: Miri test peerparty_base (pure modules)
         run: >
-          cargo +nightly miri test --locked -p peerparty_base --
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_base --
           seqlock:: hash:: hex:: own:: redact:: sync::tests
 
       - name: Miri test peerparty_protocol (skip OS transport)
         run: >
-          cargo +nightly miri test --locked -p peerparty_protocol --
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_protocol --
           --skip transport::
 
       - name: Miri test peerparty_vk_proto (skip OS swapchain lifecycle)
         run: >
-          cargo +nightly miri test --locked -p peerparty_vk_proto --
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --
           --skip swapchain_lifecycle::

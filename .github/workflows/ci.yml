@@ -173,16 +173,8 @@ jobs:
           if ($coreArgs.Count -eq 0) { throw "No core/shared workspace crates discovered" }
           cargo nextest run --profile ci --test-threads 6 --locked @coreArgs
           if ($LASTEXITCODE -ne 0) { throw "core/shared nextest failed" }
-          $docTestArgs = @()
-          foreach ($pkg in ($env:CORE_PKGS -split '\s+' | Where-Object { $_ })) {
-            if ($pkg -in @("peerparty_base", "peerparty_protocol", "peerparty_vk_proto")) {
-              $docTestArgs += @("-p", $pkg)
-            }
-          }
-          if ($docTestArgs.Count -gt 0) {
-            cargo test --doc --locked @docTestArgs
-            if ($LASTEXITCODE -ne 0) { throw "Tier 0 doctests failed" }
-          }
+          cargo test --doc --locked @coreArgs
+          if ($LASTEXITCODE -ne 0) { throw "core/shared doctests failed" }
 
       - name: Show sccache stats
         if: always()
@@ -230,6 +222,8 @@ jobs:
           if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
           cargo nextest run --profile ci --locked @hookArgs
           if ($LASTEXITCODE -ne 0) { throw "hook nextest failed" }
+          cargo test --doc --locked @hookArgs
+          if ($LASTEXITCODE -ne 0) { throw "hook doctests failed" }
 
       - name: Show sccache stats
         if: always()
@@ -365,6 +359,14 @@ jobs:
           }
           cargo nextest run --profile ci --locked @appArgs
           if ($LASTEXITCODE -ne 0) { throw "app nextest failed" }
+          $appDocTestArgs = @()
+          foreach ($pkg in ($env:APP_PKGS -split '\s+' | Where-Object { $_ -and $_ -ne "peerparty" })) {
+            $appDocTestArgs += @("-p", $pkg)
+          }
+          if ($appDocTestArgs.Count -gt 0) {
+            cargo test --doc --locked @appDocTestArgs
+            if ($LASTEXITCODE -ne 0) { throw "app doctests failed" }
+          }
 
       - name: Show sccache stats
         if: always()
@@ -674,16 +676,8 @@ jobs:
           if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
             cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
           fi
-          DOCTEST_ARGS=()
-          for pkg in $CORE_PKGS $LINUX_PKGS; do
-            case "$pkg" in
-              peerparty_base|peerparty_protocol|peerparty_vk_proto)
-                DOCTEST_ARGS+=(-p "$pkg")
-                ;;
-            esac
-          done
-          if [ "${#DOCTEST_ARGS[@]}" -gt 0 ]; then
-            cargo test --doc --locked "${DOCTEST_ARGS[@]}"
+          if [ "${#DOC_ARGS[@]}" -gt 0 ]; then
+            cargo test --doc --locked "${DOC_ARGS[@]}"
           fi
           if [ "${#LINUX_ARGS[@]}" -gt 0 ]; then
             cargo nextest run --profile ci --locked "${LINUX_ARGS[@]}"
@@ -801,6 +795,35 @@ jobs:
           path: linux-out/peerparty.png
           retention-days: 1
           if-no-files-found: error
+
+  linux-release-check:
+    name: Release Profile Build Check (Linux)
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-linux-release-check-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Verify release profile build (lto / codegen-units=1 / strip)
+        shell: bash
+        env:
+          PEERPARTY_HOOKS: none
+          PEERPARTY_NO_BUILD_SHA: "1"
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+        run: cargo build --locked --release -p peerparty --bin peerparty
 
   check:
     name: Build & Test

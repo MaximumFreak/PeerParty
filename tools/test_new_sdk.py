@@ -92,6 +92,7 @@ class NewSdkTests(unittest.TestCase):
 
             cargo = (crate / "Cargo.toml").read_text(encoding="utf-8")
             self.assertIn('name = "peerparty_hook_acme_cloud"', cargo)
+            self.assertIn("rust-version.workspace = true", cargo)
             self.assertIn("[lints]\nworkspace = true", cargo)
             self.assertIn('features = ["test-util"]', cargo)
 

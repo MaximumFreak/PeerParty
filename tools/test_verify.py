@@ -67,6 +67,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "doc-check",
                 "clippy-x86",
                 "tests",
+                "doctests",
             ],
         )
         self.assertEqual(warnings, [])

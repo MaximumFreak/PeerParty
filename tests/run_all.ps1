@@ -65,10 +65,11 @@ $suiteStart = Get-Date
 # Each pair is two game copies and their PeerParty: half the logical processors keeps
 # them from starving each other (and the timing checks in their scripts).
 if ($Jobs -lt 1) { $Jobs = [Math]::Max(4, [Math]::Min(8, [int]([Environment]::ProcessorCount / 2))) }
-# .cargo/config.toml compiles through sccache: without it every cargo step would fail
-# (PowerShell can't set RUSTC_WRAPPER to the empty value that turns it off).
+# If your user Cargo config sets rustc-wrapper = "sccache", every cargo step would fail
+# without it (.cargo/config.toml does not set sccache; PowerShell can't set RUSTC_WRAPPER
+# to the empty value that turns it off).
 if (-not $SkipBuild -and -not $Exe -and -not $env:RUSTC_WRAPPER -and -not (Get-Command sccache -ErrorAction SilentlyContinue)) {
-    Write-Error 'sccache is not installed: winget install Mozilla.sccache (or take rustc-wrapper out of .cargo\config.toml)'
+    Write-Error 'sccache is not installed: winget install Mozilla.sccache (or remove rustc-wrapper from your Cargo config)'
     exit 1
 }
 $nextest = [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
@@ -479,7 +480,7 @@ try {
         Invoke-CargoTests "$runner (32-bit)" @('-p', 'peerparty_base', '-p', 'peerparty_core', '-p', 'peerparty_hook_rt', '-p', 'peerparty_hook_demonware', '-p', 'peerparty_hook_eos', '-p', 'peerparty_hook_galaxy', '-p', 'peerparty_hook_gfwl', '-p', 'peerparty_hook_input', '-p', 'peerparty_hook_photon', '-p', 'peerparty_hook_playfab', '-p', 'peerparty_hook_rallyhere', '-p', 'peerparty_hook_steam', '-p', 'peerparty_hook_ugs', '-p', 'peerparty_hook_video', '-p', 'peerparty_hook_voice', '-p', 'peerparty_hook_xboxlive', '-p', 'peerparty_hook', '--lib', '--target', 'i686-pc-windows-msvc')
         # nextest doesn't run doctests.
         $t = Get-Date
-        cargo test --doc --locked -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
+        cargo test --doc --workspace --locked --exclude peerparty_vk_layer 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line
         $secs = ((Get-Date) - $t).TotalSeconds
         if ($LASTEXITCODE -eq 0) { Note 'cargo test --doc' 'pass' '' $secs } else { Note 'cargo test --doc' 'FAIL' 'see output above' $secs }
     }
