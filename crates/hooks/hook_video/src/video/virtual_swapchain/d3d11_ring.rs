@@ -220,14 +220,6 @@ impl SharedD3d11Ring {
 
 impl Drop for SharedD3d11Ring {
     fn drop(&mut self) {
-        if self.tex_format != self.format {
-            if let Some(t) = self.msaa_backbuffer.as_ref() {
-                d3d11_views::unregister(t.as_raw());
-            }
-            for t in self.textures.iter().flatten() {
-                d3d11_views::unregister(t.as_raw());
-            }
-        }
         if !wait_fence_idle(self.content.as_ref(), self.last_signaled) {
             log!(
                 "video: virtual DXGI swapchain (d3d11) GPU work didn't finish in 1 s; leaving textures alive"
@@ -243,6 +235,17 @@ impl Drop for SharedD3d11Ring {
             std::mem::forget(self.release_fence.take());
             capture::retire(std::mem::take(&mut self.handles));
             return;
+        }
+        // Unregister only after confirming we are actually dropping the textures, so
+        // leaked textures (above) keep their NULL-desc metadata while still avoiding ABA
+        // reuse hits on freed addresses.
+        if self.tex_format != self.format {
+            if let Some(t) = self.msaa_backbuffer.as_ref() {
+                d3d11_views::unregister(t.as_raw());
+            }
+            for t in self.textures.iter().flatten() {
+                d3d11_views::unregister(t.as_raw());
+            }
         }
         for rtv in &mut self.overlay_rtvs {
             drop(rtv.take());
