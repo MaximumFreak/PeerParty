@@ -749,3 +749,44 @@ fn publish_pads_profiles_updates_virtual_pads_without_clobbering_kbm_or_blocked(
     assert_eq!(p0_after.pane, p0_before.pane);
     assert_eq!(p1_after.mode, InputMode::BlockAll);
 }
+
+#[test]
+fn assign_non_xinput_slots_numbers_only_connected_non_xinput_pads() {
+    let mut pads = [
+        VirtualPad {
+            connected: true,
+            xinput_slot: Some(0),
+            non_xinput_slot: Some(9), // cleared for XInput pads
+            ..Default::default()
+        },
+        VirtualPad {
+            connected: false,
+            xinput_slot: None,
+            non_xinput_slot: Some(9), // cleared for disconnected pads
+            ..Default::default()
+        },
+        VirtualPad {
+            connected: true,
+            xinput_slot: None,
+            hid_key: 0x1111,
+            ..Default::default()
+        },
+        VirtualPad {
+            connected: true,
+            xinput_slot: Some(1),
+            ..Default::default()
+        },
+        VirtualPad {
+            connected: true,
+            xinput_slot: None,
+            hid_key: 0x2222,
+            ..Default::default()
+        },
+    ];
+    assign_non_xinput_slots(&mut pads);
+    assert_eq!(pads[0].non_xinput_slot, None);
+    assert_eq!(pads[1].non_xinput_slot, None);
+    assert_eq!(pads[2].non_xinput_slot, Some(0));
+    assert_eq!(pads[3].non_xinput_slot, None);
+    assert_eq!(pads[4].non_xinput_slot, Some(1));
+}

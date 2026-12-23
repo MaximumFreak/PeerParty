@@ -44,8 +44,8 @@ pub(super) fn session_raw_active() -> bool {
 pub use routing::route_profile;
 pub use routing::{
     Devices, DirectKbTarget, DirectMouseTarget, DirectRouting, Kbm, KbmDeviceInfo, KbmKind,
-    RawEvent, compute_pad_standby, pad_standby_env_enabled, reading_pad, reading_wheel, route,
-    virtual_pad, xinput_buttons,
+    RawEvent, assign_non_xinput_slots, compute_pad_standby, pad_standby_env_enabled, reading_pad,
+    reading_wheel, route, virtual_pad, xinput_buttons,
 };
 pub use shm::InputBlock;
 #[cfg(windows)]
@@ -315,6 +315,7 @@ impl InputHub {
             pad_names.push(Some(r.name.clone()));
             pad_claim_press.push(r.claim_press);
         }
+        assign_non_xinput_slots(&mut pads);
         let (keyboards, mice) = self.with_kbm(|k| (k.keyboards.clone(), k.mice.clone()));
         Devices {
             pads,
@@ -576,6 +577,7 @@ impl InputHub {
             self.scratch_pad_wheels.push(reading_wheel(r));
             self.scratch_pad_claim_press.push(r.claim_press);
         }
+        assign_non_xinput_slots(&mut self.scratch_pads);
     }
 
     /// Full session publish using composable `InstanceInputs` profiles and per-instance
