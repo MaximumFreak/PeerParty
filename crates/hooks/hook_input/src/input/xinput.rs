@@ -784,6 +784,7 @@ pub(super) fn pad_of_xinput(slot: u8, s: &[u8; 16]) -> VirtualPad {
         thumb_ry: i16_at(14),
         packet_number: u32::from_le_bytes([s[0], s[1], s[2], s[3]]),
         xinput_slot: Some(slot),
+        non_xinput_slot: None,
         hid_key: 0,
         wgi_id: 0,
     }
