@@ -1372,7 +1372,8 @@ def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = T
             *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
         }
     )
-    orphan_crates = sorted(set(disk_crates) - set(members))
+    excludes = set(ws.get("workspace", {}).get("exclude", []))
+    orphan_crates = sorted(set(disk_crates) - set(members) - excludes)
     if orphan_crates:
         raise SystemExit(
             "Workspace crate directories missing from Cargo.toml [workspace].members:\n"

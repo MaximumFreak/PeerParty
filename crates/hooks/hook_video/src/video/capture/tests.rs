@@ -533,11 +533,15 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
 
     // Fast game: compositor signals pace event in 8 ms -> wakes right away.
     let ev_addr = pace_ev as usize;
+    let ready1 = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let ready1_bg = ready1.clone();
     let signaler = std::thread::spawn(move || {
+        ready1_bg.wait();
         std::thread::sleep(std::time::Duration::from_millis(8));
         // SAFETY: `ev_addr` is the live `pace_ev` handle joined before `CloseHandle`.
         unsafe { SetEvent(ev_addr as HANDLE) };
     });
+    ready1.wait();
     let t1 = std::time::Instant::now();
     pace();
     signaler.join().unwrap();
@@ -557,11 +561,15 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
     // compositor present (~33 ms) waits cleanly without timing out early.
     with_ring(|h| h.set_sync_divisor(2));
     let ev_half = pace_ev as usize;
+    let ready2 = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let ready2_bg = ready2.clone();
     let signaler2 = std::thread::spawn(move || {
+        ready2_bg.wait();
         std::thread::sleep(std::time::Duration::from_millis(45));
         // SAFETY: `ev_half` is the live `pace_ev` handle joined before `CloseHandle`.
         unsafe { SetEvent(ev_half as HANDLE) };
     });
+    ready2.wait();
     let t_half = std::time::Instant::now();
     pace();
     signaler2.join().unwrap();
@@ -595,7 +603,10 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
     pace(); // establishes hidden baseline
     let ring_name_wake = ring_name.clone();
     let ev_wake = pace_ev as usize;
+    let ready3 = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let ready3_bg = ready3.clone();
     let unhide = std::thread::spawn(move || {
+        ready3_bg.wait();
         std::thread::sleep(std::time::Duration::from_millis(5));
         if let Some(l) = open_link(&ring_name_wake, None, None)
             && let Some(h) =
@@ -609,6 +620,7 @@ fn pace_waits_for_compositor_and_skips_slow_frames() {
         // SAFETY: `ev_wake` is the live `pace_ev` handle joined before `CloseHandle`.
         unsafe { SetEvent(ev_wake as HANDLE) };
     });
+    ready3.wait();
     let t4 = std::time::Instant::now();
     pace();
     unhide.join().unwrap();

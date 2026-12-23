@@ -1,0 +1,38 @@
+[package]
+name = "peerparty-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+peerparty_core = { path = "../crates/core/core", features = ["test-util"] }
+peerparty_hook_blaze = { path = "../crates/hooks/hook_blaze" }
+peerparty_hook_photon = { path = "../crates/hooks/hook_photon", features = ["test-util"] }
+
+[[bin]]
+name = "core_wire"
+path = "fuzz_targets/core_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "photon_proto"
+path = "fuzz_targets/photon_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blaze_tdf"
+path = "fuzz_targets/blaze_tdf.rs"
+test = false
+doc = false
+bench = false

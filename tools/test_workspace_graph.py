@@ -6,6 +6,7 @@ import pathlib
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
@@ -82,7 +83,12 @@ class LiveWorkspaceTests(unittest.TestCase):
                 f"Workspace member has no .rs files under {member}/src",
             )
 
-        # Every crate directory on disk must be listed in [workspace].members.
+        # Every crate directory on disk must be listed in [workspace].members or [workspace].exclude.
+        excludes = set(
+            tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+            .get("workspace", {})
+            .get("exclude", [])
+        )
         disk_crates = sorted(
             {
                 *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
@@ -90,7 +96,7 @@ class LiveWorkspaceTests(unittest.TestCase):
             }
         )
         self.assertEqual(
-            sorted(set(disk_crates) - g.member_set),
+            sorted(set(disk_crates) - g.member_set - excludes),
             [],
             "Workspace crate directories missing from Cargo.toml [workspace].members",
         )

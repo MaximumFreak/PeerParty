@@ -254,7 +254,10 @@ fn event_driven_slot_wait_wakes_on_fence_signal_and_handles_reading_only() {
     let ctx4_raw = ctx4.as_raw();
     let ctx_raw_bg = ctx.as_raw();
     let fence_raw = fence.as_raw();
+    let ready1 = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let ready1_bg = ready1.clone();
     let signaler = std::thread::spawn(move || {
+        ready1_bg.wait();
         std::thread::sleep(Duration::from_millis(5));
         // SAFETY: `ctx4`, `ctx`, and `fence` outlive the joined `signaler` thread.
         let ctx4_bg = unsafe { ComPtr::<ID3D11DeviceContext4>::from_borrowed(ctx4_raw) }.unwrap();
@@ -265,6 +268,7 @@ fn event_driven_slot_wait_wakes_on_fence_signal_and_handles_reading_only() {
         assert!(ctx4_bg.signal(&fence_bg, 5) >= 0);
         ctx_bg.flush();
     });
+    ready1.wait();
     let t0 = Instant::now();
     let picked = wait_for_free_slot(
         0,
@@ -292,12 +296,16 @@ fn event_driven_slot_wait_wakes_on_fence_signal_and_handles_reading_only() {
     hdr.reading
         .store((u64::from(ring_gen) << 32) | 1, Ordering::SeqCst);
     let view_addr = view as usize;
+    let ready2 = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let ready2_bg = ready2.clone();
     let clearer = std::thread::spawn(move || {
+        ready2_bg.wait();
         std::thread::sleep(Duration::from_millis(4));
         // SAFETY: `view` remains mapped until after `clearer.join()`.
         let h = unsafe { RingHeader::from_raw(view_addr as *const u8, BLOCK_SIZE) }.unwrap();
         h.reading.store(NONE, Ordering::SeqCst);
     });
+    ready2.wait();
     let t1 = Instant::now();
     let picked2 = wait_for_free_slot(
         0,

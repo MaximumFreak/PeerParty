@@ -683,6 +683,40 @@ mod tests {
         let mut zero_extra = header(0);
         zero_extra.extend_from_slice(&2u32.to_le_bytes());
         assert_eq!(parse_target(&zero_extra), None);
+        // Header size mismatch
+        let mut bad_hdr = header(0);
+        bad_hdr[0..4].copy_from_slice(&0x4Du32.to_le_bytes());
+        assert_eq!(parse_target(&bad_hdr), None);
+        // LinkInfo header_size < 28 or > li.len()
+        let mut bad_li_hdr = header(HAS_LINK_INFO);
+        bad_li_hdr.extend_from_slice(&32u32.to_le_bytes());
+        bad_li_hdr.extend_from_slice(&12u32.to_le_bytes());
+        bad_li_hdr.extend_from_slice(&[0u8; 24]);
+        assert_eq!(parse_target(&bad_li_hdr), None);
+        // LinkInfo with out-of-bounds base_off and huge suffix_off
+        let mut oob_base = header(HAS_LINK_INFO);
+        let mut li = vec![0u8; 36];
+        li[0..4].copy_from_slice(&36u32.to_le_bytes());
+        li[4..8].copy_from_slice(&0x24u32.to_le_bytes());
+        li[8..12].copy_from_slice(&VOLUME_ID_AND_LOCAL_BASE_PATH.to_le_bytes());
+        li[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        li[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+        oob_base.extend_from_slice(&li);
+        assert_eq!(parse_target(&oob_base), None);
+        // Unicode StringData with count overflowing byte_len (u16::MAX * 2)
+        let mut overflow_s = header(HAS_NAME | IS_UNICODE);
+        overflow_s.extend_from_slice(&u16::MAX.to_le_bytes());
+        overflow_s.extend_from_slice(&[0x41, 0x00]);
+        assert_eq!(parse_target(&overflow_s), None);
+        // Odd-length UTF-16 tail in read_utf16_z does not panic
+        assert_eq!(read_utf16_z(&[0x41, 0x00, 0x42], 0).as_deref(), Some("A"));
+        // Invalid UTF-8 in ANSI string falls back losslessly without panicking
+        assert!(read_ansi_z(&[0xFF, 0xFE, 0x00], 0).is_some());
+        // ExtraData block with u32::MAX size terminates cleanly
+        let mut huge_extra = header(0);
+        huge_extra.extend_from_slice(&u32::MAX.to_le_bytes());
+        huge_extra.extend_from_slice(&ENV_VAR_BLOCK_SIG.to_le_bytes());
+        assert_eq!(parse_target(&huge_extra), None);
     }
 
     #[test]

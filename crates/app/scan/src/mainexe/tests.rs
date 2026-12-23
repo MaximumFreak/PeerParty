@@ -537,3 +537,56 @@ fn short_optional_header_does_not_spoof_certificate() {
 
     let _ = fs::remove_dir_all(root.parent().unwrap());
 }
+
+#[test]
+fn adversarial_pe_headers_do_not_panic_or_spoof() {
+    let mut bad_magic = vec![0u8; 512];
+    bad_magic[0..2].copy_from_slice(b"NO");
+
+    let mut huge_lfanew = vec![0u8; 512];
+    huge_lfanew[0..2].copy_from_slice(b"MZ");
+    huge_lfanew[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+
+    let mut wrap_lfanew = vec![0u8; 512];
+    wrap_lfanew[0..2].copy_from_slice(b"MZ");
+    wrap_lfanew[0x3c..0x40].copy_from_slice(&(u32::MAX - 8).to_le_bytes());
+
+    let mut overflow_opt = pe(1_509_000_000, (9000, 1000), 1024);
+    overflow_opt[0x54..0x56].copy_from_slice(&u16::MAX.to_le_bytes());
+
+    let mut bad_pe_sig = pe(1_509_000_000, (9000, 1000), 1024);
+    bad_pe_sig[0x40..0x44].copy_from_slice(b"XX\0\0");
+
+    let mut zero_cert_size = pe(1_509_000_000, (9000, 0), 1024);
+    zero_cert_size[0x54..0x56].copy_from_slice(&152u16.to_le_bytes());
+
+    let root = write_bytes_tree(
+        "adversarial-pe",
+        "BadPe",
+        &[
+            ("empty.exe", Vec::new()),
+            ("tiny.exe", b"MZ".to_vec()),
+            ("bad_magic.exe", bad_magic),
+            ("huge_lfanew.exe", huge_lfanew),
+            ("wrap_lfanew.exe", wrap_lfanew),
+            ("overflow_opt.exe", overflow_opt),
+            ("bad_pe_sig.exe", bad_pe_sig),
+            ("zero_cert_size.exe", zero_cert_size),
+        ],
+    );
+    for (name, expected_len) in [
+        ("empty.exe", 0u64),
+        ("tiny.exe", 2),
+        ("bad_magic.exe", 512),
+        ("huge_lfanew.exe", 512),
+        ("wrap_lfanew.exe", 512),
+        ("overflow_opt.exe", 1024),
+        ("bad_pe_sig.exe", 1024),
+        ("zero_cert_size.exe", 1024),
+    ] {
+        if let Some(info) = build(&root.join(name), expected_len) {
+            assert!(!info.certificate, "{name} should not claim a certificate");
+        }
+    }
+    let _ = fs::remove_dir_all(root.parent().unwrap());
+}

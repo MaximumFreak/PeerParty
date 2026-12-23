@@ -55,6 +55,26 @@ pub use peerparty_base::{hash, hex, loopback_only, own, redact, sync, unhex, wid
 pub use sys::{PollInterest, PollReady, poll_tcp_pair};
 pub use wire::JoinResult;
 
+/// Decodes and round-trip encodes a LAN wire message (for fuzz testing).
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub fn fuzz_wire_msg(data: &[u8]) {
+    if let Some(m) = wire::Msg::decode(data) {
+        let re = m.encode();
+        let _ = wire::Msg::decode(&re);
+    }
+}
+
+/// Decodes and round-trip encodes a LAN discovery beacon (for fuzz testing).
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub fn fuzz_wire_beacon(data: &[u8]) {
+    if let Some(b) = wire::Beacon::decode(data) {
+        let re = b.encode();
+        let _ = wire::Beacon::decode(&re);
+    }
+}
+
 /// The IPv4 addresses this PC has on its network interfaces (loopback included), as the
 /// system lists them. Opens no socket.
 pub fn local_ipv4() -> Vec<std::net::Ipv4Addr> {
