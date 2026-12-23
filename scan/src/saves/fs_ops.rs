@@ -46,13 +46,8 @@ impl PlayerLock {
         }
         let f = o.open(path).ok()?;
         #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: `f` is a live open file descriptor; `flock` only sets an advisory lock.
-            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
-                return None;
-            }
+        if !peerparty_sys::linux_fs::try_flock_exclusive(&f) {
+            return None;
         }
         Some(PlayerLock { _file: f })
     }
@@ -62,41 +57,16 @@ impl PlayerLock {
 pub fn known_roots() -> Roots {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Shell::{
-            FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow,
-            FOLDERID_RoamingAppData, FOLDERID_SavedGames, SHGetKnownFolderPath,
-        };
-        let get = |id: &windows_sys::core::GUID| -> Option<String> {
-            let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
-            // SAFETY: `id` is a valid KNOWNFOLDERID pointer and `p` receives a CoTaskMem-allocated PWSTR.
-            let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) };
-            let ok = hr >= 0 && !p.is_null();
-            let s = ok.then(|| {
-                let mut n = 0;
-                loop {
-                    // SAFETY: On success, `p` is a non-null NUL-terminated UTF-16 string valid until `CoTaskMemFree`.
-                    let ch = unsafe { *p.add(n) };
-                    if ch == 0 {
-                        break;
-                    }
-                    n += 1;
-                }
-                // SAFETY: Units `0..n` were verified initialized before the NUL terminator.
-                let units = unsafe { std::slice::from_raw_parts(p, n) };
-                String::from_utf16_lossy(units)
-            });
-            if !p.is_null() {
-                // SAFETY: `p` was allocated by `SHGetKnownFolderPath` via COM task memory.
-                unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(p.cast()) };
-            }
-            s
+        use peerparty_sys::win_shell::{KnownFolder, known_folder_path};
+        let get = |folder: KnownFolder| -> Option<String> {
+            known_folder_path(folder).map(|p| p.to_string_lossy().into_owned())
         };
         Roots {
-            local_low: get(&FOLDERID_LocalAppDataLow),
-            local: get(&FOLDERID_LocalAppData),
-            roaming: get(&FOLDERID_RoamingAppData),
-            documents: get(&FOLDERID_Documents),
-            saved_games: get(&FOLDERID_SavedGames),
+            local_low: get(KnownFolder::LocalAppDataLow),
+            local: get(KnownFolder::LocalAppData),
+            roaming: get(KnownFolder::RoamingAppData),
+            documents: get(KnownFolder::Documents),
+            saved_games: get(KnownFolder::SavedGames),
             ..Roots::default()
         }
     }

@@ -358,33 +358,12 @@ fn registry_keys_round_trip() {
     std::fs::create_dir_all(&b).unwrap();
     let key = format!(r"Software\PeerPartyTest{}\Game", std::process::id());
     reg::delete(&key);
-    #[cfg(windows)]
-    // SAFETY: Test-local HKCU key created under this process's unique test name and deleted afterwards.
-    unsafe {
-        use windows_sys::Win32::System::Registry::*;
-        let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let mut h: HKEY = std::ptr::null_mut();
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            w(&format!(r"{key}\Sub")).as_ptr(),
-            0,
-            std::ptr::null(),
-            0,
-            KEY_ALL_ACCESS,
-            std::ptr::null(),
-            &mut h,
-            std::ptr::null_mut(),
+    if let Some(k) = peerparty_sys::win_reg::RegKey::create_hkcu(&format!(r"{key}\Sub")) {
+        k.set_value(
+            "Progress",
+            peerparty_sys::win_reg::REG_DWORD,
+            &7u32.to_le_bytes(),
         );
-        let v = 7u32;
-        RegSetValueExW(
-            h,
-            w("Progress").as_ptr(),
-            0,
-            REG_DWORD,
-            (&v as *const u32).cast(),
-            4,
-        );
-        RegCloseKey(h);
     }
     let file = b.join("registry.json");
     assert_eq!(

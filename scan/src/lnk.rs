@@ -431,47 +431,16 @@ pub fn collect_shortcut_targets(folders: &[PathBuf]) -> HashSet<String> {
 }
 
 #[cfg(windows)]
-fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
-    let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
-    // SAFETY: `id` is a valid KNOWNFOLDERID pointer and `p` receives a CoTaskMem-allocated PWSTR.
-    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) };
-    let ok = hr >= 0 && !p.is_null();
-    let path = ok.then(|| {
-        let mut n = 0;
-        loop {
-            // SAFETY: On success, `p` is a non-null NUL-terminated UTF-16 string valid until `CoTaskMemFree`.
-            let ch = unsafe { *p.add(n) };
-            if ch == 0 {
-                break;
-            }
-            n += 1;
-        }
-        // SAFETY: Units `0..n` were verified initialized before the NUL terminator.
-        let units = unsafe { std::slice::from_raw_parts(p, n) };
-        PathBuf::from(String::from_utf16_lossy(units))
-    });
-    if !p.is_null() {
-        // SAFETY: `p` was allocated by `SHGetKnownFolderPath` via COM task memory.
-        unsafe { CoTaskMemFree(p.cast()) };
-    }
-    path
-}
-
-#[cfg(windows)]
 fn shortcut_roots() -> Vec<PathBuf> {
-    use windows_sys::Win32::UI::Shell::{
-        FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
-    };
+    use peerparty_sys::win_shell::{KnownFolder, known_folder_path};
     let mut candidates = Vec::new();
-    for id in [
-        &FOLDERID_Desktop,
-        &FOLDERID_PublicDesktop,
-        &FOLDERID_Programs,
-        &FOLDERID_CommonPrograms,
+    for folder in [
+        KnownFolder::Desktop,
+        KnownFolder::PublicDesktop,
+        KnownFolder::Programs,
+        KnownFolder::CommonPrograms,
     ] {
-        if let Some(p) = known_folder(id) {
+        if let Some(p) = known_folder_path(folder) {
             candidates.push(p);
         }
     }
