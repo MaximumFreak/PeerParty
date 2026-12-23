@@ -197,6 +197,7 @@ pub(super) fn draw_perf_player_tune_controls(
 pub(super) fn draw_perf_hardware_card(
     ui: &mut egui::Ui,
     view: &ShellSessionView,
+    sharing: bool,
     actions: &mut Vec<ShellAction>,
 ) {
     ui.push_id("perf-hardware", |ui| {
@@ -205,83 +206,87 @@ pub(super) fn draw_perf_hardware_card(
             Some(t!("perf.hardware_title")),
             Some(Icon::Settings),
             |ui| {
-                // Share GPU memory budget (Restart required!)
-                let mut vram_on = view.perf.vram_budget_saved;
-                let vram_pending = view.perf.vram_budget_saved != view.perf.vram_budget_at_launch;
-                widgets::action_row(
-                    ui,
-                    |ui| {
-                        if widgets::switch(ui, &mut vram_on).changed() {
-                            actions.push(ShellAction::SetVramBudget(vram_on));
-                        }
-                    },
-                    |ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(t!("game.adv_vram_budget"))
-                                        .font(theme::strong(12.0))
-                                        .color(TEXT),
+                // Nothing to share out with a single copy.
+                if sharing {
+                    // Share GPU memory budget (Restart required!)
+                    let mut vram_on = view.perf.vram_budget_saved;
+                    let vram_pending =
+                        view.perf.vram_budget_saved != view.perf.vram_budget_at_launch;
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if widgets::switch(ui, &mut vram_on).changed() {
+                                actions.push(ShellAction::SetVramBudget(vram_on));
+                            }
+                        },
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(t!("game.adv_vram_budget"))
+                                            .font(theme::strong(12.0))
+                                            .color(TEXT),
+                                    );
+                                    if vram_pending {
+                                        mini_badge(ui, t!("perf.badge_restart_pending"), WARN);
+                                    } else {
+                                        mini_badge(ui, t!("perf.badge_restart"), WARN);
+                                    }
+                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(t!("game.adv_vram_budget_sub"))
+                                            .font(theme::font(10.8))
+                                            .color(TEXT3),
+                                    )
+                                    .wrap(),
                                 );
-                                if vram_pending {
-                                    mini_badge(ui, t!("perf.badge_restart_pending"), WARN);
-                                } else {
-                                    mini_badge(ui, t!("perf.badge_restart"), WARN);
-                                }
                             });
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(t!("game.adv_vram_budget_sub"))
-                                        .font(theme::font(10.8))
-                                        .color(TEXT3),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    },
-                );
-                ui.add_space(6.0);
-                widgets::divider(ui);
-                ui.add_space(6.0);
+                        },
+                    );
+                    ui.add_space(6.0);
+                    widgets::divider(ui);
+                    ui.add_space(6.0);
 
-                // Balance CPU cores (Affinity applies LIVE; worker thread scaling applies on Restart!)
-                let mut cpu_on = view.perf.cpu_balance_live;
-                let cpu_pending = view.perf.cpu_balance_live != view.perf.cpu_balance_at_launch;
-                widgets::action_row(
-                    ui,
-                    |ui| {
-                        if widgets::switch(ui, &mut cpu_on).changed() {
-                            actions.push(ShellAction::SetCpuBalance(cpu_on));
-                        }
-                    },
-                    |ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(t!("game.adv_cpu_balance"))
-                                        .font(theme::strong(12.0))
-                                        .color(TEXT),
+                    // Balance CPU cores (Affinity applies LIVE; worker thread scaling applies on Restart!)
+                    let mut cpu_on = view.perf.cpu_balance_live;
+                    let cpu_pending = view.perf.cpu_balance_live != view.perf.cpu_balance_at_launch;
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if widgets::switch(ui, &mut cpu_on).changed() {
+                                actions.push(ShellAction::SetCpuBalance(cpu_on));
+                            }
+                        },
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(t!("game.adv_cpu_balance"))
+                                            .font(theme::strong(12.0))
+                                            .color(TEXT),
+                                    );
+                                    if cpu_pending {
+                                        mini_badge(ui, t!("perf.badge_cpu_restart_pending"), WARN);
+                                    } else {
+                                        mini_badge(ui, t!("perf.badge_cpu_hybrid"), ACCENT_HI);
+                                    }
+                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(t!("game.adv_cpu_balance_sub"))
+                                            .font(theme::font(10.8))
+                                            .color(TEXT3),
+                                    )
+                                    .wrap(),
                                 );
-                                if cpu_pending {
-                                    mini_badge(ui, t!("perf.badge_cpu_restart_pending"), WARN);
-                                } else {
-                                    mini_badge(ui, t!("perf.badge_cpu_hybrid"), ACCENT_HI);
-                                }
                             });
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(t!("game.adv_cpu_balance_sub"))
-                                        .font(theme::font(10.8))
-                                        .color(TEXT3),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    },
-                );
-                ui.add_space(6.0);
-                widgets::divider(ui);
-                ui.add_space(6.0);
+                        },
+                    );
+                    ui.add_space(6.0);
+                    widgets::divider(ui);
+                    ui.add_space(6.0);
+                }
 
                 // Boost game process priority & disable Windows background EcoQoS throttling (100% Live!)
                 let mut boost_on = view.perf.priority_boost;

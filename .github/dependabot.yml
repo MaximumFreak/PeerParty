@@ -6,3 +6,15 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "ci"
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps"
+  - package-ecosystem: "docker"
+    directory: "/.github/ci"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"

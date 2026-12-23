@@ -15,8 +15,9 @@ impl InputRoutingState {
     }
 
     /// Whether each flattened controller seat may take a controller now (`Pads::set_open`);
-    /// None for a copy alone. Includes planned seats waiting on staggered launch so boot
-    /// pre-seating works while copy 0 is starting up.
+    /// None for a copy alone with one port, where seating a pad at boot would lock out
+    /// another one used first. Includes planned seats waiting on staggered launch so
+    /// boot pre-seating works while copy 0 is starting up.
     pub(super) fn seat_open(
         &self,
         stagger_total: usize,
@@ -24,7 +25,7 @@ impl InputRoutingState {
         has_compositor: bool,
     ) -> Option<Vec<pad::Open>> {
         let total = stagger_total.max(instances.len());
-        if !has_compositor || total <= 1 {
+        if !has_compositor || !crate::session_launch::seats_held_open(total, &self.profiles) {
             return None;
         }
         let flat_count = self

@@ -86,8 +86,7 @@ impl ShellUi {
         let allow_tab_switch = !ui_state.modal_or_popup && !layout_adjusting;
         let bumper = nav::bumper_delta(pressed_pad);
         if allow_tab_switch && bumper != 0 {
-            if let Some(&next) = nav::cycle_slice(ShellTab::tabs_for(self.mode), &self.tab, bumper)
-            {
+            if let Some(&next) = nav::cycle_slice(self.tabs(), &self.tab, bumper) {
                 self.studio.exit_pad_adjust();
                 self.switch_tab(next, true);
                 self.emit_haptic(pad::Haptic::Tick, out.actions);
@@ -474,9 +473,7 @@ impl ShellUi {
         if vk == 0x09 && mods.ctrl && !mods.alt {
             if !ui_state.modal_or_popup {
                 let delta = if mods.shift { -1 } else { 1 };
-                if let Some(&next) =
-                    nav::cycle_slice(ShellTab::tabs_for(self.mode), &self.tab, delta)
-                {
+                if let Some(&next) = nav::cycle_slice(self.tabs(), &self.tab, delta) {
                     widgets::set_nav_mode(true);
                     self.switch_tab(next, true);
                 }
@@ -540,7 +537,7 @@ impl ShellUi {
                     return true;
                 }
                 0x31..=0x36 if !mods.shift && !ui_state.modal_or_popup => {
-                    let tabs = ShellTab::tabs_for(self.mode);
+                    let tabs = self.tabs();
                     if let Some(&target) = tabs.get((vk - 0x31) as usize) {
                         widgets::set_nav_mode(true);
                         self.switch_tab(target, true);

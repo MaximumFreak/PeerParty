@@ -280,13 +280,7 @@ impl SessionHost {
         for i in 0..self.overlay.panes.len() {
             self.scratch.open.push(self.pane_blocked_by_ui(i));
         }
-        self.scratch.pads_held.clear();
-        self.scratch.pads_held.extend(
-            self.overlay
-                .panes
-                .iter()
-                .map(|p| !p.visible && p.nav.pads_held.is_some()),
-        );
+        self.fill_pads_held();
         self.input.hub.publish_pads_profiles(
             &mut self.instances,
             &self.input.routing.profiles,

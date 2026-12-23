@@ -482,6 +482,11 @@ pub(super) fn open_shell_on(
     allow_toggle: bool,
     from_guide: bool,
 ) {
+    let tab = if host.shell.ui.tabs().contains(&tab) {
+        tab
+    } else {
+        shell_ui::ShellTab::Players
+    };
     if host.shell.ui.active {
         let mon_count = host
             .compositor

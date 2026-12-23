@@ -51,6 +51,23 @@ fn picks_like_the_game_bar_importer() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A store client's installer and browser shipped with a game, each bigger than it, are
+/// never picked nor offered.
+#[test]
+fn a_store_clients_programs_are_not_the_game() {
+    let root = tree_in(
+        "Copper Harbor",
+        &[
+            ("game.exe", 100),
+            ("UPlayBrowser.exe", 4000),
+            ("Client/UbisoftConnectInstaller.exe", 9000),
+        ],
+        &[],
+    );
+    assert_eq!(programs(&root), [root.join("game.exe")]);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A game shipping its tools beside it, each bigger than it and loading the same
 /// SDKs: the program named after the folder wins, the tools rank last.
 #[test]

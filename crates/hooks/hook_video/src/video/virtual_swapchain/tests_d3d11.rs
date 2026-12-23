@@ -759,3 +759,217 @@ fn d3d11_cached_rtv_secondary_get_buffer_preserves_rendered_slot() {
 
     capture::configure(false, None, None);
 }
+
+#[test]
+fn d3d11_typeless_backbuffers_allow_srgb_and_null_views() {
+    use crate::video::com::{D3d11RtvExt, RtvDesc};
+    use peerparty_base::com::d3d11::ID3D11RenderTargetView;
+
+    let _turn = capture::tests::scoped_capture_test();
+    let (_map, name) = capture::tests::session_ring();
+    capture::configure(true, Some(&name), None);
+
+    let dxgi = com::load("dxgi.dll");
+    type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+    // SAFETY: `CreateDXGIFactory1` exported by `dxgi.dll` matches `CreateFactory`.
+    let cf: CreateFactory =
+        unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
+    let mut factory_raw = 0usize;
+    // SAFETY: `factory_raw` is a valid out-pointer for `CreateDXGIFactory1`.
+    assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory_raw) } >= 0);
+    // SAFETY: `CreateDXGIFactory1` returned an owned `IDXGIFactory1` pointer.
+    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }.unwrap();
+
+    let d3d11_mod = com::load("d3d11.dll");
+    type Create11 = unsafe extern "system" fn(
+        usize,
+        u32,
+        usize,
+        u32,
+        *const u32,
+        u32,
+        u32,
+        *mut usize,
+        *mut u32,
+        *mut usize,
+    ) -> i32;
+    // SAFETY: `D3D11CreateDevice` exported by `d3d11.dll` matches `Create11`.
+    let c11: Create11 =
+        unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
+    let (mut dev_raw, mut ctx_raw, mut fl) = (0usize, 0usize, 0u32);
+    assert!(
+        // SAFETY: All out-pointers are valid stack locals; WARP driver type 5 requires no adapter.
+        unsafe {
+            c11(
+                0,
+                5,
+                0,
+                0x20,
+                std::ptr::null(),
+                0,
+                7,
+                &mut dev_raw,
+                &mut fl,
+                &mut ctx_raw,
+            )
+        } >= 0
+    );
+    // SAFETY: `D3D11CreateDevice` returned owned device and context pointers.
+    let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) }.unwrap();
+    // SAFETY: `D3D11CreateDevice` returned an owned `ID3D11DeviceContext` pointer.
+    let _ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) }.unwrap();
+    let win = com::HiddenWindow::new().unwrap();
+    let hwnd = win.0 as usize;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RawSrvDesc {
+        format: u32,
+        dimension: u32,
+        most_detailed_mip: u32,
+        mip_levels: u32,
+        pad: [u32; 2],
+    }
+
+    type CreateRtvFn = unsafe extern "system" fn(usize, usize, *const RtvDesc, *mut usize) -> i32;
+    type CreateSrvFn =
+        unsafe extern "system" fn(usize, usize, *const RawSrvDesc, *mut usize) -> i32;
+    type CreateUavFn = unsafe extern "system" fn(usize, usize, *const [u32; 5], *mut usize) -> i32;
+
+    let make_desc = |format: u32, usage: u32, sample_count: u32, effect: u32| SwapChainDesc {
+        width: 64,
+        height: 32,
+        refresh_num: 60,
+        refresh_den: 1,
+        format,
+        scanline: 0,
+        scaling: 0,
+        sample_count,
+        sample_quality: 0,
+        usage,
+        buffer_count: 2,
+        window: hwnd,
+        windowed: 1,
+        effect,
+        flags: 0,
+    };
+
+    let check_views = |swap: &ComPtr<IDXGISwapChain4>,
+                       expected_tex_fmt: u32,
+                       srgb_fmt: u32,
+                       is_msaa: bool,
+                       check_uav: bool| {
+        let buf = swap
+            .get_buffer::<ID3D11Texture2D>(0, &IID_ID3D11TEXTURE2D)
+            .expect("get_buffer(0)");
+        assert_eq!(buf.desc().format, expected_tex_fmt);
+
+        let dim = if is_msaa { 6 } else { 4 };
+        let rtv_desc = RtvDesc {
+            format: srgb_fmt,
+            dimension: dim,
+            mip_slice: 0,
+            pad: [0; 2],
+        };
+        let mut rtv_srgb = 0usize;
+        // SAFETY: `dev` vtable slot 9 is `CreateRenderTargetView`; pointers are valid.
+        let hr_rtv_srgb = unsafe {
+            let f: CreateRtvFn = std::mem::transmute(com::hook_slot(dev.as_raw(), 9));
+            f(dev.as_raw(), buf.as_raw(), &rtv_desc, &mut rtv_srgb)
+        };
+        assert_eq!(
+            hr_rtv_srgb, S_OK,
+            "explicit SRGB RTV ({srgb_fmt}) failed on typeless format {expected_tex_fmt} (msaa={is_msaa})"
+        );
+        // SAFETY: `CreateRenderTargetView` returned an owned `ID3D11RenderTargetView`.
+        let rtv_srgb_ptr = unsafe { ComPtr::<ID3D11RenderTargetView>::from_raw(rtv_srgb) }.unwrap();
+        assert_eq!(rtv_srgb_ptr.desc().format, srgb_fmt);
+
+        // NULL pDesc must succeed via our ID3D11Device view-creation hooks.
+        let mut rtv_null = 0usize;
+        // SAFETY: `dev` vtable slot 9 is `CreateRenderTargetView`; NULL pDesc is tested intentionally.
+        let hr_rtv_null = unsafe {
+            let f: CreateRtvFn = std::mem::transmute(com::hook_slot(dev.as_raw(), 9));
+            f(dev.as_raw(), buf.as_raw(), std::ptr::null(), &mut rtv_null)
+        };
+        assert_eq!(
+            hr_rtv_null, S_OK,
+            "NULL-desc RTV failed on typeless format {expected_tex_fmt} (msaa={is_msaa})"
+        );
+        // SAFETY: `CreateRenderTargetView` returned an owned pointer on `S_OK`.
+        drop(unsafe { ComPtr::<ID3D11RenderTargetView>::from_raw(rtv_null) });
+
+        let mut srv_null = 0usize;
+        // SAFETY: `dev` vtable slot 7 is `CreateShaderResourceView`; NULL pDesc is tested intentionally.
+        let hr_srv_null = unsafe {
+            let f: CreateSrvFn = std::mem::transmute(com::hook_slot(dev.as_raw(), 7));
+            f(dev.as_raw(), buf.as_raw(), std::ptr::null(), &mut srv_null)
+        };
+        assert_eq!(
+            hr_srv_null, S_OK,
+            "NULL-desc SRV failed on typeless format {expected_tex_fmt} (msaa={is_msaa})"
+        );
+        // SAFETY: `CreateShaderResourceView` returned an owned pointer on `S_OK`.
+        drop(unsafe { ComPtr::<IUnknown>::from_raw(srv_null) });
+
+        if check_uav {
+            let mut uav_null = 0usize;
+            // SAFETY: `dev` vtable slot 8 is `CreateUnorderedAccessView`; NULL pDesc is tested intentionally.
+            let hr_uav_null = unsafe {
+                let f: CreateUavFn = std::mem::transmute(com::hook_slot(dev.as_raw(), 8));
+                f(dev.as_raw(), buf.as_raw(), std::ptr::null(), &mut uav_null)
+            };
+            assert_eq!(
+                hr_uav_null, S_OK,
+                "NULL-desc UAV failed on typeless format {expected_tex_fmt}"
+            );
+            // SAFETY: `CreateUnorderedAccessView` returned an owned pointer on `S_OK`.
+            drop(unsafe { ComPtr::<IUnknown>::from_raw(uav_null) });
+        }
+    };
+
+    const USAGE_RT_UAV: u32 = 0x20 | DXGI_USAGE_UNORDERED_ACCESS;
+
+    // 1. R8G8B8A8_UNORM (28) -> backing R8G8B8A8_TYPELESS (27), allows SRGB (29) + NULL views.
+    let desc_rgba = make_desc(28, USAGE_RT_UAV, 1, DXGI_SWAP_EFFECT_FLIP_DISCARD);
+    // SAFETY: `factory`, `dev`, and `desc_rgba` are valid live test objects.
+    let (swap_rgba_raw, _, _) =
+        unsafe { try_create_swap_chain(factory.as_raw(), dev.as_raw(), &desc_rgba, true) }
+            .expect("RGBA8 virtual swapchain created");
+    // SAFETY: `try_create_swap_chain` returned an owned `IDXGISwapChain4` pointer.
+    let swap_rgba = unsafe { ComPtr::<IDXGISwapChain4>::from_raw(swap_rgba_raw) }.unwrap();
+    check_views(&swap_rgba, 27, 29, false, true);
+    drop(swap_rgba);
+
+    // 2. B8G8R8A8_UNORM (87) -> backing B8G8R8A8_TYPELESS (90), allows SRGB (91) + NULL views.
+    let desc_bgra = make_desc(87, USAGE_RT_UAV, 1, DXGI_SWAP_EFFECT_FLIP_DISCARD);
+    // SAFETY: `factory`, `dev`, and `desc_bgra` are valid live test objects.
+    let (swap_bgra_raw, _, _) =
+        unsafe { try_create_swap_chain(factory.as_raw(), dev.as_raw(), &desc_bgra, true) }
+            .expect("BGRA8 virtual swapchain created");
+    // SAFETY: `try_create_swap_chain` returned an owned `IDXGISwapChain4` pointer.
+    let swap_bgra = unsafe { ComPtr::<IDXGISwapChain4>::from_raw(swap_bgra_raw) }.unwrap();
+    check_views(&swap_bgra, 90, 91, false, true);
+    drop(swap_bgra);
+
+    // 3. 4x MSAA B8G8R8A8_UNORM (87) -> backing B8G8R8A8_TYPELESS (90), allows SRGB (91) + NULL views,
+    //    and overlay helper `rtv_for_tex_format` uses the explicit typed format.
+    let desc_msaa = make_desc(87, 0x20, 4, DXGI_SWAP_EFFECT_DISCARD);
+    // SAFETY: `factory`, `dev`, and `desc_msaa` are valid live test objects.
+    let (swap_msaa_raw, _, _) =
+        unsafe { try_create_swap_chain(factory.as_raw(), dev.as_raw(), &desc_msaa, true) }
+            .expect("BGRA8 4x MSAA virtual swapchain created");
+    // SAFETY: `try_create_swap_chain` returned an owned `IDXGISwapChain4` pointer.
+    let swap_msaa = unsafe { ComPtr::<IDXGISwapChain4>::from_raw(swap_msaa_raw) }.unwrap();
+    check_views(&swap_msaa, 90, 91, true, false);
+    let msaa_buf = swap_msaa
+        .get_buffer::<ID3D11Texture2D>(0, &IID_ID3D11TEXTURE2D)
+        .unwrap();
+    let renderer = crate::video::d3d11::Renderer::new(dev.as_raw()).expect("d3d11 Renderer::new");
+    let overlay_rtv = renderer
+        .rtv_for_tex_format(&msaa_buf, 91)
+        .expect("rtv_for_tex_format(91)");
+    assert_eq!(overlay_rtv.desc().format, 91);
+
+    capture::configure(false, None, None);
+}

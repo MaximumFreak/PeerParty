@@ -70,8 +70,10 @@ impl ShellUi {
                                 }
                                 let mut tab_strip =
                                     shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
-                                for &tab in ShellTab::tabs_for(self.mode) {
-                                    if tab == ShellTab::Layout {
+                                let tabs = self.tabs();
+                                let first_session_tab = tabs.iter().find(|t| t.is_session_only());
+                                for &tab in tabs {
+                                    if first_session_tab == Some(&tab) {
                                         shell_chrome::top_bar_divider(ui);
                                     }
                                     let active = self.tab == tab;

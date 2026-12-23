@@ -82,6 +82,8 @@ const MAIN_NOT_EXTRA: &[&str] = &[
     r"battle\.net-setup.*",
     r"blizzardbrowser",
     r"ubisoftgamelauncher.*",
+    r"ubisoftconnectinstaller.*",
+    r"uplaybrowser",
     r"installermessage",
     r"patchprogress",
     r"dxwnd.*",

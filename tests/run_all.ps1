@@ -174,7 +174,7 @@ function Test-PortFree([int]$p) {
 function Claim-Ports([int]$n) {
     $block = 64
     $first = 10000
-    $blocks = [int]((48000 - $first) / $block)
+    $blocks = [int]((32768 - $first) / $block)
     $dir = Join-Path $env:TEMP 'peerparty-test-ports'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $start = Get-Random -Maximum $blocks
