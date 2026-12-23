@@ -244,6 +244,92 @@ pub fn reason(status: u16) -> &'static str {
     }
 }
 
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_percent_inner(raw: &str, plus_as_space: bool) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        if plus_as_space && bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Percent-decodes a URL path segment or query value (preserves literal `+`, lossy UTF-8).
+pub fn percent_decode(raw: &str) -> String {
+    decode_percent_inner(raw, false)
+}
+
+/// Decodes a `%XX` / `+` `application/x-www-form-urlencoded` component (lossy UTF-8).
+pub fn url_decode(raw: &str) -> String {
+    decode_percent_inner(raw, true)
+}
+
+/// Parses `application/x-www-form-urlencoded` or query-string pairs.
+pub fn parse_form(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        out.push((url_decode(k), url_decode(v)));
+    }
+    out
+}
+
+/// Splits `/path?query` into `(path, query_pairs)`.
+pub fn split_path_query(target: &str) -> (&str, Vec<(String, String)>) {
+    let (path, qs) = target.split_once('?').unwrap_or((target, ""));
+    (path, parse_form(qs))
+}
+
+/// Returns the first value matching `key` (exact case) in a parsed query/form list.
+pub fn query_one<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+/// Returns the first value matching `key` (ASCII case-insensitive) in a parsed query/form list.
+pub fn query_one_ignore_case<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.as_str())
+}
+
+/// Returns all values matching `key` (exact case) in a parsed query/form list.
+pub fn query_all<'a>(pairs: &'a [(String, String)], key: &str) -> Vec<&'a str> {
+    pairs
+        .iter()
+        .filter(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +455,20 @@ mod tests {
         let from_tuple = HttpResponse::from((201, "{}".to_string()));
         assert_eq!(from_tuple.status, 201);
         assert_eq!(from_tuple.content_type, "application/json; charset=utf-8");
+    }
+
+    #[test]
+    fn percent_url_and_query_helpers_decode_consistently() {
+        assert_eq!(percent_decode("a+b%20c%2F"), "a+b c/");
+        assert_eq!(url_decode("a+b%20c%ZZ"), "a b c%ZZ");
+        let (path, pairs) =
+            split_path_query("/v2/user?ids=a&ids=b%20c&UserName=foo+bar&empty=&flag");
+        assert_eq!(path, "/v2/user");
+        assert_eq!(query_all(&pairs, "ids"), ["a", "b c"]);
+        assert_eq!(query_one(&pairs, "UserName"), Some("foo bar"));
+        assert_eq!(query_one(&pairs, "username"), None);
+        assert_eq!(query_one_ignore_case(&pairs, "username"), Some("foo bar"));
+        assert_eq!(query_one(&pairs, "empty"), Some(""));
+        assert_eq!(query_one(&pairs, "flag"), Some(""));
     }
 }

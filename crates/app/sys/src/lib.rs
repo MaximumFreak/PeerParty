@@ -42,3 +42,36 @@ pub struct Rgba {
     pub height: usize,
     pub pixels: Vec<u8>,
 }
+
+/// Typed error returned by the platform HTTPS clients (`win_http` and `linux_http`).
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("{what}: {source}")]
+    Os {
+        what: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("invalid header")]
+    InvalidHeader,
+    #[error("invalid url")]
+    InvalidUrl,
+    #[error("only https")]
+    OnlyHttps,
+    #[error("invalid host")]
+    InvalidHost,
+    #[error("invalid port")]
+    InvalidPort,
+    #[error("request body too large")]
+    BodyTooLarge,
+    #[error("HTTP {0}")]
+    Status(u32),
+    #[error("the answer is too long")]
+    AnswerTooLong,
+    #[error("the download is too large")]
+    DownloadTooLarge,
+    #[error("cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Curl(String),
+}

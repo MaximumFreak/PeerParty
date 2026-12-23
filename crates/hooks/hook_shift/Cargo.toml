@@ -3,6 +3,7 @@ name = "peerparty_hook_shift"
 description = "Gearbox SHiFT / Spark HTTPS, DNS, session, and whisper LAN stand-in for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

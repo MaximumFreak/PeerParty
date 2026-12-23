@@ -3,6 +3,7 @@ name = "peerparty_hook_input"
 description = "Virtual and blocked input layer (XInput, DirectInput, Raw Input, WGI, GameInput, HID, cursor, audio) for PeerParty's hook"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -11,7 +12,17 @@ peerparty_base = { path = "../../core/base" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_protocol = { path = "../../core/protocol" }
 retour = { workspace = true }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }

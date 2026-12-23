@@ -3,6 +3,7 @@ name = "peerparty_hook_rt"
 description = "Shared runtime infrastructure for PeerParty's injected hook crates"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -15,7 +16,19 @@ peerparty_protocol = { path = "../../core/protocol" }
 retour = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
-windows-sys = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

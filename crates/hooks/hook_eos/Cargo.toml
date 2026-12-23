@@ -3,6 +3,7 @@ name = "peerparty_hook_eos"
 description = "Epic Online Services (EOS) SDK interception layer for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

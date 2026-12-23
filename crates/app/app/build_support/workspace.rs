@@ -3,6 +3,8 @@ use std::env;
 use std::path::Path;
 use std::process::Command;
 
+use serde_json::Value;
+
 use super::{no_window, normalized};
 
 const ROOT_WATCH_FILES: &[&str] = &[
@@ -12,8 +14,6 @@ const ROOT_WATCH_FILES: &[&str] = &[
     ".cargo/config.toml",
     "rust-toolchain.toml",
 ];
-
-const MAX_JSON_DEPTH: usize = 64;
 
 /// Emits `cargo:rerun-if-changed` directives for everything the hook DLLs are built from:
 /// the transitive non-dev workspace dependency closure of `peerparty_hook` plus
@@ -90,17 +90,18 @@ fn parse_hook_crates_from_metadata(
     json: &str,
     fallback_root: &Path,
 ) -> Result<Vec<String>, String> {
-    let root_val = parse_json(json)?;
+    let root_val: Value =
+        serde_json::from_str(json).map_err(|e| format!("parsing cargo metadata JSON: {e}"))?;
     let ws_root = root_val
         .get("workspace_root")
-        .and_then(JsonValue::as_str)
+        .and_then(Value::as_str)
         .map(Path::new)
         .unwrap_or(fallback_root);
     let norm_root = normalized(ws_root);
 
     let packages = root_val
         .get("packages")
-        .and_then(JsonValue::as_array)
+        .and_then(Value::as_array)
         .ok_or_else(|| "cargo metadata missing packages array".to_string())?;
 
     let mut member_deps: HashMap<String, Vec<(String, String)>> = HashMap::new();
@@ -109,11 +110,11 @@ fn parse_hook_crates_from_metadata(
     for pkg in packages {
         let name = pkg
             .get("name")
-            .and_then(JsonValue::as_str)
+            .and_then(Value::as_str)
             .ok_or_else(|| "cargo metadata package missing name".to_string())?;
         let manifest_path = pkg
             .get("manifest_path")
-            .and_then(JsonValue::as_str)
+            .and_then(Value::as_str)
             .ok_or_else(|| format!("cargo metadata package {name} missing manifest_path"))?;
         let pkg_dir = Path::new(manifest_path)
             .parent()
@@ -123,17 +124,17 @@ fn parse_hook_crates_from_metadata(
         };
 
         let mut deps = Vec::new();
-        if let Some(raw_deps) = pkg.get("dependencies").and_then(JsonValue::as_array) {
+        if let Some(raw_deps) = pkg.get("dependencies").and_then(Value::as_array) {
             for dep in raw_deps {
-                if dep.get("kind").and_then(JsonValue::as_str) == Some("dev") {
+                if dep.get("kind").and_then(Value::as_str) == Some("dev") {
                     continue;
                 }
-                let Some(dep_path) = dep.get("path").and_then(JsonValue::as_str) else {
+                let Some(dep_path) = dep.get("path").and_then(Value::as_str) else {
                     continue;
                 };
                 let dep_name = dep
                     .get("name")
-                    .and_then(JsonValue::as_str)
+                    .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
                 deps.push((dep_name, dep_path.to_string()));
@@ -181,269 +182,4 @@ fn relative_posix(norm_root: &Path, path: &Path) -> Option<String> {
         .collect::<Vec<_>>()
         .join("/");
     (!posix.is_empty()).then_some(posix)
-}
-
-enum JsonValue {
-    Other,
-    String(String),
-    Array(Vec<JsonValue>),
-    Object(Vec<(String, JsonValue)>),
-}
-
-impl JsonValue {
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    fn as_array(&self) -> Option<&[JsonValue]> {
-        match self {
-            Self::Array(items) => Some(items),
-            _ => None,
-        }
-    }
-
-    fn get(&self, key: &str) -> Option<&JsonValue> {
-        match self {
-            Self::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-}
-
-fn parse_json(src: &str) -> Result<JsonValue, String> {
-    let mut parser = JsonParser { src, pos: 0 };
-    let value = parser.parse_value(0)?;
-    parser.skip_ws();
-    if parser.pos != parser.src.len() {
-        return Err(format!("trailing JSON data at byte {}", parser.pos));
-    }
-    Ok(value)
-}
-
-struct JsonParser<'a> {
-    src: &'a str,
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn bytes(&self) -> &'a [u8] {
-        self.src.as_bytes()
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes().get(self.pos).copied()
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(b) = self.peek() {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, String> {
-        if depth > MAX_JSON_DEPTH {
-            return Err("JSON nesting depth exceeded".to_string());
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some(b'{') => self.parse_object(depth + 1),
-            Some(b'[') => self.parse_array(depth + 1),
-            Some(b'"') => self.parse_string().map(JsonValue::String),
-            Some(b't') => self.consume_literal(b"true").map(|()| JsonValue::Other),
-            Some(b'f') => self.consume_literal(b"false").map(|()| JsonValue::Other),
-            Some(b'n') => self.consume_literal(b"null").map(|()| JsonValue::Other),
-            Some(b'-' | b'0'..=b'9') => self.consume_number().map(|()| JsonValue::Other),
-            Some(b) => Err(format!(
-                "unexpected JSON byte 0x{b:02x} at offset {}",
-                self.pos
-            )),
-            None => Err("unexpected end of JSON input".to_string()),
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
-        self.pos += 1; // '{'
-        self.skip_ws();
-        let mut entries = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(JsonValue::Object(entries));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(format!("expected ':' at offset {}", self.pos));
-            }
-            self.pos += 1;
-            let val = self.parse_value(depth)?;
-            entries.push((key, val));
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(JsonValue::Object(entries));
-                }
-                _ => return Err(format!("expected ',' or '}}' at offset {}", self.pos)),
-            }
-        }
-    }
-
-    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, String> {
-        self.pos += 1; // '['
-        self.skip_ws();
-        let mut items = Vec::new();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(JsonValue::Array(items));
-        }
-        loop {
-            items.push(self.parse_value(depth)?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(JsonValue::Array(items));
-                }
-                _ => return Err(format!("expected ',' or ']' at offset {}", self.pos)),
-            }
-        }
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        if self.peek() != Some(b'"') {
-            return Err(format!("expected '\"' at offset {}", self.pos));
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        let mut chunk_start = self.pos;
-        while let Some(b) = self.peek() {
-            match b {
-                b'"' => {
-                    out.push_str(&self.src[chunk_start..self.pos]);
-                    self.pos += 1;
-                    return Ok(out);
-                }
-                b'\\' => {
-                    out.push_str(&self.src[chunk_start..self.pos]);
-                    self.pos += 1;
-                    let esc = self
-                        .peek()
-                        .ok_or_else(|| "unterminated JSON escape".to_string())?;
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{0008}'),
-                        b'f' => out.push('\u{000C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let code = self.parse_hex4()?;
-                            if (0xD800..=0xDBFF).contains(&code) {
-                                if !self.bytes()[self.pos..].starts_with(b"\\u") {
-                                    return Err("unpaired UTF-16 high surrogate".to_string());
-                                }
-                                self.pos += 2;
-                                let low = self.parse_hex4()?;
-                                if !(0xDC00..=0xDFFF).contains(&low) {
-                                    return Err("invalid UTF-16 low surrogate".to_string());
-                                }
-                                let cp = 0x10000
-                                    + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                                let ch = char::from_u32(cp)
-                                    .ok_or_else(|| "invalid Unicode scalar value".to_string())?;
-                                out.push(ch);
-                            } else {
-                                let ch = char::from_u32(code as u32)
-                                    .ok_or_else(|| "invalid Unicode escape".to_string())?;
-                                out.push(ch);
-                            }
-                        }
-                        other => {
-                            return Err(format!("invalid JSON escape '\\{}'", other as char));
-                        }
-                    }
-                    chunk_start = self.pos;
-                }
-                0x00..=0x1F => {
-                    return Err(format!(
-                        "unescaped control character in JSON string at offset {}",
-                        self.pos
-                    ));
-                }
-                _ => self.pos += 1,
-            }
-        }
-        Err("unterminated JSON string".to_string())
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, String> {
-        let slice = self
-            .src
-            .get(self.pos..self.pos + 4)
-            .ok_or_else(|| "truncated \\u escape".to_string())?;
-        let val =
-            u16::from_str_radix(slice, 16).map_err(|_| format!("invalid \\u escape: {slice}"))?;
-        self.pos += 4;
-        Ok(val)
-    }
-
-    fn consume_literal(&mut self, lit: &[u8]) -> Result<(), String> {
-        if self.bytes()[self.pos..].starts_with(lit) {
-            self.pos += lit.len();
-            Ok(())
-        } else {
-            Err(format!("invalid JSON literal at offset {}", self.pos))
-        }
-    }
-
-    fn consume_number(&mut self) -> Result<(), String> {
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => self.pos += 1,
-            Some(b'1'..=b'9') => {
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(format!("invalid JSON number at offset {}", self.pos)),
-        }
-        if self.peek() == Some(b'.') {
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(format!("invalid JSON fraction at offset {}", self.pos));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(format!("invalid JSON exponent at offset {}", self.pos));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        Ok(())
-    }
 }

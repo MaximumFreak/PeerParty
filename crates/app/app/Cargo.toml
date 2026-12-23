@@ -3,6 +3,7 @@ name = "peerparty"
 description = "Starts a game with peerparty_hook.dll injected"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -35,7 +36,25 @@ thiserror = { workspace = true }
 
 # The Win32 side (backend/windows, platform/windows.rs, host's windows and hooks).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # Linux and other Unix systems: mmap for the overlay's frame file, evdev controllers,
 # process checks (backend/linux, platform/linux.rs); the window through X11 or Wayland.
@@ -46,6 +65,7 @@ libc = { workspace = true }
 peerparty_protocol = { path = "../../core/protocol" }
 # The exe icon's larger images (build.rs); already in the build through image.
 png = "0.18"
+serde_json = { workspace = true }
 
 # The version number in peerparty.exe's file properties (build.rs), when built on
 # Windows (build.rs runs on the building system, so this is the host's, not the target's).

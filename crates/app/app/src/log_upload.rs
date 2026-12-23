@@ -43,6 +43,12 @@ const MAX_GIST_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 #[error("{0}")]
 pub struct LogUploadError(pub String);
 
+impl From<http::HttpError> for LogUploadError {
+    fn from(e: http::HttpError) -> Self {
+        Self(e.to_string())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Status {
     RequestingCode,
@@ -744,8 +750,7 @@ fn request_device_code(cid: &str) -> Result<DeviceCodeResponse, LogUploadError> 
         ],
         body.as_bytes(),
         MAX_RESPONSE_BYTES,
-    )
-    .map_err(LogUploadError)?;
+    )?;
     let parsed: DeviceCodeResponse = serde_json::from_slice(&resp)
         .map_err(|e| LogUploadError(format!("GitHub device code response: {e}")))?;
     let gh_prefix = format!("{GITHUB}/");
@@ -800,8 +805,7 @@ fn poll_for_token(
             ],
             body.as_bytes(),
             MAX_RESPONSE_BYTES,
-        )
-        .map_err(LogUploadError)?;
+        )?;
         let parsed: AccessTokenResponse = serde_json::from_slice(&resp)
             .map_err(|e| LogUploadError(format!("GitHub token response: {e}")))?;
         if let Some(tok) = parsed.access_token.filter(|t| !t.is_empty()) {
@@ -861,8 +865,7 @@ fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, LogUploadError
         ],
         body.as_bytes(),
         MAX_GIST_RESPONSE_BYTES,
-    )
-    .map_err(LogUploadError)?;
+    )?;
     let parsed: GistResponse = serde_json::from_slice(&resp)
         .map_err(|e| LogUploadError(format!("GitHub Gist response: {e}")))?;
     let gist_prefix = format!("{GIST_HOST}/");

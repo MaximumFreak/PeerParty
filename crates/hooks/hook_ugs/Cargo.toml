@@ -3,6 +3,7 @@ name = "peerparty_hook_ugs"
 description = "Unity Gaming Services (UGS) auth, lobby, relay, Wire, and cloud-save layer for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

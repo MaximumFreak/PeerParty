@@ -3,13 +3,21 @@ name = "peerparty_hook_gfwl"
 description = "In-memory Games for Windows Live (xlive.dll) stand-in and ordinal dispatch layer for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
 peerparty_core = { path = "../../core/core" }
 peerparty_hook_rt = { path = "../hook_rt" }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Cryptography",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 peerparty_core = { path = "../../core/core", features = ["test-util"] }

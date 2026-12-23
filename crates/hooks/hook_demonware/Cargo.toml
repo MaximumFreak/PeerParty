@@ -3,6 +3,7 @@ name = "peerparty_hook_demonware"
 description = "Demonware auth, lobby, matchmaking, STUN, storage, and SChannel layer for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -13,7 +14,10 @@ test-util = []
 [dependencies]
 peerparty_base = { path = "../../core/base" }
 peerparty_hook_rt = { path = "../hook_rt" }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Credentials",
+] }
 
 [dev-dependencies]
 peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }

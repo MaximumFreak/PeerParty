@@ -69,64 +69,7 @@ fn clamp_str(s: &str, max: usize) -> String {
     }
 }
 
-/// Decodes a `%XX` / `+` URL-encoded component.
-pub fn url_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        if bytes[i] == b'+' {
-            out.push(b' ');
-        } else {
-            out.push(bytes[i]);
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// Splits a request target into `(path, query_pairs)`.
-pub fn split_path_query(target: &str) -> (&str, Vec<(String, String)>) {
-    let (path, qs) = target.split_once('?').unwrap_or((target, ""));
-    let mut pairs = Vec::new();
-    for part in qs.split('&').filter(|p| !p.is_empty()) {
-        let (k, v) = part.split_once('=').unwrap_or((part, ""));
-        pairs.push((url_decode(k), url_decode(v)));
-    }
-    (path, pairs)
-}
-
-pub fn query_one<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    pairs
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.as_str())
-}
-
-pub fn query_all<'a>(pairs: &'a [(String, String)], key: &str) -> Vec<&'a str> {
-    pairs
-        .iter()
-        .filter(|(k, _)| k == key)
-        .map(|(_, v)| v.as_str())
-        .collect()
-}
+pub use crate::util::http::{query_all, query_one, split_path_query, url_decode};
 
 /// Current local player's `(user_id_uuid, default_username)`.
 pub fn local_identity() -> (String, String) {

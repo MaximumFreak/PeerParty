@@ -3,6 +3,7 @@ name = "peerparty_vk_proto"
 description = "Shared Vulkan FFI types, virtual swapchain helpers, and Linux DMA-BUF wire protocol for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

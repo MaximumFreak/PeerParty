@@ -3,6 +3,7 @@ name = "peerparty_ui_kit"
 description = "Shared egui theme, icons, widgets, animation helpers, gamepad navigation, and pattern matching for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

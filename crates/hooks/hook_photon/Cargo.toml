@@ -3,6 +3,7 @@ name = "peerparty_hook_photon"
 description = "Photon Realtime, PUN, Chat, Voice, Bolt, and Fusion LAN server layer for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

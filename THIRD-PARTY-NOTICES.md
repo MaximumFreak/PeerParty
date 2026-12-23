@@ -1,15 +1,15 @@
 # Third-party notices
 
-PeerParty is MIT-licensed (see [LICENSE](LICENSE)). `peerparty.exe` also contains
-the work of the projects below, each under its own licence. The licence texts are
-reproduced here, as those licences require of a binary download. A crate offered
-under a choice of licences is used under its permissive option (MIT, Apache-2.0 and
-the like), and only that option's text is reproduced. Generated from Cargo.lock by
-the release tooling; do not edit by hand.
+PeerParty is MIT-licensed (see [LICENSE](LICENSE)). `peerparty.exe` and the Linux
+AppImage also contain the work of the projects below, each under its own licence.
+The licence texts are reproduced here, as those licences require of a binary download.
+A crate offered under a choice of licences is used under its permissive option (MIT,
+Apache-2.0 and the like), and only that option's text is reproduced. Generated from
+Cargo.lock by the release tooling; do not edit by hand.
 
 ## Code ported or copied from other projects
 
-### Luxon and Luxon Server (`hook_photon/src/photon`)
+### Luxon and Luxon Server (`crates/hooks/hook_photon/src/photon`)
 
 ```text
 The Photon server in this folder is a Rust port of parts of Luxon
@@ -52,7 +52,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Dear ImGui (`hook/src/video/vkshaders.rs`, the Vulkan backend's shaders)
+### Dear ImGui (`crates/hooks/hook_video/src/video/vkshaders.rs`, the Vulkan backend's shaders)
 
 ```text
 MIT License
@@ -80,8 +80,8 @@ SOFTWARE.
 
 ## Rust crates linked into the program
 
-177 crates: the ones linked into the Windows x64 and x86 builds (Cargo.lock
-also lists crates for other platforms and build-time tools, which aren't shipped).
+177 crates: the ones linked into the Windows x64/x86 and Linux x86_64 builds
+(Cargo.lock also lists build-time and test-only tools, which aren't shipped).
 Where several crates share a licence text, they are listed
 together above it. `vendor/retour` (retour with local fixes) is among them.
 

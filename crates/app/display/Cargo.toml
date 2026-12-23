@@ -3,6 +3,7 @@ name = "peerparty_display"
 description = "X11/Gamescope, Wayland, Win32 overlay window, desktop geometry, and Linux presentation helpers for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -14,7 +15,16 @@ peerparty_rt = { path = "../rt" }
 peerparty_protocol = { path = "../../core/protocol" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
