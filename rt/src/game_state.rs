@@ -43,6 +43,7 @@ pub fn layer_off_effect(layer: &str) -> Option<&'static str> {
     reason = "orthogonal hook-reported game/network capability flags"
 )]
 pub struct GameState {
+    /// Local player's display name.
     pub me: String,
     /// This copy's own PeerId hex string (used to match local copies across isolated prefixes).
     pub me_id: String,
@@ -56,35 +57,43 @@ pub struct GameState {
     pub me_stand_in: String,
     /// True when started in Official Servers mode (PeerParty's SDK networking is off).
     pub official_servers: bool,
-    /// A voice chat is on in the game, and whether the player's microphone is.
+    /// A voice chat is on in the game.
     pub voice_in_use: bool,
+    /// Whether the local player's microphone is enabled.
     pub mic_on: bool,
+    /// Other players and dedicated servers visible to this copy.
     pub peers: Vec<Peer>,
+    /// Current lobby or room metadata, if joined.
     pub lobby: Option<LobbyInfo>,
+    /// Incoming invites awaiting a response.
     pub pending: Vec<PendingInvite>,
+    /// Whether the hook currently allows sending invites.
     pub can_invite: bool,
     /// The game joins rooms by code (Photon): copy and paste codes are offered.
     pub codes: bool,
     /// Why there's nothing to invite to (None when inviting works, or the hook didn't say
-    /// in a form this build knows), and the hook's English for it.
+    /// in a form this build knows).
     pub invite_block: Option<InviteBlock>,
+    /// Fallback English explanation for why inviting is unavailable.
     pub invite_note: String,
+    /// Active SDK layer identifiers reported by the hook.
     pub sdks: Vec<String>,
     /// Other stores' overlays loaded in the game ("steam", "epic", "ea"): their hotkeys
     /// open theirs too.
     pub foreign: Vec<String>,
     /// Internet play: a room and / or public sessions (the Internet page).
     pub internet: Vec<NetInfo>,
-    /// The internet switch: whether internet play is on, and whether there's a room code
-    /// or public sessions for it to switch.
+    /// The internet switch: whether internet play is on.
     pub internet_on: bool,
+    /// Whether a room code or public sessions are configured for internet play.
     pub internet_configured: bool,
     /// Players on our network we hear but can't connect to (their firewall, most likely).
     /// None: the game's PeerParty engine isn't running (an older hook doesn't say either).
     pub lan_unreachable: Option<u64>,
     /// Copies of this game heard running another PeerParty, which can't connect to this
-    /// one, and whether any of them is newer.
+    /// one.
     pub other_version: u64,
+    /// Whether any incompatible PeerParty copy detected on the network is newer.
     pub newer_version: bool,
     /// PeerParty layers turned off for this game that it needs (`PEERPARTY_SKIP` names):
     /// each gets a row saying what that costs.
@@ -95,7 +104,9 @@ pub struct GameState {
 /// them in): the Internet page's top row, which fixes it.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Firewall {
+    /// Short heading shown for the firewall notice.
     pub title: String,
+    /// Detailed explanation shown under the heading.
     pub detail: String,
 }
 
@@ -109,10 +120,15 @@ pub struct NetInfo {
     pub room: String,
     /// We know our internet address (STUN or the DHT answered).
     pub online: bool,
+    /// Detected NAT type description (scrubbed of public IPs).
     pub nat: String,
+    /// Port-mapping status description (scrubbed of public IPs).
     pub port_map: String,
+    /// Number of known DHT nodes.
     pub dht_nodes: u64,
+    /// Number of peers discovered in this mode.
     pub found: u64,
+    /// Number of peers blocked from connecting.
     pub blocked: u64,
     /// Connected players: name, round trip in ms (None: not measured yet), resent packets,
     /// the stand-in address games that ask for an IP reach them at, and whether the
@@ -261,11 +277,16 @@ fn parse_ipv4_quad(b: &[u8], i: usize) -> Option<(std::net::Ipv4Addr, usize)> {
     Some((std::net::Ipv4Addr::from(o), j))
 }
 
+/// Another player or dedicated server discovered for the current game.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Peer {
+    /// Peer identifier hex string.
     pub id: String,
+    /// Display name reported by the peer.
     pub name: String,
+    /// Current activity or presence text.
     pub status: String,
+    /// Whether this peer is in the same session or lobby as the local player.
     pub with_me: bool,
     /// A LAN address, only for a peer on the LAN (empty otherwise; never an internet
     /// address, see `shown_ip`).
@@ -285,6 +306,7 @@ pub struct Peer {
 }
 
 impl Peer {
+    /// Returns `true` if this peer was discovered via public internet sessions.
     pub fn public(&self) -> bool {
         self.via == "public"
     }
@@ -309,6 +331,7 @@ impl Peer {
         }
     }
 
+    /// Localized description of how this peer connects (LAN address, room, or public key).
     pub fn connection(&self) -> String {
         match self.via.as_str() {
             "public" => t!(
@@ -328,21 +351,29 @@ impl Peer {
     }
 }
 
+/// Active lobby or room metadata reported by the hook.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LobbyInfo {
     /// The lobby's id (a Photon room's code).
     pub id: String,
+    /// Service/namespace kind of the lobby.
     pub kind: String,
+    /// Maximum member capacity reported for the lobby.
     pub max: u32,
+    /// Current members as `(peer_id, display_name, is_owner)`.
     pub members: Vec<(String, String, bool)>,
 }
 
+/// Pending incoming invite or join request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingInvite {
+    /// Unique invite identifier assigned by the hook.
     pub id: u64,
     /// The sender's peer id: their row on Players is this invite's.
     pub from: String,
+    /// Sender's display name.
     pub name: String,
+    /// Invite wording from the hook (e.g. `"invited you"`).
     pub kind: String,
     /// A room code to type into the game (an invite to a game that joins by code).
     pub code: String,
@@ -358,6 +389,7 @@ impl GameState {
         }
     }
 
+    /// Parses a hook `state` JSON payload into a [`GameState`], scrubbing public IPs.
     pub fn from_json(v: &Value) -> GameState {
         let s = |v: &Value, k: &str| {
             v.get(k)
@@ -543,6 +575,7 @@ pub fn other_version_title(st: &GameState) -> String {
     t!("overlay.other_version", n = st.other_version)
 }
 
+/// Detail line explaining whether incompatible PeerParty copies are newer or older.
 pub fn other_version_detail(st: &GameState) -> String {
     if st.newer_version {
         t!("overlay.other_version_newer")
@@ -631,6 +664,7 @@ pub fn notice_text(note: &Notice) -> (String, String) {
     }
 }
 
+/// Human-readable display label for an SDK identifier reported by the hook.
 pub fn sdk_label(s: &str) -> &str {
     match s {
         "Eos" => "Epic Online Services",

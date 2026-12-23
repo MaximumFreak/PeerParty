@@ -51,6 +51,7 @@ impl Mmap {
         self.ptr
     }
 
+    /// Length of the mapped region in bytes.
     #[cfg(test)]
     #[expect(
         clippy::len_without_is_empty,

@@ -3,8 +3,11 @@
 /// A specific physical controller pinned to a player (`--inputs xinput:0,wgi:...,hid:...`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DevicePin {
+    /// XInput slot index (`0..4`).
     XInput(u32),
+    /// Non-zero Windows.Gaming.Input device identifier hash.
     Wgi(u64),
+    /// Non-zero HID device key hash.
     Hid(u64),
 }
 

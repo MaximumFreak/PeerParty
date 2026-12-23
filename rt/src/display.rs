@@ -1,10 +1,16 @@
+//! Display geometry and monitor enumeration shared across platforms.
+
 /// Enriched display descriptor for monitor pickers, Layout Studio, and multi-monitor
 /// sessions: physical pixel bounds, friendly display name, refresh rate, and primary flag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonitorInfo {
+    /// Monitor rectangle in virtual-desktop physical pixels and its effective DPI.
     pub bounds: MonitorBounds,
+    /// Friendly display name or connector label.
     pub name: String,
+    /// Active refresh rate in hertz.
     pub refresh_hz: u32,
+    /// Whether this is the primary display.
     pub primary: bool,
 }
 
@@ -12,10 +18,15 @@ pub struct MonitorInfo {
 /// DPI (96 is 100%).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MonitorBounds {
+    /// Left edge in virtual-desktop physical pixels.
     pub x: i32,
+    /// Top edge in virtual-desktop physical pixels.
     pub y: i32,
+    /// Width in physical pixels.
     pub width: u32,
+    /// Height in physical pixels.
     pub height: u32,
+    /// Effective DPI (`96` = 100% scale).
     pub dpi: u32,
 }
 
@@ -129,6 +140,7 @@ impl MonitorBounds {
         }
     }
 
+    /// Every monitor's bounds in the order [`MonitorBounds::all_info`] returns them.
     #[cfg(unix)]
     pub fn all() -> Vec<MonitorBounds> {
         let info = MonitorBounds::all_info();
@@ -246,6 +258,7 @@ impl MonitorBounds {
         }
     }
 
+    /// Every connected monitor with friendly display name, refresh rate, and primary flag.
     #[cfg(unix)]
     pub fn all_info() -> Vec<MonitorInfo> {
         let found = crate::linux_display::enumerate_monitors();

@@ -1,3 +1,5 @@
+//! Native Wayland output enumeration via `wl_output` and `zxdg_output_v1`.
+
 use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
@@ -7,22 +9,38 @@ use super::{
     record_output_dpi_source, scale_to_dpi, wayland_fractional_scale,
 };
 
+/// State accumulated for a single Wayland output across `wl_output` and `zxdg_output_v1` events.
 #[derive(Clone, Debug)]
 pub struct WaylandOutputInfo {
+    /// Bound `wl_output` proxy, if still held.
     pub wl: Option<wl_output::WlOutput>,
+    /// Bound `zxdg_output_v1` proxy, if the compositor supports xdg-output.
     pub xdg: Option<zxdg_output_v1::ZxdgOutputV1>,
+    /// Connector/output name (e.g. `"DP-1"`, `"eDP-1"`).
     pub name: String,
+    /// Current physical mode width in pixels.
     pub phys_w: u32,
+    /// Current physical mode height in pixels.
     pub phys_h: u32,
+    /// Current mode refresh rate in hertz.
     pub refresh_hz: u32,
+    /// Raw `wl_output::Transform` enum value.
     pub transform: u32,
+    /// Integer scale factor reported by `wl_output::Event::Scale`.
     pub int_scale: i32,
+    /// Logical X position reported by `zxdg_output_v1` (or `wl_output` geometry fallback).
     pub log_x: i32,
+    /// Logical Y position reported by `zxdg_output_v1` (or `wl_output` geometry fallback).
     pub log_y: i32,
+    /// Logical width reported by `zxdg_output_v1`.
     pub log_w: i32,
+    /// Logical height reported by `zxdg_output_v1`.
     pub log_h: i32,
+    /// Whether `log_x`/`log_y` came from `zxdg_output_v1::Event::LogicalPosition`.
     pub has_log_pos: bool,
+    /// Geometry X position reported by `wl_output::Event::Geometry`.
     pub geo_x: i32,
+    /// Geometry Y position reported by `wl_output::Event::Geometry`.
     pub geo_y: i32,
 }
 

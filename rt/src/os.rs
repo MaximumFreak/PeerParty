@@ -29,6 +29,7 @@ pub use linux::{
     usual_data_dir,
 };
 
+/// Linux/Unix OS helpers (XDG paths, process inspection, FIFO creation, and locale tags).
 pub mod linux {
     use std::path::{Path, PathBuf};
 
@@ -199,6 +200,7 @@ pub mod linux {
             .collect()
     }
 
+    /// The current user's login name from `$USER` or `$LOGNAME`.
     pub fn user_name() -> String {
         std::env::var("USER")
             .or_else(|_| std::env::var("LOGNAME"))
@@ -212,10 +214,12 @@ pub mod linux {
         super::data_dir().join("logs")
     }
 
+    /// Returns `cmd` unchanged on Unix (no console window flag is needed).
     pub fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
         cmd
     }
 
+    /// Returns the current local wall-clock time as `[year, month, day, hour, minute, second]`.
     #[cfg(unix)]
     pub fn local_time() -> [u16; 6] {
         // SAFETY: Passing null to `libc::time` simply returns the current epoch time.
@@ -285,6 +289,7 @@ pub mod linux {
     }
 }
 
+/// Windows OS helpers (UTF-16 strings, SDDL descriptors, COM release, and locale/time queries).
 #[cfg(windows)]
 pub mod windows {
     use std::ffi::OsStr;
@@ -464,11 +469,13 @@ pub mod windows {
         PathBuf::from(r"C:\Games")
     }
 
+    /// Configures `cmd` to launch without creating a console window.
     pub fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS)
     }
 
+    /// Returns the user's preferred UI language tags followed by the default locale name.
     pub fn languages() -> Vec<String> {
         use windows_sys::Win32::Globalization::{
             GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
@@ -507,6 +514,7 @@ pub mod windows {
         out
     }
 
+    /// The current user's name from `USERNAME`.
     pub fn user_name() -> String {
         std::env::var("USERNAME").unwrap_or_default()
     }
@@ -535,6 +543,7 @@ pub mod windows {
         ok == 0 || on != 0
     }
 
+    /// Returns the current local wall-clock time as `[year, month, day, hour, minute, second]`.
     pub fn local_time() -> [u16; 6] {
         // SAFETY: `SYSTEMTIME` is a plain-old-data Win32 struct where all zeros are valid.
         let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { mem::zeroed() };
