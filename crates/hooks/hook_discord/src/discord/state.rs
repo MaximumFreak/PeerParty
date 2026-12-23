@@ -659,16 +659,17 @@ impl State {
         self.queue.push_back(Box::new(f));
     }
 
-    pub(crate) fn read_events<T: Copy>(ptr: usize) -> Option<T> {
+    pub(crate) fn read_events<T: SanitizeEvents>(ptr: usize) -> Option<T> {
         if ptr == 0 || !crate::sys::read::readable(ptr, std::mem::size_of::<T>()) {
             return None;
         }
         // SAFETY: `ptr` is non-null and verified readable for `size_of::<T>()` bytes;
         // `read_unaligned` handles any caller alignment safely.
-        Some(unsafe { std::ptr::read_unaligned(ptr as *const T) })
+        let raw = unsafe { std::ptr::read_unaligned(ptr as *const T) };
+        Some(raw.sanitize())
     }
 
-    pub(crate) fn resolve_events<T: Copy>(cached: Option<T>, ptr: usize) -> Option<T> {
+    pub(crate) fn resolve_events<T: SanitizeEvents>(cached: Option<T>, ptr: usize) -> Option<T> {
         cached.or_else(|| Self::read_events(ptr))
     }
 
@@ -733,6 +734,79 @@ impl State {
             .map(|l| l.me().hex())
             .unwrap_or_else(|| "local".into());
         Some(base.join(sub))
+    }
+}
+
+/// Filters out non-executable garbage pointers in raw caller event tables.
+/// Managed wrappers allocate event tables with uninitialized heap memory (e.g.
+/// `AllocHGlobal`) and only populate each manager's table once that manager is
+/// initialized, so uninitialized slots can contain heap or unmapped addresses.
+pub(crate) trait SanitizeEvents: Copy {
+    fn sanitize(self) -> Self;
+}
+
+#[inline]
+fn exec_slot<F: Copy>(slot: Option<F>, addr: impl FnOnce(F) -> usize) -> Option<F> {
+    slot.filter(|&f| crate::sys::win::executable(addr(f)))
+}
+
+impl SanitizeEvents for IDiscordUserEvents {
+    fn sanitize(self) -> Self {
+        Self {
+            on_current_user_update: exec_slot(self.on_current_user_update, |f| f as usize),
+        }
+    }
+}
+
+impl SanitizeEvents for IDiscordActivityEvents {
+    fn sanitize(self) -> Self {
+        Self {
+            on_activity_join: exec_slot(self.on_activity_join, |f| f as usize),
+            on_activity_spectate: exec_slot(self.on_activity_spectate, |f| f as usize),
+            on_activity_join_request: exec_slot(self.on_activity_join_request, |f| f as usize),
+            on_activity_invite: exec_slot(self.on_activity_invite, |f| f as usize),
+        }
+    }
+}
+
+impl SanitizeEvents for IDiscordRelationshipEvents {
+    fn sanitize(self) -> Self {
+        Self {
+            on_refresh: exec_slot(self.on_refresh, |f| f as usize),
+            on_relationship_update: exec_slot(self.on_relationship_update, |f| f as usize),
+        }
+    }
+}
+
+impl SanitizeEvents for IDiscordLobbyEvents {
+    fn sanitize(self) -> Self {
+        Self {
+            on_lobby_update: exec_slot(self.on_lobby_update, |f| f as usize),
+            on_lobby_delete: exec_slot(self.on_lobby_delete, |f| f as usize),
+            on_member_connect: exec_slot(self.on_member_connect, |f| f as usize),
+            on_member_update: exec_slot(self.on_member_update, |f| f as usize),
+            on_member_disconnect: exec_slot(self.on_member_disconnect, |f| f as usize),
+            on_lobby_message: exec_slot(self.on_lobby_message, |f| f as usize),
+            on_speaking: exec_slot(self.on_speaking, |f| f as usize),
+            on_network_message: exec_slot(self.on_network_message, |f| f as usize),
+        }
+    }
+}
+
+impl SanitizeEvents for IDiscordNetworkEvents {
+    fn sanitize(self) -> Self {
+        Self {
+            on_message: exec_slot(self.on_message, |f| f as usize),
+            on_route_update: exec_slot(self.on_route_update, |f| f as usize),
+        }
+    }
+}
+
+impl SanitizeEvents for IDiscordOverlayEvents {
+    fn sanitize(self) -> Self {
+        Self {
+            on_toggle: exec_slot(self.on_toggle, |f| f as usize),
+        }
     }
 }
 
