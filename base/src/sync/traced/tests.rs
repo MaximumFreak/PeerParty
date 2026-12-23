@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static CAPTURED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -145,6 +145,7 @@ fn a_long_wait_is_reported_once_per_interval() {
     install();
     let m = Arc::new(Mutex::with_thresholds("long.wait", 0u32, FAST));
     let held = Arc::new(Barrier::new(2));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let holder = {
         let (m, held) = (m.clone(), held.clone());
         std::thread::Builder::new()
@@ -152,12 +153,13 @@ fn a_long_wait_is_reported_once_per_interval() {
             .spawn(move || {
                 let _g = m.lock();
                 held.wait();
-                std::thread::sleep(Duration::from_millis(900));
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
             })
             .unwrap()
     };
     held.wait();
     assert!(m.lock_within(Duration::from_millis(600)).is_none());
+    let _ = release_tx.send(());
     let lines = reports_of("long.wait");
     // After 50 ms, then every 150 ms: about four in 600 ms, never one per turn of the wait loop.
     assert!((2..=5).contains(&lines.len()), "{lines:?}");
@@ -205,7 +207,14 @@ fn it_is_taken_after_release_and_the_holder_follows() {
             who
         })
     };
-    std::thread::sleep(Duration::from_millis(60));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while m.sleepers.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        m.sleepers.load(Ordering::Acquire) >= 1,
+        "waiter should block on the held mutex"
+    );
     assert!(!other.is_finished());
     drop(g);
     let who = other.join().unwrap().expect("taken by the waiter");
@@ -255,10 +264,13 @@ fn waiting_on_a_condvar_releases_the_lock() {
         Mutex::with_thresholds("cv.state", false, FAST),
         crate::sync::Condvar::new(),
     ));
+    let entered = Arc::new(AtomicBool::new(false));
     let waiter = {
         let pair = pair.clone();
+        let entered = entered.clone();
         std::thread::spawn(move || {
             let mut g = pair.0.lock();
+            entered.store(true, Ordering::Release);
             let mut turns = 0;
             while !*g && turns < 100 {
                 g = g.wait_timeout(&pair.1, Duration::from_millis(500));
@@ -270,7 +282,16 @@ fn waiting_on_a_condvar_releases_the_lock() {
             )
         })
     };
-    std::thread::sleep(Duration::from_millis(80));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while (!entered.load(Ordering::Acquire) || pair.0.holder().is_some())
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        entered.load(Ordering::Acquire),
+        "waiter should acquire the lock before waiting on the condvar"
+    );
     assert!(
         pair.0.holder().is_none(),
         "no holder while the waiter sleeps in the condvar"
