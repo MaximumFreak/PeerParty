@@ -189,4 +189,33 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn rejects_malformed_xml_and_odd_utf16_without_panicking() {
+        assert!(executables("").is_empty());
+        assert_eq!(main_program(""), None);
+        // Unclosed tag and unclosed attribute quote.
+        assert!(tags("<Executable Name=\"a.exe\"", "Executable").is_empty());
+        assert_eq!(attr("<Executable Name=\"unterminated", "Name"), None);
+        assert_eq!(attr("<Executable xName=\"wrong.exe\" />", "Name"), None);
+        // Prefix collision between <Executable and <ExecutableList.
+        assert!(tags("<ExecutableList><Other/></ExecutableList>", "Executable").is_empty());
+        // Multi-byte UTF-8 boundary inside tags/comments.
+        let utf8_xml = "<Game><!-- 日本語 --><Executable Name=\"Bin/日本語.exe\" /></Game>";
+        assert_eq!(main_program(utf8_xml).as_deref(), Some("Bin\\日本語.exe"));
+        // Invalid UTF-8 and odd-length UTF-16LE/BE return None cleanly.
+        let root = std::env::temp_dir().join(format!("peerparty-xml-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let bad_utf8 = root.join("bad_utf8.xml");
+        std::fs::write(&bad_utf8, [0xFFu8, 0xFE, 0x41]).unwrap();
+        assert_eq!(read_xml(&bad_utf8), None);
+        let bad_be = root.join("bad_be.xml");
+        std::fs::write(&bad_be, [0xFEu8, 0xFF, 0x00]).unwrap();
+        assert_eq!(read_xml(&bad_be), None);
+        let raw_bad_utf8 = root.join("raw_bad.xml");
+        std::fs::write(&raw_bad_utf8, [0xC3u8, 0x28]).unwrap();
+        assert_eq!(read_xml(&raw_bad_utf8), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

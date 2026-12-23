@@ -274,4 +274,59 @@ mod tests {
         assert_eq!(resp.content_type, CONTENT_TYPE_HYDRA_BIN);
         assert!(!resp.body.is_empty());
     }
+
+    #[test]
+    fn adversarial_http_bodies_and_batch_items_do_not_panic() {
+        let cases: &[(&str, &str, Vec<u8>)] = &[
+            ("application/json", "/access", Vec::new()),
+            ("application/json", "/access", b"{truncated".to_vec()),
+            (
+                "application/json",
+                "/accounts/me",
+                vec![0xFF, 0xFE, 0x00, 0x80],
+            ),
+            (
+                CONTENT_TYPE_HYDRA_BIN,
+                "/access",
+                vec![0x52, 0xFF, 0xFF, 0xFF, 0xFF],
+            ),
+            (
+                CONTENT_TYPE_HYDRA_BIN,
+                "/profiles/me",
+                vec![0x30, 0x10, b'x'],
+            ),
+            (
+                "application/octet-stream",
+                "/matches?a=%ZZ",
+                vec![0x63, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+            ),
+            (
+                "application/json",
+                "/batch",
+                b"{\"requests\":[123,null,\"bad\",{}]}".to_vec(),
+            ),
+            (
+                "application/json",
+                "/ssc/invoke/nonexistent",
+                vec![0u8; MAX_HTTP_BODY + 1],
+            ),
+        ];
+        for (ct, path, body) in cases {
+            let req = Request {
+                method: "POST".into(),
+                path: (*path).into(),
+                headers: vec![
+                    ("Host".into(), "wb-hydra.wbgames.com".into()),
+                    ("Content-Type".into(), (*ct).into()),
+                ],
+                body: body.clone(),
+            };
+            let resp = handle(&req);
+            assert!(
+                (200..600).contains(&resp.status),
+                "unexpected status {} for {ct} {path}",
+                resp.status
+            );
+        }
+    }
 }

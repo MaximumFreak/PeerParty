@@ -527,4 +527,99 @@ mod tests {
         let deep = [0x50u8, 0x01].repeat(MAX_DEPTH + 4);
         assert_eq!(decode_value(&deep), None);
     }
+
+    #[test]
+    fn adversarial_decode_value_rejects_malformed_and_oversized_inputs() {
+        // Empty payload yields empty object.
+        assert_eq!(decode_value(&[]), Some(Json::obj(vec![])));
+        // Unknown type tags.
+        for bad_tag in [0x04u8, 0x05, 0x07, 0x72, 0xFF] {
+            assert_eq!(decode_value(&[bad_tag]), None, "tag {bad_tag:#x}");
+        }
+        // Truncated scalar / header payloads.
+        for trunc in [
+            &[tag::WS_FRAME][..],
+            &[tag::WS_FRAME, 0x00, 0x05, tag::TRUE][..],
+            &[tag::INT8][..],
+            &[tag::UINT8][..],
+            &[tag::INT16, 0x01][..],
+            &[tag::UINT16, 0x01][..],
+            &[tag::INT32, 0x01, 0x02][..],
+            &[tag::UINT32, 0x01, 0x02, 0x03][..],
+            &[tag::INT64, 0x01, 0x02, 0x03, 0x04][..],
+            &[tag::UINT64, 0x01][..],
+            &[tag::BIGINT, 0x01][..],
+            &[tag::FLOAT32, 0x3F, 0x80][..],
+            &[tag::FLOAT64, 0x3F, 0xF0, 0x00][..],
+            &[tag::DATE, 0x01, 0x02][..],
+            &[tag::CHAR8][..],
+            &[tag::CHAR16, 0x00][..],
+            &[tag::CHAR32, 0x00, 0x00, 0x01][..],
+            &[tag::BYTES8, 0x05, 0xAA, 0xBB][..],
+            &[tag::BYTES16, 0x00, 0x10, 0xAA][..],
+            &[tag::BYTES32, 0x00, 0x00, 0x00, 0x10, 0xAA][..],
+            &[tag::ARRAY8, 0x02, tag::TRUE][..],
+            &[tag::ARRAY16, 0x00, 0x02, tag::TRUE][..],
+            &[tag::ARRAY32, 0x00, 0x00, 0x00, 0x02, tag::TRUE][..],
+            &[
+                tag::ARRAY64,
+                0x00,
+                0x00,
+                0x00,
+                0x00,
+                0x00,
+                0x00,
+                0x00,
+                0x02,
+                tag::TRUE,
+            ][..],
+            &[tag::MAP8, 0x01, tag::CHAR8, 0x01, b'k'][..],
+            &[tag::COMPRESSED][..],
+            &[tag::COMPRESSED, 0x01, tag::TRUE][..], // unsupported compression fmt
+            &[tag::LOCALIZATION, tag::TRUE, tag::TRUE][..],
+            &[tag::CALENDAR, tag::TRUE][..],
+            &[tag::FILE_REFERENCE, tag::TRUE, tag::TRUE][..],
+            &[tag::STORE_ENABLED, tag::TRUE][..],
+        ] {
+            assert_eq!(decode_value(trunc), None, "trunc {trunc:?}");
+        }
+        // Oversized lengths / counts (no OOM or integer overflow).
+        let huge_str = [tag::CHAR32, 0xFF, 0xFF, 0xFF, 0xFF];
+        assert_eq!(decode_value(&huge_str), None);
+        let huge_bin = [tag::BYTES32, 0x7F, 0xFF, 0xFF, 0xFF];
+        assert_eq!(decode_value(&huge_bin), None);
+        let huge_arr64 = [tag::ARRAY64, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        assert_eq!(decode_value(&huge_arr64), None);
+        let huge_map64 = [tag::MAP64, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        assert_eq!(decode_value(&huge_map64), None);
+        let over_col = [tag::ARRAY32, 0x00, 0x01, 0x00, 0x01]; // MAX_COLLECTION + 1
+        assert_eq!(decode_value(&over_col), None);
+        // Malformed UTF-8 in CHAR8 is lossy-decoded without panicking.
+        let bad_utf8 = [tag::CHAR8, 0x03, 0xFF, 0xFE, 0xFD];
+        assert!(matches!(decode_value(&bad_utf8), Some(Json::Str(_))));
+        // Non-finite FLOAT32/FLOAT64 normalize to Null.
+        let mut nan32 = vec![tag::FLOAT32];
+        nan32.extend_from_slice(&f32::NAN.to_be_bytes());
+        assert_eq!(decode_value(&nan32), Some(Json::Null));
+        let mut inf64 = vec![tag::FLOAT64];
+        inf64.extend_from_slice(&f64::NEG_INFINITY.to_be_bytes());
+        assert_eq!(decode_value(&inf64), Some(Json::Null));
+        // WS handshake token rejects zero-len, oversized (>4096), truncated, and invalid UTF-8.
+        let mut hs_zero = vec![0u8; 0x15];
+        hs_zero[0x13..0x15].copy_from_slice(&0u16.to_be_bytes());
+        assert_eq!(decode_ws_handshake_token(&hs_zero), None);
+        let mut hs_big = vec![0u8; 0x15];
+        hs_big[0x13..0x15].copy_from_slice(&5000u16.to_be_bytes());
+        assert_eq!(decode_ws_handshake_token(&hs_big), None);
+        let mut hs_trunc = vec![0u8; 0x18];
+        hs_trunc[0x13..0x15].copy_from_slice(&10u16.to_be_bytes());
+        assert_eq!(decode_ws_handshake_token(&hs_trunc), None);
+        let mut hs_bad_utf8 = vec![0u8; 0x15];
+        hs_bad_utf8[0x13..0x15].copy_from_slice(&2u16.to_be_bytes());
+        hs_bad_utf8.extend_from_slice(&[0xFF, 0xFE]);
+        assert_eq!(decode_ws_handshake_token(&hs_bad_utf8), None);
+        // Oversized WS push returns None instead of truncating u16 length.
+        let big_push = Json::str("x".repeat(70_000));
+        assert_eq!(encode_ws_push(&big_push), None);
+    }
 }

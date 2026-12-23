@@ -122,8 +122,17 @@ fn copies_folders_keeping_newer_files() {
         "main"
     );
     // A file the LAN copy wrote since is newer and stays.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    let main_mtime = std::fs::metadata(main.join("a.sav"))
+        .unwrap()
+        .modified()
+        .unwrap();
     std::fs::write(lan.join("a.sav"), "lan").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(lan.join("a.sav"))
+        .unwrap()
+        .set_modified(main_mtime + std::time::Duration::from_secs(2))
+        .unwrap();
     assert_eq!(copy_newer(&main, &lan).unwrap(), 0);
     assert_eq!(std::fs::read_to_string(lan.join("a.sav")).unwrap(), "lan");
     let _ = std::fs::remove_dir_all(&base);
@@ -206,8 +215,17 @@ fn copy_saves_replaces_the_save_whole_and_keeps_backups() {
     // Nothing there yet: a plain copy, no backup.
     assert_eq!(replace(&main, &lan).unwrap(), (2, None));
     // The second copy's own save, written after the first's: still replaced.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    let main_mtime = std::fs::metadata(main.join("a.sav"))
+        .unwrap()
+        .modified()
+        .unwrap();
     std::fs::write(lan.join("a.sav"), "lan").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(lan.join("a.sav"))
+        .unwrap()
+        .set_modified(main_mtime + std::time::Duration::from_secs(2))
+        .unwrap();
     std::fs::write(lan.join("c.sav"), "lan only").unwrap();
     let (n, backup) = replace(&main, &lan).unwrap();
     assert_eq!(

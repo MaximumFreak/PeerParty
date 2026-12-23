@@ -21,6 +21,9 @@ pub use beamable::{
 };
 
 #[cfg(test)]
+mod adversarial_tests;
+
+#[cfg(test)]
 mod conformance_tests {
     #[test]
     fn baas_http_conformance() {

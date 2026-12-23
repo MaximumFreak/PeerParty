@@ -502,3 +502,61 @@ fn session_messages_round_trip() {
         assert_eq!(HookMsg::from_line(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn adversarial_ipc_lines_and_boundaries_reject_cleanly() {
+    for bad in [
+        "",
+        "   ",
+        "\n",
+        "{",
+        "[]",
+        "null",
+        "123",
+        r#"{"t":123}"#,
+        r#"{"t":"accept","id":-1}"#,
+        r#"{"t":"accept","id":999999999999999999999999999999}"#,
+        r#"{"t":"decline","id":"not-a-number"}"#,
+        r#"{"t":"surface","pid":1,"generation":1,"textures":[1,2,3],"content":4,"release":5,"width":4294967296,"height":1}"#,
+        r#"{"t":"viewport","width":1,"height":4294967296}"#,
+        r#"{"t":"cursor_shape","handle":-1}"#,
+        r#"{"t":"copy","text":42}"#,
+        r#"{"t":"note","code":123}"#,
+    ] {
+        assert_eq!(HostMsg::from_line(bad), None, "HostMsg {bad}");
+        if !bad.starts_with(r#"{"t":"note""#) && !bad.starts_with(r#"{"t":"copy""#) {
+            assert_eq!(HookMsg::from_line(bad), None, "HookMsg {bad}");
+        }
+    }
+    // Forgiving decoders default wrong-typed fields safely without panicking.
+    assert_eq!(
+        HostMsg::from_line(r#"{"t":"hotkeys","vks":"not-an-array"}"#),
+        Some(HostMsg::Hotkeys { vks: Vec::new() }),
+    );
+    assert_eq!(
+        HostMsg::from_line(r#"{"t":"overlay","visible":"yes"}"#),
+        Some(HostMsg::Overlay {
+            visible: false,
+            why: None,
+            pads_held: false,
+        }),
+    );
+    // Truncated / non-UTF-8 bytes in read_line_capped stop cleanly.
+    let mut r = std::io::Cursor::new(b"\xff\xfe\xfd\n".to_vec());
+    let mut buf = Vec::new();
+    assert!(read_line_capped(&mut r, &mut buf, 16));
+    assert!(std::str::from_utf8(&buf).is_err());
+    // Oversized line at exact cap + 1 is rejected.
+    let mut over = std::io::Cursor::new(
+        vec![b'a'; 17]
+            .into_iter()
+            .chain(Some(b'\n'))
+            .collect::<Vec<_>>(),
+    );
+    assert!(!read_line_capped(&mut over, &mut buf, 16));
+    // Notice / InviteBlock handle malformed JSON gracefully.
+    let empty_obj = Json::obj(vec![]);
+    assert_eq!(InviteBlock::from_json(&empty_obj), None);
+    let n = Notice::from_json(&empty_obj);
+    assert_eq!(n.code, NoticeCode::Text);
+}

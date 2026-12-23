@@ -170,6 +170,7 @@ fn openssl_s_client_completes_the_handshake() {
     let port = sock.local_addr().unwrap().port();
     sock.set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
+    let (open_tx, open_rx) = std::sync::mpsc::channel();
     let server = {
         let psk = psk.clone();
         std::thread::spawn(move || {
@@ -177,6 +178,7 @@ fn openssl_s_client_completes_the_handshake() {
             let secret = random_bytes(32);
             let mut session: Option<Session> = None;
             let mut verified = false;
+            let mut notified_open = false;
             let mut got = vec![];
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut buf = [0u8; 2048];
@@ -202,6 +204,10 @@ fn openssl_s_client_completes_the_handshake() {
                 let r = s.recv(&buf[..n], Instant::now(), &lookup);
                 for p in r.send {
                     sock.send_to(&p, from).unwrap();
+                }
+                if !notified_open && s.is_open() {
+                    notified_open = true;
+                    let _ = open_tx.send(());
                 }
                 for d in r.data {
                     got.extend_from_slice(&d);
@@ -241,8 +247,10 @@ fn openssl_s_client_completes_the_handshake() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    // s_client sends stdin once the handshake is done; give it a moment.
-    std::thread::sleep(Duration::from_millis(1500));
+    // Wait until the server completes the DTLS handshake before sending stdin.
+    open_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("server handshake opened");
     child
         .stdin
         .as_mut()
@@ -252,13 +260,21 @@ fn openssl_s_client_completes_the_handshake() {
     child.stdin.as_mut().unwrap().flush().unwrap();
     let (open, ems, got) = server.join().unwrap();
     let mut stdout = child.stdout.take().unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
-        let mut buf = vec![0u8; 256];
-        let n = stdout.read(&mut buf).unwrap_or(0);
-        buf.truncate(n);
-        buf
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 256];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !out.ends_with(b"\n") {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let _ = done_tx.send(());
+        out
     });
-    std::thread::sleep(Duration::from_millis(500));
+    let _ = done_rx.recv_timeout(Duration::from_secs(5));
     let _ = child.kill();
     let _ = child.wait();
     let echoed = reader.join().unwrap();
