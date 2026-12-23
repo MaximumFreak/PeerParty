@@ -24,7 +24,6 @@ pub(super) struct OutputOpenConfig<'a> {
     pub(super) refresh_hz: u32,
 }
 
-#[expect(dead_code, reason = "shared config fields used per platform backend")]
 pub(super) struct MonitorSyncContext<'a> {
     pub(super) instances: &'a [InstanceConn],
     pub(super) target_mons: &'a [usize],
@@ -34,7 +33,6 @@ pub(super) struct MonitorSyncContext<'a> {
     pub(super) cached_panes: &'a [CachedPane],
 }
 
-#[expect(dead_code, reason = "shared config fields used per platform backend")]
 pub(super) struct FocusedPointerUpdate<'a> {
     pub(super) focus: usize,
     pub(super) confine: Option<usize>,
@@ -47,6 +45,10 @@ pub(super) struct FocusedPointerUpdate<'a> {
     pub(super) cursor_bmp: Option<&'a CursorBitmapSlot>,
 }
 
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "shared config fields used per platform backend")
+)]
 pub(super) struct PaneFallbackLayout {
     pub(super) monitor_bounds: Option<MonitorBounds>,
     pub(super) display_pane: Option<PaneRect>,

@@ -20,7 +20,7 @@ use peerparty_ui_kit::{fx, icons::Icon, widgets};
 
 /// to the default split-screen preset for `player_count`.
 #[cfg_attr(
-    not(windows),
+    all(not(windows), not(test)),
     expect(dead_code, reason = "used only on Windows targets")
 )]
 pub fn launching_slots_from_args(
@@ -56,7 +56,7 @@ pub fn launching_slots_from_args(
 /// Whether `--stagger` in `args` leaves copies 1..N queued until copy 0 is ready
 /// (true by default for 2+ players unless `--stagger 0` / `--stagger=0` is passed).
 #[cfg_attr(
-    not(windows),
+    all(not(windows), not(test)),
     expect(dead_code, reason = "used only on Windows targets")
 )]
 pub fn launching_is_staggered(args: &[String], player_count: usize) -> bool {

@@ -93,8 +93,8 @@ impl ShellState {
     /// directly or clamps global `Xft.dpi` by `mon.height / 640` so a docked 4K TV at 200%
     /// never overflows a 1280×800 handheld internal display.
     #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "used only on non-Windows targets")
+        all(windows, not(test)),
+        expect(dead_code, reason = "used only on non-Windows or in unit tests")
     )]
     pub(super) fn unix_dpi_scale_ex(
         mon: MonitorBounds,

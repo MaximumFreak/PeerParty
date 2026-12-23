@@ -38,9 +38,7 @@
 // the plain value writers and the status getters are used by the tests only.
 /// Photon Chat, served by the master server.
 pub mod chat;
-#[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub mod crypto;
-#[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub mod enet;
 #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub mod fusion;
@@ -54,10 +52,8 @@ mod gp_common;
 pub mod host;
 #[cfg(test)]
 mod loopback;
-#[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub mod message;
 /// Photon Quantum deterministic simulation plugin (actor 0 in a Quantum room).
-#[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub mod quantum;
 #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub mod server;

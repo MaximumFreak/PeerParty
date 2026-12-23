@@ -241,8 +241,8 @@ impl SessionHost {
     }
 
     #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "used only on non-Windows targets")
+        all(windows, not(test)),
+        expect(dead_code, reason = "used only on non-Windows or in unit tests")
     )]
     pub(crate) fn unix_shell_dpi_scale_ex(
         mon: MonitorBounds,

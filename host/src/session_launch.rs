@@ -271,10 +271,8 @@ pub struct SessionLook {
     /// Optional pre-launch scanned controller hub prepared before spawning copy 0.
     pub prewarmed_input: Option<PrewarmedInput>,
     /// Route each copy's audio to the PipeWire sink linked to its display (Unix).
-    #[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
     pub audio_per_display: bool,
     /// Optional per-player audio output override tokens (Unix).
-    #[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
     pub audio_outputs: Vec<String>,
     /// Injected backend for constructing/configuring `DesktopState` in `ShellUi`.
     pub backend: std::sync::Arc<dyn shell_ui::backend::AppBackend>,
