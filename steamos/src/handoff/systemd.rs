@@ -120,16 +120,16 @@ pub fn install_appliance_runtime(
     runtime_dir: &Path,
     exe: &Path,
     extra_suppressed: &[&str],
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<Vec<PathBuf>, HandoffError> {
     let mut created = Vec::new();
     let sentinel = runtime_dir.join(APPLIANCE_SENTINEL_FILENAME);
     fs::write(&sentinel, format!("pid={}\n", std::process::id()))
-        .map_err(|e| format!("{}: {e}", sentinel.display()))?;
+        .map_err(|e| HandoffError::io(&sentinel, e))?;
     created.push(sentinel);
     let _ = fs::remove_file(runtime_dir.join(CURTAIN_DISMISS_FILENAME));
 
     let sd_user = runtime_dir.join("systemd").join("user");
-    fs::create_dir_all(&sd_user).map_err(|e| format!("{}: {e}", sd_user.display()))?;
+    fs::create_dir_all(&sd_user).map_err(|e| HandoffError::io(&sd_user, e))?;
 
     let dropin_body = appliance_dropin_content();
     for unit in APPLIANCE_SUPPRESSED_UNITS
@@ -137,31 +137,30 @@ pub fn install_appliance_runtime(
         .chain(extra_suppressed.iter())
     {
         let dir = sd_user.join(format!("{unit}.d"));
-        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        fs::create_dir_all(&dir).map_err(|e| HandoffError::io(&dir, e))?;
         let conf = dir.join(APPLIANCE_DROPIN_NAME);
-        fs::write(&conf, &dropin_body).map_err(|e| format!("{}: {e}", conf.display()))?;
+        fs::write(&conf, &dropin_body).map_err(|e| HandoffError::io(&conf, e))?;
         created.push(conf);
     }
 
     let svc = sd_user.join(APPLIANCE_SERVICE_NAME);
-    fs::write(&svc, appliance_service_content(exe))
-        .map_err(|e| format!("{}: {e}", svc.display()))?;
+    fs::write(&svc, appliance_service_content(exe)).map_err(|e| HandoffError::io(&svc, e))?;
     created.push(svc);
 
     for wants in APPLIANCE_TARGET_WANTS {
         let wdir = sd_user.join(wants);
-        fs::create_dir_all(&wdir).map_err(|e| format!("{}: {e}", wdir.display()))?;
+        fs::create_dir_all(&wdir).map_err(|e| HandoffError::io(&wdir, e))?;
         let link = wdir.join(APPLIANCE_SERVICE_NAME);
         let _ = fs::remove_file(&link);
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(format!("../{APPLIANCE_SERVICE_NAME}"), &link)
-                .map_err(|e| format!("{}: {e}", link.display()))?;
+                .map_err(|e| HandoffError::io(&link, e))?;
         }
         #[cfg(not(unix))]
         {
             fs::write(&link, format!("../{APPLIANCE_SERVICE_NAME}\n"))
-                .map_err(|e| format!("{}: {e}", link.display()))?;
+                .map_err(|e| HandoffError::io(&link, e))?;
         }
         created.push(link);
     }
@@ -475,12 +474,12 @@ pub(super) fn kde_logout_fallback() {
 /// Executes the preferred SteamOS session switcher (`steamosctl` first, falling back to
 /// `steamos-session-select`).
 #[cfg(unix)]
-pub(super) fn switch_session(to_desktop: bool) -> Result<(), String> {
+pub(super) fn switch_session(to_desktop: bool) -> Result<(), HandoffError> {
     let steamosctl = find_executable("steamosctl");
     let session_select = find_executable("steamos-session-select");
     let cmds = session_switch_commands(steamosctl.is_some(), session_select.is_some(), to_desktop);
     if cmds.is_empty() {
-        return Err("neither steamosctl nor steamos-session-select found".into());
+        return Err(HandoffError::NoSessionSwitcher);
     }
     let mut last_err = String::new();
     for (prog, arg) in cmds {
@@ -529,5 +528,5 @@ pub(super) fn switch_session(to_desktop: bool) -> Result<(), String> {
             }
         }
     }
-    Err(last_err)
+    Err(HandoffError::SwitchFailed(last_err))
 }

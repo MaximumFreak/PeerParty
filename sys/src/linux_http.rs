@@ -33,12 +33,20 @@ fn curl_error(stderr: &str) -> String {
         .to_string()
 }
 
-fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, String> {
+#[derive(Debug, thiserror::Error)]
+enum HttpError {
+    #[error("only https")]
+    OnlyHttps,
+    #[error("invalid header")]
+    InvalidHeader,
+}
+
+fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpError> {
     if !url.starts_with("https://") {
-        return Err("only https".into());
+        return Err(HttpError::OnlyHttps);
     }
     if accept.contains(['\0', '\r', '\n']) {
-        return Err("invalid header".into());
+        return Err(HttpError::InvalidHeader);
     }
     Ok(vec![
         "--silent".into(),
@@ -67,7 +75,7 @@ fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, String> 
 }
 
 pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
-    let args = get_args(url, accept, max)?;
+    let args = get_args(url, accept, max).map_err(|e| e.to_string())?;
     let out = curl_cmd()
         .args(&args)
         .stdin(Stdio::null())

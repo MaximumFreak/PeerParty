@@ -183,17 +183,16 @@ pub fn extra_suppressed_units(_requires_steam_client: bool) -> &'static [&'stati
 }
 
 /// Atomically writes a short-lived `HandoffExec` payload for Steam `rungameid` handoff.
-pub fn write_handoff_exec(exec: &HandoffExec, path: &Path) -> Result<(), String> {
-    let json =
-        serde_json::to_string_pretty(exec).map_err(|e| format!("serialize handoff exec: {e}"))?;
+pub fn write_handoff_exec(exec: &HandoffExec, path: &Path) -> Result<(), HandoffError> {
+    let json = serde_json::to_string_pretty(exec).map_err(HandoffError::SerializeExec)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| HandoffError::io(parent, e))?;
     }
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&tmp, &json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::write(&tmp, &json).map_err(|e| HandoffError::io(&tmp, e))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
+        HandoffError::io(path, e)
     })
 }
 
@@ -269,28 +268,27 @@ pub fn write_handoff_files(
     ticket_path: &Path,
     autostart_path: &Path,
     exe: &Path,
-) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(ticket)
-        .map_err(|e| format!("serialize handoff ticket: {e}"))?;
+) -> Result<(), HandoffError> {
+    let json = serde_json::to_string_pretty(ticket).map_err(HandoffError::SerializeTicket)?;
     if let Some(parent) = ticket_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| HandoffError::io(parent, e))?;
     }
     let tmp = ticket_path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&tmp, &json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::write(&tmp, &json).map_err(|e| HandoffError::io(&tmp, e))?;
     fs::rename(&tmp, ticket_path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", ticket_path.display())
+        HandoffError::io(ticket_path, e)
     })?;
 
     if let Some(parent) = autostart_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| HandoffError::io(parent, e))?;
     }
     let desktop = autostart_desktop_content(exe);
     let tmp_d = autostart_path.with_extension(format!("desktop.{}.tmp", std::process::id()));
-    fs::write(&tmp_d, &desktop).map_err(|e| format!("{}: {e}", tmp_d.display()))?;
+    fs::write(&tmp_d, &desktop).map_err(|e| HandoffError::io(&tmp_d, e))?;
     fs::rename(&tmp_d, autostart_path).map_err(|e| {
         let _ = fs::remove_file(&tmp_d);
-        format!("{}: {e}", autostart_path.display())
+        HandoffError::io(autostart_path, e)
     })?;
     Ok(())
 }

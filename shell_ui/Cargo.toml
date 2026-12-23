@@ -17,6 +17,7 @@ peerparty_rt = { path = "../rt" }
 peerparty_sys = { path = "../sys" }
 peerparty_ui_kit = { path = "../ui_kit" }
 peerparty_protocol = { path = "../protocol" }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

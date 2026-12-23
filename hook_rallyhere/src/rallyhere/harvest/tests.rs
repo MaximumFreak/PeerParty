@@ -7,7 +7,7 @@ fn take(method: &str, path: &str, body: &str) -> Option<(Resource, Json)> {
 
 fn dropped(method: &str, path: &str, body: &str) -> String {
     match filter(method, path, body.as_bytes()) {
-        Err((_, why)) => why,
+        Err((_, why)) => why.to_string(),
         Ok(v) => panic!("kept {v:?}"),
     }
 }

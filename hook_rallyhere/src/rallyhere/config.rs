@@ -95,7 +95,7 @@ pub fn load_from(dir: &Path, what: &str) -> Result<Config, ()> {
 }
 
 /// The file at `path`: None when it doesn't exist, Err (what is wrong) when it can't be used.
-pub fn read(path: &Path) -> Result<Option<Config>, String> {
+pub fn read(path: &Path) -> Result<Option<Config>, ConfigError> {
     Ok(match read_text(path)? {
         Some(text) => Some(parse(&text)?),
         None => None,
@@ -104,22 +104,22 @@ pub fn read(path: &Path) -> Result<Option<Config>, String> {
 
 /// The text of the file at `path`, at most `MAX_FILE` bytes of UTF-8: None when it doesn't
 /// exist, Err (what is wrong) when it can't be used.
-pub fn read_text(path: &Path) -> Result<Option<String>, String> {
+pub fn read_text(path: &Path) -> Result<Option<String>, ConfigError> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("can't be opened ({:?})", e.kind())),
+        Err(e) => return Err(ConfigError::Open(e.kind())),
     };
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("can't be read ({:?})", e.kind()))?;
+        .map_err(|e| ConfigError::Read(e.kind()))?;
     if bytes.len() as u64 > MAX_FILE {
-        return Err(format!("is larger than {} KiB", MAX_FILE / 1024));
+        return Err(ConfigError::FileTooLarge(MAX_FILE / 1024));
     }
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|_| "isn't UTF-8 text".to_string())
+        .map_err(|_| ConfigError::InvalidUtf8)
 }
 
 #[cfg(test)]
@@ -136,7 +136,7 @@ mod tests {
         instance: InstanceDefaults,
     }
 
-    fn old_parse(text: &str) -> Result<Old, String> {
+    fn old_parse(text: &str) -> Result<Old, ConfigError> {
         let c = parse(text)?;
         let root = Json::parse(text.trim_start_matches('\u{feff}')).unwrap();
         let section = |k: &str| Some(root.get(k)).filter(|v| !v.is_null());
@@ -444,7 +444,7 @@ mod tests {
     }
 
     fn refused(text: &str) -> String {
-        old_parse(text).expect_err(text)
+        old_parse(text).expect_err(text).to_string()
     }
 
     #[test]
@@ -571,9 +571,9 @@ mod tests {
         assert_eq!(read(&path).unwrap().unwrap().hosts.len(), 2);
         let padding = " ".repeat(MAX_FILE as usize);
         std::fs::write(&path, format!("{{}}{padding}")).unwrap();
-        assert!(read(&path).unwrap_err().contains("larger"));
+        assert!(read(&path).unwrap_err().to_string().contains("larger"));
         std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
-        assert!(read(&path).unwrap_err().contains("UTF-8"));
+        assert!(read(&path).unwrap_err().to_string().contains("UTF-8"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

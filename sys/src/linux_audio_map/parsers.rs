@@ -2,6 +2,11 @@
 
 use super::{AlsaEld, AudioSink, FilterChainSink, SinkInput};
 
+/// Error returned when parsing `pactl --format=json` output fails.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct PactlParseError(#[from] pub serde_json::Error);
+
 /// Parses a hex or decimal `u16` from `/proc/asound/card*/eld#*` (e.g. `0x1e6d` or `7789`).
 fn parse_u16_auto(raw: &str) -> Option<u16> {
     let s = raw.trim();
@@ -60,8 +65,8 @@ pub fn parse_eld(card: u32, eld_name: &str, text: &str) -> Option<AlsaEld> {
 }
 
 /// Parses `pactl --format=json list sinks` output into `Vec<AudioSink>`.
-pub fn parse_pactl_sinks_json(text: &str) -> Result<Vec<AudioSink>, String> {
-    let arr: Vec<serde_json::Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+pub fn parse_pactl_sinks_json(text: &str) -> Result<Vec<AudioSink>, PactlParseError> {
+    let arr: Vec<serde_json::Value> = serde_json::from_str(text)?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let index = item.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -338,8 +343,8 @@ pub fn annotate_filter_sinks(sinks: &mut [AudioSink], filter_sinks: &[FilterChai
 }
 
 /// Parses `pactl --format=json list sink-inputs` into `Vec<SinkInput>`.
-pub fn parse_pactl_sink_inputs_json(text: &str) -> Result<Vec<SinkInput>, String> {
-    let arr: Vec<serde_json::Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+pub fn parse_pactl_sink_inputs_json(text: &str) -> Result<Vec<SinkInput>, PactlParseError> {
+    let arr: Vec<serde_json::Value> = serde_json::from_str(text)?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let Some(index) = item.get("index").and_then(|v| v.as_u64()).map(|n| n as u32) else {

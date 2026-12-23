@@ -22,15 +22,44 @@ fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn err(what: &str) -> String {
-    format!("{what}: {}", std::io::Error::last_os_error())
+#[derive(Debug, thiserror::Error)]
+enum HttpError {
+    #[error("{what}: {source}")]
+    Os {
+        what: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("invalid header")]
+    InvalidHeader,
+    #[error("invalid url")]
+    InvalidUrl,
+    #[error("only https")]
+    OnlyHttps,
+    #[error("invalid host")]
+    InvalidHost,
+    #[error("invalid port")]
+    InvalidPort,
+    #[error("request body too large")]
+    BodyTooLarge,
+    #[error("HTTP {0}")]
+    Status(u32),
+    #[error("the answer is too long")]
+    AnswerTooLong,
 }
 
-fn format_headers(headers: &[(&str, &str)]) -> Result<String, String> {
+fn err(what: &'static str) -> HttpError {
+    HttpError::Os {
+        what,
+        source: std::io::Error::last_os_error(),
+    }
+}
+
+fn format_headers(headers: &[(&str, &str)]) -> Result<String, HttpError> {
     let mut hdr_text = String::new();
     for (k, v) in headers {
         if k.contains(['\0', '\r', '\n']) || v.contains(['\0', '\r', '\n']) {
-            return Err("invalid header".into());
+            return Err(HttpError::InvalidHeader);
         }
         hdr_text.push_str(k);
         hdr_text.push_str(": ");
@@ -47,11 +76,11 @@ struct HttpsRequest {
     _session: H,
 }
 
-fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
+fn parse_https_url(url: &str) -> Result<(String, u16, String), HttpError> {
     if url.contains(['\0', '\r', '\n']) {
-        return Err("invalid url".into());
+        return Err(HttpError::InvalidUrl);
     }
-    let rest = url.strip_prefix("https://").ok_or("only https")?;
+    let rest = url.strip_prefix("https://").ok_or(HttpError::OnlyHttps)?;
     let (authority, path) = match rest.find(['/', '?']) {
         Some(idx) => {
             let (a, tail) = rest.split_at(idx);
@@ -64,32 +93,32 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
         None => (rest, "/".to_string()),
     };
     let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
-        let end = after_open.find(']').ok_or("invalid host")?;
+        let end = after_open.find(']').ok_or(HttpError::InvalidHost)?;
         let host = &after_open[..end];
         let tail = &after_open[end + 1..];
         let port = if tail.is_empty() {
             INTERNET_DEFAULT_HTTPS_PORT
         } else if let Some(p) = tail.strip_prefix(':') {
-            let parsed = p.parse::<u16>().map_err(|_| "invalid port".to_string())?;
+            let parsed = p.parse::<u16>().map_err(|_| HttpError::InvalidPort)?;
             if parsed == 0 {
-                return Err("invalid port".into());
+                return Err(HttpError::InvalidPort);
             }
             parsed
         } else {
-            return Err("invalid host".into());
+            return Err(HttpError::InvalidHost);
         };
         (host, port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
-        let parsed = p.parse::<u16>().map_err(|_| "invalid port".to_string())?;
+        let parsed = p.parse::<u16>().map_err(|_| HttpError::InvalidPort)?;
         if parsed == 0 {
-            return Err("invalid port".into());
+            return Err(HttpError::InvalidPort);
         }
         (h, parsed)
     } else {
         (authority, INTERNET_DEFAULT_HTTPS_PORT)
     };
     if host.is_empty() {
-        return Err("invalid host".into());
+        return Err(HttpError::InvalidHost);
     }
     Ok((host.to_string(), port, path))
 }
@@ -102,10 +131,10 @@ fn open_https_request(
     timeouts: (i32, i32, i32, i32),
     redirect_policy: u32,
     ok_status: impl FnOnce(u32) -> bool,
-) -> Result<HttpsRequest, String> {
+) -> Result<HttpsRequest, HttpError> {
     let (host, port, path) = parse_https_url(url)?;
     let body_len = match body {
-        Some(b) => u32::try_from(b.len()).map_err(|_| "request body too large".to_string())?,
+        Some(b) => u32::try_from(b.len()).map_err(|_| HttpError::BodyTooLarge)?,
         None => 0,
     };
     // SAFETY: All WinHTTP handles are checked non-null before use and wrapped in `H` for
@@ -181,7 +210,7 @@ fn open_https_request(
             return Err(err("WinHttpQueryHeaders"));
         }
         if !ok_status(code) {
-            return Err(format!("HTTP {code}"));
+            return Err(HttpError::Status(code));
         }
         Ok(HttpsRequest {
             req,
@@ -191,7 +220,7 @@ fn open_https_request(
     }
 }
 
-fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, String> {
+fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, HttpError> {
     let mut out = Vec::new();
     let mut buf = vec![0u8; 16 * 1024];
     loop {
@@ -208,14 +237,14 @@ fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, String> {
         }
         out.extend_from_slice(&buf[..n as usize]);
         if out.len() > max {
-            return Err("the answer is too long".into());
+            return Err(HttpError::AnswerTooLong);
         }
     }
     Ok(out)
 }
 
 pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
-    let hdr_text = format_headers(&[("Accept", accept)])?;
+    let hdr_text = format_headers(&[("Accept", accept)]).map_err(|e| e.to_string())?;
     let http = open_https_request(
         url,
         "GET",
@@ -224,8 +253,9 @@ pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
         (10_000, 10_000, 15_000, 15_000),
         WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
         |code| code == 200,
-    )?;
-    read_response_bytes(&http.req, max)
+    )
+    .map_err(|e| e.to_string())?;
+    read_response_bytes(&http.req, max).map_err(|e| e.to_string())
 }
 
 /// Streams an HTTPS GET response directly to `dest`, reporting `(downloaded, total)` bytes
@@ -245,7 +275,8 @@ pub fn download_to_file(
         (15_000, 15_000, 30_000, 60_000),
         WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
         |code| code == 200,
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     // SAFETY: `http.req.0` is a live WinHTTP request handle; `content_len`, `cl_len`, `buf`,
     // and `n` are valid stack/heap allocations for the synchronous query and read calls.
     unsafe {
@@ -285,7 +316,7 @@ pub fn download_to_file(
                     &mut n,
                 ) == 0
                 {
-                    return Err(err("reading the download"));
+                    return Err(err("reading the download").to_string());
                 }
                 if n == 0 {
                     break;
@@ -315,7 +346,7 @@ pub fn post(
     body: &[u8],
     max: usize,
 ) -> Result<Vec<u8>, String> {
-    let hdr_text = format_headers(headers)?;
+    let hdr_text = format_headers(headers).map_err(|e| e.to_string())?;
     let http = open_https_request(
         url,
         "POST",
@@ -324,8 +355,9 @@ pub fn post(
         (10_000, 10_000, 15_000, 15_000),
         WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
         |code| (200..300).contains(&code),
-    )?;
-    read_response_bytes(&http.req, max)
+    )
+    .map_err(|e| e.to_string())?;
+    read_response_bytes(&http.req, max).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
