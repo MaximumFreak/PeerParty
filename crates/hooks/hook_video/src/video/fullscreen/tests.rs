@@ -865,9 +865,11 @@ fn dxgi_output_hooks_install_on_real_adapter() {
 #[test]
 fn composition_swapchain_rejected_only_in_pane() {
     assert_eq!(
-        swapchain::reject_composition_swapchain(true),
+        swapchain::reject_composition_swapchain(true, false),
         Some(swapchain::DXGI_ERROR_UNSUPPORTED)
     );
     assert_eq!(swapchain::DXGI_ERROR_UNSUPPORTED, 0x887A_0004_u32 as i32);
-    assert_eq!(swapchain::reject_composition_swapchain(false), None);
+    assert_eq!(swapchain::reject_composition_swapchain(false, false), None);
+    // Asked for again with no other swap chain made: the game has no fallback.
+    assert_eq!(swapchain::reject_composition_swapchain(true, true), None);
 }
