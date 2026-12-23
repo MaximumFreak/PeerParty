@@ -147,3 +147,55 @@ impl Instruction {
     self.bytes.len()
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn insn(bytes: &'static [u8]) -> Instruction {
+    Instruction {
+      address: 0,
+      mnemonic: udis::ud_mnemonic_code::UD_Iinvalid,
+      operands: Vec::new(),
+      bytes,
+    }
+  }
+
+  #[test]
+  fn rip_displacement_offset_cmp_imm8() {
+    // cmp dword [rip + 0x40302010], 0x01 (83 3D d32 ib)
+    let inst = insn(&[0x83, 0x3D, 0x10, 0x20, 0x30, 0x40, 0x01]);
+    assert_eq!(inst.rip_displacement_offset(0x4030_2010), Some(2));
+  }
+
+  #[test]
+  fn rip_displacement_offset_mov_imm32() {
+    // mov dword [rip + 0x44332211], 0xDDCCBBAA (C7 05 d32 id)
+    let inst = insn(&[0xC7, 0x05, 0x11, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD]);
+    assert_eq!(inst.rip_displacement_offset(0x4433_2211), Some(2));
+  }
+
+  #[test]
+  fn rip_displacement_offset_ambiguous_imm32_returns_none() {
+    // disp32 bytes identical to trailing imm32 bytes -> ambiguous
+    let inst = insn(&[0xC7, 0x05, 0x11, 0x22, 0x33, 0x44, 0x11, 0x22, 0x33, 0x44]);
+    assert_eq!(inst.rip_displacement_offset(0x4433_2211), None);
+  }
+
+  #[test]
+  fn rip_displacement_offset_trailing_and_negative() {
+    // mov eax, [rip + 0x01]
+    let trailing = insn(&[0x8B, 0x05, 0x01, 0x00, 0x00, 0x00]);
+    assert_eq!(trailing.rip_displacement_offset(1), Some(2));
+    // cmp dword [rip - 4], 0
+    let negative = insn(&[0x83, 0x3D, 0xFC, 0xFF, 0xFF, 0xFF, 0x00]);
+    assert_eq!(negative.rip_displacement_offset(-4), Some(2));
+  }
+
+  #[test]
+  fn rip_displacement_offset_short_or_missing() {
+    assert_eq!(insn(&[0x90, 0x90]).rip_displacement_offset(0), None);
+    let inst = insn(&[0x83, 0x3D, 0x10, 0x20, 0x30, 0x40, 0x01]);
+    assert_eq!(inst.rip_displacement_offset(0x1111_2222), None);
+  }
+}

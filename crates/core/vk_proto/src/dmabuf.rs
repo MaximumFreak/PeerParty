@@ -59,6 +59,17 @@ const TAG_HOST_CAPS: u8 = 5;
 const TAG_SURFACE_REJECT: u8 = 6;
 const TAG_PACE_RING: u8 = 7;
 
+/// Converts a platform `cmsghdr::cmsg_len` value (`size_t`/`usize` on glibc,
+/// `socklen_t`/`u32` on musl) to `usize` without triggering `clippy::unnecessary_cast`
+/// on either target libc.
+#[inline]
+pub fn cmsg_len_usize<T>(len: T) -> usize
+where
+    usize: TryFrom<T>,
+{
+    usize::try_from(len).unwrap_or(0)
+}
+
 /// Offset and row stride (in bytes) of one plane within a slot's DMA-BUF allocation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DmabufPlane {
@@ -860,5 +871,12 @@ mod tests {
         let mut with_trailing = enc.clone();
         with_trailing.push(0);
         assert_eq!(DmabufMsg::decode(&with_trailing), None);
+    }
+
+    #[test]
+    fn cmsg_len_usize_handles_u32_and_usize() {
+        assert_eq!(cmsg_len_usize(0u32), 0);
+        assert_eq!(cmsg_len_usize(24u32), 24);
+        assert_eq!(cmsg_len_usize(24usize), 24);
     }
 }
