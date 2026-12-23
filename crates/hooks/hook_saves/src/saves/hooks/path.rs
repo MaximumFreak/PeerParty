@@ -325,6 +325,43 @@ pub fn open_intent(access: u32, disposition: u32, flags: u32) -> Intent {
     }
 }
 
+pub(super) const FILE_SHARE_READ: u32 = 0x0000_0001;
+
+#[cfg(test)]
+thread_local! {
+    /// Multi-instance override for tests on this thread, over `HookConfig::global()`.
+    pub(super) static TEST_MULTI_INSTANCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Widens `share` with `FILE_SHARE_READ` for pure read-only opens when multi-instance
+/// or split-screen mode is active, so concurrent instances opening the same existing
+/// file with `share == 0` do not fail with `ERROR_SHARING_VIOLATION`.
+pub(super) fn effective_share(share: u32, intent: Intent, multi_instance: bool) -> u32 {
+    if multi_instance && intent == Intent::Read {
+        share | FILE_SHARE_READ
+    } else {
+        share
+    }
+}
+
+/// Returns the share mode to pass to `CreateFile*`, widening pure read-only opens
+/// outside PeerParty's own `BUSY` sections when multi-instance mode is active.
+pub(super) fn read_share_mode(share: u32, intent: Intent) -> u32 {
+    if intent != Intent::Read || BUSY.with(|b| b.get()) {
+        return share;
+    }
+    #[cfg(test)]
+    if let Some(on) = TEST_MULTI_INSTANCE.with(std::cell::Cell::get) {
+        return effective_share(share, intent, on);
+    }
+    let c = crate::config::HookConfig::global();
+    effective_share(
+        share,
+        intent,
+        c.split.multi_instance || c.split.player_slot.is_some(),
+    )
+}
+
 pub(super) const TRUE: i32 = 1;
 /// `MOVEFILE_COPY_ALLOWED`: a player's own folder may be on another drive than the path
 /// the game named.

@@ -300,3 +300,137 @@ fn move_flags_omits_copy_allowed_when_delay_until_reboot() {
         REPLACE_EXISTING | DELAY_UNTIL_REBOOT
     );
 }
+
+struct MultiInstanceGuard(Option<bool>);
+
+impl MultiInstanceGuard {
+    fn set(val: bool) -> Self {
+        Self(TEST_MULTI_INSTANCE.with(|c| c.replace(Some(val))))
+    }
+}
+
+impl Drop for MultiInstanceGuard {
+    fn drop(&mut self) {
+        let prev = self.0;
+        TEST_MULTI_INSTANCE.with(|c| c.set(prev));
+    }
+}
+
+#[test]
+fn effective_share_widens_only_multi_instance_reads() {
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    assert_eq!(effective_share(0, Intent::Read, true), FILE_SHARE_READ);
+    assert_eq!(
+        effective_share(FILE_SHARE_WRITE, Intent::Read, true),
+        FILE_SHARE_READ | FILE_SHARE_WRITE
+    );
+    assert_eq!(effective_share(0, Intent::Read, false), 0);
+    for intent in [
+        Intent::Write,
+        Intent::WriteExisting,
+        Intent::Create,
+        Intent::Delete,
+        Intent::MoveFrom,
+    ] {
+        assert_eq!(effective_share(0, intent, true), 0, "{intent:?}");
+        assert_eq!(effective_share(0, intent, false), 0, "{intent:?}");
+    }
+}
+
+#[test]
+fn concurrent_read_only_opens_with_zero_share_succeed_in_multi_instance_mode() {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SHARING_VIOLATION, GetLastError};
+    use windows_sys::Win32::Storage::FileSystem::CreateFileW;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+
+    let _g = crate::sys::lock(&vfs::tests::TEST_LOCK);
+    let base = std::env::temp_dir().join(format!("peerparty-share-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let asset = base.join("asset.bin");
+    std::fs::write(&asset, b"asset-data").unwrap();
+    let wide: Vec<u16> = asset
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+
+    let kb = {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        let n: Vec<u16> = "kernelbase.dll".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `n` is a live NUL-terminated UTF-16 DLL name and its module handle is loaded.
+        unsafe { crate::sys::pe::exports(GetModuleHandleW(n.as_ptr()).cast()) }
+            .unwrap()
+            .code
+    };
+    attach_kernelbase(&kb);
+
+    let open = |access: u32, share: u32| {
+        // SAFETY: `wide` is a live NUL-terminated UTF-16 path.
+        unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                access,
+                share,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+
+    // Multi-instance: two concurrent read-only opens with share == 0 both succeed.
+    {
+        let _mi = MultiInstanceGuard::set(true);
+        let h1 = open(GENERIC_READ, 0);
+        assert_ne!(h1 as isize, -1, "first read open failed");
+        let h2 = open(GENERIC_READ, 0);
+        let err = if h2 as isize == -1 {
+            // SAFETY: Reads this thread's last-error slot immediately after failed CreateFileW.
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
+        if h2 as isize != -1 {
+            // SAFETY: `h2` was returned by `CreateFileW` above and is closed once here.
+            unsafe { CloseHandle(h2) };
+        }
+        // SAFETY: `h1` was returned by `CreateFileW` above and is closed once here.
+        unsafe { CloseHandle(h1) };
+        assert_ne!(
+            h2 as isize, -1,
+            "second concurrent read open failed (err={err})"
+        );
+
+        // Write opens keep exclusive share == 0 semantics.
+        let w1 = open(GENERIC_WRITE, 0);
+        assert_ne!(w1 as isize, -1, "first write open failed");
+        let w2 = open(GENERIC_WRITE, 0);
+        // SAFETY: Reads this thread's last-error slot immediately after failed CreateFileW.
+        let werr = unsafe { GetLastError() };
+        // SAFETY: `w1` was returned by `CreateFileW` above and is closed once here.
+        unsafe { CloseHandle(w1) };
+        assert_eq!(w2 as isize, -1, "second concurrent write open must fail");
+        assert_eq!(werr, ERROR_SHARING_VIOLATION);
+    }
+
+    // Single-instance: read-only open with share == 0 keeps exclusive semantics.
+    {
+        let _mi = MultiInstanceGuard::set(false);
+        let h1 = open(GENERIC_READ, 0);
+        assert_ne!(h1 as isize, -1, "single-instance first read open failed");
+        let h2 = open(GENERIC_READ, 0);
+        // SAFETY: Reads this thread's last-error slot immediately after failed CreateFileW.
+        let err = unsafe { GetLastError() };
+        // SAFETY: `h1` was returned by `CreateFileW` above and is closed once here.
+        unsafe { CloseHandle(h1) };
+        assert_eq!(h2 as isize, -1, "single-instance second read must fail");
+        assert_eq!(err, ERROR_SHARING_VIOLATION);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}

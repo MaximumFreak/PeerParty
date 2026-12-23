@@ -27,10 +27,14 @@ use super::vfs::Intent;
 use extra::rename_target;
 pub use path::open_intent;
 #[cfg(test)]
-use path::{COPY_ALLOWED, DELAY_UNTIL_REBOOT, might_be_screen_ini_w, move_flags};
+use path::{
+    COPY_ALLOWED, DELAY_UNTIL_REBOOT, FILE_SHARE_READ, TEST_MULTI_INSTANCE, effective_share,
+    might_be_screen_ini_w, move_flags,
+};
 use path::{
     COPY_ALLOWED as MOVE_COPY_ALLOWED, Own, PathChar, done, fail, gone_path, harvest_path,
     missing_trampoline_handle, move_flags as effective_move_flags, moved, not_there,
+    read_share_mode,
 };
 
 /// Rebinds `$name` to the routed path, kept alive in `$keep`; `Done` returns `$done`.
@@ -357,7 +361,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = CREATE_FILE.get() else {
             return missing_trampoline_handle();
         };
-        create_file_impl(name, open_intent(access, disposition, flags), |n| {
+        let intent = open_intent(access, disposition, flags);
+        let share = read_share_mode(share, intent);
+        create_file_impl(name, intent, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `CreateFileW` trampoline.
             unsafe { real.call(n, access, share, sa, disposition, flags, template) }
         })
@@ -369,7 +375,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = CREATE_FILE_A.get() else {
             return missing_trampoline_handle();
         };
-        create_file_impl(name, open_intent(access, disposition, flags), |n| {
+        let intent = open_intent(access, disposition, flags);
+        let share = read_share_mode(share, intent);
+        create_file_impl(name, intent, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `CreateFileA` trampoline.
             unsafe { real.call(n, access, share, sa, disposition, flags, template) }
         })
@@ -388,7 +396,9 @@ crate::sys::ffi::ffi_fn! {
         } else {
             0
         };
-        create_file_impl(name, open_intent(access, disposition, flags), |n| {
+        let intent = open_intent(access, disposition, flags);
+        let share = read_share_mode(share, intent);
+        create_file_impl(name, intent, |n| {
             // SAFETY: Forwards caller arguments (with live routed path `n`) to the real `CreateFile2` trampoline.
             unsafe { real.call(n, access, share, disposition, params) }
         })
