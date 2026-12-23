@@ -79,13 +79,23 @@ pub(crate) fn format_version_label(
     format!("{pkg_ver} ({detail})")
 }
 
+fn non_empty_trimmed(val: Option<std::ffi::OsString>) -> Option<String> {
+    val.and_then(|v| v.to_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+}
+
 /// Populates `SteamAppId` and `SteamGameId` on `env` for non-packaged runs.
-/// When `SteamAppId` is already set without `SteamGameId`, mirrors it so older
-/// 32-bit `steam_api.dll` builds that require both variables can initialize.
+/// When `SteamAppId` is already set to a non-zero id without `SteamGameId`,
+/// mirrors it so older 32-bit `steam_api.dll` builds that require both
+/// variables can initialize. Leaves `SteamAppId=0` unmirrored so non-Steam
+/// Proton launches keep `SteamGameId` unset.
 fn apply_steam_env(env: &mut ChildEnv, packaged: bool, resolved: Option<&str>) {
-    if let Some(id) = env.get("SteamAppId") {
-        if !packaged {
-            env.set_default("SteamGameId", id);
+    if let Some(id) = non_empty_trimmed(env.get("SteamAppId")) {
+        if !packaged
+            && id.parse::<u64>() != Ok(0)
+            && non_empty_trimmed(env.get("SteamGameId")).is_none()
+        {
+            env.set("SteamGameId", &id);
         }
         return;
     }
@@ -159,7 +169,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         }),
     };
     // Steam sets SteamAppId itself; started outside Steam, the game needs it (steamid.rs).
-    let id_known = env.is_set("SteamAppId") || packaged;
+    let id_known = packaged || non_empty_trimmed(env.get("SteamAppId")).is_some();
     let steam = if id_known {
         steamid::Game::none()
     } else {
