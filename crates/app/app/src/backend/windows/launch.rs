@@ -531,9 +531,9 @@ pub fn start_session(
 
     let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
     let initial_count = if simultaneous { count } else { 1 };
-    let copies = std::rc::Rc::new(std::cell::RefCell::new(Vec::<SessionCopy>::with_capacity(
-        count as usize,
-    )));
+    let copies = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<(u32, SessionCopy)>::with_capacity(count as usize),
+    ));
     let mut launches: Vec<SessionLaunch> = Vec::with_capacity(initial_count as usize);
 
     for slot in 0..initial_count {
@@ -569,8 +569,8 @@ pub fn start_session(
             .map(|p| p.initial_snapshot(slot as usize));
         match ctx.spawn_slot(slot, pane, virt, initial_snap) {
             Ok((launch, copy)) => {
+                copies.borrow_mut().push((launch.spec.slot, copy));
                 launches.push(launch);
-                copies.borrow_mut().push(copy);
             }
             Err(e) => {
                 // The copies started already go: every program of each (a starter may
@@ -587,7 +587,7 @@ pub fn start_session(
             let (launch, copy) = ctx
                 .spawn_slot(slot, pane, virt, initial_snap)
                 .map_err(|e| host::SessionSpawnError(e.to_string()))?;
-            copies.borrow_mut().push(copy);
+            copies.borrow_mut().push((launch.spec.slot, copy));
             Ok(launch)
         }) as host::PendingSpawner
     });
@@ -628,17 +628,17 @@ pub fn start_session(
 
     // PeerParty's exit code is the first player's, unless another player's game crashed:
     // a session is as good as its worst copy.
-    let copies: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
+    let copies: Vec<(u32, SessionCopy)> = std::mem::take(&mut *copies.borrow_mut());
     let mut exits = Vec::with_capacity(copies.len());
     let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
-    for (i, c) in copies.into_iter().enumerate() {
+    for (player, c) in copies {
         // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
         // `wait_until` consumes and closes them exactly once.
         let exited = unsafe { c.wait_until(log_dir, &exe, deadline) };
         if exited.0 != Some(0) {
             eprintln!(
                 "peerparty: player {}'s game ended with {}",
-                i + 1,
+                player + 1,
                 exited
                     .0
                     .map_or("no exit code".into(), |c| format!("exit code {c:#X}"))
@@ -669,7 +669,7 @@ fn compute_cpu_balance(no_cpu_balance: bool, count: u32) -> (Vec<Vec<u32>>, Opti
 
 fn abort_started_copies(
     launches: &[SessionLaunch],
-    copies: &std::rc::Rc<std::cell::RefCell<Vec<SessionCopy>>>,
+    copies: &std::rc::Rc<std::cell::RefCell<Vec<(u32, SessionCopy)>>>,
     log_dir: &Path,
     exe: &Path,
 ) {
@@ -678,9 +678,9 @@ fn abort_started_copies(
             stop.force();
         }
     }
-    let started: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
+    let started: Vec<(u32, SessionCopy)> = std::mem::take(&mut *copies.borrow_mut());
     let deadline = Instant::now() + SESSION_EXIT_WAIT_TIMEOUT;
-    for c in started {
+    for (_, c) in started {
         // SAFETY: Each `SessionCopy` owns its unique process/thread/watch handles and
         // `wait_until` consumes and closes them exactly once.
         unsafe { c.wait_until(log_dir, exe, deadline) };
@@ -725,7 +725,10 @@ impl SpawnCtx {
             env.remove(penv::COPY_SAVES);
         }
         let pipe = host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref()).ok_or_else(|| {
-            LaunchError::Other(format!("couldn't create IPC pipe for player {}", slot + 1))
+            LaunchError::Other(format!(
+                "couldn't create IPC pipe for player {}",
+                player + 1
+            ))
         })?;
         launch::connect(&mut env, &pipe);
         // Its saves are that player's from the hook's start (hook saves/mod.rs).

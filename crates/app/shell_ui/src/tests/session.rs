@@ -820,4 +820,25 @@ fn one_copy_session_has_no_layout_tab() {
     let mut idle = ShellUi::new_idle();
     idle.set_single_copy(true);
     assert_eq!(idle.tabs(), &ShellTab::IDLE);
+
+    // Enabling single-copy mode while on Layout clamps back to Players.
+    shell.set_single_copy(false);
+    shell.tab = ShellTab::Layout;
+    shell.set_single_copy(true);
+    assert_eq!(shell.tab, ShellTab::Players);
+
+    // Opening directly on Layout in single-copy mode clamps to Players.
+    shell.open(
+        ShellTab::Layout,
+        vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
+        StudioSync::default(),
+        false,
+        (1280, 800),
+        1.0,
+        1.0,
+        None,
+        0,
+        true,
+    );
+    assert_eq!(shell.tab, ShellTab::Players);
 }

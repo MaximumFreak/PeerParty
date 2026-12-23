@@ -248,8 +248,9 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         return backend::start_session(target, env, &split, prefs, &log_dir, root.as_deref())
             .map_err(|e| log_failure(&log_dir, &exe, e));
     }
-    if let Some(solo) = &solo {
-        return backend::start_session(target, env, solo, prefs, &log_dir, root.as_deref())
+    if let Some(mut solo) = solo {
+        solo.fill_names(&prefs);
+        return backend::start_session(target, env, &solo, prefs, &log_dir, root.as_deref())
             .map_err(|e| log_failure(&log_dir, &exe, e));
     }
     // The overlay's connection to the hook. On Linux it is also how `--invite` reaches
