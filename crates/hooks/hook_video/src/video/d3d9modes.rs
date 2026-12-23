@@ -198,11 +198,11 @@ fn pane_mode(
 /// `ex` (hooked after the plain one: its slots 4–8 and 15 are hooked again only where
 /// they're its own).
 pub(super) fn install(d3d: usize, ex: bool) -> usize {
-    use super::super::com::slot;
+    use super::super::com::hook_slot;
     let k = usize::from(ex);
     let mut n = 0;
     for (i, s) in [4usize, 5, 6, 7, 8, 15].into_iter().enumerate() {
-        let at = slot(d3d, s);
+        let at = hook_slot(d3d, s);
         if ex && STATE.plain[i].load(Ordering::Acquire) == at {
             continue;
         }
@@ -287,19 +287,19 @@ pub(super) fn install(d3d: usize, ex: bool) -> usize {
     if ex {
         n += super::arm_slot(
             &HOOKS.count_ex,
-            slot(d3d, 17),
+            hook_slot(d3d, 17),
             count_ex as ModeCountEx,
             "GetAdapterModeCountEx",
         );
         n += super::arm_slot(
             &HOOKS.enum_ex,
-            slot(d3d, 18),
+            hook_slot(d3d, 18),
             enum_ex as EnumModesEx,
             "EnumAdapterModesEx",
         );
         n += super::arm_slot(
             &HOOKS.current_ex,
-            slot(d3d, 19),
+            hook_slot(d3d, 19),
             current_ex as DisplayModeOfEx,
             "GetAdapterDisplayModeEx",
         );

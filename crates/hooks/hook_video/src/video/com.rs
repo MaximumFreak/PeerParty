@@ -21,6 +21,12 @@ pub fn slot(obj: usize, slot: usize) -> usize {
     unsafe { *(*(obj as *const *const usize)).add(slot) }
 }
 
+/// The target function to hook at `slot` of `obj`'s vtable, unwrapping thin COM
+/// slot-forwarding thunks emitted by overlay wrappers.
+pub fn hook_slot(obj: usize, slot: usize) -> usize {
+    crate::sys::com::resolve_hook_slot(obj, slot)
+}
+
 /// Declares zero-sized COM interface marker types with `ComInterface` and optional `ComIid` impls.
 macro_rules! com_interfaces {
     ($(#[$meta:meta])* $vis:vis struct $name:ident = $iid:expr; $($rest:tt)*) => {

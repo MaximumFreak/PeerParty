@@ -337,7 +337,7 @@ fn install_now() {
     let queue_raw = unwrapped_queue
         .as_ref()
         .map_or(queue.as_raw(), ComPtr::as_raw);
-    let addr = com::slot(queue_raw, 10);
+    let addr = com::hook_slot(queue_raw, 10);
     drop(unwrapped_queue);
     drop(queue);
     drop(dev);
