@@ -689,6 +689,44 @@ fn steam_env_untouched_for_packaged_runs() {
 }
 
 #[test]
+fn steam_game_id_not_mirrored_when_steam_app_id_is_zero() {
+    for zero in ["0", " 0 ", "00"] {
+        let mut e = ChildEnv::default();
+        e.remove("SteamGameId");
+        e.set("SteamAppId", zero);
+        apply_steam_env(&mut e, false, Some("54321"));
+        assert_eq!(e.get("SteamAppId"), Some(zero.into()));
+        assert_eq!(e.get("SteamGameId"), None);
+    }
+}
+
+#[test]
+fn steam_env_ignores_empty_or_whitespace_steam_app_id() {
+    for blank in ["", "   "] {
+        let mut e = ChildEnv::default();
+        e.remove("SteamGameId");
+        e.set("SteamAppId", blank);
+        apply_steam_env(&mut e, false, None);
+        assert_eq!(e.get("SteamGameId"), None);
+
+        apply_steam_env(&mut e, false, Some("54321"));
+        assert_eq!(e.get("SteamAppId"), Some("54321".into()));
+        assert_eq!(e.get("SteamGameId"), Some("54321".into()));
+    }
+}
+
+#[test]
+fn steam_game_id_mirrors_trimmed_app_id_over_empty_or_whitespace() {
+    for blank in ["", "  "] {
+        let mut e = ChildEnv::default();
+        e.set("SteamAppId", "  12345  ");
+        e.set("SteamGameId", blank);
+        apply_steam_env(&mut e, false, None);
+        assert_eq!(e.get("SteamGameId"), Some("12345".into()));
+    }
+}
+
+#[test]
 fn solo_compositor_set_takes_on_and_off_and_refuses_the_rest() {
     let mut g = store::GameOptions::default();
     for (v, on) in [("on", true), ("maybe", true), ("0", false), ("", false)] {
