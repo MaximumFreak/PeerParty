@@ -26,6 +26,7 @@ hkdf = "0.12"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 # Wipes key material we hold in plain arrays (the dalek and chacha types wipe their own).
 zeroize = "1"
+thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true }

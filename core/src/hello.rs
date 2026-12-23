@@ -11,9 +11,21 @@ use crate::wire::Msg;
 /// The biggest first frame taken for a Hello.
 const HELLO_MAX: usize = 64 * 1024;
 
+/// Errors returned while inspecting or rewriting a connection's initial Hello frame.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum HelloError {
+    #[error("the peer's first message is too big for a hello")]
+    TooBig,
+    #[error("the first message isn't a hello")]
+    NotHello,
+    #[error("{0}")]
+    Rejected(String),
+}
+
 /// What a rewrite may change in a Hello: the sender's id (to check), and its name and
 /// UDP port (to change). An `Err` ends the connection.
-pub(crate) type HelloEdit<'a> = dyn FnMut(PeerId, &mut String, &mut u16) -> Result<(), String> + 'a;
+pub(crate) type HelloEdit<'a> =
+    dyn FnMut(PeerId, &mut String, &mut u16) -> Result<(), HelloError> + 'a;
 
 /// Rewrites the first frame a mesh sends (its Hello), however it arrives in pieces.
 #[derive(Default)]
@@ -30,7 +42,7 @@ impl HelloRewriter {
         &mut self,
         data: &[u8],
         f: &mut HelloEdit,
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> Result<Option<Vec<u8>>, HelloError> {
         if self.done {
             return Ok(None);
         }
@@ -42,7 +54,7 @@ impl HelloRewriter {
             return Ok(Some(Vec::new()));
         };
         if len > HELLO_MAX {
-            return Err("the peer's first message is too big for a hello".into());
+            return Err(HelloError::TooBig);
         }
         if self.buf.len() < 4 + len {
             return Ok(Some(Vec::new()));
@@ -57,7 +69,7 @@ impl HelloRewriter {
             nonce,
         }) = Msg::decode(&self.buf[4..4 + len])
         else {
-            return Err("the first message isn't a hello".into());
+            return Err(HelloError::NotHello);
         };
         f(id, &mut name, &mut udp)?;
         let hello = Msg::Hello {
@@ -81,7 +93,7 @@ impl HelloRewriter {
     /// The far end's side of a connection through another player: its Hello's UDP port
     /// can't be reached through the relay, so it says none and unreliable data stays on
     /// the connection.
-    pub(crate) fn no_udp(&mut self, data: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn no_udp(&mut self, data: &[u8]) -> Result<Option<Vec<u8>>, HelloError> {
         self.edit(data, &mut |_, _, udp| {
             *udp = 0;
             Ok(())
@@ -157,7 +169,9 @@ mod tests {
         }
         assert!(
             HelloRewriter::default()
-                .edit(&stream(), &mut |_, _, _| Err("refused".into()))
+                .edit(&stream(), &mut |_, _, _| {
+                    Err(HelloError::Rejected("refused".into()))
+                })
                 .is_err()
         );
     }

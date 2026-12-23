@@ -10,6 +10,15 @@ use crate::id::PeerId;
 
 use super::{DirectTunnel, Nat, REPLACE_QUIET, RoomCode, dht, disc, public, stun};
 
+/// Errors returned when parsing internet configuration from environment variables.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+    #[error("PEERPARTY_ROOM isn't a valid room code (peerparty --new-room makes one)")]
+    InvalidRoomCode,
+    #[error("{var}={value} isn't a port")]
+    InvalidPort { var: &'static str, value: String },
+}
+
 /// What the internet layer does, from `PEERPARTY_ROOM` and friends or set by a test.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -91,7 +100,7 @@ impl Config {
     /// `PEERPARTY_PUBLIC=1` turns public sessions on (`Ok(None)`: off).
     /// `PEERPARTY_PUBLIC_PORT` picks their UDP port; `PEERPARTY_PUBLIC_NAME` the name
     /// shown; the DHT and STUN settings are shared with rooms.
-    pub fn public_from_env() -> Result<Option<Config>, String> {
+    pub fn public_from_env() -> Result<Option<Config>, ConfigError> {
         if !crate::env_var(crate::env::PUBLIC).is_some_and(|v| crate::env_on(&v)) {
             return Ok(None);
         }
@@ -104,9 +113,10 @@ impl Config {
             crate::env_var(crate::env::PUBLIC_NAME).or_else(|| crate::env_var(crate::env::NAME));
         let mut c = Config::public(p);
         if let Some(p) = crate::env_var(crate::env::PUBLIC_PORT) {
-            c.port = p
-                .parse()
-                .map_err(|_| format!("{}={p} isn't a port", crate::env::PUBLIC_PORT))?;
+            c.port = p.parse().map_err(|_| ConfigError::InvalidPort {
+                var: crate::env::PUBLIC_PORT,
+                value: p,
+            })?;
         }
         c.apply_shared_env();
         Ok(Some(c))
@@ -144,20 +154,20 @@ impl Config {
     /// - `PEERPARTY_INET_PEERS`: addresses to punch, comma-separated `host:port`
     /// - `PEERPARTY_INET_DHT=0`: no DHT (only `PEERPARTY_INET_PEERS`)
     /// - `PEERPARTY_INET_BOOTSTRAP`, `PEERPARTY_INET_STUN`: other servers (`0`: none)
-    pub fn from_env() -> Result<Option<Config>, String> {
+    pub fn from_env() -> Result<Option<Config>, ConfigError> {
         let Some(code) = crate::env_var(crate::env::ROOM) else {
             return Ok(None);
         };
         if code == "0" || code.eq_ignore_ascii_case("off") {
             return Ok(None);
         }
-        let room = RoomCode::parse(&code)
-            .ok_or("PEERPARTY_ROOM isn't a valid room code (peerparty --new-room makes one)")?;
+        let room = RoomCode::parse(&code).ok_or(ConfigError::InvalidRoomCode)?;
         let mut c = Config::new(room);
         if let Some(p) = crate::env_var(crate::env::INET_PORT) {
-            c.port = p
-                .parse()
-                .map_err(|_| format!("{}={p} isn't a port", crate::env::INET_PORT))?;
+            c.port = p.parse().map_err(|_| ConfigError::InvalidPort {
+                var: crate::env::INET_PORT,
+                value: p,
+            })?;
         }
         if let Some(p) = crate::env_var(crate::env::INET_PEERS) {
             c.peers = crate::env_list(&p);

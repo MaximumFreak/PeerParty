@@ -118,6 +118,21 @@ pub struct Lan {
 
 static GLOBAL: OnceLock<Lan> = OnceLock::new();
 
+/// Errors returned when blocking or unblocking a public player.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BlockError {
+    #[error("public sessions are off")]
+    PublicOff,
+    #[error("{0} isn't connected")]
+    NotConnected(PeerId),
+    #[error("{0} isn't a public player")]
+    NotPublicPlayer(PeerId),
+    #[error("no key")]
+    NoKey,
+    #[error("{0}")]
+    Store(String),
+}
+
 impl Lan {
     /// The process-wide engine, started on first use. Front ends in one process share
     /// it; the first one's game key wins. `server`: this process is a dedicated server,
@@ -469,18 +484,19 @@ impl Lan {
 
     /// Blocks a public player: on the block list (by key, so it stays blocked), and
     /// disconnected. Returns its fingerprint.
-    pub fn block_peer(&self, id: PeerId) -> Result<String, String> {
+    pub fn block_peer(&self, id: PeerId) -> Result<String, BlockError> {
         let Some(p) = self.net.public() else {
-            return Err("public sessions are off".into());
+            return Err(BlockError::PublicOff);
         };
         let Some(conn) = Sink::conn(&*self.inner, id) else {
-            return Err(format!("{id} isn't connected"));
+            return Err(BlockError::NotConnected(id));
         };
         let Some(t) = self.inner.tunnel(&conn).filter(|t| t.public) else {
-            return Err(format!("{id} isn't a public player"));
+            return Err(BlockError::NotPublicPlayer(id));
         };
-        let fp = t.key.clone().ok_or("no key")?;
-        p.block(&fp, &t.name).map_err(|e| e.to_string())?;
+        let fp = t.key.clone().ok_or(BlockError::NoKey)?;
+        p.block(&fp, &t.name)
+            .map_err(|e| BlockError::Store(e.to_string()))?;
         if let Some(p) = self.inner.state.lock().peers.get_mut(&id) {
             p.bye = true;
         }
@@ -491,11 +507,13 @@ impl Lan {
 
     /// Takes a public player off the block list again (the overlay's Undo), by the
     /// fingerprint `block_peer` gave. Whether it was on the list.
-    pub fn unblock(&self, fp: &str) -> Result<bool, String> {
+    pub fn unblock(&self, fp: &str) -> Result<bool, BlockError> {
         let Some(p) = self.net.public() else {
-            return Err("public sessions are off".into());
+            return Err(BlockError::PublicOff);
         };
-        let removed = p.unblock(fp).map_err(|e| e.to_string())?;
+        let removed = p
+            .unblock(fp)
+            .map_err(|e| BlockError::Store(e.to_string()))?;
         (self.inner.log)(&format!("lan unblocked public player {fp}"));
         Ok(removed)
     }

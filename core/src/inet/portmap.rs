@@ -80,6 +80,37 @@ fn is_lan(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_loopback() || ip.is_link_local()
 }
 
+/// Errors returned while discovering, creating, or renewing a router port mapping.
+#[derive(Debug, thiserror::Error)]
+pub enum PortMapError {
+    #[error("{what}: {err}")]
+    Protocol { what: &'static str, err: String },
+    #[error("UPnP: no control URL")]
+    NoControlUrl,
+    #[error("UPnP: {0}")]
+    Upnp(String),
+    #[error("no LAN address")]
+    NoLanAddress,
+    #[error("{0}")]
+    Multiple(String),
+    #[error("no HTTP headers")]
+    NoHttpHeaders,
+    #[error("not HTTP")]
+    NotHttp,
+    #[error("reply too big")]
+    ReplyTooBig,
+    #[error("bad description URL")]
+    BadDescriptionUrl,
+    #[error("description: HTTP {0}")]
+    DescriptionHttp(u16),
+    #[error("the router has no port mapping service")]
+    NoPortMappingService,
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    #[error("{0}")]
+    Other(String),
+}
+
 impl Mapping {
     /// Where peers on the internet reach us through it. None when the router didn't
     /// say its address, or it isn't a public one: another NAT beyond this router, where
@@ -101,7 +132,7 @@ impl Mapping {
     }
 
     /// Asks for the same mapping again.
-    pub fn renew(&mut self) -> Result<(), String> {
+    pub fn renew(&mut self) -> Result<(), PortMapError> {
         let m = match self.method {
             Method::Pcp => pcp_map(
                 self.gateway,
@@ -110,7 +141,7 @@ impl Mapping {
                 self.external_port,
                 self.nonce,
             )
-            .map_err(|f| f.text("PCP"))?,
+            .map_err(|f| f.into_error("PCP"))?,
             Method::NatPmp => natpmp_map(
                 self.gateway,
                 self.client,
@@ -118,11 +149,11 @@ impl Mapping {
                 self.external_port,
                 3,
             )
-            .map_err(|f| f.text("NAT-PMP"))?,
+            .map_err(|f| f.into_error("NAT-PMP"))?,
             Method::Upnp => {
-                let c = self.control.clone().ok_or("UPnP: no control URL")?;
+                let c = self.control.clone().ok_or(PortMapError::NoControlUrl)?;
                 upnp_one(&c, self.client, self.internal_port, self.external_port)
-                    .map_err(|e| format!("UPnP: {e}"))?
+                    .map_err(|e| PortMapError::Upnp(e.to_string()))?
             }
         };
         let ip = m.external_ip.or(self.external_ip);
@@ -181,12 +212,16 @@ pub fn default_gateway() -> Option<Ipv4Addr> {
 
 /// Asks the router to forward UDP `port` to `client` (this PC's LAN address): PCP, then
 /// NAT-PMP at `gateway`, then UPnP. Takes a few seconds when nothing answers.
-pub fn map(client: Ipv4Addr, gateway: Option<Ipv4Addr>, port: u16) -> Result<Mapping, String> {
+pub fn map(
+    client: Ipv4Addr,
+    gateway: Option<Ipv4Addr>,
+    port: u16,
+) -> Result<Mapping, PortMapError> {
     let mut why = Vec::new();
     if let Some(gw) = gateway {
         match map_pmp(SocketAddr::new(gw.into(), PMP_PORT), client, port) {
             Ok(m) => return Ok(m),
-            Err(e) => why.push(e),
+            Err(e) => why.push(e.to_string()),
         }
     } else {
         why.push("PCP/NAT-PMP: no gateway on the LAN".to_string());
@@ -204,42 +239,45 @@ pub fn map(client: Ipv4Addr, gateway: Option<Ipv4Addr>, port: u16) -> Result<Map
             Err(e) => why.push(format!("UPnP: {e}")),
         }
     }
-    Err(why.join("; "))
+    Err(PortMapError::Multiple(why.join("; ")))
 }
 
+#[derive(Debug, thiserror::Error)]
 enum Fail {
     /// Nothing listens there (port unreachable).
+    #[error("the router doesn't listen for it")]
     Absent,
     /// No answer.
+    #[error("no answer from the router")]
     Silent,
     /// A NAT-PMP server answered a PCP request.
+    #[error("the router speaks an older version")]
     OldVersion,
+    #[error("{0}")]
     No(String),
 }
 
 impl Fail {
-    fn text(self, what: &str) -> String {
-        match self {
-            Fail::Absent => format!("{what}: the router doesn't listen for it"),
-            Fail::Silent => format!("{what}: no answer from the router"),
-            Fail::OldVersion => format!("{what}: the router speaks an older version"),
-            Fail::No(s) => format!("{what}: {s}"),
+    fn into_error(self, what: &'static str) -> PortMapError {
+        PortMapError::Protocol {
+            what,
+            err: self.to_string(),
         }
     }
 }
 
 /// PCP, then NAT-PMP, at `gw`.
-fn map_pmp(gw: SocketAddr, client: Ipv4Addr, port: u16) -> Result<Mapping, String> {
+fn map_pmp(gw: SocketAddr, client: Ipv4Addr, port: u16) -> Result<Mapping, PortMapError> {
     let nonce = super::crypto::random_array::<12>();
     let tries = match pcp_map(gw, client, port, port, nonce) {
         Ok(m) => return Ok(m),
-        Err(Fail::Absent) => return Err(Fail::Absent.text("PCP/NAT-PMP")),
+        Err(Fail::Absent) => return Err(Fail::Absent.into_error("PCP/NAT-PMP")),
         // A NAT-PMP server should answer PCP with its version; an old one may not.
         Err(Fail::Silent) => 1,
         Err(_) => 3,
     };
     natpmp_map(gw, client, port, port, tries)
-        .map_err(|f| f.text(if tries == 1 { "PCP/NAT-PMP" } else { "NAT-PMP" }))
+        .map_err(|f| f.into_error(if tries == 1 { "PCP/NAT-PMP" } else { "NAT-PMP" }))
 }
 
 /// Sends `req` and waits for an answer from `to` that `parse` takes, `tries` times
@@ -563,15 +601,15 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
 }
 
 /// Status code and body of a raw HTTP response.
-fn parse_http(raw: &[u8]) -> Result<(u16, String), String> {
-    let end = find(raw, b"\r\n\r\n").ok_or("no HTTP headers")?;
+fn parse_http(raw: &[u8]) -> Result<(u16, String), PortMapError> {
+    let end = find(raw, b"\r\n\r\n").ok_or(PortMapError::NoHttpHeaders)?;
     let head = String::from_utf8_lossy(&raw[..end]);
     let status: u16 = head
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|s| s.parse().ok())
-        .ok_or("not HTTP")?;
+        .ok_or(PortMapError::NotHttp)?;
     let mut body = &raw[end + 4..];
     let owned;
     if header(&head, "transfer-encoding")
@@ -598,13 +636,11 @@ fn complete(raw: &[u8]) -> bool {
     raw.ends_with(b"\r\n0\r\n\r\n")
 }
 
-fn http(host: SocketAddr, req: &str, timeout: Duration) -> Result<(u16, String), String> {
-    let mut s = TcpStream::connect_timeout(&host, timeout).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+fn http(host: SocketAddr, req: &str, timeout: Duration) -> Result<(u16, String), PortMapError> {
+    let mut s = TcpStream::connect_timeout(&host, timeout)?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
+    s.write_all(req.as_bytes())?;
     let deadline = Instant::now() + timeout;
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
@@ -619,14 +655,14 @@ fn http(host: SocketAddr, req: &str, timeout: Duration) -> Result<(u16, String),
             Ok(n) => {
                 raw.extend_from_slice(&buf[..n]);
                 if raw.len() > MAX_HTTP {
-                    return Err("reply too big".into());
+                    return Err(PortMapError::ReplyTooBig);
                 }
                 if complete(&raw) {
                     break;
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) if raw.is_empty() => return Err(e.to_string()),
+            Err(e) if raw.is_empty() => return Err(e.into()),
             Err(_) => break,
         }
     }
@@ -684,12 +720,12 @@ fn escape(s: &str) -> String {
 
 /// The router's port mapping services, from its description at `location`: WAN IP
 /// connection services first, then PPP ones.
-fn describe(location: &str) -> Result<Vec<Control>, String> {
-    let (host, path) = parse_url(location).ok_or("bad description URL")?;
+fn describe(location: &str) -> Result<Vec<Control>, PortMapError> {
+    let (host, path) = parse_url(location).ok_or(PortMapError::BadDescriptionUrl)?;
     let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     let (code, body) = http(host, &req, HTTP_TIMEOUT)?;
     if code != 200 {
-        return Err(format!("description: HTTP {code}"));
+        return Err(PortMapError::DescriptionHttp(code));
     }
     let base = element(&body, "URLBase")
         .and_then(parse_url)
@@ -735,23 +771,25 @@ fn describe(location: &str) -> Result<Vec<Control>, String> {
         )
     });
     if out.is_empty() {
-        return Err("the router has no port mapping service".into());
+        return Err(PortMapError::NoPortMappingService);
     }
     Ok(out)
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 enum SoapErr {
+    #[error("{}", Self::format_code(*.0))]
     Code(u32),
+    #[error("{0}")]
     Other(String),
 }
 
-impl std::fmt::Display for SoapErr {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            SoapErr::Code(718) => write!(f, "the port is mapped to another PC"),
-            SoapErr::Code(n) => write!(f, "the router refused (error {n})"),
-            SoapErr::Other(s) => write!(f, "{s}"),
+impl SoapErr {
+    fn format_code(code: u32) -> String {
+        if code == 718 {
+            "the port is mapped to another PC".to_string()
+        } else {
+            format!("the router refused (error {code})")
         }
     }
 }
@@ -777,7 +815,7 @@ fn soap(
         c.service,
         body.len()
     );
-    let (code, resp) = http(c.host, &req, timeout).map_err(SoapErr::Other)?;
+    let (code, resp) = http(c.host, &req, timeout).map_err(|e| SoapErr::Other(e.to_string()))?;
     if code == 200 {
         return Ok(resp);
     }
@@ -878,7 +916,7 @@ fn upnp_one(
 }
 
 /// Our port as the external one, else up to three random high ones.
-fn upnp_map(controls: &[Control], client: Ipv4Addr, port: u16) -> Result<Mapping, String> {
+fn upnp_map(controls: &[Control], client: Ipv4Addr, port: u16) -> Result<Mapping, PortMapError> {
     let mut last = String::from("no service");
     for c in controls {
         let mut ports = vec![port];
@@ -896,7 +934,7 @@ fn upnp_map(controls: &[Control], client: Ipv4Addr, port: u16) -> Result<Mapping
             }
         }
     }
-    Err(last)
+    Err(PortMapError::Other(last))
 }
 
 #[cfg(test)]

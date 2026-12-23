@@ -23,10 +23,12 @@ pub(super) fn peer_hello(
     expect: PeerId,
     relay: u16,
     name: Option<&str>,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>, crate::hello::HelloError> {
     filter.edit(data, &mut |id, n, udp| {
         if id != expect {
-            return Err(format!("the tunnel's hello is from {id}, not {expect}"));
+            return Err(crate::hello::HelloError::Rejected(format!(
+                "the tunnel's hello is from {id}, not {expect}"
+            )));
         }
         *n = match name {
             Some(name) => name.to_string(),
