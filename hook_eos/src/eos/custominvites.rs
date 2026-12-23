@@ -16,7 +16,7 @@
 //!
 //! Not tried in a game yet.
 
-#![allow(
+#![expect(
     non_snake_case,
     reason = "EOS C ABI exports follow vendor PascalCase naming"
 )]

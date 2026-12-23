@@ -16,6 +16,10 @@ pub const IID_UNKNOWN: Guid = Guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 /// Calls slot `$slot` of a COM object's vtable (stdcall on x86, the one convention on
 /// x64): `vcall!(obj, 2, fn() -> u32)` is `IUnknown::Release`.
 #[macro_export]
+#[expect(
+    clippy::allow_attributes,
+    reason = "macro emits caller-supplied COM vtable call"
+)]
 #[allow(
     clippy::macro_metavars_in_unsafe,
     reason = "macro emits caller-supplied COM vtable call"

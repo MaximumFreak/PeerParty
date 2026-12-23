@@ -532,10 +532,6 @@ pub(super) fn scaled(samples: &[i16], gain: f32) -> Vec<i16> {
 
 /// Where a participant's voice plays, from -1 (all left) through 0 (both sides alike)
 /// to 1 (all right). (Vivox's positional channels; there's no 32-bit Vivox stand-in.)
-#[cfg_attr(
-    not(target_arch = "x86_64"),
-    allow(dead_code, reason = "used only on x86_64 targets")
-)]
 pub fn set_pan(room: &str, peer: PeerId, pan: f32) -> bool {
     let pan = if pan.is_finite() {
         pan.clamp(-1.0, 1.0)

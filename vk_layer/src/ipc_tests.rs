@@ -34,6 +34,10 @@ fn recv_msg_with_fds(fd: RawFd) -> io::Result<(Vec<u8>, Vec<RawFd>)> {
         unsafe {
             if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
                 let header_len = libc::CMSG_LEN(0) as usize;
+                #[expect(
+                    clippy::allow_attributes,
+                    reason = "cmsg_len width differs between glibc and musl"
+                )]
                 #[allow(
                     clippy::unnecessary_cast,
                     reason = "cmsg_len width differs between glibc and musl"

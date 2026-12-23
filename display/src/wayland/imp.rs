@@ -26,10 +26,6 @@ use peerparty_rt::display::MonitorBounds;
 use peerparty_rt::linux_display::{scale_to_dpi, wayland_fractional_scale};
 
 #[repr(C)]
-#[allow(
-    dead_code,
-    reason = "mirrors C ABI VkWaylandSurfaceCreateInfoKHR layout"
-)]
 struct WaylandSurfaceCreateInfo {
     s_type: u32,
     p_next: usize,

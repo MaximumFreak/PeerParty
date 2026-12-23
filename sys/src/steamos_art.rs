@@ -8,8 +8,6 @@
 //! Everything is rendered analytically via signed-distance fields (no committed
 //! binary PNGs and no dependency on installed system fonts).
 
-#![cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
-
 use std::f32::consts::{PI, TAU};
 
 pub const CAPSULE_SIZE: (u32, u32) = (600, 900);

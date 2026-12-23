@@ -12,7 +12,6 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
-#![cfg_attr(not(unix), allow(dead_code, reason = "used only on Unix targets"))]
 pub mod handoff;
 #[cfg(test)]
 mod tests;

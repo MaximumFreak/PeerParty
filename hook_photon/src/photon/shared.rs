@@ -107,7 +107,10 @@ impl BitReader<'_> {
         self.align();
         self.bytes(n)
     }
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+    #[cfg_attr(
+        all(not(test), not(feature = "test-util")),
+        expect(dead_code, reason = "test helper")
+    )]
     pub fn f64(&mut self) -> Option<f64> {
         self.u64().map(f64::from_bits)
     }

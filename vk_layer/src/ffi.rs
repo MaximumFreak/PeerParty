@@ -113,7 +113,7 @@ pub(crate) fn catch_ffi<T>(fallback: T, f: impl FnOnce() -> T) -> T {
 /// unwind never crosses an `extern` boundary.
 #[cfg_attr(
     not(target_os = "linux"),
-    allow(unused_macros, reason = "used only on Linux targets")
+    expect(unused_macros, reason = "used only on Linux targets")
 )]
 macro_rules! ffi_fn {
     (on_panic = $fallback:expr; $(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {

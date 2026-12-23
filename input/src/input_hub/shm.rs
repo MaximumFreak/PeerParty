@@ -13,7 +13,7 @@ pub struct InputMapping {
     #[cfg(windows)]
     pub(super) map: windows_sys::Win32::Foundation::HANDLE,
     #[cfg(unix)]
-    #[allow(dead_code, reason = "holds mmap alive for view pointer lifetime")]
+    #[expect(dead_code, reason = "holds mmap alive for view pointer lifetime")]
     pub(super) map: peerparty_rt::mmap::Mmap,
     pub(super) view: *mut u8,
     pub(super) file: Option<FileShm>,

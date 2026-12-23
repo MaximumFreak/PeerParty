@@ -15,8 +15,8 @@ static HOOK64: &[u8] = include_bytes!(env!("PEERPARTY_HOOK64"));
 static HOOK32: &[u8] = include_bytes!(env!("PEERPARTY_HOOK32"));
 
 #[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 const HEADER: usize = 24;
 
@@ -112,8 +112,8 @@ pub fn clean_up() {
 
 /// The same hash as build.rs's, which names each hook's folder.
 #[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "used only on Windows targets")
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "used only on Windows targets")
 )]
 fn fnv1a(bytes: &[u8]) -> u64 {
     peerparty_core::hash::fnv1a64(bytes)

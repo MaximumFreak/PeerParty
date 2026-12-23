@@ -6,7 +6,7 @@
 //!
 //! Layouts: eos_ui_types.h (SDK 1.19).
 
-#![allow(
+#![expect(
     non_snake_case,
     reason = "EOS C ABI exports follow vendor PascalCase naming"
 )]

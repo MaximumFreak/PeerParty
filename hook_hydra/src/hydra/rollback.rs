@@ -65,7 +65,7 @@ impl ClientMsgType {
 /// Server -> Client UDP message type IDs.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "documents full wire enum variant table")]
+#[expect(dead_code, reason = "documents full wire enum variant table")]
 pub enum ServerMsgType {
     NewConnectionReply = 1,
     StartGame = 2,

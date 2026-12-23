@@ -348,6 +348,10 @@ fn recv_chunk_with_fds_into(
             unsafe {
                 if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
                     let hdr_len = libc::CMSG_LEN(0) as usize;
+                    #[expect(
+                        clippy::allow_attributes,
+                        reason = "cmsg_len width differs between glibc and musl"
+                    )]
                     #[allow(
                         clippy::unnecessary_cast,
                         reason = "cmsg_len width differs between glibc and musl"

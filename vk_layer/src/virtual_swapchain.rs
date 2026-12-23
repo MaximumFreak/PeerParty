@@ -206,10 +206,6 @@ impl VirtualSwapchain {
     /// # Safety
     /// `device` must be live, `funcs` must match `device`, `mem_props` must come from
     /// `device`'s physical device, and any non-null pointers inside `orig` must be valid.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors Vulkan virtual swapchain creation inputs without a single-use param struct"
-    )]
     pub(crate) unsafe fn new(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,

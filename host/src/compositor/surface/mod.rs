@@ -11,7 +11,7 @@ use crate::ring::RingBlock;
 
 pub(super) type StageTransformArg = ([u32; 2], [f32; 4]);
 
-#[allow(dead_code, reason = "shared config fields used per platform backend")]
+#[expect(dead_code, reason = "shared config fields used per platform backend")]
 pub(super) struct OutputOpenConfig<'a> {
     pub(super) monitor: usize,
     pub(super) bounds: MonitorBounds,
@@ -24,7 +24,10 @@ pub(super) struct OutputOpenConfig<'a> {
     pub(super) refresh_hz: u32,
 }
 
-#[allow(dead_code, reason = "shared config fields used per platform backend")]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "shared config fields used per platform backend")
+)]
 pub(super) struct MonitorSyncContext<'a> {
     pub(super) instances: &'a [InstanceConn],
     pub(super) target_mons: &'a [usize],
@@ -34,7 +37,10 @@ pub(super) struct MonitorSyncContext<'a> {
     pub(super) cached_panes: &'a [CachedPane],
 }
 
-#[allow(dead_code, reason = "shared config fields used per platform backend")]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "shared config fields used per platform backend")
+)]
 pub(super) struct FocusedPointerUpdate<'a> {
     pub(super) focus: usize,
     pub(super) confine: Option<usize>,
@@ -47,7 +53,10 @@ pub(super) struct FocusedPointerUpdate<'a> {
     pub(super) cursor_bmp: Option<&'a CursorBitmapSlot>,
 }
 
-#[allow(dead_code, reason = "shared config fields used per platform backend")]
+#[cfg_attr(
+    windows,
+    expect(dead_code, reason = "shared config fields used per platform backend")
+)]
 pub(super) struct PaneFallbackLayout {
     pub(super) monitor_bounds: Option<MonitorBounds>,
     pub(super) display_pane: Option<PaneRect>,

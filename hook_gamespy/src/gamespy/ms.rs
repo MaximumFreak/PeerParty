@@ -31,7 +31,6 @@ static MS_V1_PORT: AtomicU16 = AtomicU16::new(MS_V1_PORT_DEFAULT);
 
 /// Parsed Server Browsing V2 (`enctypex`) client list request.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "parsed protocol fields retained for inspection")]
 pub struct MsV2Request {
     pub list_version: u8,
     pub encoding_version: u8,
@@ -267,14 +266,14 @@ fn serve_v1_conn(mut stream: TcpStream) {
 
 /// Returns the bound Master Server V2 TCP port.
 #[cfg(test)]
-#[allow(dead_code, reason = "test-only port helper")]
+#[expect(dead_code, reason = "test-only port helper")]
 pub(crate) fn ms_v2_port() -> u16 {
     MS_V2_PORT.load(Ordering::Relaxed)
 }
 
 /// Returns the bound Master Server V1 TCP port.
 #[cfg(test)]
-#[allow(dead_code, reason = "test-only port helper")]
+#[expect(dead_code, reason = "test-only port helper")]
 pub(crate) fn ms_v1_port() -> u16 {
     MS_V1_PORT.load(Ordering::Relaxed)
 }

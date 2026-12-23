@@ -225,7 +225,6 @@ impl DxgiFactory4Ext for ComPtr<IDXGIFactory4> {
 
 /// `DXGI_ADAPTER_DESC1` (ABI-exact on x86 and x64).
 #[repr(C)]
-#[allow(dead_code, reason = "mirrors C ABI DXGI_ADAPTER_DESC1 layout")]
 pub(crate) struct AdapterDesc1 {
     pub description: [u16; 128],
     pub vendor_id: u32,

@@ -94,7 +94,6 @@ impl Names {
         self.into_iter()
     }
 
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
     pub fn contains(self, name: &str) -> bool {
         self.iter().any(|n| *n == name)
     }

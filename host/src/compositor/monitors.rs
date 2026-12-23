@@ -103,7 +103,6 @@ impl CompositorWindow {
     /// (hotplug, Steam Deck dock/undock, or resolution change). Preserves Monitor 0's anchor
     /// identity when still connected, rescues and re-tiles panes stranded on disconnected
     /// monitors onto Monitor 0, and closes vanished secondary outputs cleanly.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
     pub fn reconcile_monitors(&mut self, fresh: Vec<MonitorBounds>) -> bool {
         self.reconcile_monitors_with_names(fresh.into_iter().map(|b| (b, None, None)).collect())
     }

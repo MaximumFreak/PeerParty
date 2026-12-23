@@ -96,10 +96,6 @@ pub(super) type LatencySleep =
     unsafe extern "system" fn(usize, u64, *mut VkLatencySleepInfoNV) -> i32;
 pub(super) type GetLatencyTimings =
     unsafe extern "system" fn(usize, u64, *mut VkGetLatencyMarkerInfoNV);
-#[allow(
-    dead_code,
-    reason = "reserved Vulkan semaphore signal entry point signature"
-)]
 pub(super) type SignalSemaphore =
     unsafe extern "system" fn(usize, *const VkSemaphoreSignalInfo) -> i32;
 pub(super) type QueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;

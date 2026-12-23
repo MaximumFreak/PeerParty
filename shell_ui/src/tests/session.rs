@@ -683,7 +683,7 @@ fn losing_accept_input_releases_pointer_and_cancels_active_drag() {
 #[test]
 fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
     struct CleanupGuard(
-        #[allow(dead_code, reason = "holds mutex guard for RAII scope")]
+        #[expect(dead_code, reason = "holds mutex guard for RAII scope")]
         std::sync::MutexGuard<'static, ()>,
     );
     impl Drop for CleanupGuard {

@@ -76,10 +76,6 @@ impl Session {
 
     /// Authenticates an inbound `T_CONFIRM` without committing `self.handshake` until the
     /// AEAD tag and signed peer identity pass. Sets `self.removed = true` on `RejectAndBan`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "passes parsed confirm fields and policy directly without extra wrapper struct"
-    )]
     pub(in crate::inet::session) fn verify_confirm(
         &mut self,
         sender: [u8; 48],
@@ -175,10 +171,6 @@ impl Session {
     }
 
     /// Commits a verified `T_CONFIRM` onto this session and sends our own `T_CONFIRM`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "commits verified confirm fields directly onto Session"
-    )]
     pub(in crate::inet::session) fn commit_confirm(
         &mut self,
         sender: [u8; 48],

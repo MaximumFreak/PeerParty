@@ -347,10 +347,6 @@ impl SwapchainCapture {
     /// # Safety
     /// `device` must be live, `funcs` must match `device`, and `mem_props` must come from
     /// `device`'s physical device.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors Vulkan capture initialization state without adding a single-use param struct"
-    )]
     pub(crate) unsafe fn new(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -598,10 +594,6 @@ impl SwapchainCapture {
     /// `device` must be live, `funcs` must match `device`, `target.0` must be a valid swapchain
     /// image on `device`, and `present_info.p_wait_semaphores` must remain valid if
     /// `wait_semaphore_count > 0`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors Vulkan present hook inputs without adding a single-use param struct"
-    )]
     pub(crate) unsafe fn on_present(
         &mut self,
         device: vk::VkDevice,

@@ -21,6 +21,7 @@ missing_transmute_annotations = "allow"
 # FFI function-pointer tables, COM/Win32 callbacks, and UI/layout tuples.
 type_complexity = "allow"
 struct_excessive_bools = "warn"
+allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 dbg_macro = "deny"
 todo = "deny"

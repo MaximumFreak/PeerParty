@@ -92,7 +92,10 @@ impl ShellState {
     /// XWayland EDID physical dimensions). In desktop mode, honors `per_output_dpi`
     /// directly or clamps global `Xft.dpi` by `mon.height / 640` so a docked 4K TV at 200%
     /// never overflows a 1280×800 handheld internal display.
-    #[cfg_attr(windows, allow(dead_code, reason = "used only on non-Windows targets"))]
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "used only on non-Windows or in unit tests")
+    )]
     pub(super) fn unix_dpi_scale_ex(
         mon: MonitorBounds,
         per_output_dpi: bool,
@@ -116,7 +119,7 @@ impl ShellState {
     }
 
     /// Global-DPI fallback wrapper retained for unit tests and legacy callers.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
     pub(super) fn unix_dpi_scale(mon: MonitorBounds, couch: bool, env_scale: Option<&str>) -> f32 {
         Self::unix_dpi_scale_ex(mon, false, couch, env_scale)
     }

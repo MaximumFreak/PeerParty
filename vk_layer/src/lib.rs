@@ -10,7 +10,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 #![cfg_attr(
     not(target_os = "linux"),
-    allow(dead_code, unused_imports, reason = "used only on Linux targets")
+    expect(dead_code, unused_imports, reason = "used only on Linux targets")
 )]
 
 pub(crate) mod ffi;

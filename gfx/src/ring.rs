@@ -33,7 +33,7 @@ fn token() -> String {
 }
 
 /// What keeps the block mapped (and its file, removed with it).
-#[allow(dead_code, reason = "holds OS mapping handle alive")]
+#[cfg_attr(unix, expect(dead_code, reason = "holds OS mapping handle alive"))]
 enum Keep {
     #[cfg(windows)]
     Mapping(windows_sys::Win32::Foundation::HANDLE),
@@ -389,13 +389,11 @@ impl Drop for ReadMap {
 
 /// One generation of a copy's frames as pixels.
 pub struct PixelFrames {
-    #[cfg_attr(windows, allow(dead_code, reason = "used only on non-Windows targets"))]
     pub generation: u32,
     pub width: u32,
     pub height: u32,
     /// A typed `DXGI_FORMAT` (`frame_ring::bytes_per_pixel` knows it).
     pub format: u32,
-    #[cfg_attr(windows, allow(dead_code, reason = "used only on non-Windows targets"))]
     pub color_space: u32,
     pub stride: u32,
     slot: usize,

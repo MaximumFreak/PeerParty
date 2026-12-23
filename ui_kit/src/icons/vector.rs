@@ -14,10 +14,6 @@ pub(super) fn paint_vector(icon: Icon, p: &Painter, c: Pos2, size: f32, color: C
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "vector glyph helper receives shared geometry and stroke parameters"
-)]
 fn paint_vector_basic(
     icon: Icon,
     p: &Painter,
@@ -239,10 +235,6 @@ fn paint_vector_basic(
     true
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "vector glyph helper receives shared geometry and stroke parameters"
-)]
 fn paint_vector_extra(
     icon: Icon,
     p: &Painter,
@@ -388,10 +380,6 @@ fn paint_vector_extra(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "vector glyph helper receives shared geometry and stroke parameters"
-)]
 fn paint_vector_tail(
     icon: Icon,
     p: &Painter,

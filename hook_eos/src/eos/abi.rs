@@ -7,7 +7,7 @@
 //! read through a cutoff below: the ApiVersion that introduced it. Output structs are
 //! written at the latest version; an older game reads only the prefix it knows.
 
-#![allow(non_snake_case, dead_code, reason = "mirrors EOS C ABI declarations")]
+#![expect(non_snake_case, reason = "mirrors EOS C ABI declarations")]
 
 use std::ffi::c_char;
 

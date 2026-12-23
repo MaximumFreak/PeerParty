@@ -10,7 +10,7 @@
 //! hidden attributes ("PeerParty:..."), never listed to the game. A session whose
 //! host never set an address reads as the host's LAN IP on the other copies.
 
-#![allow(
+#![expect(
     non_snake_case,
     reason = "EOS C ABI exports follow vendor PascalCase naming"
 )]

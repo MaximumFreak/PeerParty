@@ -20,7 +20,7 @@
 // On Windows only the tests use it.
 #![cfg_attr(
     windows,
-    allow(dead_code, unused_imports, reason = "used only on non-Windows targets")
+    expect(dead_code, reason = "used only on non-Windows targets")
 )]
 
 use std::collections::HashMap;
@@ -486,7 +486,6 @@ impl Blitter {
 
     /// An image of `w x h` BGRA (`usage`), in device memory. Adds `COLOR_ATTACHMENT` when
     /// `TRANSFER_DST` is requested so target images work with the GPU render pass too.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
     pub fn image(&self, w: u32, h: u32, usage: u32) -> Option<(u64, u64)> {
         let u = if usage & 0x2 != 0 && self.gfx.is_some() {
             usage | 0x10

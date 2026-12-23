@@ -482,10 +482,6 @@ impl PerfMonitor {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "private helper extracted from sample_now"
-    )]
     fn sample_copy(
         &mut self,
         i: usize,
@@ -621,10 +617,6 @@ impl PerfMonitor {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "private helper extracted from sample_now"
-    )]
     fn compute_rates(
         &self,
         i: usize,
@@ -667,10 +659,6 @@ impl PerfMonitor {
         (fps, cpu_pct, short_dt)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "private helper extracted from sample_now"
-    )]
     fn update_copy_history(
         &mut self,
         i: usize,

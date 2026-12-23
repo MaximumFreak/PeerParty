@@ -159,12 +159,12 @@ fn dump(h: HKEY, depth: usize, count: &mut usize) -> serde_json::Value {
 pub fn export(paths: &[String], strip: &str, file: &Path) -> Result<usize, SaveError> {
     #[cfg_attr(
         not(windows),
-        allow(unused_mut, reason = "used only on Windows targets")
+        expect(unused_mut, reason = "used only on Windows targets")
     )]
     let mut out = serde_json::Map::new();
     #[cfg_attr(
         not(windows),
-        allow(unused_mut, reason = "used only on Windows targets")
+        expect(unused_mut, reason = "used only on Windows targets")
     )]
     let mut count = 0;
     #[cfg(windows)]
@@ -308,7 +308,7 @@ pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveErro
         .map_err(|e| SaveError::Io(format!("{}: {e}", file.display())))?;
     #[cfg_attr(
         not(windows),
-        allow(unused_mut, reason = "used only on Windows targets")
+        expect(unused_mut, reason = "used only on Windows targets")
     )]
     let mut n = 0;
     #[cfg(windows)]

@@ -254,7 +254,6 @@ impl Blitter {
     /// Records into the current slot's command buffer: `target` (BGRA8, `size`, in `layout`)
     /// cleared black, each pane composited with UV crop, Z-order, rotation, and tone mapping,
     /// and the target left in `final_layout`. Returns the panes drawn.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
     pub fn record(
         &mut self,
         target: u64,
@@ -271,7 +270,6 @@ impl Blitter {
     /// When `target_is_rgba` is true (`VK_FORMAT_R8G8B8A8_UNORM`), uses `R8G8B8A8_UNORM` on the
     /// GPU path and swizzles the CPU staging buffer from BGRA to RGBA before `vkCmdCopyBufferToImage`
     /// on the fallback path.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used only by unit tests"))]
     pub fn record_with_overlay(
         &mut self,
         target: u64,

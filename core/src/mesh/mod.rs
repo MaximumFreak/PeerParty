@@ -468,10 +468,6 @@ fn spawn_accept_thread(
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "thread spawner forwards shared mesh state directly"
-)]
 fn spawn_beacon_thread(
     udp: UdpSocket,
     port: u16,
@@ -589,10 +585,6 @@ fn spawn_beacon_thread(
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "thread spawner forwards shared mesh state directly"
-)]
 fn spawn_discovery_thread(
     udp: UdpSocket,
     cfg: &Arc<Config>,
