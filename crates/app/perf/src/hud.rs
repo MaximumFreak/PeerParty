@@ -44,6 +44,7 @@ fn fmt_mem_compact(mib: u32) -> String {
     }
 }
 
+/// Formats a GPU utilization percentage compactly for HUD and ribbon display.
 pub fn fmt_gpu_pct(pct: f32) -> String {
     if (0.05..1.0).contains(&pct) {
         format!("{pct:.1}%")
@@ -585,6 +586,7 @@ impl HudRenderer {
         Some((margin, margin, cw as u32, ch as u32))
     }
 
+    /// Rasterizes a pane HUD into a shared BGRA `PaneToast` for Windows GPU compositing.
     #[cfg(windows)]
     pub fn render_win_hud(
         &mut self,
@@ -614,6 +616,7 @@ impl HudRenderer {
         }))
     }
 
+    /// Returns the most recently rasterized software canvas.
     #[cfg(any(unix, test))]
     pub fn canvas(&self) -> &raster::Canvas {
         &self.canvas

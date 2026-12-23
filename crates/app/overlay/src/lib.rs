@@ -14,6 +14,7 @@
 //! connection details open from them, and B goes back.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 mod render;
 mod rows;
@@ -42,12 +43,16 @@ const ROW: Color32 = theme::CARD;
 const ROW_SEL: Color32 = Color32::from_rgb(56, 94, 184);
 const DIM: Color32 = theme::TEXT2;
 
+/// Active page displayed inside the in-game overlay.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Page {
     /// A split-screen session's players on this PC (only in a session of two or more).
     SplitScreen,
+    /// Connected and invited players list.
     Players,
+    /// Firewall, LAN, and internet connectivity summary.
     Network,
+    /// Profile detail page for the given player id.
     Profile(String),
     /// Network's connection details: the router, port forwarding, finding players.
     Details,
@@ -87,21 +92,32 @@ fn tab_icon(p: &Page) -> Icon {
     reason = "per-frame edge-triggered directional and action inputs"
 )]
 pub struct Nav {
+    /// Move selection up.
     pub up: bool,
+    /// Move selection down.
     pub down: bool,
+    /// Adjust selected setting left or step previous.
     pub left: bool,
+    /// Adjust selected setting right or step next.
     pub right: bool,
+    /// South (A / Cross, Enter, Space): the row's main action.
     pub select: bool,
+    /// West (X / Square, Delete, X): the row's secondary action.
     pub second: bool,
     /// North (Y / Triangle): the row's details.
     pub third: bool,
+    /// East (B / Circle, Escape): go back or close.
     pub back: bool,
+    /// Switch to the previous tab.
     pub prev_tab: bool,
+    /// Switch to the next tab.
     pub next_tab: bool,
+    /// Close the overlay immediately.
     pub close: bool,
 }
 
 impl Nav {
+    /// Returns `true` if any navigation edge fired this frame.
     pub fn any(&self) -> bool {
         self.up
             || self.down
@@ -121,6 +137,7 @@ impl Nav {
 pub enum Cmd {
     /// A command for the hook (ipc.rs).
     Hook(HostMsg),
+    /// Close the overlay.
     Close,
     /// The global settings changed: save them and tell the hook what it needs.
     Prefs,
@@ -355,15 +372,20 @@ fn arrow(p: &egui::Painter, c: Pos2, dir: f32) {
     p.add(egui::Shape::convex_polygon(pts, TEXT, Stroke::NONE));
 }
 
+/// Transient corner notification displayed outside the overlay panel.
 pub struct Toast {
+    /// Short notification heading.
     pub title: String,
+    /// Supporting notification text.
     pub detail: String,
+    /// Expiration timestamp.
     pub until: Instant,
 }
 
 /// Why the Players page was opened by the game (mutually exclusive intents).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlayersMode {
+    /// Opened normally by the user.
     #[default]
     Normal,
     /// Opened from the game's invite dialog: the Players page invites.
@@ -390,8 +412,11 @@ enum BlockState {
     },
 }
 
+/// Controller-first in-game overlay UI state and software renderer entry point.
 pub struct Overlay {
+    /// Currently visible page.
     pub page: Page,
+    /// Intent under which the Players page was opened.
     pub players_mode: PlayersMode,
     sel: usize,
     scroll_to_sel: bool,
@@ -401,12 +426,17 @@ pub struct Overlay {
     /// waits a moment (`MOVED_HOLD`), a press meant for the row that went doesn't act on
     /// the one that took its place.
     sel_moved: Option<Instant>,
+    /// Latest synchronized game state from the hook.
     pub state: GameState,
+    /// Display name of the running game.
     pub game_name: String,
+    /// Active corner toast notifications.
     pub toasts: Vec<Toast>,
     /// What closes the overlay besides B (the footer).
     pub hotkey_hint: String,
+    /// Controller glyph style for button prompts.
     pub style: Style,
+    /// Optional contextual tip shown with the current page or row.
     pub tip: Option<String>,
     /// What just happened (an invite that went or couldn't), shown under the panel.
     pub notice: Option<(String, Instant)>,
@@ -441,6 +471,7 @@ pub struct Overlay {
 /// The players of a split-screen session on this PC (`Overlay::seats`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seats {
+    /// Per-player seat status entries in slot order.
     pub players: Vec<PlayerSeat>,
     /// This overlay's player.
     pub me: usize,
@@ -474,6 +505,7 @@ fn toast_duration(title: &str, detail: &str) -> Duration {
 }
 
 impl Overlay {
+    /// Creates a new overlay instance for `game_name`.
     pub fn new(game_name: String) -> Overlay {
         Overlay {
             page: Page::Players,
@@ -504,6 +536,7 @@ impl Overlay {
         }
     }
 
+    /// Returns `true` when the Players page was opened from the game's invite flow.
     pub fn invite_mode(&self) -> bool {
         self.players_mode == PlayersMode::Invite
     }
@@ -521,6 +554,7 @@ impl Overlay {
         colors[self.player_slot() % colors.len()]
     }
 
+    /// Opens the overlay at `page`, optionally entering invite mode on the Players page.
     pub fn open(&mut self, page: Page, invite_mode: bool) {
         self.page = page;
         self.players_mode = if invite_mode {
@@ -579,6 +613,7 @@ impl Overlay {
         }
     }
 
+    /// Queues a transient corner notification (keeping at most 3 visible).
     pub fn toast(&mut self, title: impl Into<String>, detail: impl Into<String>) {
         let (title, detail) = (title.into(), detail.into());
         let d = toast_duration(&title, &detail);
@@ -601,6 +636,7 @@ impl Overlay {
         }
     }
 
+    /// Returns `true` if any corner toast notification has not yet expired.
     pub fn has_toasts(&self) -> bool {
         self.toasts.iter().any(|t| t.until > Instant::now())
     }

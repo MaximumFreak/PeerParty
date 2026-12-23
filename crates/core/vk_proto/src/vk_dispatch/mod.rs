@@ -493,19 +493,19 @@ impl FastQueueSlot {
     /// Cached downstream `vkQueueSubmit` function pointer (`null` when unset).
     #[inline]
     pub fn fn_submit_ptr(&self) -> *const () {
-        self.fn_submit.load(Ordering::Relaxed) as *const ()
+        std::ptr::with_exposed_provenance(self.fn_submit.load(Ordering::Relaxed))
     }
 
     /// Cached downstream `vkQueueSubmit2` function pointer (`null` when unset).
     #[inline]
     pub fn fn_submit2_ptr(&self) -> *const () {
-        self.fn_submit2.load(Ordering::Relaxed) as *const ()
+        std::ptr::with_exposed_provenance(self.fn_submit2.load(Ordering::Relaxed))
     }
 
     /// Cached downstream `vkQueueSubmit2KHR` function pointer (`null` when unset).
     #[inline]
     pub fn fn_submit2_khr_ptr(&self) -> *const () {
-        self.fn_submit2_khr.load(Ordering::Relaxed) as *const ()
+        std::ptr::with_exposed_provenance(self.fn_submit2_khr.load(Ordering::Relaxed))
     }
 
     /// Acquires this queue's submit mutex (recovering from poison so a caught FFI panic

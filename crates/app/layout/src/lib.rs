@@ -10,6 +10,7 @@
 //! mouse and keyboard editing.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 mod controls;
 mod draw;
@@ -85,9 +86,13 @@ const PAD_STEP_FINE: i32 = 100;
 /// Per-player metadata shown in Layout Studio.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayerInfo {
+    /// Display name for this player slot.
     pub name: String,
+    /// Whether this player's game audio is muted.
     pub muted: bool,
+    /// Whether the game copy is still starting up.
     pub starting: bool,
+    /// Whether the game copy has exited.
     pub gone: bool,
     /// Compact summary of this player's live input profile (e.g. `"KB + Mouse"`, `"2 Pads"`).
     pub input_summary: String,
@@ -108,6 +113,7 @@ pub enum StudioSync {
 }
 
 impl StudioSync {
+    /// Returns `true` when compositor VSync pacing is enabled.
     pub fn is_on(self) -> bool {
         !matches!(self, StudioSync::Off)
     }
@@ -116,12 +122,17 @@ impl StudioSync {
 /// Snapshot of session state passed into Layout Studio each frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioInfo {
+    /// Metadata for each player slot in the session.
     pub players: Vec<PlayerInfo>,
+    /// Active monitor dimensions in pixels `(width, height)`.
     pub screen: (u32, u32),
     /// Number of monitors available in this session (>= 1).
     pub monitor_count: usize,
+    /// Player slot currently receiving keyboard and mouse input, if any.
     pub keyboard: Option<usize>,
+    /// Player slot currently zoomed to fill the window, if any.
     pub zoomed: Option<usize>,
+    /// Active compositor VSync pacing mode.
     pub sync: StudioSync,
     /// Each copy's picture: its frames' size, once it has sent any.
     pub pictures: Vec<Option<(u32, u32)>>,
@@ -130,12 +141,19 @@ pub struct StudioInfo {
 /// Combined controller state passed into Layout Studio each frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StudioPad {
+    /// Bitmask of currently pressed controller buttons.
     pub buttons: u32,
+    /// Whether the left trigger is held (fine resize / secondary modifier).
     pub lt: bool,
+    /// Whether the right trigger is held.
     pub rt: bool,
+    /// Right stick horizontal axis (`-1.0..=1.0`).
     pub rx: f32,
+    /// Right stick vertical axis (`-1.0..=1.0`).
     pub ry: f32,
+    /// Glyph style to display for controller prompts.
     pub style: pad::Style,
+    /// Whether a controller is currently connected.
     pub connected: bool,
 }
 
@@ -274,13 +292,17 @@ impl StudioPadState {
     }
 }
 
+/// Interactive compositor Layout Studio overlay state ("Edit Mode").
 pub struct LayoutStudio {
+    /// Whether Layout Studio is currently open.
     pub active: bool,
+    /// Editable pane slot layout for the active session.
     pub slots: Vec<PaneSlot>,
     /// Monitor currently shown and edited in Layout Studio (0-based).
     pub active_monitor: usize,
     /// Initial slots when Studio opened (for Reset and Done auto-save).
     initial: Vec<PaneSlot>,
+    /// Currently selected pane index.
     pub selected: usize,
     snap: bool,
     drag: Option<DragMode>,
@@ -308,7 +330,9 @@ pub struct LayoutStudio {
     /// only triggers a Vulkan upload on actual changes.
     #[cfg(unix)]
     overlay_dirty: bool,
+    /// Timestamp of the last rendered frame.
     pub last_frame: Instant,
+    /// Whether Studio needs a redraw on the next tick.
     pub dirty: bool,
 }
 
@@ -354,22 +378,27 @@ fn fixed_res_panes(
 }
 
 impl LayoutStudio {
+    /// Returns `true` when the controller is in pane-adjust mode.
     pub fn is_pad_adjusting(&self) -> bool {
         self.pad.mode == PadMode::Adjust
     }
 
+    /// Returns `true` when the controller focus is on the top toolbar.
     pub fn is_pad_toolbar(&self) -> bool {
         matches!(self.pad.mode, PadMode::Toolbar { .. })
     }
 
+    /// Exits controller pane-adjust mode back to browse mode.
     pub fn exit_pad_adjust(&mut self) {
         self.pad.mode = PadMode::Browse;
     }
 
+    /// Sets whether controller button prompts are shown instead of mouse/keyboard hints.
     pub fn set_using_pad(&mut self, using: bool) {
         self.pad.using_pad = using;
     }
 
+    /// Creates a new closed Layout Studio instance.
     pub fn new() -> LayoutStudio {
         let now = Instant::now();
         LayoutStudio {

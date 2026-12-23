@@ -6,9 +6,12 @@ use peerparty_rt::t;
 
 use crate::{CaptureKind, CopyPerf, SystemPerf};
 
+/// Severity level of a performance diagnostic callout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IssueSeverity {
+    /// Informational notice (minor stutter or fallback capture).
     Info,
+    /// Actionable warning (uneven FPS, high VRAM/GPU/CPU pressure).
     Warning,
 }
 
@@ -16,11 +19,17 @@ pub enum IssueSeverity {
 /// never shift widget IDs or jump around when telemetry fluctuates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IssueKind {
+    /// Active copies are running at mismatched framerates.
     UnevenFps,
+    /// System VRAM usage is near or above budget.
     HighVram,
+    /// System GPU utilization is saturated while a copy lags behind target refresh.
     GpuBottleneck,
+    /// Aggregate or system CPU utilization is saturated.
     HighCpu,
+    /// A copy's 1% low FPS is significantly below its average FPS.
     FrameStutter,
+    /// A copy is falling back to Windows DWM thumbnail capture.
     DwmFallback,
 }
 
@@ -100,15 +109,22 @@ impl IssueTracker {
 /// One-click live remediation action attached to a diagnostic callout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PerfFix {
+    /// Lock all copies to a shared FPS cap.
     LockSharedFps(u16),
+    /// Lower active render scale percentage.
     SetRenderScale(u8),
+    /// Switch compositor pacing to half refresh rate.
     SetHalfRefresh,
+    /// Enable VRAM budget enforcement.
     EnableVramBudget,
+    /// Enable CPU core balancing across copies.
     EnableCpuBalance,
+    /// Enable process priority boosting for active copies.
     EnablePriorityBoost,
 }
 
 impl PerfFix {
+    /// Localized button label describing this remediation action.
     pub fn label(self) -> String {
         match self {
             Self::LockSharedFps(fps) => t!("perf.fix_lock_fps", fps = fps),
@@ -127,19 +143,28 @@ impl PerfFix {
 /// An actionable diagnostic callout shown in the `Performance` tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PerfIssue {
+    /// Stable diagnostic category for hysteresis and widget identity.
     pub kind: IssueKind,
+    /// Severity level (informational or warning).
     pub severity: IssueSeverity,
+    /// Short localized headline.
     pub title: String,
+    /// Supporting localized detail text.
     pub detail: String,
+    /// Optional 1-click remediation action.
     pub fix: Option<PerfFix>,
 }
 
 /// Session flags passed into diagnostics so auto-fix buttons never suggest already-enabled options.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DiagContext {
+    /// Whether VRAM budgeting is already enabled.
     pub vram_budget_on: bool,
+    /// Whether CPU balancing is already enabled.
     pub cpu_balance_on: bool,
+    /// Whether priority boost is already enabled.
     pub priority_boost_on: bool,
+    /// Current session render scale setting.
     pub render_scale: u8,
 }
 

@@ -17,7 +17,9 @@ const AUTO_PACE_GPU_LOW: f32 = 72.0;
 /// Transition emitted by `AutoFairPacer::update` when the fair-share cap changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AutoPaceChange {
+    /// New shared FPS cap (`None` to release back to uncapped).
     pub cap: Option<u16>,
+    /// Short machine-readable reason for the transition.
     pub reason: &'static str,
 }
 

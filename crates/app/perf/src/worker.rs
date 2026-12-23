@@ -10,10 +10,15 @@ use crate::{
 /// Input bundle sent to the background `peerparty-perf` thread only when a new sample is due.
 #[derive(Clone, Debug)]
 pub struct PerfSampleRequest {
+    /// Per-copy telemetry inputs for this sample.
     pub instances: Vec<PerfInstanceInput>,
+    /// Fallback target refresh rate (Hz).
     pub target_hz: u32,
+    /// Refresh rate (Hz) per monitor index.
     pub monitor_hz: Vec<u32>,
+    /// Session flags suppressing already-enabled diagnostic fix suggestions.
     pub diag: DiagContext,
+    /// Whether to collect full per-process stats or system-only telemetry.
     pub mode: SampleMode,
 }
 
@@ -47,6 +52,7 @@ impl Default for BackgroundPerfMonitor {
 }
 
 impl BackgroundPerfMonitor {
+    /// Creates a new idle monitor; the worker thread spawns lazily on the first sample request.
     pub fn new() -> Self {
         Self {
             shared: Arc::new(WorkerShared {
