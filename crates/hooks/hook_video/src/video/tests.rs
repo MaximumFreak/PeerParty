@@ -1,8 +1,9 @@
 use super::{
     Api, FAILED, HIGHER_LAYER_IDLE_MS, HIGHER_LAYER_REFRESH_MS, HOOKED, HigherLayerTracker,
     INSTALLING, MAX_HIGHER_LAYER_HWNDS, NOT_TRIED, RESHADE_CHECK_INTERVAL_MS, TryInstallGuard,
-    VideoState, higher_layer_presents, note_higher_layer_present, obs_vulkan_env_active,
-    should_eager_install, should_probe_reshade, should_spawn_install_thread, window_destroyed,
+    VideoState, api_defers_to_entry, higher_layer_presents, note_higher_layer_present,
+    obs_vulkan_env_active, should_eager_install, should_probe_reshade, should_spawn_install_thread,
+    window_destroyed,
 };
 
 #[test]
@@ -39,6 +40,13 @@ fn early_redirect_defers_eager_ipc_install() {
     assert!(!should_eager_install(false, INSTALLING));
     assert!(!should_eager_install(false, HOOKED));
     assert!(!should_eager_install(false, FAILED));
+
+    assert!(api_defers_to_entry(Api::Dxgi, true, false));
+    assert!(!api_defers_to_entry(Api::Dxgi, false, true));
+    assert!(api_defers_to_entry(Api::D3d9, false, true));
+    assert!(!api_defers_to_entry(Api::D3d9, true, false));
+    assert!(!api_defers_to_entry(Api::Gl, true, true));
+    assert!(!api_defers_to_entry(Api::Vulkan, true, true));
 }
 
 #[test]
