@@ -2,6 +2,8 @@
 //! `GetFullscreenState`, `ResizeTarget`, `MakeWindowAssociation`, `CreateSwapChain`,
 //! `CreateSwapChainForHwnd`, `CreateSwapChainForComposition`).
 
+use std::sync::atomic::Ordering;
+
 use peerparty_base::com::{ComPtr, ComRef};
 
 use crate::log;
@@ -227,6 +229,10 @@ fn made_swap(swap: usize, device: usize) {
     wanted(swap, false);
     crate::video::dxgi::forget(swap);
     crate::video::d3d12::note_swap(swap, device);
+    STATE
+        .atomics
+        .composition_refused
+        .store(false, Ordering::Relaxed);
 }
 
 /// Records a newly created swap chain, clearing stale state for its address before
@@ -530,8 +536,12 @@ crate::sys::ffi::ffi_fn! {
 /// `DXGI_ERROR_UNSUPPORTED` so engines with an HWND fallback route through
 /// `CreateSwapChainForHwnd` and get PeerParty's virtual swapchain, fullscreen, and
 /// capture hooks.
-pub(super) fn reject_composition_swapchain(in_pane: bool) -> Option<i32> {
-    in_pane.then_some(DXGI_ERROR_UNSUPPORTED)
+///
+/// `refused` says one was refused already and the game made no other swap chain since: it has
+/// no such fallback and would draw nothing, so it gets its composition swap chain, whose
+/// presents are captured like any other's.
+pub(super) fn reject_composition_swapchain(in_pane: bool, refused: bool) -> Option<i32> {
+    (in_pane && !refused).then_some(DXGI_ERROR_UNSUPPORTED)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -542,7 +552,10 @@ crate::sys::ffi::ffi_fn! {
         output: usize,
         out: *mut usize,
     ) -> i32 {
-        if let Some(hr) = reject_composition_swapchain(crate::window::in_pane()) {
+        let in_pane = crate::window::in_pane();
+        let refused = &STATE.atomics.composition_refused;
+        if let Some(hr) = reject_composition_swapchain(in_pane, refused.load(Ordering::Relaxed)) {
+            refused.store(true, Ordering::Relaxed);
             if !out.is_null() {
                 // SAFETY: `out` was checked non-null above.
                 unsafe { out.write(0) };
@@ -550,9 +563,19 @@ crate::sys::ffi::ffi_fn! {
             told_composition();
             return hr;
         }
-        SWAPCHAIN_HOOKS
+        let hr = SWAPCHAIN_HOOKS
             .create_for_composition
             // SAFETY: `real` is the original `CreateSwapChainForComposition` trampoline; forwarding args verbatim.
-            .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, output, out) })
+            .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, output, out) });
+        if in_pane && hr >= 0 && !out.is_null() {
+            // SAFETY: `out` is non-null and holds the swap chain the successful call returned.
+            made_swap(unsafe { out.read() }, device);
+            // The game asks for another at each resize, still without a fallback.
+            refused.store(true, Ordering::Relaxed);
+            crate::log_throttled!(1, |_| {
+                log!("video: the game has no fallback for its composition swap chain: it gets one, and its frames are copied from it");
+            });
+        }
+        hr
     }
 }
