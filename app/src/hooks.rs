@@ -31,10 +31,19 @@ fn folder(blob: &[u8]) -> String {
     format!("{:016x}", header(blob).1)
 }
 
+#[cfg(windows)]
+#[derive(Debug, thiserror::Error)]
+pub enum ExtractError {
+    #[error("the embedded {0} is damaged (its length or hash doesn't match)")]
+    Damaged(&'static str),
+    #[error("{path}: {err}")]
+    Io { path: String, err: std::io::Error },
+}
+
 /// Path of the hook DLL for a game of that bitness, written out if needed. (On Linux the
 /// Windows peerparty.exe that starts the game inside Proton writes out its own.)
 #[cfg(windows)]
-pub fn extract(x86: bool) -> Result<PathBuf, String> {
+pub fn extract(x86: bool) -> Result<PathBuf, ExtractError> {
     let (blob, name) = if x86 {
         (HOOK32, "peerparty_hook32.dll")
     } else {
@@ -50,19 +59,26 @@ pub fn extract(x86: bool) -> Result<PathBuf, String> {
     }
     let bytes = &blob[HEADER..];
     if bytes.len() as u64 != len || fnv1a(bytes) != hash {
-        return Err(format!(
-            "the embedded {name} is damaged (its length or hash doesn't match)"
-        ));
+        return Err(ExtractError::Damaged(name));
     }
-    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    fs::create_dir_all(&dir).map_err(|err| ExtractError::Io {
+        path: dir.display().to_string(),
+        err,
+    })?;
     // Write beside it and rename, so a second launcher never loads a partial file.
     let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
-    fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    if let Err(e) = fs::rename(&tmp, &path) {
+    fs::write(&tmp, bytes).map_err(|err| ExtractError::Io {
+        path: tmp.display().to_string(),
+        err,
+    })?;
+    if let Err(err) = fs::rename(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
         // Another launcher may have won the race, or a game holds the file open.
         if !fs::read(&path).is_ok_and(|on_disk| on_disk == bytes) {
-            return Err(format!("{}: {e}", path.display()));
+            return Err(ExtractError::Io {
+                path: path.display().to_string(),
+                err,
+            });
         }
     }
     Ok(path)

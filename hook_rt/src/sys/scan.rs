@@ -31,13 +31,27 @@ pub enum Found {
     Many(usize),
 }
 
+/// Error returned when parsing a hex byte scan pattern fails.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PatternParseError {
+    /// Pattern exceeds [`MAX_LEN`] bytes.
+    #[error("longer than {MAX_LEN} bytes")]
+    TooLong,
+    /// Token is neither a two-digit hex byte nor `?`/`??`.
+    #[error("{0:?} is not a hex byte or ??")]
+    InvalidToken(String),
+    /// Pattern has fewer than [`MIN_FIXED`] non-wildcard bytes.
+    #[error("only {0} fixed bytes, at least {MIN_FIXED} needed")]
+    TooFewFixedBytes(usize),
+}
+
 impl Pattern {
     /// Parses a whitespace-separated hex pattern with `?` / `??` wildcards.
-    pub fn parse(text: &str) -> Result<Pattern, String> {
+    pub fn parse(text: &str) -> Result<Pattern, PatternParseError> {
         let mut bytes = Vec::new();
         for token in text.split_whitespace() {
             if bytes.len() == MAX_LEN {
-                return Err(format!("longer than {MAX_LEN} bytes"));
+                return Err(PatternParseError::TooLong);
             }
             if token.chars().all(|c| c == '?') && token.len() <= 2 {
                 bytes.push(None);
@@ -45,14 +59,12 @@ impl Pattern {
             }
             match u8::from_str_radix(token, 16) {
                 Ok(b) if token.len() == 2 => bytes.push(Some(b)),
-                _ => return Err(format!("{token:?} is not a hex byte or ??")),
+                _ => return Err(PatternParseError::InvalidToken(token.to_string())),
             }
         }
         let fixed = bytes.iter().filter(|b| b.is_some()).count();
         if fixed < MIN_FIXED {
-            return Err(format!(
-                "only {fixed} fixed bytes, at least {MIN_FIXED} needed"
-            ));
+            return Err(PatternParseError::TooFewFixedBytes(fixed));
         }
         let anchor = bytes.iter().position(Option::is_some).unwrap_or(0);
         Ok(Pattern { bytes, anchor })

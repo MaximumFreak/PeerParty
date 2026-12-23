@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use peerparty_rt::t;
 
-use super::{DOWNLOAD_GEN, Release, Status, cancel_active_download, set, state, verify};
+use super::{
+    DOWNLOAD_GEN, Release, Status, UpdateError, cancel_active_download, set, state, verify,
+};
 
 /// Cancels an in-flight download or discards a staged update, returning to [`Status::Available`].
 pub fn cancel() {
@@ -55,19 +57,19 @@ pub fn install(r: Release, file: PathBuf) -> bool {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
+fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
     // Checked again: the file may have changed since it was found.
     verify(r, file)?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| UpdateError(e.to_string()))?;
     let old = old_path(&exe);
     let _ = std::fs::remove_file(&old);
     let cant = |e: std::io::Error| {
-        t!(
+        UpdateError(t!(
             "update.err_replace",
             folder = exe.parent().unwrap_or(Path::new("")).display(),
             error = e,
             file = file.display()
-        )
+        ))
     };
     std::fs::rename(&exe, &old).map_err(cant)?;
     let back = || {
@@ -81,11 +83,11 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
     // The copy must be the checked file, byte for byte.
     if verify(r, &exe).is_err() {
         back();
-        return Err(t!("update.err_copy").into());
+        return Err(UpdateError(t!("update.err_copy").into()));
     }
     if let Err(e) = std::process::Command::new(&exe).arg("--updated").spawn() {
         back();
-        return Err(t!("update.err_start", error = e));
+        return Err(UpdateError(t!("update.err_start", error = e)));
     }
     // Used up; left there, the next update's download would be saved as
     // "peerparty (1).exe".
@@ -94,29 +96,29 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_install_target() -> Result<PathBuf, String> {
+fn linux_install_target() -> Result<PathBuf, UpdateError> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(appimage));
     }
-    std::env::current_exe().map_err(|e| e.to_string())
+    std::env::current_exe().map_err(|e| UpdateError(e.to_string()))
 }
 
 #[cfg(target_os = "linux")]
-fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
+fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
     use std::os::unix::fs::PermissionsExt;
 
     verify(r, file)?;
     let target = linux_install_target()?;
     let dir = target
         .parent()
-        .ok_or_else(|| "cannot resolve install directory".to_string())?;
+        .ok_or_else(|| UpdateError("cannot resolve install directory".to_string()))?;
     let cant = |e: std::io::Error| {
-        t!(
+        UpdateError(t!(
             "update.err_replace",
             folder = dir.display(),
             error = e,
             file = file.display()
-        )
+        ))
     };
 
     let staged = dir.join(format!(".peerparty-update-{}", std::process::id()));
@@ -127,7 +129,7 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
     }
     if verify(r, &staged).is_err() {
         let _ = std::fs::remove_file(&staged);
-        return Err(t!("update.err_copy").into());
+        return Err(UpdateError(t!("update.err_copy").into()));
     }
     if let Err(e) = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)) {
         let _ = std::fs::remove_file(&staged);
@@ -151,7 +153,7 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
     }
     if let Err(e) = std::process::Command::new(&target).arg("--updated").spawn() {
         back();
-        return Err(t!("update.err_start", error = e));
+        return Err(UpdateError(t!("update.err_start", error = e)));
     }
     let _ = std::fs::remove_file(file);
     Ok(())

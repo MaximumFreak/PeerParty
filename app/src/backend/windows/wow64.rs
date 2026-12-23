@@ -46,6 +46,11 @@ use windows_sys::Win32::System::Threading::{
 use super::launch::write_remote;
 use super::{os_error, wide_bytes};
 
+/// Error returned while parking or injecting a 32-bit (WOW64) process.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Wow64Error(pub String);
+
 /// How long the loader may take to reach the entry point (antivirus scans included).
 const LOADER_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -82,7 +87,11 @@ fn pe32_table_entry_rva(
 /// # Safety
 /// `pi.hProcess` and `pi.hThread` must be valid, open handles to a suspended WOW64 process
 /// and its main thread with full memory, thread-context, and process-query access rights.
-pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> Result<(), String> {
+pub unsafe fn inject(
+    pi: &PROCESS_INFORMATION,
+    dll: &Path,
+    hide_xlive: bool,
+) -> Result<(), Wow64Error> {
     // SAFETY: Caller guarantees `pi` holds valid suspended WOW64 process/thread handles.
     unsafe {
         let h = pi.hProcess;
@@ -90,26 +99,29 @@ pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> 
         let mut ctx: WOW64_CONTEXT = mem::zeroed();
         ctx.ContextFlags = WOW64_CONTEXT_INTEGER | WOW64_CONTEXT_CONTROL;
         if Wow64GetThreadContext(pi.hThread, &mut ctx) == 0 {
-            return Err(os_error("Wow64GetThreadContext"));
+            return Err(Wow64Error(os_error("Wow64GetThreadContext")));
         }
         let base = read_u32(h, ctx.Ebx + 8)?;
         let lfanew = read_u32(h, base + 0x3c)?;
         let coff = base
             .checked_add(lfanew)
             .and_then(|a| a.checked_add(4))
-            .ok_or("PE header overflow")?;
+            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
         let opt_size = read_u16(h, coff + 16)?;
         if opt_size < 20 {
-            return Err("PE optional header too short".into());
+            return Err(Wow64Error("PE optional header too short".into()));
         }
-        let opt = coff.checked_add(20).ok_or("PE header overflow")?;
+        let opt = coff
+            .checked_add(20)
+            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
         // AddressOfEntryPoint: signature (4) + file header (20) + 16.
         let entry = base
             .checked_add(read_u32(
                 h,
-                opt.checked_add(16).ok_or("PE header overflow")?,
+                opt.checked_add(16)
+                    .ok_or_else(|| Wow64Error("PE header overflow".into()))?,
             )?)
-            .ok_or("PE entry point overflow")?;
+            .ok_or_else(|| Wow64Error("PE entry point overflow".into()))?;
         // PE32 data directories start 96 bytes into the optional header (24 bytes in);
         // the CLR header is the 15th (index 14). Check SizeOfOptionalHeader and
         // NumberOfRvaAndSizes so minimal PE32 binaries don't read section headers as CLR.
@@ -152,7 +164,7 @@ pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> 
         }
 
         let load_library = find_load_library(h)?;
-        let path = write_remote(pi, &wide_bytes(dll.as_os_str()))?;
+        let path = write_remote(pi, &wide_bytes(dll.as_os_str())).map_err(|e| Wow64Error(e.0))?;
         let start: unsafe extern "system" fn(*mut c_void) -> u32 =
             mem::transmute(load_library as usize);
         let thread = CreateRemoteThread(
@@ -165,17 +177,20 @@ pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> 
             ptr::null_mut(),
         );
         if thread.is_null() {
-            return Err(os_error("CreateRemoteThread"));
+            return Err(Wow64Error(os_error("CreateRemoteThread")));
         }
         let waited = WaitForSingleObject(thread, LOADER_TIMEOUT.as_millis() as u32);
         let mut module = 0u32;
         GetExitCodeThread(thread, &mut module);
         windows_sys::Win32::Foundation::CloseHandle(thread);
         if waited != WAIT_OBJECT_0 {
-            return Err("LoadLibraryW in the game did not finish".into());
+            return Err(Wow64Error("LoadLibraryW in the game did not finish".into()));
         }
         if module == 0 {
-            return Err(format!("the game could not load {}", dll.display()));
+            return Err(Wow64Error(format!(
+                "the game could not load {}",
+                dll.display()
+            )));
         }
         Ok(())
     }
@@ -205,7 +220,7 @@ unsafe fn park_on_stub(
     pi: &PROCESS_INFORMATION,
     ctx: &mut WOW64_CONTEXT,
     start: Start,
-) -> Result<(), String> {
+) -> Result<(), Wow64Error> {
     // SAFETY: Caller guarantees `pi` and `ctx` are valid for a suspended WOW64 process/thread.
     unsafe {
         let h = pi.hProcess;
@@ -220,7 +235,7 @@ unsafe fn park_on_stub(
             }
         };
         if flag_ptr.is_null() || stub_ptr.is_null() {
-            let err = os_error("VirtualAllocEx(start stub)");
+            let err = Wow64Error(os_error("VirtualAllocEx(start stub)"));
             free_allocs(flag_ptr, stub_ptr);
             return Err(err);
         }
@@ -236,7 +251,7 @@ unsafe fn park_on_stub(
         }
         let mut old = 0u32;
         if VirtualProtectEx(h, stub as *const c_void, 12, PAGE_EXECUTE_READ, &mut old) == 0 {
-            let err = os_error("VirtualProtectEx(start stub exec)");
+            let err = Wow64Error(os_error("VirtualProtectEx(start stub exec)"));
             free_allocs(flag_ptr, stub_ptr);
             return Err(err);
         }
@@ -245,7 +260,7 @@ unsafe fn park_on_stub(
             Start::Eip => mem::replace(&mut ctx.Eip, stub),
         };
         if Wow64SetThreadContext(pi.hThread, ctx) == 0 {
-            let err = os_error("Wow64SetThreadContext");
+            let err = Wow64Error(os_error("Wow64SetThreadContext"));
             free_allocs(flag_ptr, stub_ptr);
             return Err(err);
         }
@@ -255,7 +270,7 @@ unsafe fn park_on_stub(
         jump[1..].copy_from_slice(&target.wrapping_sub(spin + 5).to_le_bytes());
         let released =
             if VirtualProtectEx(h, stub as *const c_void, 12, PAGE_READWRITE, &mut old) == 0 {
-                Err(os_error("VirtualProtectEx(start stub write)"))
+                Err(Wow64Error(os_error("VirtualProtectEx(start stub write)")))
             } else {
                 let w = write_code(h, spin, &jump);
                 VirtualProtectEx(h, stub as *const c_void, 12, PAGE_EXECUTE_READ, &mut old);
@@ -272,25 +287,27 @@ unsafe fn park_on_stub(
 /// # Safety
 /// `pi` must hold valid suspended WOW64 process/thread handles and `entry` must be the mapped
 /// image's executable entry point address.
-unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), String> {
+unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Wow64Error> {
     // SAFETY: Caller guarantees `pi` is valid and `entry` points into the target's executable image.
     unsafe {
         let h = pi.hProcess;
         let saved = read_bytes::<2>(h, entry)?;
         let mut old = 0u32;
         if VirtualProtectEx(h, entry as *const c_void, 2, PAGE_READWRITE, &mut old) == 0 {
-            return Err(os_error("VirtualProtectEx(entry point)"));
+            return Err(Wow64Error(os_error("VirtualProtectEx(entry point)")));
         }
         write_code(h, entry, &[0xEB, 0xFE])?;
         if VirtualProtectEx(h, entry as *const c_void, 2, old, &mut old) == 0 {
-            return Err(os_error("VirtualProtectEx(entry point exec)"));
+            return Err(Wow64Error(os_error("VirtualProtectEx(entry point exec)")));
         }
         let parked = park(pi, entry, None);
         // Whatever happened, the game must not keep spinning on our patch.
         let mut cur = 0u32;
         let restored =
             if VirtualProtectEx(h, entry as *const c_void, 2, PAGE_READWRITE, &mut cur) == 0 {
-                Err(os_error("VirtualProtectEx(entry point restore)"))
+                Err(Wow64Error(os_error(
+                    "VirtualProtectEx(entry point restore)",
+                )))
             } else {
                 let w = write_code(h, entry, &saved);
                 VirtualProtectEx(h, entry as *const c_void, 2, old, &mut cur);
@@ -306,12 +323,12 @@ unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Stri
 ///
 /// # Safety
 /// `pi` must hold valid WOW64 process/thread handles and `at` must be a reachable `jmp $` stub.
-unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(), String> {
+unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(), Wow64Error> {
     // SAFETY: Caller guarantees `pi` holds valid handles and `at` (and optional `flag`) are valid.
     unsafe {
         let started = Instant::now();
         if ResumeThread(pi.hThread) == u32::MAX {
-            return Err(os_error("ResumeThread"));
+            return Err(Wow64Error(os_error("ResumeThread")));
         }
         let mut last = 0u32;
         loop {
@@ -328,10 +345,10 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
                 } else {
                     "the game's main thread was ending".into()
                 };
-                return Err(format!(
+                return Err(Wow64Error(format!(
                     "{why}: {state} {:.1} s after it started, without stopping where PeerParty waits for it (at {at:#x}; last seen at {last:#x})",
                     started.elapsed().as_secs_f64()
-                ));
+                )));
             }
             let mut ctx: WOW64_CONTEXT = mem::zeroed();
             ctx.ContextFlags = WOW64_CONTEXT_CONTROL;
@@ -350,13 +367,13 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
             if started.elapsed() > LOADER_TIMEOUT {
                 // Keep pi.hThread suspended: callers restore patched code before terminating
                 // or honoring --keep-suspended.
-                return Err(format!(
+                return Err(Wow64Error(format!(
                     "the game never reached its entry point within {} s (waited at {at:#x}; last seen at {last:#x})",
                     LOADER_TIMEOUT.as_secs()
-                ));
+                )));
             }
             if ResumeThread(pi.hThread) == u32::MAX {
-                return Err(os_error("ResumeThread"));
+                return Err(Wow64Error(os_error("ResumeThread")));
             }
         }
     }
@@ -366,7 +383,7 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
 ///
 /// # Safety
 /// `h` must be a valid process handle with module-enumeration and memory-read access to a WOW64 process.
-unsafe fn find_load_library(h: HANDLE) -> Result<u32, String> {
+unsafe fn find_load_library(h: HANDLE) -> Result<u32, Wow64Error> {
     // SAFETY: Caller guarantees `h` is a valid WOW64 process handle with read/query access.
     unsafe {
         let mut modules = vec![ptr::null_mut::<c_void>() as HMODULE; 1024];
@@ -379,7 +396,7 @@ unsafe fn find_load_library(h: HANDLE) -> Result<u32, String> {
             LIST_MODULES_32BIT,
         ) == 0
         {
-            return Err(os_error("EnumProcessModulesEx"));
+            return Err(Wow64Error(os_error("EnumProcessModulesEx")));
         }
         modules.truncate(needed as usize / mem::size_of::<HMODULE>());
         let base_of = |want: &str| {
@@ -396,7 +413,7 @@ unsafe fn find_load_library(h: HANDLE) -> Result<u32, String> {
                 return Ok(addr);
             }
         }
-        Err("no 32-bit LoadLibraryW in the game".into())
+        Err(Wow64Error("no 32-bit LoadLibraryW in the game".into()))
     }
 }
 
@@ -405,18 +422,20 @@ unsafe fn find_load_library(h: HANDLE) -> Result<u32, String> {
 ///
 /// # Safety
 /// `h` must be a valid process handle with read access, and `base` must point to a mapped PE32 image.
-unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, String> {
+unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Wow64Error> {
     // SAFETY: Caller guarantees `h` is valid and `base` is a mapped PE32 image in that process.
     unsafe {
         let lfanew = read_u32(h, base + 0x3c)?;
         let coff = base
             .checked_add(lfanew)
             .and_then(|a| a.checked_add(4))
-            .ok_or("PE header overflow")?;
+            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
         let opt_size = read_u16(h, coff + 16)?;
-        let opt = coff.checked_add(20).ok_or("PE header overflow")?;
+        let opt = coff
+            .checked_add(20)
+            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
         if opt_size < 96 || read_u16(h, opt)? != 0x10b {
-            return Err("32-bit kernel32 isn't PE32".into());
+            return Err(Wow64Error("32-bit kernel32 isn't PE32".into()));
         }
         let num_dirs = read_u32(h, opt + 92)?;
         if !pe32_has_data_dir(opt_size, num_dirs, 0) {
@@ -431,13 +450,13 @@ unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Stri
         }
         let dir_end = export_rva
             .checked_add(export_size)
-            .ok_or("export directory overflow")?;
+            .ok_or_else(|| Wow64Error("export directory overflow".into()))?;
         if dir_end > image_size {
             return Ok(None);
         }
         let dir = base
             .checked_add(export_rva)
-            .ok_or("export directory overflow")?;
+            .ok_or_else(|| Wow64Error("export directory overflow".into()))?;
         let n_funcs = read_u32(h, dir + 20)?;
         let n_names = read_u32(h, dir + 24)?;
         let funcs_rva = read_u32(h, dir + 28)?;
@@ -448,36 +467,36 @@ unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Stri
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let name_ptr_rva = pe32_table_entry_rva(names_rva, mid, 4, image_size)
-                .ok_or("export name table out of bounds")?;
+                .ok_or_else(|| Wow64Error("export name table out of bounds".into()))?;
             let name_ptr_addr = base
                 .checked_add(name_ptr_rva)
-                .ok_or("export name table overflow")?;
+                .ok_or_else(|| Wow64Error("export name table overflow".into()))?;
             let name_rva = read_u32(h, name_ptr_addr)?;
             if name_rva >= image_size {
                 return Ok(None);
             }
             let name_addr = base
                 .checked_add(name_rva)
-                .ok_or("export name RVA overflow")?;
+                .ok_or_else(|| Wow64Error("export name RVA overflow".into()))?;
             let here = read_cstr(h, name_addr)?;
             match here.as_str().cmp(name) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => {
                     let ord_rva = pe32_table_entry_rva(ords_rva, mid, 2, image_size)
-                        .ok_or("export ordinal table out of bounds")?;
+                        .ok_or_else(|| Wow64Error("export ordinal table out of bounds".into()))?;
                     let ord_addr = base
                         .checked_add(ord_rva)
-                        .ok_or("export ordinal table overflow")?;
+                        .ok_or_else(|| Wow64Error("export ordinal table overflow".into()))?;
                     let ord = read_u16(h, ord_addr)? as u32;
                     if ord >= n_funcs {
                         return Ok(None);
                     }
                     let func_ptr_rva = pe32_table_entry_rva(funcs_rva, ord, 4, image_size)
-                        .ok_or("export function table out of bounds")?;
+                        .ok_or_else(|| Wow64Error("export function table out of bounds".into()))?;
                     let func_ptr_addr = base
                         .checked_add(func_ptr_rva)
-                        .ok_or("export function table overflow")?;
+                        .ok_or_else(|| Wow64Error("export function table overflow".into()))?;
                     let rva = read_u32(h, func_ptr_addr)?;
                     if rva >= image_size {
                         return Ok(None);
@@ -493,7 +512,7 @@ unsafe fn export32(h: HANDLE, base: u32, name: &str) -> Result<Option<u32>, Stri
 
 /// # Safety
 /// `h` must be a valid process handle with `PROCESS_VM_READ` access.
-unsafe fn read_bytes<const N: usize>(h: HANDLE, addr: u32) -> Result<[u8; N], String> {
+unsafe fn read_bytes<const N: usize>(h: HANDLE, addr: u32) -> Result<[u8; N], Wow64Error> {
     let mut buf = [0u8; N];
     // SAFETY: `buf` is valid for writes of `N` bytes, and `h` is a valid process handle
     // per the caller's contract.
@@ -507,28 +526,30 @@ unsafe fn read_bytes<const N: usize>(h: HANDLE, addr: u32) -> Result<[u8; N], St
         )
     };
     if ok == 0 {
-        return Err(os_error(&format!("ReadProcessMemory({addr:#x})")));
+        return Err(Wow64Error(os_error(&format!(
+            "ReadProcessMemory({addr:#x})"
+        ))));
     }
     Ok(buf)
 }
 
 /// # Safety
 /// `h` must be a valid process handle with `PROCESS_VM_READ` access.
-unsafe fn read_u32(h: HANDLE, addr: u32) -> Result<u32, String> {
+unsafe fn read_u32(h: HANDLE, addr: u32) -> Result<u32, Wow64Error> {
     // SAFETY: Caller guarantees `h` is valid for `PROCESS_VM_READ`.
     unsafe { read_bytes::<4>(h, addr).map(u32::from_le_bytes) }
 }
 
 /// # Safety
 /// `h` must be a valid process handle with `PROCESS_VM_READ` access.
-unsafe fn read_u16(h: HANDLE, addr: u32) -> Result<u16, String> {
+unsafe fn read_u16(h: HANDLE, addr: u32) -> Result<u16, Wow64Error> {
     // SAFETY: Caller guarantees `h` is valid for `PROCESS_VM_READ`.
     unsafe { read_bytes::<2>(h, addr).map(u16::from_le_bytes) }
 }
 
 /// # Safety
 /// `h` must be a valid process handle with `PROCESS_VM_READ` access.
-unsafe fn read_cstr(h: HANDLE, addr: u32) -> Result<String, String> {
+unsafe fn read_cstr(h: HANDLE, addr: u32) -> Result<String, Wow64Error> {
     let mut out = Vec::with_capacity(32);
     for i in 0..260u32 {
         let Some(p) = addr.checked_add(i) else { break };
@@ -560,7 +581,7 @@ unsafe fn hide_import(
     base: u32,
     lfanew: u32,
     dll_name: &str,
-) -> Result<Option<HiddenImport>, String> {
+) -> Result<Option<HiddenImport>, Wow64Error> {
     // SAFETY: Caller guarantees `h` is a valid suspended process handle with VM read/write/op
     // access and `base`/`lfanew` point to its PE32 headers; `saved` is sized to `len` and
     // page protections are restored after each write.
@@ -568,9 +589,11 @@ unsafe fn hide_import(
         let coff = base
             .checked_add(lfanew)
             .and_then(|a| a.checked_add(4))
-            .ok_or("PE header overflow")?;
+            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
         let opt_size = read_u16(h, coff + 16)?;
-        let opt = coff.checked_add(20).ok_or("PE header overflow")?;
+        let opt = coff
+            .checked_add(20)
+            .ok_or_else(|| Wow64Error("PE header overflow".into()))?;
         if opt_size < 96 || read_u16(h, opt)? != 0x10b {
             return Ok(None);
         }
@@ -582,7 +605,9 @@ unsafe fn hide_import(
         if imp_rva == 0 {
             return Ok(None);
         }
-        let imp_base = base.checked_add(imp_rva).ok_or("import table overflow")?;
+        let imp_base = base
+            .checked_add(imp_rva)
+            .ok_or_else(|| Wow64Error("import table overflow".into()))?;
         let mut matches = Vec::new();
         let mut end = None;
         for i in 0..256u32 {
@@ -614,7 +639,7 @@ unsafe fn hide_import(
             ptr::null_mut(),
         ) == 0
         {
-            return Err(os_error("ReadProcessMemory(import descriptor)"));
+            return Err(Wow64Error(os_error("ReadProcessMemory(import descriptor)")));
         }
         let mut patched = Vec::with_capacity(len);
         for idx in first..=end {
@@ -633,7 +658,7 @@ unsafe fn hide_import(
             &mut old,
         ) == 0
         {
-            return Err(os_error("VirtualProtectEx(import descriptor)"));
+            return Err(Wow64Error(os_error("VirtualProtectEx(import descriptor)")));
         }
         let w = write_raw(h, addr, &patched);
         let mut cur = 0u32;
@@ -676,7 +701,7 @@ unsafe fn hide_import(
 /// # Safety
 /// `h` must be a valid handle to the same suspended process passed to `hide_import` with
 /// `PROCESS_VM_WRITE` and `PROCESS_VM_OPERATION` access.
-unsafe fn restore_import(h: HANDLE, hidden: &HiddenImport) -> Result<(), String> {
+unsafe fn restore_import(h: HANDLE, hidden: &HiddenImport) -> Result<(), Wow64Error> {
     // SAFETY: Caller guarantees `h` is the same process handle with VM write/op access and
     // `hidden` contains the original addresses and byte slices from `hide_import`.
     unsafe {
@@ -704,7 +729,9 @@ unsafe fn restore_import(h: HANDLE, hidden: &HiddenImport) -> Result<(), String>
             &mut old,
         ) == 0
         {
-            return Err(os_error("VirtualProtectEx(import descriptor restore)"));
+            return Err(Wow64Error(os_error(
+                "VirtualProtectEx(import descriptor restore)",
+            )));
         }
         let w = write_raw(h, hidden.addr, &hidden.saved);
         let mut cur = 0u32;
@@ -722,7 +749,7 @@ unsafe fn restore_import(h: HANDLE, hidden: &HiddenImport) -> Result<(), String>
 /// # Safety
 /// `h` must be a valid process handle with `PROCESS_VM_WRITE` access, and `addr` must be
 /// writable in the target process for `bytes.len()` bytes.
-unsafe fn write_raw(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
+unsafe fn write_raw(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), Wow64Error> {
     // SAFETY: `bytes` is valid for reads of `bytes.len()` bytes and caller guarantees `h`
     // and `addr` are valid for remote writes.
     unsafe {
@@ -734,7 +761,9 @@ unsafe fn write_raw(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
             ptr::null_mut(),
         ) == 0
         {
-            return Err(os_error("WriteProcessMemory(import descriptor)"));
+            return Err(Wow64Error(os_error(
+                "WriteProcessMemory(import descriptor)",
+            )));
         }
         Ok(())
     }
@@ -743,7 +772,7 @@ unsafe fn write_raw(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
 /// # Safety
 /// `h` must be a valid process handle with `PROCESS_VM_WRITE` and `PROCESS_VM_OPERATION`
 /// access, and `addr` must be writable/executable in the target process for `bytes.len()` bytes.
-unsafe fn write_code(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
+unsafe fn write_code(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), Wow64Error> {
     // SAFETY: `bytes` is valid for reads of `bytes.len()` bytes and caller guarantees `h`
     // and `addr` are valid for remote writes and instruction cache flushing.
     unsafe {
@@ -756,7 +785,7 @@ unsafe fn write_code(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
             ptr::null_mut(),
         ) == 0
         {
-            return Err(os_error("WriteProcessMemory(start code)"));
+            return Err(Wow64Error(os_error("WriteProcessMemory(start code)")));
         }
         FlushInstructionCache(h, p, bytes.len());
         Ok(())

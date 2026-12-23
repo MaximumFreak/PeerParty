@@ -45,6 +45,7 @@ peerparty_hook_window = { path = "../hook_window" }
 peerparty_hook_xboxlive = { path = "../hook_xboxlive" }
 peerparty_protocol = { path = "../protocol" }
 retour = { workspace = true }
+thiserror = { workspace = true }
 windows-sys = { workspace = true }
 
 [target.'cfg(windows)'.build-dependencies]

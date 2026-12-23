@@ -239,11 +239,19 @@ pub(super) fn compute_idle_wait_ms(next_repaint: Option<Instant>, now: Instant) 
 }
 
 /// Registers the shell window class, creates and shows the persistent Win32 shell window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ShellError {
+    #[error("failed to create PeerParty D3D11 shell window")]
+    CreateWindow,
+    #[error("failed to initialize Direct3D 11 compositor shell")]
+    InitD3d11,
+}
+
 fn create_shell_window(
     state: &Arc<ShellState>,
     couch: bool,
     saved_window: Option<WindowPlace>,
-) -> Result<(HWND, HICON, HICON), String> {
+) -> Result<(HWND, HICON, HICON), ShellError> {
     let class = wide("peerparty-shell");
     let title = wide("PeerParty");
     // SAFETY: Passing null returns the current process module handle.
@@ -314,7 +322,7 @@ fn create_shell_window(
                 DestroyIcon(icon_small);
             }
         }
-        return Err("failed to create PeerParty D3D11 shell window".into());
+        return Err(ShellError::CreateWindow);
     }
     set_dark_titlebar(hwnd);
     if !couch {
@@ -357,7 +365,7 @@ fn create_shell_window(
 }
 
 /// Runs PeerParty's Unified Win32 + D3D11 GPU Compositor Shell.
-pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
+pub fn run(after_update: bool, moved: bool) -> Result<(), ShellError> {
     if !platform::first_instance(after_update) {
         return Ok(());
     }
@@ -398,7 +406,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 DestroyIcon(icon_small);
             }
         }
-        return Err("failed to initialize Direct3D 11 compositor shell".to_string());
+        return Err(ShellError::InitD3d11);
     };
     initial_gpu.set_transparency(false);
     *state.gpu.lock() = Some(initial_gpu);

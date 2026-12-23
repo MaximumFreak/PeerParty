@@ -60,8 +60,17 @@ pub(super) fn create_ticket(body: &Json) -> (u16, String) {
     let give_up = body.get("GiveUpAfterSeconds").as_f64().unwrap_or(120.0);
     match open_ticket(queue, &entity_id(), &data, give_up) {
         Ok(id) => ok(Json::obj(vec![("TicketId", Json::str(id))])),
-        Err(e) => error(400, "MatchmakingTicketCreationFailed", 2000, &e),
+        Err(e) => error(400, "MatchmakingTicketCreationFailed", 2000, &e.to_string()),
     }
+}
+
+/// Error returned when creating a PlayFab matchmaking ticket fails.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OpenTicketError {
+    #[error("no LAN")]
+    NoLan,
+    #[error("{0}")]
+    Lan(String),
 }
 
 /// A ticket's progress, for the PlayFab Multiplayer library's matchmaking (pfmp.rs).
@@ -79,9 +88,9 @@ pub(crate) fn open_ticket(
     entity: &str,
     data: &str,
     give_up: f64,
-) -> Result<String, String> {
+) -> Result<String, OpenTicketError> {
     let Some(lan) = net::lan() else {
-        return Err("no LAN".into());
+        return Err(OpenTicketError::NoLan);
     };
     net::subscribe(Front::PlayFab);
     let give_up = if give_up.is_finite() && give_up > 0.0 {
@@ -114,7 +123,8 @@ pub(crate) fn open_ticket(
             public: true,
         });
     }
-    lan.create_lobby(lobby).map_err(|e| format!("{e:?}"))?;
+    lan.create_lobby(lobby)
+        .map_err(|e| OpenTicketError::Lan(format!("{e:?}")))?;
     log!("playfab ticket {id} queue={queue} data={data}");
     crate::playfab::lock_sdk(&STATE, "playfab.api.state")
         .tickets

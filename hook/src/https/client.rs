@@ -321,10 +321,45 @@ pub struct Waits {
     pub answer: Duration,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum HttpClientError {
+    #[error("{0}")]
+    Spawn(std::io::Error),
+    #[error("no answer in {0} s")]
+    Timeout(u64),
+    #[error("lookup: {0}")]
+    Lookup(std::io::Error),
+    #[error("no IPv4 address")]
+    NoIpv4,
+    #[error("the name points at this PC")]
+    LocalAddress,
+    #[error("connect to {addr}: {err}")]
+    Connect {
+        addr: std::net::SocketAddr,
+        err: std::io::Error,
+    },
+    #[error("TLS: {0}")]
+    Tls(String),
+    #[error("send: {0}")]
+    Send(std::io::Error),
+    #[error("receive: {0}")]
+    Receive(std::io::Error),
+    #[error("answer too long")]
+    AnswerTooLong,
+    #[error("not an HTTP answer")]
+    NotHttp,
+    #[error("truncated HTTP answer")]
+    Truncated,
+}
+
 /// The game's request passed on to the real `host`, unchanged but for the headers about
 /// the connection: (status, body). It runs on a thread of its own, whose lookups aren't
 /// redirected (dns.rs), and the caller waits at most `waits.answer`.
-pub fn pass_on(host: &'static str, req: &Request, waits: Waits) -> Result<(u16, String), String> {
+pub fn pass_on(
+    host: &'static str,
+    req: &Request,
+    waits: Waits,
+) -> Result<(u16, String), HttpClientError> {
     let raw = request_bytes(host, req);
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -333,9 +368,9 @@ pub fn pass_on(host: &'static str, req: &Request, waits: Waits) -> Result<(u16, 
             crate::net::dns::bypass_this_thread();
             let _ = tx.send(exchange(host, &raw, waits));
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(HttpClientError::Spawn)?;
     rx.recv_timeout(waits.answer)
-        .unwrap_or_else(|_| Err(format!("no answer in {} s", waits.answer.as_secs())))
+        .unwrap_or(Err(HttpClientError::Timeout(waits.answer.as_secs())))
 }
 
 /// The game's request as it goes to `host`.
@@ -370,26 +405,27 @@ pub fn request_bytes(host: &str, req: &Request) -> Vec<u8> {
 }
 
 /// Sends `raw` to `host` on port 443 and reads the whole answer: (status, body).
-pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), String> {
+pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), HttpClientError> {
     let deadline = Instant::now() + waits.answer;
     let addr = (host, 443)
         .to_socket_addrs()
-        .map_err(|e| format!("lookup: {e}"))?
+        .map_err(HttpClientError::Lookup)?
         .find(|a| a.is_ipv4())
-        .ok_or("no IPv4 address")?;
+        .ok_or(HttpClientError::NoIpv4)?;
     if addr.ip().is_loopback() || addr.ip().is_unspecified() {
-        return Err("the name points at this PC".into());
+        return Err(HttpClientError::LocalAddress);
     }
     let sock = TcpStream::connect_timeout(&addr, waits.connect)
-        .map_err(|e| format!("connect to {addr}: {e}"))?;
+        .map_err(|err| HttpClientError::Connect { addr, err })?;
     let rem = deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
-        .ok_or_else(|| format!("no answer in {} s", waits.answer.as_secs()))?;
+        .ok_or(HttpClientError::Timeout(waits.answer.as_secs()))?;
     let _ = sock.set_read_timeout(Some(rem));
     let _ = sock.set_write_timeout(Some(rem));
-    let mut tls = TlsStream::connect(sock, host).map_err(|e| format!("TLS: {e}"))?;
-    tls.write_all(raw).map_err(|e| format!("send: {e}"))?;
+    let mut tls =
+        TlsStream::connect(sock, host).map_err(|e| HttpClientError::Tls(e.to_string()))?;
+    tls.write_all(raw).map_err(HttpClientError::Send)?;
     let head_request = raw
         .get(..5)
         .is_some_and(|p| p.eq_ignore_ascii_case(b"HEAD "));
@@ -400,7 +436,7 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), S
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
         else {
-            return Err(format!("no answer in {} s", waits.answer.as_secs()));
+            return Err(HttpClientError::Timeout(waits.answer.as_secs()));
         };
         let _ = tls.set_read_timeout(Some(rem));
         match tls.read(&mut chunk) {
@@ -419,19 +455,19 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), S
                 // A close-delimited answer may end with a reset; a framed one is checked below.
                 break;
             }
-            Err(e) => return Err(format!("receive: {e}")),
+            Err(e) => return Err(HttpClientError::Receive(e)),
         }
         if got.len() > MAX_ANSWER {
-            return Err("answer too long".into());
+            return Err(HttpClientError::AnswerTooLong);
         }
         if parse_response_framed(&got, head_request).is_some_and(|(_, _, complete, _)| complete) {
             break;
         }
     }
     let (status, body, complete, framed) =
-        parse_response_framed(&got, head_request).ok_or("not an HTTP answer")?;
+        parse_response_framed(&got, head_request).ok_or(HttpClientError::NotHttp)?;
     if framed && !complete {
-        return Err("truncated HTTP answer".into());
+        return Err(HttpClientError::Truncated);
     }
     Ok((status, body))
 }

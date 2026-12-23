@@ -268,8 +268,29 @@ impl TlsState {
 
 pub(super) static STATE: TlsState = TlsState::new();
 
-pub(super) fn os_error(what: &str) -> String {
-    format!("{what}: {}", io::Error::last_os_error())
+#[derive(Debug, thiserror::Error)]
+pub(super) enum TlsError {
+    #[error("{what}: {err}")]
+    Os { what: &'static str, err: io::Error },
+    #[error(
+        "WaitForSingleObject({CONTAINER_MUTEX}) timed out after {CONTAINER_MUTEX_TIMEOUT_MS}ms"
+    )]
+    MutexTimeout,
+    #[error("WaitForSingleObject({CONTAINER_MUTEX}) failed ({wait:#x}): {err}")]
+    MutexWait { wait: u32, err: io::Error },
+    #[error("CryptAcquireContext: {0}")]
+    CryptAcquireContext(io::Error),
+    #[error("CertCreateSelfSignCertificate(RootCA) made an empty certificate")]
+    EmptyRootCert,
+    #[error("AcquireCredentialsHandle {0}")]
+    AcquireCredentials(String),
+}
+
+pub(super) fn os_error(what: &'static str) -> TlsError {
+    TlsError::Os {
+        what,
+        err: io::Error::last_os_error(),
+    }
 }
 
 /// The single per-process session Root CA, created once on first use.
@@ -383,7 +404,7 @@ pub fn ready() -> bool {
 struct KeyContainerLock(HANDLE);
 
 impl KeyContainerLock {
-    fn acquire() -> Result<Option<Self>, String> {
+    fn acquire() -> Result<Option<Self>, TlsError> {
         let name = wide(CONTAINER_MUTEX);
         // SAFETY: `name` is a NUL-terminated UTF-16 mutex name.
         let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
@@ -404,16 +425,12 @@ impl KeyContainerLock {
         } else if wait == WAIT_TIMEOUT {
             // SAFETY: `handle` is an owned mutex handle closed once on timeout.
             unsafe { CloseHandle(handle) };
-            Err(format!(
-                "WaitForSingleObject({CONTAINER_MUTEX}) timed out after {CONTAINER_MUTEX_TIMEOUT_MS}ms"
-            ))
+            Err(TlsError::MutexTimeout)
         } else {
             let err = io::Error::last_os_error();
             // SAFETY: `handle` is an owned mutex handle closed once on failure.
             unsafe { CloseHandle(handle) };
-            Err(format!(
-                "WaitForSingleObject({CONTAINER_MUTEX}) failed ({wait:#x}): {err}"
-            ))
+            Err(TlsError::MutexWait { wait, err })
         }
     }
 }
@@ -436,7 +453,7 @@ impl Drop for Prov {
     }
 }
 
-fn acquire_key_provider() -> Result<Prov, String> {
+fn acquire_key_provider() -> Result<Prov, TlsError> {
     let container = wide(CONTAINER);
     let mut prov = 0usize;
     // SAFETY: `container` and `MS_ENH_RSA_AES_PROV_W` are NUL-terminated UTF-16; `prov` and `key` are valid writable locals; `key` is destroyed before return.
@@ -456,7 +473,7 @@ fn acquire_key_provider() -> Result<Prov, String> {
         if !open(&mut prov, 0) && !open(&mut prov, CRYPT_NEWKEYSET) {
             let made = io::Error::last_os_error();
             if made.raw_os_error() != Some(NTE_EXISTS) || !open(&mut prov, 0) {
-                return Err(format!("CryptAcquireContext: {made}"));
+                return Err(TlsError::CryptAcquireContext(made));
             }
             log!("https: another process made the key set at the same moment; using it");
         }
@@ -472,7 +489,7 @@ fn acquire_key_provider() -> Result<Prov, String> {
     }
 }
 
-fn encode_x500_name(subject_str: &str) -> Result<Vec<u8>, String> {
+fn encode_x500_name(subject_str: &str) -> Result<Vec<u8>, TlsError> {
     let subject = wide(subject_str);
     let mut name_len = 0u32;
     // SAFETY: `subject` is NUL-terminated UTF-16; first call queries required length, second writes into `name`.
@@ -507,7 +524,7 @@ fn encode_x500_name(subject_str: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-fn encode_san_extension(dns_names: &[String]) -> Result<Vec<u8>, String> {
+fn encode_san_extension(dns_names: &[String]) -> Result<Vec<u8>, TlsError> {
     let mut dns: Vec<Vec<u16>> = dns_names.iter().map(|n| wide(n)).collect();
     let mut entries: Vec<CERT_ALT_NAME_ENTRY> = dns
         .iter_mut()
@@ -555,7 +572,7 @@ fn encode_san_extension(dns_names: &[String]) -> Result<Vec<u8>, String> {
     }
 }
 
-fn make_root_ca() -> Result<RootCa, String> {
+fn make_root_ca() -> Result<RootCa, TlsError> {
     let _container_lock = KeyContainerLock::acquire()?;
     let prov = acquire_key_provider()?;
 
@@ -673,7 +690,7 @@ fn make_root_ca() -> Result<RootCa, String> {
     } {
         // SAFETY: `context` is valid and owned by this function; we return immediately after.
         unsafe { CertFreeCertificateContext(context) };
-        return Err("CertCreateSelfSignCertificate(RootCA) made an empty certificate".into());
+        return Err(TlsError::EmptyRootCert);
     }
     // SAFETY: `pbCertEncoded` was just checked non-null and `cbCertEncoded` non-zero.
     let encoded = unsafe {
@@ -729,7 +746,7 @@ pub(super) fn make_leaf_cert(
     ca: &RootCa,
     subject_cn: &str,
     dns_names: &[String],
-) -> Result<Cert, String> {
+) -> Result<Cert, TlsError> {
     let _container_lock = KeyContainerLock::acquire()?;
     let prov = acquire_key_provider()?;
 
@@ -880,7 +897,7 @@ pub(super) fn make_leaf_cert(
     if rc != SEC_E_OK {
         // SAFETY: `context` is valid and owned by this function on error.
         unsafe { CertFreeCertificateContext(context) };
-        return Err(format!("AcquireCredentialsHandle {rc:#x}"));
+        return Err(TlsError::AcquireCredentials(format!("{rc:#x}")));
     }
     Ok(Cert {
         context,

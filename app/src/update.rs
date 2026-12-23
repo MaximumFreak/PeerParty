@@ -319,21 +319,25 @@ pub fn check_in_background(channel: Channel, wake: impl Fn() + Send + 'static) {
     }
 }
 
-fn latest(channel: Channel) -> Result<Option<Release>, String> {
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct UpdateError(pub(crate) String);
+
+fn latest(channel: Channel) -> Result<Option<Release>, UpdateError> {
     let body = crate::backend::http::get(
         &channel_url(channel),
         "application/vnd.github+json",
         1 << 20,
     )
-    .map_err(|e| t!("update.err_reach", error = e))?;
-    let json: serde_json::Value =
-        serde_json::from_slice(&body).map_err(|_| t!("update.err_answer"))?;
+    .map_err(|e| UpdateError(t!("update.err_reach", error = e)))?;
+    let json: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| UpdateError(t!("update.err_answer").to_string()))?;
     let (mut r, sums) = match channel {
         Channel::Stable => parse(&json, false),
         Channel::Beta => pick_beta(&json),
         Channel::Nightly => parse(&json, true),
     }
-    .ok_or_else(|| t!("update.err_no_release"))?;
+    .ok_or_else(|| UpdateError(t!("update.err_no_release").to_string()))?;
 
     let is_new = match channel {
         Channel::Stable | Channel::Beta => newer(&r.version, env!("CARGO_PKG_VERSION")),
@@ -601,11 +605,13 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 /// Whether `file` is `r`'s release asset: valid magic header, the release's SHA-256,
 /// and its size when GitHub gave one.
-fn verify(r: &Release, file: &Path) -> Result<(), String> {
+fn verify(r: &Release, file: &Path) -> Result<(), UpdateError> {
     let want = r.expected.as_ref().ok_or_else(|| {
-        r.why
-            .clone()
-            .unwrap_or_else(|| t!("update.cant_check").to_string())
+        UpdateError(
+            r.why
+                .clone()
+                .unwrap_or_else(|| t!("update.cant_check").to_string()),
+        )
     })?;
     let is_valid = if cfg!(target_os = "linux") {
         let mut head = [0u8; 4];
@@ -620,13 +626,14 @@ fn verify(r: &Release, file: &Path) -> Result<(), String> {
             .is_ok()
             && head == *b"MZ"
     };
-    let (sha, size) = release::sha256_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let (sha, size) =
+        release::sha256_file(file).map_err(|e| UpdateError(format!("{}: {e}", file.display())))?;
     if !is_valid || want.size.is_some_and(|s| s != size) || sha != want.sha256 {
-        return Err(t!(
+        return Err(UpdateError(t!(
             "update.err_mismatch",
             file = file.display(),
             version = r.version
-        ));
+        )));
     }
     Ok(())
 }

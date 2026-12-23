@@ -49,17 +49,37 @@ fn is_x86(process: usize) -> Option<bool> {
     Some(proc_machine == 0x014c)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum InjectError {
+    #[error("no PEERPARTY_EXE to attach to child")]
+    MissingExe,
+    #[error("running peerparty --attach: {0}")]
+    SpawnAttach(std::io::Error),
+    #[error("peerparty --attach failed ({0})")]
+    AttachFailed(std::process::ExitStatus),
+    #[error("its bitness is unknown")]
+    UnknownBitness,
+    #[error("own path unknown")]
+    OwnPathUnknown,
+    #[error("writing the path failed: {0}")]
+    WritePath(std::io::Error),
+    #[error("no LoadLibraryW")]
+    NoLoadLibraryW,
+    #[error("QueueUserAPC failed: {0}")]
+    QueueApc(std::io::Error),
+}
+
 /// Has `peerparty.exe --attach` inject the hook into the suspended child (used for
 /// cross-bitness children and 32-bit children needing an `xlive.dll` import bypass).
 /// Always passes `--keep-suspended` so `create_hook` can set up hand-over before the
 /// sole `ResumeThread`.
-fn attach_from_outside(pi: &ProcessInformation) -> Result<(), String> {
+fn attach_from_outside(pi: &ProcessInformation) -> Result<(), InjectError> {
     use std::os::windows::process::CommandExt;
     let exe = crate::config::HookConfig::global()
         .process
         .exe
         .clone()
-        .ok_or("no PEERPARTY_EXE to attach to child")?;
+        .ok_or(InjectError::MissingExe)?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args([
         "--attach",
@@ -72,11 +92,11 @@ fn attach_from_outside(pi: &ProcessInformation) -> Result<(), String> {
     let status = cmd
         .creation_flags(CREATE_NO_WINDOW)
         .status()
-        .map_err(|e| format!("running peerparty --attach: {e}"))?;
+        .map_err(InjectError::SpawnAttach)?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("peerparty --attach failed ({status})"))
+        Err(InjectError::AttachFailed(status))
     }
 }
 
@@ -209,18 +229,18 @@ fn needs_xlive_bypass(image: &str) -> bool {
 
 /// Queues `LoadLibraryW(<this DLL>)` on the suspended child's main thread (a child of
 /// our own bitness), or has the launcher inject the hook (`attach_from_outside`).
-pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String> {
+pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), InjectError> {
     use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx,
     };
     use windows_sys::Win32::System::Threading::QueueUserAPC;
-    let child_x86 = is_x86(pi.process).ok_or("its bitness is unknown")?;
+    let child_x86 = is_x86(pi.process).ok_or(InjectError::UnknownBitness)?;
     if child_x86 != cfg!(target_arch = "x86") || (child_x86 && needs_xlive_bypass(image)) {
         return attach_from_outside(pi);
     }
-    let path = own_path().ok_or("own path unknown")?;
+    let path = own_path().ok_or(InjectError::OwnPathUnknown)?;
     let bytes: Vec<u8> = path.iter().flat_map(|u| u.to_le_bytes()).collect();
     // SAFETY: `pi.process` is a valid suspended child process handle with `PROCESS_VM_OPERATION` access.
     let remote = unsafe {
@@ -233,10 +253,7 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
         )
     };
     if remote.is_null() {
-        return Err(format!(
-            "writing the path failed: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(InjectError::WritePath(std::io::Error::last_os_error()));
     }
     let free_remote = || {
         // SAFETY: `remote` was allocated by `VirtualAllocEx` in `pi.process` and is freed only on failure paths before APC execution.
@@ -257,7 +274,7 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
     {
         let err = std::io::Error::last_os_error();
         free_remote();
-        return Err(format!("writing the path failed: {err}"));
+        return Err(InjectError::WritePath(err));
     }
     let k32: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
     // SAFETY: `k32` and the procedure name are NUL-terminated; `GetModuleHandleW` returns a valid module or null.
@@ -268,7 +285,7 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
         )
     }) else {
         free_remote();
-        return Err("no LoadLibraryW".into());
+        return Err(InjectError::NoLoadLibraryW);
     };
     // SAFETY: `LoadLibraryW` accepts a single pointer-sized argument (`*const u16`) matching `PAPCFUNC`'s ABI.
     let apc: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(load) };
@@ -276,7 +293,7 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String>
     if unsafe { QueueUserAPC(Some(apc), pi.thread as _, remote as usize) } == 0 {
         let err = std::io::Error::last_os_error();
         free_remote();
-        return Err(format!("QueueUserAPC failed: {err}"));
+        return Err(InjectError::QueueApc(err));
     }
     Ok(())
 }

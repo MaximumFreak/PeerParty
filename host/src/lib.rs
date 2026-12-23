@@ -206,12 +206,12 @@ pub(crate) use session_util::{
 pub use session_util::{COUCH_DEFAULT_CHORD, is_couch_session, print_pads};
 use session_util::{down, draws_inside, firewall_row, game_title, pads_let_go};
 
-pub use session_launch::RECORD_FOR;
 use session_launch::usable_hotkeys;
 pub use session_launch::{
     PendingSpawner, PrewarmedInput, SessionLaunch, SessionLook, create_input_block_for_slot,
     initial_session_monitors, run, run_session,
 };
+pub use session_launch::{RECORD_FOR, SessionSpawnError};
 
 pub use peerparty_rt::shell_state::{StopCopy, close_session};
 

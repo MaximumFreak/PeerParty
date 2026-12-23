@@ -804,7 +804,7 @@ pub fn start_session(
         let ctx = ctx.clone();
         Box::new(move |slot, pane, virt, initial_snap| {
             ctx.spawn_slot(slot, pane, virt, initial_snap)
-                .map_err(|e| e.to_string())
+                .map_err(|e| host::SessionSpawnError(e.to_string()))
         }) as host::PendingSpawner
     });
 

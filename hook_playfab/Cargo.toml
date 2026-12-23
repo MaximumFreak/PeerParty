@@ -10,6 +10,7 @@ publish = false
 peerparty_core = { path = "../core" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_voice = { path = "../hook_voice" }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 peerparty_core = { path = "../core", features = ["test-util"] }

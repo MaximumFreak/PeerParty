@@ -99,7 +99,7 @@ impl HttpsHost for HookHost {
             connect: waits.connect,
             answer: waits.answer,
         };
-        https::client::pass_on(host, req, w)
+        https::client::pass_on(host, req, w).map_err(|e| e.to_string())
     }
 
     fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool {

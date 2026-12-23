@@ -31,6 +31,7 @@ image = { workspace = true, features = ["jpeg", "png"] }
 rfd = "0.17"
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 
 # The Win32 side (backend/windows, platform/windows.rs, host's windows and hooks).
 [target.'cfg(windows)'.dependencies]

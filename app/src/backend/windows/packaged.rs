@@ -229,7 +229,11 @@ const IID_IAPPLICATION_ACTIVATION_MANAGER: Guid = Guid(
     [0xba, 0x1d, 0x9d, 0xec, 0xde, 0x89, 0x4a, 0x3d],
 );
 
-fn create(clsid: &Guid, iid: &Guid) -> Result<usize, String> {
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct PackagedError(pub String);
+
+fn create(clsid: &Guid, iid: &Guid) -> Result<usize, PackagedError> {
     use windows_sys::Win32::System::Com::{
         CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     };
@@ -248,7 +252,7 @@ fn create(clsid: &Guid, iid: &Guid) -> Result<usize, String> {
         )
     };
     if hr < 0 || obj.is_null() {
-        return Err(format!("CoCreateInstance failed ({hr:#x})"));
+        return Err(PackagedError(format!("CoCreateInstance failed ({hr:#x})")));
     }
     Ok(obj as usize)
 }
@@ -260,7 +264,7 @@ pub fn start(
     peerparty: &Path,
     args: &str,
     env: &[(String, String)],
-) -> Result<u32, String> {
+) -> Result<u32, PackagedError> {
     let debug = create(&CLSID_PACKAGE_DEBUG_SETTINGS, &IID_IPACKAGE_DEBUG_SETTINGS)?;
     let command = wide(format!("\"{}\" --attach", peerparty.display()));
     let mut block: Vec<u16> = Vec::new();
@@ -280,10 +284,10 @@ pub fn start(
     );
     if hr < 0 {
         vcall!(debug, 2, fn() -> u32);
-        return Err(format!(
+        return Err(PackagedError(format!(
             "couldn't arrange for peerparty to start with {} ({hr:#x}); is it installed?",
             pkg.full_name
-        ));
+        )));
     }
     let result = (|| {
         let manager = create(
@@ -304,7 +308,10 @@ pub fn start(
         );
         vcall!(manager, 2, fn() -> u32);
         if hr < 0 {
-            return Err(format!("starting {} failed ({hr:#x})", pkg.aumid));
+            return Err(PackagedError(format!(
+                "starting {} failed ({hr:#x})",
+                pkg.aumid
+            )));
         }
         Ok(pid)
     })();
@@ -429,7 +436,7 @@ fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> 
 /// `--attach -p <pid> -tid <tid>`: Windows runs this for a packaged game's first
 /// process (start() above), and the hook runs it for a child of the other bitness,
 /// which it can't inject itself (a 32-bit starter of a 64-bit game).
-pub fn attach(args: &[String]) -> Result<u32, String> {
+pub fn attach(args: &[String]) -> Result<u32, PackagedError> {
     use windows_sys::Win32::System::Threading::*;
     let value = |flag: &str| {
         args.iter()
@@ -437,7 +444,10 @@ pub fn attach(args: &[String]) -> Result<u32, String> {
             .and_then(|i| args.get(i + 1))
             .and_then(|v| v.parse::<u32>().ok())
     };
-    let (pid, tid) = (value("-p").ok_or("no -p")?, value("-tid").ok_or("no -tid")?);
+    let (pid, tid) = (
+        value("-p").ok_or_else(|| PackagedError("no -p".to_string()))?,
+        value("-tid").ok_or_else(|| PackagedError("no -tid".to_string()))?,
+    );
     // SAFETY: `OpenProcess` takes plain integer flags and PID; result is null-checked below.
     let process = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, pid) };
     // SAFETY: `OpenThread` takes plain integer flags and TID; result is null-checked below.
@@ -450,7 +460,7 @@ pub fn attach(args: &[String]) -> Result<u32, String> {
                 unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
             }
         }
-        return Err(format!("couldn't open process {pid}: {e}"));
+        return Err(PackagedError(format!("couldn't open process {pid}: {e}")));
     }
     let (mut machine, mut native) = (0u16, 0u16);
     // SAFETY: `process` is valid and `machine`/`native` are valid writable out-params.
@@ -464,13 +474,16 @@ pub fn attach(args: &[String]) -> Result<u32, String> {
     };
     let hide_xlive = x86 && should_hide_xlive_attach(process);
     // SAFETY: `pi` contains valid suspended process/thread handles opened with full access above.
-    let result = crate::hooks::extract(x86).and_then(|dll| unsafe {
-        if x86 {
-            super::wow64::inject(&pi, &dll, hide_xlive)
-        } else {
-            super::launch::inject_x64(&pi, &dll)
-        }
-    });
+    let result = crate::hooks::extract(x86)
+        .map_err(|e| PackagedError(e.to_string()))
+        .and_then(|dll| unsafe {
+            if x86 {
+                super::wow64::inject(&pi, &dll, hide_xlive)
+                    .map_err(|e| PackagedError(e.to_string()))
+            } else {
+                super::launch::inject_x64(&pi, &dll).map_err(|e| PackagedError(e.to_string()))
+            }
+        });
     // The hook's child following (hook/src/child.rs) asks for this when the program
     // that started the child wanted it suspended.
     if !args.iter().any(|a| a == "--keep-suspended") {

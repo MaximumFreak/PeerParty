@@ -666,7 +666,7 @@ pub(super) fn legacy_version(l: &Legacy, real: usize) -> Option<&str> {
             log!("steam-lan {}: its object's methods are steam_api's own in {v}'s order, so it's taken as {v}", l.export);
             return Some(v);
         }
-        let why = rtti.err().unwrap_or_default();
+        let why = rtti.err().map(|e| e.to_string()).unwrap_or_default();
         log!("steam-lan {}: can't tell which {} version its object is ({why}), so it's left as is", l.export, l.family);
         None
     })
@@ -714,13 +714,32 @@ pub(super) fn version_of_class(decorated: &str) -> Option<&'static str> {
     layout(&format!("{family}{digits:0>3}")).map(|(v, _)| v)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RttiVersionError {
+    #[error("no MSVC RTTI behind its vtable")]
+    NoRtti,
+    #[error("its class ({class}) names no {family} version")]
+    NoMatchingFamily { class: String, family: String },
+    #[error("its classes name {0}")]
+    AmbiguousClasses(String),
+    #[error("its class is {version}'s, but its vtable has {got} methods, not {want}")]
+    VtableLenMismatch {
+        version: &'static str,
+        got: usize,
+        want: usize,
+    },
+}
+
 /// The version of `family` an MSVC-built object says it is: its class's name, or a base
 /// class's, from the RTTI beside its vtable ("SteamMatchmaking9" is SteamMatchMaking009).
 /// Taken only when exactly one version of `family` is named, and, where the vtable's end
 /// can be seen (the next vtable's RTTI), when its length is that version's.
-pub(super) fn version_from_rtti(real: usize, family: &str) -> Result<&'static str, String> {
+pub(super) fn version_from_rtti(
+    real: usize,
+    family: &str,
+) -> Result<&'static str, RttiVersionError> {
     // SAFETY: `rtti::class_names` guards every pointer dereference with `readable` checks.
-    let names = unsafe { rtti::class_names(real) }.ok_or("no MSVC RTTI behind its vtable")?;
+    let names = unsafe { rtti::class_names(real) }.ok_or(RttiVersionError::NoRtti)?;
     let mut found: Vec<&'static str> = names
         .iter()
         .filter_map(|n| version_of_class(n))
@@ -731,19 +750,21 @@ pub(super) fn version_from_rtti(real: usize, family: &str) -> Result<&'static st
     let v = match found.as_slice() {
         [v] => *v,
         [] => {
-            return Err(format!(
-                "its class ({}) names no {family} version",
-                names.first().map_or("?", |n| n.as_str())
-            ));
+            return Err(RttiVersionError::NoMatchingFamily {
+                class: names.first().map_or("?", |n| n.as_str()).to_string(),
+                family: family.to_string(),
+            });
         }
-        many => return Err(format!("its classes name {}", many.join(", "))),
+        many => return Err(RttiVersionError::AmbiguousClasses(many.join(", "))),
     };
     let want = layout(v).map_or(0, |(_, n)| n.len());
     // SAFETY: `rtti::vtable_len` guards every pointer dereference with `readable` checks.
     match unsafe { rtti::vtable_len(real) } {
-        Some(n) if n != want => Err(format!(
-            "its class is {v}'s, but its vtable has {n} methods, not {want}"
-        )),
+        Some(n) if n != want => Err(RttiVersionError::VtableLenMismatch {
+            version: v,
+            got: n,
+            want,
+        }),
         _ => Ok(v),
     }
 }

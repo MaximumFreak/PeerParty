@@ -6,6 +6,11 @@ use super::*;
 use peerparty_rt::launch_types::InstanceInputs;
 use peerparty_rt::store::Prefs;
 
+/// Error returned by a [`PendingSpawner`] callback when spawning a staggered session copy fails.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{0}")]
+pub struct SessionSpawnError(pub String);
+
 /// Spawns copy `slot` (1..N) when the session host's launch stagger gate fires.
 pub type PendingSpawner = Box<
     dyn FnMut(
@@ -13,7 +18,7 @@ pub type PendingSpawner = Box<
         Option<PaneRect>,
         Option<(u32, u32)>,
         Option<peerparty_protocol::input_shm::InputSnapshot>,
-    ) -> Result<SessionLaunch, String>,
+    ) -> Result<SessionLaunch, SessionSpawnError>,
 >;
 
 /// Pre-launch scanned controller hub and seat layout built before starting copy 0,

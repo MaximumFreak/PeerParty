@@ -176,19 +176,23 @@ fn listing(items: &[(String, Json)], keys: &[String], with_value: bool) -> Reply
     )
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct WriteLockConflict(String);
+
 /// Sets one item; Err(key) on a write-lock conflict.
 fn set(
     items: &mut Vec<(String, Json)>,
     key: &str,
     value: Json,
     lock: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, WriteLockConflict> {
     let now = now_iso();
     let fresh = random_text(32, LOCK_ALPHABET);
     match items.iter_mut().find(|(k, _)| k == key) {
         Some((_, item)) => {
             if lock.is_some_and(|l| !l.is_empty() && Some(l) != item.get("writeLock").as_str()) {
-                return Err(key.to_string());
+                return Err(WriteLockConflict(key.to_string()));
             }
             let created = item.get("created").clone();
             *item = Json::obj(vec![
@@ -200,7 +204,7 @@ fn set(
         }
         None => {
             if lock.is_some_and(|l| !l.is_empty()) {
-                return Err(key.to_string());
+                return Err(WriteLockConflict(key.to_string()));
             }
             items.push((
                 key.to_string(),
@@ -332,7 +336,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                         Json::obj(vec![("writeLock", Json::str(lock))]).to_string(),
                     )
                 }
-                Err(k) => conflict(&k),
+                Err(k) => conflict(&k.0),
             }
         }
         ("POST", ["item-batch"]) if writable => {
@@ -350,7 +354,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                         ("key", Json::str(key)),
                         ("writeLock", Json::str(lock)),
                     ])),
-                    Err(k) => return conflict(&k),
+                    Err(k) => return conflict(&k.0),
                 }
             }
             items = next;

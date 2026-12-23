@@ -18,6 +18,7 @@ peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_window = { path = "../hook_window" }
 peerparty_protocol = { path = "../protocol" }
 retour = { workspace = true }
+thiserror = { workspace = true }
 windows-sys = { workspace = true }
 
 [dev-dependencies]

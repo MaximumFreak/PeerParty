@@ -14,6 +14,7 @@ peerparty_core = { path = "../core" }
 peerparty_protocol = { path = "../protocol" }
 retour = { workspace = true }
 sha2 = { workspace = true }
+thiserror = { workspace = true }
 windows-sys = { workspace = true }
 
 [lints]
