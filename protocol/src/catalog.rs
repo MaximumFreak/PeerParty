@@ -221,7 +221,7 @@ pub const SDKS: &[SdkEntry] = &[
         uses_https: true,
         ..sdk("colyseus", "Colyseus", env::MODE_COLYSEUS, AutoProbe::None)
     },
-    // Pragma Engine (*.pragma.gg / *.pragmaplatform.com) or custom hosts stand-in (hook_pragma/).
+    // Pragma Engine (*.pragma.gg / *.pragmaplatform.com / *.pragmaengine.com) or custom hosts stand-in (hook_pragma/).
     SdkEntry {
         layer: Some("pragma"),
         uses_https: true,
