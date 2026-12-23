@@ -2,6 +2,35 @@
 
 use super::*;
 
+/// Errors returned while decoding or delivering data-packet frames.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(in crate::inet) enum FrameError {
+    #[error("{LEAVING}")]
+    Leaving,
+    #[error("")]
+    Goodbye,
+    #[error("too much data before the tunnel's mesh connection was up")]
+    EarlyOverflow,
+    #[error("our mesh stopped taking the peer's data (send queue full)")]
+    SendQueueFull,
+    #[error("bad segment")]
+    BadSegment,
+    #[error("a segment bigger than any peerparty sends")]
+    SegmentTooBig,
+    #[error("bad ack")]
+    BadAck,
+    #[error("bad datagram")]
+    BadDatagram,
+    #[error("bad ping")]
+    BadPing,
+    #[error("bad pong")]
+    BadPong,
+    #[error("bad addresses")]
+    BadAddresses,
+    #[error(transparent)]
+    Hello(#[from] crate::hello::HelloError),
+}
+
 /// Delivers in-order stream bytes directly from a slice (zero intermediate `Vec<u8>` on the
 /// steady-state post-Hello path) into either `early` or the bridge's ring pipe.
 pub(super) fn deliver_bytes(
@@ -11,7 +40,7 @@ pub(super) fn deliver_bytes(
     early: &mut Vec<u8>,
     filter: &mut HelloRewriter,
     data: &[u8],
-) -> Result<(), String> {
+) -> Result<(), FrameError> {
     if data.is_empty() {
         return Ok(());
     }
@@ -22,7 +51,7 @@ pub(super) fn deliver_bytes(
             MAX_EARLY
         };
         if early.len() + data.len() > max {
-            return Err("too much data before the tunnel's mesh connection was up".into());
+            return Err(FrameError::EarlyOverflow);
         }
         early.extend_from_slice(data);
         return Ok(());
@@ -34,7 +63,7 @@ pub(super) fn deliver_bytes(
         match b.in_pipe.push_slice(out, crate::mesh::SEND_QUEUE_MAX) {
             Ok(()) => {}
             Err(PushError::Full) => {
-                return Err("our mesh stopped taking the peer's data (send queue full)".into());
+                return Err(FrameError::SendQueueFull);
             }
             Err(PushError::Closed) => {
                 // When our mesh already closed gracefully (`eof`), keep draining
@@ -48,14 +77,14 @@ pub(super) fn deliver_bytes(
     Ok(())
 }
 
-/// Handles a data packet's frames. `Err` ends the session (an empty one: a goodbye).
+/// Handles a data packet's frames. `Err` ends the session.
 pub(in crate::inet) fn frames(
     s: &mut Session,
     cx: &mut Ctx,
     mut p: &[u8],
     now: Instant,
     acts: &mut ActBuf,
-) -> Result<(), String> {
+) -> Result<(), FrameError> {
     // One pong per packet: a packet of nothing but pings would otherwise be thousands
     // of packets back, sealed and sent one by one under the sessions' lock.
     let mut ponged = false;
@@ -64,17 +93,17 @@ pub(in crate::inet) fn frames(
         match f {
             F_SEG => {
                 let Some((seq, rest)) = p.split_first_chunk::<4>() else {
-                    return Err("bad segment".into());
+                    return Err(FrameError::BadSegment);
                 };
                 let Some((len, rest)) = rest.split_first_chunk::<2>() else {
-                    return Err("bad segment".into());
+                    return Err(FrameError::BadSegment);
                 };
                 let seq = u32::from_le_bytes(*seq);
                 let len = u16::from_le_bytes(*len) as usize;
                 if len > stream::MAX_SEG_IN {
-                    return Err("a segment bigger than any peerparty sends".into());
+                    return Err(FrameError::SegmentTooBig);
                 }
-                let data = rest.get(..len).ok_or("bad segment")?;
+                let data = rest.get(..len).ok_or(FrameError::BadSegment)?;
                 p = &rest[len..];
                 let mode = s.mode;
                 let info = s.info.as_ref();
@@ -87,10 +116,10 @@ pub(in crate::inet) fn frames(
             }
             F_ACK => {
                 let Some((next, rest)) = p.split_first_chunk::<4>() else {
-                    return Err("bad ack".into());
+                    return Err(FrameError::BadAck);
                 };
                 let Some((sack, rest)) = rest.split_first_chunk::<8>() else {
-                    return Err("bad ack".into());
+                    return Err(FrameError::BadAck);
                 };
                 let next = u32::from_le_bytes(*next);
                 let sack = u64::from_le_bytes(*sack);
@@ -99,10 +128,10 @@ pub(in crate::inet) fn frames(
             }
             F_DGRAM => {
                 let Some((len, rest)) = p.split_first_chunk::<2>() else {
-                    return Err("bad datagram".into());
+                    return Err(FrameError::BadDatagram);
                 };
                 let len = u16::from_le_bytes(*len) as usize;
-                let data = rest.get(..len).ok_or("bad datagram")?;
+                let data = rest.get(..len).ok_or(FrameError::BadDatagram)?;
                 p = &rest[len..];
                 // A mesh datagram names its sender, and our mesh takes it at its word
                 // for this tunnel connection. Here is where it is known who sent it: the
@@ -119,7 +148,7 @@ pub(in crate::inet) fn frames(
             }
             F_PING => {
                 let Some((t, rest)) = p.split_first_chunk::<8>() else {
-                    return Err("bad ping".into());
+                    return Err(FrameError::BadPing);
                 };
                 p = rest;
                 if !std::mem::replace(&mut ponged, true) {
@@ -131,7 +160,7 @@ pub(in crate::inet) fn frames(
             }
             F_PONG => {
                 let Some((t, rest)) = p.split_first_chunk::<8>() else {
-                    return Err("bad pong".into());
+                    return Err(FrameError::BadPong);
                 };
                 let t = u64::from_le_bytes(*t);
                 p = rest;
@@ -139,8 +168,8 @@ pub(in crate::inet) fn frames(
                 s.rtt = now.duration_since(s.created).checked_sub(sent);
             }
             F_ADDRS6 => {
-                let n = *p.first().ok_or("bad addresses")? as usize;
-                let body = p.get(1..1 + n * 18).ok_or("bad addresses")?;
+                let n = *p.first().ok_or(FrameError::BadAddresses)? as usize;
+                let body = p.get(1..1 + n * 18).ok_or(FrameError::BadAddresses)?;
                 p = &p[1 + n * 18..];
                 if cx.sock6.is_some() {
                     let new_alt: Vec<SocketAddr> = body
@@ -175,9 +204,9 @@ pub(in crate::inet) fn frames(
             }
             F_CLOSE => {
                 return Err(if p.first() == Some(&CLOSE_LEAVING) {
-                    LEAVING.into()
+                    FrameError::Leaving
                 } else {
-                    String::new()
+                    FrameError::Goodbye
                 });
             }
             _ => return Ok(()), // a newer frame: skip the rest

@@ -40,7 +40,7 @@ pub(super) fn portmap_loop(weak: std::sync::Weak<Shared>) {
                 Some(mut m) => m.renew().map(|_| m),
                 None => match lan_ipv4() {
                     Some(ip) => portmap::map(ip, portmap::default_gateway(), local_port),
-                    None => Err("no LAN address".into()),
+                    None => Err(portmap::PortMapError::NoLanAddress),
                 },
             };
             let Some(sh) = weak.upgrade() else {
@@ -194,7 +194,7 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     // Port mapping: ask the router to forward the test port, then delete it.
     let pm = match lan_ipv4() {
         Some(ip) => portmap::map(ip, portmap::default_gateway(), p.local_port),
-        None => Err("no LAN address".into()),
+        None => Err(portmap::PortMapError::NoLanAddress),
     };
     p.lines.push(match pm {
         Ok(m) => {

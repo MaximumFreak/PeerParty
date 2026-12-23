@@ -239,15 +239,15 @@ impl Session {
                 alt_changed: self.alt_gen != alt_gen_before,
                 backlog: self.stream.backlog(),
             },
-            Err(reason) => {
+            Err(err) => {
                 let already_removed = std::mem::replace(&mut self.removed, true);
                 let bridge = self.bridge.take_bridge();
-                let leaving = reason == LEAVING;
+                let leaving = matches!(err, frames::FrameError::Leaving);
                 DataOutcome::Closed {
                     already_removed,
                     bridge,
                     leaving,
-                    reason,
+                    reason: err.to_string(),
                 }
             }
         }

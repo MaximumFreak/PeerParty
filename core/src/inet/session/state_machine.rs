@@ -695,7 +695,7 @@ impl Session {
     }
 
     /// In-order stream bytes from the peer, for our mesh (or kept until the bridge is up).
-    pub(in crate::inet) fn deliver(&mut self, data: &[u8]) -> Result<(), String> {
+    pub(in crate::inet) fn deliver(&mut self, data: &[u8]) -> Result<(), frames::FrameError> {
         frames::deliver_bytes(
             self.mode,
             self.info.as_ref(),

@@ -1952,6 +1952,7 @@ dependencies = [
  "peerparty_core",
  "peerparty_protocol",
  "sha2",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
  "x25519-dalek",
  "zeroize",
