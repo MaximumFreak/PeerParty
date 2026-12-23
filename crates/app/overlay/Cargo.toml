@@ -3,6 +3,7 @@ name = "peerparty_overlay"
 description = "In-game overlay state machine, navigation rows, and egui rendering for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

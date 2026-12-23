@@ -3,6 +3,7 @@ name = "peerparty_gfx"
 description = "D3D11/Vulkan split-screen compositing, DMA-BUF/SHM frame rings, tone mapping, pane geometry, and egui rendering for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -15,7 +16,15 @@ peerparty_vk_proto = { path = "../../core/vk_proto" }
 
 [target.'cfg(windows)'.dependencies]
 peerparty_input = { path = "../input" }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

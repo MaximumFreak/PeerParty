@@ -3,6 +3,7 @@ name = "peerparty_perf"
 description = "Live performance monitoring, bottleneck diagnostics, CPU/priority controls, and HUD rendering for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -16,7 +17,12 @@ peerparty_protocol = { path = "../../core/protocol" }
 
 [target.'cfg(windows)'.dependencies]
 peerparty_sys = { path = "../sys" }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

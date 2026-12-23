@@ -99,58 +99,9 @@ pub fn note_namespace(ns: &str) {
     }
 }
 
-/// Percent-decodes a URL path segment or query value.
-pub fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(s) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(v) = u8::from_str_radix(s, 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Splits `/path?query` into `(path, query_pairs)`.
-pub fn split_path_query(raw: &str) -> (&str, Vec<(String, String)>) {
-    let (path, qs) = match raw.split_once('?') {
-        Some((p, q)) => (p, q),
-        None => (raw, ""),
-    };
-    (path, parse_form(qs))
-}
-
-/// Parses `application/x-www-form-urlencoded` or query-string pairs.
-pub fn parse_form(raw: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for pair in raw.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let k = percent_decode(&k.replace('+', " "));
-        let v = percent_decode(&v.replace('+', " "));
-        out.push((k, v));
-    }
-    out
-}
-
-/// First value for `key` in a parsed form/query list.
-pub fn form_get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    pairs
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-        .map(|(_, v)| v.as_str())
-}
+pub use crate::util::http::{
+    parse_form, percent_decode, query_one_ignore_case as form_get, split_path_query,
+};
 
 /// Extracts a request's form or JSON string field by key.
 fn req_field(req: &Request, form: &[(String, String)], key: &str) -> Option<String> {

@@ -3,6 +3,7 @@ name = "peerparty_steamos"
 description = "SteamOS Gaming Mode shortcut registration, AppImage installation, and Desktop/Gamescope session handoff for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

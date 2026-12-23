@@ -22,31 +22,7 @@ fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-#[derive(Debug, thiserror::Error)]
-enum HttpError {
-    #[error("{what}: {source}")]
-    Os {
-        what: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("invalid header")]
-    InvalidHeader,
-    #[error("invalid url")]
-    InvalidUrl,
-    #[error("only https")]
-    OnlyHttps,
-    #[error("invalid host")]
-    InvalidHost,
-    #[error("invalid port")]
-    InvalidPort,
-    #[error("request body too large")]
-    BodyTooLarge,
-    #[error("HTTP {0}")]
-    Status(u32),
-    #[error("the answer is too long")]
-    AnswerTooLong,
-}
+pub use crate::HttpError;
 
 fn err(what: &'static str) -> HttpError {
     HttpError::Os {
@@ -243,8 +219,8 @@ fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, HttpError> {
     Ok(out)
 }
 
-pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
-    let hdr_text = format_headers(&[("Accept", accept)]).map_err(|e| e.to_string())?;
+pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, HttpError> {
+    let hdr_text = format_headers(&[("Accept", accept)])?;
     let http = open_https_request(
         url,
         "GET",
@@ -253,9 +229,8 @@ pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
         (10_000, 10_000, 15_000, 15_000),
         WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
         |code| code == 200,
-    )
-    .map_err(|e| e.to_string())?;
-    read_response_bytes(&http.req, max).map_err(|e| e.to_string())
+    )?;
+    read_response_bytes(&http.req, max)
 }
 
 /// Streams an HTTPS GET response directly to `dest`, reporting `(downloaded, total)` bytes
@@ -266,7 +241,7 @@ pub fn download_to_file(
     max: u64,
     on_progress: &mut dyn FnMut(u64, Option<u64>),
     cancelled: &AtomicBool,
-) -> Result<u64, String> {
+) -> Result<u64, HttpError> {
     let http = open_https_request(
         url,
         "GET",
@@ -275,8 +250,7 @@ pub fn download_to_file(
         (15_000, 15_000, 30_000, 60_000),
         WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
         |code| code == 200,
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     // SAFETY: `http.req.0` is a live WinHTTP request handle; `content_len`, `cl_len`, `buf`,
     // and `n` are valid stack/heap allocations for the synchronous query and read calls.
     unsafe {
@@ -293,20 +267,23 @@ pub fn download_to_file(
             && content_len > 0)
             .then_some(u64::from(content_len));
         if total.is_some_and(|t| t > max) {
-            return Err("the download is too large".into());
+            return Err(HttpError::DownloadTooLarge);
         }
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(dest)
-            .map_err(|e| format!("create: {e}"))?;
-        let write_res: Result<u64, String> = (|| {
+            .map_err(|source| HttpError::Os {
+                what: "create",
+                source,
+            })?;
+        let write_res: Result<u64, HttpError> = (|| {
             let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
             let mut buf = vec![0u8; 64 * 1024];
             let mut downloaded = 0u64;
             loop {
                 if cancelled.load(Ordering::Relaxed) {
-                    return Err("cancelled".into());
+                    return Err(HttpError::Cancelled);
                 }
                 let mut n = 0u32;
                 if WinHttpReadData(
@@ -316,21 +293,27 @@ pub fn download_to_file(
                     &mut n,
                 ) == 0
                 {
-                    return Err(err("reading the download").to_string());
+                    return Err(err("reading the download"));
                 }
                 if n == 0 {
                     break;
                 }
                 downloaded += u64::from(n);
                 if downloaded > max {
-                    return Err("the download is too large".into());
+                    return Err(HttpError::DownloadTooLarge);
                 }
                 writer
                     .write_all(&buf[..n as usize])
-                    .map_err(|e| format!("write: {e}"))?;
+                    .map_err(|source| HttpError::Os {
+                        what: "write",
+                        source,
+                    })?;
                 on_progress(downloaded, total);
             }
-            writer.flush().map_err(|e| format!("flush: {e}"))?;
+            writer.flush().map_err(|source| HttpError::Os {
+                what: "flush",
+                source,
+            })?;
             Ok(downloaded)
         })();
         if write_res.is_err() {
@@ -345,8 +328,8 @@ pub fn post(
     headers: &[(&str, &str)],
     body: &[u8],
     max: usize,
-) -> Result<Vec<u8>, String> {
-    let hdr_text = format_headers(headers).map_err(|e| e.to_string())?;
+) -> Result<Vec<u8>, HttpError> {
+    let hdr_text = format_headers(headers)?;
     let http = open_https_request(
         url,
         "POST",
@@ -355,9 +338,8 @@ pub fn post(
         (10_000, 10_000, 15_000, 15_000),
         WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
         |code| (200..300).contains(&code),
-    )
-    .map_err(|e| e.to_string())?;
-    read_response_bytes(&http.req, max).map_err(|e| e.to_string())
+    )?;
+    read_response_bytes(&http.req, max)
 }
 
 #[cfg(test)]

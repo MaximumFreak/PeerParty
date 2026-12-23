@@ -3,6 +3,7 @@ name = "peerparty_hook_xboxlive"
 description = "Xbox Live friends, profile, presence, privacy, GDK UI, and WinHTTP trace layer for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -10,7 +11,10 @@ publish = false
 peerparty_core = { path = "../../core/core" }
 peerparty_hook_rt = { path = "../hook_rt" }
 retour = { workspace = true }
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Security_Cryptography",
+    "Win32_System_LibraryLoader",
+] }
 
 [dev-dependencies]
 peerparty_core = { path = "../../core/core", features = ["test-util"] }

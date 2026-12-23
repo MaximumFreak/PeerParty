@@ -2,14 +2,15 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use peerparty_core::PeerId;
+use peerparty_core::hash::fnv1a64;
 use peerparty_core::sync::traced::Mutex;
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::random_text;
 use crate::util::json::Json;
+pub use crate::util::time::{iso_secs as iso_utc, unix_ms, unix_now as unix_secs};
 
 /// Maximum string length accepted for user-supplied account fields.
 const MAX_FIELD_LEN: usize = 256;
@@ -67,51 +68,9 @@ const REFUSED_EXACT_SEGMENTS: &[&str] = &[
     "coupons",
 ];
 
-/// Current Unix timestamp in seconds.
-pub fn unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// Current Unix timestamp in milliseconds.
-pub fn unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-/// Formats a Unix timestamp in seconds as an ISO-8601 UTC string (`YYYY-MM-DDTHH:MM:SSZ`).
-pub fn iso_utc(secs: i64) -> String {
-    let s = secs.max(0) as u64;
-    let days = s / 86_400;
-    let rem = s % 86_400;
-    let hour = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let sec = rem % 60;
-    // Civil date from days since 1970-01-01 (Howard Hinnant algorithm).
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
-}
-
 /// Deterministically derives a positive Beamable gamerTag (`i64`) from a PeerParty `PeerId`.
 pub fn gamer_tag_of(peer: PeerId) -> i64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in peer.0 {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
+    let h = fnv1a64(&peer.0);
     // Keep within positive 10-digit range (1_000_000_000 .. 2_073_741_823) for clean JS/JSON/C# i64 round-trips.
     1_000_000_000 + (h & 0x3FFF_FFFF) as i64
 }

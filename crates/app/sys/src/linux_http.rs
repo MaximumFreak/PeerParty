@@ -33,12 +33,10 @@ fn curl_error(stderr: &str) -> String {
         .to_string()
 }
 
-#[derive(Debug, thiserror::Error)]
-enum HttpError {
-    #[error("only https")]
-    OnlyHttps,
-    #[error("invalid header")]
-    InvalidHeader,
+pub use crate::HttpError;
+
+fn os_err(what: &'static str, source: std::io::Error) -> HttpError {
+    HttpError::Os { what, source }
 }
 
 fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpError> {
@@ -74,18 +72,20 @@ fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpErro
     ])
 }
 
-pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
-    let args = get_args(url, accept, max).map_err(|e| e.to_string())?;
+pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, HttpError> {
+    let args = get_args(url, accept, max)?;
     let out = curl_cmd()
         .args(&args)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("curl: {e}"))?;
+        .map_err(|e| os_err("curl", e))?;
     if !out.status.success() {
-        return Err(curl_error(&String::from_utf8_lossy(&out.stderr)));
+        return Err(HttpError::Curl(curl_error(&String::from_utf8_lossy(
+            &out.stderr,
+        ))));
     }
     if out.stdout.len() > max {
-        return Err("the answer is too long".into());
+        return Err(HttpError::AnswerTooLong);
     }
     Ok(out.stdout)
 }
@@ -98,9 +98,9 @@ pub fn download_to_file(
     max: u64,
     on_progress: &mut dyn FnMut(u64, Option<u64>),
     cancelled: &AtomicBool,
-) -> Result<u64, String> {
+) -> Result<u64, HttpError> {
     if !url.starts_with("https://") {
-        return Err("only https".into());
+        return Err(HttpError::OnlyHttps);
     }
     let mut child = curl_cmd()
         .args([
@@ -133,9 +133,12 @@ pub fn download_to_file(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("curl: {e}"))?;
+        .map_err(|e| os_err("curl", e))?;
 
-    let mut stdout = child.stdout.take().ok_or("curl stdout unavailable")?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| HttpError::Curl("curl stdout unavailable".into()))?;
     let stderr_handle = child.stderr.take().map(|se| {
         std::thread::spawn(move || {
             let mut err_buf = String::new();
@@ -159,7 +162,7 @@ pub fn download_to_file(
             if let Some(h) = stderr_handle {
                 let _ = h.join();
             }
-            return Err(format!("create: {e}"));
+            return Err(os_err("create", e));
         }
     };
     struct PartialCleanup<'a>(&'a Path, bool);
@@ -189,7 +192,7 @@ pub fn download_to_file(
         if cancelled.load(Ordering::Relaxed) {
             drop(writer);
             abort_child(&mut child, stderr_handle);
-            return Err("cancelled".into());
+            return Err(HttpError::Cancelled);
         }
         let n = match stdout.read(&mut buf) {
             Ok(0) => break,
@@ -198,19 +201,19 @@ pub fn download_to_file(
             Err(e) => {
                 drop(writer);
                 abort_child(&mut child, stderr_handle);
-                return Err(format!("read: {e}"));
+                return Err(os_err("read", e));
             }
         };
         downloaded += n as u64;
         if downloaded > max {
             drop(writer);
             abort_child(&mut child, stderr_handle);
-            return Err("the download is too large".into());
+            return Err(HttpError::DownloadTooLarge);
         }
         if let Err(e) = writer.write_all(&buf[..n]) {
             drop(writer);
             abort_child(&mut child, stderr_handle);
-            return Err(format!("write: {e}"));
+            return Err(os_err("write", e));
         }
         on_progress(downloaded, None);
     }
@@ -218,15 +221,15 @@ pub fn download_to_file(
     if let Err(e) = writer.flush() {
         drop(writer);
         abort_child(&mut child, stderr_handle);
-        return Err(format!("flush: {e}"));
+        return Err(os_err("flush", e));
     }
     drop(writer);
-    let status = child.wait().map_err(|e| format!("curl wait: {e}"))?;
+    let status = child.wait().map_err(|e| os_err("curl wait", e))?;
     let err_buf = stderr_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
     if !status.success() {
-        return Err(curl_error(&err_buf));
+        return Err(HttpError::Curl(curl_error(&err_buf)));
     }
     partial_guard.1 = false;
     Ok(downloaded)
@@ -238,19 +241,19 @@ pub fn post(
     headers: &[(&str, &str)],
     body: &[u8],
     max: usize,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, HttpError> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::AtomicU64;
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
     if !url.starts_with("https://") {
-        return Err("only https".into());
+        return Err(HttpError::OnlyHttps);
     }
     let mut cfg_text = String::new();
     for (k, v) in headers {
         if k.contains(['\0', '\r', '\n', '"', '\\']) || v.contains(['\0', '\r', '\n', '"', '\\']) {
-            return Err("invalid header".into());
+            return Err(HttpError::InvalidHeader);
         }
         cfg_text.push_str(&format!("header = \"{k}: {v}\"\n"));
     }
@@ -276,9 +279,9 @@ pub fn post(
             .create_new(true)
             .mode(0o600)
             .open(&cfg_path)
-            .map_err(|e| format!("http config: {e}"))?;
+            .map_err(|e| os_err("http config", e))?;
         f.write_all(cfg_text.as_bytes())
-            .map_err(|e| format!("http config: {e}"))?;
+            .map_err(|e| os_err("http config", e))?;
     }
 
     let mut child = curl_cmd()
@@ -304,7 +307,7 @@ pub fn post(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("curl: {e}"))?;
+        .map_err(|e| os_err("curl", e))?;
     if let Some(mut stdin) = child.stdin.take()
         && let Err(e) = stdin.write_all(body)
         && e.kind() != std::io::ErrorKind::BrokenPipe
@@ -312,14 +315,16 @@ pub fn post(
         drop(stdin);
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("curl stdin: {e}"));
+        return Err(os_err("curl stdin", e));
     }
-    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| os_err("curl", e))?;
     if !out.status.success() {
-        return Err(curl_error(&String::from_utf8_lossy(&out.stderr)));
+        return Err(HttpError::Curl(curl_error(&String::from_utf8_lossy(
+            &out.stderr,
+        ))));
     }
     if out.stdout.len() > max {
-        return Err("the answer is too long".into());
+        return Err(HttpError::AnswerTooLong);
     }
     Ok(out.stdout)
 }

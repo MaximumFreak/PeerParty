@@ -3,6 +3,7 @@ name = "peerparty_base"
 description = "Low-level primitives shared across PeerParty crates: non-poisoning locks, FNV-1a hashing, hex, random/HMAC, port ownership, redaction, and Win32 UTF-16 helpers"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -17,7 +18,11 @@ peerparty_protocol = { path = "../protocol" }
 sha2 = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

@@ -3,6 +3,7 @@ name = "peerparty_protocol"
 description = "What the app, the hook and the LAN core agree on: environment, service catalog, IPC messages, the overlay frame's layout, transports and instance layouts"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

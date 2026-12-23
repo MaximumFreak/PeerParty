@@ -3,6 +3,7 @@ name = "peerparty_shell_ui"
 description = "Unified in-game zoom-out top-tab shell UI (Players, Inputs, Layout, Performance, embedded Library/Settings) for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

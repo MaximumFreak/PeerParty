@@ -3,6 +3,7 @@ name = "peerparty_hook_voice"
 description = "Shared voice chat engine (WASAPI, AEC, Opus) and Vivox interception layer for PeerParty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -17,7 +18,11 @@ peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_window = { path = "../hook_window" }
 # Opus in pure Rust, so the hook needs no C toolchain or codec DLL.
 rusty-opus = "=1.1.1"
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 peerparty_core = { path = "../../core/core", features = ["test-util"] }

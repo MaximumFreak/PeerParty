@@ -17,6 +17,11 @@ pub fn millis(t: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
+/// Current Unix timestamp in milliseconds (0 before 1970).
+pub fn unix_ms() -> i64 {
+    millis(SystemTime::now())
+}
+
 /// (year, month, day) of a day counted from 1970-01-01 (Howard Hinnant's
 /// days_from_civil, inverted).
 fn civil(days: i64) -> (i64, i64, i64) {
@@ -29,6 +34,19 @@ fn civil(days: i64) -> (i64, i64, i64) {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// Formats a Unix timestamp in seconds as ISO 8601 UTC (`2026-10-30T09:15:00Z`).
+pub fn iso_secs(secs: i64) -> String {
+    let secs = secs.max(0);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let (year, month, day) = civil(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
 }
 
 /// UTC time as ISO 8601 with milliseconds (`2026-10-30T09:15:00.000Z`), the way PlayFab,
@@ -102,5 +120,12 @@ mod tests {
         assert_eq!(ctime(1_793_437_200), "Sat Oct 31 09:00:00 2026");
         assert_eq!(ctime(951_782_400), "Tue Feb 29 00:00:00 2000");
         assert_eq!(ctime(-5), "Thu Jan  1 00:00:00 1970");
+    }
+
+    #[test]
+    fn iso_secs_formats_utc_without_millis() {
+        assert_eq!(iso_secs(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_secs(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(iso_secs(-5), "1970-01-01T00:00:00Z");
     }
 }
