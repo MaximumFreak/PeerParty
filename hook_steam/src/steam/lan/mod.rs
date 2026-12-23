@@ -202,7 +202,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) {
     crate::steam::obj::note_flat(exports);
     crate::steam::own::note(exports);
     crate::steam::note_dispatch(exports);
-    crate::host::swap::register(base, module_name, resolve);
+    peerparty_hook_rt::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::Steam);
     STATE.on.store(true, Ordering::Relaxed);
     log!("steam-lan on for {module_name}: LAN peers are friends, invites go over the LAN");

@@ -12,8 +12,8 @@ use peerparty_protocol::ipc::Notice;
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use crate::{
-    child, config, curl, demonware, eos, gfwl, https, hub, invite, ipc, net, overlay, playfab,
-    saves, screen_prefs, steam, sys, ugs, watch, xboxlive,
+    child, config, curl, demonware, eos, gfwl, https, hub, input, invite, ipc, net, overlapped,
+    overlay, playfab, saves, screen_prefs, steam, sys, ugs, watch, window, xboxlive,
 };
 
 /// Zero-sized host adapter wired once into `peerparty_hook_rt::host::set_host`.
@@ -444,6 +444,38 @@ static XBOXLIVE_BRIDGE: peerparty_hook_playfab::XboxLiveBridge =
         my_xuid: xboxlive::my_xuid,
         peer_of: xboxlive::peer_of,
     };
+static INPUT_BRIDGE: peerparty_hook_input::InputBridge = peerparty_hook_input::InputBridge {
+    ipc_send: ipc::send,
+    overlapped_install: overlapped::install,
+    overlay_hid_reports_fresh: overlay::hid_reports_fresh,
+    overlay_pads_held_back: overlay::pads_held_back,
+    watch_in_loader: watch::in_loader,
+    window_focus_spoofed: window::focus_spoofed,
+    window_game_window: window::game_window,
+    window_in_pane: window::in_pane,
+    window_virtual_size: window::virtual_size,
+};
+static VIDEO_BRIDGE: peerparty_hook_video::VideoBridge = peerparty_hook_video::VideoBridge {
+    compositor_capture: window::compositor_capture,
+    game_window: window::game_window,
+    in_pane: window::in_pane,
+    log_mouse: window::log_mouse,
+    modes_for_caller: window::modes_for_caller,
+    monitor_device_name: window::monitor_device_name,
+    note_game_window: window::note_game_window,
+    pane_monitor: window::pane_monitor,
+    screen_for_caller: window::screen_for_caller,
+    sync_window_size: window::sync_window_size,
+    virtual_size: window::virtual_size,
+    wants_hooks: window::wants_hooks,
+    ipc_send: ipc::send,
+    input_log_summary: input::log_summary,
+    saves_note_frames: saves::screen_learn::note_frames,
+};
+static WINDOW_BRIDGE: peerparty_hook_window::WindowBridge = peerparty_hook_window::WindowBridge {
+    saves_own_slot_from_host: saves::own_slot_from_host,
+    screen_prefs_attach_kernelbase: screen_prefs::attach_kernelbase,
+};
 
 impl BridgeHost for HookHost {
     fn bridge(&self, key: std::any::TypeId) -> Option<&(dyn std::any::Any + Send + Sync)> {
@@ -466,6 +498,12 @@ impl BridgeHost for HookHost {
             Some(&EOS_BRIDGE as &(dyn Any + Send + Sync))
         } else if key == TypeId::of::<peerparty_hook_playfab::XboxLiveBridge>() {
             Some(&XBOXLIVE_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_input::InputBridge>() {
+            Some(&INPUT_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_video::VideoBridge>() {
+            Some(&VIDEO_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_window::WindowBridge>() {
+            Some(&WINDOW_BRIDGE as &(dyn Any + Send + Sync))
         } else {
             None
         }
