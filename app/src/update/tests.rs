@@ -191,7 +191,7 @@ fn unsupported_platform_announces_without_installing() {
     std::fs::write(&f, sample_bytes()).unwrap();
     assert_eq!(
         verify(&other, &f),
-        Err(t!("update.err_platform").to_string())
+        Err(UpdateError(t!("update.err_platform").to_string()))
     );
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(INSTALLS_HERE, cfg!(any(windows, target_os = "linux")));

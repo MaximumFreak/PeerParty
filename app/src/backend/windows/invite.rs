@@ -9,7 +9,7 @@ use super::{os_error, wide};
 
 pub use peerparty_protocol::ipc::{INVITE_ACK_EVENT, INVITE_EVENT, INVITE_LAST_EVENT};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct InviteError(pub String);
 

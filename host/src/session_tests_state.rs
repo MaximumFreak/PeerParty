@@ -66,7 +66,9 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
 
     // Active stagger spawn settle deadline clamps the idle wait.
     host.lifecycle.stagger.pending_spawns.push_back(3);
-    host.lifecycle.stagger.spawner = Some(Box::new(|_, _, _, _| Err("stub".into())));
+    host.lifecycle.stagger.spawner = Some(Box::new(|_, _, _, _| {
+        Err(crate::session_launch::SessionSpawnError("stub".into()))
+    }));
     host.lifecycle.stagger.mode = StaggerMode::Smart;
     host.lifecycle.stagger.ready_at =
         Some(now - (SMART_STAGGER_WINDOW_SETTLE - Duration::from_millis(25)));

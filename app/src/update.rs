@@ -319,7 +319,7 @@ pub fn check_in_background(channel: Channel, wake: impl Fn() + Send + 'static) {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub(crate) struct UpdateError(pub(crate) String);
 
@@ -330,14 +330,14 @@ fn latest(channel: Channel) -> Result<Option<Release>, UpdateError> {
         1 << 20,
     )
     .map_err(|e| UpdateError(t!("update.err_reach", error = e)))?;
-    let json: serde_json::Value =
-        serde_json::from_slice(&body).map_err(|_| UpdateError(t!("update.err_answer")))?;
+    let json: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| UpdateError(t!("update.err_answer").to_string()))?;
     let (mut r, sums) = match channel {
         Channel::Stable => parse(&json, false),
         Channel::Beta => pick_beta(&json),
         Channel::Nightly => parse(&json, true),
     }
-    .ok_or_else(|| UpdateError(t!("update.err_no_release")))?;
+    .ok_or_else(|| UpdateError(t!("update.err_no_release").to_string()))?;
 
     let is_new = match channel {
         Channel::Stable | Channel::Beta => newer(&r.version, env!("CARGO_PKG_VERSION")),

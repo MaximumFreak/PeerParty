@@ -582,7 +582,7 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             block_list(&what, arg).map_err(|e| LaunchError::Other(e.0))
         }
         Command::Invite => {
-            if backend::signal_invite(false).map_err(LaunchError::Other)? {
+            if backend::signal_invite(false).map_err(|e| LaunchError::Other(e.to_string()))? {
                 eprintln!("peerparty: the game in front is inviting every player on your network");
                 Ok(0)
             } else {

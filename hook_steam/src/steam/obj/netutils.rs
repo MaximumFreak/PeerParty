@@ -666,7 +666,7 @@ pub(super) fn legacy_version(l: &Legacy, real: usize) -> Option<&str> {
             log!("steam-lan {}: its object's methods are steam_api's own in {v}'s order, so it's taken as {v}", l.export);
             return Some(v);
         }
-        let why = rtti.err().unwrap_or_default();
+        let why = rtti.err().map(|e| e.to_string()).unwrap_or_default();
         log!("steam-lan {}: can't tell which {} version its object is ({why}), so it's left as is", l.export, l.family);
         None
     })
