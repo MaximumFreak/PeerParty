@@ -859,6 +859,13 @@ pub(super) fn mark_early_done() {
     STATE.early_done.store(true, Ordering::Release);
 }
 
+/// Whether early Direct3D 9 entry-point detours are armed and still waiting to install
+/// the full Direct3D 9 hooks synchronously on the game's first `Direct3DCreate9(Ex)` call.
+pub(in crate::video) fn has_early_redirect() -> bool {
+    (HOOKS.create9.is_armed() || HOOKS.create9ex.is_armed())
+        && !STATE.early_done.load(Ordering::Acquire)
+}
+
 /// The game made its first Direct3D 9 object: the present, reset and device-creation
 /// hooks go in now, on its thread (outside the loader lock), so the device it makes next
 /// is made windowed in its pane and its frames are seen from the first.
@@ -867,8 +874,9 @@ fn early_hooks() {
         return;
     }
     let _guard = enter_early();
-    super::super::ensure_d3d9_hooks();
-    STATE.early_done.store(true, Ordering::Release);
+    if super::super::ensure_d3d9_hooks() {
+        STATE.early_done.store(true, Ordering::Release);
+    }
 }
 
 /// DXVK's two entry points, loaded the first time the game makes a Direct3D 9 object

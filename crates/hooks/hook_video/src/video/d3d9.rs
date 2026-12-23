@@ -31,6 +31,7 @@ mod d3d9capture;
 mod d3d9modes;
 pub use d3d9_install::install;
 pub(super) use d3d9_install::{arm_slot, install_split_hooks};
+pub(super) use d3d9capture::has_early_redirect;
 pub use d3d9capture::redirect;
 
 use super::com;

@@ -537,9 +537,10 @@ pub(super) fn ensure_dxgi_hooks() -> bool {
 /// Installs Direct3D 9 hooks synchronously (or waits for an in-flight install to complete),
 /// called from `d3d9::redirect` before the game's first `Direct3DCreate9(Ex)` call so its
 /// display-mode, device-creation and present hooks never race the background thread.
-pub(super) fn ensure_d3d9_hooks() {
+/// Returns true once Direct3D 9 installation has settled (`HOOKED` or `FAILED`).
+pub(super) fn ensure_d3d9_hooks() -> bool {
     if skipped() {
-        return;
+        return true;
     }
     VIDEO.wanted.store(true, Ordering::Release);
     if let Some(ok) = Api::D3d9.try_install() {
@@ -548,6 +549,7 @@ pub(super) fn ensure_d3d9_hooks() {
             if ok { "hooked" } else { "couldn't be hooked" }
         );
     }
+    matches!(Api::D3d9.state().load(Ordering::Acquire), HOOKED | FAILED)
 }
 
 /// Whether `module_loaded` acts on a module of this name.
@@ -661,6 +663,17 @@ pub fn attach_split_screen() {
     }
 }
 
+/// Whether `api` defers eager IPC-thread hook installation because its early-entry
+/// detour is armed and waiting to install synchronously on the game's first
+/// factory/device call.
+fn api_defers_to_entry(api: Api, dxgi_redirect: bool, d3d9_redirect: bool) -> bool {
+    match api {
+        Api::Dxgi => dxgi_redirect,
+        Api::D3d9 => d3d9_redirect,
+        Api::Gl | Api::Vulkan => false,
+    }
+}
+
 /// Whether `ensure_hooks` should eagerly install `api` on the calling (typically IPC)
 /// thread rather than letting an armed early-entry detour install it synchronously on
 /// the game's first factory/device call.
@@ -676,7 +689,8 @@ fn ensure_hooks() {
     let first = !VIDEO.wanted.swap(true, Ordering::AcqRel);
     let (mut hooked, mut failed, mut later) = (Vec::new(), Vec::new(), Vec::new());
     for api in Api::ALL {
-        let deferred_to_entry = api == Api::Dxgi && dxgi::has_early_redirect();
+        let deferred_to_entry =
+            api_defers_to_entry(api, dxgi::has_early_redirect(), d3d9::has_early_redirect());
         if !should_eager_install(deferred_to_entry, api.state().load(Ordering::Acquire)) {
             if api.state().load(Ordering::Acquire) == NOT_TRIED {
                 later.push(api.label());
