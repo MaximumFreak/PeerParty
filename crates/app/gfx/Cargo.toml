@@ -1,0 +1,24 @@
+[package]
+name = "peerparty_gfx"
+description = "D3D11/Vulkan split-screen compositing, DMA-BUF/SHM frame rings, tone mapping, pane geometry, and egui rendering for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+eframe = { workspace = true }
+peerparty_base = { path = "../../core/base" }
+peerparty_rt = { path = "../rt" }
+peerparty_protocol = { path = "../../core/protocol" }
+peerparty_vk_proto = { path = "../../core/vk_proto" }
+
+[target.'cfg(windows)'.dependencies]
+peerparty_input = { path = "../input" }
+windows-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[lints]
+workspace = true

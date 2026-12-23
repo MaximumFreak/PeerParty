@@ -1,0 +1,18 @@
+[package]
+name = "peerparty_hook_nakama"
+description = "Nakama local LAN stand-in extracted from peerparty_hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+peerparty_core = { path = "../../core/core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_protocol = { path = "../../core/protocol" }
+
+[dev-dependencies]
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true

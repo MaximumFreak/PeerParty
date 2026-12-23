@@ -42,7 +42,7 @@ def to_pascal_case(slug: str) -> str:
 
 def render_files(slug: str, display: str) -> dict[str, str]:
     """Return mapping of repo-relative file path -> generated content."""
-    crate_dir = f"hook_{slug}"
+    crate_dir = f"crates/hooks/hook_{slug}"
     pascal = to_pascal_case(slug)
     domain = f"{slug.replace('_', '-')}.example.test"
 
@@ -55,9 +55,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
-peerparty_core = {{ path = "../core" }}
+peerparty_core = {{ path = "../../core/core" }}
 peerparty_hook_rt = {{ path = "../hook_rt" }}
-peerparty_protocol = {{ path = "../protocol" }}
+peerparty_protocol = {{ path = "../../core/protocol" }}
 
 [dev-dependencies]
 peerparty_hook_rt = {{ path = "../hook_rt", features = ["test-util"] }}
@@ -366,28 +366,28 @@ def format_checklist(slug: str, display: str) -> str:
     return f"""
 Wiring checklist for `peerparty_hook_{slug}` ({display}):
   1. Cargo.toml:
-     - Add "hook_{slug}" to `[workspace].members`.
-  2. protocol/src/env.rs:
+     - Add "crates/hooks/hook_{slug}" to `[workspace].members`.
+  2. crates/core/protocol/src/env.rs:
      - Add `pub const MODE_{upper}: &str = "PEERPARTY_MODE_{upper}";`
      - Add `pub const {upper}_HOSTS: &str = "PEERPARTY_{upper}_HOSTS";` (if custom hosts supported).
-  3. protocol/src/catalog.rs:
+  3. crates/core/protocol/src/catalog.rs:
      - Add `SdkEntry {{ layer: Some("{slug}"), uses_https: true, ..sdk("{slug}", "{display}", env::MODE_{upper}, AutoProbe::None) }}` to `SDKS`.
      - Add `service("{slug}", false)` to `LAYERS`.
-  4. hook/Cargo.toml & hook/src/{slug}.rs:
+  4. crates/hooks/hook/Cargo.toml & crates/hooks/hook/src/{slug}.rs:
      - Add `peerparty_hook_{slug} = {{ path = "../hook_{slug}" }}` dependency.
      - Add shim module exporting `HTTPS`, `DNS`, `SESSION_NS`, `handle`, `redirect`, `config`, `wanted`.
-     - Register `mod {slug};` in `hook/src/lib.rs`.
-  5. hook/src/hub/mod.rs:
+     - Register `mod {slug};` in `crates/hooks/hook/src/lib.rs`.
+  5. crates/hooks/hook/src/hub/mod.rs:
      - Add `&crate::{slug}::DNS` to `DNS`.
      - Add `&crate::{slug}::HTTPS` to `HTTPS` (before `&crate::playfab::HTTPS` catch-all).
      - Add `crate::{slug}::SESSION_NS` to `OTHER_LOBBIES` (if publishing sessions/lobbies).
      - Add a sample host ownership assertion in `hosts_belong_to_one_dns_service`.
-  6. hook/src/watch/sdk.rs (only if native DLL exports exist):
+  6. crates/hooks/hook/src/watch/sdk.rs (only if native DLL exports exist):
      - Add `Sdk::{pascal}` variant, `label`, and `identify` export match.
-  7. scan/src/compat.rs & protocol/src/detect.rs:
+  7. crates/app/scan/src/compat.rs & crates/core/protocol/src/detect.rs:
      - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
   8. docs/architecture-map.md:
-     - Document `hook_{slug}` in the workspace crate map.
+     - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
   9. Verify:
      - python3 tools/hygiene_check.py
      - python3 -m unittest discover -s tools -p 'test_*.py' -v

@@ -1,0 +1,19 @@
+[package]
+name = "peerparty_layout"
+description = "Split-screen Layout Studio editor, pane geometry, pad navigation, and live drawing for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+eframe = { workspace = true }
+peerparty_display = { path = "../display" }
+peerparty_gfx = { path = "../gfx" }
+peerparty_input = { path = "../input" }
+peerparty_rt = { path = "../rt" }
+peerparty_ui_kit = { path = "../ui_kit" }
+peerparty_protocol = { path = "../../core/protocol" }
+
+[lints]
+workspace = true

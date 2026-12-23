@@ -43,7 +43,7 @@ class VerifyPlanTests(unittest.TestCase):
         _, steps, warnings = verify.build_plan(
             self.graph,
             platform_name="win32",
-            changed_files=["hook_shift/src/lib.rs"],
+            changed_files=["crates/hooks/hook_shift/src/lib.rs"],
             run_all=False,
             include_x86=True,
             skip_tests=False,
@@ -66,7 +66,7 @@ class VerifyPlanTests(unittest.TestCase):
         _, steps, warnings = verify.build_plan(
             self.graph,
             platform_name="win32",
-            changed_files=["hook_shift/src/lib.rs"],
+            changed_files=["crates/hooks/hook_shift/src/lib.rs"],
             run_all=False,
             include_x86=True,
             skip_tests=True,
@@ -138,7 +138,7 @@ class VerifyPlanTests(unittest.TestCase):
         _, win_steps, _ = verify.build_plan(
             self.graph,
             platform_name="win32",
-            changed_files=["rt/src/lib.rs"],
+            changed_files=["crates/app/rt/src/lib.rs"],
             run_all=False,
             include_x86=False,
             skip_tests=True,
@@ -154,7 +154,7 @@ class VerifyPlanTests(unittest.TestCase):
         _, linux_steps, _ = verify.build_plan(
             self.graph,
             platform_name="linux",
-            changed_files=["rt/src/lib.rs"],
+            changed_files=["crates/app/rt/src/lib.rs"],
             run_all=False,
             include_x86=False,
             skip_tests=True,
@@ -171,7 +171,7 @@ class VerifyPlanTests(unittest.TestCase):
             _, scan_steps, _ = verify.build_plan(
                 self.graph,
                 platform_name=plat,
-                changed_files=["scan/src/lib.rs"],
+                changed_files=["crates/app/scan/src/lib.rs"],
                 run_all=False,
                 include_x86=False,
                 skip_tests=True,

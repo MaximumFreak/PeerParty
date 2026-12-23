@@ -730,11 +730,11 @@ class HygieneCheckTests(unittest.TestCase):
     def test_check_catalog_sync_clean_and_detects_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "protocol" / "src").mkdir(parents=True)
-            (root / "hook" / "src" / "hub").mkdir(parents=True)
-            (root / "hook" / "src" / "watch").mkdir(parents=True)
+            (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook" / "src" / "hub").mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook" / "src" / "watch").mkdir(parents=True)
 
-            (root / "protocol" / "src" / "catalog.rs").write_text(
+            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
                 "pub const SDKS: &[SdkEntry] = &[\n"
                 "    SdkEntry {\n"
                 '        layer: Some("alpha"),\n'
@@ -753,14 +753,14 @@ class HygieneCheckTests(unittest.TestCase):
                 "];\n",
                 encoding="utf-8",
             )
-            (root / "hook" / "src" / "hub" / "mod.rs").write_text(
+            (root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs").write_text(
                 "pub static DNS: &[&DnsService] = &[\n    &crate::alpha::DNS,\n];\n"
                 "pub static HTTPS: &[&HttpsService] = &[\n    &crate::alpha::HTTPS,\n];\n"
                 "pub static SCHANNEL: &[&SchannelService] = &[\n    &crate::alpha::SCHANNEL,\n];\n"
                 "pub static INVITES: &[&InviteCarrier] = &[\n    &crate::beta::INVITES,\n];\n",
                 encoding="utf-8",
             )
-            (root / "protocol" / "src" / "detect.rs").write_text(
+            (root / "crates" / "core" / "protocol" / "src" / "detect.rs").write_text(
                 "pub enum DetectedSdk {\n    Alpha,\n    Beta,\n}\n"
                 "impl DetectedSdk {\n"
                 "    pub const ALL: &[DetectedSdk] = &[\n"
@@ -774,7 +774,7 @@ class HygieneCheckTests(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
-            (root / "hook" / "src" / "watch" / "sdk.rs").write_text(
+            (root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs").write_text(
                 "pub enum Sdk {\n    Alpha,\n}\n"
                 "pub fn label(sdk: Sdk) -> &'static str {\n"
                 '    match sdk { Sdk::Alpha => "alpha" }\n'
@@ -792,7 +792,7 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(hc.check_catalog_sync(root), [])
 
             # Introduce drift in hub, detect, and docs/design.md.
-            (root / "hook" / "src" / "hub" / "mod.rs").write_text(
+            (root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs").write_text(
                 "pub static DNS: &[&DnsService] = &[\n    &crate::ghost::DNS,\n];\n"
                 "pub static HTTPS: &[&HttpsService] = &[];\n"
                 "pub static SCHANNEL: &[&SchannelService] = &[\n    &crate::alpha::SCHANNEL,\n];\n"
@@ -815,11 +815,11 @@ class HygieneCheckTests(unittest.TestCase):
     def test_check_catalog_sync_ignores_commented_out_fields_and_braces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "protocol" / "src").mkdir(parents=True)
-            (root / "hook" / "src" / "hub").mkdir(parents=True)
-            (root / "hook" / "src" / "watch").mkdir(parents=True)
+            (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook" / "src" / "hub").mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook" / "src" / "watch").mkdir(parents=True)
 
-            (root / "protocol" / "src" / "catalog.rs").write_text(
+            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
                 "pub const SDKS: &[SdkEntry] = &[\n"
                 "    SdkEntry {\n"
                 '        layer: Some("alpha"),\n'
@@ -835,14 +835,14 @@ class HygieneCheckTests(unittest.TestCase):
                 "];\n",
                 encoding="utf-8",
             )
-            (root / "hook" / "src" / "hub" / "mod.rs").write_text(
+            (root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs").write_text(
                 "pub static DNS: &[&DnsService] = &[];\n"
                 "pub static HTTPS: &[&HttpsService] = &[];\n"
                 "pub static SCHANNEL: &[&SchannelService] = &[];\n"
                 "pub static INVITES: &[&InviteCarrier] = &[];\n",
                 encoding="utf-8",
             )
-            (root / "protocol" / "src" / "detect.rs").write_text(
+            (root / "crates" / "core" / "protocol" / "src" / "detect.rs").write_text(
                 "pub enum DetectedSdk {\n    Alpha,\n    // Ghost,\n}\n"
                 "impl DetectedSdk {\n"
                 "    pub const ALL: &[DetectedSdk] = &[\n"
@@ -856,7 +856,7 @@ class HygieneCheckTests(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
-            (root / "hook" / "src" / "watch" / "sdk.rs").write_text(
+            (root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs").write_text(
                 "pub enum Sdk {\n    Alpha,\n}\n"
                 "pub fn label(sdk: Sdk) -> &'static str {\n"
                 '    match sdk { Sdk::Alpha => "alpha" }\n'

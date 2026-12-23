@@ -1,0 +1,27 @@
+[package]
+name = "peerparty_hook_voice"
+description = "Shared voice chat engine (WASAPI, AEC, Opus) and Vivox interception layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Exposes internal voice framing and Opus decoder types for cross-crate untrusted-input tests.
+test-util = []
+
+[dependencies]
+peerparty_core = { path = "../../core/core" }
+peerparty_hook_input = { path = "../hook_input" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_hook_window = { path = "../hook_window" }
+# Opus in pure Rust, so the hook needs no C toolchain or codec DLL.
+rusty-opus = "=1.1.1"
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+peerparty_core = { path = "../../core/core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true

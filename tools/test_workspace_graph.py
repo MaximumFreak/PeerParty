@@ -31,19 +31,23 @@ class LiveWorkspaceTests(unittest.TestCase):
 
     def test_live_closures_and_test_lists(self) -> None:
         g = wg.load_workspace()
-        self.assertIn("hook", g.hook_closure)
-        self.assertIn("vk_proto", g.hook_closure)
-        self.assertIn("base", g.hook_closure)
-        self.assertIn("core", g.hook_closure)
-        self.assertIn("protocol", g.hook_closure)
-        self.assertNotIn("app", g.hook_closure)
-        self.assertNotIn("vk_layer", g.hook_closure)
+        self.assertIn("crates/hooks/hook", g.hook_closure)
+        self.assertIn("crates/core/vk_proto", g.hook_closure)
+        self.assertIn("crates/core/base", g.hook_closure)
+        self.assertIn("crates/core/core", g.hook_closure)
+        self.assertIn("crates/core/protocol", g.hook_closure)
+        self.assertNotIn("crates/app/app", g.hook_closure)
+        self.assertNotIn("crates/core/vk_layer", g.hook_closure)
 
-        self.assertEqual(g.vk_layer_closure, ("protocol", "vk_layer", "vk_proto"))
+        self.assertEqual(
+            g.vk_layer_closure,
+            ("crates/core/protocol", "crates/core/vk_layer", "crates/core/vk_proto"),
+        )
 
         # Every non-hook member must be in linux_test_members.
         for m in g.members:
-            if m == "hook" or m.startswith("hook_"):
+            name = wg.member_name(m)
+            if name == "hook" or name.startswith("hook_"):
                 self.assertNotIn(m, g.linux_test_members)
             else:
                 self.assertIn(m, g.linux_test_members)
@@ -55,9 +59,9 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertEqual(digest1, digest2)
         self.assertEqual(files1, files2)
         self.assertEqual(len(digest1), 64)
-        self.assertTrue(any(f.startswith("vk_proto/src/") for f in files1))
-        self.assertFalse(any(f.startswith("app/") for f in files1))
-        self.assertFalse(any(f.startswith("vk_layer/") for f in files1))
+        self.assertTrue(any(f.startswith("crates/core/vk_proto/src/") for f in files1))
+        self.assertFalse(any(f.startswith("crates/app/app/") for f in files1))
+        self.assertFalse(any(f.startswith("crates/core/vk_layer/") for f in files1))
 
     def test_workspace_members_disk_and_classification_coverage(self) -> None:
         g = wg.load_workspace()
@@ -78,24 +82,28 @@ class LiveWorkspaceTests(unittest.TestCase):
                 f"Workspace member has no .rs files under {member}/src",
             )
 
-        # Every top-level crate directory on disk must be listed in [workspace].members.
+        # Every crate directory on disk must be listed in [workspace].members.
         disk_crates = sorted(
-            p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")
+            {
+                *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
+                *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
+            }
         )
         self.assertEqual(
             sorted(set(disk_crates) - g.member_set),
             [],
-            "Top-level crate directories missing from Cargo.toml [workspace].members",
+            "Workspace crate directories missing from Cargo.toml [workspace].members",
         )
 
         # APP_MEMBERS and LINUX_ONLY_MEMBERS must not contain stale entries.
+        member_names = {wg.member_name(m) for m in g.members}
         self.assertTrue(
-            wg.APP_MEMBERS.issubset(g.member_set),
-            f"Stale APP_MEMBERS entries: {sorted(wg.APP_MEMBERS - g.member_set)}",
+            wg.APP_MEMBERS.issubset(member_names),
+            f"Stale APP_MEMBERS entries: {sorted(wg.APP_MEMBERS - member_names)}",
         )
         self.assertTrue(
-            wg.LINUX_ONLY_MEMBERS.issubset(g.member_set),
-            f"Stale LINUX_ONLY_MEMBERS entries: {sorted(wg.LINUX_ONLY_MEMBERS - g.member_set)}",
+            wg.LINUX_ONLY_MEMBERS.issubset(member_names),
+            f"Stale LINUX_ONLY_MEMBERS entries: {sorted(wg.LINUX_ONLY_MEMBERS - member_names)}",
         )
 
         # Every workspace member must belong to exactly one classification bucket.
@@ -159,9 +167,9 @@ class LiveWorkspaceTests(unittest.TestCase):
         import subprocess
 
         g = wg.load_workspace()
-        ws_rs = (g.root / "app" / "build_support" / "workspace.rs").read_text(encoding="utf-8")
+        ws_rs = (g.root / "crates" / "app" / "app" / "build_support" / "workspace.rs").read_text(encoding="utf-8")
         m = re.search(r"const ROOT_WATCH_FILES: &\[&str\] = &\[(.*?)\];", ws_rs, re.S)
-        self.assertIsNotNone(m, "ROOT_WATCH_FILES not found in app/build_support/workspace.rs")
+        self.assertIsNotNone(m, "ROOT_WATCH_FILES not found in crates/app/app/build_support/workspace.rs")
         assert m is not None
         rs_watch = set(re.findall(r'"([^"]+)"', m.group(1)))
         self.assertEqual(rs_watch, set(wg.HOOK_ROOT_FILES) | {"vendor"})
@@ -205,7 +213,7 @@ class LiveWorkspaceTests(unittest.TestCase):
             member_deps[rel] = deps
 
         seen: set[str] = set()
-        queue = ["hook"]
+        queue = ["crates/hooks/hook"]
         while queue:
             cur = queue.pop()
             if cur in seen:
@@ -221,11 +229,19 @@ class LiveWorkspaceTests(unittest.TestCase):
         rendered = wg.render_architecture_map(g)
         for m in g.members:
             self.assertIn(f"| `{m}` |", rendered)
-        for m in ("ui_kit", "scan"):
+        for m in ("crates/app/ui_kit", "crates/app/scan"):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "forbid")
-        self.assertEqual(wg.detect_unsafe_policy(g.root, "shell_ui"), "forbid (prod)")
-        self.assertEqual(wg.detect_unsafe_policy(g.root, "steamos"), "deny")
-        for m in ("base", "protocol", "vk_proto", "core", "rt", "hook_rt", "hook"):
+        self.assertEqual(wg.detect_unsafe_policy(g.root, "crates/app/shell_ui"), "forbid (prod)")
+        self.assertEqual(wg.detect_unsafe_policy(g.root, "crates/app/steamos"), "deny")
+        for m in (
+            "crates/core/base",
+            "crates/core/protocol",
+            "crates/core/vk_proto",
+            "crates/core/core",
+            "crates/app/rt",
+            "crates/hooks/hook_rt",
+            "crates/hooks/hook",
+        ):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "documented")
         confined = [m for m in g.members if wg.detect_unsafe_policy(g.root, m) == "confined"]
         self.assertEqual(confined, [], f"Workspace crates with `confined` unsafe policy: {confined}")
@@ -234,9 +250,9 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertTrue(map_path.is_file(), f"Missing {wg.ARCHITECTURE_MAP_REL}")
         self.assertEqual(map_path.read_text(encoding="utf-8").replace("\r\n", "\n"), rendered)
 
-        self.assertRegex("core/AGENTS.md", wg.NON_CODE_RE)
-        self.assertRegex("hook_video/AGENTS.md", wg.NON_CODE_RE)
-        self.assertNotRegex("core/src/lib.rs", wg.NON_CODE_RE)
+        self.assertRegex("crates/core/core/AGENTS.md", wg.NON_CODE_RE)
+        self.assertRegex("crates/hooks/hook_video/AGENTS.md", wg.NON_CODE_RE)
+        self.assertNotRegex("crates/core/core/src/lib.rs", wg.NON_CODE_RE)
 
     def test_workspace_graph_watched_paths_exist(self) -> None:
         g = wg.load_workspace()
@@ -270,11 +286,11 @@ class LiveWorkspaceTests(unittest.TestCase):
 
         # Verify each cross-crate watched path routes to its dependent workspace crate(s).
         cross_cases = [
-            ("core/tests/sample.rs", "core_pkgs", g.pkg_name["core"]),
-            ("rt/locales/en.txt", "app_pkgs", g.pkg_name["rt"]),
-            ("rt/locales/en.txt", "app_pkgs", g.pkg_name["app"]),
-            ("docs/examples/patterns/sample.json", "hook_pkgs", g.pkg_name["hook_rt"]),
-            ("docs/examples/rallyhere/sample.json", "hook_pkgs", g.pkg_name["hook_rallyhere"]),
+            ("crates/core/core/tests/sample.rs", "core_pkgs", g.pkg_name["crates/core/core"]),
+            ("crates/app/rt/locales/en.txt", "app_pkgs", g.pkg_name["crates/app/rt"]),
+            ("crates/app/rt/locales/en.txt", "app_pkgs", g.pkg_name["crates/app/app"]),
+            ("docs/examples/patterns/sample.json", "hook_pkgs", g.pkg_name["crates/hooks/hook_rt"]),
+            ("docs/examples/rallyhere/sample.json", "hook_pkgs", g.pkg_name["crates/hooks/hook_rallyhere"]),
         ]
         for changed, bucket, expected_pkg in cross_cases:
             plan = wg.compute_ci_plan(
@@ -317,21 +333,30 @@ class LiveWorkspaceTests(unittest.TestCase):
         launchers = set(g.app_members)
 
         # Low-level foundation crates stay strictly minimal.
-        self.assertEqual(g.deps["protocol"], frozenset())
-        self.assertTrue(g.deps["base"].issubset({"protocol"}), g.deps["base"])
-        self.assertTrue(g.deps["core"].issubset({"base", "protocol"}), g.deps["core"])
-        self.assertTrue(g.deps["vk_proto"].issubset({"protocol"}), g.deps["vk_proto"])
+        self.assertEqual(g.deps["crates/core/protocol"], frozenset())
+        self.assertTrue(
+            g.deps["crates/core/base"].issubset({"crates/core/protocol"}),
+            g.deps["crates/core/base"],
+        )
+        self.assertTrue(
+            g.deps["crates/core/core"].issubset({"crates/core/base", "crates/core/protocol"}),
+            g.deps["crates/core/core"],
+        )
+        self.assertTrue(
+            g.deps["crates/core/vk_proto"].issubset({"crates/core/protocol"}),
+            g.deps["crates/core/vk_proto"],
+        )
 
         # Vulkan layer stays isolated from hooks and launcher crates.
-        self.assertEqual(g.deps["vk_layer"] & (hooks | launchers), frozenset())
+        self.assertEqual(g.deps["crates/core/vk_layer"] & (hooks | launchers), frozenset())
 
         # Hook runtime and extracted hook_* crates never depend on `hook`, app crates, or vk_layer.
         for m in g.hook_members:
-            if m == "hook":
-                self.assertEqual(g.deps[m] & (launchers | {"vk_layer"}), frozenset())
+            if m == "crates/hooks/hook":
+                self.assertEqual(g.deps[m] & (launchers | {"crates/core/vk_layer"}), frozenset())
             else:
                 self.assertEqual(
-                    g.deps[m] & ({"hook", "vk_layer"} | launchers),
+                    g.deps[m] & ({"crates/hooks/hook", "crates/core/vk_layer"} | launchers),
                     frozenset(),
                     f"{m} violates hook leaf boundary: {sorted(g.deps[m])}",
                 )
@@ -339,14 +364,14 @@ class LiveWorkspaceTests(unittest.TestCase):
         # App crates never depend on hook* or vk_layer.
         for m in g.app_members:
             self.assertEqual(
-                g.deps[m] & (hooks | {"vk_layer"}),
+                g.deps[m] & (hooks | {"crates/core/vk_layer"}),
                 frozenset(),
                 f"{m} violates app boundary: {sorted(g.deps[m])}",
             )
 
         # Unified Shell UI and compact software overlay are sibling renderers; neither depends on the other.
-        self.assertNotIn("overlay", g.deps["shell_ui"])
-        self.assertNotIn("shell_ui", g.deps["overlay"])
+        self.assertNotIn("crates/app/overlay", g.deps["crates/app/shell_ui"])
+        self.assertNotIn("crates/app/shell_ui", g.deps["crates/app/overlay"])
 
         # Dependency DAG must be acyclic across non-dev edges.
         indeg = {m: len(g.deps[m]) for m in g.members}
@@ -572,7 +597,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             p_build_support = wg.compute_ci_plan(
                 g_std,
                 event_name="pull_request",
-                changed_files=["app/build_support/hooks.rs"],
+                changed_files=["crates/app/app/build_support/hooks.rs"],
                 pr_labels=set(),
             )
             self.assertTrue(p_build_support["run_all"])

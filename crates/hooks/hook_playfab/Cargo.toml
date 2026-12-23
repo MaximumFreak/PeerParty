@@ -1,0 +1,20 @@
+[package]
+name = "peerparty_hook_playfab"
+description = "PlayFab web API, Multiplayer (Lobby & Matchmaking), and Party interception layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+peerparty_core = { path = "../../core/core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_hook_voice = { path = "../hook_voice" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+peerparty_core = { path = "../../core/core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true

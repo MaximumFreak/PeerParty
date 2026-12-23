@@ -80,19 +80,19 @@ FULL_TRIGGER_FILES = (
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
-    "app/build.rs",
-    "hook/build.rs",
+    "crates/app/app/build.rs",
+    "crates/hooks/hook/build.rs",
     ".github/workflows/ci.yml",
 )
 FULL_TRIGGER_DIRS = (
     ".cargo",
-    "app/build_support",
+    "crates/app/app/build_support",
     ".github/actions",
     "tools",
     "vendor",
 )
 CROSS_CRATE_WATCH_DIRS = (
-    "core/tests",
+    "crates/core/core/tests",
     "docs/examples/patterns",
     "docs/examples/rallyhere",
 )
@@ -101,13 +101,18 @@ CROSS_CRATE_WATCH_DIRS = (
 NON_CODE_RE = re.compile(
     r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
     r"workflows/(nightly|release|auto-merge|ci-image|miri)\.yml$)|"
-    r"[^/]+\.md$|[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
+    r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
 )
 FULL_TRIGGER_RE = re.compile(
     r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|"
-    r"(?:app|hook)/build\.rs$|app/build_support/|"
+    r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
 )
+
+
+def member_name(member: str) -> str:
+    """Return the crate directory leaf name (e.g. `crates/core/base` -> `base`)."""
+    return member.rsplit("/", 1)[-1]
 
 
 def _strip_toml_comment(line: str) -> str:
@@ -293,17 +298,25 @@ class WorkspaceGraph:
     def member_set(self) -> frozenset[str]:
         return frozenset(self.members)
 
+    def find_member(self, name: str) -> str | None:
+        if name in self.member_set:
+            return name
+        for m in self.members:
+            if member_name(m) == name:
+                return m
+        return None
+
     @property
     def hook_members(self) -> tuple[str, ...]:
-        return tuple(m for m in self.members if m == "hook" or m.startswith("hook_"))
+        return tuple(m for m in self.members if member_name(m) == "hook" or member_name(m).startswith("hook_"))
 
     @property
     def app_members(self) -> tuple[str, ...]:
-        return tuple(m for m in self.members if m in APP_MEMBERS)
+        return tuple(m for m in self.members if member_name(m) in APP_MEMBERS)
 
     @property
     def linux_only_members(self) -> tuple[str, ...]:
-        return tuple(m for m in self.members if m in LINUX_ONLY_MEMBERS)
+        return tuple(m for m in self.members if member_name(m) in LINUX_ONLY_MEMBERS)
 
     @property
     def shared_members(self) -> tuple[str, ...]:
@@ -336,12 +349,14 @@ class WorkspaceGraph:
     @property
     def hook_closure(self) -> tuple[str, ...]:
         """All workspace crates transitively feeding `peerparty_hook` (Windows hook DLLs)."""
-        return self.transitive_deps(["hook"], include_dev=False)
+        hook = self.find_member("hook")
+        return self.transitive_deps([hook] if hook else [], include_dev=False)
 
     @property
     def vk_layer_closure(self) -> tuple[str, ...]:
         """All workspace crates transitively feeding `peerparty_vk_layer`."""
-        return self.transitive_deps(["vk_layer"], include_dev=False)
+        vk = self.find_member("vk_layer")
+        return self.transitive_deps([vk] if vk else [], include_dev=False)
 
     def pkgs_for(self, members: Iterable[str]) -> list[str]:
         return [self.pkg_name[m] for m in members]
@@ -504,16 +519,18 @@ def compute_ci_plan(
             if FULL_TRIGGER_RE.match(f):
                 run_all = True
                 break
-            elif f.startswith("core/tests/"):
+            elif f.startswith("crates/core/core/tests/") or f.startswith("core/tests/"):
                 core_tests_only = True
             elif f.startswith("docs/examples/patterns/"):
                 # hook_rt unit tests include_str! docs/examples/patterns/*.json.
-                if "hook_rt" in member_set:
-                    changed_members.add("hook_rt")
+                hook_rt = graph.find_member("hook_rt")
+                if hook_rt:
+                    changed_members.add(hook_rt)
             elif f.startswith("docs/examples/rallyhere/"):
                 # hook_rallyhere unit tests include_str! docs/examples/rallyhere/*.json.
-                if "hook_rallyhere" in member_set:
-                    changed_members.add("hook_rallyhere")
+                hook_rh = graph.find_member("hook_rallyhere")
+                if hook_rh:
+                    changed_members.add(hook_rh)
             elif NON_CODE_RE.match(f):
                 continue
             else:
@@ -536,8 +553,9 @@ def compute_ci_plan(
         linux_full_build = True
     else:
         affected = graph.affected_members(changed_members)
-        if core_tests_only and "core" in member_set:
-            affected.add("core")
+        core_member = graph.find_member("core")
+        if core_tests_only and core_member:
+            affected.add(core_member)
 
         core_members_sel = [m for m in graph.shared_members if m in affected]
         hook_members_sel = [m for m in graph.hook_members if m in affected]
@@ -545,8 +563,9 @@ def compute_ci_plan(
 
         app_affected = {m for m in graph.app_members if m in affected}
         # rt's i18n test scans all app crate src/ dirs for t!("...") keys.
-        if app_affected and "rt" in member_set:
-            app_affected.add("rt")
+        rt_member = graph.find_member("rt")
+        if app_affected and rt_member:
+            app_affected.add(rt_member)
         app_members_sel = [m for m in graph.app_members if m in app_affected]
         linux_other_members_sel = app_members_sel + [
             m for m in graph.linux_only_members if m in affected
@@ -649,9 +668,9 @@ def detect_unsafe_policy(root: pathlib.Path, member: str) -> str:
 
 def render_architecture_map(graph: WorkspaceGraph) -> str:
     """Render the deterministic 4-tier workspace architecture & dependency map."""
-    t0 = [m for m in TIER0_MEMBERS if m in graph.member_set]
-    t1 = [m for m in TIER1_MEMBERS if m in graph.member_set]
-    t3 = [m for m in TIER3_MEMBERS if m in graph.member_set]
+    t0 = [m for name in TIER0_MEMBERS if (m := graph.find_member(name))]
+    t1 = [m for name in TIER1_MEMBERS if (m := graph.find_member(name))]
+    t3 = [m for name in TIER3_MEMBERS if (m := graph.find_member(name))]
     t2a = [m for m in graph.app_members if m not in t1 and m not in t3]
     t2b = [m for m in graph.hook_members if m not in t1 and m not in t3]
 

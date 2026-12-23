@@ -41,21 +41,21 @@ class NewSdkTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(rc, 0)
-            self.assertFalse((root / "hook_acme").exists())
+            self.assertFalse((root / "crates" / "hooks" / "hook_acme").exists())
             out = buf.getvalue()
-            self.assertIn("Would create: hook_acme/Cargo.toml", out)
-            self.assertIn("Would create: hook_acme/src/lib.rs", out)
-            self.assertIn("Would create: hook_acme/src/acme/mod.rs", out)
-            self.assertIn("Would create: hook_acme/src/acme/config.rs", out)
-            self.assertIn("Would create: hook_acme/src/acme/state.rs", out)
-            self.assertIn("Would create: hook_acme/src/acme/http.rs", out)
-            self.assertIn("Would create: hook_acme/src/acme/tests.rs", out)
+            self.assertIn("Would create: crates/hooks/hook_acme/Cargo.toml", out)
+            self.assertIn("Would create: crates/hooks/hook_acme/src/lib.rs", out)
+            self.assertIn("Would create: crates/hooks/hook_acme/src/acme/mod.rs", out)
+            self.assertIn("Would create: crates/hooks/hook_acme/src/acme/config.rs", out)
+            self.assertIn("Would create: crates/hooks/hook_acme/src/acme/state.rs", out)
+            self.assertIn("Would create: crates/hooks/hook_acme/src/acme/http.rs", out)
+            self.assertIn("Would create: crates/hooks/hook_acme/src/acme/tests.rs", out)
             for item in [
                 "Cargo.toml",
-                "protocol/src/catalog.rs",
-                "hook/src/hub/mod.rs",
-                "hook/src/watch/sdk.rs",
-                "scan/src/compat.rs",
+                "crates/core/protocol/src/catalog.rs",
+                "crates/hooks/hook/src/hub/mod.rs",
+                "crates/hooks/hook/src/watch/sdk.rs",
+                "crates/app/scan/src/compat.rs",
                 "docs/architecture-map.md",
             ]:
                 self.assertIn(item, out)
@@ -77,7 +77,7 @@ class NewSdkTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
 
-            crate = root / "hook_acme_cloud"
+            crate = root / "crates" / "hooks" / "hook_acme_cloud"
             expected = [
                 "Cargo.toml",
                 "src/lib.rs",

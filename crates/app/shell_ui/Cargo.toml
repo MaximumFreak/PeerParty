@@ -1,0 +1,26 @@
+[package]
+name = "peerparty_shell_ui"
+description = "Unified in-game zoom-out top-tab shell UI (Players, Inputs, Layout, Performance, embedded Library/Settings) for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+eframe = { workspace = true }
+peerparty_display = { path = "../display" }
+peerparty_gfx = { path = "../gfx" }
+peerparty_input = { path = "../input" }
+peerparty_layout = { path = "../layout" }
+peerparty_perf = { path = "../perf" }
+peerparty_rt = { path = "../rt" }
+peerparty_sys = { path = "../sys" }
+peerparty_ui_kit = { path = "../ui_kit" }
+peerparty_protocol = { path = "../../core/protocol" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

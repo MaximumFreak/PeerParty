@@ -1,0 +1,20 @@
+[package]
+name = "peerparty_hook_input"
+description = "Virtual and blocked input layer (XInput, DirectInput, Raw Input, WGI, GameInput, HID, cursor, audio) for PeerParty's hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+peerparty_base = { path = "../../core/base" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_protocol = { path = "../../core/protocol" }
+retour = { workspace = true }
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true
