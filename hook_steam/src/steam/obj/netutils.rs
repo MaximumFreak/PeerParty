@@ -715,7 +715,7 @@ pub(super) fn version_of_class(decorated: &str) -> Option<&'static str> {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum RttiVersionError {
+pub(super) enum RttiVersionError {
     #[error("no MSVC RTTI behind its vtable")]
     NoRtti,
     #[error("its class ({class}) names no {family} version")]

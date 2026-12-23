@@ -280,9 +280,13 @@ pub(super) enum TlsError {
     MutexWait { wait: u32, err: io::Error },
     #[error("CryptAcquireContext: {0}")]
     CryptAcquireContext(io::Error),
+    #[error("CertCreateSelfSignCertificate(RootCA) made an empty certificate")]
+    EmptyRootCert,
+    #[error("AcquireCredentialsHandle {0}")]
+    AcquireCredentials(String),
 }
 
-fn os_error(what: &'static str) -> TlsError {
+pub(super) fn os_error(what: &'static str) -> TlsError {
     TlsError::Os {
         what,
         err: io::Error::last_os_error(),
@@ -686,7 +690,7 @@ fn make_root_ca() -> Result<RootCa, TlsError> {
     } {
         // SAFETY: `context` is valid and owned by this function; we return immediately after.
         unsafe { CertFreeCertificateContext(context) };
-        return Err("CertCreateSelfSignCertificate(RootCA) made an empty certificate".into());
+        return Err(TlsError::EmptyRootCert);
     }
     // SAFETY: `pbCertEncoded` was just checked non-null and `cbCertEncoded` non-zero.
     let encoded = unsafe {
@@ -893,7 +897,7 @@ pub(super) fn make_leaf_cert(
     if rc != SEC_E_OK {
         // SAFETY: `context` is valid and owned by this function on error.
         unsafe { CertFreeCertificateContext(context) };
-        return Err(format!("AcquireCredentialsHandle {rc:#x}"));
+        return Err(TlsError::AcquireCredentials(format!("{rc:#x}")));
     }
     Ok(Cert {
         context,

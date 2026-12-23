@@ -512,7 +512,7 @@ pub fn start_session(
         Box::new(move |slot, pane, virt, initial_snap| {
             let (launch, copy) = ctx
                 .spawn_slot(slot, pane, virt, initial_snap)
-                .map_err(|e| host::session_launch::SessionSpawnError(e.to_string()))?;
+                .map_err(|e| host::SessionSpawnError(e.to_string()))?;
             copies.borrow_mut().push(copy);
             Ok(launch)
         }) as host::PendingSpawner
