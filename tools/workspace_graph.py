@@ -647,7 +647,7 @@ def _format_pkgs(pkgs: list[str], cargo_args: bool) -> str:
 ARCHITECTURE_MAP_REL = "docs/architecture-map.md"
 TIER0_MEMBERS = ("base", "protocol", "vk_proto")
 TIER1_MEMBERS = ("core", "rt", "hook_rt", "vk_layer")
-TIER3_MEMBERS = ("host", "shell_ui", "hook", "app")
+TIER3_MEMBERS = ("host", "hook", "app")
 
 
 def detect_unsafe_policy(root: pathlib.Path, member: str) -> str:

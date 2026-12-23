@@ -1,7 +1,4 @@
-//! Windows host backend implementation for `launcher/src/host`.
-
-#[path = "../gamebar.rs"]
-pub mod gamebar;
+//! Windows host backend implementation for `peerparty_host`.
 
 use std::net::SocketAddr;
 use std::os::windows::io::FromRawHandle;
@@ -45,7 +42,6 @@ pub mod crate_exports {
     pub use peerparty_gfx::gpu;
     pub use peerparty_input::input;
 
-    pub use super::gamebar;
     pub use super::{
         clear_persistent_shell, has_pending_split_switch, is_unified_shell_mode,
         persistent_shell_hwnd, register_persistent_shell,

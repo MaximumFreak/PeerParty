@@ -74,12 +74,7 @@ mod untrusted_tests;
 /// `PPTEST_REQUIRE=1` (a run that should have everything) it fails instead, so a missing
 /// file can't pass for a test that ran.
 #[cfg(test)]
-pub(crate) fn skip(why: &str) {
-    if std::env::var("PPTEST_REQUIRE").is_ok_and(|v| v == "1") {
-        panic!("required but skipped: {why}");
-    }
-    eprintln!("skipped: {why}");
-}
+pub(crate) use peerparty_hook_rt::skip_test as skip;
 
 use std::panic::AssertUnwindSafe;
 

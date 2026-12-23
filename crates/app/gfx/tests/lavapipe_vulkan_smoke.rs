@@ -110,6 +110,7 @@ fn make_solid_frames(
 
 fn read_pixel(ptr: *const u8, w: u32, x: u32, y: u32) -> [u8; 4] {
     let off = ((y * w + x) * 4) as usize;
+    // SAFETY: Caller passes a mapped staging buffer pointer covering at least `(y * w + x + 1) * 4` bytes.
     let slice = unsafe { std::slice::from_raw_parts(ptr.add(off), 4) };
     [slice[0], slice[1], slice[2], slice[3]]
 }

@@ -15,6 +15,16 @@ pub mod log;
 pub mod sys;
 pub mod util;
 
+/// Marks a test as skipped when an optional external resource is unavailable, or panics
+/// when `PPTEST_REQUIRE=1`.
+#[doc(hidden)]
+pub fn skip_test(why: &str) {
+    if std::env::var("PPTEST_REQUIRE").is_ok_and(|v| v == "1") {
+        panic!("required but skipped: {why}");
+    }
+    eprintln!("skipped: {why}");
+}
+
 /// Defines the standard crate-internal runtime prelude (`net`, `config`, `https`,
 /// and any requested `peerparty_hook_rt` re-exports) shared by BaaS hook crates.
 #[macro_export]

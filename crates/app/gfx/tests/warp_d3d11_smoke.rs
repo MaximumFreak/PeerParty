@@ -28,9 +28,13 @@ const D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP: u32 = 5;
 macro_rules! vcall {
     ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)* $(,)?) => {{
         let obj = $obj as usize;
+        // SAFETY: `$obj` is a live COM interface pointer whose first word points to its vtable.
         let vt = unsafe { *(obj as *const *const usize) };
-        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r =
-            unsafe { std::mem::transmute(*vt.add($slot)) };
+        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = {
+            // SAFETY: `$slot` is the documented COM vtable index matching the given extern "system" signature.
+            unsafe { std::mem::transmute(*vt.add($slot)) }
+        };
+        // SAFETY: Caller supplies valid arguments for the COM method on the live object.
         unsafe { f(obj $(, $arg)*) }
     }};
 }
@@ -94,6 +98,7 @@ impl WarpDevice {
             *mut u32,
             *mut usize,
         ) -> i32;
+        // SAFETY: `D3D11CreateDevice` in `d3d11.dll` matches the declared `extern "system"` signature.
         let create: D3D11CreateDeviceFn = unsafe {
             std::mem::transmute(
                 system_proc_pub("d3d11.dll", c"D3D11CreateDevice")
@@ -101,6 +106,7 @@ impl WarpDevice {
             )
         };
         let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        // SAFETY: Output pointers refer to valid stack locals and optional input pointers are null.
         let hr = unsafe {
             create(
                 0,
@@ -221,6 +227,7 @@ impl WarpDevice {
         );
         let mut out = Vec::with_capacity((w * h) as usize);
         for y in 0..h as usize {
+            // SAFETY: `Map` succeeded for a `w x h` RGBA8 staging texture with row stride `row_pitch`.
             let row = unsafe {
                 std::slice::from_raw_parts(
                     mapped.data.add(y * mapped.row_pitch as usize),
@@ -332,6 +339,7 @@ fn compile_hlsl(src: &str, entry: &CStr, target: &CStr) -> Vec<u8> {
         *mut usize,
         *mut usize,
     ) -> i32;
+    // SAFETY: `D3DCompile` in `d3dcompiler_47.dll` matches the declared `extern "system"` signature.
     let f: D3DCompileFn = unsafe {
         std::mem::transmute(
             system_proc_pub("d3dcompiler_47.dll", c"D3DCompile")
@@ -339,6 +347,7 @@ fn compile_hlsl(src: &str, entry: &CStr, target: &CStr) -> Vec<u8> {
         )
     };
     let (mut code, mut errors) = (0usize, 0usize);
+    // SAFETY: Source buffer, entry/target C strings, and output pointers are all valid for the call.
     let hr = unsafe {
         f(
             src.as_ptr().cast(),
@@ -363,6 +372,7 @@ fn compile_hlsl(src: &str, entry: &CStr, target: &CStr) -> Vec<u8> {
     let ptr = vcall!(blob.raw(), 3, fn() -> *const u8);
     let len = vcall!(blob.raw(), 4, fn() -> usize);
     assert!(!ptr.is_null() && len > 0);
+    // SAFETY: `ID3DBlob::GetBufferPointer`/`GetBufferSize` return a valid immutable slice of `len` bytes.
     unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
 }
 
