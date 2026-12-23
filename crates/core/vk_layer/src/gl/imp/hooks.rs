@@ -86,6 +86,8 @@ impl Drop for SwapGuard {
 // --- Exported C FFI hooks ------------------------------------------------------------
 
 ffi_fn! {
+    /// Captures the current GLX drawable frame before forwarding to `glXSwapBuffers`.
+    ///
     /// # Safety
     /// Intercepts `glXSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
     #[unsafe(no_mangle)]
@@ -133,6 +135,8 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    /// Releases cached capture state for a GLX context before forwarding destruction.
+    ///
     /// # Safety
     /// Intercepts `glXDestroyContext` when preloaded via `LD_PRELOAD` so destroyed GLX
     /// contexts evict their cached capture state and release external Vulkan/FD resources
@@ -157,6 +161,8 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    /// Resolves intercepted GLX entry points or forwards to the underlying `glXGetProcAddress`.
+    ///
     /// # Safety
     /// Intercepts `glXGetProcAddress` so dynamically resolved `glXSwapBuffers` and
     /// `glXDestroyContext` pointers route through PeerParty's capture hooks when enabled.
@@ -180,6 +186,8 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    /// Resolves intercepted GLX entry points or forwards to the underlying `glXGetProcAddressARB`.
+    ///
     /// # Safety
     /// Intercepts `glXGetProcAddressARB` so dynamically resolved `glXSwapBuffers` and
     /// `glXDestroyContext` pointers route through PeerParty's capture hooks when enabled.
@@ -205,6 +213,8 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    /// Captures the current EGL surface frame before forwarding to `eglSwapBuffers`.
+    ///
     /// # Safety
     /// Intercepts `eglSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
     #[unsafe(no_mangle)]
@@ -253,6 +263,8 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    /// Releases cached capture state for an EGL context before forwarding destruction.
+    ///
     /// # Safety
     /// Intercepts `eglDestroyContext` when preloaded via `LD_PRELOAD` so destroyed EGL
     /// contexts evict their cached capture state and release external EGLImage/Vulkan/FD
@@ -276,6 +288,8 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    /// Resolves intercepted EGL entry points or forwards to the underlying `eglGetProcAddress`.
+    ///
     /// # Safety
     /// Intercepts `eglGetProcAddress` so dynamically resolved `eglSwapBuffers` and
     /// `eglDestroyContext` pointers route through PeerParty's capture hooks when enabled.

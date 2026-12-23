@@ -1,4 +1,6 @@
+use super::codec::PREALLOC;
 use super::*;
+use crate::lobby::{Filter, Member, Op, Permission, Value};
 
 #[test]
 fn every_message_round_trips() {

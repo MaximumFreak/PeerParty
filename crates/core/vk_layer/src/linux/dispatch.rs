@@ -154,6 +154,8 @@ pub(super) unsafe fn resolve_instance_device_proc(
 }
 
 ffi_fn! {
+    /// Resolves Vulkan instance and intercepted device entry points for this layer.
+    ///
     /// # Safety
     /// Called by the Khronos Vulkan loader per the `vkGetInstanceProcAddr` ABI contract.
     /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
@@ -213,6 +215,8 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    /// Resolves Vulkan device entry points intercepted by this layer.
+    ///
     /// # Safety
     /// Called by the Khronos Vulkan loader per the `vkGetDeviceProcAddr` ABI contract.
     /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
@@ -241,6 +245,8 @@ ffi_fn! {
 
 ffi_fn! {
     on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
+    /// Negotiates the Vulkan loader-layer interface version and registers proc-address hooks.
+    ///
     /// # Safety
     /// Called by the Khronos Vulkan loader with a valid `VkNegotiateLayerInterface` pointer.
     /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
