@@ -294,23 +294,114 @@ fn fronts_match_the_hook() {
 
 #[test]
 fn anticheat_is_the_file_name() {
-    assert!(is_anticheat_name(r"C:\Games\Foo\EasyAntiCheat_x64.dll"));
-    assert!(is_anticheat_name("start_protected_game.exe"));
-    assert!(is_anticheat_name("BEClient_x64.dll"));
-    assert!(is_anticheat_name("BEService.exe"));
-    assert!(is_anticheat_name("BEDaisy.sys"));
-    assert!(
-        !is_anticheat_name("/games/foo/BattlEye/launcher.dll"),
-        "a folder's name isn't the file's"
-    );
-    assert!(is_anticheat_name("MyGame_BattlEye.exe"));
-    assert!(is_anticheat_name(r"C:\Games\Foo\EAC_Launcher.exe"));
-    assert!(!is_anticheat_name(
-        r"C:\Games\Foo\EOSSDK-Win64-Shipping.dll"
-    ));
-    assert!(!is_anticheat_name(r"C:\Games\Foo\steam_api64.dll"));
-    assert!(
-        !is_anticheat_name("my_beclient.dll"),
-        "a prefix only at the start"
-    );
+    // Positive matches across supported anti-cheat families
+    for hit in [
+        r"C:\Games\Foo\EasyAntiCheat_x64.dll",
+        "start_protected_game.exe",
+        r"C:\Games\Foo\EAC_Launcher.exe",
+        "eac_usermode_x64.dll",
+        "BEClient_x64.dll",
+        "BEService.exe",
+        "BEDaisy.sys",
+        "BELauncher.exe",
+        "MyGame_BE.exe",
+        "MyGame_BattlEye.exe",
+        "EAAntiCheat.GameServiceLauncher.exe",
+        "EAAntiCheat.GameServiceLauncher.dll",
+        "GameGuard.des",
+        "GameMon.des",
+        "GameMon64.exe",
+        "npggNT64.des",
+        "xigncode_x64.dll",
+        "xxd-0.xem",
+        "xcorona_x64.xem",
+        "xhunter1.sys",
+        "vgk.sys",
+        "vgc.exe",
+        "vgtray.exe",
+        "AntiCheatExpert.dll",
+        "ACE-Tray.exe",
+        "ACE-Base64.sys",
+        "SGuard64.exe",
+        "denuvo-anti-cheat-runtime.dll",
+        "denuvo-anti-cheat.sys",
+        "PnkBstrA.exe",
+        "PnkBstrK.sys",
+        "pbcl.dll",
+        "pbsv.dll",
+        "pbag.dll",
+        "anticheat.x64.equ8.dll",
+        "equ8_helper.exe",
+        "randgrid.sys",
+        "BlackCipher64.aes",
+        "mhyprot3.sys",
+        "HoYoKProtect.sys",
+        "byfron_loader.dll",
+    ] {
+        assert!(is_anticheat_name(hit), "expected match for {hit}");
+    }
+
+    // False-positive guards: ordinary games, engine stubs, subfolder names, and prefixes
+    for benign in [
+        "/games/foo/BattlEye/launcher.dll",
+        r"C:\Games\Foo\EasyAntiCheat\launcher.dll",
+        r"C:\Games\Foo\EOSSDK-Win64-Shipping.dll",
+        r"C:\Games\Foo\steam_api64.dll",
+        "my_beclient.dll",
+        "StarVanguard.exe",
+        "VanguardClient.dll",
+        "RicochetPhysics.exe",
+        "RicochetPhysics.dll",
+        "AcePilot.exe",
+        "ace.dll",
+        "GameMonitor.exe",
+        "OnlineSubsystemAntiCheat.dll",
+        "AntiCheatInterface.dll",
+        "denuvo_drm.dll",
+        "pbclient_custom.dll",
+        "MyGame_BE.dll",
+    ] {
+        assert!(
+            !is_anticheat_name(benign),
+            "unexpected false positive for {benign}"
+        );
+    }
+}
+
+#[test]
+fn anticheat_sync_object_matches_known_runtimes() {
+    for hit in [
+        "EasyAntiCheatLauncherSemaphore",
+        "Global\\EasyAntiCheatLauncherSemaphore",
+        "Local\\EasyAntiCheatLauncherSemaphore",
+        "GLOBAL\\EASYANTICHEATLAUNCHERSemaphore",
+        "Global\\EasyAntiCheat_EOSEventModule",
+        "Global\\EasyAntiCheat_EOSBin",
+        "Local\\easyanticheat_eos_custom",
+        "Global\\EAAntiCheatServiceEvent",
+        "Global\\BattlEye_Status",
+        "Global\\PnkBstrB_Mutex",
+        "Global\\denuvo-anti-cheat-ipc",
+        "Global\\AntiCheatExpert_Event",
+    ] {
+        assert!(is_anticheat_sync_name(hit), "expected sync match for {hit}");
+    }
+
+    for benign in [
+        "Local\\EOSOverlayInstance",
+        "Global\\SingleInstanceMutex",
+        "EasyAntiCheatLauncher",
+        "EasyAntiCheatLauncherSemaphore2",
+        "Global\\SomeGame_EasyAntiCheat_EOS",
+        "Session\\1\\EasyAntiCheat_EOSEventModule",
+        "Local\\VanguardGameMutex",
+        "Local\\RicochetMatchLock",
+        "Local\\RenderLock",
+        "",
+    ] {
+        assert!(
+            !is_anticheat_sync_name(benign),
+            "unexpected sync false positive for {benign}"
+        );
+    }
 }

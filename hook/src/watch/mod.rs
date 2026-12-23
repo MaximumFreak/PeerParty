@@ -661,12 +661,13 @@ pub fn looked_up(module: usize) {
 }
 
 fn noteworthy(name: &str) -> bool {
+    if sdk::is_anticheat(name) {
+        return true;
+    }
     let n = name.to_ascii_lowercase();
-    [
-        "steam", "playfab", "party", "eos", "photon", "easyanti", "battleye", "beclient",
-    ]
-    .iter()
-    .any(|k| n.contains(k))
+    ["steam", "playfab", "party", "eos", "photon"]
+        .iter()
+        .any(|k| n.contains(k))
 }
 
 fn refuse(m: &Mod) -> ! {

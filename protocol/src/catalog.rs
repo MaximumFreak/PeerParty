@@ -636,7 +636,10 @@ pub fn https_layers() -> impl Iterator<Item = &'static str> {
 
 mod fronts;
 
-pub use fronts::{ANTICHEAT_PATTERNS, FRONTS, FrontEntry, NamePattern, front, is_anticheat_name};
+pub use fronts::{
+    ANTICHEAT_PATTERNS, ANTICHEAT_SYNC_PATTERNS, FRONTS, FrontEntry, NamePattern, front,
+    is_anticheat_name, is_anticheat_sync_name,
+};
 
 #[cfg(test)]
 mod tests;

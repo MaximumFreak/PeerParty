@@ -205,9 +205,12 @@ fn single_instance(name: &str, stem: &str) -> bool {
         || (stem.len() >= 4 && bare.contains(stem))
 }
 
-/// Whether `name` is an SDK's, Windows' or PeerParty's object (`NEVER`): shared with
-/// other programs on purpose.
+/// Whether `name` is an SDK's, Windows', anti-cheat's or PeerParty's object (`NEVER`
+/// or `is_anticheat_sync`): shared with other programs on purpose and never renamed.
 fn shared_on_purpose(name: &str) -> bool {
+    if crate::watch::sdk::is_anticheat_sync(name) {
+        return true;
+    }
     let lower = name.to_ascii_lowercase();
     let bare = lower.rsplit('\\').next().unwrap_or(&lower);
     NEVER.iter().any(|n| bare.starts_with(n))
@@ -399,9 +402,13 @@ pub fn enabled() -> bool {
     crate::config::HookConfig::global().split.multi_instance
 }
 
-/// Hooks kernelbase's mutex entry points. kernel32's exports forward here.
+/// Hooks kernelbase's sync-object entry points. kernel32's exports forward here.
+/// Always armed so active anti-cheat sync objects are caught in single-instance launches
+/// too; renaming and multi-instance logging only run when `enabled()` is true.
 pub fn attach_kernelbase(exports: &[Export]) -> usize {
-    log_other_copies();
+    if enabled() {
+        log_other_copies();
+    }
     let mut n = 0;
     n += hook_one(exports, "CreateMutexW", |addr| {
         // SAFETY: `addr` is the `CreateMutexW` export matching `CreateMutexW`'s signature.
@@ -607,6 +614,20 @@ fn log_unrenamed_open(api: &str, text: &str) {
     log!("instance {api} {text}: opened unrenamed object");
 }
 
+/// Stops the game if `name` is a known active anti-cheat sync object, without
+/// allocating or touching `GetLastError()` when `name` is null.
+fn check_anticheat_sync(name: *const u16) {
+    if name.is_null() {
+        return;
+    }
+    let _err = LastErrorGuard::new();
+    if let Some(text) = read::wstr(name as usize)
+        && crate::watch::sdk::is_anticheat_sync(&text)
+    {
+        crate::watch::stop(&format!("anti-cheat sync object {text}"));
+    }
+}
+
 /// Calls an `Open*` Win32 API with caller-origin renaming; if the renamed open fails
 /// with `ERROR_FILE_NOT_FOUND` on an object that was only renamed by caller origin (not a
 /// `single_instance` name match and not created by this process), falls back to the
@@ -626,6 +647,11 @@ unsafe fn open_sync(
     name: *const u16,
 ) -> isize {
     let Some(hook) = slot.get() else { return 0 };
+    if !enabled() {
+        check_anticheat_sync(name);
+        // SAFETY: Forwards caller-provided arguments unchanged to the real `Open*` API.
+        return unsafe { hook.call(access, inherit, name) };
+    }
     // SAFETY: `GetLastError` is always safe to call.
     let prev_err = unsafe { GetLastError() };
     let renamed = rename(name, api, true);
@@ -676,6 +702,11 @@ crate::sys::ffi::ffi_fn! {
         name: *const u16,
     ) -> isize  {
         let Some(hook) = HOOKS.create.get() else { return 0 };
+        if !enabled() {
+            check_anticheat_sync(name);
+            // SAFETY: Forwards caller args unchanged to the real `CreateMutexW`.
+            return unsafe { hook.call(attrs, owner, name) };
+        }
         let renamed = rename(name, "CreateMutexW", true);
         let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
         // SAFETY: Forwards caller args with either the caller's `name` or our owned UTF-16 buffer.
@@ -696,6 +727,11 @@ crate::sys::ffi::ffi_fn! {
         let Some(hook) = HOOKS.create_ex.get() else {
             return 0;
         };
+        if !enabled() {
+            check_anticheat_sync(name);
+            // SAFETY: Forwards caller args unchanged to the real `CreateMutexExW`.
+            return unsafe { hook.call(attrs, name, flags, access) };
+        }
         let renamed = rename(name, "CreateMutexExW", true);
         let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
         // SAFETY: Forwards caller args with either the caller's `name` or our owned UTF-16 buffer.
@@ -766,6 +802,11 @@ fn note_found(api: &str, name: *const u16, open: bool) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_event(attrs: *const core::ffi::c_void, manual: i32, initial: i32, name: *const u16) -> isize {
         let Some(hook) = HOOKS.event.get() else { return 0 };
+        if !enabled() {
+            check_anticheat_sync(name);
+            // SAFETY: Forwards caller args unchanged to the real `CreateEventW`.
+            return unsafe { hook.call(attrs, manual, initial, name) };
+        }
         let (keep, at) = named(name, "CreateEventW", true);
         // SAFETY: Forwards caller args with either the caller's `name` or our owned UTF-16 buffer.
         let h = unsafe { hook.call(attrs, manual, initial, at) };
@@ -778,6 +819,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_event_ex(attrs: *const core::ffi::c_void, name: *const u16, flags: u32, access: u32) -> isize {
         let Some(hook) = HOOKS.event_ex.get() else { return 0 };
+        if !enabled() {
+            check_anticheat_sync(name);
+            // SAFETY: Forwards caller args unchanged to the real `CreateEventExW`.
+            return unsafe { hook.call(attrs, name, flags, access) };
+        }
         let (keep, at) = named(name, "CreateEventExW", true);
         // SAFETY: Forwards caller args with either the caller's `name` or our owned UTF-16 buffer.
         let h = unsafe { hook.call(attrs, at, flags, access) };
@@ -797,6 +843,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_semaphore(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16) -> isize {
         let Some(hook) = HOOKS.semaphore.get() else { return 0 };
+        if !enabled() {
+            check_anticheat_sync(name);
+            // SAFETY: Forwards caller args unchanged to the real `CreateSemaphoreW`.
+            return unsafe { hook.call(attrs, initial, max, name) };
+        }
         let (keep, at) = named(name, "CreateSemaphoreW", true);
         // SAFETY: Forwards caller args with either the caller's `name` or our owned UTF-16 buffer.
         let h = unsafe { hook.call(attrs, initial, max, at) };
@@ -809,6 +860,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_semaphore_ex(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16, flags: u32, access: u32) -> isize {
         let Some(hook) = HOOKS.semaphore_ex.get() else { return 0 };
+        if !enabled() {
+            check_anticheat_sync(name);
+            // SAFETY: Forwards caller args unchanged to the real `CreateSemaphoreExW`.
+            return unsafe { hook.call(attrs, initial, max, name, flags, access) };
+        }
         let (keep, at) = named(name, "CreateSemaphoreExW", true);
         // SAFETY: Forwards caller args with either the caller's `name` or our owned UTF-16 buffer.
         let h = unsafe { hook.call(attrs, initial, max, at, flags, access) };
@@ -828,6 +884,11 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_mapping(file: isize, attrs: *const core::ffi::c_void, protect: u32, high: u32, low: u32, name: *const u16) -> isize {
         let Some(hook) = HOOKS.mapping.get() else { return 0 };
+        if !enabled() {
+            check_anticheat_sync(name);
+            // SAFETY: Forwards caller args unchanged to the real `CreateFileMappingW`.
+            return unsafe { hook.call(file, attrs, protect, high, low, name) };
+        }
         let (keep, at) = named(name, "CreateFileMappingW", false);
         // SAFETY: Forwards caller args with either the caller's `name` or our owned UTF-16 buffer.
         let h = unsafe { hook.call(file, attrs, protect, high, low, at) };
@@ -865,6 +926,11 @@ fn log_starter_mapping(text: &str) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_open_mapping(access: u32, inherit: i32, name: *const u16) -> isize {
         let Some(hook) = HOOKS.open_mapping.get() else { return 0 };
+        if !enabled() {
+            check_anticheat_sync(name);
+            // SAFETY: Forwards caller args unchanged to the real `OpenFileMappingW`.
+            return unsafe { hook.call(access, inherit, name) };
+        }
         // SAFETY: `GetLastError` is always safe to call.
         let prev_err = unsafe { GetLastError() };
         let (keep, at) = named(name, "OpenFileMappingW", false);

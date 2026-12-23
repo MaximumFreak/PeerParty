@@ -203,27 +203,107 @@ pub fn front(name: &str) -> Option<&'static FrontEntry> {
     FRONTS.iter().find(|f| f.name == name)
 }
 
-/// How an anti-cheat file name is recognized (lowercased).
+/// How an anti-cheat file or sync-object name is recognized (lowercased).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NamePattern {
-    /// Matches when the lowercased filename contains the substring.
+    /// Matches when the lowercased name equals the string exactly.
+    Exact(&'static str),
+    /// Matches when the lowercased name contains the substring.
     Contains(&'static str),
-    /// Matches when the lowercased filename starts with the prefix.
+    /// Matches when the lowercased name starts with the prefix.
     StartsWith(&'static str),
+    /// Matches when the lowercased name ends with the suffix.
+    EndsWith(&'static str),
+}
+
+impl NamePattern {
+    fn matches(self, lower: &str) -> bool {
+        match self {
+            NamePattern::Exact(s) => lower == s,
+            NamePattern::Contains(s) => lower.contains(s),
+            NamePattern::StartsWith(s) => lower.starts_with(s),
+            NamePattern::EndsWith(s) => lower.ends_with(s),
+        }
+    }
 }
 
 /// Anti-cheat programs and modules, by file name. PeerParty isn't for games with
 /// anti-cheat (LEGAL.md): the launcher won't start one of these or a game with one
-/// beside it, and the hook stops a game in which one loads. Names only: the shipping
-/// EOS SDK exports its anti-cheat functions even when a game never calls them.
+/// beside it, the hook stops a game in which one loads, and child-process following
+/// never attaches to one. Names are kept specific to real anti-cheat binaries so
+/// generic words (like "vanguard", "ricochet", "ace", "denuvo", or "anticheat")
+/// never false-positive on ordinary games or engine stubs, and subfolder files alone
+/// never trigger pre-launch refusal.
 pub const ANTICHEAT_PATTERNS: &[NamePattern] = &[
+    // EasyAntiCheat / EAC EOS
     NamePattern::Contains("easyanticheat"),
     NamePattern::Contains("start_protected_game"),
+    NamePattern::StartsWith("eac_launcher"),
+    NamePattern::StartsWith("eac_usermode"),
+    NamePattern::StartsWith("eac_client"),
+    NamePattern::StartsWith("eac_server"),
+    // BattlEye
     NamePattern::Contains("battleye"),
     NamePattern::StartsWith("beclient"),
     NamePattern::StartsWith("beservice"),
     NamePattern::StartsWith("bedaisy"),
-    NamePattern::StartsWith("eac_launcher"),
+    NamePattern::StartsWith("belauncher"),
+    NamePattern::EndsWith("_be.exe"),
+    // EA AntiCheat / Javelin
+    NamePattern::Contains("eaanticheat"),
+    // nProtect GameGuard
+    NamePattern::Contains("gameguard"),
+    NamePattern::StartsWith("gamemon."),
+    NamePattern::StartsWith("gamemon64."),
+    NamePattern::StartsWith("npgg"),
+    // XIGNCODE3
+    NamePattern::Contains("xigncode"),
+    NamePattern::StartsWith("xxd-"),
+    NamePattern::StartsWith("xcorona"),
+    NamePattern::StartsWith("xhunter"),
+    // Riot Vanguard (exact/specific names only; avoids ordinary titles containing "vanguard")
+    NamePattern::Exact("vgk.sys"),
+    NamePattern::Exact("vgc.exe"),
+    NamePattern::StartsWith("vgtray"),
+    // Tencent Anti-Cheat Expert (ACE)
+    NamePattern::Contains("anticheatexpert"),
+    NamePattern::StartsWith("ace-"),
+    NamePattern::StartsWith("sguard"),
+    // Denuvo Anti-Cheat (distinct from Denuvo Anti-Tamper DRM)
+    NamePattern::Contains("denuvo-anti-cheat"),
+    NamePattern::Contains("denuvoanticheat"),
+    // PunkBuster
+    NamePattern::Contains("punkbuster"),
+    NamePattern::StartsWith("pnkbstr"),
+    NamePattern::Exact("pbcl.dll"),
+    NamePattern::Exact("pbsv.dll"),
+    NamePattern::Exact("pbag.dll"),
+    // EQU8
+    NamePattern::StartsWith("equ8"),
+    NamePattern::Contains(".equ8."),
+    // Ricochet (driver name only; avoids ordinary titles containing "ricochet")
+    NamePattern::Exact("randgrid.sys"),
+    // Nexon Game Security / BlackCipher
+    NamePattern::Contains("nexongamesecurity"),
+    NamePattern::StartsWith("blackcipher"),
+    // mhyprot / HoYoKProtect
+    NamePattern::StartsWith("mhyprot"),
+    NamePattern::StartsWith("hoyokprotect"),
+    // Byfron / Hyperion
+    NamePattern::Contains("byfron"),
+];
+
+/// Named Win32 kernel sync objects (mutexes, events, semaphores, file mappings) that
+/// uniquely identify an active anti-cheat bootstrapper or runtime after stripping an
+/// optional `Global\` or `Local\` namespace prefix.
+pub const ANTICHEAT_SYNC_PATTERNS: &[NamePattern] = &[
+    NamePattern::Exact("easyanticheatlaunchersemaphore"),
+    NamePattern::StartsWith("easyanticheat_eos"),
+    NamePattern::StartsWith("eaanticheat"),
+    NamePattern::StartsWith("battleye"),
+    NamePattern::StartsWith("pnkbstr"),
+    NamePattern::StartsWith("denuvo-anti-cheat"),
+    NamePattern::StartsWith("anticheatexpert"),
 ];
 
 /// Whether a file (a name, or a path: its last part is what counts) is anti-cheat.
@@ -233,8 +313,16 @@ pub fn is_anticheat_name(file: &str) -> bool {
         .next()
         .unwrap_or(file)
         .to_ascii_lowercase();
-    ANTICHEAT_PATTERNS.iter().any(|p| match p {
-        NamePattern::Contains(s) => file.contains(s),
-        NamePattern::StartsWith(s) => file.starts_with(s),
-    })
+    ANTICHEAT_PATTERNS.iter().any(|p| p.matches(&file))
+}
+
+/// Whether a named Win32 kernel sync object identifies an active anti-cheat runtime
+/// (case-insensitive after stripping an optional `Global\` or `Local\` namespace prefix).
+pub fn is_anticheat_sync_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let bare = lower
+        .strip_prefix("global\\")
+        .or_else(|| lower.strip_prefix("local\\"))
+        .unwrap_or(&lower);
+    ANTICHEAT_SYNC_PATTERNS.iter().any(|p| p.matches(bare))
 }

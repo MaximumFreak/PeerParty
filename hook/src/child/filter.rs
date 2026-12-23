@@ -42,25 +42,6 @@ const HELPERS: [&str; 11] = [
     "eabackgroundservice",
 ];
 
-/// Anti-cheat starters: the game refuses anti-cheat (watch.rs), and touching these is
-/// what gets a player flagged.
-const ANTICHEAT: [&str; 14] = [
-    "start_protected_game",
-    "easyanticheat",
-    "eac_launcher",
-    "battleye",
-    "beservice",
-    "beclient",
-    "eac_",
-    "gameguard",
-    "gamemon",
-    "xigncode",
-    "xxd-",
-    "vgc.exe",
-    "vgtray",
-    "ace-",
-];
-
 /// Installers of what a game needs (run on its first start by some stores and
 /// starters), and uninstallers.
 const INSTALLERS: [&str; 16] = [
@@ -83,7 +64,7 @@ const INSTALLERS: [&str; 16] = [
 ];
 
 /// Folders inside a game's that hold installers or anti-cheat, never the game.
-const NOT_GAME_DIRS: [&str; 12] = [
+const NOT_GAME_DIRS: [&str; 15] = [
     "\\_commonredist\\",
     "\\redist\\",
     "\\redistributables\\",
@@ -93,8 +74,11 @@ const NOT_GAME_DIRS: [&str; 12] = [
     "\\__installer\\",
     "\\easyanticheat\\",
     "\\battleye\\",
+    "\\eaanticheat\\",
     "\\gameguard\\",
     "\\xigncode\\",
+    "\\punkbuster\\",
+    "\\denuvo-anti-cheat\\",
     "\\crashreporter\\",
 ];
 
@@ -124,7 +108,7 @@ fn never_followed(path: &str) -> Option<&'static str> {
     if HELPERS.iter().any(|n| file.starts_with(n)) {
         return Some("a browser or store helper");
     }
-    if ANTICHEAT.iter().any(|n| file.starts_with(n)) || file.ends_with("_be.exe") {
+    if peerparty_protocol::catalog::is_anticheat_name(file) {
         return Some("anti-cheat");
     }
     if INSTALLERS.iter().any(|n| file.starts_with(n)) {
