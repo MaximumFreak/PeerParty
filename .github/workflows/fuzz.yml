@@ -11,6 +11,10 @@ on:
         default: '60'
         type: string
 
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -26,6 +30,9 @@ jobs:
           - core_wire
           - photon_proto
           - blaze_tdf
+          - vk_dmabuf
+          - protocol_wire
+          - hook_rt_ws
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install nightly toolchain
@@ -34,6 +41,13 @@ jobs:
         with:
           workspaces: fuzz -> target
           key: fuzz-${{ matrix.target }}
+      - name: Cache fuzz corpus (${{ matrix.target }})
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.target }}-
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-fuzz
@@ -41,4 +55,13 @@ jobs:
         env:
           SECS: ${{ github.event.inputs.seconds_per_target || '60' }}
         run: |
+          mkdir -p "fuzz/corpus/${{ matrix.target }}"
           cargo +nightly fuzz run "${{ matrix.target }}" -- -max_total_time="${SECS}"
+      - name: Upload crash artifacts (${{ matrix.target }})
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          retention-days: 14
+          if-no-files-found: ignore

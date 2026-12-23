@@ -465,7 +465,7 @@ fn d3d11_msaa_virtual_swapchain_resolve_resize_and_d3d12_fallback() {
             tex_desc.format,
             tex_desc.sample_count
         ),
-        (w, h, 87, 4)
+        (w, h, 90, 4)
     );
 
     // Clear MSAA backbuffer to magenta and Present -> ResolveSubresource populates shared slot 0.
@@ -543,7 +543,7 @@ fn d3d11_msaa_virtual_swapchain_resolve_resize_and_d3d12_fallback() {
             tex_desc2.format,
             tex_desc2.sample_count
         ),
-        (64, 32, 87, 4)
+        (64, 32, 90, 4)
     );
     let rtv2 = dev.create_render_target_view(&msaa_buf2).unwrap();
     ctx.clear_render_target_view(&rtv2, &[0.0f32, 1.0, 1.0, 1.0]);

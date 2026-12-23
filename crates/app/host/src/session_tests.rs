@@ -773,3 +773,41 @@ impl Drop for InputTestGuard {
         let _ = input::take_hotkey();
     }
 }
+
+/// One copy with several ports has its seats open from boot; with one port it takes
+/// whichever controller is used first, and two copies are as before.
+#[test]
+fn one_copy_with_several_ports_opens_its_seats() {
+    let _guard = InputTestGuard::lock();
+    let bounds = MonitorBounds {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        dpi: 96,
+    };
+    let host = |copies: u32, inputs: &str| {
+        let mut h = session(copies);
+        h.compositor = Some(CompositorWindow::new(
+            LayoutPreset::Grid2x2,
+            bounds,
+            copies as usize,
+        ));
+        h.set_inputs(vec![SlotInput::named(inputs).unwrap()]);
+        h
+    };
+    assert_eq!(
+        host(1, "kbm+auto+auto+auto+auto").seat_open(),
+        Some(vec![pad::Open::Yes; 4])
+    );
+    assert_eq!(host(1, "auto").seat_open(), None);
+    assert_eq!(host(2, "auto").seat_open(), Some(vec![pad::Open::Yes; 2]));
+}
+
+#[test]
+fn one_copy_reaches_the_shell_and_the_overlay() {
+    let mut host = session(1);
+    host.set_single_copy(true);
+    assert!(host.shell.ui.single_copy());
+    assert!(host.overlay.panes.iter().all(|p| p.overlay.single_copy));
+}

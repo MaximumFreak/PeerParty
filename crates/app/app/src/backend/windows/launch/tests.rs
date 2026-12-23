@@ -38,21 +38,61 @@ fn a_unity_copy_gets_its_own_log() {
     fs::create_dir_all(dir.join("Game_Data")).unwrap();
     let exe = dir.join("Game.exe");
     let logs = Path::new(r"C:\logs");
-    let got = unity_log_for(&exe, &[], logs, "20261123-204051", 2);
+    let got = unity_log_for(&exe, &[], logs, "20261123-204051", 2, 2);
     assert_eq!(
         got,
         Some(logs.join("Game-20261123-204051-player2.unity.log"))
     );
     // The game's own arguments win; a game that isn't Unity gets none.
     assert_eq!(
-        unity_log_for(&exe, &["-logFile".into(), "x.log".into()], logs, "s", 1),
+        unity_log_for(&exe, &["-logFile".into(), "x.log".into()], logs, "s", 1, 2),
         None
     );
     assert_eq!(
-        unity_log_for(&dir.join("Other.exe"), &[], logs, "s", 1),
+        unity_log_for(&dir.join("Other.exe"), &[], logs, "s", 1, 2),
         None
     );
+    // A copy alone keeps its usual log (one_copy).
+    assert_eq!(unity_log_for(&exe, &[], logs, "s", 1, 1), None);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_copy_gets_the_keyboard_mouse_and_every_controller() {
+    let split = SplitScreen {
+        instances: 1,
+        ..SplitScreen::default()
+    };
+    let got = solo_inputs(&split, 1).input(0).to_profile();
+    assert_eq!(got.to_token(), "kbm+auto+auto+auto+auto");
+    // Explicit inputs are kept, and two copies keep the usual default.
+    let explicit = SplitScreen {
+        inputs: vec![launch::SlotInput::Auto],
+        ..split.clone()
+    };
+    assert_eq!(solo_inputs(&explicit, 1).inputs, explicit.inputs);
+    assert!(solo_inputs(&split, 2).inputs.is_empty());
+}
+
+#[test]
+fn one_copy_gets_the_pane_defaults_but_no_shared_budget() {
+    let mut env = ChildEnv::default();
+    let sdl = [
+        "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS",
+        "FNA_WIN32_IGNORE_WM_PAINT",
+    ];
+    // Whatever this process was started with stays out of the test.
+    for key in sdl.into_iter().chain([penv::VRAM_SHARE]) {
+        env.remove(key);
+    }
+    pane_env_defaults(&mut env, 1, false);
+    for key in sdl {
+        assert_eq!(env.get(key).as_deref(), Some("1".as_ref()), "{key}");
+    }
+    assert!(env.get(penv::VRAM_SHARE).is_none());
+    assert_eq!(compute_cpu_balance(false, 1), (Vec::new(), None));
+    pane_env_defaults(&mut env, 2, false);
+    assert_eq!(env.get(penv::VRAM_SHARE).as_deref(), Some("2".as_ref()));
 }
 
 #[test]
@@ -278,4 +318,46 @@ fn unified_launch_cancel_consumes_close_asked() {
 
     shell_state::set_unified_shell_mode(false);
     shell_state::reset_close_asked();
+}
+
+#[test]
+fn copy_spec_handles_multi_copy_dwm_and_mismatched_instance_slot() {
+    let split = SplitScreen {
+        instances: 2,
+        ..SplitScreen::default()
+    };
+    let mut env = ChildEnv::default();
+    env.set(penv::PLAYER_SLOT, "2");
+    let mut chosen = InstanceSpec::solo(InstanceId(0), 2);
+    chosen.identity_override = Some("Sam".into());
+    env.set(penv::INSTANCE, chosen.to_json().to_string());
+
+    // When count >= 2, PLAYER_SLOT and INSTANCE are ignored for slot/name selection.
+    let multi = copy_spec(&env, &split, 0, 2, false);
+    assert_eq!((multi.id.0, multi.slot), (0, 0));
+    assert_eq!(multi.identity_override, None);
+    assert!(multi.compositor_capture);
+    assert!(multi.focus_spoof);
+
+    // DWM mode disables compositor_capture; focus_spoof stays false for single copy.
+    let dwm_solo = copy_spec(&env, &split, 0, 1, true);
+    assert!(!dwm_solo.compositor_capture);
+    assert!(!dwm_solo.focus_spoof);
+    assert_eq!(dwm_solo.slot, 2);
+    assert_eq!(dwm_solo.identity_override.as_deref(), Some("Sam"));
+
+    // DWM mode keeps focus_spoof on when count >= 2.
+    let dwm_multi = copy_spec(&env, &split, 1, 2, true);
+    assert!(!dwm_multi.compositor_capture);
+    assert!(dwm_multi.focus_spoof);
+
+    // Mismatched PEERPARTY_INSTANCE.slot is ignored when count == 1.
+    let mut mismatched = ChildEnv::default();
+    mismatched.set(penv::PLAYER_SLOT, "2");
+    let mut wrong = InstanceSpec::solo(InstanceId(0), 1);
+    wrong.identity_override = Some("Wrong".into());
+    mismatched.set(penv::INSTANCE, wrong.to_json().to_string());
+    let spec = copy_spec(&mismatched, &split, 0, 1, false);
+    assert_eq!(spec.slot, 2);
+    assert_eq!(spec.identity_override, None);
 }

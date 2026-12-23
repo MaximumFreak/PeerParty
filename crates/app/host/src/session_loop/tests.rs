@@ -92,3 +92,17 @@ fn active_hotkeys_collects_enabled_vks_on_stack() {
     let (buf, len) = active_hotkeys(false, hotkeys);
     assert!(buf[..len].is_empty());
 }
+
+#[test]
+fn one_copy_keeps_only_the_hud_session_key() {
+    use super::session_tick::session_key_acts;
+    let acting = |single| {
+        (0..SESSION_KEYS.len())
+            .filter(|&k| session_key_acts(k, single))
+            .count()
+    };
+    assert_eq!(acting(false), SESSION_KEYS.len());
+    assert_eq!(acting(true), 1);
+    let hud = SESSION_KEYS.iter().position(|&vk| vk == 0x50).unwrap();
+    assert!(session_key_acts(hud, true));
+}

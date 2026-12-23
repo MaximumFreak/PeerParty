@@ -15,6 +15,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - `vendor/retour/PATCHES.md` documenting local patches carried on top of upstream
   `retour` 0.3.1.
 - Linux / SteamOS build commands in `README.md` alongside Windows build instructions.
+- Per-game option (Windows, off by default) that shows a game played alone in
+  PeerParty's own borderless window, for games that insist on exclusive fullscreen.
 
 ### Changed
 
@@ -22,6 +24,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   to `2.0.0-beta.1`.
 - Ignored local agent override files (`AGENTS.override.md`, `CLAUDE.local.md`) in
   `.gitignore`.
+
+### Fixed
+
+- Split screen: a Direct3D 12 game that only makes composition swap chains no longer stays
+  on "starting"; its pane shows it.
 
 ## [2.0.0-beta.1]
 

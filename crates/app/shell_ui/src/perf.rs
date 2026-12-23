@@ -55,7 +55,7 @@ impl ShellUi {
         ui.add_space(8.0);
 
         // 5. Hardware & Resource Optimization (with explicit Live vs Restart Required badges).
-        draw_perf_hardware_card(ui, view, actions);
+        draw_perf_hardware_card(ui, view, !self.single_copy, actions);
         ui.add_space(8.0);
 
         // 6. In-Game Performance HUD Overlay (RTSS-style zero-hook compositor HUD).

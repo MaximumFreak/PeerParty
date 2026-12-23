@@ -929,6 +929,7 @@ fn apply_pad_held(snapshot: &mut InputSnapshot) {
     for p in &mut snapshot.pads {
         zero(p);
     }
+    snapshot.wheel = VirtualWheel::default();
 }
 
 #[cfg(any(windows, unix))]

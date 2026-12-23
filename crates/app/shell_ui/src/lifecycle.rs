@@ -81,7 +81,11 @@ impl ShellUi {
         show_pointer: bool,
     ) {
         self.mode = ShellMode::Session;
-        self.tab = tab;
+        self.tab = if self.tabs().contains(&tab) {
+            tab
+        } else {
+            ShellTab::Players
+        };
         self.active = true;
         self.phase = ShellPhase::Open {
             gliding: false,

@@ -165,6 +165,15 @@ pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
     }
 }
 
+/// `--set solo_compositor=on|off`, for this run.
+pub(super) fn set_solo_compositor(game: &mut store::GameOptions, v: &str) {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => game.solo_compositor = true,
+        "0" | "off" | "false" | "no" => game.solo_compositor = false,
+        _ => eprintln!("peerparty: --set solo_compositor={v} refused: use on or off"),
+    }
+}
+
 /// The game's split-screen fitting methods turned off (`PEERPARTY_SCREEN_OFF`), added to
 /// any the environment already turns off.
 pub(super) fn screen_env(env: &mut ChildEnv, game: &store::GameOptions) {

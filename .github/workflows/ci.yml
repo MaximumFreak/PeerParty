@@ -160,6 +160,7 @@ jobs:
       - name: Run core & shared crate tests
         shell: pwsh
         env:
+          PEERPARTY_LOOPBACK: "1"
           PEERPARTY_TEST_TURNS: "10"
           CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
           RUSTC_WRAPPER: sccache
@@ -217,6 +218,7 @@ jobs:
       - name: Run hook crate tests
         shell: pwsh
         env:
+          PEERPARTY_LOOPBACK: "1"
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
           RUSTC_WRAPPER: sccache
         run: |
@@ -338,6 +340,7 @@ jobs:
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
+          PEERPARTY_LOOPBACK: "1"
           PEERPARTY_NO_BUILD_SHA: "1"
           APP_PKGS: ${{ needs.changes.outputs.app_pkgs }}
           RUSTC_WRAPPER: sccache
@@ -630,6 +633,7 @@ jobs:
         shell: bash
         env:
           PEERPARTY_HOOKS: none
+          PEERPARTY_LOOPBACK: "1"
           PEERPARTY_NO_BUILD_SHA: "1"
           PEERPARTY_TEST_TURNS: "10"
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"

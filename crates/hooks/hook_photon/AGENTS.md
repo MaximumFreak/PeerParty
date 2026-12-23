@@ -10,12 +10,12 @@ Photon Realtime, PUN, Chat, Voice, Bolt, Fusion, and Quantum LAN server layer (E
 - `crates/hooks/hook_photon/src/photon/LICENSE-Luxon`: BSD-3-Clause notice for ported Luxon / Luxon Server code (keep intact).
 
 ## Invariants
+- See root `AGENTS.md` § Architecture & Hook Invariants.
 - **Pure safe Rust:** `#![forbid(unsafe_code)]` is enforced crate-wide; do not introduce `unsafe`.
 - **Host election & trust:** Yield host presence only to non-public (LAN or room) peers with a lower `PeerId`; never yield to a public stranger.
 - **Address routing & privacy:** Distinguish local loopback clients from `ipfwd`/virtual-LAN forwarded peers (`from_this_pc`, `peer_at`). Keep peer addresses redacted and register listeners with `own`.
 - **Voice room isolation:** Prefer non-voice gameplay rooms over `*_voice` secondary rooms in `pick_local_room` and `select_hosted_room`, keyed by `(app_id, room_name, actor_nr)`.
 - **Third-party licence:** Preserve `crates/hooks/hook_photon/src/photon/LICENSE-Luxon` alongside the ported Photon codec/server code.
-- **Lock ordering:** Use `lock_sdk` (`LockLevel::SdkState = 7`).
 
 ## Verification
 - `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_photon -- -D warnings`
