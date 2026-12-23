@@ -167,7 +167,8 @@ ffi_fn! {
         let data = callback_data as usize;
         let mut st = lock_sdk(&core.state, "discord.activity");
         let secret = st.pending_invites.remove(&user_id);
-        let events = st.activity_events();
+        let events_cached = st.activity_events;
+        let events_ptr = st.activity_events_ptr;
         let event_data = st.event_data;
         let res = if secret.is_some() {
             DISCORD_RESULT_OK
@@ -177,7 +178,8 @@ ffi_fn! {
         st.push_cb(move || {
             invoke_result(callback, data, res);
             if let Some(sec) = secret
-                && let Some(on_join) = events.and_then(|e| e.on_activity_join)
+                && let Some(on_join) = State::resolve_events(events_cached, events_ptr)
+                    .and_then(|e| e.on_activity_join)
                 && let Ok(c) = CString::new(sec)
             {
                 // SAFETY: Callback receives valid `event_data` and NUL-terminated secret string.
