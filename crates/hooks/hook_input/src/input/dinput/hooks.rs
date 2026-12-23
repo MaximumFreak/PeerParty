@@ -17,7 +17,7 @@ use super::device_hooks::{
 };
 use super::state::{DETOURS, Dev, Kind, STATE, allow_standby_guid, dev, probe_dev};
 use crate::input::{
-    GLOBALS, Policy, arm, arm_detour, device, module, proc_addr, release, slot, topology,
+    GLOBALS, Policy, arm, arm_detour, device, hook_slot, module, proc_addr, release, slot, topology,
 };
 use crate::log;
 use peerparty_protocol::input_shm::InputSnapshot;
@@ -179,7 +179,7 @@ fn hook_existing() -> usize {
 
 /// The hook of `di`'s interface's `CreateDevice` (its `call` is the real one), once hooked.
 fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>> {
-    let at = slot(di, 3);
+    let at = hook_slot(di, 3);
     let i = DETOURS
         .create_device
         .addrs
@@ -190,19 +190,19 @@ fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>>
 }
 
 fn input_vtable_slots(di: usize) -> [usize; 2] {
-    [slot(di, 3), slot(di, 4)]
+    [hook_slot(di, 3), hook_slot(di, 4)]
 }
 
 fn device_vtable_slots(dev_ptr: usize) -> [usize; 8] {
     [
-        slot(dev_ptr, 2),
-        slot(dev_ptr, 6),
-        slot(dev_ptr, 9),
-        slot(dev_ptr, 10),
-        slot(dev_ptr, 11),
-        slot(dev_ptr, 13),
-        slot(dev_ptr, 18),
-        slot(dev_ptr, 22),
+        hook_slot(dev_ptr, 2),
+        hook_slot(dev_ptr, 6),
+        hook_slot(dev_ptr, 9),
+        hook_slot(dev_ptr, 10),
+        hook_slot(dev_ptr, 11),
+        hook_slot(dev_ptr, 13),
+        hook_slot(dev_ptr, 18),
+        hook_slot(dev_ptr, 22),
     ]
 }
 
@@ -321,7 +321,7 @@ crate::sys::ffi::ffi_fn! {
             // IClassFactory::CreateInstance is slot 3.
             arm_detour(
                 &DETOURS.class_create,
-                slot(factory, 3),
+                hook_slot(factory, 3),
                 create_instance as CreateInstance,
                 "dinput8 IClassFactory::CreateInstance",
             );

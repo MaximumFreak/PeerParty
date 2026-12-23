@@ -957,6 +957,12 @@ pub(super) fn slot(obj: usize, i: usize) -> usize {
     unsafe { *(*(obj as *const *const usize)).add(i) }
 }
 
+/// The target function to hook at `i` of `obj`'s COM vtable, unwrapping thin COM
+/// slot-forwarding thunks emitted by overlay wrappers.
+pub(super) fn hook_slot(obj: usize, i: usize) -> usize {
+    crate::sys::com::resolve_hook_slot(obj, i)
+}
+
 pub(super) use crate::sys::com::release;
 
 /// Port `port`'s controller as a gamepad reads it now: a real XInput pad read in this

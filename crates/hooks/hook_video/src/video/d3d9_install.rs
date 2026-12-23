@@ -81,15 +81,15 @@ pub fn install() -> bool {
             if let Some(dev) = THROWAWAY_DEVTYPES.into_iter().find_map(|kind| {
                 d3d.create_device(0, kind, win.0 as usize, THROWAWAY_BEHAVIOR, &pp)
             }) {
-                addrs.push((com::slot(dev.as_raw(), 17), "Present"));
-                addrs.push((com::slot(dev.as_raw(), 16), "Reset"));
+                addrs.push((com::hook_slot(dev.as_raw(), 17), "Present"));
+                addrs.push((com::hook_slot(dev.as_raw(), 16), "Reset"));
                 // IDirect3DDevice9::GetSwapChain (14): its Present (slot 3).
                 if let Some(sc) = dev.get_swap_chain(0) {
-                    addrs.push((com::slot(sc.as_raw(), 3), "SwapChain Present"));
+                    addrs.push((com::hook_slot(sc.as_raw(), 3), "SwapChain Present"));
                 }
             }
             if want_split {
-                addrs.push((com::slot(d3d.as_raw(), 16), "CreateDevice"));
+                addrs.push((com::hook_slot(d3d.as_raw(), 16), "CreateDevice"));
                 modes += d3d9modes::install(d3d.as_raw(), false);
             }
         }
@@ -116,7 +116,7 @@ pub fn install() -> bool {
                     (17, "Present", "Present (9Ex)"),
                     (16, "Reset", "Reset (9Ex)"),
                 ] {
-                    let a = com::slot(dev.as_raw(), slot);
+                    let a = com::hook_slot(dev.as_raw(), slot);
                     let seen = addrs.iter().any(|(x, l)| *x == a && *l == plain);
                     addrs.push((
                         a,
@@ -127,18 +127,18 @@ pub fn install() -> bool {
                         },
                     ));
                 }
-                addrs.push((com::slot(dev.as_raw(), 121), "PresentEx"));
-                addrs.push((com::slot(dev.as_raw(), 132), "ResetEx"));
+                addrs.push((com::hook_slot(dev.as_raw(), 121), "PresentEx"));
+                addrs.push((com::hook_slot(dev.as_raw(), 132), "ResetEx"));
             }
             if want_split {
-                let create = com::slot(d3d.as_raw(), 16);
+                let create = com::hook_slot(d3d.as_raw(), 16);
                 if !addrs
                     .iter()
                     .any(|(a, l)| *a == create && *l == "CreateDevice")
                 {
                     addrs.push((create, "CreateDevice (9Ex)"));
                 }
-                addrs.push((com::slot(d3d.as_raw(), 20), "CreateDeviceEx"));
+                addrs.push((com::hook_slot(d3d.as_raw(), 20), "CreateDeviceEx"));
                 modes += d3d9modes::install(d3d.as_raw(), true);
             }
         }
@@ -207,7 +207,7 @@ pub(in crate::video) fn install_split_hooks() {
         let create: unsafe extern "system" fn(u32) -> usize = unsafe { std::mem::transmute(f) };
         // SAFETY: `create(32)` returns an owned `IDirect3D9` COM pointer or null.
         if let Some(d3d) = unsafe { ComPtr::<IDirect3D9>::from_raw(create(32)) } {
-            addrs.push((com::slot(d3d.as_raw(), 16), "CreateDevice"));
+            addrs.push((com::hook_slot(d3d.as_raw(), 16), "CreateDevice"));
             modes += d3d9modes::install(d3d.as_raw(), false);
         }
     }
@@ -225,14 +225,14 @@ pub(in crate::video) fn install_split_hooks() {
             None
         };
         if let Some(d3d) = d3d_opt {
-            let create = com::slot(d3d.as_raw(), 16);
+            let create = com::hook_slot(d3d.as_raw(), 16);
             if !addrs
                 .iter()
                 .any(|(a, l)| *a == create && *l == "CreateDevice")
             {
                 addrs.push((create, "CreateDevice (9Ex)"));
             }
-            addrs.push((com::slot(d3d.as_raw(), 20), "CreateDeviceEx"));
+            addrs.push((com::hook_slot(d3d.as_raw(), 20), "CreateDeviceEx"));
             modes += d3d9modes::install(d3d.as_raw(), true);
         }
     }

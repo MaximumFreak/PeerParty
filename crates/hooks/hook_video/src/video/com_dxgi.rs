@@ -6,7 +6,7 @@ use peerparty_base::com::{ComIid, ComPtr, Guid as BaseGuid};
 use super::{
     Guid, ID3D12Device, IDXGIAdapter1, IDXGIAdapter3, IDXGIFactory, IDXGIFactory2, IDXGIOutput,
     IDXGIOutput1, IDXGISwapChain, IDXGISwapChain1, IDXGISwapChain3, IID_ID3D11DEVICE,
-    IID_ID3D11TEXTURE2D, IID_ID3D12DEVICE, SwapChainDesc, slot,
+    IID_ID3D11TEXTURE2D, IID_ID3D12DEVICE, SwapChainDesc, hook_slot,
 };
 #[cfg(test)]
 use super::{ID3D11Device1, ID3D12CommandQueue, IDXGIFactory4, IID_IDXGIADAPTER};
@@ -22,7 +22,7 @@ macro_rules! com_slot_ext {
             $(
                 #[inline]
                 fn $fn_name(&self) -> usize {
-                    $crate::video::com::slot(self.as_raw(), $slot)
+                    $crate::video::com::hook_slot(self.as_raw(), $slot)
                 }
             )*
         }
@@ -94,27 +94,27 @@ impl DxgiSwapChainExt for ComPtr<IDXGISwapChain> {
 
     #[inline]
     fn present_slot(&self) -> usize {
-        slot(self.as_raw(), 8)
+        hook_slot(self.as_raw(), 8)
     }
 
     #[inline]
     fn set_fullscreen_state_slot(&self) -> usize {
-        slot(self.as_raw(), 10)
+        hook_slot(self.as_raw(), 10)
     }
 
     #[inline]
     fn get_fullscreen_state_slot(&self) -> usize {
-        slot(self.as_raw(), 11)
+        hook_slot(self.as_raw(), 11)
     }
 
     #[inline]
     fn resize_buffers_slot(&self) -> usize {
-        slot(self.as_raw(), 13)
+        hook_slot(self.as_raw(), 13)
     }
 
     #[inline]
     fn resize_target_slot(&self) -> usize {
-        slot(self.as_raw(), 14)
+        hook_slot(self.as_raw(), 14)
     }
 }
 
@@ -177,13 +177,13 @@ pub(crate) trait DxgiFactory2Ext {
 impl DxgiFactory2Ext for ComPtr<IDXGIFactory2> {
     #[inline]
     fn create_swap_chain_for_hwnd_slot(&self) -> usize {
-        slot(self.as_raw(), 15)
+        hook_slot(self.as_raw(), 15)
     }
 
     /// `IDXGIFactory2::CreateSwapChainForComposition` (slot 24).
     #[inline]
     fn create_swap_chain_for_composition_slot(&self) -> usize {
-        slot(self.as_raw(), 24)
+        hook_slot(self.as_raw(), 24)
     }
 
     /// `IDXGIFactory2::CreateSwapChainForHwnd` (slot 15).
