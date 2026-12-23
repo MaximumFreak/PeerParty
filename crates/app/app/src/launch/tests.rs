@@ -777,20 +777,66 @@ fn solo_compositor_is_off_outside_windows() {
 }
 
 #[test]
-fn solo_fill_names_populates_third_and_later_slots() {
+fn apply_solo_name_sets_third_and_later_slots_without_overwriting_existing() {
+    use peerparty_protocol::session::{InstanceId, InstanceSpec};
     let prefs = Prefs {
         third_name: "Robin".into(),
         fourth_name: "Kim".into(),
         ..Prefs::default()
     };
-    let mut solo = SplitScreen {
-        instances: 3,
-        ..SplitScreen::default()
-    };
-    solo.fill_names(&prefs);
-    assert_eq!(solo.name(0), None);
-    assert_eq!(solo.name(1), None);
-    assert_eq!(solo.name(2), Some("Robin".into()));
+
+    // Players 1 and 2 use PEERPARTY_NAME / PEERPARTY_OTHER_NAME.
+    for slot in [0, 1] {
+        let mut env = ChildEnv::default();
+        env.remove(penv::INSTANCE);
+        apply_solo_name(&mut env, &prefs, slot);
+        assert!(env.get(penv::INSTANCE).is_none());
+    }
+
+    // Player 3+ without PEERPARTY_INSTANCE gets its Settings name.
+    let mut env = ChildEnv::default();
+    env.remove(penv::INSTANCE);
+    apply_solo_name(&mut env, &prefs, 2);
+    let parsed = env
+        .get(penv::INSTANCE)
+        .and_then(|raw| peerparty_protocol::json::Json::parse(&raw.to_string_lossy()))
+        .and_then(|json| InstanceSpec::from_json(&json));
+    assert_eq!(parsed.as_ref().map(|s| s.slot), Some(2));
+    assert_eq!(
+        parsed.as_ref().and_then(|s| s.identity_override.as_deref()),
+        Some("Robin")
+    );
+
+    // An existing name for the same slot is preserved.
+    let mut explicit = InstanceSpec::solo(InstanceId(0), 2);
+    explicit.identity_override = Some("Sam".into());
+    env.set(penv::INSTANCE, explicit.to_json().to_string());
+    apply_solo_name(&mut env, &prefs, 2);
+    let kept = env
+        .get(penv::INSTANCE)
+        .and_then(|raw| peerparty_protocol::json::Json::parse(&raw.to_string_lossy()))
+        .and_then(|json| InstanceSpec::from_json(&json));
+    assert_eq!(
+        kept.as_ref().and_then(|s| s.identity_override.as_deref()),
+        Some("Sam")
+    );
+
+    // A mismatched PEERPARTY_INSTANCE slot does not block populating the active slot's name.
+    let mut wrong = InstanceSpec::solo(InstanceId(0), 1);
+    wrong.identity_override = Some("Wrong".into());
+    env.set(penv::INSTANCE, wrong.to_json().to_string());
+    apply_solo_name(&mut env, &prefs, 3);
+    let replaced = env
+        .get(penv::INSTANCE)
+        .and_then(|raw| peerparty_protocol::json::Json::parse(&raw.to_string_lossy()))
+        .and_then(|json| InstanceSpec::from_json(&json));
+    assert_eq!(replaced.as_ref().map(|s| s.slot), Some(3));
+    assert_eq!(
+        replaced
+            .as_ref()
+            .and_then(|s| s.identity_override.as_deref()),
+        Some("Kim")
+    );
 }
 
 /// The copy is the player the launch chose, in the first pane.
